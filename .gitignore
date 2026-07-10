@@ -18,6 +18,9 @@ __pycache__/
 .venv/
 backend/.venv/
 backend/data/
+backend/outputs/
+backend/dreamina-cli-home/
+backend/.env
 
 # Editor directories and files
 .vscode/*

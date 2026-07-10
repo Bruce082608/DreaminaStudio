@@ -53,6 +53,8 @@ def resolve_legacy_cli_command() -> Optional[list[str]]:
     wrapper = shutil.which("jimeng.cmd") or shutil.which("jimeng")
     if wrapper:
         wrapper_path = Path(wrapper).resolve()
+        if wrapper_path.is_file():
+            return [str(wrapper_path)]
         candidates.append(wrapper_path.parent / "node_modules" / "jimeng-cli" / "dist" / "cli" / "index.js")
 
     for candidate in candidates:
@@ -215,12 +217,20 @@ def normalize_model_version(model: str) -> str:
     return aliases.get(normalized, normalized or "seedance2.0fast")
 
 
-async def run_cli_json(command: list[str], timeout_seconds: int = 120) -> Any:
+def build_process_env(env_overrides: Optional[dict[str, str]] = None) -> dict[str, str]:
+    return {**os.environ, **(env_overrides or {}), "NO_COLOR": "1"}
+
+
+async def run_cli_json(
+    command: list[str],
+    timeout_seconds: int = 120,
+    env_overrides: Optional[dict[str, str]] = None,
+) -> Any:
     creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=str(Path(__file__).resolve().parent.parent),
-        env={**os.environ, "NO_COLOR": "1"},
+        env=build_process_env(env_overrides),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         creationflags=creation_flags,
@@ -228,6 +238,11 @@ async def run_cli_json(command: list[str], timeout_seconds: int = 120) -> Any:
 
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout_seconds)
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+            await process.communicate()
+        raise
     except asyncio.TimeoutError as exc:
         process.kill()
         await process.communicate()
@@ -319,8 +334,10 @@ async def generate_video_with_dreamina(
     public_root: Optional[Path],
     public_url_prefix: str,
     timeout_seconds: int,
+    command_override: Iterable[str] = (),
+    env_overrides: Optional[dict[str, str]] = None,
 ) -> JimengCliResult:
-    command = resolve_dreamina_command()
+    command = list(command_override) or resolve_dreamina_command()
     if not command:
         raise JimengCliError("未找到官方 dreamina CLI")
 
@@ -366,7 +383,11 @@ async def generate_video_with_dreamina(
             str(timeout_seconds),
         ]
 
-    result = await run_cli_json(arguments, timeout_seconds=timeout_seconds + 60)
+    result = await run_cli_json(
+        arguments,
+        timeout_seconds=timeout_seconds + 60,
+        env_overrides=env_overrides,
+    )
     submit_id = find_submit_id(result)
     status = find_generation_status(result)
     video_url = result_to_video_url(result, output_dir, public_root, public_url_prefix)
@@ -376,6 +397,7 @@ async def generate_video_with_dreamina(
         query_result = await run_cli_json(
             [*command, "query_result", f"--submit_id={submit_id}", "--download_dir", str(output_dir.resolve())],
             timeout_seconds=180,
+            env_overrides=env_overrides,
         )
         video_url = result_to_video_url(query_result, output_dir, public_root, public_url_prefix)
         files = collect_files(query_result) or files
@@ -402,8 +424,16 @@ async def generate_video(
     public_root: Optional[Path] = None,
     public_url_prefix: str = "/api/outputs",
     timeout_seconds: int = 1800,
+    cli_backend: str = "auto",
+    command_override: Iterable[str] = (),
+    env_overrides: Optional[dict[str, str]] = None,
 ) -> JimengCliResult:
-    if resolve_dreamina_command():
+    selected_backend = (cli_backend or "auto").strip().lower()
+    configured_command = list(command_override)
+    use_dreamina = selected_backend == "dreamina" or (
+        selected_backend == "auto" and (configured_command or resolve_dreamina_command())
+    )
+    if use_dreamina:
         return await generate_video_with_dreamina(
             prompt=prompt,
             duration=duration,
@@ -414,9 +444,13 @@ async def generate_video(
             public_root=public_root,
             public_url_prefix=public_url_prefix,
             timeout_seconds=timeout_seconds,
+            command_override=configured_command,
+            env_overrides=env_overrides,
         )
 
-    command = resolve_legacy_cli_command()
+    if selected_backend not in {"auto", "legacy"}:
+        raise JimengCliError(f"Unsupported Dreamina CLI backend: {selected_backend}")
+    command = configured_command or resolve_legacy_cli_command()
     if not command:
         raise JimengCliError("未找到内置即梦 CLI，请先安装项目依赖")
 
@@ -457,7 +491,7 @@ async def generate_video(
     process = await asyncio.create_subprocess_exec(
         *arguments,
         cwd=str(Path(__file__).resolve().parent.parent),
-        env={**os.environ, "NO_COLOR": "1"},
+        env=build_process_env(env_overrides),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         creationflags=creation_flags,
@@ -465,6 +499,11 @@ async def generate_video(
 
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout_seconds)
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+            await process.communicate()
+        raise
     except asyncio.TimeoutError as exc:
         process.kill()
         await process.communicate()

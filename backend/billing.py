@@ -1,4 +1,5 @@
 import json
+import os
 import secrets
 import time
 from pathlib import Path
@@ -85,14 +86,35 @@ def load_credit_transactions(transactions_file: Path) -> List[CreditTransaction]
 
 def save_credit_transactions(transactions_file: Path, transactions: List[CreditTransaction]) -> None:
     transactions_file.parent.mkdir(parents=True, exist_ok=True)
-    with transactions_file.open("w", encoding="utf-8") as file:
+    temp_file = transactions_file.with_name(f".{transactions_file.name}.{secrets.token_hex(4)}.tmp")
+    with temp_file.open("w", encoding="utf-8") as file:
         json.dump([jsonable_encoder(item) for item in transactions], file, ensure_ascii=False, indent=2)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temp_file, transactions_file)
 
 
 def append_credit_transaction(transactions_file: Path, transaction: CreditTransaction) -> None:
     transactions = load_credit_transactions(transactions_file)
     transactions.append(transaction)
     save_credit_transactions(transactions_file, transactions)
+
+
+def find_run_transaction(
+    transactions_file: Path,
+    run_id: Optional[str],
+    transaction_type: str,
+) -> Optional[CreditTransaction]:
+    if not run_id:
+        return None
+    return next(
+        (
+            transaction
+            for transaction in load_credit_transactions(transactions_file)
+            if transaction.runId == run_id and transaction.type == transaction_type
+        ),
+        None,
+    )
 
 
 def create_credit_transaction(
@@ -206,6 +228,10 @@ def apply_debit(
     if amount <= 0:
         raise HTTPException(status_code=400, detail="扣费金额必须大于 0")
 
+    existing_transaction = find_run_transaction(transactions_file, run_id, "debit")
+    if existing_transaction:
+        return existing_transaction
+
     user = users.get(email.lower())
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
@@ -222,6 +248,37 @@ def apply_debit(
         user,
         "debit",
         -amount,
+        user.creditBalance,
+        description,
+        run_id=run_id,
+    )
+    append_credit_transaction(transactions_file, transaction)
+    return transaction
+
+
+def apply_refund(
+    users: Dict[str, Any],
+    email: str,
+    amount: int,
+    description: str,
+    transactions_file: Path,
+    run_id: str,
+) -> CreditTransaction:
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="退款积分必须大于 0")
+    existing_transaction = find_run_transaction(transactions_file, run_id, "refund")
+    if existing_transaction:
+        return existing_transaction
+
+    user = users.get(email.lower())
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    user.creditBalance += amount
+    users[user.email.lower()] = user
+    transaction = create_credit_transaction(
+        user,
+        "refund",
+        amount,
         user.creditBalance,
         description,
         run_id=run_id,

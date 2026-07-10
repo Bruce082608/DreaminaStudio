@@ -34,6 +34,7 @@ import {
   ShieldCheck,
   Sparkles,
   TimerReset,
+  Trash2,
   UploadCloud,
   User,
   UserPlus,
@@ -63,43 +64,18 @@ import {
   getJimengTaskStatusMeta,
   getJimengTaskVideoMeta,
 } from './utils/formatters';
+import {
+  ADMIN_ROUTE,
+  CREATE_ROUTE,
+  HOME_ROUTE,
+  LOGIN_ROUTE,
+  REGISTER_ROUTE,
+  getPageFromHash,
+  goTo,
+} from './config/routes';
+import { API_BASE_URL, apiRequest } from './utils/api';
+import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import './App.css';
-
-const HOME_ROUTE = '#/';
-const CREATE_ROUTE = '#/create';
-const LOGIN_ROUTE = '#/login';
-const REGISTER_ROUTE = '#/register';
-const ADMIN_ROUTE = '#/admin';
-const AUTH_STORAGE_KEY = 'dreamina_studio_auth';
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
-
-function getPageFromHash() {
-  if (typeof window === 'undefined') return 'home';
-
-  const routeMap = {
-    [CREATE_ROUTE]: 'create',
-    [LOGIN_ROUTE]: 'login',
-    [REGISTER_ROUTE]: 'register',
-    [ADMIN_ROUTE]: 'admin',
-  };
-
-  return routeMap[window.location.hash] || 'home';
-}
-
-function goTo(route) {
-  window.location.hash = route;
-  window.requestAnimationFrame(() => window.scrollTo({ top: 0, left: 0 }));
-}
-
-function readStoredAuth() {
-  if (typeof window === 'undefined') return null;
-
-  try {
-    return JSON.parse(window.localStorage.getItem(AUTH_STORAGE_KEY));
-  } catch {
-    return null;
-  }
-}
 
 function BrandLogo() {
   return <img className="brand-logo-image" src="/dreamina-logo.png" alt="" />;
@@ -147,7 +123,7 @@ const agentStages = [
   '提交创意与参考图',
   '生成分镜剧本',
   '查看并编辑分镜',
-  '即梦 CLI 串行生成',
+  '账号池排队与生成',
   '返回视频片段结果',
 ];
 
@@ -158,7 +134,9 @@ const agentStageLabels = {
   local_planning: '正在规划分镜',
   awaiting_confirmation: '分镜剧本等待确认',
   jimeng_dispatch: '正在提交视频生成任务',
+  jimeng_queued: '视频任务已进入账号池队列',
   jimeng_generating: '即梦 CLI 正在逐段生成',
+  jimeng_retrying: '上游繁忙，正在自动重试',
   completed: '视频片段已全部返回',
   failed: '任务处理失败',
 };
@@ -170,7 +148,9 @@ const agentStageIndexes = {
   local_planning: 1,
   awaiting_confirmation: 2,
   jimeng_dispatch: 3,
+  jimeng_queued: 3,
   jimeng_generating: 3,
+  jimeng_retrying: 3,
   completed: 4,
 };
 
@@ -590,32 +570,6 @@ function StatusPill({ status }) {
   };
 
   return <span className={`status-pill ${status}`}>{statusMap[status]}</span>;
-}
-
-async function apiRequest(path, options = {}) {
-  const { authToken, ...fetchOptions } = options;
-  const isFormData = fetchOptions.body instanceof FormData;
-  const headers = {
-    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-    ...fetchOptions.headers,
-  };
-
-  if (authToken) {
-    headers.Authorization = `Bearer ${authToken}`;
-  }
-
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...fetchOptions,
-    headers,
-  });
-
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.detail || `API request failed: ${response.status}`);
-  }
-
-  if (response.status === 204) return null;
-  return response.json();
 }
 
 function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
@@ -1554,6 +1508,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
   const timers = useRef([]);
   const imageUrls = useRef(new Set());
   const scenesRef = useRef([]);
+  const submissionAttemptRef = useRef({ signature: '', key: '' });
   const [idea, setIdea] = useState(defaultIdea);
   const [duration, setDuration] = useState(180);
   const [segmentDuration, setSegmentDuration] = useState(15);
@@ -1763,6 +1718,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
     const nextImages = files.slice(0, 6).map((file) => ({
       id: `${file.name}-${file.lastModified}`,
       name: file.name,
+      roleName: '',
       url: URL.createObjectURL(file),
       file,
       uploadId: '',
@@ -1783,8 +1739,30 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
     event.target.value = '';
   }
 
+  function updateImageRole(imageId, roleName) {
+    setImages((current) => current.map((image) => (
+      image.id === imageId ? { ...image, roleName } : image
+    )));
+  }
+
+  function removeReferenceImage(imageId) {
+    setImages((current) => {
+      const imageToRemove = current.find((image) => image.id === imageId);
+      if (imageToRemove) {
+        URL.revokeObjectURL(imageToRemove.url);
+        imageUrls.current.delete(imageToRemove.url);
+      }
+      return current.filter((image) => image.id !== imageId);
+    });
+  }
+
   async function handleSubmit({ regenerate = false } = {}) {
     if ((!regenerate && runLocked) || isGenerating || isConfirming || !idea.trim()) return;
+    const missingRoleImage = images.find((image) => !image.roleName.trim());
+    if (missingRoleImage) {
+      setApiError('请为每张参考图片填写角色名。');
+      return;
+    }
 
     clearTaskTimers();
 
@@ -1825,9 +1803,27 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
       }));
       setImages(uploadedImages);
 
+      const submissionSignature = JSON.stringify({
+        idea: idea.trim(),
+        duration,
+        segmentDuration,
+        style,
+        ratio,
+        jimengModel,
+        imageIds: uploadedImages.map((image) => image.uploadId),
+        imageRoles: uploadedImages.map((image) => image.roleName.trim()),
+      });
+      if (regenerate || submissionAttemptRef.current.signature !== submissionSignature) {
+        submissionAttemptRef.current = {
+          signature: submissionSignature,
+          key: globalThis.crypto?.randomUUID?.() || `agent-${Date.now()}-${Math.random()}`,
+        };
+      }
+
       const agentRun = await apiRequest('/agent/runs', {
         method: 'POST',
         authToken: auth?.token,
+        headers: { 'Idempotency-Key': submissionAttemptRef.current.key },
         body: JSON.stringify({
           idea,
           duration,
@@ -1836,6 +1832,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
           ratio,
           jimengModel,
           imageNames: uploadedImages.map((image) => image.name),
+          imageRoles: uploadedImages.map((image) => image.roleName.trim()),
           imageIds: uploadedImages.map((image) => image.uploadId),
         }),
       });
@@ -1912,6 +1909,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
 
   function resetWorkspace() {
     clearTaskTimers();
+    submissionAttemptRef.current = { signature: '', key: '' };
     images.forEach((image) => {
       URL.revokeObjectURL(image.url);
       imageUrls.current.delete(image.url);
@@ -2034,7 +2032,31 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
                 </div>
               ) : (
                 images.map((image) => (
-                  <img src={image.url} alt={image.name} key={image.id} />
+                  <div className="reference-card" key={image.id}>
+                    <div className="reference-thumb">
+                      <img src={image.url} alt={image.name} />
+                      <button
+                        type="button"
+                        className="reference-remove-button"
+                        onClick={() => removeReferenceImage(image.id)}
+                        disabled={runLocked}
+                        title="移除参考图"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                    <label className="reference-role-field">
+                      <span>角色名</span>
+                      <input
+                        type="text"
+                        value={image.roleName}
+                        onChange={(event) => updateImageRole(image.id, event.target.value)}
+                        placeholder="如：林夏"
+                        disabled={runLocked}
+                        maxLength={24}
+                      />
+                    </label>
+                  </div>
                 ))
               )}
             </div>
@@ -2425,6 +2447,33 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
+  useEffect(() => {
+    let isMounted = true;
+    const storedAuth = readStoredAuth();
+    const authToken = storedAuth?.token;
+    if (!authToken) {
+      clearStoredAuth();
+      return undefined;
+    }
+
+    apiRequest('/auth/refresh', { method: 'POST', authToken })
+      .then((nextAuth) => {
+        if (!isMounted) return;
+        setAuth(nextAuth);
+        writeStoredAuth(nextAuth);
+      })
+      .catch(() => {
+        if (!isMounted) return;
+        setAuth(null);
+        clearStoredAuth();
+        if (getPageFromHash() !== 'home') goTo(LOGIN_ROUTE);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   function enterWorkspace() {
     goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE);
   }
@@ -2435,13 +2484,13 @@ export default function App() {
 
   function handleAuthSuccess(nextAuth) {
     setAuth(nextAuth);
-    window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextAuth));
+    writeStoredAuth(nextAuth);
     goTo(nextAuth.user.role === 'admin' ? ADMIN_ROUTE : CREATE_ROUTE);
   }
 
   function handleLogout() {
     setAuth(null);
-    window.localStorage.removeItem(AUTH_STORAGE_KEY);
+    clearStoredAuth();
     goTo(HOME_ROUTE);
   }
 

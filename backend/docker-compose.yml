@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   backend:
     build:
@@ -10,7 +8,32 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - ENV=production
+      ENV: production
+      HOME: /app/runtime-home
+      XDG_CONFIG_HOME: /app/runtime-home/.config
+      TOKEN_POOL_FILE: /app/runtime-home/.jimeng/token-pool.json
+      DREAMINA_DATA_DIR: /app/data
+      DREAMINA_OUTPUTS_DIR: /app/outputs
+      DREAMINA_AUTH_SECRET: ${DREAMINA_AUTH_SECRET:?Set DREAMINA_AUTH_SECRET in backend/.env}
+      DREAMINA_ADMIN_EMAIL: ${DREAMINA_ADMIN_EMAIL:-admin@dreamina.local}
+      DREAMINA_ADMIN_PASSWORD: ${DREAMINA_ADMIN_PASSWORD:?Set DREAMINA_ADMIN_PASSWORD in backend/.env}
+      DREAMINA_CORS_ORIGINS: ${DREAMINA_CORS_ORIGINS:-}
+      DREAMINA_AUTH_TOKEN_TTL_SECONDS: ${DREAMINA_AUTH_TOKEN_TTL_SECONDS:-604800}
+      DREAMINA_LOGIN_RATE_LIMIT_WINDOW_SECONDS: ${DREAMINA_LOGIN_RATE_LIMIT_WINDOW_SECONDS:-900}
+      DREAMINA_LOGIN_RATE_LIMIT_MAX_ATTEMPTS: ${DREAMINA_LOGIN_RATE_LIMIT_MAX_ATTEMPTS:-5}
+      # A single official Dreamina CLI account starts with one safe generation slot.
+      DREAMINA_ACCOUNT_CONCURRENCY: ${DREAMINA_ACCOUNT_CONCURRENCY:-1}
+      DREAMINA_MAX_PENDING_SCENES: ${DREAMINA_MAX_PENDING_SCENES:-1000}
+      DREAMINA_PLANNING_CONCURRENCY: ${DREAMINA_PLANNING_CONCURRENCY:-4}
+      DREAMINA_MAX_PENDING_RUNS: ${DREAMINA_MAX_PENDING_RUNS:-500}
+      DREAMINA_GENERATION_MAX_ATTEMPTS: ${DREAMINA_GENERATION_MAX_ATTEMPTS:-3}
+      DREAMINA_RETRY_BASE_SECONDS: ${DREAMINA_RETRY_BASE_SECONDS:-2}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DREAMINA_ACCOUNTS_JSON: ${DREAMINA_ACCOUNTS_JSON:-}
+    volumes:
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+      - ./dreamina-cli-home:/app/runtime-home
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s

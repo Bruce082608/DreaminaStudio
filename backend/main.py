@@ -6,19 +6,29 @@ import json
 import logging
 import os
 import random
+import re
 import secrets
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, UploadFile
+from typing import Annotated, Any, Dict, List, Literal, Optional
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.encoders import jsonable_encoder
 from fastapi.staticfiles import StaticFiles
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 try:
     from .jimeng_cli import JimengCliError, cli_public_status, generate_video, get_account_snapshot
+    from .legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
+    from .generation_scheduler import (
+        GenerationAccount,
+        GenerationScheduler,
+        GenerationTask,
+        QueueCapacityError,
+        load_generation_accounts,
+    )
     from . import billing
     from .billing import (
         BillingOverview,
@@ -29,6 +39,14 @@ try:
     )
 except ImportError:
     from jimeng_cli import JimengCliError, cli_public_status, generate_video, get_account_snapshot
+    from legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
+    from generation_scheduler import (
+        GenerationAccount,
+        GenerationScheduler,
+        GenerationTask,
+        QueueCapacityError,
+        load_generation_accounts,
+    )
     import billing
     from billing import (
         BillingOverview,
@@ -42,6 +60,32 @@ except ImportError:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("dreamina_backend")
 
+
+def parse_env_list(value: str) -> List[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+APP_ENV = os.getenv("ENV", os.getenv("DREAMINA_ENV", "development")).strip().lower()
+IS_PRODUCTION = APP_ENV in {"prod", "production"}
+
+
+def get_cors_origins() -> List[str]:
+    configured = os.getenv("DREAMINA_CORS_ORIGINS") or os.getenv("DREAMINA_CORS_ORIGIN") or ""
+    origins = parse_env_list(configured)
+    if origins:
+        return origins
+    if IS_PRODUCTION:
+        return []
+    return [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ]
+
+
+CORS_ALLOWED_ORIGINS = get_cors_origins()
+
 app = FastAPI(
     title="Dreamina Studio Backend",
     description="Queue-based backend for Dreamina Studio with cookie pool routing and video generation.",
@@ -51,15 +95,34 @@ app = FastAPI(
 # Enable CORS for frontend integration
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 
 # ==========================================
 # Models & Schemas
 # ==========================================
+
+AgentStyle = Literal["电影感", "写实", "动漫", "商业广告", "MV", "纪录片"]
+AgentRatio = Literal["16:9", "9:16", "1:1"]
+ReferenceName = Annotated[str, Field(min_length=1, max_length=255)]
+ReferenceRole = Annotated[str, Field(min_length=1, max_length=80)]
+ReferenceId = Annotated[str, Field(min_length=1, max_length=80)]
+
+
+def strip_text(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.strip()
+    return value
+
+
+def strip_text_list(value: Any) -> Any:
+    if isinstance(value, list):
+        return [strip_text(item) for item in value]
+    return value
+
 
 class Cookie(BaseModel):
     id: str
@@ -71,6 +134,18 @@ class Cookie(BaseModel):
 
     class Config:
         populate_by_name = True
+
+
+class PublicCookie(BaseModel):
+    id: str
+    alias: str
+    status: str
+    activeTasks: int = Field(default=0, alias="activeTasks")
+    failCount: int = Field(default=0, alias="failCount")
+
+    class Config:
+        populate_by_name = True
+
 
 class Character(BaseModel):
     id: str
@@ -90,6 +165,8 @@ class Shot(BaseModel):
     videoUrl: Optional[str] = None
     caption: Optional[str] = None
     error: Optional[str] = None
+    attempts: int = 0
+    accountId: Optional[str] = None
 
 class CompileParams(BaseModel):
     bgm: str = "lofi"
@@ -126,34 +203,72 @@ class PublicUser(BaseModel):
     loginCount: int = 0
 
 class AuthPayload(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=128)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def strip_email(cls, value: Any) -> Any:
+        return strip_text(value)
 
 class RegisterPayload(AuthPayload):
-    name: str
+    name: str = Field(min_length=2, max_length=80)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, value: Any) -> Any:
+        return strip_text(value)
 
 class AuthResponse(BaseModel):
     token: str
     user: PublicUser
 
 class AgentSettings(BaseModel):
-    deepseekBaseUrl: str = "https://api.deepseek.com"
-    deepseekModel: str = "deepseek-v4-flash"
-    deepseekApiKey: Optional[str] = None
-    jimengMode: str = "cli"
-    jimengApiUrl: Optional[str] = None
-    jimengModel: str = "seedance2.0fast"
-    jimengRegion: str = "cn"
+    deepseekBaseUrl: str = Field(default="https://api.deepseek.com", max_length=500)
+    deepseekModel: str = Field(default="deepseek-v4-flash", max_length=120)
+    deepseekApiKey: Optional[str] = Field(default=None, max_length=4096)
+    jimengMode: str = Field(default="cli", max_length=16)
+    jimengApiUrl: Optional[str] = Field(default=None, max_length=500)
+    jimengModel: str = Field(default="seedance2.0fast", max_length=80)
+    jimengRegion: str = Field(default="cn", max_length=16)
     updatedAt: Optional[float] = None
 
+    @field_validator(
+        "deepseekBaseUrl",
+        "deepseekModel",
+        "deepseekApiKey",
+        "jimengMode",
+        "jimengApiUrl",
+        "jimengModel",
+        "jimengRegion",
+        mode="before",
+    )
+    @classmethod
+    def strip_settings_text(cls, value: Any) -> Any:
+        return strip_text(value)
+
 class AgentSettingsUpdate(BaseModel):
-    deepseekBaseUrl: str = "https://api.deepseek.com"
-    deepseekModel: str = "deepseek-v4-flash"
-    deepseekApiKey: Optional[str] = None
-    jimengMode: str = "cli"
-    jimengApiUrl: Optional[str] = None
-    jimengModel: str = "seedance2.0fast"
-    jimengRegion: str = "cn"
+    deepseekBaseUrl: str = Field(default="https://api.deepseek.com", max_length=500)
+    deepseekModel: str = Field(default="deepseek-v4-flash", max_length=120)
+    deepseekApiKey: Optional[str] = Field(default=None, max_length=4096)
+    jimengMode: str = Field(default="cli", max_length=16)
+    jimengApiUrl: Optional[str] = Field(default=None, max_length=500)
+    jimengModel: str = Field(default="seedance2.0fast", max_length=80)
+    jimengRegion: str = Field(default="cn", max_length=16)
+
+    @field_validator(
+        "deepseekBaseUrl",
+        "deepseekModel",
+        "deepseekApiKey",
+        "jimengMode",
+        "jimengApiUrl",
+        "jimengModel",
+        "jimengRegion",
+        mode="before",
+    )
+    @classmethod
+    def strip_settings_update_text(cls, value: Any) -> Any:
+        return strip_text(value)
 
 class AgentSettingsPublic(BaseModel):
     deepseekBaseUrl: str
@@ -168,14 +283,25 @@ class AgentSettingsPublic(BaseModel):
     updatedAt: Optional[float] = None
 
 class AgentCreatePayload(BaseModel):
-    idea: str
+    idea: str = Field(min_length=1, max_length=5000)
     duration: int = Field(default=180, ge=15, le=600)
     segmentDuration: int = Field(default=10, ge=4, le=15)
-    style: str = "电影感"
-    ratio: str = "16:9"
-    jimengModel: str = "seedance2.0fast"
-    imageNames: List[str] = Field(default_factory=list)
-    imageIds: List[str] = Field(default_factory=list, max_length=9)
+    style: AgentStyle = "电影感"
+    ratio: AgentRatio = "16:9"
+    jimengModel: str = Field(default="seedance2.0fast", max_length=80)
+    imageNames: List[ReferenceName] = Field(default_factory=list, max_length=9)
+    imageRoles: List[ReferenceRole] = Field(default_factory=list, max_length=9)
+    imageIds: List[ReferenceId] = Field(default_factory=list, max_length=9)
+
+    @field_validator("idea", "style", "ratio", "jimengModel", mode="before")
+    @classmethod
+    def strip_payload_text(cls, value: Any) -> Any:
+        return strip_text(value)
+
+    @field_validator("imageNames", "imageRoles", "imageIds", mode="before")
+    @classmethod
+    def strip_payload_lists(cls, value: Any) -> Any:
+        return strip_text_list(value)
 
 class AgentRunScene(BaseModel):
     id: str
@@ -188,6 +314,8 @@ class AgentRunScene(BaseModel):
     progress: int = 0
     videoUrl: Optional[str] = None
     error: Optional[str] = None
+    attempts: int = 0
+    accountId: Optional[str] = None
 
 class AgentStoryboardCandidate(BaseModel):
     id: str
@@ -224,7 +352,10 @@ class AgentRun(BaseModel):
     estimatedCreditCost: int = 0
     creditCost: int = 0
     creditChargedAt: Optional[float] = None
+    creditRefundedAt: Optional[float] = None
+    creditRefund: int = 0
     imageNames: List[str] = Field(default_factory=list)
+    imageRoles: List[str] = Field(default_factory=list)
     imageIds: List[str] = Field(default_factory=list)
     candidates: List[AgentStoryboardCandidate] = Field(default_factory=list)
     selectedCandidateId: Optional[str] = None
@@ -232,6 +363,8 @@ class AgentRun(BaseModel):
     finalVideoUrl: Optional[str] = None
     error: Optional[str] = None
     agentModel: str = "deepseek-v4-flash"
+    idempotencyKey: Optional[str] = None
+    confirmationFingerprint: Optional[str] = None
     createdAt: float
     updatedAt: float
 
@@ -268,16 +401,29 @@ shots_db: Dict[str, Shot] = {}
 task_queue: asyncio.Queue = asyncio.Queue()
 active_workers = []
 agent_runs: Dict[str, AgentRun] = {}
+agent_run_idempotency: Dict[str, str] = {}
+agent_submission_lock = asyncio.Lock()
 uploaded_references: Dict[str, UploadedReference] = {}
-DATA_DIR = Path(__file__).resolve().parent / "data"
+_data_lock = threading.RLock()
+DATA_DIR = Path(os.getenv("DREAMINA_DATA_DIR", Path(__file__).resolve().parent / "data")).expanduser()
 USERS_FILE = DATA_DIR / "users.json"
 SETTINGS_FILE = DATA_DIR / "agent_settings.json"
 TRANSACTIONS_FILE = DATA_DIR / "credit_transactions.json"
 UPLOADS_DIR = DATA_DIR / "uploads"
-OUTPUTS_DIR = DATA_DIR / "outputs"
+OUTPUTS_DIR = Path(os.getenv("DREAMINA_OUTPUTS_DIR", DATA_DIR / "outputs")).expanduser()
 DEFAULT_ADMIN_EMAIL = os.getenv("DREAMINA_ADMIN_EMAIL", "admin@dreamina.local").lower()
-DEFAULT_ADMIN_PASSWORD = os.getenv("DREAMINA_ADMIN_PASSWORD", "Dreamina@2026")
-AUTH_SECRET = os.getenv("DREAMINA_AUTH_SECRET", "dreamina-studio-local-dev-secret")
+DEFAULT_ADMIN_PASSWORD = os.getenv("DREAMINA_ADMIN_PASSWORD")
+AUTH_SECRET = os.getenv("DREAMINA_AUTH_SECRET")
+if not AUTH_SECRET and not IS_PRODUCTION:
+    AUTH_SECRET = "dreamina-studio-local-dev-secret"
+if not AUTH_SECRET:
+    raise RuntimeError("DREAMINA_AUTH_SECRET must be set")
+if IS_PRODUCTION and len(AUTH_SECRET) < 32:
+    raise RuntimeError("DREAMINA_AUTH_SECRET must be at least 32 characters in production")
+AUTH_TOKEN_TTL_SECONDS = max(300, int(os.getenv("DREAMINA_AUTH_TOKEN_TTL_SECONDS", "604800")))
+LOGIN_RATE_LIMIT_WINDOW_SECONDS = max(60, int(os.getenv("DREAMINA_LOGIN_RATE_LIMIT_WINDOW_SECONDS", "900")))
+LOGIN_RATE_LIMIT_MAX_ATTEMPTS = max(1, int(os.getenv("DREAMINA_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", "5")))
+login_failures: Dict[str, List[float]] = {}
 
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/outputs", StaticFiles(directory=str(OUTPUTS_DIR)), name="outputs")
@@ -306,6 +452,17 @@ MOCK_VIDEOS = [
 ]
 MOCK_GENERATION_STEP_SECONDS = float(os.getenv("DREAMINA_MOCK_STEP_SECONDS", "0.4"))
 MOCK_GENERATION_ERROR_RATE = float(os.getenv("DREAMINA_MOCK_ERROR_RATE", "0"))
+ENABLE_LEGACY_MOCK_WORKER = os.getenv("DREAMINA_ENABLE_LEGACY_MOCK_WORKER", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+GENERATION_MAX_PENDING = max(1, int(os.getenv("DREAMINA_MAX_PENDING_SCENES", "1000")))
+GENERATION_MAX_ATTEMPTS = max(1, int(os.getenv("DREAMINA_GENERATION_MAX_ATTEMPTS", "3")))
+GENERATION_RETRY_BASE_SECONDS = max(0.01, float(os.getenv("DREAMINA_RETRY_BASE_SECONDS", "2")))
+PLANNING_MAX_PENDING = max(1, int(os.getenv("DREAMINA_MAX_PENDING_RUNS", "500")))
+PLANNING_CONCURRENCY = max(1, min(int(os.getenv("DREAMINA_PLANNING_CONCURRENCY", "4")), 20))
 
 # ==========================================
 # User Auth Helpers
@@ -342,9 +499,11 @@ def decode_base64url(value: str) -> bytes:
     return base64.urlsafe_b64decode(f"{value}{padding}")
 
 def create_auth_token(email: str) -> str:
+    issued_at = time.time()
     payload = {
         "email": email.lower(),
-        "iat": time.time(),
+        "iat": issued_at,
+        "exp": issued_at + AUTH_TOKEN_TTL_SECONDS,
         "nonce": secrets.token_hex(8),
     }
     encoded_payload = encode_base64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
@@ -364,12 +523,51 @@ def parse_auth_token(token: str) -> str:
             raise ValueError("Invalid signature")
 
         payload = json.loads(decode_base64url(encoded_payload).decode("utf-8"))
+        now = time.time()
+        expires_at = float(payload.get("exp", 0))
+        issued_at = float(payload.get("iat", 0))
+        if expires_at <= now or issued_at > now + 300:
+            raise ValueError("Expired token")
         return str(payload["email"]).lower()
-    except (KeyError, ValueError, json.JSONDecodeError):
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         raise HTTPException(status_code=401, detail="Invalid or expired session") from None
 
 def user_to_public(user: UserRecord) -> PublicUser:
     return PublicUser(**user.model_dump(exclude={"passwordHash"}))
+
+def cookie_to_public(cookie: Cookie) -> PublicCookie:
+    return PublicCookie(**cookie.model_dump(exclude={"value"}))
+
+def login_rate_limit_key(request: Request, email: str) -> str:
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    client_ip = forwarded_for.split(",", 1)[0].strip() if forwarded_for else ""
+    if not client_ip and request.client:
+        client_ip = request.client.host
+    return f"{client_ip or 'unknown'}:{email.lower()}"
+
+def assert_login_allowed(request: Request, email: str) -> None:
+    key = login_rate_limit_key(request, email)
+    now = time.time()
+    window_start = now - LOGIN_RATE_LIMIT_WINDOW_SECONDS
+    attempts = [item for item in login_failures.get(key, []) if item >= window_start]
+    login_failures[key] = attempts
+    if len(attempts) >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed login attempts. Please try again later.",
+            headers={"Retry-After": str(LOGIN_RATE_LIMIT_WINDOW_SECONDS)},
+        )
+
+def record_login_failure(request: Request, email: str) -> None:
+    key = login_rate_limit_key(request, email)
+    now = time.time()
+    window_start = now - LOGIN_RATE_LIMIT_WINDOW_SECONDS
+    attempts = [item for item in login_failures.get(key, []) if item >= window_start]
+    attempts.append(now)
+    login_failures[key] = attempts
+
+def clear_login_failures(request: Request, email: str) -> None:
+    login_failures.pop(login_rate_limit_key(request, email), None)
 
 def load_users() -> Dict[str, UserRecord]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -381,11 +579,28 @@ def load_users() -> Dict[str, UserRecord]:
 
     return {email.lower(): UserRecord(**data) for email, data in raw_users.items()}
 
+def atomic_write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_file = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    with temp_file.open("w", encoding="utf-8") as file:
+        json.dump(payload, file, ensure_ascii=False, indent=2)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temp_file, path)
+
+def quarantine_corrupt_json(path: Path, error: Exception) -> None:
+    if not path.exists():
+        return
+    quarantine_path = path.with_name(f"{path.name}.corrupt-{int(time.time())}-{secrets.token_hex(4)}")
+    try:
+        os.replace(path, quarantine_path)
+        logger.warning("Quarantined corrupt JSON file %s to %s: %s", path, quarantine_path, error)
+    except OSError as quarantine_error:
+        logger.error("Failed to quarantine corrupt JSON file %s: %s", path, quarantine_error)
+
 def save_users(users: Dict[str, UserRecord]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
     serialized = {email: jsonable_encoder(user) for email, user in users.items()}
-    with USERS_FILE.open("w", encoding="utf-8") as file:
-        json.dump(serialized, file, ensure_ascii=False, indent=2)
+    atomic_write_json(USERS_FILE, serialized)
 
 def load_credit_transactions() -> List[CreditTransaction]:
     return billing.load_credit_transactions(TRANSACTIONS_FILE)
@@ -433,40 +648,64 @@ def calculate_video_credit_cost(model: str, durations: List[int]) -> int:
     return billing.calculate_video_credit_cost(model, durations, normalize_jimeng_model)
 
 def recharge_user_credits(email: str, package_id: str) -> CreditTransaction:
-    users = load_users()
-    transaction = billing.apply_recharge(users, email, package_id, TRANSACTIONS_FILE)
-    save_users(users)
-    return transaction
+    with _data_lock:
+        users = load_users()
+        transaction = billing.apply_recharge(users, email, package_id, TRANSACTIONS_FILE)
+        save_users(users)
+        return transaction
 
 def charge_user_credits(email: str, amount: int, description: str, run_id: Optional[str] = None) -> CreditTransaction:
-    users = load_users()
-    transaction = billing.apply_debit(users, email, amount, description, TRANSACTIONS_FILE, run_id=run_id)
-    save_users(users)
-    return transaction
+    with _data_lock:
+        users = load_users()
+        transaction = billing.apply_debit(users, email, amount, description, TRANSACTIONS_FILE, run_id=run_id)
+        save_users(users)
+        return transaction
+
+
+def refund_user_credits(email: str, amount: int, description: str, run_id: str) -> CreditTransaction:
+    with _data_lock:
+        users = load_users()
+        transaction = billing.apply_refund(
+            users,
+            email,
+            amount,
+            description,
+            TRANSACTIONS_FILE,
+            run_id,
+        )
+        save_users(users)
+        return transaction
 
 def ensure_default_admin() -> None:
-    users = load_users()
-    if DEFAULT_ADMIN_EMAIL in users:
-        return
+    with _data_lock:
+        users = load_users()
+        if DEFAULT_ADMIN_EMAIL in users:
+            return
+        if not DEFAULT_ADMIN_PASSWORD:
+            message = "DREAMINA_ADMIN_PASSWORD must be set before creating the default admin user"
+            if IS_PRODUCTION:
+                raise RuntimeError(message)
+            logger.warning("%s. Skipping default admin creation in development.", message)
+            return
 
-    users[DEFAULT_ADMIN_EMAIL] = UserRecord(
-        id=f"user-{secrets.token_hex(8)}",
-        name="Dreamina 管理员",
-        email=DEFAULT_ADMIN_EMAIL,
-        passwordHash=hash_password(DEFAULT_ADMIN_PASSWORD),
-        role="admin",
-        status="active",
-        creditBalance=FIRST_REGISTER_BONUS_CREDITS,
-        createdAt=time.time(),
-    )
-    save_users(users)
-    append_credit_transaction(create_credit_transaction(
-        users[DEFAULT_ADMIN_EMAIL],
-        "bonus",
-        FIRST_REGISTER_BONUS_CREDITS,
-        FIRST_REGISTER_BONUS_CREDITS,
-        "首次注册赠送积分",
-    ))
+        users[DEFAULT_ADMIN_EMAIL] = UserRecord(
+            id=f"user-{secrets.token_hex(8)}",
+            name="Dreamina 管理员",
+            email=DEFAULT_ADMIN_EMAIL,
+            passwordHash=hash_password(DEFAULT_ADMIN_PASSWORD),
+            role="admin",
+            status="active",
+            creditBalance=FIRST_REGISTER_BONUS_CREDITS,
+            createdAt=time.time(),
+        )
+        save_users(users)
+        append_credit_transaction(create_credit_transaction(
+            users[DEFAULT_ADMIN_EMAIL],
+            "bonus",
+            FIRST_REGISTER_BONUS_CREDITS,
+            FIRST_REGISTER_BONUS_CREDITS,
+            "首次注册赠送积分",
+        ))
     logger.info("Default admin user created: %s", DEFAULT_ADMIN_EMAIL)
 
 def get_current_user(authorization: Optional[str] = Header(default=None)) -> UserRecord:
@@ -492,16 +731,19 @@ def load_agent_settings() -> AgentSettings:
     if not SETTINGS_FILE.exists():
         return AgentSettings(deepseekApiKey=os.getenv("DEEPSEEK_API_KEY"))
 
-    with SETTINGS_FILE.open("r", encoding="utf-8-sig") as file:
-        settings = AgentSettings(**json.load(file))
+    try:
+        with SETTINGS_FILE.open("r", encoding="utf-8-sig") as file:
+            settings = AgentSettings(**json.load(file))
+    except (OSError, json.JSONDecodeError, TypeError, ValidationError) as error:
+        quarantine_corrupt_json(SETTINGS_FILE, error)
+        return AgentSettings(deepseekApiKey=os.getenv("DEEPSEEK_API_KEY"))
+
     if not settings.deepseekApiKey:
         settings.deepseekApiKey = os.getenv("DEEPSEEK_API_KEY")
     return settings
 
 def save_agent_settings(settings: AgentSettings) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with SETTINGS_FILE.open("w", encoding="utf-8") as file:
-        json.dump(jsonable_encoder(settings), file, ensure_ascii=False, indent=2)
+    atomic_write_json(SETTINGS_FILE, jsonable_encoder(settings))
 
 def normalize_jimeng_model(model: str) -> str:
     normalized = (model or "").strip()
@@ -543,6 +785,80 @@ def get_scene_durations(payload: AgentCreatePayload) -> List[int]:
         durations[-1] = combined - durations[-2]
     return durations
 
+
+def clean_reference_label(name: str, index: int) -> str:
+    file_name = (name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    label = Path(file_name).stem.strip()
+    generic_labels = {"", "image", "img", "photo", "picture", "reference", "ref", "upload"}
+    if label.lower() in generic_labels or label.lower().startswith("ref-"):
+        return f"参考图人物{index}"
+    return label
+
+
+def build_reference_slots(
+    image_ids: List[str],
+    image_names: List[str],
+    image_roles: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    slots = []
+    for index, _ in enumerate(image_ids, start=1):
+        explicit_role = (image_roles[index - 1] if image_roles and index - 1 < len(image_roles) else "").strip()
+        raw_name = image_names[index - 1] if index - 1 < len(image_names) else ""
+        slot = f"@image_file_{index}"
+        label = explicit_role or clean_reference_label(raw_name, index)
+        slots.append({"index": index, "slot": slot, "label": label})
+    return slots
+
+
+def format_reference_slot_pairs(slots: List[Dict[str, Any]]) -> str:
+    return "、".join(f"{item['label']}{item['slot']}" for item in slots)
+
+
+def attach_reference_slots_to_known_labels(prompt: str, slots: List[Dict[str, Any]]) -> str:
+    updated = prompt
+    for item in sorted(slots, key=lambda entry: len(entry["label"]), reverse=True):
+        label = re.escape(str(item["label"]))
+        slot = re.escape(str(item["slot"]))
+        pattern = re.compile(rf"(?<![\w@])({label})(?!{slot})(?!@image_file_\d)(?![\w])")
+        updated = pattern.sub(rf"\1{item['slot']}", updated)
+    return updated
+
+
+def build_storyboard_reference_rule(payload: AgentCreatePayload) -> str:
+    slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
+    if not slots:
+        return "没有参考图片，需要完整描述人物的稳定视觉特征。"
+
+    slot_lines = "\n".join(
+        f"- {item['label']}：{item['slot']}（上传参考图 {item['index']}）"
+        for item in slots
+    )
+    examples = format_reference_slot_pairs(slots)
+    return f"""有参考图片，图片槽位如下：
+{slot_lines}
+角色引用硬性规则：
+1. 必须把每张参考图绑定到对应人物；优先使用用户填写的角色名，缺失时才使用文件名或“参考图人物1”“参考图人物2”等稳定称呼。
+2. 每一次写到人物姓名或角色称呼时，后面都必须立刻紧接对应图片槽位，格式如“{examples}”；姓名与 @image_file_N 之间不要加空格、括号或标点。
+3. 不要只在首次出现时标注，所有分镜、所有动作主语、对话归属和同一人物的再次出现都要重复标注。
+4. 不要出现没有 @image_file_N 的人物姓名；如果剧本里出现用户指定的新名字，也要为它选择最匹配的参考图并在每次出现时紧接同一个槽位。
+5. 不要对参考图人物进行任何衣物、服装、配饰上的描述。"""
+
+
+def confirmation_fingerprint(payload: AgentConfirmPayload) -> str:
+    canonical_payload = {
+        "candidateId": payload.candidateId,
+        "scenes": [
+            {
+                "title": scene.title.strip(),
+                "prompt": scene.prompt.strip(),
+                "duration": scene.duration,
+            }
+            for scene in payload.scenes
+        ],
+    }
+    serialized = json.dumps(canonical_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
 def fallback_candidates(payload: AgentCreatePayload, run_id: str) -> List[AgentStoryboardCandidate]:
     titles = [
         "开场氛围建立",
@@ -556,13 +872,14 @@ def fallback_candidates(payload: AgentCreatePayload, run_id: str) -> List[AgentS
         "尾声与回响",
     ]
     direction = "强调叙事清晰、镜头连续、动作可执行和情绪递进"
+    reference_slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
     scenes = []
     start = 0
     for scene_index, scene_duration in enumerate(get_scene_durations(payload)):
         end = start + scene_duration
         reference_note = (
-            "使用上传参考图保持人物一致，不描述人物衣物服装。"
-            if payload.imageIds
+            f"使用上传参考图保持人物一致。每次出现人物姓名或称呼时，后面必须立刻紧接图片槽位，例如{format_reference_slot_pairs(reference_slots)}。不要描述人物衣物服装。"
+            if reference_slots
             else "完整描述人物外观、环境和关键视觉特征。"
         )
         scenes.append(
@@ -611,19 +928,14 @@ def extract_json_object(text: str) -> Dict[str, Any]:
 
 def build_storyboard_prompt(payload: AgentCreatePayload) -> str:
     scene_durations = get_scene_durations(payload)
-    reference_rule = (
-        "有参考图片。不要对人物进行任何衣物、服装、配饰上的描述；"
-        "只需用‘参考图中的人物’指代，并保持人物一致。"
-        if payload.imageIds
-        else "没有参考图片，需要完整描述人物的稳定视觉特征。"
-    )
+    reference_rule = build_storyboard_reference_rule(payload)
     return f"""【基础设定】
 我将使用即梦{payload.jimengModel}模型制作一个总长{payload.duration}秒的分段长视频，请你按照要求生成详细的提示词剧本，并可适当补充细节（人物对话、人物动作等，但必须包含我说的内容）。
 
 【画面分镜风格】
 使用{payload.style}式的分镜剧本，画幅为{payload.ratio}。{reference_rule}
 每一段分镜目标时长为{payload.segmentDuration}秒，本次各段实际时长依次为：{scene_durations}秒。
-需要考虑到视频生成模型无法看到上一段提示词，所以每一段之间应完全独立描述，重复写清人物、场景、时间、光线和必要的连续性信息。如有角色，则在剧本中跟随角色的动作或对话描述运镜。
+需要考虑到视频生成模型无法看到上一段提示词，所以每一段之间应完全独立描述，重复写清人物、场景、时间、光线和必要的连续性信息。如有角色，则在剧本中跟随角色的动作或对话描述运镜。prompt 字段必须可直接提交给即梦；如果有参考图片，prompt 字段内所有人物姓名或称呼都必须紧接对应 @image_file_N。
 
 【剧本描述】
 {payload.idea}
@@ -740,9 +1052,13 @@ async def plan_storyboard_candidate(
         )
 
     scenes = []
+    reference_slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
     start = 0
     for index, (scene, scene_duration) in enumerate(zip(raw_scenes, scene_durations)):
         end = start + scene_duration
+        scene_prompt = str(scene.get("prompt") or "").strip()
+        if reference_slots:
+            scene_prompt = attach_reference_slots_to_known_labels(scene_prompt, reference_slots)
         scenes.append(
             AgentRunScene(
                 id=f"{run_id}-c1-scene-{index + 1}",
@@ -750,7 +1066,7 @@ async def plan_storyboard_candidate(
                 time=f"{format_time(start)} - {format_time(end)}",
                 title=str(scene.get("title") or f"分镜 {index + 1}"),
                 duration=scene_duration,
-                prompt=str(scene.get("prompt") or "").strip(),
+                prompt=scene_prompt,
             )
         )
         start = end
@@ -792,6 +1108,8 @@ def sync_run_from_shots(run: AgentRun) -> AgentRun:
             scene.progress = shot.progress
             scene.videoUrl = shot.videoUrl
             scene.error = shot.error
+            scene.attempts = shot.attempts
+            scene.accountId = shot.accountId
         synced_scenes.append(scene)
 
     run.scenes = synced_scenes
@@ -835,6 +1153,7 @@ async def process_agent_run(run_id: str) -> None:
         ratio=run.ratio,
         jimengModel=run.jimengModel,
         imageNames=run.imageNames,
+        imageRoles=run.imageRoles,
         imageIds=run.imageIds,
     )
 
@@ -864,6 +1183,18 @@ async def process_agent_run(run_id: str) -> None:
         agent_runs[run_id] = run
         logger.exception("Agent run %s failed: %s", run_id, exc)
 
+
+async def execute_planning_task(task: GenerationTask, _: GenerationAccount) -> None:
+    await process_agent_run(task.run_id)
+
+
+planning_scheduler = GenerationScheduler(
+    accounts=[GenerationAccount(id="storyboard-planner", max_concurrency=PLANNING_CONCURRENCY)],
+    executor=execute_planning_task,
+    max_pending=PLANNING_MAX_PENDING,
+    max_attempts=1,
+)
+
 def get_run_reference_paths(run: AgentRun) -> List[Path]:
     paths = []
     for image_id in run.imageIds:
@@ -872,217 +1203,184 @@ def get_run_reference_paths(run: AgentRun) -> List[Path]:
             paths.append(Path(reference.path))
     return paths
 
-async def process_confirmed_run(run_id: str) -> None:
-    run = agent_runs.get(run_id)
-    if not run:
+def is_retryable_generation_error(exc: Exception) -> bool:
+    if not isinstance(exc, (JimengCliError, TimeoutError, httpx.TimeoutException, httpx.NetworkError)):
+        return False
+    message = str(exc).lower()
+    retryable_markers = (
+        "429",
+        "rate limit",
+        "too many",
+        "timeout",
+        "timed out",
+        "temporarily",
+        "connection",
+        "502",
+        "503",
+        "504",
+        "并发",
+        "超时",
+    )
+    return any(marker in message for marker in retryable_markers)
+
+
+def maybe_refund_failed_run(run: AgentRun) -> None:
+    if run.status != "failed" or not run.creditChargedAt or run.creditRefundedAt or run.creditCost <= 0:
+        return
+    refund_user_credits(
+        run.userEmail,
+        run.creditCost,
+        f"视频生成失败自动退回：{run.id}",
+        run.id,
+    )
+    run.creditRefund = run.creditCost
+    run.creditRefundedAt = time.time()
+    run.updatedAt = time.time()
+    agent_runs[run.id] = run
+
+
+async def execute_generation_task(task: GenerationTask, account: GenerationAccount) -> None:
+    run = agent_runs.get(task.run_id)
+    shot = shots_db.get(task.scene_id)
+    if not run or not shot:
+        raise RuntimeError(f"Generation task state is missing: {task.run_id}/{task.scene_id}")
+    if shot.status == "completed":
         return
 
-    try:
-        settings = load_agent_settings()
-        reference_paths = get_run_reference_paths(run)
-        run.status = "generating"
-        run.stage = "jimeng_dispatch"
-        run.progress = 20
-        run.error = None
-        run.updatedAt = time.time()
+    scene = next((item for item in run.scenes if item.id == task.scene_id), None)
+    if not scene:
+        raise RuntimeError(f"Scene is missing from Agent run: {task.scene_id}")
 
-        for scene in run.scenes:
-            shots_db[scene.id] = Shot(
-                id=scene.id,
-                prompt=scene.prompt,
-                duration=scene.duration,
-                engine="jimeng",
-                status="waiting",
-                progress=0,
-                caption=f"{scene.title} / {run.ratio}",
+    settings = load_agent_settings()
+    reference_paths = get_run_reference_paths(run)
+    shot.status = "generating"
+    shot.progress = 5
+    shot.error = None
+    shot.attempts = task.attempt
+    shot.accountId = account.id
+    run.status = "generating"
+    run.stage = "jimeng_generating"
+    run.error = None
+    run.updatedAt = time.time()
+    sync_run_from_shots(run)
+
+    if settings.jimengMode == "mock":
+        await simulate_mock_video_generation(
+            shot.id,
+            shots_db=shots_db,
+            mock_videos=MOCK_VIDEOS,
+            step_seconds=MOCK_GENERATION_STEP_SECONDS,
+            error_rate=MOCK_GENERATION_ERROR_RATE,
+            logger=logger,
+        )
+        if shot.status != "completed":
+            raise JimengCliError(shot.error or "Mock video generation failed")
+    elif settings.jimengMode == "cli":
+        reference_instruction = ""
+        if reference_paths:
+            slots = build_reference_slots(
+                run.imageIds[: len(reference_paths)],
+                run.imageNames,
+                run.imageRoles,
             )
-        agent_runs[run_id] = run
+            slot_pairs = format_reference_slot_pairs(slots)
+            reference_instruction = (
+                f"使用参考图片 {slot_pairs} 保持角色与场景一致。"
+                "每次出现人物姓名或角色称呼时，后面必须立刻紧接对应 @image_file_N。"
+            )
+        result = await generate_video(
+            prompt=f"{reference_instruction}{scene.prompt}",
+            duration=scene.duration,
+            ratio=run.ratio,
+            model=run.jimengModel or settings.jimengModel,
+            region=settings.jimengRegion,
+            output_dir=OUTPUTS_DIR / run.id / scene.id,
+            reference_paths=reference_paths,
+            public_root=OUTPUTS_DIR,
+            public_url_prefix="/api/outputs",
+            cli_backend=account.backend,
+            command_override=account.command,
+            env_overrides=account.env,
+        )
+        shot.videoUrl = result.video_url
+        shot.progress = 100
+        shot.status = "completed"
+    else:
+        raise RuntimeError(f"不支持的即梦接入模式：{settings.jimengMode}")
 
-        for scene in run.scenes:
-            shot = shots_db[scene.id]
-            shot.status = "generating"
-            shot.progress = 5
-            run.stage = "jimeng_generating"
-            run.updatedAt = time.time()
-            sync_run_from_shots(run)
+    sync_run_from_shots(run)
+    logger.info(
+        "Jimeng scene %s completed on account %s (attempt %s).",
+        scene.id,
+        account.id,
+        task.attempt,
+    )
 
-            try:
-                if settings.jimengMode == "mock":
-                    await simulate_video_generation(scene.id, None)
-                elif settings.jimengMode == "cli":
-                    reference_instruction = ""
-                    if reference_paths:
-                        slots = "、".join(f"@image_file_{index}" for index in range(1, len(reference_paths) + 1))
-                        reference_instruction = f"使用参考图片 {slots} 保持角色与场景一致。"
-                    result = await generate_video(
-                        prompt=f"{reference_instruction}{scene.prompt}",
-                        duration=scene.duration,
-                        ratio=run.ratio,
-                        model=run.jimengModel or settings.jimengModel,
-                        region=settings.jimengRegion,
-                        output_dir=OUTPUTS_DIR / run.id / scene.id,
-                        reference_paths=reference_paths,
-                        public_root=OUTPUTS_DIR,
-                        public_url_prefix="/api/outputs",
-                    )
-                    shot.videoUrl = result.video_url
-                    shot.progress = 100
-                    shot.status = "completed"
-                else:
-                    raise RuntimeError(f"不支持的即梦接入模式：{settings.jimengMode}")
-            except (JimengCliError, RuntimeError) as exc:
-                shot.status = "failed"
-                shot.progress = 0
-                shot.error = str(exc)
-                logger.exception("Jimeng scene %s failed: %s", scene.id, exc)
 
-            sync_run_from_shots(run)
+async def handle_generation_failure(
+    task: GenerationTask,
+    account: GenerationAccount,
+    exc: Exception,
+    will_retry: bool,
+) -> None:
+    run = agent_runs.get(task.run_id)
+    shot = shots_db.get(task.scene_id)
+    if not run or not shot:
+        return
+    shot.progress = 0
+    shot.attempts = task.attempt
+    shot.accountId = account.id
+    shot.error = str(exc)
+    if will_retry:
+        shot.status = "waiting"
+        run.status = "generating"
+        run.stage = "jimeng_retrying"
+    else:
+        shot.status = "failed"
+    run.updatedAt = time.time()
+    sync_run_from_shots(run)
+    maybe_refund_failed_run(run)
+    logger.warning(
+        "Jimeng scene %s failed on account %s (attempt %s, retry=%s): %s",
+        task.scene_id,
+        account.id,
+        task.attempt,
+        will_retry,
+        exc,
+    )
 
-        sync_run_from_shots(run)
-        logger.info("Agent run %s finished sequential Jimeng generation.", run_id)
-    except Exception as exc:
-        run.status = "failed"
-        run.stage = "failed"
-        run.error = str(exc)
-        run.updatedAt = time.time()
-        agent_runs[run_id] = run
-        logger.exception("Confirmed Agent run %s failed: %s", run_id, exc)
 
-# ==========================================
-# Background Generation Worker
-# ==========================================
-
-async def simulate_video_generation(shot_id: str, cookie_id: Optional[str]):
-    """
-    Simulates the background video generation process, calling Douyin Jimeng API.
-    Increments progress and marks success/failure depending on configuration.
-    """
-    try:
-        shot = shots_db.get(shot_id)
-        if not shot:
-            return
-
-        shot.status = "generating"
-        shot.progress = 0
-        shot.error = None
-        
-        total_steps = 10
-        delay_per_step = max(MOCK_GENERATION_STEP_SECONDS, 0.01)
-
-        # Simulate rendering progress
-        for i in range(1, total_steps + 1):
-            await asyncio.sleep(delay_per_step)
-            shot.progress = int((i / total_steps) * 100)
-            logger.info(f"Shot {shot_id} progress: {shot.progress}%")
-
-        # Determine success/failure based on mock error rates
-        error_rate = min(max(MOCK_GENERATION_ERROR_RATE, 0), 1)
-        is_success = random.random() > error_rate
-
-        if is_success:
-            shot.status = "completed"
-            shot.videoUrl = random.choice(MOCK_VIDEOS)
-            shot.caption = shot.prompt.split(",")[-1].strip() if shot.prompt else "时光咖啡馆..."
-            logger.info(f"Shot {shot_id} generated successfully. URL: {shot.videoUrl}")
-            
-            # Reset cookie fail count on success
-            if cookie_id and cookie_id in cookie_pool:
-                cookie_pool[cookie_id].failCount = 0
-        else:
-            shot.status = "failed"
-            shot.progress = 0
-            
-            # Simulated error messages
-            errors = {
-                "jimeng": "即梦API并发超限，请稍后重试 (Concurrency Limit Exceeded)",
-                "kling": "可灵上游服务器排队溢出，请求被自动熔断 (Queue Overflow)",
-                "hunyuan": "CUDA Out of Memory: GPU VRAM Allocation Error"
-            }
-            shot.error = errors.get(shot.engine, "未知的网关上游响应异常")
-            logger.error(f"Shot {shot_id} failed: {shot.error}")
-
-            # Update cookie fail count
-            if cookie_id and cookie_id in cookie_pool:
-                c = cookie_pool[cookie_id]
-                c.failCount += 1
-                if c.failCount >= 3:
-                    c.status = "expired"
-                    logger.warning(f"Cookie [{c.alias}] has failed 3 times and is now marked EXPIRED.")
-
-    except Exception as e:
-        logger.error(f"Unexpected error in background generation: {e}")
-        if shot_id in shots_db:
-            shots_db[shot_id].status = "failed"
-            shots_db[shot_id].error = str(e)
-    finally:
-        # Release the active task counter from the cookie
-        if cookie_id and cookie_id in cookie_pool:
-            cookie_pool[cookie_id].activeTasks = max(0, cookie_pool[cookie_id].activeTasks - 1)
-
-async def queue_worker():
-    """
-    Asynchronous queue worker that continuously pulls tasks and routes them
-    using healthy cookies from the cookie pool.
-    """
-    logger.info("Background queue worker started.")
-    while True:
-        try:
-            shot_id = await task_queue.get()
-            logger.info(f"Pulled shot {shot_id} from queue.")
-
-            shot = shots_db.get(shot_id)
-            if not shot:
-                task_queue.task_done()
-                continue
-
-            # Assign cookie if engine is Jimeng
-            assigned_cookie_id = None
-            if shot.engine == "jimeng":
-                while True:
-                    active_cookies = [c for c in cookie_pool.values() if c.status == "active"]
-                    available_cookies = [c for c in active_cookies if c.activeTasks < 2]
-
-                    if available_cookies:
-                        break
-
-                    if not active_cookies:
-                        shot.status = "failed"
-                        shot.error = "逆向网关异常：即梦 Cookie 账号池无可用节点 (账号已失效)"
-                        logger.warning(f"Failed to schedule shot {shot_id}: No healthy cookies available.")
-                        task_queue.task_done()
-                        break
-
-                    logger.info(f"All Jimeng cookies are busy. Waiting to schedule shot {shot_id}.")
-                    await asyncio.sleep(1)
-
-                if shot.status == "failed":
-                    continue
-                
-                # Pick the cookie with lowest current active load
-                chosen_cookie = min(available_cookies, key=lambda c: c.activeTasks)
-                chosen_cookie.activeTasks += 1
-                assigned_cookie_id = chosen_cookie.id
-                logger.info(f"Assigned Cookie [{chosen_cookie.alias}] to Shot {shot_id}")
-
-            # Start video generation as a non-blocking background asyncio task
-            asyncio.create_task(simulate_video_generation(shot_id, assigned_cookie_id))
-            task_queue.task_done()
-            
-        except asyncio.CancelledError:
-            break
-        except Exception as e:
-            logger.error(f"Error in queue worker: {e}")
-            await asyncio.sleep(1)
+generation_scheduler = GenerationScheduler(
+    accounts=load_generation_accounts(),
+    executor=execute_generation_task,
+    failure_handler=handle_generation_failure,
+    retry_predicate=is_retryable_generation_error,
+    max_pending=GENERATION_MAX_PENDING,
+    max_attempts=GENERATION_MAX_ATTEMPTS,
+    retry_base_seconds=GENERATION_RETRY_BASE_SECONDS,
+)
 
 @app.on_event("startup")
 async def startup_event():
     ensure_default_admin()
-    # Start background task queue worker
-    worker_task = asyncio.create_task(queue_worker())
-    active_workers.append(worker_task)
+    await planning_scheduler.start()
+    await generation_scheduler.start()
+    if ENABLE_LEGACY_MOCK_WORKER:
+        worker_task = asyncio.create_task(legacy_queue_worker(
+            task_queue=task_queue,
+            shots_db=shots_db,
+            cookie_pool=cookie_pool,
+            mock_videos=MOCK_VIDEOS,
+            step_seconds=MOCK_GENERATION_STEP_SECONDS,
+            error_rate=MOCK_GENERATION_ERROR_RATE,
+            logger=logger,
+        ))
+        active_workers.append(worker_task)
 
 @app.on_event("shutdown")
 async def shutdown_event():
+    await planning_scheduler.stop()
+    await generation_scheduler.stop()
     for w in active_workers:
         w.cancel()
     await asyncio.gather(*active_workers, return_exceptions=True)
@@ -1103,55 +1401,65 @@ def register_user(payload: RegisterPayload):
     if len(payload.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
-    users = load_users()
-    if email in users:
-        raise HTTPException(status_code=400, detail="Email is already registered")
+    with _data_lock:
+        users = load_users()
+        if email in users:
+            raise HTTPException(status_code=400, detail="Email is already registered")
 
-    user = UserRecord(
-        id=f"user-{secrets.token_hex(8)}",
-        name=name,
-        email=email,
-        passwordHash=hash_password(payload.password),
-        role="user",
-        status="active",
-        creditBalance=FIRST_REGISTER_BONUS_CREDITS,
-        createdAt=time.time(),
-        lastLoginAt=time.time(),
-        loginCount=1,
-    )
-    users[email] = user
-    save_users(users)
-    append_credit_transaction(create_credit_transaction(
-        user,
-        "bonus",
-        FIRST_REGISTER_BONUS_CREDITS,
-        user.creditBalance,
-        "首次注册赠送积分",
-    ))
+        user = UserRecord(
+            id=f"user-{secrets.token_hex(8)}",
+            name=name,
+            email=email,
+            passwordHash=hash_password(payload.password),
+            role="user",
+            status="active",
+            creditBalance=FIRST_REGISTER_BONUS_CREDITS,
+            createdAt=time.time(),
+            lastLoginAt=time.time(),
+            loginCount=1,
+        )
+        users[email] = user
+        save_users(users)
+        append_credit_transaction(create_credit_transaction(
+            user,
+            "bonus",
+            FIRST_REGISTER_BONUS_CREDITS,
+            user.creditBalance,
+            "首次注册赠送积分",
+        ))
 
     return AuthResponse(token=create_auth_token(email), user=user_to_public(user))
 
 @app.post("/auth/login", response_model=AuthResponse)
-def login_user(payload: AuthPayload):
+def login_user(payload: AuthPayload, request: Request):
     email = payload.email.strip().lower()
-    users = load_users()
-    user = users.get(email)
+    assert_login_allowed(request, email)
+    with _data_lock:
+        users = load_users()
+        user = users.get(email)
 
-    if not user or not verify_password(payload.password, user.passwordHash):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
-    if user.status != "active":
-        raise HTTPException(status_code=403, detail="User has been disabled")
+        if not user or not verify_password(payload.password, user.passwordHash):
+            record_login_failure(request, email)
+            raise HTTPException(status_code=401, detail="Invalid email or password")
+        if user.status != "active":
+            record_login_failure(request, email)
+            raise HTTPException(status_code=403, detail="User has been disabled")
 
-    user.lastLoginAt = time.time()
-    user.loginCount += 1
-    users[email] = user
-    save_users(users)
+        user.lastLoginAt = time.time()
+        user.loginCount += 1
+        users[email] = user
+        save_users(users)
+        clear_login_failures(request, email)
 
     return AuthResponse(token=create_auth_token(email), user=user_to_public(user))
 
 @app.get("/auth/me", response_model=PublicUser)
 def get_me(current_user: UserRecord = Depends(get_current_user)):
     return user_to_public(current_user)
+
+@app.post("/auth/refresh", response_model=AuthResponse)
+def refresh_auth(current_user: UserRecord = Depends(get_current_user)):
+    return AuthResponse(token=create_auth_token(current_user.email), user=user_to_public(current_user))
 
 @app.get("/billing/me", response_model=BillingOverview)
 def get_billing_overview(current_user: UserRecord = Depends(get_current_user)):
@@ -1174,6 +1482,8 @@ def get_users(_: UserRecord = Depends(require_admin)):
 
 @app.get("/admin/stats")
 def get_admin_stats(_: UserRecord = Depends(require_admin)):
+    scheduler_status = generation_scheduler.snapshot()
+    planning_status = planning_scheduler.snapshot()
     users = list(load_users().values())
     transactions = load_credit_transactions()
     active_users = [user for user in users if user.status == "active"]
@@ -1190,7 +1500,12 @@ def get_admin_stats(_: UserRecord = Depends(require_admin)):
         "recentLogins": len(recent_logins),
         "adminUsers": len([user for user in users if user.role == "admin"]),
         "generatedShots": len(shots_db),
-        "queueSize": task_queue.qsize(),
+        "queueSize": scheduler_status["pending"] + planning_status["pending"],
+        "generationQueueSize": scheduler_status["pending"],
+        "planningQueueSize": planning_status["pending"],
+        "queueActive": scheduler_status["active"],
+        "queueConcurrency": scheduler_status["totalConcurrency"],
+        "legacyQueueSize": task_queue.qsize(),
         "agentRuns": len(agent_runs),
         "activeAgentRuns": len(active_agent_runs),
         "failedAgentRuns": len(failed_agent_runs),
@@ -1234,13 +1549,22 @@ def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(re
 @app.get("/admin/agent/status")
 def get_agent_status(_: UserRecord = Depends(require_admin)):
     settings = load_agent_settings()
+    scheduler_status = generation_scheduler.snapshot()
+    planning_status = planning_scheduler.snapshot()
     active_runs = [sync_run_from_shots(run) for run in agent_runs.values()]
     active_runs = sorted(active_runs, key=lambda item: item.updatedAt, reverse=True)
     return {
         "config": agent_settings_to_public(settings),
-        "queueSize": task_queue.qsize(),
-        "activeCookies": len([cookie for cookie in cookie_pool.values() if cookie.status == "active"]),
-        "busyCookies": len([cookie for cookie in cookie_pool.values() if cookie.activeTasks > 0]),
+        "queueSize": scheduler_status["pending"] + planning_status["pending"],
+        "planningQueueSize": planning_status["pending"],
+        "queuedScenes": scheduler_status["queued"],
+        "activeScenes": scheduler_status["active"],
+        "generationScheduler": scheduler_status,
+        "planningScheduler": planning_status,
+        "activeCookies": scheduler_status["accountCount"],
+        "busyCookies": len([
+            account for account in scheduler_status["accounts"] if account["active"] > 0
+        ]),
         "runningRuns": len([
             run for run in active_runs
             if run.status in {"queued", "planning", "awaiting_confirmation", "generating"}
@@ -1288,8 +1612,8 @@ async def upload_agent_reference(
 @app.post("/agent/runs", response_model=AgentRun)
 async def create_agent_run(
     payload: AgentCreatePayload,
-    background_tasks: BackgroundTasks,
     current_user: UserRecord = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
     if not payload.idea.strip():
         raise HTTPException(status_code=400, detail="请先填写视频创意")
@@ -1300,38 +1624,71 @@ async def create_agent_run(
     ]
     if invalid_references:
         raise HTTPException(status_code=400, detail="存在无效或无权访问的参考图片")
+    if payload.imageIds:
+        if len(payload.imageRoles) != len(payload.imageIds):
+            raise HTTPException(status_code=400, detail="每张参考图片都需要填写对应角色名")
+        if any(not role.strip() for role in payload.imageRoles):
+            raise HTTPException(status_code=400, detail="每张参考图片都需要填写对应角色名")
     jimeng_model = normalize_jimeng_model(payload.jimengModel)
     estimated_credit_cost = calculate_video_credit_cost(jimeng_model, get_scene_durations(payload))
-
-    run_id = f"agent-{int(time.time() * 1000)}-{secrets.token_hex(4)}"
-    run = AgentRun(
-        id=run_id,
-        userId=current_user.id,
-        userEmail=current_user.email,
-        status="queued",
-        stage="queued",
-        progress=2,
-        idea=payload.idea.strip(),
-        duration=payload.duration,
-        segmentDuration=payload.segmentDuration,
-        style=payload.style,
-        ratio=payload.ratio,
-        jimengModel=jimeng_model,
-        estimatedCreditCost=estimated_credit_cost,
-        imageNames=payload.imageNames,
-        imageIds=payload.imageIds,
-        createdAt=time.time(),
-        updatedAt=time.time(),
+    normalized_idempotency_key = (idempotency_key or "").strip()
+    if len(normalized_idempotency_key) > 128:
+        raise HTTPException(status_code=400, detail="Idempotency-Key cannot exceed 128 characters")
+    scoped_idempotency_key = (
+        f"{current_user.id}:{normalized_idempotency_key}" if normalized_idempotency_key else None
     )
-    agent_runs[run_id] = run
-    background_tasks.add_task(process_agent_run, run_id)
-    return run
+    async with agent_submission_lock:
+        if scoped_idempotency_key:
+            existing_run_id = agent_run_idempotency.get(scoped_idempotency_key)
+            existing_run = agent_runs.get(existing_run_id) if existing_run_id else None
+            if existing_run:
+                return sync_run_from_shots(existing_run)
+
+        run_id = f"agent-{int(time.time() * 1000)}-{secrets.token_hex(4)}"
+        run = AgentRun(
+            id=run_id,
+            userId=current_user.id,
+            userEmail=current_user.email,
+            status="queued",
+            stage="queued",
+            progress=2,
+            idea=payload.idea.strip(),
+            duration=payload.duration,
+            segmentDuration=payload.segmentDuration,
+            style=payload.style,
+            ratio=payload.ratio,
+            jimengModel=jimeng_model,
+            estimatedCreditCost=estimated_credit_cost,
+            imageNames=payload.imageNames,
+            imageRoles=payload.imageRoles,
+            imageIds=payload.imageIds,
+            idempotencyKey=normalized_idempotency_key or None,
+            createdAt=time.time(),
+            updatedAt=time.time(),
+        )
+
+        def commit_agent_run() -> None:
+            agent_runs[run_id] = run
+            if scoped_idempotency_key:
+                agent_run_idempotency[scoped_idempotency_key] = run_id
+
+        try:
+            await planning_scheduler.submit_many(
+                [GenerationTask(run_id=run_id, scene_id="storyboard")],
+                before_enqueue=commit_agent_run,
+            )
+        except QueueCapacityError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="分镜规划队列已满，请稍后重试",
+                headers={"Retry-After": "5"},
+            ) from exc
+        return run
 
 @app.post("/agent/runs/{run_id}/confirm", response_model=AgentRun)
 async def confirm_agent_run(
     run_id: str,
     payload: AgentConfirmPayload,
-    background_tasks: BackgroundTasks,
     current_user: UserRecord = Depends(get_current_user),
 ):
     run = agent_runs.get(run_id)
@@ -1339,7 +1696,10 @@ async def confirm_agent_run(
         raise HTTPException(status_code=404, detail="Agent run not found")
     if current_user.role != "admin" and run.userId != current_user.id:
         raise HTTPException(status_code=403, detail="You cannot edit this Agent run")
+    request_fingerprint = confirmation_fingerprint(payload)
     if run.status != "awaiting_confirmation":
+        if run.confirmationFingerprint == request_fingerprint:
+            return sync_run_from_shots(run)
         raise HTTPException(status_code=409, detail="当前任务不在分镜确认阶段")
     if payload.candidateId not in {candidate.id for candidate in run.candidates}:
         raise HTTPException(status_code=400, detail="候选剧本不存在")
@@ -1363,24 +1723,52 @@ async def confirm_agent_run(
         start = end
 
     credit_cost = calculate_video_credit_cost(run.jimengModel, [scene.duration for scene in payload.scenes])
-    charge_user_credits(
-        run.userEmail,
-        credit_cost,
-        f"视频生成扣费：{run.duration} 秒 / {len(confirmed_scenes)} 段 / {run.jimengModel}",
-        run_id=run.id,
-    )
+    generation_tasks = [
+        GenerationTask(run_id=run.id, scene_id=scene.id)
+        for scene in confirmed_scenes
+    ]
 
-    run.selectedCandidateId = payload.candidateId
-    run.scenes = confirmed_scenes
-    run.estimatedCreditCost = credit_cost
-    run.creditCost = credit_cost
-    run.creditChargedAt = time.time()
-    run.status = "queued"
-    run.stage = "jimeng_dispatch"
-    run.progress = 20
-    run.updatedAt = time.time()
-    agent_runs[run.id] = run
-    background_tasks.add_task(process_confirmed_run, run.id)
+    def commit_confirmed_run() -> None:
+        charge_user_credits(
+            run.userEmail,
+            credit_cost,
+            f"视频生成扣费：{run.duration} 秒 / {len(confirmed_scenes)} 段 / {run.jimengModel}",
+            run_id=run.id,
+        )
+        run.selectedCandidateId = payload.candidateId
+        run.confirmationFingerprint = request_fingerprint
+        run.scenes = confirmed_scenes
+        run.estimatedCreditCost = credit_cost
+        run.creditCost = credit_cost
+        run.creditChargedAt = time.time()
+        run.status = "queued"
+        run.stage = "jimeng_queued"
+        run.progress = 20
+        run.error = None
+        run.updatedAt = time.time()
+        for scene in confirmed_scenes:
+            shots_db[scene.id] = Shot(
+                id=scene.id,
+                prompt=scene.prompt,
+                duration=scene.duration,
+                engine="jimeng",
+                status="waiting",
+                progress=0,
+                caption=f"{scene.title} / {run.ratio}",
+            )
+        agent_runs[run.id] = run
+
+    try:
+        await generation_scheduler.submit_many(
+            generation_tasks,
+            before_enqueue=commit_confirmed_run,
+        )
+    except QueueCapacityError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="视频生成队列已满，请稍后重试",
+            headers={"Retry-After": "10"},
+        ) from exc
     return run
 
 @app.get("/agent/runs/{run_id}", response_model=AgentRun)
@@ -1395,45 +1783,52 @@ def get_agent_run(run_id: str, current_user: UserRecord = Depends(get_current_us
 @app.get("/health")
 def health_check():
     """Return hardware status and backend health information."""
+    scheduler_status = generation_scheduler.snapshot()
+    planning_status = planning_scheduler.snapshot()
     return {
         "status": "healthy",
         "cpu_usage_pct": round(random.uniform(5.0, 15.0), 1),
         "vram_allocated_gb": 0.0,
-        "concurrency_limit": 2,
-        "queue_size": task_queue.qsize(),
+        "concurrency_limit": scheduler_status["totalConcurrency"],
+        "queue_size": scheduler_status["pending"] + planning_status["pending"],
+        "planning_queue_size": planning_status["pending"],
+        "active_generations": scheduler_status["active"],
+        "generation_scheduler": scheduler_status,
+        "planning_scheduler": planning_status,
+        "legacy_queue_size": task_queue.qsize(),
         "timestamp": time.time(),
         "jimeng_cli": cli_public_status(),
     }
 
 # --- Cookie Pool CRUD ---
 
-@app.get("/cookies", response_model=List[Cookie])
-def get_all_cookies():
-    return list(cookie_pool.values())
+@app.get("/cookies", response_model=List[PublicCookie])
+def get_all_cookies(_: UserRecord = Depends(require_admin)):
+    return [cookie_to_public(cookie) for cookie in cookie_pool.values()]
 
-@app.post("/cookies", response_model=Cookie)
-def add_cookie(cookie: Cookie):
+@app.post("/cookies", response_model=PublicCookie)
+def add_cookie(cookie: Cookie, _: UserRecord = Depends(require_admin)):
     if cookie.id in cookie_pool:
         raise HTTPException(status_code=400, detail="Cookie ID already exists")
     cookie_pool[cookie.id] = cookie
-    return cookie
+    return cookie_to_public(cookie)
 
-@app.put("/cookies/{cookie_id}", response_model=Cookie)
-def update_cookie(cookie_id: str, updates: Cookie):
+@app.put("/cookies/{cookie_id}", response_model=PublicCookie)
+def update_cookie(cookie_id: str, updates: Cookie, _: UserRecord = Depends(require_admin)):
     if cookie_id not in cookie_pool:
         raise HTTPException(status_code=404, detail="Cookie not found")
     cookie_pool[cookie_id] = updates
-    return updates
+    return cookie_to_public(updates)
 
 @app.delete("/cookies/{cookie_id}")
-def delete_cookie(cookie_id: str):
+def delete_cookie(cookie_id: str, _: UserRecord = Depends(require_admin)):
     if cookie_id not in cookie_pool:
         raise HTTPException(status_code=404, detail="Cookie not found")
     del cookie_pool[cookie_id]
     return {"message": f"Cookie {cookie_id} successfully deleted"}
 
 @app.post("/cookies/{cookie_id}/validate")
-async def validate_cookie(cookie_id: str):
+async def validate_cookie(cookie_id: str, _: UserRecord = Depends(require_admin)):
     if cookie_id not in cookie_pool:
         raise HTTPException(status_code=404, detail="Cookie not found")
     
@@ -1447,17 +1842,24 @@ async def validate_cookie(cookie_id: str):
 # --- Storyboard & Task Dispatch ---
 
 @app.get("/shots", response_model=List[Shot])
-def get_all_shots():
+def get_all_shots(_: UserRecord = Depends(require_admin)):
     return list(shots_db.values())
 
 @app.post("/shots", response_model=Shot)
-def upsert_shot(shot: Shot):
+def upsert_shot(shot: Shot, _: UserRecord = Depends(require_admin)):
     shots_db[shot.id] = shot
     return shot
 
 @app.post("/generate/{shot_id}")
-async def queue_generation(shot_id: str, shot_payload: Optional[Shot] = None):
+async def queue_generation(
+    shot_id: str,
+    shot_payload: Optional[Shot] = None,
+    _: UserRecord = Depends(require_admin),
+):
     """Adds a shot to the asynchronous video generation queue."""
+    if not ENABLE_LEGACY_MOCK_WORKER:
+        raise HTTPException(status_code=410, detail="Legacy mock generation queue is disabled")
+
     if shot_payload:
         shots_db[shot_id] = shot_payload
     elif shot_id not in shots_db:
@@ -1472,7 +1874,7 @@ async def queue_generation(shot_id: str, shot_payload: Optional[Shot] = None):
     return {"status": "queued", "shot_id": shot_id, "queue_position": task_queue.qsize()}
 
 @app.post("/compile")
-async def compile_final_video(params: CompileParams):
+async def compile_final_video(params: CompileParams, _: UserRecord = Depends(require_admin)):
     """
     Mock endpoint representing the final ffmpeg mixing process.
     Mixes BGM audio, voice-overs, and stacks the completed video clips.
