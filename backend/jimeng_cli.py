@@ -76,8 +76,24 @@ def resolve_legacy_cli_command() -> Optional[list[str]]:
     return None
 
 
+def official_credentials_file() -> Path:
+    data_home = Path(
+        os.getenv("XDG_DATA_HOME", Path.home() / ".local" / "share")
+    ).expanduser()
+    return data_home / "dreamina" / "byted_cli_user_token.json"
+
+
 def cli_public_status() -> dict[str, Any]:
-    command = resolve_dreamina_command() or resolve_legacy_cli_command()
+    official_command = resolve_dreamina_command()
+    legacy_command = resolve_legacy_cli_command()
+    command = official_command or legacy_command
+    credentials_file = official_credentials_file()
+    try:
+        official_credentials_configured = (
+            credentials_file.is_file() and credentials_file.stat().st_size > 0
+        )
+    except OSError:
+        official_credentials_configured = False
     token_pool = Path(os.getenv("TOKEN_POOL_FILE", Path.home() / ".jimeng" / "token-pool.json"))
     token_count = 0
     if token_pool.is_file():
@@ -91,8 +107,9 @@ def cli_public_status() -> dict[str, Any]:
     return {
         "available": bool(command),
         "command": " ".join(command) if command else None,
-        "officialCliAvailable": bool(resolve_dreamina_command()),
-        "legacyCliAvailable": bool(resolve_legacy_cli_command()),
+        "officialCliAvailable": bool(official_command),
+        "officialCredentialsConfigured": official_credentials_configured,
+        "legacyCliAvailable": bool(legacy_command),
         "tokenPoolConfigured": token_count > 0,
         "tokenCount": token_count,
     }

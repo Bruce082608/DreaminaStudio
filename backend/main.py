@@ -2800,7 +2800,10 @@ def readiness_check():
     }
     generation_credentials_ready = (
         settings.jimengMode != "cli"
-        or bool(cli_status["officialCliAvailable"])
+        or (
+            bool(cli_status["officialCliAvailable"])
+            and bool(cli_status["officialCredentialsConfigured"])
+        )
         or bool(cli_status["tokenPoolConfigured"])
     )
     infrastructure_ready = all(checks.values())

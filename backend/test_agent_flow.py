@@ -947,7 +947,8 @@ Dreamina CLI
         await self.scheduler.start()
         cli_status = {
             "available": True,
-            "officialCliAvailable": False,
+            "officialCliAvailable": True,
+            "officialCredentialsConfigured": False,
             "legacyCliAvailable": True,
             "tokenPoolConfigured": False,
             "tokenCount": 0,

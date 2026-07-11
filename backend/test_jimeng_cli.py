@@ -9,6 +9,26 @@ from backend import jimeng_cli
 
 
 class JimengCliTest(unittest.IsolatedAsyncioTestCase):
+    async def test_cli_status_requires_persisted_official_credentials(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            data_home = Path(temp_dir) / "data-home"
+            with (
+                patch.dict(os.environ, {"XDG_DATA_HOME": str(data_home)}, clear=False),
+                patch.object(jimeng_cli, "resolve_dreamina_command", return_value=["dreamina"]),
+                patch.object(jimeng_cli, "resolve_legacy_cli_command", return_value=None),
+            ):
+                self.assertFalse(
+                    jimeng_cli.cli_public_status()["officialCredentialsConfigured"]
+                )
+
+                credentials_file = data_home / "dreamina" / "byted_cli_user_token.json"
+                credentials_file.parent.mkdir(parents=True)
+                credentials_file.write_text('{"configured":true}', encoding="utf-8")
+
+                self.assertTrue(
+                    jimeng_cli.cli_public_status()["officialCredentialsConfigured"]
+                )
+
     async def test_cli_process_uses_configured_writable_working_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             with patch.dict(os.environ, {"DREAMINA_CLI_WORKDIR": temp_dir}):
