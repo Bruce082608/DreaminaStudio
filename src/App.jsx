@@ -77,6 +77,8 @@ import {
 import { API_BASE_URL, apiRequest } from './utils/api';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import './App.css';
+import './styles/application.css';
+import './styles/workspace.css';
 
 function BrandLogo() {
   return <img className="brand-logo-image" src="/dreamina-logo-192.png" alt="" />;
@@ -505,7 +507,10 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                 onClick={() => switchAdminView(item.id)}
               >
                 <Icon size={17} />
-                <span>{item.label}</span>
+                <span>
+                  <strong>{item.label}</strong>
+                  <small>{item.description}</small>
+                </span>
               </button>
             );
           })}
@@ -1516,9 +1521,12 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
   return (
     <div className="workspace-shell">
       <header className="app-header">
-        <div className="brand-mark">
+        <div className="brand-mark workspace-brand">
           <BrandLogo />
-          <span>Dreamina Studio</span>
+          <span className="workspace-brand-copy">
+            <strong>Dreamina Studio</strong>
+            <small>AI VIDEO WORKSPACE</small>
+          </span>
         </div>
         <div className="header-actions">
           {auth?.user ? (
@@ -1527,21 +1535,18 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
               <span>{auth.user.name}</span>
             </div>
           ) : null}
-          <button className="icon-text-button" onClick={onShowIntro}>
+          <button className="icon-text-button" title="团队官网" onClick={onShowIntro}>
             <Sparkles size={16} />
             团队官网
           </button>
           {auth?.user?.role === 'admin' ? (
-            <button className="icon-text-button" onClick={onShowAdmin}>
+            <button className="icon-text-button" title="管理后台" onClick={onShowAdmin}>
               <Shield size={16} />
               管理后台
             </button>
           ) : null}
           <button className="icon-button" title="新建项目" onClick={resetWorkspace}>
             <Plus size={18} />
-          </button>
-          <button className="icon-button" title="设置">
-            <Settings2 size={18} />
           </button>
           <button className="icon-button" title="退出登录" onClick={onLogout}>
             <LogOut size={18} />
@@ -1576,179 +1581,203 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
         </aside>
 
         <section className="creation-panel">
-          <div className="section-heading">
-            <span>
-              <Clapperboard size={18} />
-              创作台
-            </span>
-            <small>{apiStatus}</small>
+          <div className="section-heading creation-heading">
+            <div className="creation-title-block">
+              <small>PROJECT / UNTITLED</small>
+              <h1>
+                <Clapperboard size={20} />
+                新建视频
+              </h1>
+            </div>
+            <small className="service-status">
+              <i />
+              {apiStatus}
+            </small>
           </div>
 
-          <label className="idea-composer">
-            <span>视频想法</span>
-            <textarea
-              value={idea}
-              onChange={(event) => setIdea(event.target.value)}
-              placeholder="描述你想制作的视频，可以很粗略。"
-              disabled={runLocked}
-            />
-          </label>
+          <div className="creation-compose-grid">
+            <section className="creation-brief-column" aria-label="创意简报">
+              <div className="workspace-panel-label">
+                <span>01</span>
+                <strong>创意简报</strong>
+              </div>
 
-          <div className="upload-strip">
-            <label className="upload-drop">
-              <input type="file" accept="image/*" multiple onChange={handleImageUpload} disabled={runLocked} />
-              <UploadCloud size={20} />
-              <span>上传参考图片</span>
-            </label>
-            <div className="image-preview-row">
-              {images.length === 0 ? (
-                <div className="empty-image-slot">
-                  <ImagePlus size={19} />
-                  <span>人物 / 场景 / 风格</span>
-                </div>
-              ) : (
-                images.map((image) => (
-                  <div className="reference-card" key={image.id}>
-                    <div className="reference-thumb">
-                      <img src={image.url} alt={image.name} />
-                      <button
-                        type="button"
-                        className="reference-remove-button"
-                        onClick={() => removeReferenceImage(image.id)}
-                        disabled={runLocked}
-                        title="移除参考图"
-                      >
-                        <Trash2 size={14} />
-                      </button>
+              <label className="idea-composer">
+                <span>视频想法</span>
+                <textarea
+                  value={idea}
+                  onChange={(event) => setIdea(event.target.value)}
+                  placeholder="描述故事、画面氛围、人物和镜头语言..."
+                  disabled={runLocked}
+                />
+              </label>
+
+              <div className="upload-strip">
+                <label className="upload-drop">
+                  <input type="file" accept="image/*" multiple onChange={handleImageUpload} disabled={runLocked} />
+                  <UploadCloud size={20} />
+                  <span>添加参考图</span>
+                </label>
+                <div className="image-preview-row">
+                  {images.length === 0 ? (
+                    <div className="empty-image-slot">
+                      <ImagePlus size={19} />
+                      <span>人物 / 场景 / 风格</span>
                     </div>
-                    <label className="reference-role-field">
-                      <span>角色名</span>
-                      <input
-                        type="text"
-                        value={image.roleName}
-                        onChange={(event) => updateImageRole(image.id, event.target.value)}
-                        placeholder="如：林夏"
-                        disabled={runLocked}
-                        maxLength={24}
-                      />
-                    </label>
+                  ) : (
+                    images.map((image) => (
+                      <div className="reference-card" key={image.id}>
+                        <div className="reference-thumb">
+                          <img src={image.url} alt={image.name} />
+                          <button
+                            type="button"
+                            className="reference-remove-button"
+                            onClick={() => removeReferenceImage(image.id)}
+                            disabled={runLocked}
+                            title="移除参考图"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                        <label className="reference-role-field">
+                          <span>角色名</span>
+                          <input
+                            type="text"
+                            value={image.roleName}
+                            onChange={(event) => updateImageRole(image.id, event.target.value)}
+                            placeholder="如：林夏"
+                            disabled={runLocked}
+                            maxLength={24}
+                          />
+                        </label>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+
+            <section className="creation-settings-column" aria-label="镜头设置">
+              <div className="workspace-panel-label">
+                <span>02</span>
+                <strong>镜头设置</strong>
+              </div>
+
+              <div className="control-group duration-control-group">
+                <div className="control-head">
+                  <Clock3 size={16} />
+                  <span>目标时长</span>
+                </div>
+                <div className="duration-slider-control">
+                  <div className="duration-slider-value">
+                    <strong>{selectedDuration?.label}</strong>
+                    <span>预计 {Math.ceil(duration / segmentDuration)} 段</span>
                   </div>
-                ))
-              )}
-            </div>
-          </div>
-
-          <CreditConsole
-            activeCreditCost={activeCreditCost}
-            balance={creditBalance}
-            billing={billing}
-            billingError={billingError}
-            hasEnoughCredits={hasEnoughCredits}
-            onRecharge={handleRecharge}
-            rechargingPackageId={rechargingPackageId}
-          />
-
-          <div className="control-group">
-            <div className="control-head">
-              <Clock3 size={16} />
-              <span>目标时长</span>
-            </div>
-            <div className="duration-slider-control">
-              <div className="duration-slider-value">
-                <strong>{selectedDuration?.label}</strong>
-                <span>预计 {Math.ceil(duration / segmentDuration)} 段</span>
-              </div>
-              <input
-                aria-label="目标时长"
-                type="range"
-                min="0"
-                max={durationOptions.length - 1}
-                step="1"
-                value={selectedDurationIndex}
-                onChange={(event) => setDuration(durationOptions[Number(event.target.value)].value)}
-                disabled={runLocked}
-              />
-              <div className="duration-slider-labels">
-                {durationOptions.map((option) => (
-                  <button
-                    className={duration === option.value ? 'selected' : ''}
-                    key={option.value}
-                    onClick={() => setDuration(option.value)}
+                  <input
+                    aria-label="目标时长"
+                    type="range"
+                    min="0"
+                    max={durationOptions.length - 1}
+                    step="1"
+                    value={selectedDurationIndex}
+                    onChange={(event) => setDuration(durationOptions[Number(event.target.value)].value)}
                     disabled={runLocked}
-                    type="button"
-                  >
-                    {option.label}
-                  </button>
-                ))}
+                  />
+                  <div className="duration-slider-labels">
+                    {durationOptions.map((option) => (
+                      <button
+                        className={duration === option.value ? 'selected' : ''}
+                        key={option.value}
+                        onClick={() => setDuration(option.value)}
+                        disabled={runLocked}
+                        type="button"
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
-            </div>
+
+              <div className="control-group segment-control-group">
+                <div className="control-head">
+                  <Scissors size={16} />
+                  <span>单段时长</span>
+                </div>
+                <div className="segmented-control segment-duration-control">
+                  {segmentDurationOptions.map((option) => {
+                    const exceedsLimit = Math.ceil(duration / option) > 40;
+                    return (
+                      <button
+                        className={segmentDuration === option ? 'selected' : ''}
+                        key={option}
+                        onClick={() => setSegmentDuration(option)}
+                        disabled={runLocked || exceedsLimit}
+                        title={exceedsLimit ? '该总时长最多支持 40 段，请选择更长的单段时长' : ''}
+                      >
+                        <strong>{option}秒</strong>
+                        <small>{Math.ceil(duration / option)}段</small>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="control-split visual-control-grid">
+                <div className="control-group">
+                  <div className="control-head">
+                    <GalleryVerticalEnd size={16} />
+                    <span>视觉风格</span>
+                  </div>
+                  <div className="segmented-control wrap">
+                    {styleOptions.map((option) => (
+                      <button
+                        className={style === option ? 'selected' : ''}
+                        key={option}
+                        onClick={() => setStyle(option)}
+                        disabled={runLocked}
+                      >
+                        {option}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="control-group">
+                  <div className="control-head">
+                    <Layers3 size={16} />
+                    <span>画幅</span>
+                  </div>
+                  <div className="segmented-control wrap">
+                    {ratioOptions.map((option) => (
+                      <button
+                        className={ratio === option ? 'selected' : ''}
+                        key={option}
+                        onClick={() => setRatio(option)}
+                        disabled={runLocked}
+                      >
+                        {option}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
           </div>
 
-          <div className="control-group">
-            <div className="control-head">
-              <Scissors size={16} />
-              <span>单段时长</span>
-            </div>
-            <div className="segmented-control segment-duration-control">
-              {segmentDurationOptions.map((option) => {
-                const exceedsLimit = Math.ceil(duration / option) > 40;
-                return (
-                  <button
-                    className={segmentDuration === option ? 'selected' : ''}
-                    key={option}
-                    onClick={() => setSegmentDuration(option)}
-                    disabled={runLocked || exceedsLimit}
-                    title={exceedsLimit ? '该总时长最多支持 40 段，请选择更长的单段时长' : ''}
-                  >
-                    <strong>{option}秒</strong>
-                    <small>{Math.ceil(duration / option)}段</small>
-                  </button>
-                );
-              })}
-            </div>
+          <div className="creation-billing-row">
+            <CreditConsole
+              activeCreditCost={activeCreditCost}
+              balance={creditBalance}
+              billing={billing}
+              billingError={billingError}
+              hasEnoughCredits={hasEnoughCredits}
+              onRecharge={handleRecharge}
+              rechargingPackageId={rechargingPackageId}
+            />
           </div>
 
-          <div className="control-split">
-            <div className="control-group">
-              <div className="control-head">
-                <GalleryVerticalEnd size={16} />
-                <span>视觉风格</span>
-              </div>
-              <div className="segmented-control wrap">
-                {styleOptions.map((option) => (
-                  <button
-                    className={style === option ? 'selected' : ''}
-                    key={option}
-                    onClick={() => setStyle(option)}
-                    disabled={runLocked}
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="control-group">
-              <div className="control-head">
-                <Layers3 size={16} />
-                <span>画幅</span>
-              </div>
-              <div className="segmented-control wrap">
-                {ratioOptions.map((option) => (
-                  <button
-                    className={ratio === option ? 'selected' : ''}
-                    key={option}
-                    onClick={() => setRatio(option)}
-                    disabled={runLocked}
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="control-group">
+          <div className="control-group model-control-group">
             <div className="control-head">
               <Zap size={16} />
               <span>生成模型</span>
@@ -1772,27 +1801,29 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
             </div>
           </div>
 
-          <div className="advanced-row">
-            <div>
-              <Lock size={15} />
-              <span>角色一致性强</span>
+          <div className="creation-action-row">
+            <div className="advanced-row">
+              <div>
+                <Lock size={15} />
+                <span>角色一致性</span>
+              </div>
+              <div>
+                <RefreshCw size={15} />
+                <span>自动转场</span>
+              </div>
+              <div>
+                <Bot size={15} />
+                <span>智能分镜</span>
+              </div>
             </div>
-            <div>
-              <RefreshCw size={15} />
-              <span>自动转场</span>
-            </div>
-            <div>
-              <Bot size={15} />
-              <span>智能分镜</span>
-            </div>
-          </div>
 
-          <button className="submit-button" onClick={handleSubmit} disabled={!idea.trim() || runLocked}>
-            {isGenerating ? <Loader2 className="spin" size={18} /> : <WandSparkles size={18} />}
-            {isGenerating
-              ? runStatus === 'generating' ? '即梦生成中' : '正在编写分镜'
-              : runStatus === 'awaiting_confirmation' ? '请先确认分镜' : '生成分镜剧本'}
-          </button>
+            <button className="submit-button" onClick={handleSubmit} disabled={!idea.trim() || runLocked}>
+              {isGenerating ? <Loader2 className="spin" size={18} /> : <WandSparkles size={18} />}
+              {isGenerating
+                ? runStatus === 'generating' ? '即梦生成中' : '正在编写分镜'
+                : runStatus === 'awaiting_confirmation' ? '请先确认分镜' : '生成分镜剧本'}
+            </button>
+          </div>
           {apiError ? (
             <div className="api-error">
               <AlertTriangle size={15} />
