@@ -143,6 +143,8 @@ sudo nginx -t
 - 在可信 CDN 或负载均衡器终止 TLS，并通过防火墙只允许该代理访问源站 `80`。边缘代理负责 HTTPS 跳转和 HSTS。
 - 使用真实域名在源站运行 ACME 客户端（例如 Certbot 的 Nginx 集成）签发证书，再由 ACME 客户端生成 `443` 配置和 HTTP 到 HTTPS 跳转。`/.well-known/acme-challenge/` 已预留到 `/var/www/certbot`。
 
+`dreamina_studio_tls.conf` 是 `dreaminastudio.xyz` 已签发 Certbot 证书后的生产模板。安装前必须确认其中证书路径真实存在，并始终先执行 `nginx -t`；首次签发证书前继续使用 HTTP 模板。
+
 如果前面还有代理，应只对该代理的固定 CIDR 配置 Nginx `set_real_ip_from`、`real_ip_header X-Forwarded-For` 和 `real_ip_recursive on`。当前反向代理会用解析后的 `$remote_addr` 覆盖发往应用的 `X-Forwarded-For`，不会把客户端伪造的链继续传给后端。不要在没有访问控制的公网源站上盲目信任任意转发头。
 
 ## 验证
