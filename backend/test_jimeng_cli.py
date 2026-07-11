@@ -1,3 +1,5 @@
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +9,20 @@ from backend import jimeng_cli
 
 
 class JimengCliTest(unittest.IsolatedAsyncioTestCase):
+    async def test_cli_process_uses_configured_writable_working_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.dict(os.environ, {"DREAMINA_CLI_WORKDIR": temp_dir}):
+                result = await jimeng_cli.run_cli_json(
+                    [
+                        sys.executable,
+                        "-c",
+                        "import json, os; print(json.dumps({'cwd': os.getcwd()}))",
+                    ],
+                    timeout_seconds=10,
+                )
+
+            self.assertEqual(Path(result["cwd"]).resolve(), Path(temp_dir).resolve())
+
     async def test_official_cli_downloads_successful_remote_result_for_compilation(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             output_dir = Path(temp_dir) / "scene"

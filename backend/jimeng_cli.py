@@ -244,6 +244,13 @@ def build_process_env(env_overrides: Optional[dict[str, str]] = None) -> dict[st
     return {**os.environ, **(env_overrides or {}), "NO_COLOR": "1"}
 
 
+def cli_working_directory() -> Path:
+    configured = os.getenv("DREAMINA_CLI_WORKDIR")
+    directory = Path(configured).expanduser() if configured else Path.home()
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory.resolve()
+
+
 async def run_cli_json(
     command: list[str],
     timeout_seconds: int = 120,
@@ -252,7 +259,7 @@ async def run_cli_json(
     creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     process = await asyncio.create_subprocess_exec(
         *command,
-        cwd=str(Path(__file__).resolve().parent.parent),
+        cwd=str(cli_working_directory()),
         env=build_process_env(env_overrides),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -606,7 +613,7 @@ async def generate_video(
     creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     process = await asyncio.create_subprocess_exec(
         *arguments,
-        cwd=str(Path(__file__).resolve().parent.parent),
+        cwd=str(cli_working_directory()),
         env=build_process_env(env_overrides),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

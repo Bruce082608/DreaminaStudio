@@ -14,6 +14,7 @@ services:
       HOME: /app/runtime-home
       XDG_CONFIG_HOME: /app/runtime-home/.config
       TOKEN_POOL_FILE: /app/runtime-home/.jimeng/token-pool.json
+      DREAMINA_CLI_WORKDIR: /app/runtime-home
       DREAMINA_DATA_DIR: /app/data
       DREAMINA_OUTPUTS_DIR: /app/outputs
       DREAMINA_DATABASE_URL: ${DREAMINA_DATABASE_URL:-}
