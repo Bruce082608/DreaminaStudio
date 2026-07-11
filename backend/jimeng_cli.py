@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import os
 import shutil
@@ -6,10 +7,21 @@ import subprocess
 from urllib.parse import quote
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 
 class JimengCliError(RuntimeError):
+    pass
+
+
+class JimengCliTaskPending(JimengCliError):
+    def __init__(self, submit_id: str, status: Optional[str] = None) -> None:
+        super().__init__("即梦任务仍在处理中；将继续查询同一任务")
+        self.submit_id = submit_id
+        self.status = status or "querying"
+
+
+class JimengCliSubmissionUncertain(JimengCliError):
     pass
 
 
@@ -17,6 +29,7 @@ class JimengCliError(RuntimeError):
 class JimengCliResult:
     video_url: str
     files: list[str]
+    submit_id: Optional[str] = None
 
 
 def resolve_dreamina_command() -> Optional[list[str]]:
@@ -156,6 +169,16 @@ def collect_files(value: Any) -> list[str]:
     if isinstance(value.get("files"), list):
         return [str(item) for item in value["files"] if isinstance(item, str)]
     return []
+
+
+def has_local_media(files: Iterable[str], output_dir: Path) -> bool:
+    for file_name in files:
+        file_path = Path(file_name).expanduser()
+        if not file_path.is_absolute():
+            file_path = output_dir / file_path
+        if file_path.is_file() and file_path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}:
+            return True
+    return False
 
 
 def find_submit_id(value: Any) -> Optional[str]:
@@ -336,6 +359,7 @@ async def generate_video_with_dreamina(
     timeout_seconds: int,
     command_override: Iterable[str] = (),
     env_overrides: Optional[dict[str, str]] = None,
+    on_submit: Optional[Callable[[str], Any]] = None,
 ) -> JimengCliResult:
     command = list(command_override) or resolve_dreamina_command()
     if not command:
@@ -361,7 +385,7 @@ async def generate_video_with_dreamina(
             "--model_version",
             model_version,
             "--poll",
-            str(timeout_seconds),
+            "0",
         ]
         for reference in references:
             arguments.extend(["--image", str(reference)])
@@ -380,36 +404,126 @@ async def generate_video_with_dreamina(
             "--model_version",
             model_version,
             "--poll",
-            str(timeout_seconds),
+            "0",
         ]
 
-    result = await run_cli_json(
-        arguments,
-        timeout_seconds=timeout_seconds + 60,
-        env_overrides=env_overrides,
-    )
-    submit_id = find_submit_id(result)
-    status = find_generation_status(result)
-    video_url = result_to_video_url(result, output_dir, public_root, public_url_prefix)
-    files = collect_files(result)
-
-    if submit_id and not video_url and status in {None, "success", "done", "completed"}:
-        query_result = await run_cli_json(
-            [*command, "query_result", f"--submit_id={submit_id}", "--download_dir", str(output_dir.resolve())],
-            timeout_seconds=180,
+    try:
+        result = await run_cli_json(
+            arguments,
+            timeout_seconds=min(max(timeout_seconds, 30), 120),
             env_overrides=env_overrides,
         )
-        video_url = result_to_video_url(query_result, output_dir, public_root, public_url_prefix)
-        files = collect_files(query_result) or files
-        result = query_result
+    except JimengCliError as exc:
+        if "命令超时" in str(exc):
+            raise JimengCliSubmissionUncertain(
+                "即梦提交响应不确定；为避免重复扣费，已停止自动重试"
+            ) from exc
+        raise
+
+    submit_id = find_submit_id(result)
+    if submit_id and on_submit:
+        callback_result = on_submit(submit_id)
+        if inspect.isawaitable(callback_result):
+            await callback_result
+    return await wait_for_dreamina_result(
+        command=command,
+        initial_result=result,
+        output_dir=output_dir,
+        public_root=public_root,
+        public_url_prefix=public_url_prefix,
+        timeout_seconds=timeout_seconds,
+        env_overrides=env_overrides,
+    )
+
+
+async def wait_for_dreamina_result(
+    *,
+    command: list[str],
+    initial_result: Any,
+    output_dir: Path,
+    public_root: Optional[Path],
+    public_url_prefix: str,
+    timeout_seconds: int,
+    env_overrides: Optional[dict[str, str]] = None,
+) -> JimengCliResult:
+    result = initial_result
+    deadline = asyncio.get_running_loop().time() + max(timeout_seconds, 1)
+    pending_statuses = {None, "pending", "processing", "querying", "running", "queued", "queueing"}
+    success_statuses = {"success", "done", "completed"}
+    queried_result = False
+    while True:
+        submit_id = find_submit_id(result)
         status = find_generation_status(result)
+        video_url = result_to_video_url(result, output_dir, public_root, public_url_prefix)
+        files = collect_files(result)
+        local_media_ready = has_local_media(files, output_dir)
+
+        if status in {"fail", "failed", "error"}:
+            break
+        if status in success_statuses and (
+            local_media_ready or not submit_id or (queried_result and bool(video_url))
+        ):
+            break
+        if status not in pending_statuses | success_statuses:
+            break
+        if not submit_id:
+            break
+
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise JimengCliTaskPending(submit_id, status)
+        if status in pending_statuses:
+            await asyncio.sleep(min(5, remaining))
+            remaining = deadline - asyncio.get_running_loop().time()
+        query_timeout = max(1, min(60, int(max(remaining, 1))))
+        try:
+            result = await run_cli_json(
+                [
+                    *command,
+                    "query_result",
+                    f"--submit_id={submit_id}",
+                    "--download_dir",
+                    str(output_dir.resolve()),
+                ],
+                timeout_seconds=query_timeout,
+                env_overrides=env_overrides,
+            )
+        except JimengCliError as exc:
+            if "命令超时" in str(exc):
+                raise JimengCliTaskPending(submit_id, status) from exc
+            raise
+        queried_result = True
 
     if status in {"fail", "failed", "error"}:
         raise JimengCliError(f"即梦 CLI 生成失败：{json.dumps(result, ensure_ascii=False)[:400]}")
     if not video_url:
         raise JimengCliError("即梦 CLI 已结束，但结果中没有视频地址或本地下载文件")
 
-    return JimengCliResult(video_url=video_url, files=files)
+    return JimengCliResult(video_url=video_url, files=files, submit_id=submit_id)
+
+
+async def resume_dreamina_video(
+    *,
+    submit_id: str,
+    output_dir: Path,
+    public_root: Optional[Path],
+    public_url_prefix: str = "/api/outputs",
+    timeout_seconds: int = 1800,
+    command_override: Iterable[str] = (),
+    env_overrides: Optional[dict[str, str]] = None,
+) -> JimengCliResult:
+    command = list(command_override) or resolve_dreamina_command()
+    if not command:
+        raise JimengCliTaskPending(submit_id, "cli_unavailable")
+    return await wait_for_dreamina_result(
+        command=command,
+        initial_result={"submit_id": submit_id, "gen_status": "querying"},
+        output_dir=output_dir,
+        public_root=public_root,
+        public_url_prefix=public_url_prefix,
+        timeout_seconds=timeout_seconds,
+        env_overrides=env_overrides,
+    )
 
 
 async def generate_video(
@@ -427,6 +541,7 @@ async def generate_video(
     cli_backend: str = "auto",
     command_override: Iterable[str] = (),
     env_overrides: Optional[dict[str, str]] = None,
+    on_submit: Optional[Callable[[str], Any]] = None,
 ) -> JimengCliResult:
     selected_backend = (cli_backend or "auto").strip().lower()
     configured_command = list(command_override)
@@ -446,6 +561,7 @@ async def generate_video(
             timeout_seconds=timeout_seconds,
             command_override=configured_command,
             env_overrides=env_overrides,
+            on_submit=on_submit,
         )
 
     if selected_backend not in {"auto", "legacy"}:

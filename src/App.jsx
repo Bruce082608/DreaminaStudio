@@ -110,6 +110,7 @@ const agentStageLabels = {
   jimeng_queued: '视频任务已进入账号池队列',
   jimeng_generating: '即梦 CLI 正在逐段生成',
   jimeng_retrying: '上游繁忙，正在自动重试',
+  assembling: '正在合成长视频',
   completed: '视频片段已全部返回',
   failed: '任务处理失败',
 };
@@ -124,6 +125,7 @@ const agentStageIndexes = {
   jimeng_queued: 3,
   jimeng_generating: 3,
   jimeng_retrying: 3,
+  assembling: 4,
   completed: 4,
 };
 
@@ -1220,12 +1222,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
     setBillingError('');
 
     try {
-      const nextBilling = await apiRequest('/billing/recharge', {
+      const rechargeResult = await apiRequest('/billing/recharge', {
         method: 'POST',
         authToken: auth?.token,
         body: JSON.stringify({ packageId }),
       });
-      setBilling(nextBilling);
+      setBilling(rechargeResult.billing || rechargeResult);
+      if (rechargeResult.request?.status === 'pending') {
+        setApiStatus(`充值申请已提交：${rechargeResult.request.id}`);
+      }
     } catch (error) {
       setBillingError(error.message);
     } finally {

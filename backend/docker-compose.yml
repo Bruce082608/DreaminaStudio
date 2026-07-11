@@ -1,12 +1,14 @@
 services:
   backend:
+    image: ${DREAMINA_BACKEND_IMAGE:-dreamina-studio-backend:latest}
     build:
       context: .
       dockerfile: Dockerfile
     container_name: dreamina_backend
     restart: unless-stopped
+    init: true
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${DREAMINA_BACKEND_PORT:-8000}:8000"
     environment:
       ENV: production
       HOME: /app/runtime-home
@@ -14,6 +16,8 @@ services:
       TOKEN_POOL_FILE: /app/runtime-home/.jimeng/token-pool.json
       DREAMINA_DATA_DIR: /app/data
       DREAMINA_OUTPUTS_DIR: /app/outputs
+      DREAMINA_DATABASE_URL: ${DREAMINA_DATABASE_URL:-}
+      DREAMINA_HEALTHCHECK_PATH: ${DREAMINA_HEALTHCHECK_PATH:-/health/ready}
       DREAMINA_AUTH_SECRET: ${DREAMINA_AUTH_SECRET:?Set DREAMINA_AUTH_SECRET in backend/.env}
       DREAMINA_ADMIN_EMAIL: ${DREAMINA_ADMIN_EMAIL:-admin@dreamina.local}
       DREAMINA_ADMIN_PASSWORD: ${DREAMINA_ADMIN_PASSWORD:?Set DREAMINA_ADMIN_PASSWORD in backend/.env}
@@ -21,22 +25,58 @@ services:
       DREAMINA_AUTH_TOKEN_TTL_SECONDS: ${DREAMINA_AUTH_TOKEN_TTL_SECONDS:-604800}
       DREAMINA_LOGIN_RATE_LIMIT_WINDOW_SECONDS: ${DREAMINA_LOGIN_RATE_LIMIT_WINDOW_SECONDS:-900}
       DREAMINA_LOGIN_RATE_LIMIT_MAX_ATTEMPTS: ${DREAMINA_LOGIN_RATE_LIMIT_MAX_ATTEMPTS:-5}
-      # A single official Dreamina CLI account starts with one safe generation slot.
+      DREAMINA_LOGIN_RATE_LIMIT_MAX_KEYS: ${DREAMINA_LOGIN_RATE_LIMIT_MAX_KEYS:-10000}
+      DREAMINA_REGISTER_RATE_LIMIT_WINDOW_SECONDS: ${DREAMINA_REGISTER_RATE_LIMIT_WINDOW_SECONDS:-3600}
+      DREAMINA_REGISTER_RATE_LIMIT_MAX_ATTEMPTS: ${DREAMINA_REGISTER_RATE_LIMIT_MAX_ATTEMPTS:-5}
+      # Safe because the service is loopback-only and Nginx overwrites X-Forwarded-For.
+      DREAMINA_TRUST_PROXY_HEADERS: ${DREAMINA_TRUST_PROXY_HEADERS:-true}
+      DREAMINA_ALLOW_PUBLIC_REGISTRATION: ${DREAMINA_ALLOW_PUBLIC_REGISTRATION:-false}
+      DREAMINA_ENABLE_SELF_SERVICE_RECHARGE: ${DREAMINA_ENABLE_SELF_SERVICE_RECHARGE:-false}
+      DREAMINA_ALLOW_DEGRADED_GENERATION_READINESS: ${DREAMINA_ALLOW_DEGRADED_GENERATION_READINESS:-false}
+      DREAMINA_OUTPUT_URL_TTL_SECONDS: ${DREAMINA_OUTPUT_URL_TTL_SECONDS:-3600}
+      DREAMINA_MAX_UPLOAD_BYTES: ${DREAMINA_MAX_UPLOAD_BYTES:-10485760}
+      DREAMINA_MAX_UPLOADS_PER_USER: ${DREAMINA_MAX_UPLOADS_PER_USER:-20}
+      DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER: ${DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER:-104857600}
+      DREAMINA_MAX_ACTIVE_RUNS_PER_USER: ${DREAMINA_MAX_ACTIVE_RUNS_PER_USER:-3}
+      DREAMINA_MAX_RUNS_PER_USER_PER_DAY: ${DREAMINA_MAX_RUNS_PER_USER_PER_DAY:-20}
+      # A single CLI account starts with one safe generation slot.
       DREAMINA_ACCOUNT_CONCURRENCY: ${DREAMINA_ACCOUNT_CONCURRENCY:-1}
       DREAMINA_MAX_PENDING_SCENES: ${DREAMINA_MAX_PENDING_SCENES:-1000}
       DREAMINA_PLANNING_CONCURRENCY: ${DREAMINA_PLANNING_CONCURRENCY:-4}
       DREAMINA_MAX_PENDING_RUNS: ${DREAMINA_MAX_PENDING_RUNS:-500}
       DREAMINA_GENERATION_MAX_ATTEMPTS: ${DREAMINA_GENERATION_MAX_ATTEMPTS:-3}
       DREAMINA_RETRY_BASE_SECONDS: ${DREAMINA_RETRY_BASE_SECONDS:-2}
+      DREAMINA_ENABLE_LEGACY_MOCK_WORKER: ${DREAMINA_ENABLE_LEGACY_MOCK_WORKER:-false}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DREAMINA_DEEPSEEK_ALLOWED_HOSTS: ${DREAMINA_DEEPSEEK_ALLOWED_HOSTS:-api.deepseek.com}
       DREAMINA_ACCOUNTS_JSON: ${DREAMINA_ACCOUNTS_JSON:-}
     volumes:
-      - ./data:/app/data
-      - ./outputs:/app/outputs
-      - ./dreamina-cli-home:/app/runtime-home
+      - ./data:/app/data:rw,Z
+      - ./outputs:/app/outputs:rw,Z
+      - ./dreamina-cli-home:/app/runtime-home:rw,Z
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: ${DREAMINA_PIDS_LIMIT:-256}
+    mem_limit: ${DREAMINA_MEMORY_LIMIT:-1g}
+    cpus: "${DREAMINA_CPU_LIMIT:-2.0}"
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
+    stop_grace_period: 2m
+    logging:
+      driver: json-file
+      options:
+        max-size: "${DREAMINA_LOG_MAX_SIZE:-10m}"
+        max-file: "${DREAMINA_LOG_MAX_FILES:-5}"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD-SHELL", "curl --fail --silent --show-error --max-time 5 \"http://127.0.0.1:8000$${DREAMINA_HEALTHCHECK_PATH:-/health/ready}\" >/dev/null"]
       interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
+      timeout: 6s
+      retries: 5
+      start_period: 20s

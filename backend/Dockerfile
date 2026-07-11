@@ -1,33 +1,43 @@
-# Use an official, lightweight Python runtime as a parent image
-FROM python:3.10-slim
+FROM python:3.10-slim-bookworm
 
-# Set environment variables
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+ARG APP_UID=10001
+ARG APP_GID=10001
+ARG JIMENG_CLI_VERSION=0.3.9
 
-# Set the working directory in the container
-WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    HOME=/app/runtime-home \
+    XDG_CONFIG_HOME=/app/runtime-home/.config \
+    DREAMINA_HEALTHCHECK_PATH=/health/ready
 
-# Install system dependencies if needed (e.g., git or curl)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    nodejs \
-    npm \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg nodejs npm passwd \
+    && npm install --global --omit=dev "jimeng-cli@${JIMENG_CLI_VERSION}" \
+    && npm cache clean --force \
+    && groupadd --gid "${APP_GID}" dreamina \
+    && useradd --uid "${APP_UID}" --gid "${APP_GID}" --no-log-init \
+        --home-dir /app/runtime-home --shell /usr/sbin/nologin dreamina \
     && rm -rf /var/lib/apt/lists/*
 
-RUN npm install --global jimeng-cli@0.3.9
+WORKDIR /app
 
-# Copy the requirements file into the container
-COPY requirements.txt .
+COPY requirements.txt ./
+RUN python -m pip install -r requirements.txt
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+COPY --chown=${APP_UID}:${APP_GID} . ./
+RUN mkdir -p /app/data /app/outputs /app/runtime-home/.config /app/runtime-home/.jimeng \
+    && chown -R "${APP_UID}:${APP_GID}" /app/data /app/outputs /app/runtime-home
 
-# Copy the rest of the application code
-COPY . .
+USER ${APP_UID}:${APP_GID}
 
-# Expose the port the app runs on
 EXPOSE 8000
 
-# Command to run the application using uvicorn
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+HEALTHCHECK --interval=30s --timeout=6s --start-period=20s --retries=5 \
+    CMD curl --fail --silent --show-error --max-time 5 \
+        "http://127.0.0.1:8000$DREAMINA_HEALTHCHECK_PATH" >/dev/null || exit 1
+
+STOPSIGNAL SIGTERM
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-server-header"]

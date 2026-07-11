@@ -33,6 +33,12 @@ class GenerationTask:
     enqueued_at: float = field(default_factory=time.time)
 
 
+@dataclass
+class _ScheduledTask:
+    task: GenerationTask
+    settled: bool = False
+
+
 def _positive_int(value: Any, default: int, maximum: int) -> int:
     try:
         parsed = int(value)
@@ -135,7 +141,7 @@ class GenerationScheduler:
         self.circuit_breaker_failures = max(1, circuit_breaker_failures)
         self.circuit_breaker_cooldown_seconds = max(0.1, circuit_breaker_cooldown_seconds)
 
-        self._queue: asyncio.Queue[GenerationTask] = asyncio.Queue(maxsize=self.max_pending)
+        self._queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue(maxsize=self.max_pending)
         self._submit_lock = asyncio.Lock()
         self._idle = asyncio.Event()
         self._idle.set()
@@ -189,6 +195,13 @@ class GenerationScheduler:
         await asyncio.gather(*self._retry_tasks, *self._workers, return_exceptions=True)
         self._retry_tasks.clear()
         self._workers.clear()
+        while True:
+            try:
+                scheduled_task = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            self._settle(scheduled_task, succeeded=False)
+            self._queue.task_done()
 
     async def submit_many(
         self,
@@ -212,7 +225,7 @@ class GenerationScheduler:
             self._pending += len(pending_tasks)
             self._idle.clear()
             for task in pending_tasks:
-                self._queue.put_nowait(task)
+                self._queue.put_nowait(_ScheduledTask(task=task))
             return self._pending
 
     async def wait_idle(self, timeout: Optional[float] = None) -> None:
@@ -261,44 +274,59 @@ class GenerationScheduler:
                 cooldown = max(state["cooldownUntil"] - time.time(), 0)
                 if cooldown:
                     await asyncio.sleep(cooldown)
-                task = await self._queue.get()
+                scheduled_task = await self._queue.get()
+                task = scheduled_task.task
                 self._active += 1
                 state["active"] += 1
                 try:
-                    await self.executor(task, account)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    state["consecutiveFailures"] += 1
-                    retryable = self.retry_predicate(exc)
-                    will_retry = retryable and task.attempt < self.max_attempts
-                    if state["consecutiveFailures"] >= self.circuit_breaker_failures:
-                        state["cooldownUntil"] = time.time() + self.circuit_breaker_cooldown_seconds
-                    await _call_maybe_async(
-                        self.failure_handler,
-                        task,
-                        account,
-                        exc,
-                        will_retry,
-                    )
-                    if will_retry:
-                        self._retried += 1
-                        retry_task = asyncio.create_task(
-                            self._retry_later(replace(task, attempt=task.attempt + 1)),
-                            name=f"dreamina-retry-{task.scene_id}-{task.attempt + 1}",
-                        )
-                        self._retry_tasks.add(retry_task)
-                        retry_task.add_done_callback(self._retry_tasks.discard)
+                    try:
+                        await self.executor(task, account)
+                    except Exception as exc:
+                        state["consecutiveFailures"] += 1
+                        retryable = self.retry_predicate(exc)
+                        will_retry = retryable and task.attempt < self.max_attempts
+                        if state["consecutiveFailures"] >= self.circuit_breaker_failures:
+                            state["cooldownUntil"] = time.time() + self.circuit_breaker_cooldown_seconds
+                        try:
+                            await _call_maybe_async(
+                                self.failure_handler,
+                                task,
+                                account,
+                                exc,
+                                will_retry,
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            logger.exception(
+                                "Generation failure handler failed for scene %s.",
+                                task.scene_id,
+                            )
+                        if will_retry:
+                            next_task = replace(task, attempt=task.attempt + 1)
+                            scheduled_task.task = next_task
+                            retry_task = asyncio.create_task(
+                                self._retry_later(scheduled_task),
+                                name=f"dreamina-retry-{task.scene_id}-{next_task.attempt}",
+                            )
+                            self._retry_tasks.add(retry_task)
+                            retry_task.add_done_callback(self._retry_tasks.discard)
+                            self._retried += 1
+                        else:
+                            self._settle(scheduled_task, succeeded=False, account=account)
                     else:
-                        self._failed += 1
-                        state["failed"] += 1
-                        self._complete_one()
-                else:
-                    state["consecutiveFailures"] = 0
-                    state["cooldownUntil"] = 0.0
-                    self._completed += 1
-                    state["completed"] += 1
-                    self._complete_one()
+                        state["consecutiveFailures"] = 0
+                        state["cooldownUntil"] = 0.0
+                        self._settle(scheduled_task, succeeded=True, account=account)
+                except asyncio.CancelledError:
+                    self._settle(scheduled_task, succeeded=False, account=account)
+                    raise
+                except Exception:
+                    logger.exception(
+                        "Generation scheduler could not process scene %s.",
+                        task.scene_id,
+                    )
+                    self._settle(scheduled_task, succeeded=False, account=account)
                 finally:
                     self._active -= 1
                     state["active"] -= 1
@@ -309,16 +337,42 @@ class GenerationScheduler:
                 logger.exception("Generation scheduler worker %s failed unexpectedly.", account.id)
                 await asyncio.sleep(0.2)
 
-    async def _retry_later(self, task: GenerationTask) -> None:
+    async def _retry_later(self, scheduled_task: _ScheduledTask) -> None:
+        task = scheduled_task.task
         delay = self.retry_base_seconds * (2 ** max(task.attempt - 2, 0))
         delay += random.uniform(0, delay * 0.2)
-        await asyncio.sleep(delay)
-        if self._started:
-            await self._queue.put(task)
-        else:
-            self._complete_one()
+        try:
+            await asyncio.sleep(delay)
+            if self._started:
+                await self._queue.put(scheduled_task)
+            else:
+                self._settle(scheduled_task, succeeded=False)
+        except asyncio.CancelledError:
+            self._settle(scheduled_task, succeeded=False)
+            raise
+        except Exception:
+            logger.exception("Generation retry scheduling failed for scene %s.", task.scene_id)
+            self._settle(scheduled_task, succeeded=False)
 
-    def _complete_one(self) -> None:
-        self._pending = max(self._pending - 1, 0)
+    def _settle(
+        self,
+        scheduled_task: _ScheduledTask,
+        *,
+        succeeded: bool,
+        account: Optional[GenerationAccount] = None,
+    ) -> bool:
+        if scheduled_task.settled:
+            return False
+        scheduled_task.settled = True
+        if succeeded:
+            self._completed += 1
+            if account:
+                self._account_state[account.id]["completed"] += 1
+        else:
+            self._failed += 1
+            if account:
+                self._account_state[account.id]["failed"] += 1
+        self._pending -= 1
         if self._pending == 0:
             self._idle.set()
+        return True
