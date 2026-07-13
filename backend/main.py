@@ -298,6 +298,23 @@ class RechargeSubmission(BaseModel):
     billing: BillingOverview
     request: Optional[RechargeRequestRecord] = None
 
+
+class AdminSelfGrantPayload(BaseModel):
+    amount: int = Field(ge=1, le=1_000_000)
+    reason: str = Field(default="管理员自助补充积分", min_length=2, max_length=200)
+    idempotencyKey: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+
+    @field_validator("reason", "idempotencyKey", mode="before")
+    @classmethod
+    def strip_admin_grant_text(cls, value: Any) -> Any:
+        return strip_text(value)
+
+
+class AdminSelfGrantResult(BaseModel):
+    billing: BillingOverview
+    transaction: CreditTransaction
+
+
 class AgentSettings(BaseModel):
     deepseekBaseUrl: str = Field(default="https://api.deepseek.com", max_length=500)
     deepseekModel: str = Field(default="deepseek-v4-flash", max_length=120)
@@ -991,6 +1008,42 @@ def decide_recharge_request(
             connection=connection,
         )
         return RechargeRequestRecord(**approved)
+
+
+def grant_admin_self_credits(
+    admin: UserRecord,
+    payload: AdminSelfGrantPayload,
+) -> AdminSelfGrantResult:
+    store = get_state_store()
+    with _data_lock:
+        try:
+            admin_data = store.get_user(user_id=admin.id)
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="管理员账号不存在") from exc
+        current_admin = UserRecord(**admin_data)
+        if current_admin.role != "admin":
+            raise HTTPException(status_code=403, detail="需要管理员权限")
+
+        run_id = f"admin-grant:{current_admin.id}:{payload.idempotencyKey}"
+        transaction = create_credit_transaction(
+            current_admin,
+            "admin_grant",
+            payload.amount,
+            current_admin.creditBalance + payload.amount,
+            f"管理员自助加分：{payload.reason}",
+            run_id=run_id,
+        )
+        result = store.apply_credit_change(
+            user_id=current_admin.id,
+            amount=payload.amount,
+            transaction=jsonable_encoder(transaction),
+        )
+        refreshed_admin = UserRecord(**store.get_user(user_id=current_admin.id))
+        return AdminSelfGrantResult(
+            billing=build_billing_overview(refreshed_admin),
+            transaction=CreditTransaction(**result["transaction"]),
+        )
+
 
 def charge_user_credits(email: str, amount: int, description: str, run_id: Optional[str] = None) -> CreditTransaction:
     with _data_lock:
@@ -2315,6 +2368,33 @@ def handle_recharge_request(
     admin: UserRecord = Depends(require_admin),
 ):
     return decide_recharge_request(request_id, decision, admin)
+
+
+@app.get("/admin/credit-transactions", response_model=List[CreditTransaction])
+def get_admin_credit_transactions(
+    transaction_type: Optional[str] = None,
+    user_id: Optional[str] = None,
+    limit: int = 200,
+    _: UserRecord = Depends(require_admin),
+):
+    bounded_limit = min(max(int(limit), 1), 500)
+    return [
+        CreditTransaction(**item)
+        for item in get_state_store().list_credit_transactions(
+            user_id=user_id,
+            transaction_type=transaction_type,
+            limit=bounded_limit,
+        )
+    ]
+
+
+@app.post("/admin/billing/self-grant", response_model=AdminSelfGrantResult)
+def create_admin_self_grant(
+    payload: AdminSelfGrantPayload,
+    admin: UserRecord = Depends(require_admin),
+):
+    return grant_admin_self_credits(admin, payload)
+
 
 @app.get("/admin/users", response_model=List[PublicUser])
 def get_users(_: UserRecord = Depends(require_admin)):

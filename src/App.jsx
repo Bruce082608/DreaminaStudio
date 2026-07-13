@@ -44,6 +44,8 @@ import {
   Zap,
 } from 'lucide-react';
 import CreditConsole from './components/CreditConsole';
+import AdminBillingPanel from './components/AdminBillingPanel';
+import CreditsPage from './components/CreditsPage';
 import HomePage from './components/HomePage';
 import {
   calculateCreditCost,
@@ -67,6 +69,7 @@ import {
 } from './utils/formatters';
 import {
   ADMIN_ROUTE,
+  CREDITS_ROUTE,
   CREATE_ROUTE,
   HOME_ROUTE,
   LOGIN_ROUTE,
@@ -351,18 +354,35 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     jimengRegion: 'cn',
   });
   const [agentMessage, setAgentMessage] = useState('');
+  const [adminBilling, setAdminBilling] = useState(null);
+  const [rechargeRequests, setRechargeRequests] = useState([]);
+  const [creditTransactions, setCreditTransactions] = useState([]);
+  const [billingActionKey, setBillingActionKey] = useState('');
+  const [billingMessage, setBillingMessage] = useState('');
+  const [billingError, setBillingError] = useState('');
+  const adminGrantAttemptRef = useRef({ signature: '', key: '' });
 
   useEffect(() => {
     let isMounted = true;
 
     async function loadAdminData() {
       try {
-        const [nextStats, nextUsers, nextConfig, nextAgentStatus, nextJimengAccount] = await Promise.all([
+        const [
+          nextStats,
+          nextUsers,
+          nextConfig,
+          nextAgentStatus,
+          nextAdminBilling,
+          nextRechargeRequests,
+          nextCreditTransactions,
+        ] = await Promise.all([
           apiRequest('/admin/stats', { authToken: auth?.token }),
           apiRequest('/admin/users', { authToken: auth?.token }),
           apiRequest('/admin/agent/config', { authToken: auth?.token }),
           apiRequest('/admin/agent/status', { authToken: auth?.token }),
-          apiRequest('/admin/jimeng/account?limit=10', { authToken: auth?.token }),
+          apiRequest('/billing/me', { authToken: auth?.token }),
+          apiRequest('/admin/recharge-requests', { authToken: auth?.token }),
+          apiRequest('/admin/credit-transactions?limit=200', { authToken: auth?.token }),
         ]);
 
         if (isMounted) {
@@ -370,7 +390,9 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
           setUsers(nextUsers);
           setAgentConfig(nextConfig);
           setAgentStatus(nextAgentStatus);
-          setJimengAccount(nextJimengAccount);
+          setAdminBilling(nextAdminBilling);
+          setRechargeRequests(nextRechargeRequests);
+          setCreditTransactions(nextCreditTransactions);
           setAgentForm({
             deepseekBaseUrl: nextConfig.deepseekBaseUrl,
             deepseekModel: nextConfig.deepseekModel,
@@ -389,7 +411,19 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
       }
     }
 
+    async function loadJimengAccount() {
+      try {
+        const nextJimengAccount = await apiRequest('/admin/jimeng/account?limit=10', {
+          authToken: auth?.token,
+        });
+        if (isMounted) setJimengAccount(nextJimengAccount);
+      } catch (requestError) {
+        if (isMounted) setError((current) => current || requestError.message);
+      }
+    }
+
     loadAdminData();
+    loadJimengAccount();
     return () => {
       isMounted = false;
     };
@@ -435,19 +469,34 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     setError('');
 
     try {
-      const [nextStats, nextUsers, nextConfig, nextAgentStatus, nextJimengAccount] = await Promise.all([
+      apiRequest('/admin/jimeng/account?limit=10', { authToken: auth?.token })
+        .then(setJimengAccount)
+        .catch((requestError) => setError((current) => current || requestError.message));
+      const [
+        nextStats,
+        nextUsers,
+        nextConfig,
+        nextAgentStatus,
+        nextAdminBilling,
+        nextRechargeRequests,
+        nextCreditTransactions,
+      ] = await Promise.all([
         apiRequest('/admin/stats', { authToken: auth?.token }),
         apiRequest('/admin/users', { authToken: auth?.token }),
         apiRequest('/admin/agent/config', { authToken: auth?.token }),
         apiRequest('/admin/agent/status', { authToken: auth?.token }),
-        apiRequest('/admin/jimeng/account?limit=10', { authToken: auth?.token }),
+        apiRequest('/billing/me', { authToken: auth?.token }),
+        apiRequest('/admin/recharge-requests', { authToken: auth?.token }),
+        apiRequest('/admin/credit-transactions?limit=200', { authToken: auth?.token }),
       ]);
 
       setStats(nextStats);
       setUsers(nextUsers);
       setAgentConfig(nextConfig);
       setAgentStatus(nextAgentStatus);
-      setJimengAccount(nextJimengAccount);
+      setAdminBilling(nextAdminBilling);
+      setRechargeRequests(nextRechargeRequests);
+      setCreditTransactions(nextCreditTransactions);
       setAgentForm((current) => ({
         ...current,
         deepseekBaseUrl: nextConfig.deepseekBaseUrl,
@@ -461,6 +510,88 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
       setError(requestError.message);
     } finally {
       setIsLoading(false);
+    }
+  }
+
+  async function refreshAdminBillingData() {
+    const [nextStats, nextUsers, nextAdminBilling, nextRechargeRequests, nextCreditTransactions] = await Promise.all([
+      apiRequest('/admin/stats', { authToken: auth?.token }),
+      apiRequest('/admin/users', { authToken: auth?.token }),
+      apiRequest('/billing/me', { authToken: auth?.token }),
+      apiRequest('/admin/recharge-requests', { authToken: auth?.token }),
+      apiRequest('/admin/credit-transactions?limit=200', { authToken: auth?.token }),
+    ]);
+    setStats(nextStats);
+    setUsers(nextUsers);
+    setAdminBilling(nextAdminBilling);
+    setRechargeRequests(nextRechargeRequests);
+    setCreditTransactions(nextCreditTransactions);
+  }
+
+  async function handleAdminSelfGrant({ amount, reason }) {
+    const signature = JSON.stringify({ amount, reason });
+    if (adminGrantAttemptRef.current.signature !== signature) {
+      adminGrantAttemptRef.current = {
+        signature,
+        key: globalThis.crypto?.randomUUID?.() || `admin-grant-${Date.now()}-${Math.random()}`,
+      };
+    }
+    setBillingActionKey('self-grant');
+    setBillingMessage('');
+    setBillingError('');
+
+    try {
+      const result = await apiRequest('/admin/billing/self-grant', {
+        method: 'POST',
+        authToken: auth?.token,
+        body: JSON.stringify({
+          amount,
+          reason,
+          idempotencyKey: adminGrantAttemptRef.current.key,
+        }),
+      });
+      setAdminBilling(result.billing);
+      setCreditTransactions((current) => [
+        result.transaction,
+        ...current.filter((item) => item.id !== result.transaction.id),
+      ]);
+      const [nextStats, nextUsers] = await Promise.all([
+        apiRequest('/admin/stats', { authToken: auth?.token }),
+        apiRequest('/admin/users', { authToken: auth?.token }),
+      ]);
+      setStats(nextStats);
+      setUsers(nextUsers);
+      setBillingMessage(`已给当前管理员增加 ${formatNumber(amount)} 积分。`);
+      adminGrantAttemptRef.current = { signature: '', key: '' };
+      return result;
+    } catch (requestError) {
+      setBillingError(requestError.message);
+      return null;
+    } finally {
+      setBillingActionKey('');
+    }
+  }
+
+  async function handleRechargeDecision(requestId, approved) {
+    setBillingActionKey(requestId);
+    setBillingMessage('');
+    setBillingError('');
+
+    try {
+      await apiRequest(`/admin/recharge-requests/${encodeURIComponent(requestId)}/decision`, {
+        method: 'POST',
+        authToken: auth?.token,
+        body: JSON.stringify({
+          approved,
+          adminNote: approved ? '管理员后台确认充值' : '管理员后台拒绝充值',
+        }),
+      });
+      await refreshAdminBillingData();
+      setBillingMessage(approved ? '充值申请已通过，积分已到账。' : '充值申请已拒绝。');
+    } catch (requestError) {
+      setBillingError(requestError.message);
+    } finally {
+      setBillingActionKey('');
     }
   }
 
@@ -526,6 +657,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
 
   const adminMenuItems = [
     { id: 'overview', label: '运营概览', icon: BarChart3, description: '用户、创作任务与服务状态' },
+    { id: 'billing', label: '积分与充值', icon: CreditCard, description: '充值审核、流水与管理员加分' },
     { id: 'agent', label: '服务配置', icon: Bot, description: '分镜服务、即梦模式与最近运行' },
     { id: 'jimeng', label: '即梦账号', icon: Clapperboard, description: '会员、积分与调用明细' },
     { id: 'jimengDocs', label: 'CLI 文档', icon: FileText, description: '官方命令要点与注意事项' },
@@ -801,6 +933,19 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               </div>
               </div>
             </section>
+          ) : null}
+
+          {activeAdminView === 'billing' ? (
+            <AdminBillingPanel
+              actionKey={billingActionKey}
+              billing={adminBilling}
+              error={billingError}
+              message={billingMessage}
+              onDecision={handleRechargeDecision}
+              onGrant={handleAdminSelfGrant}
+              rechargeRequests={rechargeRequests}
+              transactions={creditTransactions}
+            />
           ) : null}
 
           {activeAdminView === 'jimeng' ? (
@@ -1130,7 +1275,7 @@ function formatTime(seconds) {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
+function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) {
   const timers = useRef([]);
   const imageUrls = useRef(new Set());
   const scenesRef = useRef([]);
@@ -1156,7 +1301,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
   const [runStatus, setRunStatus] = useState('idle');
   const [billing, setBilling] = useState(null);
   const [billingError, setBillingError] = useState('');
-  const [rechargingPackageId, setRechargingPackageId] = useState('');
 
   scenesRef.current = scenes;
 
@@ -1257,28 +1401,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
     setBilling(nextBilling);
     setBillingError('');
     return nextBilling;
-  }
-
-  async function handleRecharge(packageId) {
-    if (rechargingPackageId) return;
-    setRechargingPackageId(packageId);
-    setBillingError('');
-
-    try {
-      const rechargeResult = await apiRequest('/billing/recharge', {
-        method: 'POST',
-        authToken: auth?.token,
-        body: JSON.stringify({ packageId }),
-      });
-      setBilling(rechargeResult.billing || rechargeResult);
-      if (rechargeResult.request?.status === 'pending') {
-        setApiStatus(`充值申请已提交：${rechargeResult.request.id}`);
-      }
-    } catch (error) {
-      setBillingError(error.message);
-    } finally {
-      setRechargingPackageId('');
-    }
   }
 
   function syncAgentRun(latestRun) {
@@ -1583,6 +1705,11 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
               <span>{auth.user.name}</span>
             </div>
           ) : null}
+          <button className="credit-header-button" title="积分中心" type="button" onClick={onShowCredits}>
+            <Coins size={16} />
+            <span>积分</span>
+            <strong>{formatNumber(creditBalance, '0')}</strong>
+          </button>
           <button className="icon-text-button" title="团队官网" onClick={onShowIntro}>
             <Sparkles size={16} />
             团队官网
@@ -1817,11 +1944,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onLogout }) {
             <CreditConsole
               activeCreditCost={activeCreditCost}
               balance={creditBalance}
-              billing={billing}
               billingError={billingError}
               hasEnoughCredits={hasEnoughCredits}
-              onRecharge={handleRecharge}
-              rechargingPackageId={rechargingPackageId}
+              onOpenCredits={onShowCredits}
             />
           </div>
 
@@ -2173,6 +2298,29 @@ export default function App() {
     );
   }
 
+  if (page === 'credits') {
+    if (!auth?.user) {
+      return (
+        <AuthPage
+          mode="login"
+          onAuthSuccess={handleAuthSuccess}
+          onSwitchMode={() => goTo(REGISTER_ROUTE)}
+          onShowHome={showIntroAgain}
+        />
+      );
+    }
+
+    return (
+      <CreditsPage
+        auth={auth}
+        onShowAdmin={() => goTo(ADMIN_ROUTE)}
+        onShowCreate={() => goTo(CREATE_ROUTE)}
+        onShowIntro={showIntroAgain}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   if (page === 'admin') {
     return (
       <AdminPage
@@ -2201,6 +2349,7 @@ export default function App() {
         auth={auth}
         onShowIntro={showIntroAgain}
         onShowAdmin={() => goTo(ADMIN_ROUTE)}
+        onShowCredits={() => goTo(CREDITS_ROUTE)}
         onLogout={handleLogout}
       />
     );

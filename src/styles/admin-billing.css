@@ -1,0 +1,208 @@
+.billing-admin-panel {
+  display: grid;
+  gap: 1.2rem;
+}
+
+.admin-credit-summary {
+  display: grid;
+  grid-template-columns: minmax(14rem, 0.35fr) minmax(0, 1fr);
+  gap: 1.5rem;
+  padding: 1.2rem 0;
+  border-top: 1px solid #c8cac2;
+  border-bottom: 1px solid #c8cac2;
+}
+
+.admin-credit-summary > div {
+  display: grid;
+  align-content: center;
+  gap: 0.3rem;
+}
+
+.admin-credit-summary > div span,
+.admin-credit-summary > div small {
+  color: #696e67;
+  font-size: 0.72rem;
+}
+
+.admin-credit-summary > div strong {
+  font-size: 2.7rem;
+  line-height: 1;
+}
+
+.admin-credit-summary form {
+  display: grid;
+  grid-template-columns: minmax(8rem, 0.3fr) minmax(12rem, 1fr) auto;
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.admin-credit-summary label {
+  display: grid;
+  gap: 0.38rem;
+}
+
+.admin-credit-summary label span {
+  color: #5f655e;
+  font-size: 0.72rem;
+  font-weight: 780;
+}
+
+.admin-credit-summary input {
+  width: 100%;
+  min-height: 2.8rem;
+  padding: 0 0.72rem;
+  border: 1px solid #b8bbb2;
+  border-radius: 0.35rem;
+  background: #ffffff;
+  color: #111411;
+}
+
+.admin-credit-summary .primary-button {
+  min-width: 11rem;
+  padding: 0 0.9rem;
+}
+
+.admin-billing-message {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid;
+  border-radius: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 720;
+}
+
+.admin-billing-message.success {
+  border-color: #83a84a;
+  background: #edf7dc;
+  color: #345114;
+}
+
+.admin-billing-message.error {
+  border-color: #d79b90;
+  background: #fff0ed;
+  color: #812b23;
+}
+
+.admin-billing-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.admin-billing-grid > section {
+  min-width: 0;
+}
+
+.admin-billing-subhead,
+.admin-recharge-list article,
+.admin-credit-transaction-list article {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.admin-billing-subhead {
+  min-height: 3rem;
+  border-bottom: 1px solid #bfc2b9;
+}
+
+.admin-billing-subhead > div {
+  display: grid;
+  gap: 0.1rem;
+}
+
+.admin-billing-subhead span {
+  color: #676c65;
+  font-size: 0.7rem;
+}
+
+.admin-recharge-list,
+.admin-credit-transaction-list {
+  display: grid;
+  max-height: 31rem;
+  overflow: auto;
+}
+
+.admin-recharge-list > p,
+.admin-credit-transaction-list > p {
+  color: #6c716a;
+}
+
+.admin-recharge-list article,
+.admin-credit-transaction-list article {
+  min-width: 0;
+  padding: 0.8rem 0;
+  border-bottom: 1px solid #d4d6cf;
+}
+
+.admin-recharge-list article > div,
+.admin-credit-transaction-list article > div {
+  display: grid;
+  gap: 0.18rem;
+  min-width: 0;
+}
+
+.admin-recharge-list article span,
+.admin-recharge-list article small,
+.admin-credit-transaction-list article span,
+.admin-credit-transaction-list article small {
+  overflow-wrap: anywhere;
+  color: #696f68;
+  font-size: 0.69rem;
+}
+
+.admin-credit-transaction-list article > div:last-child {
+  justify-items: end;
+}
+
+.admin-credit-transaction-list article > div:last-child strong {
+  color: #4d731b;
+}
+
+.admin-recharge-actions {
+  display: flex !important;
+  grid-auto-flow: column;
+  gap: 0.35rem !important;
+}
+
+.admin-recharge-actions button {
+  display: inline-grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border: 1px solid #77963f;
+  border-radius: 0.3rem;
+  background: #eff7df;
+  color: #355313;
+}
+
+.admin-recharge-actions button.reject {
+  border-color: #bd7e74;
+  background: #fff0ed;
+  color: #852d24;
+}
+
+.admin-recharge-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+@media (max-width: 1080px) {
+  .admin-credit-summary,
+  .admin-billing-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .admin-credit-summary form {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-credit-summary .primary-button {
+    width: 100%;
+  }
+}

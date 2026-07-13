@@ -126,11 +126,26 @@ class BackendSecurityRegressionTest(unittest.TestCase):
                 json={"approved": True, "adminNote": "duplicate callback"},
                 headers=self.auth_headers(admin.email),
             )
+            recharge_records = self.client.get(
+                "/admin/credit-transactions",
+                params={"transaction_type": "recharge"},
+                headers=self.auth_headers(admin.email),
+            )
+            recharge_requests = self.client.get(
+                "/admin/recharge-requests",
+                headers=self.auth_headers(admin.email),
+            )
 
         self.assertEqual(approved.status_code, 200, approved.text)
         self.assertEqual(repeated.status_code, 200, repeated.text)
         self.assertEqual(approved.json()["status"], "approved")
         self.assertEqual(repeated.json(), approved.json())
+        self.assertEqual(recharge_records.status_code, 200, recharge_records.text)
+        self.assertEqual(recharge_requests.status_code, 200, recharge_requests.text)
+        self.assertEqual(len(recharge_records.json()), 1)
+        self.assertEqual(recharge_records.json()[0]["userEmail"], user.email)
+        self.assertEqual(len(recharge_requests.json()), 1)
+        self.assertEqual(recharge_requests.json()[0]["status"], "approved")
 
         stored_user = main.get_state_store().get_user(user_id=user.id)
         recharge_transactions = [
@@ -147,6 +162,74 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             recharge_transactions[0].runId,
             f"recharge:{approved.json()['id']}",
         )
+
+    def test_admin_self_grant_is_self_only_audited_and_idempotent(self):
+        admin = self.add_user(
+            user_id="admin-self-grant",
+            email="admin-grant@example.com",
+            role="admin",
+            balance=10,
+        )
+        user = self.add_user(
+            user_id="user-cannot-grant",
+            email="user-grant@example.com",
+            balance=15,
+        )
+        payload = {
+            "amount": 250,
+            "reason": "运营测试补充",
+            "idempotencyKey": "grant-test-001",
+        }
+
+        denied = self.client.post(
+            "/admin/billing/self-grant",
+            json=payload,
+            headers=self.auth_headers(user.email),
+        )
+        granted = self.client.post(
+            "/admin/billing/self-grant",
+            json=payload,
+            headers=self.auth_headers(admin.email),
+        )
+        repeated = self.client.post(
+            "/admin/billing/self-grant",
+            json=payload,
+            headers=self.auth_headers(admin.email),
+        )
+        second_grant = self.client.post(
+            "/admin/billing/self-grant",
+            json={**payload, "amount": 5, "idempotencyKey": "grant-test-002"},
+            headers=self.auth_headers(admin.email),
+        )
+        records = self.client.get(
+            "/admin/credit-transactions",
+            params={"transaction_type": "admin_grant"},
+            headers=self.auth_headers(admin.email),
+        )
+        records_denied = self.client.get(
+            "/admin/credit-transactions",
+            headers=self.auth_headers(user.email),
+        )
+
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(granted.status_code, 200, granted.text)
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertEqual(second_grant.status_code, 200, second_grant.text)
+        self.assertEqual(records.status_code, 200, records.text)
+        self.assertEqual(records_denied.status_code, 403, records_denied.text)
+        self.assertEqual(granted.json()["billing"]["balance"], 260)
+        self.assertEqual(repeated.json()["billing"]["balance"], 260)
+        self.assertEqual(second_grant.json()["billing"]["balance"], 265)
+        self.assertEqual(granted.json()["transaction"]["type"], "admin_grant")
+        self.assertEqual(len(records.json()), 2)
+        self.assertEqual(
+            main.get_state_store().get_user(user_id=user.id)["creditBalance"],
+            15,
+        )
+        stored_admin = main.get_state_store().get_user(user_id=admin.id)
+        self.assertEqual(stored_admin["creditBalance"], 265)
+        self.assertEqual(stored_admin["rechargeCount"], 0)
+        self.assertEqual(stored_admin["lifetimeRechargeCny"], 0)
 
     def test_public_email_registration_creates_one_user_and_bonus(self):
         payload = {
