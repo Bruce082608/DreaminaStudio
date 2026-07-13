@@ -1,5 +1,29 @@
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 
+function formatApiErrorDetail(detail, status) {
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail;
+  }
+
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (!item || typeof item !== 'object') return null;
+        const field = Array.isArray(item.loc) ? item.loc.at(-1) : null;
+        return [field, item.msg].filter(Boolean).join(': ');
+      })
+      .filter(Boolean);
+    if (messages.length) return messages.join('; ');
+  }
+
+  if (detail && typeof detail === 'object') {
+    return detail.message || detail.error || `API request failed: ${status}`;
+  }
+
+  return `API request failed: ${status}`;
+}
+
 export async function apiRequest(path, options = {}) {
   const { authToken, ...fetchOptions } = options;
   const isFormData = fetchOptions.body instanceof FormData;
@@ -19,7 +43,7 @@ export async function apiRequest(path, options = {}) {
 
   if (!response.ok) {
     const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.detail || `API request failed: ${response.status}`);
+    throw new Error(formatApiErrorDetail(errorBody?.detail, response.status));
   }
 
   if (response.status === 204) return null;

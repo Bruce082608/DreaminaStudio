@@ -18,6 +18,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.outputs_dir.mkdir(parents=True)
         self.original_limiter_window = main.login_failure_limiter.window_seconds
         self.original_limiter_attempts = main.login_failure_limiter.max_attempts
+        self.original_registration_window = main.registration_limiter.window_seconds
+        self.original_registration_attempts = main.registration_limiter.max_attempts
 
         self.patches = [
             patch.object(main, "DATA_DIR", self.data_dir),
@@ -37,12 +39,16 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             active_patch.start()
 
         main.login_failure_limiter._entries.clear()
+        main.registration_limiter._entries.clear()
         self.client = TestClient(main.app)
 
     def tearDown(self):
         main.login_failure_limiter._entries.clear()
         main.login_failure_limiter.window_seconds = self.original_limiter_window
         main.login_failure_limiter.max_attempts = self.original_limiter_attempts
+        main.registration_limiter._entries.clear()
+        main.registration_limiter.window_seconds = self.original_registration_window
+        main.registration_limiter.max_attempts = self.original_registration_attempts
         self.client.close()
         for active_patch in reversed(self.patches):
             active_patch.stop()
@@ -141,6 +147,60 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             recharge_transactions[0].runId,
             f"recharge:{approved.json()['id']}",
         )
+
+    def test_public_email_registration_creates_one_user_and_bonus(self):
+        payload = {
+            "name": "New Creator",
+            "email": "  NEW-CREATOR@example.com ",
+            "password": "CorrectPassword123",
+        }
+
+        with patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True):
+            registered = self.client.post("/auth/register", json=payload)
+            duplicate = self.client.post("/auth/register", json=payload)
+
+        self.assertEqual(registered.status_code, 200, registered.text)
+        self.assertEqual(duplicate.status_code, 400, duplicate.text)
+        body = registered.json()
+        self.assertTrue(body["token"])
+        self.assertEqual(body["user"]["email"], "new-creator@example.com")
+        self.assertEqual(body["user"]["creditBalance"], main.FIRST_REGISTER_BONUS_CREDITS)
+
+        stored_user = main.get_state_store().get_user(email="new-creator@example.com")
+        self.assertIsNotNone(stored_user)
+        self.assertEqual(stored_user["creditBalance"], main.FIRST_REGISTER_BONUS_CREDITS)
+        registration_transactions = [
+            transaction
+            for transaction in main.load_credit_transactions()
+            if transaction.runId == f"registration:{stored_user['id']}"
+        ]
+        self.assertEqual(len(registration_transactions), 1)
+        self.assertEqual(
+            registration_transactions[0].amount,
+            main.FIRST_REGISTER_BONUS_CREDITS,
+        )
+
+        current_user = self.client.get(
+            "/auth/me",
+            headers={"Authorization": f"Bearer {body['token']}"},
+        )
+        self.assertEqual(current_user.status_code, 200, current_user.text)
+        self.assertEqual(current_user.json()["email"], "new-creator@example.com")
+
+    def test_public_email_registration_can_be_disabled(self):
+        with patch.object(main, "ALLOW_PUBLIC_REGISTRATION", False):
+            response = self.client.post(
+                "/auth/register",
+                json={
+                    "name": "Blocked Creator",
+                    "email": "blocked@example.com",
+                    "password": "CorrectPassword123",
+                },
+            )
+
+        self.assertEqual(response.status_code, 403, response.text)
+        with self.assertRaises(main.RecordNotFoundError):
+            main.get_state_store().get_user(email="blocked@example.com")
 
     def test_output_url_accepts_valid_signature_and_rejects_expired_or_tampered(self):
         output_file = self.outputs_dir / "nested" / "final.mp4"

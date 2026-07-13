@@ -162,11 +162,31 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
 
   async function handleSubmit(event) {
     event.preventDefault();
-    setIsSubmitting(true);
     setError('');
 
+    const normalizedName = name.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (isRegister && normalizedName.length < 2) {
+      setError('请输入至少 2 个字符的昵称。');
+      return;
+    }
+    if (!emailPattern.test(normalizedEmail)) {
+      setError('请输入有效的邮箱地址。');
+      return;
+    }
+    if (isRegister && password.length < 8) {
+      setError('密码至少需要 8 个字符。');
+      return;
+    }
+
+    setIsSubmitting(true);
+
     try {
-      const payload = isRegister ? { name, email, password } : { email, password };
+      const payload = isRegister
+        ? { name: normalizedName, email: normalizedEmail, password }
+        : { email: normalizedEmail, password };
       const result = await apiRequest(isRegister ? '/auth/register' : '/auth/login', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -237,7 +257,15 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
               <span>姓名 / 昵称</span>
               <div>
                 <User size={17} />
-                <input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：Bruce" />
+                <input
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="例如：Bruce"
+                  autoComplete="name"
+                  minLength={2}
+                  maxLength={80}
+                  required
+                />
               </div>
             </label>
           ) : null}
@@ -251,6 +279,9 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
                 placeholder="you@example.com"
+                autoComplete="email"
+                maxLength={254}
+                required
               />
             </div>
           </label>
@@ -264,18 +295,30 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 placeholder="至少 8 位"
+                autoComplete={isRegister ? 'new-password' : 'current-password'}
+                minLength={isRegister ? 8 : undefined}
+                maxLength={128}
+                required
               />
             </div>
           </label>
 
           {error ? (
-            <div className="api-error">
+            <div className="api-error" role="alert" aria-live="polite">
               <AlertTriangle size={15} />
               <span>{error}</span>
             </div>
           ) : null}
 
-          <button className="submit-button" disabled={isSubmitting || !email.trim() || !password.trim()}>
+          <button
+            className="submit-button"
+            disabled={
+              isSubmitting
+              || !email.trim()
+              || !password.trim()
+              || (isRegister && (name.trim().length < 2 || password.length < 8))
+            }
+          >
             {isSubmitting ? <Loader2 className="spin" size={18} /> : isRegister ? <UserPlus size={18} /> : <LogIn size={18} />}
             {isSubmitting ? '处理中...' : isRegister ? '注册并进入创作台' : '登录'}
           </button>
