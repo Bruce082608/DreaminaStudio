@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   Shield,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
@@ -36,6 +38,8 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
   const [requests, setRequests] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [rechargingPackageId, setRechargingPackageId] = useState('');
+  const [selectedPackage, setSelectedPackage] = useState(null);
+  const [paymentSubmitted, setPaymentSubmitted] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -69,6 +73,23 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
     };
   }, [auth?.token]);
 
+  useEffect(() => {
+    if (!selectedPackage) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !rechargingPackageId) {
+        setSelectedPackage(null);
+        setPaymentSubmitted(false);
+      }
+    };
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [rechargingPackageId, selectedPackage]);
+
   async function refreshBilling() {
     setIsLoading(true);
     setError('');
@@ -86,8 +107,23 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
     }
   }
 
-  async function handleRecharge(packageItem) {
+  function openPayment(packageItem) {
     if (rechargingPackageId || pendingPackageIds.has(packageItem.id)) return;
+    setMessage('');
+    setError('');
+    setPaymentSubmitted(false);
+    setSelectedPackage(packageItem);
+  }
+
+  function closePayment() {
+    if (rechargingPackageId) return;
+    setSelectedPackage(null);
+    setPaymentSubmitted(false);
+  }
+
+  async function handleRecharge() {
+    const packageItem = selectedPackage;
+    if (!packageItem || rechargingPackageId || pendingPackageIds.has(packageItem.id)) return;
     setRechargingPackageId(packageItem.id);
     setMessage('');
     setError('');
@@ -101,11 +137,13 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
       const nextRequests = await apiRequest('/billing/recharge-requests', { authToken: auth?.token });
       setBilling(result.billing || result);
       setRequests(nextRequests);
-      setMessage(
-        result.request?.status === 'pending'
-          ? `${packageItem.label}充值申请已提交，管理员确认后积分到账。`
-          : `${packageItem.credits} 积分已到账。`,
-      );
+      if (result.request?.status === 'pending') {
+        setPaymentSubmitted(true);
+        setMessage(`${packageItem.label}付款确认已提交，管理员正在审核中。`);
+      } else {
+        setSelectedPackage(null);
+        setMessage(`${packageItem.credits} 积分已到账。`);
+      }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -207,9 +245,9 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
                     {packageItem.originalPriceCny ? <del>{formatCny(packageItem.originalPriceCny)}</del> : null}
                     <b>{formatCny(packageItem.priceCny)}</b>
                   </p>
-                  <button type="button" onClick={() => handleRecharge(packageItem)} disabled={disabled}>
+                  <button type="button" onClick={() => openPayment(packageItem)} disabled={disabled}>
                     {rechargingPackageId === packageItem.id ? <Loader2 className="spin" size={16} /> : <CreditCard size={16} />}
-                    {pending ? '申请审核中' : firstUsed ? '首充权益已使用' : '提交充值申请'}
+                    {pending ? '申请审核中' : firstUsed ? '首充权益已使用' : '立即充值'}
                   </button>
                 </article>
               );
@@ -277,6 +315,93 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
           </section>
         </div>
       </main>
+
+      {selectedPackage ? createPortal(
+        <div className="payment-modal-backdrop">
+          <section
+            aria-labelledby="payment-modal-title"
+            aria-modal="true"
+            className="payment-modal"
+            role="dialog"
+          >
+            <header>
+              <div>
+                <span>支付宝扫码支付</span>
+                <h2 id="payment-modal-title">
+                  {paymentSubmitted ? '管理员正在审核中' : `确认充值 ${selectedPackage.label}`}
+                </h2>
+              </div>
+              <button
+                aria-label="关闭付款窗口"
+                className="payment-modal-close"
+                disabled={Boolean(rechargingPackageId)}
+                type="button"
+                onClick={closePayment}
+              >
+                <X size={19} />
+              </button>
+            </header>
+
+            {paymentSubmitted ? (
+              <div className="payment-review-state" role="status">
+                <span><Check size={26} /></span>
+                <strong>付款确认已提交</strong>
+                <p>管理员正在核对本次付款，审核通过后 {formatNumber(selectedPackage.credits)} 积分将自动计入余额。</p>
+                <button className="payment-confirm-button" type="button" onClick={closePayment}>
+                  完成
+                </button>
+              </div>
+            ) : (
+              <div className="payment-modal-grid">
+                <div className="payment-qr-panel">
+                  <img src="/alipay-payment-qr.jpg" alt="支付宝收款码" />
+                  <small>请使用支付宝扫码付款，并在付款时备注注册邮箱。</small>
+                </div>
+                <div className="payment-order-panel">
+                  <span>本次充值</span>
+                  <strong>{formatNumber(selectedPackage.credits)}<small> 积分</small></strong>
+                  <dl>
+                    <div>
+                      <dt>充值套餐</dt>
+                      <dd>{selectedPackage.label}</dd>
+                    </div>
+                    <div>
+                      <dt>实际支付</dt>
+                      <dd>{formatCny(selectedPackage.priceCny)}</dd>
+                    </div>
+                    <div>
+                      <dt>到账方式</dt>
+                      <dd>管理员审核后到账</dd>
+                    </div>
+                  </dl>
+                  <p>请先完成扫码付款，再点击下方确认按钮。确认后本次申请会进入管理员审核。</p>
+                  {error ? (
+                    <div className="payment-modal-error" role="alert">
+                      <AlertTriangle size={16} />
+                      {error}
+                    </div>
+                  ) : null}
+                  <div className="payment-modal-actions">
+                    <button type="button" onClick={closePayment} disabled={Boolean(rechargingPackageId)}>
+                      取消
+                    </button>
+                    <button
+                      className="payment-confirm-button"
+                      type="button"
+                      onClick={handleRecharge}
+                      disabled={Boolean(rechargingPackageId)}
+                    >
+                      {rechargingPackageId ? <Loader2 className="spin" size={17} /> : <Check size={17} />}
+                      {rechargingPackageId ? '正在提交...' : '我已付款，提交审核'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>,
+        document.body,
+      ) : null}
     </div>
   );
 }
