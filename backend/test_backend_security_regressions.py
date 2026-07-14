@@ -106,7 +106,21 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             submission = submitted.json()
             request_record = submission["request"]
             self.assertEqual(request_record["status"], "pending")
+            self.assertEqual(request_record["priceCny"], 10)
             self.assertEqual(submission["billing"]["balance"], 15)
+            self.assertEqual(
+                {
+                    item["id"]: (item["credits"], item["priceCny"])
+                    for item in submission["billing"]["packages"]
+                },
+                {
+                    "first_trial_50": (50, 5),
+                    "starter_100": (100, 10),
+                    "creator_500": (500, 46),
+                    "studio_1000": (1000, 88),
+                    "team_3000": (3000, 258),
+                },
+            )
             self.assertEqual(
                 main.get_state_store().get_user(user_id=user.id)["creditBalance"],
                 15,
@@ -155,7 +169,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         ]
         self.assertEqual(stored_user["creditBalance"], 115)
         self.assertEqual(stored_user["rechargeCount"], 1)
-        self.assertEqual(stored_user["lifetimeRechargeCny"], 6)
+        self.assertEqual(stored_user["lifetimeRechargeCny"], 10)
         self.assertEqual(len(recharge_transactions), 1)
         self.assertEqual(recharge_transactions[0].amount, 100)
         self.assertEqual(

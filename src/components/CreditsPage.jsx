@@ -6,7 +6,9 @@ import {
   Check,
   Clock3,
   Coins,
+  Copy,
   CreditCard,
+  Headphones,
   History,
   Loader2,
   LogOut,
@@ -33,6 +35,8 @@ const requestStatus = {
   rejected: { label: '未通过', tone: 'failed' },
 };
 
+const QQ_TECH_GROUP = '772158629';
+
 export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowIntro, onLogout }) {
   const [billing, setBilling] = useState(null);
   const [requests, setRequests] = useState([]);
@@ -40,6 +44,9 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
   const [rechargingPackageId, setRechargingPackageId] = useState('');
   const [selectedPackage, setSelectedPackage] = useState(null);
   const [paymentSubmitted, setPaymentSubmitted] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [contactCopied, setContactCopied] = useState(false);
+  const [contactError, setContactError] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -74,10 +81,13 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
   }, [auth?.token]);
 
   useEffect(() => {
-    if (!selectedPackage) return undefined;
+    if (!selectedPackage && !contactOpen) return undefined;
     const previousOverflow = document.body.style.overflow;
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape' && !rechargingPackageId) {
+      if (event.key !== 'Escape') return;
+      if (contactOpen) {
+        setContactOpen(false);
+      } else if (!rechargingPackageId) {
         setSelectedPackage(null);
         setPaymentSubmitted(false);
       }
@@ -88,7 +98,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [rechargingPackageId, selectedPackage]);
+  }, [contactOpen, rechargingPackageId, selectedPackage]);
 
   async function refreshBilling() {
     setIsLoading(true);
@@ -119,6 +129,27 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
     if (rechargingPackageId) return;
     setSelectedPackage(null);
     setPaymentSubmitted(false);
+  }
+
+  function openContact() {
+    setContactCopied(false);
+    setContactError('');
+    setContactOpen(true);
+  }
+
+  function closeContact() {
+    setContactOpen(false);
+  }
+
+  async function copyContactGroup() {
+    try {
+      await navigator.clipboard.writeText(QQ_TECH_GROUP);
+      setContactCopied(true);
+      setContactError('');
+    } catch {
+      setContactCopied(false);
+      setContactError('复制失败，请手动复制群号。');
+    }
   }
 
   async function handleRecharge() {
@@ -202,10 +233,16 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
 
         <div className="credits-page-toolbar">
           <span>充值与流水</span>
-          <button className="ghost-button" type="button" onClick={refreshBilling} disabled={isLoading}>
-            {isLoading ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
-            刷新余额
-          </button>
+          <div className="credits-toolbar-actions">
+            <button className="ghost-button credits-contact-button" type="button" onClick={openContact}>
+              <Headphones size={16} />
+              联系客服
+            </button>
+            <button className="ghost-button" type="button" onClick={refreshBilling} disabled={isLoading}>
+              {isLoading ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
+              刷新余额
+            </button>
+          </div>
         </div>
 
         {message ? (
@@ -319,6 +356,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
       {selectedPackage ? createPortal(
         <div className="payment-modal-backdrop">
           <section
+            aria-hidden={contactOpen || undefined}
             aria-labelledby="payment-modal-title"
             aria-modal="true"
             className="payment-modal"
@@ -347,9 +385,15 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
                 <span><Check size={26} /></span>
                 <strong>付款确认已提交</strong>
                 <p>管理员正在核对本次付款，审核通过后 {formatNumber(selectedPackage.credits)} 积分将自动计入余额。</p>
-                <button className="payment-confirm-button" type="button" onClick={closePayment}>
-                  完成
-                </button>
+                <div className="payment-review-actions">
+                  <button className="payment-support-button" type="button" onClick={openContact}>
+                    <Headphones size={17} />
+                    联系客服
+                  </button>
+                  <button className="payment-confirm-button" type="button" onClick={closePayment}>
+                    完成
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="payment-modal-grid">
@@ -381,6 +425,10 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
                       {error}
                     </div>
                   ) : null}
+                  <button className="payment-support-link" type="button" onClick={openContact}>
+                    <Headphones size={16} />
+                    付款遇到问题？联系客服
+                  </button>
                   <div className="payment-modal-actions">
                     <button type="button" onClick={closePayment} disabled={Boolean(rechargingPackageId)}>
                       取消
@@ -398,6 +446,43 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
                 </div>
               </div>
             )}
+          </section>
+        </div>,
+        document.body,
+      ) : null}
+
+      {contactOpen ? createPortal(
+        <div className="contact-modal-backdrop">
+          <section
+            aria-labelledby="contact-modal-title"
+            aria-modal="true"
+            className="contact-modal"
+            role="dialog"
+          >
+            <header>
+              <div>
+                <span>Dreamina Studio 技术支持</span>
+                <h2 id="contact-modal-title">添加 QQ 技术服务群</h2>
+              </div>
+              <button aria-label="关闭联系方式" type="button" onClick={closeContact}>
+                <X size={19} />
+              </button>
+            </header>
+            <div className="contact-modal-body">
+              <span className="contact-modal-icon"><Headphones size={26} /></span>
+              <p>充值、积分到账或创作服务遇到问题，可加入 QQ 技术服务群联系管理员。</p>
+              <div className="contact-group-number">
+                <span>QQ 技术服务群</span>
+                <strong>{QQ_TECH_GROUP}</strong>
+                <button type="button" onClick={copyContactGroup}>
+                  {contactCopied ? <Check size={17} /> : <Copy size={17} />}
+                  {contactCopied ? '群号已复制' : '复制群号'}
+                </button>
+              </div>
+              <small>打开 QQ 搜索群号并申请加入，入群申请建议填写网站注册邮箱。</small>
+              {contactError ? <div className="contact-modal-error" role="alert">{contactError}</div> : null}
+              <button className="contact-modal-done" type="button" onClick={closeContact}>知道了</button>
+            </div>
           </section>
         </div>,
         document.body,

@@ -117,6 +117,17 @@
   color: #141714;
 }
 
+.credits-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.credits-contact-button {
+  border-color: #91a861;
+  background: #edf5dd;
+}
+
 .credits-message {
   display: flex;
   align-items: center;
@@ -175,7 +186,7 @@
 
 .credit-package-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.75rem;
 }
 
@@ -488,6 +499,24 @@
   gap: 0.65rem;
 }
 
+.payment-support-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
+  min-height: 2.55rem;
+  border: 1px solid #a8b78b;
+  border-radius: 0.35rem;
+  background: #edf5dd;
+  color: #395316;
+  font-weight: 800;
+}
+
+.payment-support-link:hover {
+  border-color: #71943b;
+  background: #e2f2c6;
+}
+
 .payment-modal-actions button,
 .payment-review-state button {
   min-height: 2.9rem;
@@ -545,8 +574,172 @@
   font-size: 1.35rem;
 }
 
-.payment-review-state .payment-confirm-button {
-  min-width: 10rem;
+.payment-review-actions {
+  display: flex;
+  justify-content: center;
+  gap: 0.65rem;
+}
+
+.payment-review-actions button {
+  min-width: 9.5rem;
+}
+
+.payment-support-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
+}
+
+.contact-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: grid;
+  overflow-y: auto;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(5, 8, 6, 0.82);
+  backdrop-filter: blur(6px);
+}
+
+.contact-modal {
+  width: min(100%, 30rem);
+  overflow: hidden;
+  border: 1px solid #8f948b;
+  border-radius: 0.45rem;
+  background: #f4f5ef;
+  color: #111411;
+  box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.38);
+}
+
+.contact-modal > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 5rem;
+  padding: 1rem 1.2rem;
+  border-bottom: 1px solid #c2c5bd;
+}
+
+.contact-modal > header > div {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.contact-modal > header span {
+  color: #536d26;
+  font-size: 0.7rem;
+  font-weight: 850;
+}
+
+.contact-modal > header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.contact-modal > header button {
+  display: grid;
+  width: 2.4rem;
+  height: 2.4rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #b7bbb2;
+  border-radius: 0.35rem;
+  background: transparent;
+  color: #1b1e1b;
+}
+
+.contact-modal-body {
+  display: grid;
+  justify-items: center;
+  gap: 1rem;
+  padding: 1.5rem;
+  text-align: center;
+}
+
+.contact-modal-icon {
+  display: grid;
+  width: 3.8rem;
+  height: 3.8rem;
+  place-items: center;
+  border: 1px solid #839f4b;
+  border-radius: 50%;
+  background: #e9f5d5;
+  color: #426518;
+}
+
+.contact-modal-body > p {
+  max-width: 24rem;
+  margin: 0;
+  color: #5e645d;
+  font-size: 0.82rem;
+  line-height: 1.7;
+}
+
+.contact-group-number {
+  display: grid;
+  justify-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  padding: 1rem;
+  border-top: 1px solid #bfc3ba;
+  border-bottom: 1px solid #bfc3ba;
+}
+
+.contact-group-number > span,
+.contact-modal-body > small {
+  color: #656b64;
+  font-size: 0.72rem;
+  font-weight: 760;
+}
+
+.contact-group-number > strong {
+  font-size: 2rem;
+  letter-spacing: 0;
+}
+
+.contact-group-number button,
+.contact-modal-done {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 1px solid #171a17;
+  border-radius: 0.35rem;
+  background: #171a17;
+  color: #ffffff;
+  font-weight: 820;
+}
+
+.contact-group-number button:hover,
+.contact-modal-done:hover {
+  border-color: #8eaf4e;
+  background: #c7f36a;
+  color: #111411;
+}
+
+.contact-modal-body > small {
+  max-width: 22rem;
+  line-height: 1.6;
+}
+
+.contact-modal-error {
+  color: #862d23;
+  font-size: 0.76rem;
+}
+
+.contact-modal-done {
+  min-width: 9rem;
+}
+
+@media (max-width: 1200px) {
+  .credit-package-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 960px) {
@@ -587,6 +780,16 @@
     grid-template-columns: 1fr;
   }
 
+  .credits-page-toolbar {
+    align-items: flex-start;
+    gap: 0.75rem;
+  }
+
+  .credits-toolbar-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
   .payment-modal-backdrop {
     align-items: start;
     padding: 0.5rem;
@@ -617,5 +820,23 @@
 
   .payment-modal-actions {
     grid-template-columns: 1fr;
+  }
+
+  .payment-review-actions {
+    width: 100%;
+    flex-direction: column;
+  }
+
+  .payment-review-actions button {
+    width: 100%;
+  }
+
+  .contact-modal-backdrop {
+    align-items: start;
+    padding: 0.5rem;
+  }
+
+  .contact-modal-body {
+    padding: 1.25rem 1rem;
   }
 }

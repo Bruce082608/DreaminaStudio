@@ -60,16 +60,42 @@ class BillingOverview(BaseModel):
 RECHARGE_PACKAGES: List[RechargePackage] = [
     RechargePackage(
         id="first_trial_50",
-        label="首冲尝鲜",
+        label="首充体验",
         credits=50,
-        priceCny=1,
-        originalPriceCny=3,
+        priceCny=5,
+        originalPriceCny=6,
         firstPurchaseOnly=True,
         badge="首充专享",
     ),
-    RechargePackage(id="starter_100", label="轻量补给", credits=100, priceCny=6),
-    RechargePackage(id="creator_500", label="创作包", credits=500, priceCny=28, originalPriceCny=30),
-    RechargePackage(id="studio_1000", label="工作室包", credits=1000, priceCny=57, originalPriceCny=60),
+    RechargePackage(
+        id="starter_100",
+        label="轻量补给",
+        credits=100,
+        priceCny=10,
+        originalPriceCny=12,
+    ),
+    RechargePackage(
+        id="creator_500",
+        label="创作包",
+        credits=500,
+        priceCny=46,
+        originalPriceCny=50,
+    ),
+    RechargePackage(
+        id="studio_1000",
+        label="工作室包",
+        credits=1000,
+        priceCny=88,
+        originalPriceCny=100,
+    ),
+    RechargePackage(
+        id="team_3000",
+        label="团队包",
+        credits=3000,
+        priceCny=258,
+        originalPriceCny=300,
+        badge="长期创作",
+    ),
 ]
 
 
