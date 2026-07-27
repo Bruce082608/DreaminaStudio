@@ -10,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
 FIRST_REGISTER_BONUS_CREDITS = 15
+FIRST_TRIAL_PACKAGE_ID = "first_trial_50"
 
 SITE_CREDIT_PRICES_PER_5_SECONDS: Dict[str, int] = {
     "seedance2.0": 15,
@@ -59,10 +60,10 @@ class BillingOverview(BaseModel):
 
 RECHARGE_PACKAGES: List[RechargePackage] = [
     RechargePackage(
-        id="first_trial_50",
+        id=FIRST_TRIAL_PACKAGE_ID,
         label="首充体验",
         credits=50,
-        priceCny=5,
+        priceCny=3,
         originalPriceCny=6,
         firstPurchaseOnly=True,
         badge="首充专享",
@@ -71,28 +72,28 @@ RECHARGE_PACKAGES: List[RechargePackage] = [
         id="starter_100",
         label="轻量补给",
         credits=100,
-        priceCny=10,
+        priceCny=8,
         originalPriceCny=12,
     ),
     RechargePackage(
         id="creator_500",
         label="创作包",
         credits=500,
-        priceCny=46,
+        priceCny=38,
         originalPriceCny=50,
     ),
     RechargePackage(
         id="studio_1000",
         label="工作室包",
         credits=1000,
-        priceCny=88,
+        priceCny=74,
         originalPriceCny=100,
     ),
     RechargePackage(
         id="team_3000",
-        label="团队包",
+        label="尊享包",
         credits=3000,
-        priceCny=258,
+        priceCny=218,
         originalPriceCny=300,
         badge="长期创作",
     ),
@@ -180,6 +181,15 @@ def user_has_recharged(user: Any, transactions_file: Path) -> bool:
     )
 
 
+def user_has_purchased_package(user: Any, transactions_file: Path, package_id: str) -> bool:
+    return any(
+        transaction.type == "recharge"
+        and transaction.packageId == package_id
+        and (transaction.userId == user.id or transaction.userEmail.lower() == user.email.lower())
+        for transaction in load_credit_transactions(transactions_file)
+    )
+
+
 def get_user_transactions(user: Any, transactions_file: Path, limit: int = 20) -> List[CreditTransaction]:
     transactions = [
         transaction for transaction in load_credit_transactions(transactions_file)
@@ -208,7 +218,11 @@ def calculate_video_credit_cost(
 def build_billing_overview(user: Any, transactions_file: Path) -> BillingOverview:
     return BillingOverview(
         balance=user.creditBalance,
-        firstRechargeAvailable=not user_has_recharged(user, transactions_file),
+        firstRechargeAvailable=not user_has_purchased_package(
+            user,
+            transactions_file,
+            FIRST_TRIAL_PACKAGE_ID,
+        ),
         pricing=SITE_CREDIT_PRICES_PER_5_SECONDS,
         packages=RECHARGE_PACKAGES,
         transactions=get_user_transactions(user, transactions_file),
@@ -221,8 +235,8 @@ def apply_recharge(users: Dict[str, Any], email: str, package_id: str, transacti
         raise HTTPException(status_code=404, detail="用户不存在")
 
     package = get_recharge_package(package_id)
-    if package.firstPurchaseOnly and user_has_recharged(user, transactions_file):
-        raise HTTPException(status_code=400, detail="首充尝鲜包仅限首次充值")
+    if package.firstPurchaseOnly and user_has_purchased_package(user, transactions_file, package.id):
+        raise HTTPException(status_code=400, detail="首充体验每位用户限购一次")
 
     user.creditBalance += package.credits
     user.rechargeCount += 1

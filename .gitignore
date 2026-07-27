@@ -11,6 +11,8 @@ node_modules
 dist
 dist-ssr
 *.local
+/tmp/
+/output/recovered-videos/
 
 # Python
 __pycache__/

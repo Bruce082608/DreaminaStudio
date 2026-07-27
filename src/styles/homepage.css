@@ -892,6 +892,373 @@
   vertical-align: 0.08rem;
 }
 
+.landing-pricing-band {
+  padding: 8rem max(1.5rem, calc((100% - 86rem) / 2));
+  background: #eef0ed;
+  color: var(--landing-ink);
+}
+
+.landing-pricing-heading {
+  display: grid;
+  grid-template-columns: minmax(9rem, 0.38fr) minmax(0, 1.15fr) minmax(12rem, 0.38fr);
+  gap: 2rem;
+  align-items: end;
+  max-width: 86rem;
+  margin: 0 auto 4rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid rgba(8, 10, 9, 0.32);
+}
+
+.landing-pricing-heading > span {
+  align-self: start;
+  color: #526a24;
+  font-size: 0.7rem;
+  font-weight: 850;
+}
+
+.landing-pricing-heading h2 {
+  margin: 0;
+  font-size: 3.8rem;
+  font-weight: 740;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+
+.landing-pricing-heading p {
+  max-width: 46rem;
+  margin: 1.4rem 0 0;
+  color: #5e645e;
+  font-size: 0.92rem;
+  line-height: 1.85;
+}
+
+.landing-pricing-stat {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.25rem 0.7rem;
+  align-items: center;
+  min-height: 8.4rem;
+  padding-left: 1.6rem;
+  border-left: 1px solid rgba(8, 10, 9, 0.24);
+}
+
+.landing-pricing-stat svg {
+  color: #188b72;
+}
+
+.landing-pricing-stat strong {
+  font-size: 3rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.landing-pricing-stat small {
+  grid-column: 1 / -1;
+  color: #666c66;
+  font-size: 0.68rem;
+  font-weight: 760;
+}
+
+.landing-membership-advantage {
+  display: grid;
+  grid-template-columns: auto minmax(20rem, 1fr) minmax(29rem, 0.76fr);
+  gap: 1.5rem 2rem;
+  align-items: center;
+  max-width: 86rem;
+  min-height: 13rem;
+  margin: 0 auto;
+  padding: 2rem;
+  border: 1px solid #303630;
+  background: #111512;
+  color: #f6f7f2;
+}
+
+.landing-membership-icon {
+  display: grid;
+  place-items: center;
+  width: 3.6rem;
+  height: 3.6rem;
+  border: 1px solid rgba(255, 180, 92, 0.55);
+  border-radius: 50%;
+  color: var(--landing-warm);
+}
+
+.landing-membership-copy > span {
+  color: var(--landing-warm);
+  font-size: 0.68rem;
+  font-weight: 850;
+}
+
+.landing-membership-copy h3 {
+  margin: 0.55rem 0 0;
+  font-size: 1.8rem;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.landing-membership-copy p {
+  max-width: 44rem;
+  margin: 0.8rem 0 0;
+  color: #9da49d;
+  font-size: 0.78rem;
+  line-height: 1.75;
+}
+
+.landing-membership-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.landing-membership-facts > div {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  min-height: 5.2rem;
+  padding: 0.75rem;
+  border-right: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.landing-membership-facts > div:last-child {
+  border-right: 0;
+}
+
+.landing-membership-facts svg {
+  flex: 0 0 auto;
+  color: var(--landing-cyan);
+}
+
+.landing-membership-facts span {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.landing-membership-facts small {
+  color: #7f877f;
+  font-size: 0.56rem;
+}
+
+.landing-membership-facts strong {
+  color: #f3f5ef;
+  font-size: 0.7rem;
+  line-height: 1.35;
+}
+
+.landing-price-table-wrap {
+  max-width: 86rem;
+  margin: 2rem auto 0;
+  overflow: hidden;
+  border: 1px solid rgba(8, 10, 9, 0.28);
+  border-radius: 0.35rem;
+  background: #f8f9f6;
+}
+
+.landing-price-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2rem;
+  min-height: 5rem;
+  padding: 1rem 1.3rem;
+  border-bottom: 1px solid rgba(8, 10, 9, 0.2);
+  background: #171b18;
+  color: #f5f6f1;
+}
+
+.landing-price-table-head > div,
+.landing-price-table-head > div > span {
+  display: flex;
+  align-items: center;
+}
+
+.landing-price-table-head > div {
+  gap: 0.75rem;
+}
+
+.landing-price-table-head > div > span {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.landing-price-table-head svg {
+  color: var(--landing-acid);
+}
+
+.landing-price-table-head strong {
+  font-size: 0.82rem;
+}
+
+.landing-price-table-head small {
+  color: #8e968e;
+  font-size: 0.6rem;
+}
+
+.landing-price-rate {
+  color: var(--landing-acid);
+  font-size: 0.7rem;
+  font-weight: 850;
+  white-space: nowrap;
+}
+
+.landing-price-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.landing-price-table {
+  width: 100%;
+  min-width: 47rem;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.landing-price-table th,
+.landing-price-table td {
+  height: 5.4rem;
+  padding: 0.8rem 1.15rem;
+  border-right: 1px solid rgba(8, 10, 9, 0.12);
+  border-bottom: 1px solid rgba(8, 10, 9, 0.12);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.landing-price-table th:last-child,
+.landing-price-table td:last-child {
+  border-right: 0;
+}
+
+.landing-price-table thead th {
+  height: 3.3rem;
+  background: #e3e6e1;
+  color: #59605a;
+  font-size: 0.63rem;
+  font-weight: 850;
+}
+
+.landing-price-table thead th:first-child {
+  width: 26%;
+}
+
+.landing-price-table tbody tr:last-child th,
+.landing-price-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.landing-price-table tbody tr.is-featured {
+  background: #eff9dd;
+  box-shadow: inset 4px 0 0 #82aa32;
+}
+
+.landing-price-table tbody th > span {
+  display: block;
+  color: #121512;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.landing-price-table tbody th em {
+  display: inline-block;
+  margin-top: 0.35rem;
+  padding: 0.2rem 0.38rem;
+  border-radius: 0.2rem;
+  background: #1d2516;
+  color: var(--landing-acid);
+  font-size: 0.52rem;
+  font-style: normal;
+  font-weight: 850;
+}
+
+.landing-price-table td {
+  color: #424842;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 760;
+}
+
+.landing-price-table td small {
+  display: block;
+  margin-top: 0.28rem;
+  color: #858b85;
+  font-size: 0.55rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.landing-price-table td del {
+  color: #707670;
+  text-decoration-color: #a04e42;
+}
+
+.landing-price-table td strong {
+  color: #1b765f;
+  font-size: 1.05rem;
+}
+
+.landing-price-table td b {
+  color: #664413;
+  font-size: 0.76rem;
+}
+
+.landing-price-notes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.5rem 2rem;
+  padding: 1rem 1.3rem;
+  border-top: 1px solid rgba(8, 10, 9, 0.16);
+  background: #eef0ed;
+}
+
+.landing-price-notes p {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0;
+  color: #686e68;
+  font-size: 0.62rem;
+  line-height: 1.65;
+}
+
+.landing-price-notes svg {
+  flex: 0 0 auto;
+  margin-top: 0.12rem;
+  color: #438126;
+}
+
+.landing-price-notes a {
+  margin: 0 0.2rem;
+  color: #126f78;
+  font-weight: 800;
+}
+
+.landing-pricing-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2rem;
+  max-width: 86rem;
+  margin: 2rem auto 0;
+  padding: 1.4rem 0 0;
+  border-top: 1px solid rgba(8, 10, 9, 0.24);
+}
+
+.landing-pricing-cta p {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+}
+
+.landing-pricing-cta strong {
+  font-size: 1.05rem;
+}
+
+.landing-pricing-cta span {
+  color: #686e68;
+  font-size: 0.72rem;
+}
+
 .landing-workflow-band {
   padding: 8rem max(1.5rem, calc((100% - 86rem) / 2));
   background: #f4f1e7;
@@ -1183,13 +1550,40 @@
   }
 
   .landing-section-heading,
-  .landing-workflow-header {
+  .landing-workflow-header,
+  .landing-pricing-heading {
     grid-template-columns: 8rem minmax(0, 1fr);
   }
 
   .landing-section-heading p,
   .landing-workflow-header p {
     grid-column: 2;
+  }
+
+  .landing-pricing-stat {
+    grid-column: 2;
+    grid-template-columns: auto auto 1fr;
+    justify-content: start;
+    min-height: 0;
+    padding: 1rem 0 0;
+    border-top: 1px solid rgba(8, 10, 9, 0.18);
+    border-left: 0;
+  }
+
+  .landing-pricing-stat strong {
+    font-size: 2rem;
+  }
+
+  .landing-pricing-stat small {
+    grid-column: auto;
+  }
+
+  .landing-membership-advantage {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .landing-membership-facts {
+    grid-column: 1 / -1;
   }
 
   .landing-capability {
@@ -1274,6 +1668,28 @@
 
   .landing-capability-copy {
     max-width: 39rem;
+  }
+
+  .landing-pricing-heading {
+    grid-template-columns: 1fr;
+  }
+
+  .landing-pricing-stat {
+    grid-column: auto;
+  }
+
+  .landing-pricing-heading h2 {
+    font-size: 3rem;
+  }
+
+  .landing-membership-advantage {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .landing-price-table th,
+  .landing-price-table td {
+    padding-right: 0.85rem;
+    padding-left: 0.85rem;
   }
 
   .landing-workflow-steps {
@@ -1422,6 +1838,7 @@
 
   .landing-product-band,
   .landing-capability-band,
+  .landing-pricing-band,
   .landing-workflow-band,
   .landing-about-band,
   .landing-partner-band {
@@ -1429,7 +1846,8 @@
   }
 
   .landing-section-heading,
-  .landing-workflow-header {
+  .landing-workflow-header,
+  .landing-pricing-heading {
     grid-template-columns: 1fr;
     gap: 1rem;
     margin-bottom: 2.8rem;
@@ -1442,6 +1860,7 @@
 
   .landing-section-heading h2,
   .landing-workflow-header h2,
+  .landing-pricing-heading h2,
   .landing-about-main h2,
   .landing-partner-copy h2 {
     font-size: 2.35rem;
@@ -1517,6 +1936,90 @@
 
   .landing-capability-copy h3 {
     font-size: 1.9rem;
+  }
+
+  .landing-pricing-stat {
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: 0.4rem 0.6rem;
+  }
+
+  .landing-membership-advantage {
+    grid-template-columns: 1fr;
+    padding: 1.2rem;
+  }
+
+  .landing-membership-icon {
+    width: 3rem;
+    height: 3rem;
+  }
+
+  .landing-membership-copy h3 {
+    font-size: 1.45rem;
+  }
+
+  .landing-membership-facts {
+    grid-column: auto;
+    grid-template-columns: 1fr;
+  }
+
+  .landing-membership-facts > div {
+    min-height: 3.8rem;
+    border-right: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  }
+
+  .landing-membership-facts > div:last-child {
+    border-bottom: 0;
+  }
+
+  .landing-price-table-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.8rem;
+  }
+
+  .landing-price-table {
+    min-width: 0;
+    table-layout: fixed;
+  }
+
+  .landing-price-table th:nth-child(2),
+  .landing-price-table td:nth-child(2),
+  .landing-price-table th:nth-child(5),
+  .landing-price-table td:nth-child(5) {
+    display: none;
+  }
+
+  .landing-price-table thead th:first-child {
+    width: 44%;
+  }
+
+  .landing-price-table th,
+  .landing-price-table td {
+    padding-right: 0.65rem;
+    padding-left: 0.65rem;
+  }
+
+  .landing-price-table tbody th > span {
+    font-size: 0.72rem;
+  }
+
+  .landing-price-table td strong {
+    font-size: 0.92rem;
+  }
+
+  .landing-price-notes {
+    grid-template-columns: 1fr;
+    gap: 0.7rem;
+  }
+
+  .landing-pricing-cta {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .landing-pricing-cta .landing-primary-button {
+    width: 100%;
   }
 
   .landing-workflow-steps {

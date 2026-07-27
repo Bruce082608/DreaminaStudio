@@ -11,8 +11,10 @@ param(
     [string]$RemoteDir = "/var/www/dreamina_studio",
     [string]$ReleaseDir = "/var/www/dreamina_studio_releases",
     [string]$NginxConfDir = "/etc/nginx/conf.d",
-    [string]$NginxConfFile = "dreamina_studio.conf",
+    [string]$NginxConfFile = "dreamina_studio_tls.conf",
+    [string]$RemoteNginxConfFile = "dreamina_studio.conf",
     [string]$SshKey = "",
+    [string]$SiteUrl = "https://dreaminastudio.xyz",
     [switch]$SkipNginxConfig,
     [switch]$KeepArchive
 )
@@ -41,6 +43,11 @@ function Invoke-Native {
     if ($LASTEXITCODE -ne 0) {
         throw "$FilePath failed with exit code $LASTEXITCODE"
     }
+}
+
+function ConvertTo-UnixScript {
+    param([Parameter(Mandatory = $true)][string]$Script)
+    return $Script.Replace("`r`n", "`n")
 }
 
 $sshOptions = @(
@@ -81,7 +88,7 @@ if [ -d '$RemoteDir' ] && [ "`$(find '$RemoteDir' -mindepth 1 -maxdepth 1 2>/dev
   cp -a '$RemoteDir' '$ReleaseDir/dreamina_studio_$timestamp'
 fi
 "@
-    Invoke-Native ssh @sshOptions $remoteTarget $prepareRemote
+    Invoke-Native ssh @sshOptions $remoteTarget (ConvertTo-UnixScript $prepareRemote)
 
     Write-Step "Uploading frontend archive"
     Invoke-Native scp @sshOptions $archivePath "${remoteTarget}:$remoteArchive"
@@ -96,7 +103,7 @@ find '$RemoteDir' -type d -exec chmod 755 {} \;
 find '$RemoteDir' -type f -exec chmod 644 {} \;
 rm -f '$remoteArchive'
 "@
-    Invoke-Native ssh @sshOptions $remoteTarget $publishRemote
+    Invoke-Native ssh @sshOptions $remoteTarget (ConvertTo-UnixScript $publishRemote)
 
     if (!$SkipNginxConfig) {
         $localNginxConf = Join-Path $repoRoot $NginxConfFile
@@ -105,15 +112,15 @@ rm -f '$remoteArchive'
         }
 
         Write-Step "Uploading Nginx config"
-        Invoke-Native scp @sshOptions $localNginxConf "${remoteTarget}:$NginxConfDir/$NginxConfFile"
+        Invoke-Native scp @sshOptions $localNginxConf "${remoteTarget}:$NginxConfDir/$RemoteNginxConfFile"
     }
 
     Write-Step "Testing and reloading Nginx"
     Invoke-Native ssh @sshOptions $remoteTarget "nginx -t && systemctl reload nginx"
 
     Write-Step "Verifying deployed site"
-    $siteUrl = "http://$ServerIp/"
-    $apiUrl = "http://$ServerIp/api/health"
+    $siteUrl = "$($SiteUrl.TrimEnd('/'))/"
+    $apiUrl = "$($SiteUrl.TrimEnd('/'))/api/health"
     $siteResponse = Invoke-WebRequest -Uri $siteUrl -UseBasicParsing -TimeoutSec 20
     if ($siteResponse.StatusCode -ne 200) {
         throw "Site verification failed with HTTP $($siteResponse.StatusCode)."

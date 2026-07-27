@@ -55,6 +55,32 @@ class FakeStoryboardClient:
         return FakeStoryboardResponse(self.responses.pop(0))
 
 
+class FakeQQResponse:
+    def __init__(self, payload, status_code=200):
+        self.payload = payload
+        self.status_code = status_code
+        self.text = json.dumps(payload, ensure_ascii=False)
+
+    def json(self):
+        return self.payload
+
+
+class FakeQQClient:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.posts = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def post(self, *args, **kwargs):
+        self.posts.append((args, kwargs))
+        return self.responses.pop(0)
+
+
 class AgentFlowTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.test_data_dir = tempfile.TemporaryDirectory()
@@ -213,6 +239,113 @@ class AgentFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(candidate.title, "测试候选")
         self.assertEqual(len(candidate.scenes), 3)
         self.assertIn("「你好」", candidate.scenes[0].prompt)
+        sent_request = fake_client.posts[0][1]["json"]
+        self.assertEqual(sent_request["temperature"], 0.7)
+        self.assertIn("用户在创作台选择的“电影感”", sent_request["messages"][1]["content"])
+
+    def test_storyboard_prompt_uses_dynamic_workspace_parameters_and_injects_cast(self):
+        payload = main.AgentCreatePayload(
+            idea="哲劝诺姆尝试桌上的食物，维琳娜随后加入对话。",
+            duration=60,
+            segmentDuration=15,
+            style="写实",
+            ratio="16:9",
+            imageIds=["upload-1", "upload-2", "upload-3"],
+            imageNames=["one.png", "two.png", "three.png"],
+            imageRoles=["哲", "诺姆", "维琳娜"],
+        )
+
+        prompt = main.build_storyboard_prompt(payload)
+
+        self.assertIn("总长 60 秒", prompt)
+        self.assertIn("视频模型：seedance2.0fast", prompt)
+        self.assertIn("总时长：60 秒", prompt)
+        self.assertIn("目标分镜段长：15 秒", prompt)
+        self.assertIn("实际分镜数量：4 段", prompt)
+        self.assertIn("视觉风格：写实", prompt)
+        self.assertIn("画幅：16:9", prompt)
+        self.assertIn("参考角色数量：3", prompt)
+        self.assertIn("用户在创作台选择的“写实”", prompt)
+        self.assertIn("每一段分镜目标时长为 15 秒", prompt)
+        self.assertIn("不要对人物进行任何衣物、服装", prompt)
+        self.assertIn("不要出现任何字幕", prompt)
+        self.assertIn("不要生成背景音乐", prompt)
+        self.assertIn("只允许出现现场音效和人物说话声音", prompt)
+        self.assertIn("1（哲，对应 @image_file_1）", prompt)
+        self.assertIn("2（诺姆，对应 @image_file_2）", prompt)
+        self.assertIn("3（维琳娜，对应 @image_file_3）", prompt)
+        self.assertIn(payload.idea, prompt)
+        self.assertIn("分镜 1：整片绝对时间 00:00-00:15；段内相对时间 00:00-00:15", prompt)
+        self.assertIn("分镜 4：整片绝对时间 00:45-01:00；段内相对时间 00:00-00:15", prompt)
+        self.assertIn("【独立生成基础设定】", prompt)
+        self.assertIn("前情上下文", prompt)
+        self.assertIn("【本段实际秒数 秒画面与音频同步内容】", prompt)
+        self.assertIn("scenes 必须严格输出 4 段", prompt)
+
+        fallback = main.fallback_candidates(payload, "agent-template")[0]
+        self.assertEqual(len(fallback.scenes), 4)
+        self.assertIn("分镜 1 时长：00:00-00:15", fallback.scenes[0].prompt)
+        self.assertIn("【独立生成基础设定】", fallback.scenes[0].prompt)
+        self.assertIn("【15 秒画面与音频同步内容】", fallback.scenes[0].prompt)
+        self.assertIn("不要生成背景音乐", fallback.scenes[0].prompt)
+
+        alternate_payload = main.AgentCreatePayload(
+            idea="两名舞者完成一段节奏明快的双人表演。",
+            duration=30,
+            segmentDuration=10,
+            style="MV",
+            ratio="9:16",
+            jimengModel="seedance2.0_vip",
+            imageIds=["dancer-a", "dancer-b"],
+            imageNames=["a.png", "b.png"],
+            imageRoles=["甲", "乙"],
+        )
+        alternate_prompt = main.build_storyboard_prompt(alternate_payload)
+        self.assertIn("视频模型：seedance2.0_vip", alternate_prompt)
+        self.assertIn("总时长：30 秒", alternate_prompt)
+        self.assertIn("目标分镜段长：10 秒", alternate_prompt)
+        self.assertIn("实际分镜数量：3 段", alternate_prompt)
+        self.assertIn("视觉风格：MV", alternate_prompt)
+        self.assertIn("画幅：9:16", alternate_prompt)
+        self.assertIn("参考角色数量：2", alternate_prompt)
+        self.assertIn("1（甲，对应 @image_file_1）", alternate_prompt)
+        self.assertIn("2（乙，对应 @image_file_2）", alternate_prompt)
+        self.assertNotIn("3（", alternate_prompt)
+        self.assertIn("分镜 3：整片绝对时间 00:20-00:30", alternate_prompt)
+
+    def test_reference_mentions_resolve_to_expected_image_slots(self):
+        slots = main.build_reference_slots(
+            ["upload-1", "upload-2"],
+            ["hero.png", "prop.png"],
+            ["男主", "光盘盒"],
+        )
+
+        resolved = main.resolve_reference_mentions("让 @男主 拿起 @光盘盒。", slots)
+        self.assertEqual(resolved, "让 男主@image_file_1 拿起 光盘盒@image_file_2。")
+        self.assertEqual(main.attach_reference_slots_to_known_labels(resolved, slots), resolved)
+        self.assertEqual(
+            main.resolve_reference_mentions("镜头转向@男主。", slots),
+            "镜头转向男主@image_file_1。",
+        )
+
+        payload = main.AgentCreatePayload(
+            idea="@男主 走到桌边，拿起 @光盘盒。",
+            duration=30,
+            segmentDuration=10,
+            style="电影感",
+            ratio="16:9",
+            imageIds=["upload-1", "upload-2"],
+            imageNames=["hero.png", "prop.png"],
+            imageRoles=["男主", "光盘盒"],
+        )
+        prompt = main.build_storyboard_prompt(payload)
+        fallback = main.fallback_candidates(payload, "agent-mentions")[0]
+
+        self.assertIn("男主@image_file_1 走到桌边", prompt)
+        self.assertIn("拿起 光盘盒@image_file_2", prompt)
+        self.assertIn("男主@image_file_1 走到桌边", fallback.scenes[0].prompt)
+        self.assertNotIn("@男主", prompt)
+        self.assertNotIn("@光盘盒", prompt)
 
     async def test_confirm_is_idempotent_and_charges_once(self):
         run = main.AgentRun(
@@ -312,6 +445,446 @@ class AgentFlowTest(unittest.IsolatedAsyncioTestCase):
         main.agent_runs.clear()
         restored = main.get_agent_run(first.id, user)
         self.assertEqual(restored.id, first.id)
+
+    async def test_single_clip_submission_skips_storyboard_and_enters_generation_queue(self):
+        user = main.UserRecord(
+            id="user-single-clip",
+            name="单片用户",
+            email="single-clip@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=main.time.time(),
+        )
+        main.save_users({user.email: user})
+        payload = main.AgentCreatePayload(
+            creationMode="single",
+            idea="夜色中，一辆列车穿过霓虹城市。",
+            duration=7,
+            segmentDuration=7,
+            style="电影感",
+            ratio="16:9",
+            jimengModel="seedance2.0fast",
+        )
+        queued_tasks = []
+
+        async def accept_tasks(tasks, before_enqueue=None):
+            if before_enqueue:
+                before_enqueue()
+            queued_tasks.extend(tasks)
+            return len(queued_tasks)
+
+        with patch.object(
+            self.scheduler,
+            "submit_many",
+            new=AsyncMock(side_effect=accept_tasks),
+        ):
+            created = await main.create_agent_run(payload, user, "single-clip-1")
+            duplicate = await main.create_agent_run(payload, user, "single-clip-1")
+
+        self.assertEqual(created.creationMode, "single")
+        self.assertEqual(duplicate.id, created.id)
+        self.assertEqual(created.status, "queued")
+        self.assertEqual(created.stage, "jimeng_queued")
+        self.assertEqual(created.creditCost, 20)
+        self.assertEqual(len(created.scenes), 1)
+        self.assertEqual(created.scenes[0].duration, 7)
+        self.assertEqual(created.scenes[0].prompt, payload.idea)
+        self.assertNotIn("电影感风格", created.scenes[0].prompt)
+        self.assertEqual(len(queued_tasks), 1)
+        self.assertEqual(queued_tasks[0].scene_id, created.scenes[0].id)
+        self.assertEqual(self.planning_scheduler.snapshot()["pending"], 0)
+        stored_user = main.get_state_store().get_user(user_id=user.id)
+        self.assertEqual(stored_user["creditBalance"], 80)
+        debits = main.get_state_store().list_credit_transactions(
+            run_id=created.id,
+            transaction_type="debit",
+        )
+        self.assertEqual(len(debits), 1)
+
+    async def test_single_clip_full_queue_rejects_before_charging(self):
+        user = main.UserRecord(
+            id="user-single-full-queue",
+            name="队列测试用户",
+            email="single-full-queue@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=main.time.time(),
+        )
+        main.save_users({user.email: user})
+        payload = main.AgentCreatePayload(
+            creationMode="single",
+            idea="一束光穿过清晨的玻璃窗。",
+            duration=5,
+            segmentDuration=5,
+            style="写实",
+            ratio="9:16",
+            jimengModel="seedance2.0fast",
+        )
+
+        with patch.object(
+            self.scheduler,
+            "submit_many",
+            new=AsyncMock(side_effect=QueueCapacityError("full")),
+        ):
+            with self.assertRaises(HTTPException) as queue_error:
+                await main.create_agent_run(payload, user, "single-full-queue-1")
+
+        self.assertEqual(queue_error.exception.status_code, 503)
+        stored_user = main.get_state_store().get_user(user_id=user.id)
+        self.assertEqual(stored_user["creditBalance"], 100)
+        self.assertEqual(main.get_state_store().list_agent_runs(user_id=user.id), [])
+        self.assertEqual(
+            main.get_state_store().list_credit_transactions(
+                run_id=None,
+                transaction_type="debit",
+            ),
+            [],
+        )
+
+    async def test_my_runs_survive_memory_reset_and_are_user_scoped(self):
+        first_user = main.UserRecord(
+            id="history-user-1",
+            name="历史用户一",
+            email="history-one@example.com",
+            passwordHash="not-used",
+            createdAt=main.time.time(),
+        )
+        second_user = main.UserRecord(
+            id="history-user-2",
+            name="历史用户二",
+            email="history-two@example.com",
+            passwordHash="not-used",
+            createdAt=main.time.time(),
+        )
+        main.save_users({first_user.email: first_user, second_user.email: second_user})
+        first_run = main.AgentRun(
+            id="persistent-history-1",
+            userId=first_user.id,
+            userEmail=first_user.email,
+            idea="重新打开网站后仍应显示的任务",
+            duration=15,
+            style="电影感",
+            ratio="16:9",
+            status="generating",
+            stage="jimeng_waiting_external",
+            createdAt=main.time.time() - 10,
+            updatedAt=main.time.time() - 5,
+        )
+        second_run = main.AgentRun(
+            id="private-history-2",
+            userId=second_user.id,
+            userEmail=second_user.email,
+            idea="另一个用户的私有任务",
+            duration=15,
+            style="电影感",
+            ratio="16:9",
+            status="completed",
+            stage="completed",
+            createdAt=main.time.time() - 8,
+            updatedAt=main.time.time() - 4,
+        )
+        self.assertTrue(main.persist_agent_run(first_run))
+        self.assertTrue(main.persist_agent_run(second_run))
+        persisted_updated_at = main.get_state_store().get_agent_run(first_run.id)["updatedAt"]
+
+        main.agent_runs.clear()
+        restored = main.get_my_agent_runs(limit=50, current_user=first_user)
+
+        self.assertEqual([run.id for run in restored], [first_run.id])
+        self.assertEqual(restored[0].idea, first_run.idea)
+        self.assertEqual(
+            main.get_state_store().get_agent_run(first_run.id)["updatedAt"],
+            persisted_updated_at,
+        )
+
+    async def test_run_response_prefers_jimeng_official_queue_details(self):
+        user = main.UserRecord(
+            id="official-queue-user",
+            name="官方队列用户",
+            email="official-queue@example.com",
+            passwordHash="not-used",
+            createdAt=main.time.time(),
+        )
+        main.save_users({user.email: user})
+        run = main.AgentRun(
+            id="official-queue-run",
+            userId=user.id,
+            userEmail=user.email,
+            idea="显示即梦官方排队详情",
+            duration=5,
+            segmentDuration=5,
+            style="电影感",
+            ratio="16:9",
+            status="generating",
+            stage="jimeng_waiting_external",
+            scenes=[
+                main.AgentRunScene(
+                    id="official-queue-scene",
+                    number="01",
+                    time="0:00 - 0:05",
+                    title="官方队列镜头",
+                    prompt="等待即梦官方视频任务生成",
+                    duration=5,
+                    status="processing",
+                )
+            ],
+            createdAt=main.time.time(),
+            updatedAt=main.time.time(),
+        )
+        shot = main.Shot(
+            id="official-queue-scene",
+            number="01",
+            time="0:00 - 0:05",
+            title="官方队列镜头",
+            prompt="等待即梦官方视频任务生成",
+            duration=5,
+            status="processing",
+            externalTaskId="jimeng-submit-1",
+            externalStatus="queued",
+            externalQueueAhead=2341,
+            externalQueuePosition=2342,
+            externalQueueTotal=12309,
+            externalEstimatedWaitSeconds=600,
+            externalQueueUpdatedAt=main.time.time(),
+        )
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+
+        response = main.agent_run_with_queue_info(run)
+
+        self.assertIsNotNone(response.queue)
+        self.assertEqual(response.queue.phase, "jimeng_official")
+        self.assertEqual(response.queue.source, "jimeng_cli")
+        self.assertEqual(response.queue.tasksAhead, 2341)
+        self.assertEqual(response.queue.position, 2342)
+        self.assertEqual(response.queue.total, 12309)
+        self.assertEqual(response.queue.estimatedWaitSeconds, 600)
+        self.assertIsNotNone(response.officialQueue)
+        self.assertEqual(response.officialQueue.source, "jimeng_cli")
+        self.assertEqual(response.scenes[0].officialQueue.submitId, "jimeng-submit-1")
+
+        studio_details = {
+            "position": 2,
+            "total": 4,
+            "tasksAhead": 1,
+            "usersAhead": 2,
+            "usersTotal": 3,
+            "runQueued": 1,
+            "runActive": 0,
+            "runRetrying": 0,
+            "concurrency": 1,
+            "estimatedWaitSeconds": 300,
+            "estimatedTaskSeconds": 300,
+            "updatedAt": main.time.time(),
+        }
+        with (
+            patch.object(main.planning_scheduler, "queue_details", return_value=None),
+            patch.object(main.generation_scheduler, "queue_details", return_value=studio_details),
+        ):
+            dual_queue_response = main.agent_run_with_queue_info(run)
+
+        self.assertEqual(dual_queue_response.queue.source, "studio")
+        self.assertEqual(dual_queue_response.queue.usersAhead, 2)
+        self.assertEqual(dual_queue_response.officialQueue.source, "jimeng_cli")
+
+    async def test_waiting_run_receives_active_upstream_official_queue_details(self):
+        user = main.UserRecord(
+            id="upstream-queue-user",
+            name="站内等待用户",
+            email="upstream-queue@example.com",
+            passwordHash="not-used",
+            createdAt=main.time.time(),
+        )
+        blocker_user = main.UserRecord(
+            id="upstream-blocker-user",
+            name="前序任务用户",
+            email="upstream-blocker@example.com",
+            passwordHash="not-used",
+            createdAt=main.time.time(),
+        )
+        main.save_users({
+            user.email: user,
+            blocker_user.email: blocker_user,
+        })
+
+        blocker_run = main.AgentRun(
+            id="upstream-blocker-run",
+            userId=blocker_user.id,
+            userEmail=blocker_user.email,
+            idea="已提交即梦官方的前序任务",
+            duration=15,
+            segmentDuration=15,
+            style="电影感",
+            ratio="16:9",
+            status="generating",
+            stage="jimeng_waiting_external",
+            scenes=[
+                main.AgentRunScene(
+                    id="upstream-blocker-scene",
+                    number="01",
+                    time="0:00 - 0:15",
+                    title="前序任务",
+                    prompt="前序任务正在即梦官方队列中等待",
+                    duration=15,
+                    status="generating",
+                )
+            ],
+            createdAt=main.time.time(),
+            updatedAt=main.time.time(),
+        )
+        blocker_shot = main.Shot(
+            id="upstream-blocker-scene",
+            prompt="前序任务正在即梦官方队列中等待",
+            duration=15,
+            status="generating",
+            externalTaskId="upstream-submit-1",
+            externalStatus="querying",
+            externalQueueAhead=9723,
+            externalQueuePosition=9724,
+            externalQueueTotal=512426,
+            externalEstimatedWaitSeconds=10800,
+            externalQueueUpdatedAt=main.time.time(),
+        )
+        waiting_run = main.AgentRun(
+            id="upstream-waiting-run",
+            userId=user.id,
+            userEmail=user.email,
+            idea="等待前序任务释放账号",
+            duration=15,
+            segmentDuration=15,
+            style="电影感",
+            ratio="16:9",
+            status="queued",
+            stage="jimeng_queued",
+            scenes=[
+                main.AgentRunScene(
+                    id="upstream-waiting-scene",
+                    number="01",
+                    time="0:00 - 0:15",
+                    title="站内等待任务",
+                    prompt="等待站内视频调度",
+                    duration=15,
+                )
+            ],
+            createdAt=main.time.time(),
+            updatedAt=main.time.time(),
+        )
+        waiting_shot = main.Shot(
+            id="upstream-waiting-scene",
+            prompt="等待站内视频调度",
+            duration=15,
+            status="waiting",
+        )
+        main.agent_runs[blocker_run.id] = blocker_run
+        main.agent_runs[waiting_run.id] = waiting_run
+        main.shots_db[blocker_shot.id] = blocker_shot
+        main.shots_db[waiting_shot.id] = waiting_shot
+
+        studio_details = {
+            "position": 1,
+            "total": 1,
+            "tasksAhead": 0,
+            "usersAhead": 1,
+            "usersTotal": 2,
+            "runQueued": 1,
+            "runActive": 0,
+            "runRetrying": 0,
+            "concurrency": 1,
+            "estimatedWaitSeconds": 300,
+            "estimatedTaskSeconds": 300,
+            "updatedAt": main.time.time(),
+        }
+        with (
+            patch.object(main.planning_scheduler, "queue_details", return_value=None),
+            patch.object(
+                main.generation_scheduler,
+                "queue_details",
+                return_value=studio_details,
+            ),
+            patch.object(
+                main.generation_scheduler,
+                "active_run_ids",
+                return_value=[blocker_run.id],
+            ),
+        ):
+            response = main.agent_run_with_queue_info(waiting_run)
+
+        self.assertEqual(response.queue.source, "studio")
+        self.assertEqual(response.queue.usersAhead, 1)
+        self.assertIsNone(response.officialQueue)
+        self.assertIsNotNone(response.upstreamOfficialQueue)
+        self.assertEqual(
+            response.upstreamOfficialQueue.phase,
+            "jimeng_official_upstream",
+        )
+        self.assertEqual(
+            response.upstreamOfficialQueue.source,
+            "jimeng_cli_upstream",
+        )
+        self.assertEqual(response.upstreamOfficialQueue.position, 9724)
+        self.assertEqual(response.upstreamOfficialQueue.total, 512426)
+        self.assertEqual(response.upstreamOfficialQueue.tasksAhead, 9723)
+        self.assertEqual(response.upstreamOfficialQueue.estimatedWaitSeconds, 10800)
+
+    async def test_official_queue_eta_uses_observed_queue_progress(self):
+        estimate = main.estimate_official_queue_wait_seconds(
+            previous_position=1000,
+            previous_updated_at=100,
+            current_position=900,
+            current_updated_at=110,
+        )
+        self.assertEqual(estimate, 90)
+        self.assertIsNone(
+            main.estimate_official_queue_wait_seconds(
+                previous_position=900,
+                previous_updated_at=100,
+                current_position=900,
+                current_updated_at=110,
+            )
+        )
+
+    async def test_create_run_returns_live_storyboard_queue_details(self):
+        release = asyncio.Event()
+        started = asyncio.Event()
+
+        async def blocked_planner(task, account):
+            started.set()
+            await release.wait()
+
+        self.planning_scheduler.executor = blocked_planner
+        user = main.UserRecord(
+            id="user-live-queue",
+            name="排队用户",
+            email="queue@example.com",
+            passwordHash="not-used",
+            createdAt=main.time.time(),
+        )
+        main.save_users({user.email: user})
+        payload = main.AgentCreatePayload(
+            idea="实时查看分镜任务排队位置",
+            duration=15,
+            segmentDuration=15,
+            style="电影感",
+        )
+
+        try:
+            created = await main.create_agent_run(payload, user, "live-queue-1")
+            self.assertIsNotNone(created.queue)
+            self.assertEqual(created.queue.phase, "storyboard_planning")
+            self.assertEqual(created.queue.status, "queued")
+            self.assertEqual(created.queue.position, 1)
+            self.assertEqual(created.queue.total, 1)
+            self.assertNotIn("queue", main.get_state_store().get_agent_run(created.id))
+
+            await asyncio.wait_for(started.wait(), timeout=1)
+            polled = main.get_agent_run(created.id, user)
+            self.assertIsNotNone(polled.queue)
+            self.assertEqual(polled.queue.status, "processing")
+            self.assertIsNone(polled.queue.position)
+            self.assertEqual(polled.queue.runActive, 1)
+        finally:
+            release.set()
+            await self.planning_scheduler.wait_idle(timeout=5)
 
     async def test_create_run_enforces_persistent_active_and_daily_quotas(self):
         user = main.UserRecord(
@@ -500,6 +1073,743 @@ class AgentFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed_run.status, "failed")
         self.assertIsNotNone(failed_run.creditRefundedAt)
         self.assertEqual(refund_mock.call_count, 1)
+
+    def test_partial_scene_failure_refunds_full_run_cost_when_final_video_is_missing(self):
+        now = main.time.time()
+        user = main.UserRecord(
+            id="user-full-refund",
+            name="Full refund user",
+            email="full-refund@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=now,
+        )
+        main.save_users({user.email: user})
+        run = main.AgentRun(
+            id="agent-full-refund",
+            userId=user.id,
+            userEmail=user.email,
+            status="failed",
+            stage="failed",
+            idea="A run with one completed scene but no deliverable final video",
+            duration=10,
+            segmentDuration=5,
+            style="cinematic",
+            ratio="16:9",
+            creditCost=40,
+            creditChargedAt=now,
+            scenes=[
+                main.AgentRunScene(
+                    id="agent-full-refund-scene-1",
+                    number="01",
+                    time="0:00 - 0:05",
+                    title="Completed scene",
+                    prompt="A sufficiently detailed completed scene prompt",
+                    duration=5,
+                    status="completed",
+                    videoUrl="/api/outputs/scene-1.mp4",
+                ),
+                main.AgentRunScene(
+                    id="agent-full-refund-scene-2",
+                    number="02",
+                    time="0:05 - 0:10",
+                    title="Failed scene",
+                    prompt="A sufficiently detailed failed scene prompt",
+                    duration=5,
+                    status="failed",
+                    error="upstream failure",
+                ),
+            ],
+            createdAt=now,
+            updatedAt=now,
+        )
+        main.charge_user_credits(user.email, 40, "test debit", run_id=run.id)
+        main.agent_runs[run.id] = run
+
+        main.maybe_refund_failed_run(run)
+
+        self.assertEqual(run.creditRefund, 40)
+        self.assertIsNotNone(run.creditRefundedAt)
+        self.assertEqual(main.load_users()[user.email].creditBalance, 100)
+        refunds = [
+            item
+            for item in main.get_state_store().list_credit_transactions(run_id=run.id)
+            if item["type"] == "refund"
+        ]
+        self.assertEqual(len(refunds), 1)
+        self.assertEqual(refunds[0]["amount"], 40)
+
+    async def test_generation_run_timeout_fails_all_open_scenes_and_refunds_once(self):
+        now = main.time.time()
+        user = main.UserRecord(
+            id="user-run-timeout",
+            name="Timeout user",
+            email="run-timeout@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=now,
+        )
+        main.save_users({user.email: user})
+        scenes = [
+            main.AgentRunScene(
+                id=f"agent-run-timeout-scene-{index}",
+                number=f"{index:02d}",
+                time="0:00 - 0:05",
+                title=f"Scene {index}",
+                prompt=f"A sufficiently detailed timeout scene prompt number {index}",
+                duration=5,
+                status="generating" if index == 1 else "queued",
+            )
+            for index in (1, 2)
+        ]
+        run = main.AgentRun(
+            id="agent-run-timeout",
+            userId=user.id,
+            userEmail=user.email,
+            status="generating",
+            stage="jimeng_waiting_external",
+            idea="A generation run that exceeded its delivery deadline",
+            duration=10,
+            segmentDuration=5,
+            style="cinematic",
+            ratio="16:9",
+            creditCost=40,
+            creditChargedAt=now - 61,
+            scenes=scenes,
+            createdAt=now - 61,
+            updatedAt=now - 61,
+        )
+        shots = [
+            main.Shot(
+                id=scene.id,
+                prompt=scene.prompt,
+                duration=scene.duration,
+                status=scene.status,
+                externalTaskId="pending-upstream" if index == 0 else None,
+            )
+            for index, scene in enumerate(scenes)
+        ]
+        main.charge_user_credits(user.email, 40, "test debit", run_id=run.id)
+        main.agent_runs[run.id] = run
+        for shot in shots:
+            main.shots_db[shot.id] = shot
+
+        with (
+            patch.object(main, "GENERATION_RUN_TIMEOUT_SECONDS", 60),
+            patch.object(main, "resume_dreamina_video", AsyncMock()) as resume_mock,
+        ):
+            await main.execute_generation_task(
+                main.GenerationTask(run_id=run.id, scene_id=scenes[0].id),
+                main.GenerationAccount(id="test-account"),
+            )
+            self.assertFalse(main.expire_generation_run(run))
+
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.stage, "failed")
+        self.assertEqual(run.creditRefund, 40)
+        self.assertTrue(all(shot.status == "failed" for shot in shots))
+        self.assertEqual(main.load_users()[user.email].creditBalance, 100)
+        self.assertEqual(resume_mock.await_count, 0)
+        refunds = [
+            item
+            for item in main.get_state_store().list_credit_transactions(run_id=run.id)
+            if item["type"] == "refund"
+        ]
+        self.assertEqual(len(refunds), 1)
+
+    async def test_generation_timeout_is_enforced_before_account_lease_acquisition(self):
+        now = main.time.time()
+        user = main.UserRecord(
+            id="user-timeout-before-lease",
+            name="Timeout before lease",
+            email="timeout-before-lease@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=now,
+        )
+        main.save_users({user.email: user})
+        scene = main.AgentRunScene(
+            id="agent-timeout-before-lease-scene-1",
+            number="01",
+            time="0:00 - 0:15",
+            title="Expired queued scene",
+            prompt="A sufficiently detailed queued scene that already exceeded its deadline",
+            duration=15,
+            status="queued",
+        )
+        run = main.AgentRun(
+            id="agent-timeout-before-lease",
+            userId=user.id,
+            userEmail=user.email,
+            status="queued",
+            stage="jimeng_queued",
+            idea="Expire before touching the occupied account",
+            duration=15,
+            segmentDuration=15,
+            style="cinematic",
+            ratio="16:9",
+            creditCost=30,
+            creditChargedAt=now - 61,
+            scenes=[scene],
+            createdAt=now - 61,
+            updatedAt=now - 61,
+        )
+        shot = main.Shot(
+            id=scene.id,
+            prompt=scene.prompt,
+            duration=scene.duration,
+            status="waiting",
+        )
+        main.charge_user_credits(user.email, 30, "test debit", run_id=run.id)
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+        account = main.get_state_store().create_jimeng_account(
+            {
+                "id": "occupied-account",
+                "displayName": "Occupied account",
+                "region": "cn",
+                "backend": "official",
+                "maxConcurrency": 1,
+                "tokenPoolFile": str(self.data_dir / "account/token-pool.json"),
+                "homeDir": str(self.data_dir / "account"),
+            }
+        )
+        self.assertIsNotNone(account)
+
+        with (
+            patch.object(main, "GENERATION_RUN_TIMEOUT_SECONDS", 60),
+            patch.object(
+                main.get_state_store(),
+                "acquire_jimeng_account_lease",
+                wraps=main.get_state_store().acquire_jimeng_account_lease,
+            ) as acquire_lease,
+            patch.object(main, "_execute_generation_task", AsyncMock()) as execute_mock,
+        ):
+            await main.execute_generation_task(
+                main.GenerationTask(run_id=run.id, scene_id=scene.id),
+                main.GenerationAccount(id="occupied-account"),
+            )
+
+        self.assertEqual(acquire_lease.call_count, 0)
+        self.assertEqual(execute_mock.await_count, 0)
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(shot.status, "failed")
+        self.assertEqual(run.creditRefund, 30)
+        self.assertEqual(main.load_users()[user.email].creditBalance, 100)
+
+    async def test_two_hour_old_official_task_keeps_account_until_six_hour_deadline(self):
+        now = main.time.time()
+        user = main.UserRecord(
+            id="user-six-hour-deadline",
+            name="Six hour deadline user",
+            email="six-hour-deadline@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=now,
+        )
+        main.save_users({user.email: user})
+        scene = main.AgentRunScene(
+            id="agent-six-hour-deadline-scene-1",
+            number="01",
+            time="0:00 - 0:15",
+            title="Long official queue",
+            prompt="A sufficiently detailed scene waiting in a very long official queue",
+            duration=15,
+            status="generating",
+        )
+        run = main.AgentRun(
+            id="agent-six-hour-deadline",
+            userId=user.id,
+            userEmail=user.email,
+            status="generating",
+            stage="jimeng_waiting_external",
+            idea="Keep the account reserved during a six hour official queue",
+            duration=15,
+            segmentDuration=15,
+            style="cinematic",
+            ratio="16:9",
+            creditCost=30,
+            creditChargedAt=now - 7201,
+            scenes=[scene],
+            createdAt=now - 7201,
+            updatedAt=now - 7201,
+        )
+        shot = main.Shot(
+            id=scene.id,
+            prompt=scene.prompt,
+            duration=scene.duration,
+            status="generating",
+            accountId="test-account",
+            externalTaskId="six-hour-official-submit",
+            externalStatus="querying",
+        )
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+
+        with (
+            patch.object(main, "GENERATION_RUN_TIMEOUT_SECONDS", 21600),
+            patch.object(main, "load_agent_settings", return_value=main.AgentSettings(jimengMode="cli")),
+            patch.object(
+                main,
+                "resume_dreamina_video",
+                AsyncMock(
+                    side_effect=main.JimengCliTaskPending(
+                        "six-hour-official-submit",
+                        "querying",
+                    )
+                ),
+            ) as resume_mock,
+        ):
+            with self.assertRaises(main.JimengCliTaskPending):
+                await main.execute_generation_task(
+                    main.GenerationTask(run_id=run.id, scene_id=scene.id),
+                    main.GenerationAccount(id="test-account"),
+                )
+
+        self.assertGreater(resume_mock.await_args.kwargs["timeout_seconds"], 14000)
+        self.assertEqual(run.status, "generating")
+        self.assertIsNone(run.creditRefundedAt)
+
+    async def test_submitted_single_scene_timeout_refunds_and_enters_reconciliation(self):
+        now = main.time.time()
+        user = main.UserRecord(
+            id="user-late-reconciliation",
+            name="Late reconciliation user",
+            email="late-reconciliation@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=now,
+        )
+        main.save_users({user.email: user})
+        scene = main.AgentRunScene(
+            id="agent-late-reconciliation-scene-1",
+            number="01",
+            time="0:00 - 0:15",
+            title="Queued upstream scene",
+            prompt="A sufficiently detailed scene that remains queued at the official provider",
+            duration=15,
+            status="generating",
+        )
+        run = main.AgentRun(
+            id="agent-late-reconciliation",
+            userId=user.id,
+            userEmail=user.email,
+            status="generating",
+            stage="jimeng_waiting_external",
+            idea="Recover an official result after the delivery deadline",
+            duration=15,
+            segmentDuration=15,
+            style="cinematic",
+            ratio="16:9",
+            creditCost=30,
+            creditChargedAt=now - 61,
+            scenes=[scene],
+            createdAt=now - 61,
+            updatedAt=now - 61,
+        )
+        shot = main.Shot(
+            id=scene.id,
+            prompt=scene.prompt,
+            duration=scene.duration,
+            status="generating",
+            accountId="test-account",
+            externalTaskId="official-submit-1",
+            externalStatus="querying",
+        )
+        main.charge_user_credits(user.email, 30, "test debit", run_id=run.id)
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+
+        with patch.object(main, "GENERATION_RUN_TIMEOUT_SECONDS", 60):
+            self.assertTrue(main.expire_generation_run(run, now=now))
+            self.assertFalse(main.expire_generation_run(run, now=now + 1))
+
+        self.assertEqual(run.status, "reconciling")
+        self.assertEqual(run.stage, "late_reconciliation")
+        self.assertEqual(run.creditRefund, 30)
+        self.assertEqual(shot.status, "reconciling")
+        self.assertEqual(shot.externalReconciliationState, "pending")
+        self.assertEqual(main.load_users()[user.email].creditBalance, 100)
+        refunds = [
+            item
+            for item in main.get_state_store().list_credit_transactions(run_id=run.id)
+            if item["type"] == "refund"
+        ]
+        self.assertEqual(len(refunds), 1)
+
+    async def test_legacy_timeout_is_reconciled_to_completed_without_reversing_refund(self):
+        now = main.time.time()
+        user = main.UserRecord(
+            id="user-legacy-late-result",
+            name="Legacy late result user",
+            email="legacy-late-result@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=now,
+        )
+        main.save_users({user.email: user})
+        scene = main.AgentRunScene(
+            id="agent-legacy-late-result-scene-1",
+            number="01",
+            time="0:00 - 0:15",
+            title="Legacy timed out scene",
+            prompt="A sufficiently detailed legacy scene whose official result arrived late",
+            duration=15,
+            status="failed",
+            error="视频生成超过 120 分钟，任务已自动终止",
+        )
+        run = main.AgentRun(
+            id="agent-legacy-late-result",
+            userId=user.id,
+            userEmail=user.email,
+            status="failed",
+            stage="failed",
+            idea="Recover a legacy timed out task",
+            duration=15,
+            segmentDuration=15,
+            style="cinematic",
+            ratio="16:9",
+            creditCost=30,
+            creditChargedAt=now - 7200,
+            creditRefund=30,
+            creditRefundedAt=now,
+            scenes=[scene],
+            error="视频生成超过 120 分钟，任务已自动终止",
+            createdAt=now - 7200,
+            updatedAt=now,
+        )
+        shot = main.Shot(
+            id=scene.id,
+            prompt=scene.prompt,
+            duration=scene.duration,
+            status="failed",
+            error=scene.error,
+            accountId="test-account",
+            externalTaskId="legacy-official-submit",
+            externalStatus="failed",
+        )
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+
+        async def successful_resume(**kwargs):
+            output_file = kwargs["output_dir"] / "legacy-official-submit.mp4"
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            output_file.write_bytes(b"video")
+            return main.JimengCliResult(
+                video_url="",
+                files=[str(output_file)],
+                submit_id="legacy-official-submit",
+            )
+
+        with (
+            patch.object(
+                main.jimeng_account_pool,
+                "runtime_accounts",
+                return_value=[main.GenerationAccount(id="test-account")],
+            ),
+            patch.object(main, "resume_dreamina_video", AsyncMock(side_effect=successful_resume)) as resume_mock,
+        ):
+            recovered = await main.reconcile_late_official_results()
+
+        self.assertEqual(recovered, 1)
+        self.assertEqual(resume_mock.await_count, 1)
+        self.assertEqual(run.status, "completed")
+        self.assertEqual(run.stage, "completed")
+        self.assertEqual(run.creditRefund, 30)
+        self.assertEqual(shot.status, "completed")
+        self.assertEqual(shot.externalReconciliationState, "completed")
+        self.assertIn("legacy-official-submit.mp4", run.finalVideoUrl)
+
+    async def test_late_downloaded_output_recovers_refunded_failed_run(self):
+        user = main.UserRecord(
+            id="user-late-output",
+            name="迟到结果用户",
+            email="late-output@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=main.time.time(),
+        )
+        main.save_users({user.email: user})
+        scene = main.AgentRunScene(
+            id="agent-late-output-scene-1",
+            number="01",
+            time="0:00 - 0:04",
+            title="迟到结果分镜",
+            prompt="一个用于验证迟到结果恢复的足够长提示词",
+            duration=4,
+            status="failed",
+            error="即梦 CLI 命令失败：未知错误",
+        )
+        run = main.AgentRun(
+            id="agent-late-output",
+            userId=user.id,
+            userEmail=user.email,
+            status="failed",
+            stage="failed",
+            idea="迟到结果恢复测试",
+            duration=4,
+            segmentDuration=4,
+            style="写实",
+            ratio="16:9",
+            creditCost=10,
+            creditChargedAt=main.time.time() - 10,
+            creditRefund=10,
+            creditRefundedAt=main.time.time(),
+            scenes=[scene],
+            createdAt=main.time.time(),
+            updatedAt=main.time.time(),
+        )
+        shot = main.Shot(
+            id=scene.id,
+            prompt=scene.prompt,
+            duration=4,
+            status="failed",
+            error=scene.error,
+            externalTaskId="late-submit",
+            externalStatus="querying",
+        )
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+        video_file = main.OUTPUTS_DIR / run.id / scene.id / "late-submit.mp4"
+        video_file.parent.mkdir(parents=True)
+        video_file.write_bytes(b"video")
+
+        recovered = main.recover_late_downloaded_runs()
+
+        self.assertEqual(recovered, 1)
+        self.assertEqual(run.status, "assembling")
+        self.assertEqual(run.stage, "assembling")
+        self.assertEqual(shot.status, "completed")
+        self.assertEqual(shot.externalStatus, "success")
+        self.assertIsNone(shot.error)
+        self.assertIn("late-submit.mp4", shot.videoUrl)
+        self.assertEqual(run.creditRefund, 10)
+
+        # Simulate a restart after the scene was persisted but before the
+        # single-scene run was finalized.
+        run.status = "failed"
+        run.stage = "failed"
+        run.error = "stale terminal marker"
+        main.persist_runtime_state(run)
+        self.assertEqual(main.recover_late_downloaded_runs(), 1)
+        self.assertEqual(run.status, "assembling")
+
+        with patch.object(main, "GENERATION_RUN_TIMEOUT_SECONDS", 5):
+            await main.resume_persistent_tasks()
+
+        self.assertEqual(run.status, "completed")
+        self.assertEqual(run.stage, "completed")
+        self.assertIn("late-submit.mp4", run.finalVideoUrl)
+
+    async def test_post_tns_failure_retries_with_a_new_official_submission(self):
+        user = main.UserRecord(
+            id="user-post-tns",
+            name="安全重试用户",
+            email="post-tns@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=main.time.time(),
+        )
+        main.save_users({user.email: user})
+        scene = main.AgentRunScene(
+            id="agent-post-tns-scene-1",
+            number="01",
+            time="0:00 - 0:04",
+            title="安全重试分镜",
+            prompt="一个用于验证内容安全后检重试的足够长提示词",
+            duration=4,
+            status="generating",
+        )
+        run = main.AgentRun(
+            id="agent-post-tns",
+            userId=user.id,
+            userEmail=user.email,
+            status="generating",
+            stage="jimeng_generating",
+            idea="安全重试测试",
+            duration=4,
+            segmentDuration=4,
+            style="写实",
+            ratio="9:16",
+            creditCost=10,
+            creditChargedAt=main.time.time(),
+            scenes=[scene],
+            createdAt=main.time.time(),
+            updatedAt=main.time.time(),
+        )
+        shot = main.Shot(
+            id=scene.id,
+            prompt=scene.prompt,
+            duration=4,
+            status="generating",
+            externalTaskId="failed-submit",
+            externalStatus="fail",
+            externalQueueAhead=0,
+            externalQueuePosition=1,
+            externalQueueTotal=1,
+        )
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+        failure = main.JimengCliGenerationFailed(
+            submit_id="failed-submit",
+            reason="generation failed: post-TNS check did not pass",
+            result={"gen_status": "fail"},
+        )
+
+        self.assertTrue(main.is_retryable_generation_error(failure))
+        await main.handle_generation_failure(
+            main.GenerationTask(run_id=run.id, scene_id=shot.id),
+            main.GenerationAccount(id="test-account"),
+            failure,
+            True,
+        )
+
+        self.assertEqual(run.status, "generating")
+        self.assertEqual(run.stage, "jimeng_retrying")
+        self.assertEqual(shot.status, "waiting")
+        self.assertIsNone(shot.externalTaskId)
+        self.assertEqual(shot.externalStatus, "retrying")
+        self.assertIsNone(shot.externalQueueAhead)
+        self.assertIsNone(run.creditRefundedAt)
+
+    async def test_resource_store_failure_checks_existing_task_then_replaces_it(self):
+        user = main.UserRecord(
+            id="user-resource-store",
+            name="Resource Store User",
+            email="resource-store@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=main.time.time(),
+        )
+        main.save_users({user.email: user})
+        scene = main.AgentRunScene(
+            id="agent-resource-store-scene-1",
+            number="01",
+            time="0:00 - 0:04",
+            title="Resource store retry",
+            prompt="A sufficiently long prompt for resource store retry testing.",
+            duration=4,
+            status="generating",
+        )
+        run = main.AgentRun(
+            id="agent-resource-store",
+            userId=user.id,
+            userEmail=user.email,
+            status="generating",
+            stage="jimeng_generating",
+            idea="Resource store retry test",
+            duration=4,
+            segmentDuration=4,
+            style="电影感",
+            ratio="16:9",
+            creditCost=10,
+            creditChargedAt=main.time.time(),
+            scenes=[scene],
+            createdAt=main.time.time(),
+            updatedAt=main.time.time(),
+        )
+        shot = main.Shot(
+            id=scene.id,
+            prompt=scene.prompt,
+            duration=4,
+            status="generating",
+            externalTaskId="resource-store-submit",
+            externalStatus="fail",
+        )
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+        failure = main.JimengCliGenerationFailed(
+            submit_id="resource-store-submit",
+            reason="resource store failed: ret=10017 msg=saveResourceRef fail",
+            result={"gen_status": "fail"},
+        )
+
+        self.assertTrue(main.is_retryable_generation_error(failure))
+        await main.handle_generation_failure(
+            main.GenerationTask(run_id=run.id, scene_id=shot.id, attempt=1),
+            main.GenerationAccount(id="test-account"),
+            failure,
+            True,
+        )
+        self.assertEqual(shot.externalTaskId, "resource-store-submit")
+        self.assertEqual(shot.externalStatus, "verifying_failure")
+        self.assertEqual(shot.status, "waiting")
+
+        shot.status = "generating"
+        await main.handle_generation_failure(
+            main.GenerationTask(run_id=run.id, scene_id=shot.id, attempt=2),
+            main.GenerationAccount(id="test-account"),
+            failure,
+            True,
+        )
+        self.assertIsNone(shot.externalTaskId)
+        self.assertEqual(shot.externalStatus, "retrying")
+        self.assertEqual(shot.status, "waiting")
+
+    async def test_concurrency_limit_returns_scene_to_studio_queue_without_error(self):
+        user = main.UserRecord(
+            id="user-concurrency-queue",
+            name="并发排队用户",
+            email="concurrency-queue@example.com",
+            passwordHash="not-used",
+            creditBalance=90,
+            createdAt=main.time.time(),
+        )
+        main.save_users({user.email: user})
+        scene = main.AgentRunScene(
+            id="concurrency-scene",
+            number="01",
+            time="0:00 - 0:04",
+            title="并发排队分镜",
+            prompt="一个用于验证即梦并发超限回到站内队列的测试提示词",
+            duration=4,
+            status="generating",
+        )
+        run = main.AgentRun(
+            id="concurrency-run",
+            userId=user.id,
+            userEmail=user.email,
+            status="generating",
+            stage="jimeng_generating",
+            idea="并发超限排队测试",
+            duration=4,
+            segmentDuration=4,
+            style="写实",
+            ratio="16:9",
+            creditCost=10,
+            creditChargedAt=main.time.time(),
+            scenes=[scene],
+            createdAt=main.time.time(),
+            updatedAt=main.time.time(),
+        )
+        shot = main.Shot(
+            id=scene.id,
+            prompt=scene.prompt,
+            duration=4,
+            status="generating",
+            progress=5,
+        )
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+        failure = main.JimengCliConcurrencyLimited(
+            "api error: ret=1310, message=ExceedConcurrencyLimit"
+        )
+
+        self.assertTrue(main.is_retryable_generation_error(failure))
+        await main.handle_generation_failure(
+            main.GenerationTask(run_id=run.id, scene_id=shot.id, owner_id=user.id),
+            main.GenerationAccount(id="test-account"),
+            failure,
+            True,
+        )
+
+        self.assertEqual(run.status, "queued")
+        self.assertEqual(run.stage, "jimeng_queued")
+        self.assertIsNone(run.error)
+        self.assertEqual(shot.status, "waiting")
+        self.assertIsNone(shot.error)
+        self.assertIsNone(shot.externalTaskId)
+        self.assertIsNone(run.creditRefundedAt)
 
     async def test_pending_external_task_id_survives_restart_and_only_queries(self):
         user = main.UserRecord(
@@ -837,6 +2147,23 @@ class AgentFlowTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValidationError):
             main.AgentCreatePayload(**{**valid_payload, "imageRoles": ["x" * 81]})
 
+        with self.assertRaises(ValidationError):
+            main.AgentCreatePayload(**{**valid_payload, "duration": 10})
+
+        for valid_duration in range(5, 16):
+            payload = main.AgentCreatePayload(
+                **{
+                    **valid_payload,
+                    "creationMode": "single",
+                    "duration": valid_duration,
+                    "segmentDuration": valid_duration,
+                }
+            )
+            self.assertEqual(payload.duration, valid_duration)
+
+        with self.assertRaises(ValidationError):
+            main.AgentCreatePayload(**{**valid_payload, "creationMode": "single", "duration": 16})
+
     def test_cli_parser_preserves_top_level_arrays(self):
         output = """
 Dreamina CLI
@@ -971,7 +2298,7 @@ Dreamina CLI
         self.assertEqual(degraded["status"], "degraded")
         self.assertFalse(degraded["capabilities"]["generationCredentials"])
 
-    def test_production_agent_config_rejects_inline_key_and_untrusted_base_url(self):
+    def test_production_agent_config_accepts_valid_inline_key_and_rejects_untrusted_base_url(self):
         admin = main.UserRecord(
             id="admin-config",
             name="管理员",
@@ -987,25 +2314,540 @@ Dreamina CLI
             "jimengModel": "seedance2.0fast",
             "jimengRegion": "cn",
         }
-        with (
-            patch.object(main, "IS_PRODUCTION", True),
-            patch.object(main, "DEEPSEEK_ALLOWED_HOSTS", {"api.deepseek.com"}),
-        ):
-            with self.assertRaises(HTTPException) as key_error:
-                main.update_agent_config(
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings_file = Path(temp_dir) / "agent_settings.json"
+            with (
+                patch.object(main, "IS_PRODUCTION", True),
+                patch.object(main, "SETTINGS_FILE", settings_file),
+                patch.object(main, "DEEPSEEK_ALLOWED_HOSTS", {"api.deepseek.com"}),
+                patch.object(
+                    main,
+                    "validate_deepseek_credentials",
+                    return_value=["deepseek-v4-flash", "deepseek-v4-pro"],
+                ) as validate_mock,
+                patch.dict(main.os.environ, {"DEEPSEEK_API_KEY": ""}, clear=False),
+            ):
+                saved = main.update_agent_config(
                     main.AgentSettingsUpdate(**base_payload, deepseekApiKey="secret-key"),
                     admin,
                 )
-            with self.assertRaises(HTTPException) as base_url_error:
-                main.update_agent_config(
-                    main.AgentSettingsUpdate(
-                        **{**base_payload, "deepseekBaseUrl": "https://example.invalid"}
+                self.assertTrue(saved.deepseekApiKeySet)
+                validate_mock.assert_called_once_with(
+                    "https://api.deepseek.com",
+                    "secret-key",
+                    "deepseek-chat",
+                )
+                persisted = json.loads(settings_file.read_text(encoding="utf-8"))
+                self.assertEqual(persisted["deepseekApiKey"], "secret-key")
+                self.assertEqual(main.load_agent_settings().deepseekApiKey, "secret-key")
+
+                with self.assertRaises(HTTPException) as base_url_error:
+                    main.update_agent_config(
+                        main.AgentSettingsUpdate(
+                            **{**base_payload, "deepseekBaseUrl": "https://example.invalid"}
+                        ),
+                        admin,
+                    )
+
+                with patch.dict(main.os.environ, {"DEEPSEEK_API_KEY": "environment-key"}):
+                    self.assertEqual(main.load_agent_settings().deepseekApiKey, "environment-key")
+
+        self.assertEqual(base_url_error.exception.status_code, 400)
+
+    def test_agent_config_does_not_persist_invalid_deepseek_key(self):
+        admin = main.UserRecord(
+            id="admin-invalid-key",
+            name="管理员",
+            email="admin-invalid-key@example.com",
+            passwordHash="not-used",
+            role="admin",
+            createdAt=main.time.time(),
+        )
+        payload = main.AgentSettingsUpdate(
+            deepseekBaseUrl="https://api.deepseek.com",
+            deepseekModel="deepseek-v4-flash",
+            deepseekApiKey="invalid-key",
+            jimengMode="cli",
+            jimengModel="seedance2.0fast",
+            jimengRegion="cn",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings_file = Path(temp_dir) / "agent_settings.json"
+            with (
+                patch.object(main, "SETTINGS_FILE", settings_file),
+                patch.object(
+                    main,
+                    "validate_deepseek_credentials",
+                    side_effect=ValueError("DeepSeek API Key 验证失败，请检查密钥是否正确"),
+                ),
+            ):
+                with self.assertRaises(HTTPException) as key_error:
+                    main.update_agent_config(payload, admin)
+
+            self.assertEqual(key_error.exception.status_code, 400)
+            self.assertFalse(settings_file.exists())
+
+    def test_deepseek_credential_validation_checks_models_without_exposing_key(self):
+        model_response = main.httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {"id": "deepseek-v4-flash"},
+                    {"id": "deepseek-v4-pro"},
+                ],
+            },
+        )
+        with patch.object(main.httpx, "get", return_value=model_response) as get_mock:
+            models = main.validate_deepseek_credentials(
+                "https://api.deepseek.com",
+                "private-key",
+                "deepseek-v4-flash",
+            )
+
+        self.assertEqual(models, ["deepseek-v4-flash", "deepseek-v4-pro"])
+        self.assertEqual(get_mock.call_args.args[0], "https://api.deepseek.com/models")
+        self.assertNotIn("private-key", str(models))
+
+        with patch.object(main.httpx, "get", return_value=main.httpx.Response(401)):
+            with self.assertRaisesRegex(ValueError, "API Key 验证失败"):
+                main.validate_deepseek_credentials(
+                    "https://api.deepseek.com",
+                    "invalid-key",
+                    "deepseek-v4-flash",
+                )
+
+    async def test_qq_group_notification_uses_official_token_and_message_endpoints(self):
+        settings = main.NotificationSettings(
+            qqBotEnabled=True,
+            qqBotAppId="123456",
+            qqBotClientSecret="client-secret",
+            qqBotGroupOpenId="group/open-id",
+        )
+        token_client = FakeQQClient([
+            FakeQQResponse({"access_token": "qq-access-token", "expires_in": "7200"}),
+        ])
+        main._qq_access_token_cache.update(
+            {"credentialKey": None, "accessToken": None, "expiresAt": 0.0}
+        )
+        with patch.object(main.httpx, "AsyncClient", return_value=token_client):
+            token = await main.get_qq_bot_access_token(settings, force_refresh=True)
+
+        self.assertEqual(token, "qq-access-token")
+        self.assertEqual(token_client.posts[0][0][0], main.QQ_BOT_TOKEN_URL)
+        self.assertEqual(
+            token_client.posts[0][1]["json"],
+            {"appId": "123456", "clientSecret": "client-secret"},
+        )
+
+        message_client = FakeQQClient([FakeQQResponse({"id": "message-1"})])
+        with patch.object(main.httpx, "AsyncClient", return_value=message_client):
+            result = await main.send_qq_group_message("新的充值申请", settings=settings)
+
+        self.assertEqual(result["id"], "message-1")
+        request_args, request_kwargs = message_client.posts[0]
+        self.assertEqual(
+            request_args[0],
+            f"{main.QQ_BOT_API_BASE}/v2/groups/group%2Fopen-id/messages",
+        )
+        self.assertEqual(request_kwargs["headers"]["Authorization"], "QQBot qq-access-token")
+        self.assertEqual(request_kwargs["json"], {"content": "新的充值申请", "msg_type": 0})
+
+    async def test_qq_group_notification_stops_after_configured_attempt_limit(self):
+        store = main.get_state_store()
+        store.enqueue_notification_delivery(
+            {
+                "id": "delivery-retry-limit",
+                "eventKey": "recharge:req-retry-limit:pending:qq_group",
+                "channel": "qq_group",
+                "payload": {"content": "测试失败重试"},
+                "nextAttemptAt": 0,
+            }
+        )
+        settings = main.NotificationSettings(
+            qqBotEnabled=True,
+            qqBotAppId="123456",
+            qqBotClientSecret="client-secret",
+            qqBotGroupOpenId="group-open-id",
+        )
+
+        with (
+            patch.object(main, "load_notification_settings", return_value=settings),
+            patch.object(main, "QQ_NOTIFICATION_MAX_ATTEMPTS", 1),
+            patch.object(
+                main,
+                "send_qq_group_message",
+                new=AsyncMock(side_effect=RuntimeError("upstream unavailable")),
+            ) as send_mock,
+        ):
+            processed = await main.process_qq_notification_deliveries()
+
+        self.assertEqual(processed, 1)
+        send_mock.assert_awaited_once()
+        self.assertEqual(
+            store.list_due_notification_deliveries(
+                channel="qq_group",
+                now=main.time.time() + 7200,
+            ),
+            [],
+        )
+
+    async def test_admin_can_validate_and_persist_qq_notification_config(self):
+        admin = main.UserRecord(
+            id="admin-qq-config",
+            name="管理员",
+            email="admin-qq-config@example.com",
+            passwordHash="not-used",
+            role="admin",
+            createdAt=main.time.time(),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings_file = Path(temp_dir) / "notification_settings.json"
+            with (
+                patch.object(main, "NOTIFICATION_SETTINGS_FILE", settings_file),
+                patch.object(
+                    main,
+                    "get_qq_bot_access_token",
+                    new=AsyncMock(return_value="validated-token"),
+                ) as token_mock,
+                patch.dict(
+                    main.os.environ,
+                    {
+                        "DREAMINA_QQ_BOT_ENABLED": "",
+                        "DREAMINA_QQ_BOT_APP_ID": "",
+                        "DREAMINA_QQ_BOT_CLIENT_SECRET": "",
+                        "DREAMINA_QQ_BOT_GROUP_OPEN_ID": "",
+                    },
+                    clear=False,
+                ),
+            ):
+                saved = await main.update_notification_config(
+                    main.NotificationSettingsUpdate(
+                        qqBotEnabled=True,
+                        qqBotAppId="123456",
+                        qqBotClientSecret="private-secret",
+                        qqBotGroupOpenId="group-open-id",
                     ),
                     admin,
                 )
 
-        self.assertEqual(key_error.exception.status_code, 400)
-        self.assertEqual(base_url_error.exception.status_code, 400)
+            self.assertTrue(saved.qqBotEnabled)
+            self.assertTrue(saved.qqBotClientSecretSet)
+            self.assertFalse(hasattr(saved, "qqBotClientSecret"))
+            token_mock.assert_awaited_once()
+            persisted = json.loads(settings_file.read_text(encoding="utf-8"))
+            self.assertEqual(persisted["qqBotClientSecret"], "private-secret")
+
+    async def test_long_mode_control_blocks_long_runs_but_keeps_single_mode_open(self):
+        admin = main.UserRecord(
+            id="admin-long-mode-control",
+            name="管理员",
+            email="admin-long-mode-control@example.com",
+            passwordHash="not-used",
+            role="admin",
+            creditBalance=100,
+            createdAt=main.time.time(),
+        )
+        user = main.UserRecord(
+            id="user-long-mode-control",
+            name="普通用户",
+            email="user-long-mode-control@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=main.time.time(),
+        )
+        main.save_users({admin.email: admin, user.email: user})
+        main.get_state_store().set_metadata(
+            main.LONG_MODE_CONTROL_METADATA_KEY,
+            {
+                "enabled": False,
+                "message": main.LONG_MODE_CLOSED_MESSAGE,
+                "updatedAt": main.time.time(),
+            },
+        )
+
+        control = main.load_submission_control()
+        self.assertFalse(control.longModeEnabled)
+        self.assertEqual(control.longModeMessage, main.LONG_MODE_CLOSED_MESSAGE)
+
+        long_payload = main.AgentCreatePayload(
+            creationMode="long",
+            idea="应被关闭开关拦截的长片任务",
+            duration=60,
+            segmentDuration=15,
+            style="电影感",
+            ratio="16:9",
+        )
+        for current_user in (user, admin):
+            with self.assertRaises(HTTPException) as closed_error:
+                await main.create_agent_run(
+                    long_payload,
+                    current_user,
+                    f"closed-long-{current_user.id}",
+                )
+            self.assertEqual(closed_error.exception.status_code, 503)
+            self.assertEqual(closed_error.exception.detail, main.LONG_MODE_CLOSED_MESSAGE)
+
+        single_payload = main.AgentCreatePayload(
+            creationMode="single",
+            idea="关闭长片后仍可提交的单片任务",
+            duration=5,
+            segmentDuration=5,
+            style="电影感",
+            ratio="16:9",
+        )
+
+        async def accept_tasks(_tasks, before_enqueue=None):
+            if before_enqueue:
+                before_enqueue()
+            return 1
+
+        with patch.object(
+            self.scheduler,
+            "submit_many",
+            new=AsyncMock(side_effect=accept_tasks),
+        ):
+            single_run = await main.create_agent_run(
+                single_payload,
+                user,
+                "open-single-mode-request",
+            )
+        self.assertEqual(single_run.creationMode, "single")
+        self.assertEqual(single_run.status, "queued")
+
+    async def test_submission_pause_notifies_users_and_blocks_only_new_user_work(self):
+        admin = main.UserRecord(
+            id="admin-submission-control",
+            name="管理员",
+            email="admin-submission-control@example.com",
+            passwordHash="not-used",
+            role="admin",
+            createdAt=main.time.time(),
+        )
+        user = main.UserRecord(
+            id="user-submission-control",
+            name="普通用户",
+            email="user-submission-control@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=main.time.time(),
+        )
+        disabled_user = main.UserRecord(
+            id="user-disabled-submission-control",
+            name="停用用户",
+            email="disabled-submission-control@example.com",
+            passwordHash="not-used",
+            status="disabled",
+            createdAt=main.time.time(),
+        )
+        main.save_users(
+            {
+                admin.email: admin,
+                user.email: user,
+                disabled_user.email: disabled_user,
+            }
+        )
+        payload = main.AgentCreatePayload(
+            idea="验证维护开关下的任务提交",
+            duration=15,
+            segmentDuration=15,
+            style="电影感",
+            ratio="16:9",
+        )
+
+        async def accept_tasks(_tasks, before_enqueue=None):
+            if before_enqueue:
+                before_enqueue()
+            return 1
+
+        with patch.object(
+            self.planning_scheduler,
+            "submit_many",
+            new=AsyncMock(side_effect=accept_tasks),
+        ):
+            existing = await main.create_agent_run(payload, user, "pause-existing-request")
+
+            paused = await main.update_submission_control(
+                main.SubmissionControlUpdate(paused=True),
+                admin,
+            )
+            repeated_pause = await main.update_submission_control(
+                main.SubmissionControlUpdate(paused=True),
+                admin,
+            )
+
+            self.assertTrue(paused.paused)
+            self.assertEqual(paused.notifiedUsers, 1)
+            self.assertEqual(repeated_pause.notifiedUsers, 0)
+            notifications = main.get_state_store().list_notifications(
+                recipient_user_id=user.id,
+            )
+            self.assertEqual(len(notifications), 1)
+            self.assertEqual(notifications[0]["type"], "submission_paused")
+            self.assertEqual(notifications[0]["message"], main.SUBMISSION_PAUSED_MESSAGE)
+            self.assertEqual(
+                main.get_state_store().list_notifications(
+                    recipient_user_id=disabled_user.id,
+                ),
+                [],
+            )
+
+            idempotent_retry = await main.create_agent_run(
+                payload,
+                user,
+                "pause-existing-request",
+            )
+            self.assertEqual(idempotent_retry.id, existing.id)
+
+            with self.assertRaises(HTTPException) as paused_error:
+                await main.create_agent_run(payload, user, "pause-blocked-request")
+            self.assertEqual(paused_error.exception.status_code, 503)
+            self.assertEqual(paused_error.exception.detail, main.SUBMISSION_PAUSED_MESSAGE)
+
+            admin_run = await main.create_agent_run(payload, admin, "pause-admin-request")
+            self.assertEqual(admin_run.userId, admin.id)
+
+            resumed = await main.update_submission_control(
+                main.SubmissionControlUpdate(paused=False),
+                admin,
+            )
+            self.assertFalse(resumed.paused)
+            user_run = await main.create_agent_run(payload, user, "pause-resumed-request")
+            self.assertEqual(user_run.userId, user.id)
+
+    async def test_submission_pause_blocks_first_storyboard_confirmation(self):
+        admin = main.UserRecord(
+            id="admin-confirm-pause",
+            name="管理员",
+            email="admin-confirm-pause@example.com",
+            passwordHash="not-used",
+            role="admin",
+            createdAt=main.time.time(),
+        )
+        user = main.UserRecord(
+            id="user-confirm-pause",
+            name="普通用户",
+            email="user-confirm-pause@example.com",
+            passwordHash="not-used",
+            creditBalance=100,
+            createdAt=main.time.time(),
+        )
+        main.save_users({admin.email: admin, user.email: user})
+        scene = main.AgentRunScene(
+            id="agent-confirm-pause-scene-1",
+            number="01",
+            time="0:00 - 0:15",
+            title="镜头一",
+            prompt="一段足够长的待确认分镜视频提示词",
+            duration=15,
+        )
+        candidate = main.AgentStoryboardCandidate(
+            id="candidate-confirm-pause",
+            title="维护确认测试",
+            summary="验证维护状态会拦截首次确认",
+            scenes=[scene],
+        )
+        run = main.AgentRun(
+            id="agent-confirm-pause",
+            userId=user.id,
+            userEmail=user.email,
+            status="awaiting_confirmation",
+            stage="awaiting_confirmation",
+            idea="等待确认的任务",
+            duration=15,
+            segmentDuration=15,
+            style="电影感",
+            ratio="16:9",
+            candidates=[candidate],
+            createdAt=main.time.time(),
+            updatedAt=main.time.time(),
+        )
+        main.agent_runs[run.id] = run
+        main.persist_runtime_state(run)
+        await main.update_submission_control(
+            main.SubmissionControlUpdate(paused=True),
+            admin,
+        )
+
+        with self.assertRaises(HTTPException) as paused_error:
+            await main.confirm_agent_run(
+                run.id,
+                main.AgentConfirmPayload(
+                    candidateId=candidate.id,
+                    scenes=[
+                        main.AgentSceneEdit(
+                            title=scene.title,
+                            prompt=scene.prompt,
+                            duration=scene.duration,
+                        )
+                    ],
+                ),
+                user,
+            )
+
+        self.assertEqual(paused_error.exception.status_code, 503)
+        self.assertEqual(paused_error.exception.detail, main.SUBMISSION_PAUSED_MESSAGE)
+        self.assertIsNone(main.agent_runs[run.id].creditChargedAt)
+
+    def test_admin_task_history_is_persistent_scoped_and_newest_first(self):
+        admin = main.UserRecord(
+            id="admin-task-history",
+            name="管理员",
+            email="admin-task-history@example.com",
+            passwordHash="not-used",
+            role="admin",
+            createdAt=main.time.time(),
+        )
+        user = main.UserRecord(
+            id="user-task-history",
+            name="任务用户",
+            email="user-task-history@example.com",
+            passwordHash="not-used",
+            createdAt=main.time.time(),
+        )
+        main.save_users({admin.email: admin, user.email: user})
+        store = main.get_state_store()
+        for run_id, owner, created_at, idea in (
+            ("agent-history-old", user, 1000.0, "较早提交的完整创意内容"),
+            ("agent-history-new", admin, 2000.0, "较晚提交的完整创意内容"),
+        ):
+            store.upsert_agent_run(
+                {
+                    "id": run_id,
+                    "userId": owner.id,
+                    "userEmail": owner.email,
+                    "status": "completed",
+                    "stage": "completed",
+                    "idea": idea,
+                    "duration": 15,
+                    "segmentDuration": 15,
+                    "style": "电影感",
+                    "ratio": "16:9",
+                    "createdAt": created_at,
+                    "updatedAt": 3000.0 - created_at,
+                }
+            )
+
+        client = TestClient(main.app)
+        user_response = client.get(
+            "/admin/agent/runs",
+            headers={"Authorization": f"Bearer {main.create_auth_token(user.email)}"},
+        )
+        self.assertEqual(user_response.status_code, 403)
+
+        admin_response = client.get(
+            "/admin/agent/runs?limit=10",
+            headers={"Authorization": f"Bearer {main.create_auth_token(admin.email)}"},
+        )
+        self.assertEqual(admin_response.status_code, 200)
+        tasks = admin_response.json()
+        self.assertEqual([item["id"] for item in tasks], ["agent-history-new", "agent-history-old"])
+        self.assertEqual(tasks[0]["idea"], "较晚提交的完整创意内容")
+        self.assertEqual(tasks[0]["createdAt"], 2000.0)
+
+        control_response = client.get("/submission-control")
+        self.assertEqual(control_response.status_code, 200)
+        self.assertFalse(control_response.json()["paused"])
 
     def test_login_failure_rate_limit(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1092,6 +2934,158 @@ Dreamina CLI
                 self.assertEqual(shots_response.status_code, 403)
 
 class GenerationSchedulerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_persistent_external_poll_does_not_consume_attempt_limit(self):
+        attempts = []
+
+        class ExternalPending(RuntimeError):
+            retry_without_attempt_limit = True
+
+        async def executor(task, _account):
+            attempts.append(task.attempt)
+            if len(attempts) < 3:
+                raise ExternalPending("still pending")
+
+        scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="primary")],
+            executor=executor,
+            retry_predicate=lambda exc: isinstance(exc, ExternalPending),
+            max_attempts=1,
+            retry_base_seconds=0.01,
+            max_pending=10,
+        )
+        try:
+            await scheduler.submit_many([GenerationTask(run_id="run", scene_id="scene")])
+            await scheduler.wait_idle(timeout=5)
+        finally:
+            await scheduler.stop()
+
+        self.assertEqual(attempts, [1, 1, 1])
+        self.assertEqual(scheduler.snapshot()["completed"], 1)
+
+    async def test_upstream_concurrency_limit_requeues_immediately_without_attempt_limit(self):
+        attempts = []
+        failure_handled = asyncio.Event()
+        release_success = asyncio.Event()
+
+        async def executor(task, _account):
+            attempts.append(task.attempt)
+            if len(attempts) == 1:
+                raise main.JimengCliConcurrencyLimited(
+                    "ret=1310, message=ExceedConcurrencyLimit",
+                    retry_delay_seconds=0.1,
+                )
+            await release_success.wait()
+
+        async def failure_handler(_task, _account, _exc, will_retry):
+            self.assertTrue(will_retry)
+            failure_handled.set()
+
+        scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="primary")],
+            executor=executor,
+            failure_handler=failure_handler,
+            retry_predicate=lambda exc: isinstance(exc, main.JimengCliConcurrencyLimited),
+            max_attempts=1,
+            retry_base_seconds=60,
+            max_pending=10,
+        )
+        try:
+            await scheduler.submit_many(
+                [GenerationTask(run_id="run", scene_id="scene", owner_id="user")]
+            )
+            await asyncio.wait_for(failure_handled.wait(), timeout=1)
+            details = None
+            for _ in range(20):
+                details = scheduler.queue_details("run")
+                if details and details["position"] == 1:
+                    break
+                await asyncio.sleep(0.01)
+
+            self.assertIsNotNone(details)
+            self.assertEqual(details["position"], 1)
+            self.assertEqual(details["usersAhead"], 0)
+            self.assertEqual(scheduler.snapshot()["retrying"], 0)
+            release_success.set()
+            await scheduler.wait_idle(timeout=5)
+        finally:
+            release_success.set()
+            await scheduler.stop()
+
+        self.assertEqual(attempts, [1, 1])
+        self.assertEqual(scheduler.snapshot()["completed"], 1)
+
+    async def test_queue_details_reports_fifo_position_and_eta_for_run(self):
+        release = asyncio.Event()
+        started = asyncio.Event()
+
+        async def executor(task, account):
+            started.set()
+            await release.wait()
+
+        scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="primary", max_concurrency=1)],
+            executor=executor,
+            max_pending=10,
+            estimated_task_seconds=90,
+        )
+        try:
+            await scheduler.submit_many(
+                [
+                    GenerationTask(run_id="active-run", scene_id="active"),
+                    GenerationTask(run_id="other-run", scene_id="other"),
+                    GenerationTask(run_id="target-run", scene_id="target-1"),
+                    GenerationTask(run_id="target-run", scene_id="target-2"),
+                ]
+            )
+            await asyncio.wait_for(started.wait(), timeout=1)
+
+            details = scheduler.queue_details("target-run")
+            self.assertIsNotNone(details)
+            self.assertEqual(scheduler.active_run_ids(), ["active-run"])
+            self.assertEqual(details["position"], 2)
+            self.assertEqual(details["total"], 3)
+            self.assertEqual(details["tasksAhead"], 1)
+            self.assertEqual(details["usersAhead"], 2)
+            self.assertEqual(details["runQueued"], 2)
+            self.assertEqual(details["runActive"], 0)
+            self.assertEqual(details["concurrency"], 1)
+            self.assertEqual(details["estimatedWaitSeconds"], 180)
+        finally:
+            release.set()
+            await scheduler.wait_idle(timeout=5)
+            await scheduler.stop()
+
+    async def test_queue_details_tracks_active_task_and_disappears_when_settled(self):
+        release = asyncio.Event()
+        started = asyncio.Event()
+
+        async def executor(task, account):
+            started.set()
+            await release.wait()
+
+        scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="primary")],
+            executor=executor,
+            max_pending=2,
+        )
+        try:
+            await scheduler.submit_many([GenerationTask(run_id="target-run", scene_id="scene")])
+            await asyncio.wait_for(started.wait(), timeout=1)
+
+            details = scheduler.queue_details("target-run")
+            self.assertIsNotNone(details)
+            self.assertIsNone(details["position"])
+            self.assertEqual(details["total"], 0)
+            self.assertEqual(details["runActive"], 1)
+            self.assertEqual(details["estimatedWaitSeconds"], 0)
+
+            release.set()
+            await scheduler.wait_idle(timeout=5)
+            self.assertIsNone(scheduler.queue_details("target-run"))
+        finally:
+            release.set()
+            await scheduler.stop()
+
     async def test_single_account_never_exceeds_configured_concurrency(self):
         active = 0
         max_active = 0

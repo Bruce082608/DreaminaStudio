@@ -11,6 +11,7 @@ export const durationOptions = [
 ];
 
 export const segmentDurationOptions = [5, 10, 15];
+export const singleClipDurationOptions = Array.from({ length: 11 }, (_, index) => index + 5);
 
 export const styleOptions = ['电影感', '写实', '动漫', '商业广告', 'MV', '纪录片'];
 export const ratioOptions = ['16:9', '9:16', '1:1'];

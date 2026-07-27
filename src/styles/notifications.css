@@ -1,0 +1,332 @@
+.notification-center {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.notification-bell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  padding: 0;
+  border: 1px solid #3a3d36;
+  border-radius: 0.3rem;
+  background: #171814;
+  color: #d8dbd3;
+  cursor: pointer;
+}
+
+.notification-bell:hover,
+.notification-bell.has-unread {
+  border-color: #6d834b;
+  color: #d2ff7e;
+}
+
+.notification-bell > span {
+  position: absolute;
+  top: -0.35rem;
+  right: -0.35rem;
+  display: grid;
+  place-items: center;
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding: 0 0.25rem;
+  border: 2px solid #10110e;
+  border-radius: 999px;
+  background: #ee5f52;
+  color: #fff;
+  font-size: 0.58rem;
+  font-weight: 850;
+}
+
+.notification-panel {
+  position: absolute;
+  z-index: 80;
+  top: calc(100% + 0.55rem);
+  right: 0;
+  width: min(24rem, calc(100vw - 1.5rem));
+  overflow: hidden;
+  border: 1px solid #42453d;
+  border-radius: 0.45rem;
+  background: #191a16;
+  color: #f1f3ec;
+  box-shadow: 0 1.2rem 3rem rgba(0, 0, 0, 0.4);
+}
+
+.notification-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 3.65rem;
+  padding: 0.7rem 0.85rem;
+  border-bottom: 1px solid #30332c;
+}
+
+.notification-panel-head > div:first-child {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.notification-panel-head strong {
+  font-size: 0.82rem;
+}
+
+.notification-panel-head span,
+.notification-list small {
+  color: #7f857a;
+  font-size: 0.62rem;
+}
+
+.notification-panel-head > div:last-child {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.notification-panel-head button,
+.notification-toast > button:last-child {
+  display: grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #8f9589;
+  cursor: pointer;
+}
+
+.notification-panel-head button:hover,
+.notification-toast > button:last-child:hover {
+  background: #282a24;
+  color: #f1f3ec;
+}
+
+.notification-panel-head button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.notification-error,
+.notification-empty {
+  margin: 0;
+  padding: 0.8rem;
+  color: #9da298;
+  font-size: 0.68rem;
+}
+
+.notification-error {
+  color: #e7a090;
+}
+
+.notification-list {
+  max-height: min(30rem, 64vh);
+  overflow-y: auto;
+}
+
+.notification-list > button {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.78rem 0.85rem;
+  border: 0;
+  border-bottom: 1px solid #2a2c26;
+  background: transparent;
+  color: #dce0d7;
+  text-align: left;
+  cursor: pointer;
+}
+
+.notification-list > button:hover,
+.notification-list > button.unread {
+  background: #20231b;
+}
+
+.notification-list > button.unread {
+  box-shadow: inset 3px 0 #b9ed5b;
+}
+
+.notification-list > button > span {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid #4a5040;
+  border-radius: 50%;
+  color: #b9ed5b;
+}
+
+.notification-list > button.warning > span,
+.notification-list > button.urgent > span {
+  border-color: #725b38;
+  color: #f2b45e;
+}
+
+.notification-list > button > div {
+  display: grid;
+  gap: 0.27rem;
+  min-width: 0;
+}
+
+.notification-list strong {
+  font-size: 0.72rem;
+}
+
+.notification-list p {
+  margin: 0;
+  color: #a2a89d;
+  font-size: 0.68rem;
+  line-height: 1.45;
+}
+
+.notification-list > button.read {
+  opacity: 0.7;
+}
+
+.admin-shell .notification-bell {
+  border-color: #c8cac2;
+  background: #fff;
+  color: #4f554e;
+}
+
+.admin-shell .notification-bell:hover,
+.admin-shell .notification-bell.has-unread {
+  border-color: #789441;
+  color: #52721b;
+}
+
+.admin-shell .notification-bell > span {
+  border-color: #f4f5f1;
+}
+
+.admin-shell .notification-panel {
+  border-color: #c4c7be;
+  background: #fff;
+  color: #20251f;
+  box-shadow: 0 1rem 2.5rem rgba(35, 42, 31, 0.18);
+}
+
+.admin-shell .notification-panel-head,
+.admin-shell .notification-list > button {
+  border-color: #d9dbd4;
+}
+
+.admin-shell .notification-panel-head button:hover {
+  background: #eceee8;
+  color: #20251f;
+}
+
+.admin-shell .notification-list > button {
+  color: #333932;
+}
+
+.admin-shell .notification-list > button:hover,
+.admin-shell .notification-list > button.unread {
+  background: #f1f5e9;
+}
+
+.admin-shell .notification-list p {
+  color: #646b62;
+}
+
+.notification-toast {
+  position: fixed;
+  z-index: 120;
+  top: 4.75rem;
+  right: 1rem;
+  display: grid;
+  grid-template-columns: 2.4rem minmax(0, 1fr) 1.9rem;
+  gap: 0.7rem;
+  width: min(25rem, calc(100vw - 2rem));
+  padding: 0.85rem;
+  border: 1px solid #6a7b4d;
+  border-radius: 0.45rem;
+  background: #20231a;
+  color: #f3f5ee;
+  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.45), inset 4px 0 #b9ed5b;
+  animation: notification-enter 220ms ease-out;
+}
+
+.notification-toast.urgent,
+.notification-toast.warning {
+  border-color: #80623c;
+  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.45), inset 4px 0 #f2b45e;
+}
+
+.notification-toast > span {
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 50%;
+  background: rgba(185, 237, 91, 0.1);
+  color: #b9ed5b;
+}
+
+.notification-toast.urgent > span,
+.notification-toast.warning > span {
+  background: rgba(242, 180, 94, 0.1);
+  color: #f2b45e;
+}
+
+.notification-toast > div {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.notification-toast strong {
+  font-size: 0.78rem;
+}
+
+.notification-toast p {
+  margin: 0;
+  color: #adb3a7;
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
+.notification-toast > div > button {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #cfff78;
+  font-size: 0.68rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+@keyframes notification-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-0.6rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 520px) {
+  .notification-toast {
+    top: 7.25rem;
+    right: 0.6rem;
+    width: calc(100vw - 1.2rem);
+  }
+
+  .notification-panel {
+    position: fixed;
+    top: 6.75rem;
+    right: 0.6rem;
+    width: calc(100vw - 1.2rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notification-toast {
+    animation: none;
+  }
+}

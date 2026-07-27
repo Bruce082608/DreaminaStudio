@@ -137,6 +137,28 @@ class StateStore:
                     payload TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS email_verification_challenges (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL COLLATE NOCASE,
+                    purpose TEXT NOT NULL,
+                    code_digest TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL,
+                    consumed_at REAL,
+                    created_at REAL NOT NULL,
+                    last_sent_at REAL NOT NULL,
+                    request_ip_hash TEXT NOT NULL,
+                    payload TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_email_verification_email_purpose_created
+                    ON email_verification_challenges(email, purpose, created_at DESC);
+                CREATE INDEX IF NOT EXISTS ix_email_verification_ip_created
+                    ON email_verification_challenges(request_ip_hash, created_at DESC);
+                CREATE INDEX IF NOT EXISTS ix_email_verification_expiry
+                    ON email_verification_challenges(expires_at);
+
                 CREATE TABLE IF NOT EXISTS credit_transactions (
                     id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -215,6 +237,44 @@ class StateStore:
                     ON recharge_requests(user_id, package_id)
                     WHERE status = 'pending';
 
+                CREATE TABLE IF NOT EXISTS notifications (
+                    id TEXT PRIMARY KEY,
+                    event_key TEXT NOT NULL UNIQUE,
+                    recipient_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    type TEXT NOT NULL,
+                    severity TEXT NOT NULL DEFAULT 'info',
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    action_path TEXT,
+                    entity_id TEXT,
+                    created_at REAL NOT NULL,
+                    read_at REAL,
+                    payload TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_notifications_recipient_created
+                    ON notifications(recipient_user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS ix_notifications_recipient_unread
+                    ON notifications(recipient_user_id, read_at, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS notification_deliveries (
+                    id TEXT PRIMARY KEY,
+                    event_key TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_attempt_at REAL NOT NULL,
+                    last_error TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    sent_at REAL,
+                    payload TEXT NOT NULL,
+                    UNIQUE(event_key, channel)
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_notification_deliveries_due
+                    ON notification_deliveries(status, next_attempt_at);
+
                 CREATE TABLE IF NOT EXISTS uploaded_references (
                     id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -227,15 +287,101 @@ class StateStore:
                 CREATE INDEX IF NOT EXISTS ix_uploaded_references_user_created
                     ON uploaded_references(user_id, created_at DESC);
 
+                CREATE TABLE IF NOT EXISTS jimeng_accounts (
+                    id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    login_state TEXT NOT NULL DEFAULT 'not_logged_in',
+                    health_state TEXT NOT NULL DEFAULT 'offline',
+                    region TEXT NOT NULL DEFAULT 'cn',
+                    backend TEXT NOT NULL DEFAULT 'legacy',
+                    max_concurrency INTEGER NOT NULL DEFAULT 1,
+                    token_pool_file TEXT NOT NULL,
+                    home_dir TEXT NOT NULL,
+                    token_count INTEGER NOT NULL DEFAULT 0,
+                    total_credit INTEGER,
+                    last_error TEXT,
+                    last_login_at REAL,
+                    last_health_at REAL,
+                    last_used_at REAL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    payload TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_jimeng_accounts_enabled_health
+                    ON jimeng_accounts(enabled, login_state, health_state, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS jimeng_account_events (
+                    id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL REFERENCES jimeng_accounts(id) ON DELETE CASCADE,
+                    event_type TEXT NOT NULL,
+                    actor TEXT,
+                    message TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    payload TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_jimeng_account_events_account_created
+                    ON jimeng_account_events(account_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS jimeng_account_leases (
+                    id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL REFERENCES jimeng_accounts(id) ON DELETE CASCADE,
+                    run_id TEXT NOT NULL,
+                    scene_id TEXT NOT NULL,
+                    acquired_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    payload TEXT NOT NULL,
+                    UNIQUE(run_id, scene_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_jimeng_account_leases_account_expiry
+                    ON jimeng_account_leases(account_id, expires_at);
+
                 CREATE TABLE IF NOT EXISTS schema_metadata (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
                     updated_at REAL NOT NULL
                 );
 
-                PRAGMA user_version = 3;
+                PRAGMA user_version = 6;
                 """
             )
+            self._mark_legacy_users_email_verified(connection)
+
+    @staticmethod
+    def _mark_legacy_users_email_verified(connection: sqlite3.Connection) -> None:
+        """One-time migration: every account predating email verification is trusted."""
+        migration_key = "email-verification-legacy-backfill-v1"
+        marker = connection.execute(
+            "SELECT value FROM schema_metadata WHERE key = ?",
+            (migration_key,),
+        ).fetchone()
+        if marker is not None:
+            return
+
+        for row in connection.execute("SELECT id, created_at, payload FROM users"):
+            payload = _json_load(row["payload"])
+            if payload.get("emailVerifiedAt") is not None:
+                continue
+            payload["emailVerifiedAt"] = float(row["created_at"])
+            connection.execute(
+                "UPDATE users SET payload = ? WHERE id = ?",
+                (_json_dump(payload), row["id"]),
+            )
+
+        now = time.time()
+        connection.execute(
+            """
+            INSERT INTO schema_metadata(key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (migration_key, _json_dump({"completedAt": now}), now),
+        )
 
     def database_info(self) -> Dict[str, Any]:
         with self.connection() as connection:
@@ -345,11 +491,25 @@ class StateStore:
         )
         return payload
 
-    def get_user(self, *, user_id: Optional[str] = None, email: Optional[str] = None) -> Dict[str, Any]:
-        with self.connection() as connection:
+    def get_user(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        email: Optional[str] = None,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        if connection is not None:
             return self._get_user_from_connection(connection, user_id=user_id, email=email)
+        with self.connection() as owned_connection:
+            return self._get_user_from_connection(owned_connection, user_id=user_id, email=email)
 
-    def list_users(self, *, status: Optional[str] = None, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    def list_users(
+        self,
+        *,
+        status: Optional[str] = None,
+        limit: Optional[int] = None,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         parameters: List[Any] = []
         if status:
@@ -362,8 +522,248 @@ class StateStore:
         if limit is not None:
             sql += " LIMIT ?"
             parameters.append(max(0, int(limit)))
-        with self.connection() as connection:
+        if connection is not None:
             return [self._decode_user(row) for row in connection.execute(sql, parameters)]
+        with self.connection() as owned_connection:
+            return [self._decode_user(row) for row in owned_connection.execute(sql, parameters)]
+
+    # Email verification challenges
+
+    @staticmethod
+    def _decode_email_verification_challenge(row: sqlite3.Row) -> Dict[str, Any]:
+        payload = _json_load(row["payload"])
+        payload.update(
+            {
+                "id": row["id"],
+                "email": row["email"],
+                "purpose": row["purpose"],
+                "codeDigest": row["code_digest"],
+                "expiresAt": row["expires_at"],
+                "attemptCount": row["attempt_count"],
+                "maxAttempts": row["max_attempts"],
+                "consumedAt": row["consumed_at"],
+                "createdAt": row["created_at"],
+                "lastSentAt": row["last_sent_at"],
+                "requestIpHash": row["request_ip_hash"],
+            }
+        )
+        return payload
+
+    def create_email_verification_challenge(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        normalized = dict(payload)
+        challenge_id = _required_text(normalized, "id")
+        email = _required_text(normalized, "email").lower()
+        purpose = _required_text(normalized, "purpose")
+        code_digest = _required_text(normalized, "codeDigest", "code_digest")
+        request_ip_hash = _required_text(normalized, "requestIpHash", "request_ip_hash")
+        now = time.time()
+        created_at = float(_pick(normalized, "createdAt", "created_at", default=now))
+        last_sent_at = float(_pick(normalized, "lastSentAt", "last_sent_at", default=created_at))
+        expires_at = float(_pick(normalized, "expiresAt", "expires_at"))
+        max_attempts = int(_pick(normalized, "maxAttempts", "max_attempts", default=5))
+        normalized.update(
+            {
+                "id": challenge_id,
+                "email": email,
+                "purpose": purpose,
+                "codeDigest": code_digest,
+                "expiresAt": expires_at,
+                "attemptCount": 0,
+                "maxAttempts": max_attempts,
+                "consumedAt": None,
+                "createdAt": created_at,
+                "lastSentAt": last_sent_at,
+                "requestIpHash": request_ip_hash,
+            }
+        )
+
+        with self._write_scope(connection) as active_connection:
+            active_connection.execute(
+                """
+                UPDATE email_verification_challenges
+                SET consumed_at = ?
+                WHERE email = ? COLLATE NOCASE
+                  AND purpose = ?
+                  AND consumed_at IS NULL
+                """,
+                (created_at, email, purpose),
+            )
+            active_connection.execute(
+                """
+                INSERT INTO email_verification_challenges (
+                    id, email, purpose, code_digest, expires_at, attempt_count,
+                    max_attempts, consumed_at, created_at, last_sent_at,
+                    request_ip_hash, payload
+                ) VALUES (?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?)
+                """,
+                (
+                    challenge_id,
+                    email,
+                    purpose,
+                    code_digest,
+                    expires_at,
+                    max_attempts,
+                    created_at,
+                    last_sent_at,
+                    request_ip_hash,
+                    _json_dump(normalized),
+                ),
+            )
+            row = active_connection.execute(
+                "SELECT * FROM email_verification_challenges WHERE id = ?",
+                (challenge_id,),
+            ).fetchone()
+            return self._decode_email_verification_challenge(row)
+
+    def get_email_verification_challenge(
+        self,
+        challenge_id: str,
+        *,
+        email: Optional[str] = None,
+        purpose: Optional[str] = None,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        clauses = ["id = ?"]
+        parameters: List[Any] = [challenge_id]
+        if email is not None:
+            clauses.append("email = ? COLLATE NOCASE")
+            parameters.append(email.lower())
+        if purpose is not None:
+            clauses.append("purpose = ?")
+            parameters.append(purpose)
+        sql = "SELECT * FROM email_verification_challenges WHERE " + " AND ".join(clauses)
+        if connection is not None:
+            row = connection.execute(sql, parameters).fetchone()
+        else:
+            with self.connection() as owned_connection:
+                row = owned_connection.execute(sql, parameters).fetchone()
+        return self._decode_email_verification_challenge(row) if row is not None else None
+
+    def latest_email_verification_challenge(
+        self,
+        *,
+        email: str,
+        purpose: str,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        sql = """
+            SELECT * FROM email_verification_challenges
+            WHERE email = ? COLLATE NOCASE
+              AND purpose = ?
+              AND consumed_at IS NULL
+            ORDER BY created_at DESC
+            LIMIT 1
+        """
+        parameters = (email.lower(), purpose)
+        if connection is not None:
+            row = connection.execute(sql, parameters).fetchone()
+        else:
+            with self.connection() as owned_connection:
+                row = owned_connection.execute(sql, parameters).fetchone()
+        return self._decode_email_verification_challenge(row) if row is not None else None
+
+    def count_email_verification_challenges(
+        self,
+        *,
+        created_after: float,
+        email: Optional[str] = None,
+        request_ip_hash: Optional[str] = None,
+        purpose: Optional[str] = None,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> int:
+        clauses = ["created_at >= ?"]
+        parameters: List[Any] = [float(created_after)]
+        if email is not None:
+            clauses.append("email = ? COLLATE NOCASE")
+            parameters.append(email.lower())
+        if request_ip_hash is not None:
+            clauses.append("request_ip_hash = ?")
+            parameters.append(request_ip_hash)
+        if purpose is not None:
+            clauses.append("purpose = ?")
+            parameters.append(purpose)
+        sql = "SELECT COUNT(*) FROM email_verification_challenges WHERE " + " AND ".join(clauses)
+        if connection is not None:
+            row = connection.execute(sql, parameters).fetchone()
+        else:
+            with self.connection() as owned_connection:
+                row = owned_connection.execute(sql, parameters).fetchone()
+        return int(row[0])
+
+    def record_email_verification_attempt(
+        self,
+        challenge_id: str,
+        *,
+        consumed_at: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        with self._write_scope(connection) as active_connection:
+            active_connection.execute(
+                """
+                UPDATE email_verification_challenges
+                SET attempt_count = attempt_count + 1,
+                    consumed_at = COALESCE(?, consumed_at)
+                WHERE id = ?
+                """,
+                (consumed_at, challenge_id),
+            )
+
+    def record_email_verification_delivery(
+        self,
+        challenge_id: str,
+        *,
+        provider: str,
+        message_id: Optional[str] = None,
+        request_id: Optional[str] = None,
+        delivered_at: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        with self._write_scope(connection) as active_connection:
+            row = active_connection.execute(
+                "SELECT payload FROM email_verification_challenges WHERE id = ?",
+                (challenge_id,),
+            ).fetchone()
+            if row is None:
+                raise RecordNotFoundError(
+                    f"Email verification challenge not found: {challenge_id}"
+                )
+            payload = _json_load(row["payload"])
+            payload.update(
+                {
+                    "deliveryProvider": str(provider).strip(),
+                    "providerMessageId": str(message_id).strip() if message_id else None,
+                    "providerRequestId": str(request_id).strip() if request_id else None,
+                    "deliveredAt": (
+                        float(delivered_at) if delivered_at is not None else time.time()
+                    ),
+                }
+            )
+            active_connection.execute(
+                "UPDATE email_verification_challenges SET payload = ? WHERE id = ?",
+                (_json_dump(payload), challenge_id),
+            )
+
+    def invalidate_email_verification_challenge(
+        self,
+        challenge_id: str,
+        *,
+        consumed_at: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        with self._write_scope(connection) as active_connection:
+            active_connection.execute(
+                """
+                UPDATE email_verification_challenges
+                SET consumed_at = COALESCE(consumed_at, ?)
+                WHERE id = ?
+                """,
+                (consumed_at if consumed_at is not None else time.time(), challenge_id),
+            )
 
     # Credit transactions
 
@@ -619,6 +1019,7 @@ class StateStore:
         user_id: Optional[str] = None,
         statuses: Optional[Sequence[str]] = None,
         limit: Optional[int] = None,
+        order_by_created: bool = False,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         parameters: List[Any] = []
@@ -632,12 +1033,57 @@ class StateStore:
         sql = "SELECT * FROM agent_runs"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY updated_at DESC"
+        sql += " ORDER BY created_at DESC" if order_by_created else " ORDER BY updated_at DESC"
         if limit is not None:
             sql += " LIMIT ?"
             parameters.append(max(0, int(limit)))
         with self.connection() as connection:
             return [self._decode_agent_run(row) for row in connection.execute(sql, parameters)]
+
+    # Generic application metadata
+
+    def get_metadata(
+        self,
+        key: str,
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        normalized_key = str(key).strip()
+        if not normalized_key:
+            raise ValueError("Metadata key is required")
+
+        def load(active_connection: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+            row = active_connection.execute(
+                "SELECT value FROM schema_metadata WHERE key = ?",
+                (normalized_key,),
+            ).fetchone()
+            return _json_load(row["value"]) if row is not None else None
+
+        if connection is not None:
+            return load(connection)
+        with self.connection() as owned_connection:
+            return load(owned_connection)
+
+    def set_metadata(
+        self,
+        key: str,
+        value: Mapping[str, Any],
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        normalized_key = str(key).strip()
+        if not normalized_key:
+            raise ValueError("Metadata key is required")
+        normalized_value = dict(value)
+        with self._write_scope(connection) as active_connection:
+            active_connection.execute(
+                """
+                INSERT INTO schema_metadata (key, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (normalized_key, _json_dump(normalized_value), time.time()),
+            )
+        return normalized_value
 
     def count_agent_runs(
         self,
@@ -663,7 +1109,14 @@ class StateStore:
             return int(row[0])
 
     def list_agent_runs_for_recovery(self) -> List[Dict[str, Any]]:
-        recovery_statuses = ("queued", "planning", "generating", "assembling", "failed")
+        recovery_statuses = (
+            "queued",
+            "planning",
+            "generating",
+            "reconciling",
+            "assembling",
+            "failed",
+        )
         placeholders = ",".join("?" for _ in recovery_statuses)
         recovered: List[Dict[str, Any]] = []
         with self.connection() as connection:
@@ -673,11 +1126,32 @@ class StateStore:
             )
             for row in rows:
                 run = self._decode_agent_run(row)
-                if run["status"] != "failed" or (
+                should_recover = run["status"] != "failed" or (
                     run.get("creditChargedAt")
                     and not run.get("creditRefundedAt")
                     and int(run.get("creditCost") or 0) > 0
-                ):
+                )
+                if not should_recover:
+                    for shot_row in connection.execute(
+                        "SELECT payload FROM shots WHERE run_id = ?",
+                        (run["id"],),
+                    ):
+                        shot = _json_load(shot_row["payload"])
+                        reconciliation_state = str(
+                            shot.get("externalReconciliationState") or ""
+                        ).strip().lower()
+                        timeout_message = f"{run.get('error') or ''} {shot.get('error') or ''}"
+                        if shot.get("externalTaskId") and (
+                            reconciliation_state == "pending"
+                            or (
+                                not reconciliation_state
+                                and "视频生成超过" in timeout_message
+                                and "分钟" in timeout_message
+                            )
+                        ):
+                            should_recover = True
+                            break
+                if should_recover:
                     recovered.append(run)
         return recovered
 
@@ -969,6 +1443,290 @@ class StateStore:
             )
             return self.get_recharge_request(request_id, connection=active_connection)
 
+    # Notifications and external delivery outbox
+
+    @staticmethod
+    def _decode_notification(row: sqlite3.Row) -> Dict[str, Any]:
+        payload = _json_load(row["payload"])
+        payload.update(
+            {
+                "id": row["id"],
+                "eventKey": row["event_key"],
+                "recipientUserId": row["recipient_user_id"],
+                "type": row["type"],
+                "severity": row["severity"],
+                "title": row["title"],
+                "message": row["message"],
+                "actionPath": row["action_path"],
+                "entityId": row["entity_id"],
+                "createdAt": row["created_at"],
+                "readAt": row["read_at"],
+            }
+        )
+        return payload
+
+    def create_notification(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        normalized = dict(payload)
+        notification_id = _required_text(normalized, "id")
+        event_key = _required_text(normalized, "eventKey", "event_key")
+        recipient_user_id = _required_text(normalized, "recipientUserId", "recipient_user_id")
+        notification_type = _required_text(normalized, "type")
+        severity = _optional_text(normalized, "severity") or "info"
+        title = _required_text(normalized, "title")
+        message = _required_text(normalized, "message")
+        action_path = _optional_text(normalized, "actionPath", "action_path")
+        entity_id = _optional_text(normalized, "entityId", "entity_id")
+        created_at = float(_pick(normalized, "createdAt", "created_at", default=time.time()))
+        read_at = _pick(normalized, "readAt", "read_at")
+        normalized.update(
+            {
+                "id": notification_id,
+                "eventKey": event_key,
+                "recipientUserId": recipient_user_id,
+                "type": notification_type,
+                "severity": severity,
+                "title": title,
+                "message": message,
+                "actionPath": action_path,
+                "entityId": entity_id,
+                "createdAt": created_at,
+                "readAt": float(read_at) if read_at is not None else None,
+            }
+        )
+        with self._write_scope(connection) as active_connection:
+            existing = active_connection.execute(
+                "SELECT * FROM notifications WHERE event_key = ?",
+                (event_key,),
+            ).fetchone()
+            if existing is not None:
+                return self._decode_notification(existing)
+            active_connection.execute(
+                """
+                INSERT INTO notifications (
+                    id, event_key, recipient_user_id, type, severity, title,
+                    message, action_path, entity_id, created_at, read_at, payload
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    notification_id,
+                    event_key,
+                    recipient_user_id,
+                    notification_type,
+                    severity,
+                    title,
+                    message,
+                    action_path,
+                    entity_id,
+                    created_at,
+                    normalized["readAt"],
+                    _json_dump(normalized),
+                ),
+            )
+            row = active_connection.execute(
+                "SELECT * FROM notifications WHERE id = ?",
+                (notification_id,),
+            ).fetchone()
+            assert row is not None
+            return self._decode_notification(row)
+
+    def list_notifications(
+        self,
+        *,
+        recipient_user_id: str,
+        unread_only: bool = False,
+        after_created_at: Optional[float] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        clauses = ["recipient_user_id = ?"]
+        parameters: List[Any] = [recipient_user_id]
+        if unread_only:
+            clauses.append("read_at IS NULL")
+        if after_created_at is not None:
+            clauses.append("created_at > ?")
+            parameters.append(float(after_created_at))
+        parameters.append(max(1, min(int(limit), 200)))
+        sql = (
+            "SELECT * FROM notifications WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY created_at DESC LIMIT ?"
+        )
+        with self.connection() as connection:
+            return [
+                self._decode_notification(row)
+                for row in connection.execute(sql, parameters)
+            ]
+
+    def mark_notification_read(
+        self,
+        notification_id: str,
+        *,
+        recipient_user_id: str,
+        read_at: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        with self.transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM notifications WHERE id = ? AND recipient_user_id = ?",
+                (notification_id, recipient_user_id),
+            ).fetchone()
+            if row is None:
+                raise RecordNotFoundError("Notification not found")
+            notification = self._decode_notification(row)
+            if notification["readAt"] is None:
+                notification["readAt"] = float(read_at if read_at is not None else time.time())
+                connection.execute(
+                    "UPDATE notifications SET read_at = ?, payload = ? WHERE id = ?",
+                    (notification["readAt"], _json_dump(notification), notification_id),
+                )
+            updated = connection.execute(
+                "SELECT * FROM notifications WHERE id = ?",
+                (notification_id,),
+            ).fetchone()
+            assert updated is not None
+            return self._decode_notification(updated)
+
+    def mark_all_notifications_read(self, *, recipient_user_id: str) -> int:
+        read_at = time.time()
+        with self.transaction() as connection:
+            rows = list(connection.execute(
+                "SELECT * FROM notifications WHERE recipient_user_id = ? AND read_at IS NULL",
+                (recipient_user_id,),
+            ))
+            for row in rows:
+                notification = self._decode_notification(row)
+                notification["readAt"] = read_at
+                connection.execute(
+                    "UPDATE notifications SET read_at = ?, payload = ? WHERE id = ?",
+                    (read_at, _json_dump(notification), notification["id"]),
+                )
+            return len(rows)
+
+    @staticmethod
+    def _decode_notification_delivery(row: sqlite3.Row) -> Dict[str, Any]:
+        payload = _json_load(row["payload"])
+        return {
+            "id": row["id"],
+            "eventKey": row["event_key"],
+            "channel": row["channel"],
+            "status": row["status"],
+            "attempts": row["attempts"],
+            "nextAttemptAt": row["next_attempt_at"],
+            "lastError": row["last_error"],
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+            "sentAt": row["sent_at"],
+            "payload": payload,
+        }
+
+    def enqueue_notification_delivery(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        delivery_id = _required_text(payload, "id")
+        event_key = _required_text(payload, "eventKey", "event_key")
+        channel = _required_text(payload, "channel")
+        body = _pick(payload, "payload")
+        if not isinstance(body, Mapping):
+            raise ValueError("Notification delivery payload must be an object")
+        now = time.time()
+        created_at = float(_pick(payload, "createdAt", "created_at", default=now))
+        next_attempt_at = float(_pick(payload, "nextAttemptAt", "next_attempt_at", default=now))
+        with self._write_scope(connection) as active_connection:
+            existing = active_connection.execute(
+                "SELECT * FROM notification_deliveries WHERE event_key = ? AND channel = ?",
+                (event_key, channel),
+            ).fetchone()
+            if existing is not None:
+                return self._decode_notification_delivery(existing)
+            active_connection.execute(
+                """
+                INSERT INTO notification_deliveries (
+                    id, event_key, channel, status, attempts, next_attempt_at,
+                    last_error, created_at, updated_at, sent_at, payload
+                ) VALUES (?, ?, ?, 'pending', 0, ?, NULL, ?, ?, NULL, ?)
+                """,
+                (
+                    delivery_id,
+                    event_key,
+                    channel,
+                    next_attempt_at,
+                    created_at,
+                    now,
+                    _json_dump(body),
+                ),
+            )
+            row = active_connection.execute(
+                "SELECT * FROM notification_deliveries WHERE id = ?",
+                (delivery_id,),
+            ).fetchone()
+            assert row is not None
+            return self._decode_notification_delivery(row)
+
+    def list_due_notification_deliveries(
+        self,
+        *,
+        channel: str,
+        now: Optional[float] = None,
+        limit: int = 20,
+    ) -> List[Dict[str, Any]]:
+        with self.connection() as connection:
+            return [
+                self._decode_notification_delivery(row)
+                for row in connection.execute(
+                    """
+                    SELECT * FROM notification_deliveries
+                    WHERE channel = ? AND status IN ('pending', 'failed') AND next_attempt_at <= ?
+                    ORDER BY created_at LIMIT ?
+                    """,
+                    (channel, float(now if now is not None else time.time()), max(1, min(int(limit), 100))),
+                )
+            ]
+
+    def update_notification_delivery(
+        self,
+        delivery_id: str,
+        *,
+        status: str,
+        attempts: int,
+        next_attempt_at: Optional[float] = None,
+        last_error: Optional[str] = None,
+        sent_at: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        if status not in {"pending", "failed", "exhausted", "sent"}:
+            raise ValueError("Unsupported notification delivery status")
+        updated_at = time.time()
+        with self.transaction() as connection:
+            connection.execute(
+                """
+                UPDATE notification_deliveries
+                SET status = ?, attempts = ?, next_attempt_at = ?, last_error = ?,
+                    updated_at = ?, sent_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    int(attempts),
+                    float(next_attempt_at if next_attempt_at is not None else updated_at),
+                    last_error,
+                    updated_at,
+                    sent_at,
+                    delivery_id,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM notification_deliveries WHERE id = ?",
+                (delivery_id,),
+            ).fetchone()
+            if row is None:
+                raise RecordNotFoundError("Notification delivery not found")
+            return self._decode_notification_delivery(row)
+
     # Uploaded references
 
     @staticmethod
@@ -1051,6 +1809,446 @@ class StateStore:
                 (reference_id,),
             )
             return cursor.rowcount > 0
+
+    # Jimeng account pool, audit events, and scheduler leases
+
+    @staticmethod
+    def _decode_jimeng_account(row: sqlite3.Row) -> Dict[str, Any]:
+        payload = _json_load(row["payload"])
+        payload.update(
+            {
+                "id": row["id"],
+                "displayName": row["display_name"],
+                "enabled": bool(row["enabled"]),
+                "loginState": row["login_state"],
+                "healthState": row["health_state"],
+                "region": row["region"],
+                "backend": row["backend"],
+                "maxConcurrency": row["max_concurrency"],
+                "tokenPoolFile": row["token_pool_file"],
+                "homeDir": row["home_dir"],
+                "tokenCount": row["token_count"],
+                "totalCredit": row["total_credit"],
+                "lastError": row["last_error"],
+                "lastLoginAt": row["last_login_at"],
+                "lastHealthAt": row["last_health_at"],
+                "lastUsedAt": row["last_used_at"],
+                "createdAt": row["created_at"],
+                "updatedAt": row["updated_at"],
+            }
+        )
+        return payload
+
+    def create_jimeng_account(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        normalized = dict(payload)
+        account_id = _required_text(normalized, "id")
+        display_name = _required_text(normalized, "displayName", "display_name")
+        token_pool_file = _required_text(normalized, "tokenPoolFile", "token_pool_file")
+        home_dir = _required_text(normalized, "homeDir", "home_dir")
+        enabled = bool(_pick(normalized, "enabled", default=True))
+        login_state = _optional_text(normalized, "loginState", "login_state") or "not_logged_in"
+        health_state = _optional_text(normalized, "healthState", "health_state") or "offline"
+        region = (_optional_text(normalized, "region") or "cn").lower()
+        backend = (_optional_text(normalized, "backend") or "legacy").lower()
+        max_concurrency = max(1, min(int(_pick(normalized, "maxConcurrency", "max_concurrency", default=1)), 10))
+        token_count = max(0, int(_pick(normalized, "tokenCount", "token_count", default=0)))
+        total_credit_value = _pick(normalized, "totalCredit", "total_credit")
+        total_credit = int(total_credit_value) if total_credit_value is not None else None
+        now = time.time()
+        created_at = float(_pick(normalized, "createdAt", "created_at", default=now))
+        updated_at = float(_pick(normalized, "updatedAt", "updated_at", default=created_at))
+        normalized.update(
+            {
+                "id": account_id,
+                "displayName": display_name,
+                "enabled": enabled,
+                "loginState": login_state,
+                "healthState": health_state,
+                "region": region,
+                "backend": backend,
+                "maxConcurrency": max_concurrency,
+                "tokenPoolFile": token_pool_file,
+                "homeDir": home_dir,
+                "tokenCount": token_count,
+                "totalCredit": total_credit,
+                "lastError": _optional_text(normalized, "lastError", "last_error"),
+                "lastLoginAt": _pick(normalized, "lastLoginAt", "last_login_at"),
+                "lastHealthAt": _pick(normalized, "lastHealthAt", "last_health_at"),
+                "lastUsedAt": _pick(normalized, "lastUsedAt", "last_used_at"),
+                "createdAt": created_at,
+                "updatedAt": updated_at,
+            }
+        )
+        with self._write_scope(connection) as active_connection:
+            try:
+                active_connection.execute(
+                    """
+                    INSERT INTO jimeng_accounts (
+                        id, display_name, enabled, login_state, health_state, region,
+                        backend, max_concurrency, token_pool_file, home_dir, token_count,
+                        total_credit, last_error, last_login_at, last_health_at,
+                        last_used_at, created_at, updated_at, payload
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        account_id,
+                        display_name,
+                        int(enabled),
+                        login_state,
+                        health_state,
+                        region,
+                        backend,
+                        max_concurrency,
+                        token_pool_file,
+                        home_dir,
+                        token_count,
+                        total_credit,
+                        normalized["lastError"],
+                        normalized["lastLoginAt"],
+                        normalized["lastHealthAt"],
+                        normalized["lastUsedAt"],
+                        created_at,
+                        updated_at,
+                        _json_dump(normalized),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise IdempotencyConflictError("Jimeng account already exists") from exc
+            return self.get_jimeng_account(account_id, connection=active_connection)
+
+    def ensure_jimeng_account(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        account_id = _required_text(payload, "id")
+        with self._write_scope(connection) as active_connection:
+            row = active_connection.execute(
+                "SELECT * FROM jimeng_accounts WHERE id = ?",
+                (account_id,),
+            ).fetchone()
+            if row is not None:
+                return self._decode_jimeng_account(row)
+            return self.create_jimeng_account(payload, connection=active_connection)
+
+    def get_jimeng_account(
+        self,
+        account_id: str,
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        if connection is not None:
+            row = connection.execute(
+                "SELECT * FROM jimeng_accounts WHERE id = ?",
+                (account_id,),
+            ).fetchone()
+        else:
+            with self.connection() as active_connection:
+                row = active_connection.execute(
+                    "SELECT * FROM jimeng_accounts WHERE id = ?",
+                    (account_id,),
+                ).fetchone()
+        if row is None:
+            raise RecordNotFoundError("Jimeng account not found")
+        return self._decode_jimeng_account(row)
+
+    def list_jimeng_accounts(self) -> List[Dict[str, Any]]:
+        with self.connection() as connection:
+            return [
+                self._decode_jimeng_account(row)
+                for row in connection.execute(
+                    "SELECT * FROM jimeng_accounts ORDER BY created_at ASC, id ASC"
+                )
+            ]
+
+    def update_jimeng_account(
+        self,
+        account_id: str,
+        updates: Mapping[str, Any],
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        allowed_fields = {
+            "displayName",
+            "enabled",
+            "loginState",
+            "healthState",
+            "region",
+            "backend",
+            "maxConcurrency",
+            "tokenPoolFile",
+            "homeDir",
+            "tokenCount",
+            "totalCredit",
+            "lastError",
+            "lastLoginAt",
+            "lastHealthAt",
+            "lastUsedAt",
+        }
+        with self._write_scope(connection) as active_connection:
+            current = self.get_jimeng_account(account_id, connection=active_connection)
+            for key, value in updates.items():
+                if key in allowed_fields:
+                    current[key] = value
+            current["enabled"] = bool(current.get("enabled", True))
+            current["maxConcurrency"] = max(1, min(int(current.get("maxConcurrency") or 1), 10))
+            current["tokenCount"] = max(0, int(current.get("tokenCount") or 0))
+            current["updatedAt"] = time.time()
+            active_connection.execute(
+                """
+                UPDATE jimeng_accounts
+                SET display_name = ?, enabled = ?, login_state = ?, health_state = ?,
+                    region = ?, backend = ?, max_concurrency = ?, token_pool_file = ?,
+                    home_dir = ?, token_count = ?, total_credit = ?, last_error = ?,
+                    last_login_at = ?, last_health_at = ?, last_used_at = ?,
+                    updated_at = ?, payload = ?
+                WHERE id = ?
+                """,
+                (
+                    current["displayName"],
+                    int(current["enabled"]),
+                    current["loginState"],
+                    current["healthState"],
+                    current["region"],
+                    current["backend"],
+                    current["maxConcurrency"],
+                    current["tokenPoolFile"],
+                    current["homeDir"],
+                    current["tokenCount"],
+                    current.get("totalCredit"),
+                    current.get("lastError"),
+                    current.get("lastLoginAt"),
+                    current.get("lastHealthAt"),
+                    current.get("lastUsedAt"),
+                    current["updatedAt"],
+                    _json_dump(current),
+                    account_id,
+                ),
+            )
+            return self.get_jimeng_account(account_id, connection=active_connection)
+
+    @staticmethod
+    def _decode_jimeng_account_event(row: sqlite3.Row) -> Dict[str, Any]:
+        payload = _json_load(row["payload"])
+        payload.update(
+            {
+                "id": row["id"],
+                "accountId": row["account_id"],
+                "eventType": row["event_type"],
+                "actor": row["actor"],
+                "message": row["message"],
+                "createdAt": row["created_at"],
+            }
+        )
+        return payload
+
+    def append_jimeng_account_event(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        normalized = dict(payload)
+        event_id = _required_text(normalized, "id")
+        account_id = _required_text(normalized, "accountId", "account_id")
+        event_type = _required_text(normalized, "eventType", "event_type")
+        actor = _optional_text(normalized, "actor")
+        message = _required_text(normalized, "message")
+        created_at = float(_pick(normalized, "createdAt", "created_at", default=time.time()))
+        normalized.update(
+            {
+                "id": event_id,
+                "accountId": account_id,
+                "eventType": event_type,
+                "actor": actor,
+                "message": message,
+                "createdAt": created_at,
+            }
+        )
+        with self._write_scope(connection) as active_connection:
+            active_connection.execute(
+                """
+                INSERT INTO jimeng_account_events (
+                    id, account_id, event_type, actor, message, created_at, payload
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (event_id, account_id, event_type, actor, message, created_at, _json_dump(normalized)),
+            )
+            row = active_connection.execute(
+                "SELECT * FROM jimeng_account_events WHERE id = ?",
+                (event_id,),
+            ).fetchone()
+            assert row is not None
+            return self._decode_jimeng_account_event(row)
+
+    def list_jimeng_account_events(
+        self,
+        *,
+        account_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM jimeng_account_events"
+        parameters: List[Any] = []
+        if account_id:
+            sql += " WHERE account_id = ?"
+            parameters.append(account_id)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        parameters.append(max(1, min(int(limit), 500)))
+        with self.connection() as connection:
+            return [
+                self._decode_jimeng_account_event(row)
+                for row in connection.execute(sql, parameters)
+            ]
+
+    def acquire_jimeng_account_lease(
+        self,
+        *,
+        lease_id: str,
+        account_id: str,
+        run_id: str,
+        scene_id: str,
+        max_concurrency: int,
+        ttl_seconds: float,
+        now: Optional[float] = None,
+    ) -> Optional[Dict[str, Any]]:
+        acquired_at = time.time() if now is None else float(now)
+        expires_at = acquired_at + max(1.0, float(ttl_seconds))
+        concurrency = max(1, int(max_concurrency))
+        with self.transaction() as connection:
+            connection.execute(
+                "DELETE FROM jimeng_account_leases WHERE expires_at <= ?",
+                (acquired_at,),
+            )
+            existing = connection.execute(
+                "SELECT * FROM jimeng_account_leases WHERE run_id = ? AND scene_id = ?",
+                (run_id, scene_id),
+            ).fetchone()
+            if existing is not None:
+                return None
+            active_count = connection.execute(
+                "SELECT COUNT(*) FROM jimeng_account_leases WHERE account_id = ? AND expires_at > ?",
+                (account_id, acquired_at),
+            ).fetchone()[0]
+            if int(active_count) >= concurrency:
+                return None
+            payload = {
+                "id": lease_id,
+                "accountId": account_id,
+                "runId": run_id,
+                "sceneId": scene_id,
+                "acquiredAt": acquired_at,
+                "expiresAt": expires_at,
+            }
+            connection.execute(
+                """
+                INSERT INTO jimeng_account_leases (
+                    id, account_id, run_id, scene_id, acquired_at, expires_at, payload
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (lease_id, account_id, run_id, scene_id, acquired_at, expires_at, _json_dump(payload)),
+            )
+            return payload
+
+    @staticmethod
+    def _decode_jimeng_account_lease(row: sqlite3.Row) -> Dict[str, Any]:
+        payload = _json_load(row["payload"])
+        payload.update(
+            {
+                "id": row["id"],
+                "accountId": row["account_id"],
+                "runId": row["run_id"],
+                "sceneId": row["scene_id"],
+                "acquiredAt": row["acquired_at"],
+                "expiresAt": row["expires_at"],
+            }
+        )
+        return payload
+
+    def release_jimeng_account_lease(self, lease_id: str) -> bool:
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                "DELETE FROM jimeng_account_leases WHERE id = ?",
+                (lease_id,),
+            )
+            return cursor.rowcount > 0
+
+    def release_jimeng_account_leases_for_run(self, run_id: str) -> int:
+        normalized_run_id = str(run_id or "").strip()
+        if not normalized_run_id:
+            raise ValueError("run_id is required")
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                "DELETE FROM jimeng_account_leases WHERE run_id = ?",
+                (normalized_run_id,),
+            )
+            return max(0, int(cursor.rowcount))
+
+    def release_stale_jimeng_account_leases(
+        self,
+        *,
+        now: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """Release leases that cannot belong to an executable scene.
+
+        Leases survive process restarts so overlapping backend processes cannot
+        use the same account. A terminal run or scene can never resume through
+        the generation scheduler, however, so retaining its lease only blocks
+        unrelated work until the long generation deadline expires.
+        """
+        current_time = time.time() if now is None else float(now)
+        with self.transaction() as connection:
+            rows = list(
+                connection.execute(
+                    """
+                    SELECT leases.*
+                    FROM jimeng_account_leases AS leases
+                    LEFT JOIN agent_runs AS runs
+                        ON runs.id = leases.run_id
+                    LEFT JOIN shots
+                        ON shots.id = leases.scene_id
+                        AND shots.run_id = leases.run_id
+                    WHERE leases.expires_at <= ?
+                       OR runs.id IS NULL
+                       OR runs.status NOT IN ('queued', 'generating')
+                       OR shots.id IS NULL
+                       OR shots.status NOT IN ('waiting', 'generating')
+                    ORDER BY leases.acquired_at ASC
+                    """,
+                    (current_time,),
+                )
+            )
+            if rows:
+                placeholders = ",".join("?" for _ in rows)
+                connection.execute(
+                    f"DELETE FROM jimeng_account_leases WHERE id IN ({placeholders})",
+                    [row["id"] for row in rows],
+                )
+            return [self._decode_jimeng_account_lease(row) for row in rows]
+
+    def list_jimeng_account_leases(
+        self,
+        *,
+        account_id: Optional[str] = None,
+        now: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        current_time = time.time() if now is None else float(now)
+        sql = "SELECT * FROM jimeng_account_leases WHERE expires_at > ?"
+        parameters: List[Any] = [current_time]
+        if account_id:
+            sql += " AND account_id = ?"
+            parameters.append(account_id)
+        sql += " ORDER BY acquired_at ASC"
+        with self.connection() as connection:
+            return [
+                self._decode_jimeng_account_lease(row)
+                for row in connection.execute(sql, parameters)
+            ]
 
     # Atomic financial transition and recovery
 
@@ -1279,7 +2477,12 @@ class StateStore:
                 raise ValueError("Legacy credit transactions must be a JSON array")
 
             for user in users:
-                self.upsert_user(user, connection=connection)
+                legacy_user = dict(user)
+                legacy_user.setdefault(
+                    "emailVerifiedAt",
+                    float(_pick(legacy_user, "createdAt", "created_at", default=time.time())),
+                )
+                self.upsert_user(legacy_user, connection=connection)
 
             migrated_transactions = 0
             for item in raw_transactions:

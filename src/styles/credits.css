@@ -152,6 +152,27 @@
   color: #862d23;
 }
 
+.credits-message.maintenance {
+  align-items: flex-start;
+  border-color: #d5a448;
+  background: #fff8e8;
+  color: #74500d;
+}
+
+.credits-message.maintenance > div {
+  display: grid;
+  gap: 0.12rem;
+}
+
+.credits-message.maintenance strong,
+.credits-message.maintenance span {
+  display: block;
+}
+
+.credits-message.maintenance span {
+  font-weight: 620;
+}
+
 .credits-section {
   padding: 2.1rem 0;
   border-bottom: 1px solid #c7c9c1;

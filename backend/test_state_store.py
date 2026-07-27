@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -41,7 +42,7 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(info["synchronous"], 2)
         self.assertEqual(info["foreign_keys"], 1)
         self.assertEqual(info["busy_timeout"], 10000)
-        self.assertEqual(info["user_version"], 3)
+        self.assertEqual(info["user_version"], 6)
 
         with self.store.connection() as connection:
             tables = {
@@ -59,8 +60,279 @@ class StateStoreTest(unittest.TestCase):
                 "recharge_requests",
                 "uploaded_references",
                 "schema_metadata",
+                "email_verification_challenges",
+                "jimeng_accounts",
+                "jimeng_account_events",
+                "jimeng_account_leases",
             }.issubset(tables)
         )
+
+    def test_jimeng_account_pool_state_events_and_leases(self):
+        account = self.store.create_jimeng_account(
+            {
+                "id": "jimeng-test",
+                "displayName": "即梦高级账号 01",
+                "region": "cn",
+                "backend": "legacy",
+                "maxConcurrency": 1,
+                "tokenPoolFile": str(Path(self.temp_dir.name) / "account/token-pool.json"),
+                "homeDir": str(Path(self.temp_dir.name) / "account"),
+            }
+        )
+        self.assertTrue(account["enabled"])
+        self.assertEqual(account["loginState"], "not_logged_in")
+
+        updated = self.store.update_jimeng_account(
+            account["id"],
+            {
+                "enabled": False,
+                "loginState": "logged_in",
+                "healthState": "healthy",
+                "tokenCount": 1,
+                "lastLoginAt": 1000.0,
+            },
+        )
+        self.assertFalse(updated["enabled"])
+        self.assertEqual(updated["tokenCount"], 1)
+
+        event = self.store.append_jimeng_account_event(
+            {
+                "id": "event-1",
+                "accountId": account["id"],
+                "eventType": "disabled",
+                "actor": "admin@example.com",
+                "message": "账号已停用",
+                "createdAt": 1001.0,
+            }
+        )
+        self.assertEqual(event["accountId"], account["id"])
+        self.assertEqual(len(self.store.list_jimeng_account_events(account_id=account["id"])), 1)
+
+        first_lease = self.store.acquire_jimeng_account_lease(
+            lease_id="lease-1",
+            account_id=account["id"],
+            run_id="run-1",
+            scene_id="scene-1",
+            max_concurrency=1,
+            ttl_seconds=60,
+            now=2000.0,
+        )
+        blocked_lease = self.store.acquire_jimeng_account_lease(
+            lease_id="lease-2",
+            account_id=account["id"],
+            run_id="run-2",
+            scene_id="scene-2",
+            max_concurrency=1,
+            ttl_seconds=60,
+            now=2001.0,
+        )
+        self.assertIsNotNone(first_lease)
+        self.assertIsNone(blocked_lease)
+        self.assertTrue(self.store.release_jimeng_account_lease("lease-1"))
+        self.assertIsNotNone(
+            self.store.acquire_jimeng_account_lease(
+                lease_id="lease-2",
+                account_id=account["id"],
+                run_id="run-2",
+                scene_id="scene-2",
+                max_concurrency=1,
+                ttl_seconds=60,
+                now=2001.0,
+            )
+        )
+
+    def test_terminal_run_and_scene_leases_are_released_without_touching_active_work(self):
+        account = self.store.create_jimeng_account(
+            {
+                "id": "jimeng-cleanup",
+                "displayName": "Cleanup account",
+                "region": "cn",
+                "backend": "official",
+                "maxConcurrency": 3,
+                "tokenPoolFile": str(Path(self.temp_dir.name) / "account/token-pool.json"),
+                "homeDir": str(Path(self.temp_dir.name) / "account"),
+            }
+        )
+        self.add_user()
+        run_payloads = [
+            {
+                "id": "run-active",
+                "userId": "user-1",
+                "userEmail": "user@example.com",
+                "status": "queued",
+                "stage": "jimeng_queued",
+                "createdAt": 1000.0,
+                "updatedAt": 1000.0,
+            },
+            {
+                "id": "run-terminal",
+                "userId": "user-1",
+                "userEmail": "user@example.com",
+                "status": "failed",
+                "stage": "failed",
+                "createdAt": 1000.0,
+                "updatedAt": 1000.0,
+            },
+        ]
+        for payload in run_payloads:
+            self.store.upsert_agent_run(payload)
+        self.store.upsert_shot(
+            {
+                "id": "scene-active",
+                "runId": "run-active",
+                "status": "waiting",
+                "createdAt": 1000.0,
+                "updatedAt": 1000.0,
+            }
+        )
+        self.store.upsert_shot(
+            {
+                "id": "scene-terminal",
+                "runId": "run-terminal",
+                "status": "failed",
+                "createdAt": 1000.0,
+                "updatedAt": 1000.0,
+            }
+        )
+        for lease_id, run_id, scene_id in (
+            ("lease-active", "run-active", "scene-active"),
+            ("lease-terminal", "run-terminal", "scene-terminal"),
+        ):
+            self.assertIsNotNone(
+                self.store.acquire_jimeng_account_lease(
+                    lease_id=lease_id,
+                    account_id=account["id"],
+                    run_id=run_id,
+                    scene_id=scene_id,
+                    max_concurrency=3,
+                    ttl_seconds=600,
+                    now=1000.0,
+                )
+            )
+
+        released = self.store.release_stale_jimeng_account_leases(now=1100.0)
+
+        self.assertEqual([lease["id"] for lease in released], ["lease-terminal"])
+        self.assertEqual(
+            [lease["id"] for lease in self.store.list_jimeng_account_leases(now=1100.0)],
+            ["lease-active"],
+        )
+        self.assertEqual(
+            self.store.release_jimeng_account_leases_for_run("run-active"),
+            1,
+        )
+        self.assertEqual(self.store.list_jimeng_account_leases(now=1100.0), [])
+
+    def test_email_verification_challenge_lifecycle_and_limits(self):
+        challenge = self.store.create_email_verification_challenge(
+            {
+                "id": "verify-1",
+                "email": "USER@example.com",
+                "purpose": "register",
+                "codeDigest": "digest-1",
+                "expiresAt": 1300.0,
+                "maxAttempts": 5,
+                "createdAt": 1000.0,
+                "lastSentAt": 1000.0,
+                "requestIpHash": "ip-hash",
+            }
+        )
+
+        self.assertEqual(challenge["email"], "user@example.com")
+        self.assertEqual(
+            self.store.count_email_verification_challenges(
+                created_after=999.0,
+                email="user@example.com",
+                purpose="register",
+            ),
+            1,
+        )
+        self.store.record_email_verification_attempt("verify-1")
+        attempted = self.store.get_email_verification_challenge("verify-1")
+        self.assertEqual(attempted["attemptCount"], 1)
+        self.store.record_email_verification_delivery(
+            "verify-1",
+            provider="tencent_ses",
+            message_id="qcloud-message-123",
+            request_id="qcloud-request-456",
+            delivered_at=1001.0,
+        )
+        delivered = self.store.get_email_verification_challenge("verify-1")
+        self.assertEqual(delivered["deliveryProvider"], "tencent_ses")
+        self.assertEqual(delivered["providerMessageId"], "qcloud-message-123")
+        self.assertEqual(delivered["providerRequestId"], "qcloud-request-456")
+        self.assertEqual(delivered["deliveredAt"], 1001.0)
+
+        replacement = self.store.create_email_verification_challenge(
+            {
+                "id": "verify-2",
+                "email": "user@example.com",
+                "purpose": "register",
+                "codeDigest": "digest-2",
+                "expiresAt": 1400.0,
+                "maxAttempts": 5,
+                "createdAt": 1100.0,
+                "lastSentAt": 1100.0,
+                "requestIpHash": "ip-hash",
+            }
+        )
+        invalidated = self.store.get_email_verification_challenge("verify-1")
+        self.assertIsNotNone(invalidated["consumedAt"])
+        self.assertEqual(replacement["attemptCount"], 0)
+        self.assertEqual(
+            self.store.latest_email_verification_challenge(
+                email="user@example.com",
+                purpose="register",
+            )["id"],
+            "verify-2",
+        )
+
+    def test_existing_sqlite_users_are_marked_verified_once(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy-state.sqlite3"
+        connection = sqlite3.connect(legacy_path)
+        try:
+            connection.execute(
+                """
+                CREATE TABLE users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    credit_balance INTEGER NOT NULL DEFAULT 0,
+                    role TEXT NOT NULL DEFAULT 'user',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    payload TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "legacy-existing",
+                    "legacy-existing@example.com",
+                    15,
+                    "user",
+                    "active",
+                    1234.0,
+                    1234.0,
+                    json.dumps(
+                        {
+                            "id": "legacy-existing",
+                            "email": "legacy-existing@example.com",
+                            "name": "Existing User",
+                            "passwordHash": "legacy-hash",
+                            "createdAt": 1234.0,
+                        }
+                    ),
+                ),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        migrated_store = StateStore(legacy_path)
+        migrated = migrated_store.get_user(email="legacy-existing@example.com")
+        self.assertEqual(migrated["emailVerifiedAt"], 1234.0)
 
     def test_composed_transaction_rolls_back_every_write(self):
         user = self.add_user(balance=100)
@@ -87,6 +359,33 @@ class StateStoreTest(unittest.TestCase):
 
         self.assertEqual(self.store.get_user(user_id=user["id"])["creditBalance"], 100)
         self.assertEqual(self.store.list_credit_transactions(), [])
+
+    def test_metadata_can_share_an_atomic_transaction(self):
+        self.assertIsNone(self.store.get_metadata("submission-control"))
+
+        with self.store.transaction() as connection:
+            saved = self.store.set_metadata(
+                "submission-control",
+                {"paused": True, "message": "维护中"},
+                connection=connection,
+            )
+            self.assertEqual(
+                self.store.get_metadata("submission-control", connection=connection),
+                saved,
+            )
+
+        self.assertTrue(self.store.get_metadata("submission-control")["paused"])
+
+        with self.assertRaisesRegex(RuntimeError, "rollback metadata"):
+            with self.store.transaction() as connection:
+                self.store.set_metadata(
+                    "submission-control",
+                    {"paused": False},
+                    connection=connection,
+                )
+                raise RuntimeError("rollback metadata")
+
+        self.assertTrue(self.store.get_metadata("submission-control")["paused"])
 
     def test_credit_change_run_and_shots_commit_atomically_and_idempotently(self):
         user = self.add_user(balance=100)
@@ -258,6 +557,7 @@ class StateStoreTest(unittest.TestCase):
         migrated_user = self.store.get_user(email="LEGACY@example.com")
         migrated_transaction = self.store.list_credit_transactions()[0]
         self.assertEqual(migrated_user["passwordHash"], "legacy-password-hash")
+        self.assertEqual(migrated_user["emailVerifiedAt"], 500.0)
         self.assertEqual(migrated_transaction["packageId"], "first_trial_50")
 
         changed_user = dict(migrated_user)
@@ -352,6 +652,16 @@ class StateStoreTest(unittest.TestCase):
                 "creditRefundedAt": 1001.0,
             },
             {
+                "id": "run-settled-late-reconciliation",
+                "userId": user["id"],
+                "status": "failed",
+                "stage": "failed",
+                "creditCost": 10,
+                "creditChargedAt": 1000.0,
+                "creditRefundedAt": 1001.0,
+                "error": "视频生成超过 360 分钟，任务已自动终止",
+            },
+            {
                 "id": "run-completed",
                 "userId": user["id"],
                 "status": "completed",
@@ -360,6 +670,15 @@ class StateStoreTest(unittest.TestCase):
         ]
         for run in runs:
             self.store.upsert_agent_run(run)
+        self.store.upsert_shot(
+            {
+                "id": "shot-settled-late-reconciliation",
+                "runId": "run-settled-late-reconciliation",
+                "status": "failed",
+                "externalTaskId": "official-submit-late",
+                "externalReconciliationState": "pending",
+            }
+        )
 
         recovered_ids = {
             run["id"] for run in self.store.list_agent_runs_for_recovery()
@@ -368,6 +687,7 @@ class StateStoreTest(unittest.TestCase):
         self.assertIn("run-assembling", recovered_ids)
         self.assertIn("run-unsettled-failed", recovered_ids)
         self.assertNotIn("run-settled-failed", recovered_ids)
+        self.assertIn("run-settled-late-reconciliation", recovered_ids)
         self.assertNotIn("run-completed", recovered_ids)
 
     def test_connection_per_operation_is_safe_across_threads(self):
@@ -417,6 +737,64 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(
             len(self.store.list_recharge_requests(user_id=user["id"], status="pending")),
             1,
+        )
+
+    def test_notifications_and_delivery_outbox_are_persistent_and_idempotent(self):
+        user = self.add_user()
+        notification_payload = {
+            "id": "notification-1",
+            "eventKey": "recharge:req-1:pending:user-1",
+            "recipientUserId": user["id"],
+            "type": "recharge_pending",
+            "severity": "urgent",
+            "title": "新的充值申请",
+            "message": "用户提交了轻量补给充值申请",
+            "actionPath": "#/admin",
+            "entityId": "req-1",
+            "createdAt": 4000.0,
+        }
+        first = self.store.create_notification(notification_payload)
+        duplicate = self.store.create_notification({**notification_payload, "id": "notification-duplicate"})
+        self.assertEqual(first["id"], duplicate["id"])
+        self.assertEqual(
+            [item["id"] for item in self.store.list_notifications(recipient_user_id=user["id"])],
+            ["notification-1"],
+        )
+        read = self.store.mark_notification_read("notification-1", recipient_user_id=user["id"], read_at=4010.0)
+        self.assertEqual(read["readAt"], 4010.0)
+
+        delivery_payload = {
+            "id": "delivery-1",
+            "eventKey": "recharge:req-1:pending:qq",
+            "channel": "qq_group",
+            "payload": {"content": "新的充值申请"},
+            "createdAt": 4000.0,
+            "nextAttemptAt": 4000.0,
+        }
+        delivery = self.store.enqueue_notification_delivery(delivery_payload)
+        delivery_duplicate = self.store.enqueue_notification_delivery(
+            {**delivery_payload, "id": "delivery-duplicate"}
+        )
+        self.assertEqual(delivery["id"], delivery_duplicate["id"])
+        self.assertEqual(
+            len(self.store.list_due_notification_deliveries(channel="qq_group", now=4001.0)),
+            1,
+        )
+        sent = self.store.update_notification_delivery(
+            "delivery-1",
+            status="sent",
+            attempts=1,
+            sent_at=4020.0,
+        )
+        self.assertEqual(sent["status"], "sent")
+        reopened = StateStore(self.database_path)
+        self.assertEqual(
+            reopened.list_notifications(recipient_user_id=user["id"])[0]["readAt"],
+            4010.0,
+        )
+        self.assertEqual(
+            reopened.list_due_notification_deliveries(channel="qq_group", now=5000.0),
+            [],
         )
 
 

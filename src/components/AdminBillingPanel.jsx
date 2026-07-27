@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Check, Coins, CreditCard, Loader2, Plus, X } from 'lucide-react';
+import { AlertTriangle, BellRing, Check, Coins, CreditCard, Loader2, Plus, Save, Send, X } from 'lucide-react';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
 import '../styles/admin-billing.css';
 
@@ -19,14 +19,26 @@ export default function AdminBillingPanel({
   billing,
   error,
   message,
+  notificationAction,
+  notificationConfig,
+  notificationError,
+  notificationMessage,
   onDecision,
   onGrant,
+  onSaveNotificationConfig,
+  onTestNotificationConfig,
   rechargeRequests,
   transactions,
 }) {
   const [amount, setAmount] = useState('500');
   const [reason, setReason] = useState('管理员创作额度补充');
   const [formError, setFormError] = useState('');
+  const [qqForm, setQqForm] = useState(() => ({
+    qqBotEnabled: Boolean(notificationConfig?.qqBotEnabled),
+    qqBotAppId: notificationConfig?.qqBotAppId || '',
+    qqBotClientSecret: '',
+    qqBotGroupOpenId: notificationConfig?.qqBotGroupOpenId || '',
+  }));
   const billingTransactions = useMemo(
     () => transactions.filter((item) => ['admin_grant', 'recharge'].includes(item.type)),
     [transactions],
@@ -45,6 +57,21 @@ export default function AdminBillingPanel({
     }
     setFormError('');
     await onGrant({ amount: numericAmount, reason: reason.trim() });
+  }
+
+  async function handleNotificationSubmit(event) {
+    event.preventDefault();
+    const saved = await onSaveNotificationConfig({
+      qqBotEnabled: qqForm.qqBotEnabled,
+      qqBotAppId: qqForm.qqBotAppId.trim(),
+      qqBotClientSecret: qqForm.qqBotClientSecret.trim(),
+      qqBotGroupOpenId: qqForm.qqBotGroupOpenId.trim(),
+    });
+    if (saved) setQqForm((current) => ({ ...current, qqBotClientSecret: '' }));
+  }
+
+  function updateQqForm(field, value) {
+    setQqForm((current) => ({ ...current, [field]: value }));
   }
 
   return (
@@ -103,6 +130,90 @@ export default function AdminBillingPanel({
           {message}
         </div>
       ) : null}
+
+      <section className="admin-notification-config">
+        <div className="admin-billing-subhead">
+          <div>
+            <span>充值通知</span>
+            <strong>QQ 群机器人</strong>
+          </div>
+          <BellRing size={18} />
+        </div>
+        <form onSubmit={handleNotificationSubmit}>
+          <label className="admin-notification-toggle">
+            <input
+              type="checkbox"
+              checked={qqForm.qqBotEnabled}
+              onChange={(event) => updateQqForm('qqBotEnabled', event.target.checked)}
+            />
+            <span aria-hidden="true" />
+            <strong>启用 QQ 群充值提醒</strong>
+          </label>
+          <label>
+            <span>机器人 AppID</span>
+            <input
+              type="text"
+              value={qqForm.qqBotAppId}
+              onChange={(event) => updateQqForm('qqBotAppId', event.target.value)}
+              placeholder="QQ 开放平台 AppID"
+              maxLength="128"
+              autoComplete="off"
+            />
+          </label>
+          <label>
+            <span>ClientSecret</span>
+            <input
+              type="password"
+              value={qqForm.qqBotClientSecret}
+              onChange={(event) => updateQqForm('qqBotClientSecret', event.target.value)}
+              placeholder={notificationConfig?.qqBotClientSecretSet ? '留空保持当前密钥' : 'QQ Bot ClientSecret'}
+              maxLength="4096"
+              autoComplete="new-password"
+            />
+          </label>
+          <label>
+            <span>QQ群 OpenID</span>
+            <input
+              type="text"
+              value={qqForm.qqBotGroupOpenId}
+              onChange={(event) => updateQqForm('qqBotGroupOpenId', event.target.value)}
+              placeholder="group_openid"
+              maxLength="512"
+              autoComplete="off"
+            />
+          </label>
+          <div className="admin-notification-actions">
+            <button className="primary-button" disabled={Boolean(notificationAction)} type="submit">
+              {notificationAction === 'save' ? <Loader2 className="spin" size={16} /> : <Save size={16} />}
+              {notificationAction === 'save' ? '正在验证' : '保存配置'}
+            </button>
+            <button
+              className="secondary-link-button"
+              disabled={Boolean(notificationAction) || !notificationConfig?.qqBotEnabled || !notificationConfig?.qqBotClientSecretSet}
+              onClick={onTestNotificationConfig}
+              type="button"
+            >
+              {notificationAction === 'test' ? <Loader2 className="spin" size={16} /> : <Send size={16} />}
+              {notificationAction === 'test' ? '正在发送' : '发送测试通知'}
+            </button>
+            <em className={notificationConfig?.qqBotEnabled ? 'enabled' : ''}>
+              {notificationConfig?.qqBotEnabled ? '已启用' : '未启用'}
+            </em>
+          </div>
+        </form>
+        {notificationError ? (
+          <div className="admin-billing-message error" role="alert">
+            <AlertTriangle size={16} />
+            {notificationError}
+          </div>
+        ) : null}
+        {notificationMessage ? (
+          <div className="admin-billing-message success" role="status">
+            <Check size={16} />
+            {notificationMessage}
+          </div>
+        ) : null}
+      </section>
 
       <div className="admin-billing-grid">
         <section>

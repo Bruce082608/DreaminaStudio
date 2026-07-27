@@ -10,10 +10,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     HOME=/app/runtime-home \
     XDG_CONFIG_HOME=/app/runtime-home/.config \
+    CHROME_PATH=/usr/bin/chromium \
     DREAMINA_HEALTHCHECK_PATH=/health/ready
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg nodejs npm passwd \
+    && apt-get install -y --no-install-recommends ca-certificates chromium curl ffmpeg nodejs npm passwd \
     && npm install --global --omit=dev "jimeng-cli@${JIMENG_CLI_VERSION}" \
     && npm cache clean --force \
     && groupadd --gid "${APP_GID}" dreamina \

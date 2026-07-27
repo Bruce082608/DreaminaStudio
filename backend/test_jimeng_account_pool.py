@@ -1,0 +1,380 @@
+import asyncio
+import os
+import socket
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from backend import jimeng_login
+from backend.generation_scheduler import GenerationAccount, GenerationScheduler, GenerationTask
+from backend.jimeng_account_pool import JimengAccountPoolService
+from backend.state_store import StateStore
+
+
+class JimengLoginHelperTest(unittest.TestCase):
+    def test_profile_lock_owner_must_be_on_this_host_and_alive(self):
+        live_target = f"{socket.gethostname()}-4321"
+        with patch("backend.jimeng_login.os.kill") as kill:
+            self.assertTrue(jimeng_login._profile_lock_target_is_live(live_target))
+            kill.assert_called_once_with(4321, 0)
+
+        self.assertFalse(jimeng_login._profile_lock_target_is_live("old-container-4321"))
+
+    def test_stale_profile_lock_files_are_removed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            profile_dir = Path(temp_dir) / "chrome-profile"
+            profile_dir.mkdir()
+            for name in jimeng_login.CHROME_PROFILE_LOCKS:
+                (profile_dir / name).write_text("stale", encoding="utf-8")
+
+            jimeng_login.clear_stale_profile_locks(profile_dir)
+
+            self.assertTrue(
+                all(
+                    not (profile_dir / name).exists()
+                    for name in jimeng_login.CHROME_PROFILE_LOCKS
+                )
+            )
+
+    def test_chrome_error_tail_returns_last_non_empty_line(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_file = Path(temp_dir) / "chrome.log"
+            log_file.write_text("first error\n\nfinal error\n", encoding="utf-8")
+
+            self.assertEqual(jimeng_login.chrome_error_tail(log_file), "final error")
+
+    def test_oauth_popup_is_preferred_over_jimeng_home(self):
+        targets = [
+            {
+                "id": "home",
+                "type": "page",
+                "url": "https://jimeng.jianying.com/ai-tool/home/",
+                "webSocketDebuggerUrl": "ws://127.0.0.1/home",
+            },
+            {
+                "id": "oauth",
+                "type": "page",
+                "url": "https://open.douyin.com/platform/oauth/pc/auth?client_key=test",
+                "webSocketDebuggerUrl": "ws://127.0.0.1/oauth",
+            },
+        ]
+        with patch("backend.jimeng_login.http_json", return_value=targets):
+            selected = jimeng_login.find_page_target(9333)
+
+        self.assertEqual(selected["id"], "oauth")
+
+    def test_login_entry_uses_trusted_mouse_events(self):
+        client = MagicMock()
+        client.call.side_effect = [
+            {"result": {"value": {"x": 42, "y": 84, "area": 1536}}},
+            {},
+            {},
+            {},
+        ]
+
+        self.assertTrue(jimeng_login.trigger_login(client))
+        event_types = [
+            call.args[1]["type"]
+            for call in client.call.call_args_list[1:]
+        ]
+        self.assertEqual(event_types, ["mouseMoved", "mousePressed", "mouseReleased"])
+
+    def test_login_flow_accepts_consent_before_other_visible_steps(self):
+        client = MagicMock()
+        with patch(
+            "backend.jimeng_login.click_visible_text",
+            return_value=True,
+        ) as click:
+            step = jimeng_login.advance_login_flow(client)
+
+        self.assertEqual(step, "同意")
+        click.assert_called_once_with(client, "同意")
+
+    def test_screenshot_is_not_written_until_a_real_qr_is_found(self):
+        client = MagicMock()
+        client.call.return_value = {"result": {"value": None}}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            screenshot = Path(temp_dir) / "login-qr.png"
+            saved = jimeng_login.save_screenshot(client, screenshot)
+
+        self.assertFalse(saved)
+        self.assertFalse(screenshot.exists())
+        self.assertEqual(client.call.call_count, 1)
+
+
+class JimengAccountPoolServiceTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.store = StateStore(self.root / "state.sqlite3")
+        self.service = JimengAccountPoolService(
+            store_factory=lambda: self.store,
+            accounts_dir=self.root / "accounts",
+            configured_accounts=[],
+            login_headless=True,
+            login_timeout_seconds=60,
+        )
+
+    async def asyncTearDown(self):
+        await self.service.stop()
+        self.temp_dir.cleanup()
+
+    async def test_implicit_primary_account_reuses_authenticated_cli_home(self):
+        runtime_home = self.root / "runtime-home"
+        token_pool = runtime_home / ".jimeng" / "token-pool.json"
+        primary = GenerationAccount(id="primary")
+        service = JimengAccountPoolService(
+            store_factory=lambda: self.store,
+            accounts_dir=self.root / "accounts",
+            configured_accounts=[primary],
+            login_headless=True,
+            login_timeout_seconds=60,
+        )
+
+        with patch.dict(
+            os.environ,
+            {
+                "HOME": str(runtime_home),
+                "TOKEN_POOL_FILE": str(token_pool),
+            },
+            clear=False,
+        ):
+            home_dir, pool_file = service._configured_paths(
+                primary,
+                configured_count=1,
+            )
+
+        self.assertEqual(home_dir, runtime_home.resolve())
+        self.assertEqual(pool_file, token_pool.resolve())
+
+        self.store.create_jimeng_account(
+            {
+                "id": "primary",
+                "displayName": "主账号",
+                "homeDir": str(self.root / "stale-isolated-home"),
+                "tokenPoolFile": str(token_pool),
+                "source": "environment",
+            }
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "HOME": str(runtime_home),
+                    "TOKEN_POOL_FILE": str(token_pool),
+                },
+                clear=False,
+            ),
+            patch.object(
+                service,
+                "refresh_account",
+                new=AsyncMock(side_effect=lambda account_id, **_: service.store.get_jimeng_account(account_id)),
+            ),
+        ):
+            await service.initialize()
+
+        migrated = self.store.get_jimeng_account("primary")
+        self.assertEqual(migrated["homeDir"], str(runtime_home.resolve()))
+        self.assertEqual(service.runtime_accounts()[0].env["HOME"], str(runtime_home.resolve()))
+
+    async def test_admin_account_becomes_available_after_pool_health_check(self):
+        with patch(
+            "backend.jimeng_account_pool.resolve_legacy_cli_command",
+            return_value=["jimeng"],
+        ):
+            record = self.service.create_account(
+                display_name="即梦高级账号 01",
+                region="cn",
+                actor="admin@example.com",
+            )
+
+        pool_result = {
+            "data": {
+                "summary": {
+                    "total": 1,
+                    "enabledCount": 1,
+                    "liveCount": 1,
+                    "lastHealthCheckAt": 1000,
+                },
+                "items": [{"enabled": True, "live": True, "credit": 2888}],
+            }
+        }
+        with patch(
+            "backend.jimeng_account_pool.run_cli_json",
+            new=AsyncMock(return_value=pool_result),
+        ):
+            refreshed = await self.service.refresh_account(
+                record["id"],
+                actor="admin@example.com",
+            )
+
+        self.assertEqual(refreshed["loginState"], "logged_in")
+        self.assertEqual(refreshed["healthState"], "healthy")
+        self.assertEqual(refreshed["tokenCount"], 1)
+        self.assertEqual(refreshed["totalCredit"], 2888)
+        self.assertTrue(self.service.is_available(record["id"]))
+
+        disabled = self.service.set_enabled(
+            record["id"],
+            enabled=False,
+            actor="admin@example.com",
+        )
+        self.assertFalse(disabled["enabled"])
+        self.assertFalse(self.service.is_available(record["id"]))
+        self.assertGreaterEqual(len(self.store.list_jimeng_account_events(account_id=record["id"])), 3)
+
+    async def test_login_runs_python_helper_directly_then_registers_session(self):
+        with patch(
+            "backend.jimeng_account_pool.resolve_legacy_cli_command",
+            return_value=["jimeng"],
+        ):
+            record = self.service.create_account(
+                display_name="即梦高级账号 02",
+                region="cn",
+                actor="admin@example.com",
+            )
+
+        process = MagicMock()
+        process.returncode = 0
+        process.communicate = AsyncMock(return_value=(b"sessionid: secret-login-token\n", b""))
+        pool_result = {
+            "data": {
+                "summary": {"total": 1, "enabledCount": 1, "liveCount": 1},
+                "items": [{"enabled": True, "live": True}],
+            }
+        }
+        cli = AsyncMock(side_effect=[{"data": {"added": True}}, pool_result])
+        create_process = AsyncMock(return_value=process)
+
+        with (
+            patch(
+                "backend.jimeng_account_pool.resolve_legacy_cli_command",
+                return_value=["jimeng"],
+            ),
+            patch(
+                "backend.jimeng_account_pool.asyncio.create_subprocess_exec",
+                new=create_process,
+            ),
+            patch("backend.jimeng_account_pool.run_cli_json", new=cli),
+        ):
+            await self.service._run_login(record, actor="admin@example.com")
+
+        helper_command = create_process.await_args.args
+        self.assertEqual(helper_command[0], sys.executable)
+        self.assertTrue(str(helper_command[1]).endswith("jimeng_login.py"))
+        self.assertIn("--headless", helper_command)
+
+        registration_command = cli.await_args_list[0].args[0]
+        self.assertEqual(registration_command[:2], ["jimeng", "login"])
+        self.assertEqual(
+            registration_command[registration_command.index("--sessionid") + 1],
+            "secret-login-token",
+        )
+        refreshed = self.store.get_jimeng_account(record["id"])
+        self.assertEqual(refreshed["loginState"], "logged_in")
+        self.assertEqual(refreshed["healthState"], "healthy")
+        self.assertIsNone(refreshed["lastError"])
+        self.assertIsNotNone(refreshed["lastLoginAt"])
+
+    async def test_login_helper_failure_preserves_real_error(self):
+        with patch(
+            "backend.jimeng_account_pool.resolve_legacy_cli_command",
+            return_value=["jimeng"],
+        ):
+            record = self.service.create_account(
+                display_name="即梦高级账号 03",
+                region="cn",
+                actor="admin@example.com",
+            )
+
+        process = MagicMock()
+        process.returncode = 2
+        process.communicate = AsyncMock(
+            return_value=(b"", b"Chrome or Chromium was not found\n")
+        )
+        with patch(
+            "backend.jimeng_account_pool.asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=process),
+        ):
+            await self.service._run_login(record, actor="admin@example.com")
+
+        failed = self.store.get_jimeng_account(record["id"])
+        self.assertEqual(failed["loginState"], "login_failed")
+        self.assertEqual(failed["lastError"], "Chrome or Chromium was not found")
+
+    async def test_running_login_can_be_restarted(self):
+        with patch(
+            "backend.jimeng_account_pool.resolve_legacy_cli_command",
+            return_value=["jimeng"],
+        ):
+            record = self.service.create_account(
+                display_name="即梦高级账号 04",
+                region="cn",
+                actor="admin@example.com",
+            )
+
+        starts = 0
+        started = asyncio.Event()
+
+        async def hold_login(_record, *, actor):
+            nonlocal starts
+            starts += 1
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch.object(self.service, "_run_login", new=hold_login):
+            await self.service.start_login(record["id"], actor="admin@example.com")
+            await started.wait()
+            first_task = self.service._login_tasks[record["id"]]
+            started.clear()
+
+            await self.service.start_login(
+                record["id"],
+                actor="admin@example.com",
+                restart=True,
+            )
+            await started.wait()
+            second_task = self.service._login_tasks[record["id"]]
+
+        self.assertTrue(first_task.cancelled())
+        self.assertIsNot(first_task, second_task)
+        self.assertFalse(second_task.done())
+        self.assertEqual(starts, 2)
+
+
+class DynamicGenerationSchedulerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_unavailable_account_waits_then_resumes_and_new_account_registers(self):
+        available = {"account-a": False, "account-b": True}
+        executed: list[str] = []
+
+        async def executor(task, account):
+            executed.append(f"{account.id}:{task.scene_id}")
+
+        scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="account-a")],
+            executor=executor,
+            max_pending=10,
+            availability_predicate=lambda account: available.get(account.id, False),
+        )
+        try:
+            await scheduler.submit_many([GenerationTask(run_id="run-1", scene_id="scene-1")])
+            await asyncio.sleep(0.08)
+            self.assertEqual(executed, [])
+            self.assertEqual(scheduler.snapshot()["availableConcurrency"], 0)
+
+            available["account-a"] = True
+            await scheduler.wait_idle(timeout=3)
+            self.assertEqual(executed, ["account-a:scene-1"])
+
+            self.assertTrue(scheduler.register_account(GenerationAccount(id="account-b")))
+            snapshot = scheduler.snapshot()
+            self.assertEqual(snapshot["accountCount"], 2)
+            self.assertEqual(snapshot["availableConcurrency"], 2)
+        finally:
+            await scheduler.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

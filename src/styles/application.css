@@ -89,6 +89,12 @@
   transform: none;
 }
 
+:is(.auth-shell, .workspace-shell, .admin-shell) .ghost-button:disabled,
+.auth-shell .auth-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+
 :is(.auth-shell, .workspace-shell, .admin-shell) .api-error,
 :is(.auth-shell, .workspace-shell, .admin-shell) .api-success {
   border-radius: 0.3rem;
@@ -311,6 +317,46 @@
   color: #9a9e97;
 }
 
+.auth-shell .auth-verification-row {
+  padding-right: 0.35rem;
+}
+
+.auth-shell .auth-verification-hint {
+  margin: 0.42rem 0 0;
+  color: #747a72;
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+
+.auth-shell .verification-code-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 6.6rem;
+  min-height: 2.35rem;
+  padding: 0 0.85rem;
+  border: 1px solid #2e332e;
+  border-radius: 0.32rem;
+  background: var(--app-ink);
+  color: var(--app-acid);
+  font-size: 0.74rem;
+  font-weight: 850;
+  white-space: nowrap;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease, opacity 160ms ease;
+}
+
+.auth-shell .verification-code-button:hover:not(:disabled) {
+  border-color: #758f3d;
+  background: var(--app-acid);
+  color: var(--app-ink);
+}
+
+.auth-shell .verification-code-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
 .auth-shell .auth-card .submit-button {
   margin-top: 1.3rem;
   border-color: var(--app-ink);
@@ -333,6 +379,12 @@
   border-color: #e5a49d;
   background: #fff0ed;
   color: #8a2b24;
+}
+
+.auth-shell .api-success {
+  border-color: #a8c76c;
+  background: #f0f8df;
+  color: #3c5621;
 }
 
 /* Creation workspace */
@@ -1384,6 +1436,316 @@
 
 .admin-shell .empty-admin-state p {
   color: var(--app-muted);
+}
+
+/* Task management is rendered on the administration paper theme. Keep every
+   informational color readable against that light surface. */
+.admin-shell .submission-control-card {
+  border-color: #9fc794;
+  background: #e8f4e5;
+}
+
+.admin-shell .submission-control-card.paused {
+  border-color: #d7a65e;
+  background: #fff0d8;
+}
+
+.admin-shell .submission-control-icon {
+  background: #cfeaca;
+  color: #285a2b;
+}
+
+.admin-shell .submission-control-card.paused .submission-control-icon {
+  background: #f4d9a9;
+  color: #754b08;
+}
+
+.admin-shell .submission-control-copy small {
+  color: #476044;
+}
+
+.admin-shell .submission-control-copy strong {
+  color: #17361d;
+}
+
+.admin-shell .submission-control-copy p {
+  color: #465448;
+}
+
+.admin-shell .submission-pause-button {
+  border-color: #8e2e27;
+  background: #9f352d;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.admin-shell .submission-pause-button:hover:not(:disabled) {
+  border-color: #6f1f19;
+  background: #7d2822;
+}
+
+.admin-shell .admin-site-control-card {
+  border-color: #9fc794;
+  background: #e8f4e5;
+}
+
+.admin-shell .admin-site-control-card.paused {
+  border-color: #d7a65e;
+  background: #fff0d8;
+}
+
+.admin-shell .admin-site-control-icon {
+  background: #cfeaca;
+  color: #285a2b;
+}
+
+.admin-shell .admin-site-control-card.paused .admin-site-control-icon {
+  background: #f4d9a9;
+  color: #754b08;
+}
+
+.admin-shell .admin-site-control-card small {
+  color: #476044;
+}
+
+.admin-shell .admin-site-control-card strong {
+  color: #17361d;
+}
+
+.admin-shell .admin-site-control-card p {
+  color: #465448;
+}
+
+.admin-shell .admin-task-heading span {
+  color: var(--app-ink);
+}
+
+.admin-shell .admin-task-heading span svg {
+  color: #446f29;
+}
+
+.admin-shell .admin-task-heading small {
+  color: #555e56;
+}
+
+.admin-shell .admin-task-heading > strong {
+  color: #245d63;
+}
+
+.admin-shell .admin-task-filters label > span {
+  color: #3e473f;
+}
+
+.admin-shell .admin-task-filters input,
+.admin-shell .admin-task-filters select {
+  border-color: #aeb3aa;
+  background: #ffffff;
+  color: #151915;
+}
+
+.admin-shell .admin-task-filters input::placeholder {
+  color: #727970;
+  opacity: 1;
+}
+
+.admin-shell .admin-task-filters input:focus,
+.admin-shell .admin-task-filters select:focus {
+  border-color: #627b31;
+  box-shadow: 0 0 0 3px rgba(121, 153, 55, 0.18);
+}
+
+.admin-shell .admin-task-card {
+  border-color: #c5c9c0;
+  background: #ffffff;
+  box-shadow: 0 1px 0 rgba(10, 12, 10, 0.04);
+}
+
+.admin-shell .admin-task-card-head {
+  background: #fbfbf7;
+}
+
+.admin-shell .admin-task-user > span {
+  background: #d8eef0;
+  color: #155e64;
+}
+
+.admin-shell .admin-task-user strong {
+  color: #111511;
+}
+
+.admin-shell .admin-task-user small {
+  color: #4f594f;
+}
+
+.admin-shell .admin-task-submit-time small {
+  color: #596159;
+}
+
+.admin-shell .admin-task-submit-time strong {
+  color: #202620;
+}
+
+.admin-shell .admin-task-meta span {
+  border: 1px solid #d1d5cd;
+  background: #edf0e9;
+  color: #3d473e;
+}
+
+.admin-shell .admin-task-queue-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+  gap: 0.55rem;
+  margin: 0 0.85rem 0.8rem;
+}
+
+.admin-shell .admin-task-queue-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.35rem 0.8rem;
+  min-width: 0;
+  padding: 0.7rem 0.75rem;
+  border: 1px solid #c8cec3;
+  border-left: 3px solid #6f7c69;
+  border-radius: 0.35rem;
+  background: #f5f6f0;
+}
+
+.admin-shell .admin-task-queue-item.official {
+  border-left-color: #27848b;
+  background: #eef7f7;
+}
+
+.admin-shell .admin-task-queue-item.upstream {
+  border-left-color: #ad7a20;
+  background: #fbf5e8;
+}
+
+.admin-shell .admin-task-queue-item > span,
+.admin-shell .admin-task-queue-item > small {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.admin-shell .admin-task-queue-item > span {
+  color: #465047;
+  font-size: 0.69rem;
+  font-weight: 800;
+}
+
+.admin-shell .admin-task-queue-item > span svg {
+  flex: 0 0 auto;
+  color: #5d7150;
+}
+
+.admin-shell .admin-task-queue-item > strong {
+  color: #111711;
+  font-size: 0.92rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.admin-shell .admin-task-queue-item > small {
+  grid-column: 1 / -1;
+  color: #60685f;
+  font-size: 0.66rem;
+}
+
+.admin-shell .admin-task-queue-item > small svg {
+  flex: 0 0 auto;
+  color: #8c691f;
+}
+
+.admin-shell .admin-task-idea {
+  border-left-color: #258e96;
+  background: #eaf5f5;
+}
+
+.admin-shell .admin-task-idea small {
+  color: #176d74;
+}
+
+.admin-shell .admin-task-idea p,
+.admin-shell .admin-task-details p {
+  color: #29322d;
+}
+
+.admin-shell .admin-task-details {
+  border-top-color: #d3d6ce;
+  background: #fbfbf7;
+}
+
+.admin-shell .admin-task-details summary {
+  color: #176970;
+}
+
+.admin-shell .admin-task-details summary:hover {
+  color: #0d4d52;
+  background: #edf6f3;
+}
+
+.admin-shell .admin-task-detail-grid > div,
+.admin-shell .admin-task-scenes {
+  border-color: #cfd3ca;
+  background: #f3f4ed;
+}
+
+.admin-shell .admin-task-detail-grid strong,
+.admin-shell .admin-task-scenes > strong {
+  color: #141914;
+}
+
+.admin-shell .admin-task-detail-grid ul {
+  color: #3f4941;
+}
+
+.admin-shell .admin-task-scenes > div {
+  border-top-color: #d2d6cd;
+}
+
+.admin-shell .admin-task-scenes span {
+  color: #185e64;
+}
+
+.admin-shell .admin-task-error {
+  color: #8e271f !important;
+}
+
+.admin-shell .admin-task-empty {
+  border-color: #aeb4aa;
+  background: #f7f7f1;
+  color: #4d564e;
+}
+
+.admin-shell .admin-task-card .status-pill {
+  border: 1px solid transparent;
+}
+
+.admin-shell .admin-task-card .status-pill.done {
+  border-color: #9ac9a7;
+  background: #dcefe1;
+  color: #185f31;
+}
+
+.admin-shell .admin-task-card .status-pill.active {
+  border-color: #9fc8d6;
+  background: #deeff4;
+  color: #155a70;
+}
+
+.admin-shell .admin-task-card .status-pill.queued,
+.admin-shell .admin-task-card .status-pill.locked {
+  border-color: #b9beb5;
+  background: #e8eae4;
+  color: #3d463e;
+}
+
+.admin-shell .admin-task-card .status-pill.failed {
+  border-color: #e0aaa5;
+  background: #f8e1df;
+  color: #8b2c24;
 }
 
 @media (max-width: 1360px) and (min-width: 1101px) {

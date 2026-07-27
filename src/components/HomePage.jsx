@@ -4,14 +4,19 @@ import {
   Bot,
   Check,
   ChevronDown,
+  CircleDollarSign,
   Clapperboard,
+  Crown,
   Film,
+  Gauge,
   Link2,
   Play,
   Sparkles,
+  TrendingDown,
   Workflow,
   Zap,
 } from 'lucide-react';
+import { jimengModelOptions } from '../config/creation';
 import '../styles/homepage.css';
 
 const homeAssets = {
@@ -60,6 +65,34 @@ const creationSteps = [
   { title: '确认执行', text: '选择模型与画幅，确认后进入队列。' },
   { title: '收取成片', text: '追踪每段进度，汇总并交付完整作品。' },
 ];
+
+const premiumPackage = { label: '尊享包', credits: 3000, priceCny: 218 };
+const premiumCreditRate = premiumPackage.priceCny / premiumPackage.credits;
+const pricingComparisons = [
+  { value: 'seedance2.0', officialPrice: 4.5 },
+  { value: 'seedance2.0fast', officialPrice: 3, featured: true },
+  { value: 'seedance2.0_vip', officialPrice: 21 },
+  { value: 'seedance2.0fast_vip', officialPrice: 13.5 },
+  { value: 'seedance2.0mini', officialPrice: 9 },
+].map((item) => {
+  const model = jimengModelOptions.find((option) => option.value === item.value);
+  const creditsPer15Seconds = model.pricePer5 * 3;
+  const studioPrice = creditsPer15Seconds * premiumCreditRate;
+
+  return {
+    ...item,
+    label: model.label,
+    creditsPer15Seconds,
+    studioPrice,
+    savings: item.officialPrice - studioPrice,
+    savingsRate: Math.round((1 - studioPrice / item.officialPrice) * 100),
+  };
+});
+const maximumSavingsRate = Math.max(...pricingComparisons.map((item) => item.savingsRate));
+
+function formatCny(value) {
+  return `¥${Number(value).toFixed(2)}`;
+}
 
 const partnerRoles = [
   ['前端 / 全栈', '把创作台从可用原型推进到成熟产品'],
@@ -113,6 +146,7 @@ export default function HomePage({ onStart }) {
           <nav className="landing-nav-links" aria-label="官网导航">
             <a href="#product">产品</a>
             <a href="#capabilities">能力</a>
+            <a href="#pricing">价格</a>
             <a href="#workflow">流程</a>
             <a href="#about">关于</a>
           </nav>
@@ -302,9 +336,98 @@ export default function HomePage({ onStart }) {
         </div>
       </section>
 
+      <section className="landing-pricing-band" id="pricing" aria-labelledby="pricing-title">
+        <div className="landing-pricing-heading landing-reveal">
+          <span>价格优势 / 03</span>
+          <div>
+            <h2 id="pricing-title">同样的生成积分，<br />长期创作最高省 {maximumSavingsRate}%。</h2>
+            <p>
+              五款 Seedance 模型统一按每 15 秒比较。本站低至价按 {premiumPackage.label}{' '}
+              {premiumPackage.credits} 积分 / {premiumPackage.priceCny} 元折算，价格透明，生成前即可确认积分预算。
+            </p>
+          </div>
+          <div className="landing-pricing-stat" aria-label="本站最高节省比例">
+            <TrendingDown size={22} />
+            <strong>{maximumSavingsRate}%</strong>
+            <small>每次生成最高节省</small>
+          </div>
+        </div>
+
+        <div className="landing-membership-advantage landing-reveal">
+          <div className="landing-membership-icon"><Crown size={27} /></div>
+          <div className="landing-membership-copy">
+            <span>全站默认权益</span>
+            <h3>默认使用高级会员权限，排队等待大幅缩短。</h3>
+            <p>
+              每个任务自动进入高级会员账号池调度，无需用户另购会员。
+              高峰期仍会受实时任务量影响，但相比普通权限拥有更优的生成通道与调度效率。
+            </p>
+          </div>
+          <div className="landing-membership-facts" aria-label="高级会员调度优势">
+            <div><Crown size={17} /><span><small>生成权限</small><strong>高级会员</strong></span></div>
+            <div><Gauge size={17} /><span><small>排队策略</small><strong>优先账号池</strong></span></div>
+            <div><Workflow size={17} /><span><small>任务状态</small><strong>实时可追踪</strong></span></div>
+          </div>
+        </div>
+
+        <div className="landing-price-table-wrap landing-reveal">
+          <div className="landing-price-table-head">
+            <div>
+              <CircleDollarSign size={20} />
+              <span><strong>每 15 秒价格对比</strong><small>人民币 / 含高级会员账号池调度</small></span>
+            </div>
+            <span className="landing-price-rate">本站积分低至 ¥{premiumCreditRate.toFixed(3)} / 个</span>
+          </div>
+          <div className="landing-price-table-scroll">
+            <table className="landing-price-table">
+              <thead>
+                <tr>
+                  <th scope="col">模型</th>
+                  <th scope="col">消耗积分</th>
+                  <th scope="col">即梦官网参考价</th>
+                  <th scope="col">本站低至</th>
+                  <th scope="col">单次节省</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pricingComparisons.map((item) => (
+                  <tr className={item.featured ? 'is-featured' : ''} key={item.value}>
+                    <th scope="row">
+                      <span>{item.label}</span>
+                      {item.featured ? <em>默认模型</em> : null}
+                    </th>
+                    <td>{item.creditsPer15Seconds}<small>积分 / 15秒</small></td>
+                    <td><del>{formatCny(item.officialPrice)}</del><small>/ 15秒</small></td>
+                    <td><strong>{formatCny(item.studioPrice)}</strong><small>/ 15秒</small></td>
+                    <td><b>省 {formatCny(item.savings)}</b><small>{item.savingsRate}% OFF</small></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="landing-price-notes">
+            <p>
+              <Check size={14} />本站低至价按当前{premiumPackage.label} {premiumPackage.credits} 积分 / {premiumPackage.priceCny} 元折算；其他充值套餐的积分单价不同。
+            </p>
+            <p>
+              <Check size={14} />即梦参考价依据所示口径按 0.1 元 / 积分换算，平台规则变化时以
+              <a href="https://jimeng.jianying.com/" target="_blank" rel="noreferrer">即梦官网</a>最新页面为准。
+            </p>
+          </div>
+        </div>
+
+        <div className="landing-pricing-cta landing-reveal">
+          <p><strong>价格更低，通道更快。</strong><span>从一个 15 秒镜头开始，也能继续编排成长片。</span></p>
+          <button className="landing-primary-button" type="button" onClick={onStart}>
+            进入创作台
+            <ArrowRight size={18} />
+          </button>
+        </div>
+      </section>
+
       <section className="landing-workflow-band" id="workflow">
         <div className="landing-workflow-header landing-reveal">
-          <span>创作路径 / 03</span>
+          <span>创作路径 / 04</span>
           <h2>四步走完一条片。</h2>
           <p>工作流足够简单，创作者才有余力把注意力放回故事与画面。</p>
         </div>
@@ -333,7 +456,7 @@ export default function HomePage({ onStart }) {
 
       <section className="landing-about-band" id="about">
         <div className="landing-about-main landing-reveal">
-          <span>为什么是现在 / 04</span>
+          <span>为什么是现在 / 05</span>
           <h2>我们不是在做另一个视频模型。</h2>
           <p>
             生成能力已经足够强。真正缺失的，是从 15 秒片段到 10 分钟作品之间的编排层、上下文层和生产管理层。
@@ -375,6 +498,7 @@ export default function HomePage({ onStart }) {
         <p><Film size={15} /> 面向 AI 长视频的一体化创作工作流</p>
         <nav aria-label="页脚导航">
           <a href="#product">产品</a>
+          <a href="#pricing">价格</a>
           <a href="#workflow">流程</a>
           <a href="#partners">加入我们</a>
         </nav>

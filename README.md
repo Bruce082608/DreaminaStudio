@@ -25,6 +25,9 @@ $env:DREAMINA_ACCOUNT_CONCURRENCY='1'
 $env:DREAMINA_MAX_PENDING_SCENES='1000'
 $env:DREAMINA_PLANNING_CONCURRENCY='4'
 $env:DREAMINA_MAX_PENDING_RUNS='500'
+$env:DREAMINA_PLANNING_ESTIMATED_TASK_SECONDS='45'
+$env:DREAMINA_GENERATION_ESTIMATED_TASK_SECONDS='300'
+$env:DREAMINA_GENERATION_RUN_TIMEOUT_SECONDS='21600'
 $env:DREAMINA_GENERATION_MAX_ATTEMPTS='3'
 $env:DREAMINA_RETRY_BASE_SECONDS='2'
 ```
@@ -33,35 +36,23 @@ $env:DREAMINA_RETRY_BASE_SECONDS='2'
 - 分镜规划默认最多同时调用 4 次模型，其余创作请求进入独立规划队列。
 - 队列容量按“分镜数”计算；容量不足时确认接口返回 `503` 和 `Retry-After`，不会扣除积分。
 - `429`、超时、连接错误及部分 `5xx` 会指数退避重试。
-- 所有分镜最终失败时，系统自动退回本次积分。
+- 参考图上传阶段的瞬时失败会自动重新提交；官方排队和生成在 6 小时内持续占用原账号并查询，不会提前退款或释放并发。
+- 只要最终视频未能交付，系统自动全额退回本次积分。
 - `/admin/agent/status` 返回真实的排队数、活动数、总并发和账号状态。
 
-## CLI 与多账号配置
+## CLI 与后台账号池
 
-Docker 镜像只安装 `jimeng-cli`，不会假定系统中存在另一个 `dreamina` 可执行文件。后端配置中的 `backend: "legacy"` 代表当前内置的 `jimeng` 兼容层；`backend: "dreamina"` 仅用于你另行安装、并确认支持 `text2video`、`query_result`、`user_credit` 等命令的外部 CLI。
+Docker 镜像内置 `jimeng-cli`、Chromium 和扫码登录辅助程序。管理员进入后台“即梦账号”页面后可以：
 
-内置 CLI 可以在同一个 token pool 中轮换多个 token。需要完全隔离多个池时，通过 `DREAMINA_ACCOUNTS_JSON` 为每个账号设置独立的 `TOKEN_POOL_FILE`：
+- 创建一个账号栏位；每个栏位拥有独立的 `HOME`、Chrome profile 和 token pool。
+- 点击“登录”启动 CLI 登录。容器使用无头 Chromium，并把登录页面作为受管理员鉴权保护的二维码画面返回后台；本地开发也会打开 Chrome 登录窗口。
+- 扫码成功后自动检测 token pool，状态变成“已登录 / 空闲”后立即进入调度池。
+- 随时停用账号；停用会阻止新任务进入该账号，已经开始的任务继续完成。
+- 查看账号当前任务槽、健康状态、最近使用时间、失败数和冷却状态。
 
-```json
-[
-  {
-    "id": "pool-primary",
-    "backend": "legacy",
-    "maxConcurrency": 1,
-    "command": ["jimeng"],
-    "env": {"TOKEN_POOL_FILE": "/app/runtime-home/.jimeng/pool-primary.json"}
-  },
-  {
-    "id": "pool-secondary",
-    "backend": "legacy",
-    "maxConcurrency": 1,
-    "command": ["jimeng"],
-    "env": {"TOKEN_POOL_FILE": "/app/runtime-home/.jimeng/pool-secondary.json"}
-  }
-]
-```
+账号栏位和审计事件保存在 SQLite，登录文件默认保存在 `DREAMINA_JIMENG_ACCOUNTS_DIR`。任务执行前还会创建 SQLite 账号租约，避免第二个后端进程同时占用同一账号；崩溃后的租约会自动过期回收。单账号并发默认保持为 1。
 
-将上述 JSON 压缩为一行后写入 `.env` 的 `DREAMINA_ACCOUNTS_JSON`。不要单纯提高同一账号的 `maxConcurrency` 来模拟账号池；只有确认即梦上游允许后才应把单账号并发从 1 调高。
+`DREAMINA_ACCOUNTS_JSON` 仍作为旧部署的启动配置兼容入口。启动时其中的账号会自动登记到后台账号池，之后可以直接在后台启用、停用或重新登录。
 
 ## 当前部署边界
 
@@ -83,7 +74,7 @@ docker compose up -d --build
 
 持久化目录：
 
-- `backend/data`：用户、积分流水、上传素材和后端配置。
+- `backend/data`：用户、积分流水、上传素材、账号池状态和各账号的隔离登录目录。
 - `backend/outputs`：生成后的视频输出文件。
 - `backend/dreamina-cli-home`：容器内 `HOME`，保存 `jimeng-cli` token pool 和其他 CLI 状态。
 
@@ -94,12 +85,7 @@ mkdir -p backend/data backend/outputs backend/dreamina-cli-home
 sudo chown -R 10001:10001 backend/data backend/outputs backend/dreamina-cli-home
 ```
 
-首次配置 CLI 时，在同一组挂载下登录并检查积分：
-
-```powershell
-docker compose run --rm backend jimeng login --region cn
-docker compose run --rm backend jimeng token points --all
-```
+首次配置 CLI 时直接进入后台“即梦账号”页面创建栏位并扫码，不需要进入容器手工执行登录命令。
 
 默认管理员只会在 SQLite 中不存在该邮箱时创建；如果账号已经初始化，修改 `.env` 中的管理员密码不会覆盖现有密码。
 

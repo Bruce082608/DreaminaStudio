@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import os
 import random
 import time
@@ -29,6 +30,7 @@ class GenerationAccount:
 class GenerationTask:
     run_id: str
     scene_id: str
+    owner_id: Optional[str] = None
     attempt: int = 1
     enqueued_at: float = field(default_factory=time.time)
 
@@ -37,6 +39,9 @@ class GenerationTask:
 class _ScheduledTask:
     task: GenerationTask
     settled: bool = False
+    state: str = "queued"
+    queue_order: int = 0
+    started_at: Optional[float] = None
 
 
 def _positive_int(value: Any, default: int, maximum: int) -> int:
@@ -128,6 +133,8 @@ class GenerationScheduler:
         retry_base_seconds: float = 2.0,
         circuit_breaker_failures: int = 3,
         circuit_breaker_cooldown_seconds: float = 30.0,
+        estimated_task_seconds: float = 60.0,
+        availability_predicate: Optional[Callable[[GenerationAccount], bool]] = None,
     ) -> None:
         self.accounts = list(accounts)
         if not self.accounts:
@@ -140,6 +147,8 @@ class GenerationScheduler:
         self.retry_base_seconds = max(0.01, retry_base_seconds)
         self.circuit_breaker_failures = max(1, circuit_breaker_failures)
         self.circuit_breaker_cooldown_seconds = max(0.1, circuit_breaker_cooldown_seconds)
+        self._estimated_task_seconds = max(1.0, float(estimated_task_seconds))
+        self.availability_predicate = availability_predicate or (lambda _: True)
 
         self._queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue(maxsize=self.max_pending)
         self._submit_lock = asyncio.Lock()
@@ -153,6 +162,8 @@ class GenerationScheduler:
         self._completed = 0
         self._failed = 0
         self._retried = 0
+        self._queue_order = 0
+        self._scheduled_tasks: dict[int, _ScheduledTask] = {}
         self._account_state = {
             account.id: {
                 "active": 0,
@@ -168,17 +179,55 @@ class GenerationScheduler:
     def total_concurrency(self) -> int:
         return sum(account.max_concurrency for account in self.accounts)
 
+    @property
+    def available_concurrency(self) -> int:
+        return sum(
+            account.max_concurrency
+            for account in self.accounts
+            if self._is_account_available(account)
+        )
+
+    def _is_account_available(self, account: GenerationAccount) -> bool:
+        try:
+            return bool(self.availability_predicate(account))
+        except Exception:
+            logger.exception("Generation account availability check failed for %s.", account.id)
+            return False
+
+    def _spawn_account_workers(self, account: GenerationAccount) -> None:
+        for slot in range(account.max_concurrency):
+            worker = asyncio.create_task(
+                self._worker(account),
+                name=f"dreamina-{account.id}-{slot + 1}",
+            )
+            self._workers.append(worker)
+
+    def register_account(self, account: GenerationAccount) -> bool:
+        if any(existing.id == account.id for existing in self.accounts):
+            return False
+        self.accounts.append(account)
+        self._account_state[account.id] = {
+            "active": 0,
+            "completed": 0,
+            "failed": 0,
+            "consecutiveFailures": 0,
+            "cooldownUntil": 0.0,
+        }
+        if self._started:
+            self._spawn_account_workers(account)
+        logger.info(
+            "Generation account %s registered with %s slot(s).",
+            account.id,
+            account.max_concurrency,
+        )
+        return True
+
     async def start(self) -> None:
         if self._started:
             return
         self._started = True
         for account in self.accounts:
-            for slot in range(account.max_concurrency):
-                worker = asyncio.create_task(
-                    self._worker(account),
-                    name=f"dreamina-{account.id}-{slot + 1}",
-                )
-                self._workers.append(worker)
+            self._spawn_account_workers(account)
         logger.info(
             "Generation scheduler started with %s account(s), %s slot(s), max pending %s.",
             len(self.accounts),
@@ -225,7 +274,10 @@ class GenerationScheduler:
             self._pending += len(pending_tasks)
             self._idle.clear()
             for task in pending_tasks:
-                self._queue.put_nowait(_ScheduledTask(task=task))
+                scheduled_task = _ScheduledTask(task=task)
+                self._scheduled_tasks[id(scheduled_task)] = scheduled_task
+                self._mark_queued(scheduled_task)
+                self._queue.put_nowait(scheduled_task)
             return self._pending
 
     async def wait_idle(self, timeout: Optional[float] = None) -> None:
@@ -240,6 +292,10 @@ class GenerationScheduler:
             "started": self._started,
             "accountCount": len(self.accounts),
             "totalConcurrency": self.total_concurrency,
+            "availableAccountCount": len([
+                account for account in self.accounts if self._is_account_available(account)
+            ]),
+            "availableConcurrency": self.available_concurrency,
             "maxPending": self.max_pending,
             "pending": self._pending,
             "queued": self._queue.qsize(),
@@ -249,11 +305,13 @@ class GenerationScheduler:
             "completed": self._completed,
             "failed": self._failed,
             "retried": self._retried,
+            "estimatedTaskSeconds": round(self._estimated_task_seconds),
             "accounts": [
                 {
                     "id": account.id,
                     "backend": account.backend,
                     "maxConcurrency": account.max_concurrency,
+                    "available": self._is_account_available(account),
                     "active": self._account_state[account.id]["active"],
                     "completed": self._account_state[account.id]["completed"],
                     "failed": self._account_state[account.id]["failed"],
@@ -267,15 +325,135 @@ class GenerationScheduler:
             ],
         }
 
+    def active_run_ids(self) -> list[str]:
+        """Return active run ids in scheduler order without exposing owners."""
+        active_tasks = sorted(
+            (
+                scheduled_task
+                for scheduled_task in self._scheduled_tasks.values()
+                if not scheduled_task.settled and scheduled_task.state == "active"
+            ),
+            key=lambda scheduled_task: scheduled_task.queue_order,
+        )
+        return list(dict.fromkeys(
+            scheduled_task.task.run_id
+            for scheduled_task in active_tasks
+        ))
+
+    def queue_details(self, run_id: str) -> Optional[dict[str, Any]]:
+        tasks = [
+            scheduled_task
+            for scheduled_task in self._scheduled_tasks.values()
+            if not scheduled_task.settled and scheduled_task.task.run_id == run_id
+        ]
+        if not tasks:
+            return None
+
+        queued_tasks = sorted(
+            (
+                scheduled_task
+                for scheduled_task in self._scheduled_tasks.values()
+                if not scheduled_task.settled and scheduled_task.state == "queued"
+            ),
+            key=lambda scheduled_task: scheduled_task.queue_order,
+        )
+        positions = {
+            id(scheduled_task): index
+            for index, scheduled_task in enumerate(queued_tasks, start=1)
+        }
+        run_queued = [task for task in tasks if task.state == "queued"]
+        run_active = sum(task.state == "active" for task in tasks)
+        run_retrying = sum(task.state == "retrying" for task in tasks)
+        first_position = min(
+            (positions[id(task)] for task in run_queued),
+            default=None,
+        )
+        target_owners = {
+            task.task.owner_id or task.task.run_id
+            for task in tasks
+        }
+        active_owners = {
+            task.task.owner_id or task.task.run_id
+            for task in self._scheduled_tasks.values()
+            if not task.settled and task.state == "active"
+        }
+        users_ahead = None
+        if first_position is not None:
+            waiting_owners_ahead = {
+                task.task.owner_id or task.task.run_id
+                for task in queued_tasks[: first_position - 1]
+            }
+            users_ahead = len((active_owners | waiting_owners_ahead) - target_owners)
+        users_total = len(
+            {
+                task.task.owner_id or task.task.run_id
+                for task in self._scheduled_tasks.values()
+                if not task.settled and task.state in {"active", "queued", "retrying"}
+            }
+        )
+
+        estimated_wait_seconds = 0
+        if first_position is not None:
+            effective_concurrency = self.available_concurrency
+            immediately_available = max(effective_concurrency - self._active, 0)
+            waiting_position = max(first_position - immediately_available, 0)
+            if effective_concurrency > 0:
+                waves = math.ceil(waiting_position / effective_concurrency)
+                estimated_wait_seconds = math.ceil(waves * self._estimated_task_seconds)
+            else:
+                estimated_wait_seconds = None
+
+        return {
+            "position": first_position,
+            "total": len(queued_tasks),
+            "tasksAhead": max((first_position or 1) - 1, 0),
+            "usersAhead": users_ahead,
+            "usersTotal": users_total,
+            "runQueued": len(run_queued),
+            "runActive": run_active,
+            "runRetrying": run_retrying,
+            "concurrency": self.available_concurrency,
+            "estimatedWaitSeconds": estimated_wait_seconds,
+            "estimatedTaskSeconds": round(self._estimated_task_seconds),
+            "updatedAt": time.time(),
+        }
+
+    def _mark_queued(self, scheduled_task: _ScheduledTask) -> None:
+        self._queue_order += 1
+        scheduled_task.state = "queued"
+        scheduled_task.queue_order = self._queue_order
+        scheduled_task.started_at = None
+
+    def _record_task_duration(self, scheduled_task: _ScheduledTask) -> None:
+        if scheduled_task.started_at is None:
+            return
+        elapsed = max(time.monotonic() - scheduled_task.started_at, 1.0)
+        self._estimated_task_seconds = (
+            self._estimated_task_seconds * 0.8
+            + elapsed * 0.2
+        )
+        scheduled_task.started_at = None
+
     async def _worker(self, account: GenerationAccount) -> None:
         state = self._account_state[account.id]
         while True:
             try:
+                if not self._is_account_available(account):
+                    await asyncio.sleep(0.5)
+                    continue
                 cooldown = max(state["cooldownUntil"] - time.time(), 0)
                 if cooldown:
                     await asyncio.sleep(cooldown)
                 scheduled_task = await self._queue.get()
+                if not self._is_account_available(account):
+                    self._mark_queued(scheduled_task)
+                    self._queue.put_nowait(scheduled_task)
+                    self._queue.task_done()
+                    await asyncio.sleep(0.5)
+                    continue
                 task = scheduled_task.task
+                scheduled_task.state = "active"
+                scheduled_task.started_at = time.monotonic()
                 self._active += 1
                 state["active"] += 1
                 try:
@@ -284,9 +462,32 @@ class GenerationScheduler:
                     except Exception as exc:
                         state["consecutiveFailures"] += 1
                         retryable = self.retry_predicate(exc)
-                        will_retry = retryable and task.attempt < self.max_attempts
+                        retry_without_attempt_limit = bool(
+                            getattr(exc, "retry_without_attempt_limit", False)
+                        )
+                        requeue_immediately = bool(
+                            getattr(exc, "requeue_immediately", False)
+                        )
+                        try:
+                            retry_delay_seconds = max(
+                                float(getattr(exc, "retry_delay_seconds", 0.0)),
+                                0.0,
+                            )
+                        except (TypeError, ValueError):
+                            retry_delay_seconds = 0.0
+                        will_retry = retryable and (
+                            retry_without_attempt_limit or task.attempt < self.max_attempts
+                        )
+                        if will_retry and retry_delay_seconds:
+                            state["cooldownUntil"] = max(
+                                state["cooldownUntil"],
+                                time.time() + retry_delay_seconds,
+                            )
                         if state["consecutiveFailures"] >= self.circuit_breaker_failures:
-                            state["cooldownUntil"] = time.time() + self.circuit_breaker_cooldown_seconds
+                            state["cooldownUntil"] = max(
+                                state["cooldownUntil"],
+                                time.time() + self.circuit_breaker_cooldown_seconds,
+                            )
                         try:
                             await _call_maybe_async(
                                 self.failure_handler,
@@ -303,14 +504,27 @@ class GenerationScheduler:
                                 task.scene_id,
                             )
                         if will_retry:
-                            next_task = replace(task, attempt=task.attempt + 1)
-                            scheduled_task.task = next_task
-                            retry_task = asyncio.create_task(
-                                self._retry_later(scheduled_task),
-                                name=f"dreamina-retry-{task.scene_id}-{next_task.attempt}",
+                            self._record_task_duration(scheduled_task)
+                            scheduled_task.state = "retrying"
+                            next_task = replace(
+                                task,
+                                attempt=(
+                                    task.attempt
+                                    if retry_without_attempt_limit
+                                    else task.attempt + 1
+                                ),
                             )
-                            self._retry_tasks.add(retry_task)
-                            retry_task.add_done_callback(self._retry_tasks.discard)
+                            scheduled_task.task = next_task
+                            if requeue_immediately:
+                                self._mark_queued(scheduled_task)
+                                self._queue.put_nowait(scheduled_task)
+                            else:
+                                retry_task = asyncio.create_task(
+                                    self._retry_later(scheduled_task),
+                                    name=f"dreamina-retry-{task.scene_id}-{next_task.attempt}",
+                                )
+                                self._retry_tasks.add(retry_task)
+                                retry_task.add_done_callback(self._retry_tasks.discard)
                             self._retried += 1
                         else:
                             self._settle(scheduled_task, succeeded=False, account=account)
@@ -344,6 +558,7 @@ class GenerationScheduler:
         try:
             await asyncio.sleep(delay)
             if self._started:
+                self._mark_queued(scheduled_task)
                 await self._queue.put(scheduled_task)
             else:
                 self._settle(scheduled_task, succeeded=False)
@@ -363,7 +578,10 @@ class GenerationScheduler:
     ) -> bool:
         if scheduled_task.settled:
             return False
+        self._record_task_duration(scheduled_task)
         scheduled_task.settled = True
+        scheduled_task.state = "settled"
+        self._scheduled_tasks.pop(id(scheduled_task), None)
         if succeeded:
             self._completed += 1
             if account:

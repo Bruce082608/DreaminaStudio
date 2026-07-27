@@ -1,0 +1,497 @@
+.jimeng-pool-panel {
+  display: grid;
+  gap: 1rem;
+}
+
+.jimeng-pool-heading > div {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.jimeng-pool-heading button,
+.jimeng-account-create button,
+.jimeng-account-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38rem;
+  border: 1px solid #b8bdb3;
+  border-radius: 0.62rem;
+  background: #ffffff;
+  color: #283028;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 850;
+  cursor: pointer;
+}
+
+.jimeng-pool-heading button {
+  min-height: 2rem;
+  padding: 0.35rem 0.65rem;
+}
+
+.jimeng-pool-heading button:disabled,
+.jimeng-account-create button:disabled,
+.jimeng-account-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.jimeng-pool-summary {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.jimeng-pool-summary-card {
+  display: grid;
+  gap: 0.5rem;
+  min-height: 6.4rem;
+  padding: 0.85rem;
+  border: 1px solid #d5d8cf;
+  border-radius: 0.78rem;
+  background: #f8f8f3;
+}
+
+.jimeng-pool-summary-card span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  color: #505850;
+  font-size: 0.74rem;
+  font-weight: 850;
+}
+
+.jimeng-pool-summary-card strong {
+  align-self: end;
+  color: #1d231e;
+  font-size: 1.42rem;
+}
+
+.jimeng-pool-summary-card.good {
+  border-color: #a8c489;
+  background: #eff7e7;
+}
+
+.jimeng-pool-summary-card.good svg,
+.jimeng-pool-summary-card.good strong {
+  color: #376313;
+}
+
+.jimeng-pool-summary-card.active,
+.jimeng-pool-summary-card.primary {
+  border-color: #9bbdc5;
+  background: #edf6f7;
+}
+
+.jimeng-pool-summary-card.active svg,
+.jimeng-pool-summary-card.primary svg,
+.jimeng-pool-summary-card.primary strong {
+  color: #17677a;
+}
+
+.jimeng-pool-summary-card.warning svg {
+  color: #8a640c;
+}
+
+.jimeng-account-create {
+  display: grid;
+  grid-template-columns: minmax(14rem, 1fr) minmax(8rem, 0.28fr) auto;
+  gap: 0.7rem;
+  align-items: end;
+  padding: 0.85rem;
+  border: 1px solid #c9ccc3;
+  border-radius: 0.8rem;
+  background: #e9eae3;
+}
+
+.jimeng-account-create label {
+  display: grid;
+  gap: 0.38rem;
+}
+
+.jimeng-account-create label > span {
+  color: #454c45;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.jimeng-account-create input,
+.jimeng-account-create select {
+  width: 100%;
+  min-height: 2.45rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #aeb4a9;
+  border-radius: 0.62rem;
+  outline: none;
+  background: #ffffff;
+  color: #202620;
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.jimeng-account-create input:focus,
+.jimeng-account-create select:focus {
+  border-color: #718a39;
+  box-shadow: 0 0 0 3px rgba(199, 243, 106, 0.28);
+}
+
+.jimeng-account-create input::placeholder {
+  color: #70786f;
+}
+
+.jimeng-account-create button {
+  min-height: 2.45rem;
+  padding: 0.55rem 0.85rem;
+  border-color: #78913f;
+  background: #dff2b6;
+  color: #304515;
+}
+
+.jimeng-pool-notice,
+.jimeng-account-error {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid #d7aaa5;
+  border-radius: 0.68rem;
+  background: #faecea;
+  color: #8d3028;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.jimeng-pool-notice.success {
+  border-color: #a3bd83;
+  background: #edf5e5;
+  color: #365d18;
+}
+
+.jimeng-account-rows {
+  display: grid;
+  gap: 0.72rem;
+}
+
+.jimeng-account-row {
+  overflow: hidden;
+  border: 1px solid #d1d4cc;
+  border-radius: 0.82rem;
+  background: #ffffff;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.jimeng-account-row:hover {
+  border-color: #94aa65;
+  background: #fafcf5;
+}
+
+.jimeng-account-row.disabled {
+  background: #f1f1ec;
+  opacity: 0.84;
+}
+
+.jimeng-account-row-main {
+  display: grid;
+  grid-template-columns: minmax(12rem, 0.9fr) minmax(10rem, 0.58fr) minmax(24rem, 1.5fr) auto;
+  gap: 0.9rem;
+  align-items: center;
+  min-height: 5.6rem;
+  padding: 0.85rem;
+}
+
+.jimeng-account-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.jimeng-dispatch-dot {
+  width: 0.58rem;
+  height: 0.58rem;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #64748b;
+  box-shadow: 0 0 0 4px rgba(100, 116, 139, 0.12);
+}
+
+.jimeng-dispatch-dot.idle {
+  background: #22c55e;
+  box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.13);
+}
+
+.jimeng-dispatch-dot.busy,
+.jimeng-dispatch-dot.logging_in {
+  background: #38bdf8;
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.13);
+}
+
+.jimeng-account-identity div,
+.jimeng-account-identity strong,
+.jimeng-account-identity small {
+  min-width: 0;
+}
+
+.jimeng-account-identity strong,
+.jimeng-account-identity small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jimeng-account-identity strong {
+  color: #1d231e;
+  font-size: 0.88rem;
+}
+
+.jimeng-account-identity small {
+  margin-top: 0.28rem;
+  color: #5e675e;
+  font-size: 0.72rem;
+}
+
+.jimeng-account-statuses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+}
+
+.jimeng-state-pill {
+  padding: 0.27rem 0.48rem;
+  border: 1px solid #c4c9c0;
+  border-radius: 999px;
+  background: #f0f1ec;
+  color: #4f584f;
+  font-size: 0.67rem;
+  font-style: normal;
+  font-weight: 850;
+  white-space: nowrap;
+}
+
+.jimeng-state-pill.idle,
+.jimeng-state-pill.login-logged_in {
+  border-color: #a0bd7d;
+  background: #edf6e4;
+  color: #376313;
+}
+
+.jimeng-state-pill.busy,
+.jimeng-state-pill.logging_in,
+.jimeng-state-pill.login-logging_in {
+  border-color: #9cbcc4;
+  background: #edf6f7;
+  color: #17677a;
+}
+
+.jimeng-state-pill.login-login_failed,
+.jimeng-state-pill.offline {
+  border-color: #d8aaa5;
+  background: #faecea;
+  color: #9a372e;
+}
+
+.jimeng-account-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.jimeng-account-metrics > span {
+  min-width: 0;
+  padding-left: 0.55rem;
+  border-left: 1px solid #d8dad3;
+}
+
+.jimeng-account-metrics small,
+.jimeng-account-metrics strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jimeng-account-metrics small {
+  color: #596159;
+  font-size: 0.7rem;
+  font-weight: 750;
+}
+
+.jimeng-account-metrics strong {
+  margin-top: 0.24rem;
+  color: #1f271f;
+  font-size: 0.8rem;
+}
+
+.jimeng-account-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.jimeng-account-actions button {
+  min-height: 2.15rem;
+  padding: 0.42rem 0.58rem;
+  white-space: nowrap;
+}
+
+.jimeng-account-actions button:first-child {
+  border-color: #83aeb9;
+  background: #e9f4f6;
+  color: #125d70;
+}
+
+.jimeng-account-actions button.danger {
+  border-color: #d6aaa4;
+  background: #fff5f3;
+  color: #96372f;
+}
+
+.jimeng-account-actions button.enable {
+  border-color: #9eb87e;
+  background: #f0f7e8;
+  color: #376313;
+}
+
+.jimeng-account-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding: 0.55rem 0.85rem;
+  border-top: 1px solid #e0e1dc;
+  color: #596159;
+  font-size: 0.71rem;
+  font-weight: 700;
+}
+
+.jimeng-account-foot strong {
+  color: #7b5b0d;
+  font-size: inherit;
+}
+
+.jimeng-account-error {
+  margin: 0 0.85rem 0.75rem;
+  padding: 0.55rem 0.65rem;
+  font-size: 0.7rem;
+}
+
+.jimeng-login-session {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1fr) minmax(13rem, 18rem);
+  gap: 1rem;
+  align-items: center;
+  padding: 1rem;
+  border-top: 1px solid #b4ccd2;
+  background: #edf6f7;
+}
+
+.jimeng-login-session > div:first-child {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  color: #17677a;
+}
+
+.jimeng-login-session strong,
+.jimeng-login-session small {
+  display: block;
+}
+
+.jimeng-login-session strong {
+  color: #1e2a2d;
+  font-size: 0.85rem;
+}
+
+.jimeng-login-session small {
+  margin-top: 0.35rem;
+  color: #506369;
+  font-size: 0.74rem;
+  line-height: 1.55;
+}
+
+.jimeng-login-session img,
+.jimeng-qr-wait {
+  width: 100%;
+  min-height: 11rem;
+  border: 1px solid #9fbec5;
+  border-radius: 0.72rem;
+  background: #ffffff;
+  object-fit: contain;
+}
+
+.jimeng-qr-wait {
+  display: grid;
+  place-items: center;
+  gap: 0.45rem;
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.jimeng-pool-empty {
+  display: grid;
+  place-items: center;
+  gap: 0.4rem;
+  min-height: 11rem;
+  border: 1px dashed #b8bdb3;
+  border-radius: 0.82rem;
+  color: #5d665d;
+  text-align: center;
+}
+
+.jimeng-pool-empty strong {
+  color: #242b24;
+  font-size: 0.86rem;
+}
+
+.jimeng-pool-empty span {
+  font-size: 0.74rem;
+}
+
+@media (max-width: 1280px) {
+  .jimeng-pool-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .jimeng-account-row-main {
+    grid-template-columns: minmax(12rem, 1fr) minmax(10rem, 0.7fr) auto;
+  }
+
+  .jimeng-account-metrics {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+@media (max-width: 780px) {
+  .jimeng-pool-heading,
+  .jimeng-pool-heading > div {
+    align-items: flex-start;
+  }
+
+  .jimeng-pool-heading > div {
+    flex-direction: column;
+  }
+
+  .jimeng-pool-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .jimeng-account-create,
+  .jimeng-account-row-main,
+  .jimeng-login-session {
+    grid-template-columns: 1fr;
+  }
+
+  .jimeng-account-metrics {
+    grid-column: auto;
+    grid-row: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .jimeng-account-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

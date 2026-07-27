@@ -24,7 +24,7 @@ function formatApiErrorDetail(detail, status) {
   return `API request failed: ${status}`;
 }
 
-export async function apiRequest(path, options = {}) {
+async function fetchApiResponse(path, options = {}) {
   const { authToken, ...fetchOptions } = options;
   const isFormData = fetchOptions.body instanceof FormData;
   const headers = {
@@ -43,9 +43,22 @@ export async function apiRequest(path, options = {}) {
 
   if (!response.ok) {
     const errorBody = await response.json().catch(() => null);
-    throw new Error(formatApiErrorDetail(errorBody?.detail, response.status));
+    const error = new Error(formatApiErrorDetail(errorBody?.detail, response.status));
+    error.status = response.status;
+    throw error;
   }
+
+  return response;
+}
+
+export async function apiRequest(path, options = {}) {
+  const response = await fetchApiResponse(path, options);
 
   if (response.status === 204) return null;
   return response.json();
+}
+
+export async function apiBlobRequest(path, options = {}) {
+  const response = await fetchApiResponse(path, options);
+  return response.blob();
 }

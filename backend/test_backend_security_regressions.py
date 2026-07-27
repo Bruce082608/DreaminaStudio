@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import tempfile
 import time
 import unittest
@@ -8,6 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from fastapi.testclient import TestClient
 
 from backend import main
+from backend.email_service import EmailDeliveryReceipt
 
 
 class BackendSecurityRegressionTest(unittest.TestCase):
@@ -32,6 +35,11 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             ),
             patch.object(main, "UPLOADS_DIR", self.data_dir / "uploads"),
             patch.object(main, "OUTPUTS_DIR", self.outputs_dir),
+            patch.object(
+                main,
+                "NOTIFICATION_SETTINGS_FILE",
+                self.data_dir / "notification_settings.json",
+            ),
             patch.object(main, "_state_store_cache", None),
             patch.object(main, "_migrated_store_paths", set()),
         ]
@@ -40,6 +48,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
 
         main.login_failure_limiter._entries.clear()
         main.registration_limiter._entries.clear()
+        main.uploaded_references.clear()
         self.client = TestClient(main.app)
 
     def tearDown(self):
@@ -49,6 +58,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         main.registration_limiter._entries.clear()
         main.registration_limiter.window_seconds = self.original_registration_window
         main.registration_limiter.max_attempts = self.original_registration_attempts
+        main.uploaded_references.clear()
         self.client.close()
         for active_patch in reversed(self.patches):
             active_patch.stop()
@@ -79,6 +89,91 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         main.save_users({user.email: user})
         return user
 
+    def test_uploaded_reference_can_only_be_read_by_its_owner(self):
+        owner = self.add_user(
+            user_id="reference-owner",
+            email="reference-owner@example.com",
+        )
+        other_user = self.add_user(
+            user_id="reference-other",
+            email="reference-other@example.com",
+        )
+        image_id = "ref-owner-image"
+        image_bytes = b"\x89PNG\r\n\x1a\nprivate-reference"
+        image_path = self.data_dir / "uploads" / owner.id / f"{image_id}.png"
+        image_path.parent.mkdir(parents=True)
+        image_path.write_bytes(image_bytes)
+        main.uploaded_references[image_id] = main.UploadedReference(
+            id=image_id,
+            userId=owner.id,
+            name="reference.png",
+            path=str(image_path),
+        )
+
+        unauthenticated = self.client.get(f"/agent/uploads/{image_id}")
+        forbidden = self.client.get(
+            f"/agent/uploads/{image_id}",
+            headers=self.auth_headers(other_user.email),
+        )
+        downloaded = self.client.get(
+            f"/agent/uploads/{image_id}",
+            headers=self.auth_headers(owner.email),
+        )
+
+        self.assertEqual(unauthenticated.status_code, 401)
+        self.assertEqual(forbidden.status_code, 404)
+        self.assertEqual(downloaded.status_code, 200, downloaded.text)
+        self.assertEqual(downloaded.content, image_bytes)
+        self.assertEqual(downloaded.headers["content-type"], "image/png")
+        self.assertEqual(downloaded.headers["x-content-type-options"], "nosniff")
+
+    def test_reference_upload_uses_detected_type_when_browser_mime_is_wrong(self):
+        owner = self.add_user(
+            user_id="reference-mime-owner",
+            email="reference-mime-owner@example.com",
+        )
+        image_bytes = b"\x89PNG\r\n\x1a\nvalid-reference"
+
+        uploaded = self.client.post(
+            "/agent/uploads",
+            headers=self.auth_headers(owner.email),
+            files={"image": ("qq-export.jpg", image_bytes, "image/jpeg")},
+        )
+
+        self.assertEqual(uploaded.status_code, 200, uploaded.text)
+        image_id = uploaded.json()["id"]
+        reference = main.uploaded_references[image_id]
+        stored_path = Path(reference.path)
+        self.assertEqual(stored_path.suffix, ".png")
+        self.assertEqual(reference.name, "qq-export.png")
+        self.assertEqual(stored_path.read_bytes(), image_bytes)
+
+        downloaded = self.client.get(
+            f"/agent/uploads/{image_id}",
+            headers=self.auth_headers(owner.email),
+        )
+        self.assertEqual(downloaded.status_code, 200, downloaded.text)
+        self.assertEqual(downloaded.headers["content-type"], "image/png")
+
+    def test_reference_upload_still_rejects_non_image_content(self):
+        owner = self.add_user(
+            user_id="reference-invalid-owner",
+            email="reference-invalid-owner@example.com",
+        )
+
+        uploaded = self.client.post(
+            "/agent/uploads",
+            headers=self.auth_headers(owner.email),
+            files={"image": ("fake.png", b"not-an-image", "image/png")},
+        )
+
+        self.assertEqual(uploaded.status_code, 400, uploaded.text)
+        self.assertEqual(
+            uploaded.json()["detail"],
+            "参考图片内容不是有效的 JPG、PNG 或 WebP 文件",
+        )
+        self.assertEqual(main.uploaded_references, {})
+
     def test_disabled_self_service_recharge_requires_single_admin_approval(self):
         user = self.add_user(
             user_id="user-recharge",
@@ -106,19 +201,19 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             submission = submitted.json()
             request_record = submission["request"]
             self.assertEqual(request_record["status"], "pending")
-            self.assertEqual(request_record["priceCny"], 10)
+            self.assertEqual(request_record["priceCny"], 8)
             self.assertEqual(submission["billing"]["balance"], 15)
             self.assertEqual(
                 {
-                    item["id"]: (item["credits"], item["priceCny"])
+                    item["id"]: (item["label"], item["credits"], item["priceCny"])
                     for item in submission["billing"]["packages"]
                 },
                 {
-                    "first_trial_50": (50, 5),
-                    "starter_100": (100, 10),
-                    "creator_500": (500, 46),
-                    "studio_1000": (1000, 88),
-                    "team_3000": (3000, 258),
+                    "first_trial_50": ("首充体验", 50, 3),
+                    "starter_100": ("轻量补给", 100, 8),
+                    "creator_500": ("创作包", 500, 38),
+                    "studio_1000": ("工作室包", 1000, 74),
+                    "team_3000": ("尊享包", 3000, 218),
                 },
             )
             self.assertEqual(
@@ -126,20 +221,36 @@ class BackendSecurityRegressionTest(unittest.TestCase):
                 15,
             )
             self.assertEqual(main.load_credit_transactions(), [])
+            admin_notifications = self.client.get(
+                "/notifications",
+                headers=self.auth_headers(admin.email),
+            )
+            self.assertEqual(admin_notifications.status_code, 200, admin_notifications.text)
+            self.assertEqual(len(admin_notifications.json()), 1)
+            self.assertEqual(admin_notifications.json()[0]["type"], "recharge_pending")
+            self.assertEqual(admin_notifications.json()[0]["entityId"], request_record["id"])
+            self.assertNotIn(user.email, admin_notifications.json()[0]["message"])
+            qq_deliveries = main.get_state_store().list_due_notification_deliveries(
+                channel="qq_group",
+                now=time.time() + 1,
+            )
+            self.assertEqual(len(qq_deliveries), 1)
+            self.assertEqual(qq_deliveries[0]["eventKey"], f"recharge:{request_record['id']}:pending:qq_group")
 
             decision_url = (
                 f"/admin/recharge-requests/{request_record['id']}/decision"
             )
-            approved = self.client.post(
-                decision_url,
-                json={"approved": True, "adminNote": "payment verified"},
-                headers=self.auth_headers(admin.email),
-            )
-            repeated = self.client.post(
-                decision_url,
-                json={"approved": True, "adminNote": "duplicate callback"},
-                headers=self.auth_headers(admin.email),
-            )
+            with patch.object(main.get_recharge_package("starter_100"), "priceCny", 7):
+                approved = self.client.post(
+                    decision_url,
+                    json={"approved": True, "adminNote": "payment verified"},
+                    headers=self.auth_headers(admin.email),
+                )
+                repeated = self.client.post(
+                    decision_url,
+                    json={"approved": True, "adminNote": "duplicate callback"},
+                    headers=self.auth_headers(admin.email),
+                )
             recharge_records = self.client.get(
                 "/admin/credit-transactions",
                 params={"transaction_type": "recharge"},
@@ -148,6 +259,10 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             recharge_requests = self.client.get(
                 "/admin/recharge-requests",
                 headers=self.auth_headers(admin.email),
+            )
+            user_notifications = self.client.get(
+                "/notifications",
+                headers=self.auth_headers(user.email),
             )
 
         self.assertEqual(approved.status_code, 200, approved.text)
@@ -160,6 +275,10 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(recharge_records.json()[0]["userEmail"], user.email)
         self.assertEqual(len(recharge_requests.json()), 1)
         self.assertEqual(recharge_requests.json()[0]["status"], "approved")
+        self.assertEqual(user_notifications.status_code, 200, user_notifications.text)
+        self.assertEqual(len(user_notifications.json()), 1)
+        self.assertEqual(user_notifications.json()[0]["type"], "recharge_approved")
+        self.assertIn("100", user_notifications.json()[0]["message"])
 
         stored_user = main.get_state_store().get_user(user_id=user.id)
         recharge_transactions = [
@@ -169,12 +288,152 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         ]
         self.assertEqual(stored_user["creditBalance"], 115)
         self.assertEqual(stored_user["rechargeCount"], 1)
-        self.assertEqual(stored_user["lifetimeRechargeCny"], 10)
+        self.assertEqual(stored_user["lifetimeRechargeCny"], 8)
         self.assertEqual(len(recharge_transactions), 1)
         self.assertEqual(recharge_transactions[0].amount, 100)
+        self.assertEqual(recharge_transactions[0].priceCny, 8)
         self.assertEqual(
             recharge_transactions[0].runId,
             f"recharge:{approved.json()['id']}",
+        )
+
+    def test_admin_can_pause_registration_and_new_recharge_requests(self):
+        admin = self.add_user(
+            user_id="admin-site-controls",
+            email="admin-site-controls@example.com",
+            role="admin",
+        )
+        user = self.add_user(
+            user_id="user-site-controls",
+            email="user-site-controls@example.com",
+            balance=100,
+        )
+        admin_headers = self.auth_headers(admin.email)
+        user_headers = self.auth_headers(user.email)
+
+        with patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True):
+            disabled = self.client.put(
+                "/admin/submission-control",
+                headers=admin_headers,
+                json={
+                    "registrationEnabled": False,
+                    "rechargeEnabled": False,
+                },
+            )
+            self.assertEqual(disabled.status_code, 200, disabled.text)
+            self.assertFalse(disabled.json()["registrationEnabled"])
+            self.assertFalse(disabled.json()["rechargeEnabled"])
+
+            public_control = self.client.get("/submission-control")
+            self.assertEqual(public_control.status_code, 200, public_control.text)
+            self.assertFalse(public_control.json()["registrationEnabled"])
+            self.assertFalse(public_control.json()["rechargeEnabled"])
+
+            registration_code = self.client.post(
+                "/auth/register/code",
+                json={"email": "new-user@example.com"},
+            )
+            self.assertEqual(registration_code.status_code, 503, registration_code.text)
+            self.assertEqual(
+                registration_code.json()["detail"],
+                main.REGISTRATION_CLOSED_MESSAGE,
+            )
+
+            recharge = self.client.post(
+                "/billing/recharge",
+                headers=user_headers,
+                json={"packageId": "starter_100"},
+            )
+            self.assertEqual(recharge.status_code, 503, recharge.text)
+            self.assertEqual(recharge.json()["detail"], main.RECHARGE_CLOSED_MESSAGE)
+            self.assertEqual(
+                main.get_state_store().list_recharge_requests(user_id=user.id),
+                [],
+            )
+
+            forbidden = self.client.put(
+                "/admin/submission-control",
+                headers=user_headers,
+                json={"registrationEnabled": True},
+            )
+            self.assertEqual(forbidden.status_code, 403, forbidden.text)
+
+            restored = self.client.put(
+                "/admin/submission-control",
+                headers=admin_headers,
+                json={
+                    "registrationEnabled": True,
+                    "rechargeEnabled": True,
+                },
+            )
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertTrue(restored.json()["registrationEnabled"])
+            self.assertTrue(restored.json()["rechargeEnabled"])
+
+    def test_first_trial_is_independent_from_other_recharges_and_limited_once(self):
+        user = self.add_user(
+            user_id="user-first-trial-independent",
+            email="first-trial@example.com",
+            balance=15,
+        )
+        admin = self.add_user(
+            user_id="admin-first-trial-independent",
+            email="first-trial-admin@example.com",
+            role="admin",
+            balance=0,
+        )
+
+        with (
+            patch.object(main, "IS_PRODUCTION", True),
+            patch.object(main, "ENABLE_SELF_SERVICE_RECHARGE", False),
+        ):
+            starter = self.client.post(
+                "/billing/recharge",
+                json={"packageId": "starter_100"},
+                headers=self.auth_headers(user.email),
+            )
+            starter_request = starter.json()["request"]
+            self.client.post(
+                f"/admin/recharge-requests/{starter_request['id']}/decision",
+                json={"approved": True},
+                headers=self.auth_headers(admin.email),
+            )
+
+            after_starter = self.client.get(
+                "/billing/me",
+                headers=self.auth_headers(user.email),
+            )
+            first_trial = self.client.post(
+                "/billing/recharge",
+                json={"packageId": "first_trial_50"},
+                headers=self.auth_headers(user.email),
+            )
+            first_trial_request = first_trial.json()["request"]
+            first_trial_approved = self.client.post(
+                f"/admin/recharge-requests/{first_trial_request['id']}/decision",
+                json={"approved": True},
+                headers=self.auth_headers(admin.email),
+            )
+            after_first_trial = self.client.get(
+                "/billing/me",
+                headers=self.auth_headers(user.email),
+            )
+            duplicate_first_trial = self.client.post(
+                "/billing/recharge",
+                json={"packageId": "first_trial_50"},
+                headers=self.auth_headers(user.email),
+            )
+
+        self.assertEqual(starter.status_code, 200, starter.text)
+        self.assertTrue(after_starter.json()["firstRechargeAvailable"])
+        self.assertEqual(first_trial.status_code, 200, first_trial.text)
+        self.assertEqual(first_trial_request["priceCny"], 3)
+        self.assertEqual(first_trial_approved.status_code, 200, first_trial_approved.text)
+        self.assertFalse(after_first_trial.json()["firstRechargeAvailable"])
+        self.assertEqual(duplicate_first_trial.status_code, 400)
+        self.assertEqual(
+            main.get_state_store().get_user(user_id=user.id)["creditBalance"],
+            165,
         )
 
     def test_admin_self_grant_is_self_only_audited_and_idempotent(self):
@@ -245,23 +504,120 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(stored_admin["rechargeCount"], 0)
         self.assertEqual(stored_admin["lifetimeRechargeCny"], 0)
 
+    def test_admin_can_grant_audited_credits_to_a_selected_user(self):
+        admin = self.add_user(
+            user_id="admin-user-grant",
+            email="operator@example.com",
+            role="admin",
+            balance=20,
+        )
+        target = self.add_user(
+            user_id="selected-user-grant",
+            email="selected@example.com",
+            balance=15,
+        )
+        ordinary_user = self.add_user(
+            user_id="ordinary-user-grant",
+            email="ordinary@example.com",
+            balance=5,
+        )
+        payload = {
+            "amount": 120,
+            "reason": "活动补发积分",
+            "idempotencyKey": "selected-user-grant-001",
+        }
+        path = f"/admin/users/{target.id}/credits"
+
+        denied = self.client.post(
+            path,
+            json=payload,
+            headers=self.auth_headers(ordinary_user.email),
+        )
+        granted = self.client.post(
+            path,
+            json=payload,
+            headers=self.auth_headers(admin.email),
+        )
+        repeated = self.client.post(
+            path,
+            json=payload,
+            headers=self.auth_headers(admin.email),
+        )
+        missing = self.client.post(
+            "/admin/users/missing-user/credits",
+            json={**payload, "idempotencyKey": "selected-user-grant-002"},
+            headers=self.auth_headers(admin.email),
+        )
+
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(granted.status_code, 200, granted.text)
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertEqual(missing.status_code, 404, missing.text)
+        self.assertEqual(granted.json()["user"]["creditBalance"], 135)
+        self.assertEqual(repeated.json()["user"]["creditBalance"], 135)
+        self.assertEqual(granted.json()["transaction"]["amount"], 120)
+        self.assertEqual(granted.json()["transaction"]["type"], "admin_grant")
+        self.assertIn("operator@example.com", granted.json()["transaction"]["description"])
+        self.assertEqual(
+            main.get_state_store().get_user(user_id=target.id)["creditBalance"],
+            135,
+        )
+        self.assertEqual(
+            main.get_state_store().get_user(user_id=admin.id)["creditBalance"],
+            20,
+        )
+        stored_target = main.get_state_store().get_user(user_id=target.id)
+        self.assertEqual(stored_target["rechargeCount"], 0)
+        self.assertEqual(stored_target["lifetimeRechargeCny"], 0)
+
     def test_public_email_registration_creates_one_user_and_bonus(self):
         payload = {
             "name": "New Creator",
             "email": "  NEW-CREATOR@example.com ",
             "password": "CorrectPassword123",
         }
+        delivered = {}
 
-        with patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True):
-            registered = self.client.post("/auth/register", json=payload)
-            duplicate = self.client.post("/auth/register", json=payload)
+        def capture_code(**kwargs):
+            delivered[kwargs["recipient"]] = kwargs["code"]
+            return EmailDeliveryReceipt(
+                provider="tencent_ses",
+                message_id="qcloud-message-123",
+                request_id="qcloud-request-456",
+            )
 
+        with (
+            patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True),
+            patch.object(main, "send_verification_email", side_effect=capture_code),
+        ):
+            code_response = self.client.post(
+                "/auth/register/code",
+                json={"email": payload["email"]},
+            )
+            with self.assertRaises(main.RecordNotFoundError):
+                main.get_state_store().get_user(email="new-creator@example.com")
+            verified_payload = {
+                **payload,
+                "challengeId": code_response.json()["challengeId"],
+                "verificationCode": delivered["new-creator@example.com"],
+            }
+            registered = self.client.post("/auth/register", json=verified_payload)
+            duplicate = self.client.post("/auth/register", json=verified_payload)
+
+        self.assertEqual(code_response.status_code, 200, code_response.text)
         self.assertEqual(registered.status_code, 200, registered.text)
         self.assertEqual(duplicate.status_code, 400, duplicate.text)
         body = registered.json()
         self.assertTrue(body["token"])
         self.assertEqual(body["user"]["email"], "new-creator@example.com")
+        self.assertIsNotNone(body["user"]["emailVerifiedAt"])
         self.assertEqual(body["user"]["creditBalance"], main.FIRST_REGISTER_BONUS_CREDITS)
+        challenge = main.get_state_store().get_email_verification_challenge(
+            code_response.json()["challengeId"]
+        )
+        self.assertEqual(challenge["deliveryProvider"], "tencent_ses")
+        self.assertEqual(challenge["providerMessageId"], "qcloud-message-123")
+        self.assertEqual(challenge["providerRequestId"], "qcloud-request-456")
 
         stored_user = main.get_state_store().get_user(email="new-creator@example.com")
         self.assertIsNotNone(stored_user)
@@ -286,18 +642,117 @@ class BackendSecurityRegressionTest(unittest.TestCase):
 
     def test_public_email_registration_can_be_disabled(self):
         with patch.object(main, "ALLOW_PUBLIC_REGISTRATION", False):
-            response = self.client.post(
+            code_response = self.client.post(
+                "/auth/register/code",
+                json={"email": "blocked@example.com"},
+            )
+            register_response = self.client.post(
                 "/auth/register",
                 json={
                     "name": "Blocked Creator",
                     "email": "blocked@example.com",
                     "password": "CorrectPassword123",
+                    "challengeId": "verify-disabled-request",
+                    "verificationCode": "123456",
                 },
             )
 
-        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(code_response.status_code, 403, code_response.text)
+        self.assertEqual(register_response.status_code, 403, register_response.text)
         with self.assertRaises(main.RecordNotFoundError):
             main.get_state_store().get_user(email="blocked@example.com")
+
+    def test_registration_rejects_wrong_code_without_creating_user(self):
+        delivered = {}
+
+        def capture_code(**kwargs):
+            delivered[kwargs["recipient"]] = kwargs["code"]
+
+        with (
+            patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True),
+            patch.object(main, "send_verification_email", side_effect=capture_code),
+        ):
+            code_response = self.client.post(
+                "/auth/register/code",
+                json={"email": "wrong-code@example.com"},
+            )
+            challenge_id = code_response.json()["challengeId"]
+            wrong_code = "000000" if delivered["wrong-code@example.com"] != "000000" else "000001"
+            rejected = self.client.post(
+                "/auth/register",
+                json={
+                    "name": "Wrong Code",
+                    "email": "wrong-code@example.com",
+                    "password": "CorrectPassword123",
+                    "challengeId": challenge_id,
+                    "verificationCode": wrong_code,
+                },
+            )
+
+        self.assertEqual(code_response.status_code, 200, code_response.text)
+        self.assertNotEqual(delivered["wrong-code@example.com"], wrong_code)
+        self.assertEqual(rejected.status_code, 400, rejected.text)
+        challenge = main.get_state_store().get_email_verification_challenge(challenge_id)
+        self.assertEqual(challenge["attemptCount"], 1)
+        with self.assertRaises(main.RecordNotFoundError):
+            main.get_state_store().get_user(email="wrong-code@example.com")
+
+    def test_registration_email_failure_never_creates_user(self):
+        with (
+            patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True),
+            patch.object(
+                main,
+                "send_verification_email",
+                side_effect=main.EmailDeliveryError("smtp unavailable"),
+            ),
+        ):
+            response = self.client.post(
+                "/auth/register/code",
+                json={"email": "smtp-failure@example.net"},
+            )
+
+        self.assertEqual(response.status_code, 503, response.text)
+        self.assertIsNone(
+            main.get_state_store().latest_email_verification_challenge(
+                email="smtp-failure@example.net",
+                purpose="register",
+            )
+        )
+        with self.assertRaises(main.RecordNotFoundError):
+            main.get_state_store().get_user(email="smtp-failure@example.net")
+
+    def test_legacy_pbkdf2_password_is_upgraded_after_login(self):
+        password = "CorrectPassword123"
+        salt = "legacy-login-salt"
+        iterations = 120000
+        digest = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            salt.encode("utf-8"),
+            iterations,
+        )
+        legacy_hash = (
+            f"pbkdf2_sha256${iterations}${salt}$"
+            f"{base64.b64encode(digest).decode('ascii')}"
+        )
+        user = main.UserRecord(
+            id="legacy-password-user",
+            name="Legacy Password",
+            email="legacy-password@example.com",
+            passwordHash=legacy_hash,
+            creditBalance=15,
+            createdAt=time.time(),
+        )
+        main.save_users({user.email: user})
+
+        response = self.client.post(
+            "/auth/login",
+            json={"email": user.email, "password": password},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        stored_user = main.get_state_store().get_user(email=user.email)
+        self.assertTrue(stored_user["passwordHash"].startswith("$argon2id$"))
 
     def test_output_url_accepts_valid_signature_and_rejects_expired_or_tampered(self):
         output_file = self.outputs_dir / "nested" / "final.mp4"
@@ -311,6 +766,12 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         valid = self.client.get(client_url)
         self.assertEqual(valid.status_code, 200, valid.text)
         self.assertEqual(valid.content, b"test-video-bytes")
+        self.assertNotIn("attachment", valid.headers.get("content-disposition", ""))
+
+        download = self.client.get(f"{client_url}&download=true")
+        self.assertEqual(download.status_code, 200, download.text)
+        self.assertIn("attachment", download.headers.get("content-disposition", ""))
+        self.assertIn("final.mp4", download.headers.get("content-disposition", ""))
 
         parsed = urlsplit(client_url)
         query = parse_qs(parsed.query)

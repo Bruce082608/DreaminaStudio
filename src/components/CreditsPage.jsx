@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
+import NotificationCenter from './NotificationCenter';
 import '../styles/credits.css';
 
 const transactionLabels = {
@@ -35,11 +36,13 @@ const requestStatus = {
   rejected: { label: '未通过', tone: 'failed' },
 };
 
-const QQ_TECH_GROUP = '772158629';
+const QQ_TECH_GROUP = '466685111';
+const RECHARGE_CLOSED_MESSAGE = '充值功能暂时关闭，请稍后再试或联系客服。';
 
 export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowIntro, onLogout }) {
   const [billing, setBilling] = useState(null);
   const [requests, setRequests] = useState([]);
+  const [siteControl, setSiteControl] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [rechargingPackageId, setRechargingPackageId] = useState('');
   const [selectedPackage, setSelectedPackage] = useState(null);
@@ -54,6 +57,8 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
     () => new Set(requests.filter((item) => item.status === 'pending').map((item) => item.packageId)),
     [requests],
   );
+  const rechargeEnabled = siteControl?.rechargeEnabled !== false;
+  const rechargeMessage = siteControl?.rechargeMessage || RECHARGE_CLOSED_MESSAGE;
 
   useEffect(() => {
     let isMounted = true;
@@ -61,11 +66,13 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
     Promise.all([
       apiRequest('/billing/me', { authToken: auth?.token }),
       apiRequest('/billing/recharge-requests', { authToken: auth?.token }),
+      apiRequest('/submission-control'),
     ])
-      .then(([nextBilling, nextRequests]) => {
+      .then(([nextBilling, nextRequests, nextSiteControl]) => {
         if (!isMounted) return;
         setBilling(nextBilling);
         setRequests(nextRequests);
+        setSiteControl(nextSiteControl);
         setError('');
       })
       .catch((requestError) => {
@@ -104,12 +111,14 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
     setIsLoading(true);
     setError('');
     try {
-      const [nextBilling, nextRequests] = await Promise.all([
+      const [nextBilling, nextRequests, nextSiteControl] = await Promise.all([
         apiRequest('/billing/me', { authToken: auth?.token }),
         apiRequest('/billing/recharge-requests', { authToken: auth?.token }),
+        apiRequest('/submission-control'),
       ]);
       setBilling(nextBilling);
       setRequests(nextRequests);
+      setSiteControl(nextSiteControl);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -121,6 +130,10 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
     if (rechargingPackageId || pendingPackageIds.has(packageItem.id)) return;
     setMessage('');
     setError('');
+    if (!rechargeEnabled) {
+      setError(rechargeMessage);
+      return;
+    }
     setPaymentSubmitted(false);
     setSelectedPackage(packageItem);
   }
@@ -155,6 +168,10 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
   async function handleRecharge() {
     const packageItem = selectedPackage;
     if (!packageItem || rechargingPackageId || pendingPackageIds.has(packageItem.id)) return;
+    if (!rechargeEnabled) {
+      setError(rechargeMessage);
+      return;
+    }
     setRechargingPackageId(packageItem.id);
     setMessage('');
     setError('');
@@ -193,6 +210,14 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
           </span>
         </button>
         <div className="header-actions">
+          <NotificationCenter
+            auth={auth}
+            onNotification={(notification) => {
+              if (['recharge_approved', 'recharge_rejected'].includes(notification.type)) {
+                refreshBilling();
+              }
+            }}
+          />
           <button className="credit-header-button" type="button" disabled>
             <Coins size={16} />
             <span>剩余积分</span>
@@ -257,6 +282,15 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
             {error}
           </div>
         ) : null}
+        {!rechargeEnabled ? (
+          <div className="credits-message maintenance" role="status">
+            <AlertTriangle size={16} />
+            <div>
+              <strong>充值功能暂时关闭</strong>
+              <span>{rechargeMessage}</span>
+            </div>
+          </div>
+        ) : null}
 
         <section className="credits-section" aria-labelledby="credit-packages-title">
           <div className="credits-section-heading">
@@ -264,13 +298,13 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
               <span>充值套餐</span>
               <h2 id="credit-packages-title">选择本次需要的积分</h2>
             </div>
-            <small>提交后进入管理员审核，审核通过即到账</small>
+            <small>{rechargeEnabled ? '提交后进入管理员审核，审核通过即到账' : '当前暂停接收新的充值申请'}</small>
           </div>
           <div className="credit-package-grid">
             {(billing?.packages || []).map((packageItem) => {
               const firstUsed = packageItem.firstPurchaseOnly && !billing?.firstRechargeAvailable;
               const pending = pendingPackageIds.has(packageItem.id);
-              const disabled = Boolean(rechargingPackageId) || firstUsed || pending;
+              const disabled = !rechargeEnabled || Boolean(rechargingPackageId) || firstUsed || pending;
               return (
                 <article className={packageItem.firstPurchaseOnly ? 'featured' : ''} key={packageItem.id}>
                   <div>
@@ -284,7 +318,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
                   </p>
                   <button type="button" onClick={() => openPayment(packageItem)} disabled={disabled}>
                     {rechargingPackageId === packageItem.id ? <Loader2 className="spin" size={16} /> : <CreditCard size={16} />}
-                    {pending ? '申请审核中' : firstUsed ? '首充权益已使用' : '立即充值'}
+                    {!rechargeEnabled ? '充值暂时关闭' : pending ? '申请审核中' : firstUsed ? '首充权益已使用' : '立即充值'}
                   </button>
                 </article>
               );
@@ -479,7 +513,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
                   {contactCopied ? '群号已复制' : '复制群号'}
                 </button>
               </div>
-              <small>打开 QQ 搜索群号并申请加入，入群申请建议填写网站注册邮箱。</small>
+              <small>打开 QQ 搜索群号并申请加入。</small>
               {contactError ? <div className="contact-modal-error" role="alert">{contactError}</div> : null}
               <button className="contact-modal-done" type="button" onClick={closeContact}>知道了</button>
             </div>
