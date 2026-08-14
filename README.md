@@ -1,6 +1,6 @@
 # Dreamina Studio
 
-React + FastAPI 的 AI 长视频创作工作台。后端负责分镜规划、积分计费、即梦 CLI 账号调度和视频生成状态管理。
+React + FastAPI 的 AI 单片视频创作工作台。后端负责积分计费、即梦 CLI 账号调度和视频生成状态管理。
 
 ## 本地启动
 
@@ -23,18 +23,14 @@ npm run dev
 ```powershell
 $env:DREAMINA_ACCOUNT_CONCURRENCY='1'
 $env:DREAMINA_MAX_PENDING_SCENES='1000'
-$env:DREAMINA_PLANNING_CONCURRENCY='4'
-$env:DREAMINA_MAX_PENDING_RUNS='500'
-$env:DREAMINA_PLANNING_ESTIMATED_TASK_SECONDS='45'
 $env:DREAMINA_GENERATION_ESTIMATED_TASK_SECONDS='300'
 $env:DREAMINA_GENERATION_RUN_TIMEOUT_SECONDS='21600'
 $env:DREAMINA_GENERATION_MAX_ATTEMPTS='3'
 $env:DREAMINA_RETRY_BASE_SECONDS='2'
 ```
 
-- 单账号默认只执行一个视频分镜，避免同一账号并发超限。
-- 分镜规划默认最多同时调用 4 次模型，其余创作请求进入独立规划队列。
-- 队列容量按“分镜数”计算；容量不足时确认接口返回 `503` 和 `Retry-After`，不会扣除积分。
+- 单账号默认只执行一个视频任务，避免同一账号并发超限。
+- 队列容量按视频任务数计算；容量不足时提交接口返回 `503` 和 `Retry-After`，不会扣除积分。
 - `429`、超时、连接错误及部分 `5xx` 会指数退避重试。
 - 参考图上传阶段的瞬时失败会自动重新提交；官方排队和生成在 6 小时内持续占用原账号并查询，不会提前退款或释放并发。
 - 只要最终视频未能交付，系统自动全额退回本次积分。
@@ -101,7 +97,7 @@ DREAMINA_CORS_ORIGINS=https://dreaminastudio.com,https://www.dreaminastudio.com
 
 Compose 默认限制容器使用 2 个 CPU、1 GiB 内存和 256 个进程，并轮转 JSON 日志。可在 `.env` 中用 `DREAMINA_CPU_LIMIT`、`DREAMINA_MEMORY_LIMIT`、`DREAMINA_PIDS_LIMIT`、`DREAMINA_LOG_MAX_SIZE` 和 `DREAMINA_LOG_MAX_FILES` 调整。容器根文件系统只读，只有上述持久化目录和内存中的 `/tmp` 可写。
 
-健康检查使用 `/health/ready`，它会验证数据库、可写目录、调度器、CLI 及生成凭据；`/health` 只用于进程存活检查。未配置 DeepSeek 时后端使用本地确定性分镜器。只有明确接受“后台可用但真实视频生成暂不可用”时，才可设置 `DREAMINA_ALLOW_DEGRADED_GENERATION_READINESS=true`，此时 readiness 返回 `degraded`。可通过 `DREAMINA_HEALTHCHECK_PATH` 临时覆盖路径。
+健康检查使用 `/health/ready`，它会验证数据库、可写目录、调度器、CLI 及生成凭据；`/health` 只用于进程存活检查。只有明确接受“后台可用但真实视频生成暂不可用”时，才可设置 `DREAMINA_ALLOW_DEGRADED_GENERATION_READINESS=true`，此时 readiness 返回 `degraded`。可通过 `DREAMINA_HEALTHCHECK_PATH` 临时覆盖路径。
 
 ## 单服务器部署
 

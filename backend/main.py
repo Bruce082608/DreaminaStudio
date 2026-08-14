@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 import httpx
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 try:
     from .jimeng_cli import (
@@ -34,6 +34,7 @@ try:
         generate_video,
         get_account_snapshot,
         resume_dreamina_video,
+        validate_generation_request,
     )
     from .legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
     from .generation_scheduler import (
@@ -63,7 +64,6 @@ try:
         StateStore,
     )
     from .email_service import EmailDeliveryError, send_verification_email
-    from .video_compiler import compile_video_clips
     from . import billing
     from .billing import (
         BillingOverview,
@@ -85,6 +85,7 @@ except ImportError:
         generate_video,
         get_account_snapshot,
         resume_dreamina_video,
+        validate_generation_request,
     )
     from legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
     from generation_scheduler import (
@@ -114,7 +115,6 @@ except ImportError:
         StateStore,
     )
     from email_service import EmailDeliveryError, send_verification_email
-    from video_compiler import compile_video_clips
     import billing
     from billing import (
         BillingOverview,
@@ -245,13 +245,6 @@ class Shot(BaseModel):
     externalSubmissionUncertain: bool = False
     externalReconciliationState: Optional[str] = None
 
-class CompileParams(BaseModel):
-    bgm: str = "lofi"
-    bgmVolume: int = 30
-    voiceVolume: int = 80
-    totalDuration: int = 60
-    shotIds: List[str]
-
 class UserRecord(BaseModel):
     id: str
     name: str
@@ -368,8 +361,6 @@ class NotificationRecord(BaseModel):
 
 SUBMISSION_PAUSED_MESSAGE = "开发者正在进行网站测试，暂停任务提交功能，请耐心等待或联系客服。"
 SUBMISSION_CONTROL_METADATA_KEY = "submission_control_v1"
-LONG_MODE_CLOSED_MESSAGE = "长片创作台因稳定性问题暂时关闭，请使用单片创作台。"
-LONG_MODE_CONTROL_METADATA_KEY = "long_mode_control_v1"
 REGISTRATION_CLOSED_MESSAGE = "新用户注册暂时关闭，请稍后再试或联系客服。"
 RECHARGE_CLOSED_MESSAGE = "充值功能暂时关闭，请稍后再试或联系客服。"
 
@@ -378,9 +369,6 @@ class SubmissionControlPublic(BaseModel):
     paused: bool = False
     message: str = SUBMISSION_PAUSED_MESSAGE
     updatedAt: Optional[float] = None
-    longModeEnabled: bool = True
-    longModeMessage: str = LONG_MODE_CLOSED_MESSAGE
-    longModeUpdatedAt: Optional[float] = None
     registrationEnabled: bool = True
     registrationMessage: str = REGISTRATION_CLOSED_MESSAGE
     registrationUpdatedAt: Optional[float] = None
@@ -464,9 +452,6 @@ class AdminUserGrantResult(BaseModel):
 
 
 class AgentSettings(BaseModel):
-    deepseekBaseUrl: str = Field(default="https://api.deepseek.com", max_length=500)
-    deepseekModel: str = Field(default="deepseek-v4-flash", max_length=120)
-    deepseekApiKey: Optional[str] = Field(default=None, max_length=4096)
     jimengMode: str = Field(default="cli", max_length=16)
     jimengApiUrl: Optional[str] = Field(default=None, max_length=500)
     jimengModel: str = Field(default="seedance2.0fast", max_length=80)
@@ -474,9 +459,6 @@ class AgentSettings(BaseModel):
     updatedAt: Optional[float] = None
 
     @field_validator(
-        "deepseekBaseUrl",
-        "deepseekModel",
-        "deepseekApiKey",
         "jimengMode",
         "jimengApiUrl",
         "jimengModel",
@@ -488,18 +470,12 @@ class AgentSettings(BaseModel):
         return strip_text(value)
 
 class AgentSettingsUpdate(BaseModel):
-    deepseekBaseUrl: str = Field(default="https://api.deepseek.com", max_length=500)
-    deepseekModel: str = Field(default="deepseek-v4-flash", max_length=120)
-    deepseekApiKey: Optional[str] = Field(default=None, max_length=4096)
     jimengMode: str = Field(default="cli", max_length=16)
     jimengApiUrl: Optional[str] = Field(default=None, max_length=500)
     jimengModel: str = Field(default="seedance2.0fast", max_length=80)
     jimengRegion: str = Field(default="cn", max_length=16)
 
     @field_validator(
-        "deepseekBaseUrl",
-        "deepseekModel",
-        "deepseekApiKey",
         "jimengMode",
         "jimengApiUrl",
         "jimengModel",
@@ -511,9 +487,6 @@ class AgentSettingsUpdate(BaseModel):
         return strip_text(value)
 
 class AgentSettingsPublic(BaseModel):
-    deepseekBaseUrl: str
-    deepseekModel: str
-    deepseekApiKeySet: bool
     jimengMode: str
     jimengApiUrl: Optional[str] = None
     jimengModel: str
@@ -523,10 +496,11 @@ class AgentSettingsPublic(BaseModel):
     updatedAt: Optional[float] = None
 
 class AgentCreatePayload(BaseModel):
-    creationMode: Literal["long", "single"] = "long"
+    model_config = ConfigDict(extra="forbid")
+
+    creationMode: Literal["single"] = "single"
     idea: str = Field(min_length=1, max_length=5000)
-    duration: int = Field(default=180, ge=5, le=600)
-    segmentDuration: int = Field(default=10, ge=4, le=15)
+    duration: int = Field(default=5, ge=5, le=15)
     style: AgentStyle = "电影感"
     ratio: AgentRatio = "16:9"
     jimengModel: str = Field(default="seedance2.0fast", max_length=80)
@@ -546,9 +520,7 @@ class AgentCreatePayload(BaseModel):
 
     @model_validator(mode="after")
     def validate_creation_duration(self) -> "AgentCreatePayload":
-        if self.creationMode == "long" and self.duration < 15:
-            raise ValueError("长片创作的目标时长不能少于 15 秒")
-        if self.creationMode == "single" and not 5 <= self.duration <= 15:
+        if not 5 <= self.duration <= 15:
             raise ValueError("单片创作时长必须在 5-15 秒之间")
         return self
 
@@ -591,21 +563,6 @@ class AgentRunScene(BaseModel):
     accountId: Optional[str] = None
     officialQueue: Optional[AgentOfficialQueueInfo] = None
 
-class AgentStoryboardCandidate(BaseModel):
-    id: str
-    title: str
-    summary: str
-    scenes: List[AgentRunScene] = Field(default_factory=list)
-
-class AgentSceneEdit(BaseModel):
-    title: str = Field(min_length=1, max_length=120)
-    prompt: str = Field(min_length=10, max_length=8000)
-    duration: int = Field(ge=4, le=15)
-
-class AgentConfirmPayload(BaseModel):
-    candidateId: str
-    scenes: List[AgentSceneEdit] = Field(min_length=1, max_length=150)
-
 class AgentQueueInfo(BaseModel):
     phase: str
     status: str
@@ -635,10 +592,10 @@ class AgentRun(BaseModel):
     status: str = "queued"
     stage: str = "queued"
     progress: int = 0
-    creationMode: Literal["long", "single"] = "long"
+    # Keep this permissive only so historical records remain readable after
+    creationMode: str = "single"
     idea: str
     duration: int
-    segmentDuration: int = 10
     style: str
     ratio: str
     jimengModel: str = "seedance2.0fast"
@@ -650,14 +607,10 @@ class AgentRun(BaseModel):
     imageNames: List[str] = Field(default_factory=list)
     imageRoles: List[str] = Field(default_factory=list)
     imageIds: List[str] = Field(default_factory=list)
-    candidates: List[AgentStoryboardCandidate] = Field(default_factory=list)
-    selectedCandidateId: Optional[str] = None
     scenes: List[AgentRunScene] = Field(default_factory=list)
     finalVideoUrl: Optional[str] = None
     error: Optional[str] = None
-    agentModel: str = "deepseek-v4-flash"
     idempotencyKey: Optional[str] = None
-    confirmationFingerprint: Optional[str] = None
     queue: Optional[AgentQueueInfo] = None
     officialQueue: Optional[AgentQueueInfo] = None
     upstreamOfficialQueue: Optional[AgentQueueInfo] = None
@@ -699,7 +652,6 @@ active_workers = []
 agent_runs: Dict[str, AgentRun] = {}
 agent_run_idempotency: Dict[str, str] = {}
 agent_submission_lock = asyncio.Lock()
-run_compilation_locks: Dict[str, asyncio.Lock] = {}
 uploaded_references: Dict[str, UploadedReference] = {}
 _data_lock = threading.RLock()
 DATA_DIR = Path(os.getenv("DREAMINA_DATA_DIR", Path(__file__).resolve().parent / "data")).expanduser()
@@ -793,12 +745,6 @@ MAX_UPLOAD_TOTAL_BYTES_PER_USER = max(
 )
 MAX_ACTIVE_RUNS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_ACTIVE_RUNS_PER_USER", "3")))
 MAX_RUNS_PER_USER_PER_DAY = max(1, int(os.getenv("DREAMINA_MAX_RUNS_PER_USER_PER_DAY", "20")))
-DEEPSEEK_ALLOWED_HOSTS = {
-    host.lower()
-    for host in parse_env_list(
-        os.getenv("DREAMINA_DEEPSEEK_ALLOWED_HOSTS", "api.deepseek.com")
-    )
-}
 QQ_BOT_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 QQ_BOT_API_BASE = "https://api.sgroup.qq.com"
 QQ_NOTIFICATION_MAX_ATTEMPTS = max(
@@ -858,18 +804,21 @@ def get_state_store() -> StateStore:
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
 SUPPORTED_JIMENG_MODELS = {
+    "seedance2.5",
     "seedance2.0",
-    "seedance2.0fast",
     "seedance2.0_vip",
+    "seedance2.0fast",
     "seedance2.0fast_vip",
     "seedance2.0mini",
 }
 
 JIMENG_MODEL_ALIASES = {
+    "jimeng-video-seedance-2.5": "seedance2.5",
     "jimeng-video-seedance-2.0": "seedance2.0",
-    "jimeng-video-seedance-2.0-fast": "seedance2.0fast",
     "jimeng-video-seedance-2.0-vip": "seedance2.0_vip",
+    "jimeng-video-seedance-2.0-fast": "seedance2.0fast",
     "jimeng-video-seedance-2.0-fast-vip": "seedance2.0fast_vip",
+    "jimeng-video-seedance-2.0-mini": "seedance2.0mini",
 }
 
 # Mock Video URLs
@@ -890,12 +839,6 @@ ENABLE_LEGACY_MOCK_WORKER = os.getenv("DREAMINA_ENABLE_LEGACY_MOCK_WORKER", "").
 GENERATION_MAX_PENDING = max(1, int(os.getenv("DREAMINA_MAX_PENDING_SCENES", "1000")))
 GENERATION_MAX_ATTEMPTS = max(1, int(os.getenv("DREAMINA_GENERATION_MAX_ATTEMPTS", "3")))
 GENERATION_RETRY_BASE_SECONDS = max(0.01, float(os.getenv("DREAMINA_RETRY_BASE_SECONDS", "2")))
-PLANNING_MAX_PENDING = max(1, int(os.getenv("DREAMINA_MAX_PENDING_RUNS", "500")))
-PLANNING_CONCURRENCY = max(1, min(int(os.getenv("DREAMINA_PLANNING_CONCURRENCY", "4")), 20))
-PLANNING_ESTIMATED_TASK_SECONDS = max(
-    1.0,
-    float(os.getenv("DREAMINA_PLANNING_ESTIMATED_TASK_SECONDS", "45")),
-)
 GENERATION_ESTIMATED_TASK_SECONDS = max(
     1.0,
     float(os.getenv("DREAMINA_GENERATION_ESTIMATED_TASK_SECONDS", "300")),
@@ -1667,85 +1610,17 @@ def require_admin(current_user: UserRecord = Depends(get_current_user)) -> UserR
     return current_user
 
 
-def validate_deepseek_base_url(value: str) -> str:
-    normalized = value.strip().rstrip("/") or "https://api.deepseek.com"
-    try:
-        parsed = urlsplit(normalized)
-        port = parsed.port
-    except ValueError as exc:
-        raise ValueError("DeepSeek API 地址格式无效") from exc
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-        or "\\" in normalized
-    ):
-        raise ValueError("DeepSeek API 地址格式无效")
-    if IS_PRODUCTION and (
-        parsed.scheme != "https"
-        or parsed.hostname.lower() not in DEEPSEEK_ALLOWED_HOSTS
-        or port not in {None, 443}
-    ):
-        raise ValueError("生产环境 DeepSeek API 地址不在 HTTPS 白名单中")
-    return normalized
-
-
-def validate_deepseek_credentials(base_url: str, api_key: str, model: str) -> List[str]:
-    try:
-        response = httpx.get(
-            f"{base_url.rstrip('/')}/models",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Accept": "application/json",
-            },
-            timeout=20.0,
-        )
-    except httpx.TimeoutException as exc:
-        raise ValueError("DeepSeek API 连接超时，请稍后重试") from exc
-    except httpx.HTTPError as exc:
-        raise ValueError("无法连接 DeepSeek API，请检查网络与服务地址") from exc
-
-    if response.status_code in {401, 403}:
-        raise ValueError("DeepSeek API Key 验证失败，请检查密钥是否正确")
-    if response.status_code >= 400:
-        raise ValueError(f"DeepSeek API 验证失败，服务返回 HTTP {response.status_code}")
-    try:
-        model_ids = [
-            str(item["id"])
-            for item in response.json().get("data", [])
-            if isinstance(item, dict) and item.get("id")
-        ]
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise ValueError("DeepSeek API 返回了无法识别的模型列表") from exc
-    if not model_ids:
-        raise ValueError("DeepSeek API 未返回可用模型")
-    if model not in model_ids:
-        raise ValueError(f"DeepSeek 模型 {model} 当前不可用，可用模型：{'、'.join(model_ids)}")
-    return model_ids
-
 def load_agent_settings() -> AgentSettings:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if not SETTINGS_FILE.exists():
-        return AgentSettings(deepseekApiKey=os.getenv("DEEPSEEK_API_KEY"))
+        return AgentSettings()
 
     try:
         with SETTINGS_FILE.open("r", encoding="utf-8-sig") as file:
             settings = AgentSettings(**json.load(file))
     except (OSError, json.JSONDecodeError, TypeError, ValidationError) as error:
         quarantine_corrupt_json(SETTINGS_FILE, error)
-        return AgentSettings(deepseekApiKey=os.getenv("DEEPSEEK_API_KEY"))
-
-    environment_key = (os.getenv("DEEPSEEK_API_KEY") or "").strip()
-    if environment_key:
-        settings.deepseekApiKey = environment_key
-    try:
-        settings.deepseekBaseUrl = validate_deepseek_base_url(settings.deepseekBaseUrl)
-    except ValueError:
-        logger.error("Rejected unsafe DeepSeek API base URL from persisted settings")
-        settings.deepseekBaseUrl = "https://api.deepseek.com"
+        return AgentSettings()
     return settings
 
 def save_agent_settings(settings: AgentSettings) -> None:
@@ -1807,41 +1682,13 @@ def load_submission_control(*, connection: Any = None) -> SubmissionControlPubli
         logger.exception("Invalid submission control metadata; using the safe default")
         control = SubmissionControlPublic()
 
-    long_mode_stored = get_state_store().get_metadata(
-        LONG_MODE_CONTROL_METADATA_KEY,
-        connection=connection,
-    )
-    if not long_mode_stored:
-        return control
-    long_mode_enabled = long_mode_stored.get("enabled")
-    return control.model_copy(
-        update={
-            "longModeEnabled": (
-                long_mode_enabled
-                if isinstance(long_mode_enabled, bool)
-                else control.longModeEnabled
-            ),
-            "longModeMessage": (
-                str(long_mode_stored.get("message") or "").strip()
-                or control.longModeMessage
-            ),
-            "longModeUpdatedAt": long_mode_stored.get("updatedAt"),
-        }
-    )
+    return control
 
 
 def assert_task_submission_allowed(
     current_user: UserRecord,
-    *,
-    creation_mode: Optional[str] = None,
 ) -> None:
     control = load_submission_control()
-    if creation_mode == "long" and not control.longModeEnabled:
-        raise HTTPException(
-            status_code=503,
-            detail=control.longModeMessage,
-            headers={"Retry-After": "3600"},
-        )
     if current_user.role == "admin":
         return
     if control.paused:
@@ -2170,6 +2017,8 @@ def load_agent_run_from_store(run_id: str) -> Optional[AgentRun]:
     except RecordNotFoundError:
         return None
     run = AgentRun(**payload)
+    if run.creationMode != "single":
+        return None
     agent_runs[run.id] = run
     if run.idempotencyKey:
         agent_run_idempotency[f"{run.userId}:{run.idempotencyKey}"] = run.id
@@ -2198,6 +2047,8 @@ def restore_persistent_state() -> None:
 
     for payload in persisted_runs:
         run = AgentRun(**payload)
+        if run.creationMode != "single":
+            continue
         agent_runs[run.id] = run
         if run.idempotencyKey:
             agent_run_idempotency[f"{run.userId}:{run.idempotencyKey}"] = run.id
@@ -2265,8 +2116,8 @@ def recover_late_downloaded_runs() -> int:
             shot.error = None
             shot.externalStatus = "success"
             shot.externalReconciliationState = "completed"
-        run.status = "assembling"
-        run.stage = "assembling"
+        run.status = "generating"
+        run.stage = "result_ready"
         run.progress = 96
         run.error = None
         run.updatedAt = time.time()
@@ -2281,24 +2132,17 @@ def recover_late_downloaded_runs() -> int:
 
 
 async def resume_persistent_tasks() -> None:
-    planning_tasks: List[GenerationTask] = []
     generation_tasks: List[GenerationTask] = []
-    assembly_runs: List[AgentRun] = []
+    finalization_runs: List[AgentRun] = []
     for run in agent_runs.values():
+        if run.creationMode != "single" or len(run.scenes) != 1:
+            continue
         if (
             run.status in {"queued", "generating"}
             and run.scenes
             and generation_run_remaining_seconds(run) <= 0
         ):
             expire_generation_run(run)
-            continue
-        if run.status in {"queued", "planning"} and not run.scenes:
-            run.status = "queued"
-            run.stage = "queued"
-            planning_tasks.append(
-                GenerationTask(run_id=run.id, scene_id="storyboard", owner_id=run.userId)
-            )
-            persist_agent_run(run)
             continue
         if run.status == "failed":
             maybe_refund_failed_run(run)
@@ -2311,9 +2155,9 @@ async def resume_persistent_tasks() -> None:
             if run.status != "completed" and all(
                 scene.status == "completed" for scene in run.scenes
             ):
-                assembly_runs.append(run)
+                finalization_runs.append(run)
                 continue
-        if run.status not in {"queued", "generating", "assembling"} or not run.scenes:
+        if run.status not in {"queued", "generating"} or not run.scenes:
             continue
         run.status = "queued"
         run.stage = "jimeng_queued"
@@ -2328,18 +2172,15 @@ async def resume_persistent_tasks() -> None:
             )
         persist_runtime_state(run)
 
-    if planning_tasks:
-        await planning_scheduler.submit_many(planning_tasks)
     if generation_tasks:
         await generation_scheduler.submit_many(generation_tasks)
-    for run in assembly_runs:
-        await maybe_compile_run(run)
-    if planning_tasks or generation_tasks or assembly_runs:
+    for run in finalization_runs:
+        await finalize_single_run(run)
+    if generation_tasks or finalization_runs:
         logger.info(
-            "Resumed %s planning task(s), %s generation task(s), and %s assembly task(s).",
-            len(planning_tasks),
+            "Resumed %s generation task(s) and %s finalization task(s).",
             len(generation_tasks),
-            len(assembly_runs),
+            len(finalization_runs),
         )
 
 def normalize_jimeng_model(model: str) -> str:
@@ -2349,15 +2190,19 @@ def normalize_jimeng_model(model: str) -> str:
         raise HTTPException(status_code=400, detail="不支持的即梦模型")
     return normalized
 
+
+def assert_generation_request_supported(model: str, has_references: bool) -> None:
+    try:
+        validate_generation_request(model, has_references)
+    except JimengCliError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 def agent_settings_to_public(settings: AgentSettings) -> AgentSettingsPublic:
     cli_status = cli_public_status()
     jimeng_model = JIMENG_MODEL_ALIASES.get(settings.jimengModel, settings.jimengModel)
     if jimeng_model not in SUPPORTED_JIMENG_MODELS:
         jimeng_model = "seedance2.0fast"
     return AgentSettingsPublic(
-        deepseekBaseUrl=settings.deepseekBaseUrl,
-        deepseekModel=settings.deepseekModel,
-        deepseekApiKeySet=bool(settings.deepseekApiKey),
         jimengMode=settings.jimengMode,
         jimengApiUrl=settings.jimengApiUrl,
         jimengModel=jimeng_model,
@@ -2371,22 +2216,6 @@ def format_time(seconds: int) -> str:
     minutes = seconds // 60
     remaining_seconds = seconds % 60
     return f"{minutes}:{remaining_seconds:02d}"
-
-
-def format_storyboard_timestamp(seconds: int) -> str:
-    minutes = seconds // 60
-    remaining_seconds = seconds % 60
-    return f"{minutes:02d}:{remaining_seconds:02d}"
-
-def get_scene_durations(payload: AgentCreatePayload) -> List[int]:
-    count = max((payload.duration + payload.segmentDuration - 1) // payload.segmentDuration, 1)
-    durations = [payload.segmentDuration] * count
-    durations[-1] = payload.duration - payload.segmentDuration * (count - 1)
-    if len(durations) > 1 and durations[-1] < 4:
-        combined = durations[-2] + durations[-1]
-        durations[-2] = combined // 2
-        durations[-1] = combined - durations[-2]
-    return durations
 
 
 def clean_reference_label(name: str, index: int) -> str:
@@ -2430,373 +2259,6 @@ def resolve_reference_mentions(prompt: str, slots: List[Dict[str, Any]]) -> str:
     return updated
 
 
-def attach_reference_slots_to_known_labels(prompt: str, slots: List[Dict[str, Any]]) -> str:
-    updated = resolve_reference_mentions(prompt, slots)
-    for item in sorted(slots, key=lambda entry: len(entry["label"]), reverse=True):
-        label = re.escape(str(item["label"]))
-        slot = re.escape(str(item["slot"]))
-        pattern = re.compile(rf"(?<![\w@])({label})(?!{slot})(?!@image_file_\d)(?![\w])")
-        updated = pattern.sub(rf"\1{item['slot']}", updated)
-    return updated
-
-
-def build_storyboard_reference_rule(payload: AgentCreatePayload) -> str:
-    slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
-    if not slots:
-        return (
-            "没有参考图片。人物只能通过姓名、年龄段、发型、面部特征、体态和动作习惯保持一致，"
-            "严禁描述任何衣物、服装、鞋帽或配饰。"
-        )
-
-    slot_lines = "\n".join(
-        f"- {item['label']}：{item['slot']}（上传参考图 {item['index']}）"
-        for item in slots
-    )
-    examples = format_reference_slot_pairs(slots)
-    return f"""有参考图片，图片槽位如下：
-{slot_lines}
-角色引用硬性规则：
-1. 必须把每张参考图绑定到对应人物；优先使用用户填写的角色名，缺失时才使用文件名或“参考图人物1”“参考图人物2”等稳定称呼。
-2. 每一次写到人物姓名或角色称呼时，后面都必须立刻紧接对应图片槽位，格式如“{examples}”；姓名与 @image_file_N 之间不要加空格、括号或标点。
-3. 不要只在首次出现时标注，所有分镜、所有动作主语、对话归属和同一人物的再次出现都要重复标注。
-4. 不要出现没有 @image_file_N 的人物姓名；如果剧本里出现用户指定的新名字，也要为它选择最匹配的参考图并在每次出现时紧接同一个槽位。
-5. 不要对参考图人物进行任何衣物、服装、配饰上的描述。"""
-
-
-def build_storyboard_cast(payload: AgentCreatePayload) -> str:
-    slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
-    if not slots:
-        return "未提供参考图角色；请从【剧本描述】中识别出场角色，不要擅自增加无关核心角色。"
-    return "\n".join(
-        f"{item['index']}（{item['label']}，对应 {item['slot']}）"
-        for item in slots
-    )
-
-
-def build_storyboard_timing_plan(scene_durations: List[int]) -> str:
-    lines = []
-    start = 0
-    for index, duration in enumerate(scene_durations, start=1):
-        end = start + duration
-        lines.append(
-            f"- 分镜 {index}：整片绝对时间 {format_storyboard_timestamp(start)}-"
-            f"{format_storyboard_timestamp(end)}；段内相对时间 00:00-00:{duration:02d}；"
-            f"时长 {duration} 秒"
-        )
-        start = end
-    return "\n".join(lines)
-
-
-def confirmation_fingerprint(payload: AgentConfirmPayload) -> str:
-    canonical_payload = {
-        "candidateId": payload.candidateId,
-        "scenes": [
-            {
-                "title": scene.title.strip(),
-                "prompt": scene.prompt.strip(),
-                "duration": scene.duration,
-            }
-            for scene in payload.scenes
-        ],
-    }
-    serialized = json.dumps(canonical_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-
-def fallback_candidates(payload: AgentCreatePayload, run_id: str) -> List[AgentStoryboardCandidate]:
-    titles = [
-        "开场氛围建立",
-        "主角动机显现",
-        "关键线索出现",
-        "空间关系推进",
-        "情绪转折",
-        "动作段落展开",
-        "冲突升级",
-        "视觉高潮",
-        "尾声与回响",
-    ]
-    direction = f"{payload.style}分镜，强调动作、对话、运镜与音频同步"
-    reference_slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
-    idea_with_references = resolve_reference_mentions(payload.idea, reference_slots)
-    cast = "、".join(item["label"] for item in reference_slots) or "根据剧本描述确定的角色"
-    scenes = []
-    start = 0
-    for scene_index, scene_duration in enumerate(get_scene_durations(payload)):
-        end = start + scene_duration
-        reference_note = (
-            f"每次出现人物姓名或称呼时紧接对应图片槽位：{format_reference_slot_pairs(reference_slots)}。"
-            if reference_slots
-            else "通过姓名、面部、发型、体态和动作习惯保持人物一致。"
-        )
-        scenes.append(
-            AgentRunScene(
-                id=f"{run_id}-c1-scene-{scene_index + 1}",
-                number=str(scene_index + 1).zfill(2),
-                time=f"{format_time(start)} - {format_time(end)}",
-                title=titles[scene_index % len(titles)],
-                duration=scene_duration,
-                prompt=(
-                    f"分镜 {scene_index + 1} 时长：{format_storyboard_timestamp(start)}-"
-                    f"{format_storyboard_timestamp(end)}（{titles[scene_index % len(titles)]}）\n"
-                    "【独立生成基础设定】\n"
-                    f"人物：{cast}\n"
-                    f"场景：根据剧本内容建立独立完整的{payload.style}场景，画幅{payload.ratio}；"
-                    "跟随人物动作或对话灵活运镜，严禁描述任何衣物、服装、鞋帽或配饰。\n"
-                    f"前情上下文：承接完整故事进度，同时保证本段无需读取其他分镜也能独立生成。{reference_note}\n"
-                    f"【{scene_duration} 秒画面与音频同步内容】\n"
-                    f"[00:00-00:{scene_duration:02d}]\n"
-                    f"画面：围绕用户剧本「{idea_with_references}」推进本段动作、对话和镜头变化。\n"
-                    "音频：只允许人物说话声音和与动作同步的现场音效；不要出现字幕，不要生成背景音乐。"
-                ),
-            )
-        )
-        start = end
-    return [
-        AgentStoryboardCandidate(
-            id=f"{run_id}-candidate-1",
-            title="分镜剧本",
-            summary=direction,
-            scenes=scenes,
-        )
-    ]
-
-def extract_json_object(text: str) -> Dict[str, Any]:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.strip("`")
-        if cleaned.lower().startswith("json"):
-            cleaned = cleaned[4:].strip()
-
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        raise ValueError("Agent response did not contain JSON")
-
-    json_text = cleaned[start : end + 1]
-    try:
-        return json.loads(json_text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"分镜生成服务返回了非严格 JSON：{exc.msg}，位置 line {exc.lineno} column {exc.colno}"
-        ) from exc
-
-def build_storyboard_prompt(payload: AgentCreatePayload) -> str:
-    scene_durations = get_scene_durations(payload)
-    reference_slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
-    idea_with_references = resolve_reference_mentions(payload.idea, reference_slots)
-    reference_rule = build_storyboard_reference_rule(payload)
-    cast = build_storyboard_cast(payload)
-    scene_count = len(scene_durations)
-    timing_plan = build_storyboard_timing_plan(scene_durations)
-    reference_role_count = len(reference_slots)
-    role_count = str(reference_role_count) if reference_role_count else "由剧本描述自动识别"
-    return f"""【基础设定】
-我将使用 AI 视频生成工具制作一个总长 {payload.duration} 秒的分段长视频，请你按照要求生成详细的提示词剧本，并可适当补充细节（人物对话、人物动作等，但必须包含我说的内容）。
-
-【本次创作台参数】
-视频模型：{payload.jimengModel}
-总时长：{payload.duration} 秒
-目标分镜段长：{payload.segmentDuration} 秒
-实际分镜数量：{scene_count} 段
-各段实际时长：{scene_durations} 秒
-视觉风格：{payload.style}
-画幅：{payload.ratio}
-参考角色数量：{role_count}
-
-【画面分镜风格】
-严格使用用户在创作台选择的“{payload.style}”分镜风格，画幅为 {payload.ratio}，不得擅自替换成其他风格。
-不要对人物进行任何衣物、服装、鞋帽或配饰上的描述。
-每一段分镜目标时长为 {payload.segmentDuration} 秒，每一段之间必须独立描述；本次共 {scene_count} 段，各段实际时长依次为：{scene_durations} 秒。
-在剧本中跟随角色的动作或对话灵活描述运镜和切镜头。不要出现任何字幕，不要生成背景音乐，只允许出现现场音效和人物说话声音。
-视频生成模型无法看到上一段提示词，因此每段都必须重新写清人物、场景、人物位置、动作起点、光线、情绪、前情上下文和运镜。
-
-{reference_rule}
-
-【出场角色】
-{cast}
-
-【剧本描述】
-{idea_with_references}
-
-【分镜时间表】
-{timing_plan}
-
-【分镜结果模板】
-每个 scenes[i].prompt 必须严格按照下面的纯文本结构填写，不得省略任何标题：
-
-分镜 N 时长：绝对开始时间-绝对结束时间（本段标题）
-【独立生成基础设定】
-人物：写明本段所有出场人物及开场时的位置、姿态和关系；不得描述服装
-场景：写明环境、人物空间关系、光线、画幅和本段完整运镜方案
-前情上下文：写明承接上一段的剧情状态；第一段写明“故事开篇”
-【本段实际秒数 秒画面与音频同步内容】
-[00:00-00:XX]
-画面：写明该时间区间内可执行的人物动作、表情、对话状态、镜头景别和切换
-音频（角色名，情绪或语气）：人物台词
-音频：与画面动作同步的现场音效
-
-要求：
-1. 每段使用 2-4 个连续时间区间，区间必须从 00:00 开始并无缝覆盖本段全部时长，不得重叠或留空。
-2. 分镜标题中的时间使用整条视频的绝对时间；分镜内部时间从 00:00 重新开始。
-3. 人物台词、动作和音效必须在时间上能够真实完成，不要在短时间内堆叠过多内容。
-4. 每段 prompt 必须可脱离其他分镜单独提交给视频生成模型。
-5. 必须包含用户在【剧本描述】中提出的内容，只能补充细节，不能篡改核心剧情。
-6. 禁止服装描述、字幕、旁白字幕、画面文字、背景音乐；音频只能是人物说话和现场音效。
-7. 如有参考图片，prompt 中每次出现角色姓名或称呼时，都必须紧接同一个 @image_file_N。
-
-只输出 JSON，不要输出 Markdown 或解释。JSON 格式：
-{{"title":"分镜剧本标题","summary":"一句话说明本方案特点","scenes":[{{"title":"分镜标题","prompt":"严格按照上方模板生成的完整独立分镜文本"}}]}}
-scenes 必须严格输出 {scene_count} 段，并与各段实际时长一一对应。
-JSON 字符串内部禁止使用未转义的英文双引号；人物对话请使用中文引号「」或中文冒号，避免破坏 JSON。"""
-
-async def repair_storyboard_json(
-    client: httpx.AsyncClient,
-    settings: AgentSettings,
-    invalid_content: str,
-    parse_error: Exception,
-    expected_scene_count: int,
-) -> Dict[str, Any]:
-    repair_prompt = f"""下面是一段分镜生成服务返回的 JSON，但它不是严格合法 JSON。
-请只修复 JSON 语法，不要改写分镜内容，不要新增或删除字段，不要输出 Markdown。
-
-要求：
-1. 输出必须是一个合法 JSON object。
-2. 顶层必须包含 title、summary、scenes。
-3. scenes 必须严格保留 {expected_scene_count} 段。
-4. JSON 字符串内部如果有对话，使用中文引号「」或正确转义英文双引号。
-
-解析错误：
-{parse_error}
-
-待修复内容：
-{invalid_content}
-"""
-    response = await client.post(
-        f"{settings.deepseekBaseUrl.rstrip('/')}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {settings.deepseekApiKey}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "model": settings.deepseekModel,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "你是严格的 JSON 修复器。只输出可被 json.loads 解析的合法 JSON object。",
-                },
-                {"role": "user", "content": repair_prompt},
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0,
-            "stream": False,
-        },
-    )
-    response.raise_for_status()
-    repaired_content = response.json()["choices"][0]["message"]["content"]
-    return extract_json_object(repaired_content)
-
-async def plan_storyboard_candidate(
-    payload: AgentCreatePayload,
-    run_id: str,
-    settings: AgentSettings,
-) -> AgentStoryboardCandidate:
-    if not settings.deepseekApiKey:
-        raise RuntimeError("管理员尚未配置分镜生成服务")
-    system_prompt = (
-        "你是专业的 AI 视频分镜编剧。你只负责写详细、可编辑、可独立提交给视频生成模型的分镜剧本。"
-        "视频模型、总时长、分镜段长、分镜数量、视觉风格、画幅和角色都必须服从用户本次创作台参数，禁止写死。"
-        "必须严格同步画面、人物对话、现场音效和运镜；禁止服装描述、字幕与背景音乐。"
-        "不负责生成视频，也不执行任何外部工具。必须输出合法 JSON。"
-    )
-
-    scene_durations = get_scene_durations(payload)
-
-    async with httpx.AsyncClient(timeout=180.0) as client:
-        response = await client.post(
-            f"{settings.deepseekBaseUrl.rstrip('/')}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.deepseekApiKey}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": settings.deepseekModel,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": build_storyboard_prompt(payload)},
-                ],
-                "response_format": {"type": "json_object"},
-                "temperature": 0.7,
-                "stream": False,
-            },
-        )
-        response.raise_for_status()
-        data = response.json()
-
-        content = data["choices"][0]["message"]["content"]
-        try:
-            planned = extract_json_object(content)
-        except ValueError as exc:
-            logger.warning(
-                "Storyboard generator returned malformed JSON. Attempting repair: %s",
-                exc,
-            )
-            planned = await repair_storyboard_json(
-                client,
-                settings,
-                content,
-                exc,
-                len(scene_durations),
-            )
-
-    raw_scenes = planned.get("scenes") or []
-    if len(raw_scenes) != len(scene_durations):
-        raise RuntimeError(
-            f"分镜生成服务返回了 {len(raw_scenes)} 段，预期 {len(scene_durations)} 段"
-        )
-
-    scenes = []
-    reference_slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
-    start = 0
-    for index, (scene, scene_duration) in enumerate(zip(raw_scenes, scene_durations)):
-        end = start + scene_duration
-        scene_prompt = str(scene.get("prompt") or "").strip()
-        if reference_slots:
-            scene_prompt = attach_reference_slots_to_known_labels(scene_prompt, reference_slots)
-        scenes.append(
-            AgentRunScene(
-                id=f"{run_id}-c1-scene-{index + 1}",
-                number=str(index + 1).zfill(2),
-                time=f"{format_time(start)} - {format_time(end)}",
-                title=str(scene.get("title") or f"分镜 {index + 1}"),
-                duration=scene_duration,
-                prompt=scene_prompt,
-            )
-        )
-        start = end
-
-    if any(len(scene.prompt) < 10 for scene in scenes):
-        raise RuntimeError("分镜生成服务返回了空白或过短的分镜提示词")
-    return AgentStoryboardCandidate(
-        id=f"{run_id}-candidate-1",
-        title=str(planned.get("title") or "分镜剧本"),
-        summary=str(planned.get("summary") or "可编辑的 Seedance 2.0 分镜方案"),
-        scenes=scenes,
-    )
-
-async def build_scene_plan(
-    payload: AgentCreatePayload,
-    run_id: str,
-    settings: AgentSettings,
-) -> tuple[List[AgentStoryboardCandidate], str]:
-    if not settings.deepseekApiKey:
-        logger.warning("DeepSeek is not configured; using the deterministic local storyboard planner")
-        return fallback_candidates(payload, run_id), "local-storyboard"
-
-    try:
-        candidate = await plan_storyboard_candidate(payload, run_id, settings)
-        return [candidate], settings.deepseekModel
-    except Exception as exc:
-        raise RuntimeError(f"分镜剧本生成失败：{exc}") from exc
-
 def sync_run_from_shots(run: AgentRun, *, persist: bool = True) -> AgentRun:
     if not run.scenes:
         return run
@@ -2827,7 +2289,7 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True) -> AgentRun:
         synced_scenes.append(scene)
 
     run.scenes = synced_scenes
-    if run.status in {"queued", "generating", "reconciling", "assembling", "completed", "failed"}:
+    if run.status in {"queued", "generating", "reconciling", "completed", "failed"}:
         total_progress = sum(scene.progress for scene in run.scenes)
         scene_progress = round(total_progress / max(len(run.scenes), 1))
         run.progress = min(95, 20 + round(scene_progress * 0.75))
@@ -2844,10 +2306,7 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True) -> AgentRun:
                     (scene.error for scene in failed_scenes if scene.error),
                     "即梦官方未返回详细失败原因",
                 )
-                run.error = (
-                    f"{len(failed_scenes)} 个分镜生成失败，"
-                    f"已成功 {len(completed_scenes)} 个分镜。失败原因：{failure_reason}"
-                )
+                run.error = f"视频生成失败：{failure_reason}"
             elif run.status == "completed":
                 # Synchronization runs on every read; keep terminal state idempotent.
                 run.stage = "completed"
@@ -2857,8 +2316,8 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True) -> AgentRun:
                 # completed successfully; do not reopen them as assembly work.
                 run.stage = "failed"
             else:
-                run.status = "assembling"
-                run.stage = "assembling"
+                run.status = "generating"
+                run.stage = "result_ready"
                 run.progress = 96
     run.finalVideoUrl = sign_output_url(run.finalVideoUrl)
     if persist:
@@ -2876,66 +2335,6 @@ def backend_status_to_agent_status(status: str) -> str:
         "completed": "completed",
         "failed": "failed",
     }.get(status, status)
-
-async def process_agent_run(run_id: str) -> None:
-    run = agent_runs.get(run_id)
-    if not run:
-        return
-
-    payload = AgentCreatePayload(
-        creationMode=run.creationMode,
-        idea=run.idea,
-        duration=run.duration,
-        segmentDuration=run.segmentDuration,
-        style=run.style,
-        ratio=run.ratio,
-        jimengModel=run.jimengModel,
-        imageNames=run.imageNames,
-        imageRoles=run.imageRoles,
-        imageIds=run.imageIds,
-    )
-
-    try:
-        settings = load_agent_settings()
-        run.status = "planning"
-        run.stage = "storyboard_planning" if settings.deepseekApiKey else "local_planning"
-        run.progress = 8
-        run.updatedAt = time.time()
-        agent_runs[run_id] = run
-        persist_agent_run(run)
-
-        candidates, planner_model = await build_scene_plan(payload, run_id, settings)
-        run.agentModel = planner_model
-        run.candidates = candidates
-        run.status = "awaiting_confirmation"
-        run.stage = "awaiting_confirmation"
-        run.progress = 20
-        run.updatedAt = time.time()
-        agent_runs[run_id] = run
-        persist_agent_run(run)
-        logger.info("Agent run %s created %s editable storyboard candidates.", run_id, len(candidates))
-    except Exception as exc:
-        run.status = "failed"
-        run.stage = "failed"
-        run.error = str(exc)
-        run.progress = 0
-        run.updatedAt = time.time()
-        agent_runs[run_id] = run
-        persist_agent_run(run)
-        logger.exception("Agent run %s failed: %s", run_id, exc)
-
-
-async def execute_planning_task(task: GenerationTask, _: GenerationAccount) -> None:
-    await process_agent_run(task.run_id)
-
-
-planning_scheduler = GenerationScheduler(
-    accounts=[GenerationAccount(id="storyboard-planner", max_concurrency=PLANNING_CONCURRENCY)],
-    executor=execute_planning_task,
-    max_pending=PLANNING_MAX_PENDING,
-    max_attempts=1,
-    estimated_task_seconds=PLANNING_ESTIMATED_TASK_SECONDS,
-)
 
 def get_run_reference_paths(run: AgentRun) -> List[Path]:
     paths = []
@@ -2955,103 +2354,22 @@ def local_path_to_output_url(path: Path) -> Optional[str]:
     return f"/api/outputs/{encoded_path}"
 
 
-def output_url_to_local_path(url: Optional[str]) -> Optional[Path]:
-    if not url:
-        return None
-    parsed_path = urlsplit(url).path
-    prefix = next(
-        (value for value in ("/api/outputs/", "/outputs/") if parsed_path.startswith(value)),
-        None,
-    )
-    if not prefix:
-        return None
-    try:
-        relative_path = normalize_output_relative_path(parsed_path.removeprefix(prefix))
-    except ValueError:
-        return None
-    root = OUTPUTS_DIR.resolve()
-    candidate = (root / relative_path).resolve()
-    try:
-        candidate.relative_to(root)
-    except ValueError:
-        return None
-    return candidate if candidate.is_file() else None
-
-
-async def maybe_compile_run(run: AgentRun) -> None:
-    if not run.scenes or not all(scene.status == "completed" for scene in run.scenes):
+async def finalize_single_run(run: AgentRun) -> None:
+    """Finalize the single persisted scene; no multi-clip assembly exists."""
+    if len(run.scenes) != 1 or run.scenes[0].status != "completed":
         return
-    lock = run_compilation_locks.setdefault(run.id, asyncio.Lock())
-    async with lock:
-        if run.status == "completed" and run.finalVideoUrl:
-            return
-        raw_urls = [shots_db[scene.id].videoUrl for scene in run.scenes if scene.id in shots_db]
-        if len(raw_urls) == 1:
-            run.finalVideoUrl = raw_urls[0]
-            run.status = "completed"
-            run.stage = "completed"
-            run.progress = 100
-            run.error = None
-            run.updatedAt = time.time()
-            persist_runtime_state(run)
-            return
-
-        clip_paths = [output_url_to_local_path(url) for url in raw_urls]
-        if len(raw_urls) != len(run.scenes) or any(path is None for path in clip_paths):
-            run.finalVideoUrl = None
-            run.status = "failed"
-            run.stage = "failed"
-            run.progress = 95
-            run.error = "上游未返回可合成的本地分镜文件，最终视频未交付"
-            run.updatedAt = time.time()
-            if run.creditChargedAt and not run.creditRefundedAt and run.creditCost > 0:
-                settle_run_refund(
-                    run,
-                    run.creditCost,
-                    f"最终视频未交付自动退回：{run.id}",
-                )
-            else:
-                persist_runtime_state(run)
-            return
-
-        run.status = "assembling"
-        run.stage = "assembling"
-        run.progress = 97
-        run.updatedAt = time.time()
-        persist_runtime_state(run)
-        output_path = OUTPUTS_DIR / run.id / "final.mp4"
-        try:
-            await compile_video_clips(
-                [path for path in clip_paths if path is not None],
-                output_path,
-                timeout_seconds=600,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.exception("Video assembly failed for run %s", run.id)
-            run.status = "failed"
-            run.stage = "failed"
-            run.error = f"视频片段合成失败：{exc}"
-            run.progress = 97
-            run.updatedAt = time.time()
-            if run.creditChargedAt and not run.creditRefundedAt and run.creditCost > 0:
-                settle_run_refund(
-                    run,
-                    run.creditCost,
-                    f"视频合成失败自动退回：{run.id}",
-                )
-            else:
-                persist_runtime_state(run)
-            return
-
-        run.finalVideoUrl = local_path_to_output_url(output_path)
-        run.status = "completed"
-        run.stage = "completed"
-        run.progress = 100
-        run.error = None
-        run.updatedAt = time.time()
-        persist_runtime_state(run)
+    shot = shots_db.get(run.scenes[0].id)
+    if not shot or not shot.videoUrl:
+        return
+    if run.status == "completed" and run.finalVideoUrl:
+        return
+    run.finalVideoUrl = shot.videoUrl
+    run.status = "completed"
+    run.stage = "completed"
+    run.progress = 100
+    run.error = None
+    run.updatedAt = time.time()
+    persist_runtime_state(run)
 
 def is_retryable_generation_error(exc: Exception) -> bool:
     if isinstance(exc, JimengCliConcurrencyLimited):
@@ -3332,7 +2650,7 @@ def fail_late_reconciliation_run(
             shot.error = reason
         else:
             shot.externalReconciliationState = "expired"
-            shot.error = "同一任务的其他分镜未能回收，已停止后台追踪"
+            shot.error = "同一任务的其他生成记录未能回收，已停止后台追踪"
     run.status = "failed"
     run.stage = "failed"
     run.error = reason
@@ -3412,12 +2730,12 @@ async def reconcile_late_official_results() -> int:
             and current.videoUrl
             for scene in run.scenes
         ):
-            run.status = "assembling"
-            run.stage = "assembling"
+            run.status = "generating"
+            run.stage = "result_ready"
             run.error = None
             run.updatedAt = time.time()
         sync_run_from_shots(run)
-        await maybe_compile_run(run)
+        await finalize_single_run(run)
         recovered += 1
         logger.warning(
             "Recovered late official result for run %s scene %s; existing refund remains intact.",
@@ -3568,7 +2886,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
         raise RuntimeError(f"不支持的即梦接入模式：{settings.jimengMode}")
 
     sync_run_from_shots(run)
-    await maybe_compile_run(run)
+    await finalize_single_run(run)
     maybe_refund_failed_run(run)
     logger.info(
         "Jimeng scene %s completed on account %s (attempt %s).",
@@ -3857,11 +3175,8 @@ def agent_run_with_queue_info(run: AgentRun) -> AgentRun:
         live_official_queues(synced_run)
     )
 
-    details = planning_scheduler.queue_details(synced_run.id)
-    phase = "storyboard_planning"
-    if details is None:
-        details = generation_scheduler.queue_details(synced_run.id)
-        phase = "video_generation"
+    details = generation_scheduler.queue_details(synced_run.id)
+    phase = "video_generation"
 
     queue_info = None
     if details is not None:
@@ -3919,7 +3234,6 @@ async def startup_event():
     managed_accounts = await jimeng_account_pool.initialize()
     for account in managed_accounts:
         generation_scheduler.register_account(account)
-    await planning_scheduler.start()
     await generation_scheduler.start()
     await resume_persistent_tasks()
     active_workers.append(asyncio.create_task(
@@ -3944,7 +3258,6 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    await planning_scheduler.stop()
     await generation_scheduler.stop()
     await jimeng_account_pool.stop()
     for w in active_workers:
@@ -4386,10 +3699,8 @@ def get_admin_agent_runs(
 ):
     allowed_statuses = {
         "queued",
-        "planning",
-        "awaiting_confirmation",
         "generating",
-        "assembling",
+        "reconciling",
         "completed",
         "failed",
     }
@@ -4455,9 +3766,6 @@ async def update_submission_control(
                     if current.paused != next_paused
                     else current.updatedAt
                 ),
-                longModeEnabled=current.longModeEnabled,
-                longModeMessage=current.longModeMessage,
-                longModeUpdatedAt=current.longModeUpdatedAt,
                 registrationEnabled=next_registration_enabled,
                 registrationMessage=REGISTRATION_CLOSED_MESSAGE,
                 registrationUpdatedAt=(
@@ -4515,14 +3823,13 @@ async def update_submission_control(
 @app.get("/admin/stats")
 def get_admin_stats(_: UserRecord = Depends(require_admin)):
     scheduler_status = generation_scheduler.snapshot()
-    planning_status = planning_scheduler.snapshot()
     users = list(load_users().values())
     transactions = load_credit_transactions()
     active_users = [user for user in users if user.status == "active"]
     recent_logins = [user for user in users if user.lastLoginAt and time.time() - user.lastLoginAt < 86400 * 7]
     active_agent_runs = [
         run for run in agent_runs.values()
-        if run.status in {"queued", "planning", "awaiting_confirmation", "generating"}
+        if run.status in {"queued", "generating", "reconciling"}
     ]
     failed_agent_runs = [run for run in agent_runs.values() if run.status == "failed"]
 
@@ -4532,9 +3839,8 @@ def get_admin_stats(_: UserRecord = Depends(require_admin)):
         "recentLogins": len(recent_logins),
         "adminUsers": len([user for user in users if user.role == "admin"]),
         "generatedShots": len(shots_db),
-        "queueSize": scheduler_status["pending"] + planning_status["pending"],
+        "queueSize": scheduler_status["pending"],
         "generationQueueSize": scheduler_status["pending"],
-        "planningQueueSize": planning_status["pending"],
         "queueActive": scheduler_status["active"],
         "queueConcurrency": scheduler_status["totalConcurrency"],
         "legacyQueueSize": task_queue.qsize(),
@@ -4596,9 +3902,6 @@ def get_agent_config(_: UserRecord = Depends(require_admin)):
 
 @app.put("/admin/agent/config", response_model=AgentSettingsPublic)
 def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(require_admin)):
-    current = load_agent_settings()
-    next_key = payload.deepseekApiKey.strip() if payload.deepseekApiKey else current.deepseekApiKey
-
     jimeng_mode = payload.jimengMode.strip().lower()
     if jimeng_mode not in {"cli", "mock"}:
         raise HTTPException(status_code=400, detail="即梦接入模式仅支持 cli 或 mock")
@@ -4606,22 +3909,7 @@ def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(re
     if jimeng_region not in {"cn", "us", "hk", "jp", "sg"}:
         raise HTTPException(status_code=400, detail="不支持的即梦区域")
 
-    try:
-        deepseek_base_url = validate_deepseek_base_url(payload.deepseekBaseUrl)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    deepseek_model = payload.deepseekModel.strip() or "deepseek-v4-flash"
-    if next_key:
-        try:
-            validate_deepseek_credentials(deepseek_base_url, next_key, deepseek_model)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
     settings = AgentSettings(
-        deepseekBaseUrl=deepseek_base_url,
-        deepseekModel=deepseek_model,
-        deepseekApiKey=next_key,
         jimengMode=jimeng_mode,
         jimengApiUrl=payload.jimengApiUrl,
         jimengModel=normalize_jimeng_model(payload.jimengModel),
@@ -4635,17 +3923,14 @@ def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(re
 def get_agent_status(_: UserRecord = Depends(require_admin)):
     settings = load_agent_settings()
     scheduler_status = generation_scheduler.snapshot()
-    planning_status = planning_scheduler.snapshot()
     active_runs = [sync_run_from_shots(run) for run in agent_runs.values()]
     active_runs = sorted(active_runs, key=lambda item: item.updatedAt, reverse=True)
     return {
         "config": agent_settings_to_public(settings),
-        "queueSize": scheduler_status["pending"] + planning_status["pending"],
-        "planningQueueSize": planning_status["pending"],
+        "queueSize": scheduler_status["pending"],
         "queuedScenes": scheduler_status["queued"],
         "activeScenes": scheduler_status["active"],
         "generationScheduler": scheduler_status,
-        "planningScheduler": planning_status,
         "activeCookies": scheduler_status.get("availableAccountCount", scheduler_status["accountCount"]),
         "busyCookies": len([
             account for account in scheduler_status["accounts"]
@@ -4653,7 +3938,7 @@ def get_agent_status(_: UserRecord = Depends(require_admin)):
         ]),
         "runningRuns": len([
             run for run in active_runs
-            if run.status in {"queued", "planning", "awaiting_confirmation", "generating"}
+            if run.status in {"queued", "generating", "reconciling"}
         ]),
         "failedRuns": len([run for run in active_runs if run.status == "failed"]),
         "recentRuns": active_runs[:8],
@@ -4909,9 +4194,10 @@ async def create_agent_run(
         if len(set(normalized_reference_names)) != len(normalized_reference_names):
             raise HTTPException(status_code=400, detail="参考图名称不可重复")
     jimeng_model = normalize_jimeng_model(payload.jimengModel)
+    assert_generation_request_supported(jimeng_model, bool(payload.imageIds))
     estimated_credit_cost = calculate_video_credit_cost(
         jimeng_model,
-        [payload.duration] if payload.creationMode == "single" else get_scene_durations(payload),
+        [payload.duration],
     )
     normalized_idempotency_key = (idempotency_key or "").strip()
     if len(normalized_idempotency_key) > 128:
@@ -4939,15 +4225,13 @@ async def create_agent_run(
                     shots_db[shot.id] = shot
                 return agent_run_with_queue_info(existing_run)
 
-        assert_task_submission_allowed(
-            current_user,
-            creation_mode=payload.creationMode,
-        )
+        assert_task_submission_allowed(current_user)
 
-        active_statuses = ("queued", "planning", "generating", "assembling")
+        active_statuses = ("queued", "generating", "reconciling")
         if store.count_agent_runs(
             user_id=current_user.id,
             statuses=active_statuses,
+            creation_mode="single",
         ) >= MAX_ACTIVE_RUNS_PER_USER:
             raise HTTPException(
                 status_code=429,
@@ -4957,6 +4241,7 @@ async def create_agent_run(
         if store.count_agent_runs(
             user_id=current_user.id,
             created_after=time.time() - 86400,
+            creation_mode="single",
         ) >= MAX_RUNS_PER_USER_PER_DAY:
             raise HTTPException(
                 status_code=429,
@@ -4972,10 +4257,9 @@ async def create_agent_run(
             status="queued",
             stage="queued",
             progress=2,
-            creationMode=payload.creationMode,
+            creationMode="single",
             idea=payload.idea.strip(),
             duration=payload.duration,
-            segmentDuration=payload.duration if payload.creationMode == "single" else payload.segmentDuration,
             style=payload.style,
             ratio=payload.ratio,
             jimengModel=jimeng_model,
@@ -4988,263 +4272,97 @@ async def create_agent_run(
             updatedAt=time.time(),
         )
 
-        if payload.creationMode == "single":
-            reference_slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
-            scene = AgentRunScene(
-                id=f"{run.id}-scene-1",
-                number="01",
-                time=f"{format_time(0)} - {format_time(payload.duration)}",
-                title="单片视频",
-                prompt=resolve_reference_mentions(payload.idea.strip(), reference_slots),
-                duration=payload.duration,
-            )
-            run.scenes = [scene]
-            run.estimatedCreditCost = estimated_credit_cost
-            run.creditCost = estimated_credit_cost
-            run.creditChargedAt = time.time()
-            run.status = "queued"
-            run.stage = "jimeng_queued"
-            run.progress = 20
-            shot = Shot(
-                id=scene.id,
-                prompt=scene.prompt,
-                duration=scene.duration,
-                engine="jimeng",
-                status="waiting",
-                progress=0,
-                caption=f"{scene.title} / {run.ratio}",
-            )
+        reference_slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
+        scene = AgentRunScene(
+            id=f"{run.id}-scene-1",
+            number="01",
+            time=f"{format_time(0)} - {format_time(payload.duration)}",
+            title="单片视频",
+            prompt=resolve_reference_mentions(payload.idea.strip(), reference_slots),
+            duration=payload.duration,
+        )
+        run.scenes = [scene]
+        run.estimatedCreditCost = estimated_credit_cost
+        run.creditCost = estimated_credit_cost
+        run.creditChargedAt = time.time()
+        run.status = "queued"
+        run.stage = "jimeng_queued"
+        run.progress = 20
+        shot = Shot(
+            id=scene.id,
+            prompt=scene.prompt,
+            duration=scene.duration,
+            engine="jimeng",
+            status="waiting",
+            progress=0,
+            caption=f"{scene.title} / {run.ratio}",
+        )
 
-            def commit_single_run() -> None:
-                try:
-                    user_data = store.get_user(user_id=current_user.id)
-                except RecordNotFoundError as exc:
-                    raise HTTPException(status_code=404, detail="生成任务所属用户不存在") from exc
-                billing_user = UserRecord(**user_data)
-                transaction = create_credit_transaction(
-                    billing_user,
-                    "debit",
-                    -estimated_credit_cost,
-                    billing_user.creditBalance - estimated_credit_cost,
-                    f"单片视频生成扣费：{run.duration} 秒 / {run.jimengModel}",
-                    run_id=run.id,
-                )
-                try:
-                    result = store.apply_credit_change(
-                        user_id=current_user.id,
-                        amount=-estimated_credit_cost,
-                        transaction=jsonable_encoder(transaction),
-                        run=agent_run_storage_payload(run),
-                        shots=[{**jsonable_encoder(shot), "runId": run.id}],
-                    )
-                except InsufficientBalanceError as exc:
-                    raise HTTPException(
-                        status_code=402,
-                        detail=(
-                            f"积分不足，本次需要 {estimated_credit_cost} 积分，"
-                            f"当前余额 {billing_user.creditBalance} 积分"
-                        ),
-                    ) from exc
-                persisted_run = result.get("run")
-                if persisted_run and persisted_run["id"] != run.id:
-                    raise IdempotencyConflictError("单片任务幂等键已由其他任务使用")
-                agent_runs[run.id] = run
-                shots_db[shot.id] = shot
-                if scoped_idempotency_key:
-                    agent_run_idempotency[scoped_idempotency_key] = run.id
-
+        def commit_single_run() -> None:
             try:
-                await generation_scheduler.submit_many(
-                    [GenerationTask(run_id=run.id, scene_id=scene.id, owner_id=current_user.id)],
-                    before_enqueue=commit_single_run,
+                user_data = store.get_user(user_id=current_user.id)
+            except RecordNotFoundError as exc:
+                raise HTTPException(status_code=404, detail="生成任务所属用户不存在") from exc
+            billing_user = UserRecord(**user_data)
+            transaction = create_credit_transaction(
+                billing_user,
+                "debit",
+                -estimated_credit_cost,
+                billing_user.creditBalance - estimated_credit_cost,
+                f"单片视频生成扣费：{run.duration} 秒 / {run.jimengModel}",
+                run_id=run.id,
+            )
+            try:
+                result = store.apply_credit_change(
+                    user_id=current_user.id,
+                    amount=-estimated_credit_cost,
+                    transaction=jsonable_encoder(transaction),
+                    run=agent_run_storage_payload(run),
+                    shots=[{**jsonable_encoder(shot), "runId": run.id}],
                 )
-            except IdempotencyConflictError as exc:
-                existing_payload = store.find_agent_run_by_idempotency(
-                    current_user.id,
-                    normalized_idempotency_key,
-                ) if normalized_idempotency_key else None
-                if not existing_payload:
-                    raise HTTPException(status_code=409, detail="重复的单片任务提交冲突") from exc
-                existing_run = AgentRun(**existing_payload)
-                agent_runs[existing_run.id] = existing_run
-                if scoped_idempotency_key:
-                    agent_run_idempotency[scoped_idempotency_key] = existing_run.id
-                for shot_payload in store.list_shots(run_id=existing_run.id):
-                    existing_shot = Shot(**shot_payload)
-                    shots_db[existing_shot.id] = existing_shot
-                return agent_run_with_queue_info(existing_run)
-            except QueueCapacityError as exc:
+            except InsufficientBalanceError as exc:
                 raise HTTPException(
-                    status_code=503,
-                    detail="视频生成队列已满，请稍后重试",
-                    headers={"Retry-After": "10"},
+                    status_code=402,
+                    detail=(
+                        f"积分不足，本次需要 {estimated_credit_cost} 积分，"
+                        f"当前余额 {billing_user.creditBalance} 积分"
+                    ),
                 ) from exc
-            return agent_run_with_queue_info(run)
-
-        duplicate_run: Optional[AgentRun] = None
-
-        def commit_agent_run() -> None:
-            nonlocal duplicate_run
-            persisted = store.upsert_agent_run(agent_run_storage_payload(run))
-            if persisted["id"] != run_id:
-                duplicate_run = AgentRun(**persisted)
-                raise IdempotencyConflictError("Agent run idempotency key was committed concurrently")
-            agent_runs[run_id] = run
+            persisted_run = result.get("run")
+            if persisted_run and persisted_run["id"] != run.id:
+                raise IdempotencyConflictError("单片任务幂等键已由其他任务使用")
+            agent_runs[run.id] = run
+            shots_db[shot.id] = shot
             if scoped_idempotency_key:
-                agent_run_idempotency[scoped_idempotency_key] = run_id
+                agent_run_idempotency[scoped_idempotency_key] = run.id
 
         try:
-            await planning_scheduler.submit_many(
-                [GenerationTask(run_id=run_id, scene_id="storyboard", owner_id=current_user.id)],
-                before_enqueue=commit_agent_run,
+            await generation_scheduler.submit_many(
+                [GenerationTask(run_id=run.id, scene_id=scene.id, owner_id=current_user.id)],
+                before_enqueue=commit_single_run,
             )
-        except IdempotencyConflictError:
-            if duplicate_run is None:
-                raise
-            agent_runs[duplicate_run.id] = duplicate_run
+        except IdempotencyConflictError as exc:
+            existing_payload = store.find_agent_run_by_idempotency(
+                current_user.id,
+                normalized_idempotency_key,
+            ) if normalized_idempotency_key else None
+            if not existing_payload:
+                raise HTTPException(status_code=409, detail="重复的单片任务提交冲突") from exc
+            existing_run = AgentRun(**existing_payload)
+            agent_runs[existing_run.id] = existing_run
             if scoped_idempotency_key:
-                agent_run_idempotency[scoped_idempotency_key] = duplicate_run.id
-            return agent_run_with_queue_info(duplicate_run)
+                agent_run_idempotency[scoped_idempotency_key] = existing_run.id
+            for shot_payload in store.list_shots(run_id=existing_run.id):
+                existing_shot = Shot(**shot_payload)
+                shots_db[existing_shot.id] = existing_shot
+            return agent_run_with_queue_info(existing_run)
         except QueueCapacityError as exc:
             raise HTTPException(
                 status_code=503,
-                detail="分镜规划队列已满，请稍后重试",
-                headers={"Retry-After": "5"},
+                detail="视频生成队列已满，请稍后重试",
+                headers={"Retry-After": "10"},
             ) from exc
         return agent_run_with_queue_info(run)
-
-@app.post("/agent/runs/{run_id}/confirm", response_model=AgentRun)
-async def confirm_agent_run(
-    run_id: str,
-    payload: AgentConfirmPayload,
-    current_user: UserRecord = Depends(get_current_user),
-):
-    async with agent_submission_lock:
-        return await _confirm_agent_run_locked(run_id, payload, current_user)
-
-
-async def _confirm_agent_run_locked(
-    run_id: str,
-    payload: AgentConfirmPayload,
-    current_user: UserRecord,
-):
-    run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Agent run not found")
-    if current_user.role != "admin" and run.userId != current_user.id:
-        raise HTTPException(status_code=403, detail="You cannot edit this Agent run")
-    request_fingerprint = confirmation_fingerprint(payload)
-    if run.status != "awaiting_confirmation":
-        if run.confirmationFingerprint == request_fingerprint:
-            return agent_run_with_queue_info(run)
-        raise HTTPException(status_code=409, detail="当前任务不在分镜确认阶段")
-    assert_task_submission_allowed(
-        current_user,
-        creation_mode=run.creationMode,
-    )
-    if payload.candidateId not in {candidate.id for candidate in run.candidates}:
-        raise HTTPException(status_code=400, detail="候选剧本不存在")
-    if sum(scene.duration for scene in payload.scenes) != run.duration:
-        raise HTTPException(status_code=400, detail="分镜总时长必须与目标视频时长一致")
-
-    reference_slots = build_reference_slots(run.imageIds, run.imageNames, run.imageRoles)
-    start = 0
-    confirmed_scenes = []
-    for index, scene in enumerate(payload.scenes):
-        end = start + scene.duration
-        confirmed_scenes.append(
-            AgentRunScene(
-                id=f"{run.id}-scene-{index + 1}",
-                number=str(index + 1).zfill(2),
-                time=f"{format_time(start)} - {format_time(end)}",
-                title=scene.title.strip(),
-                prompt=attach_reference_slots_to_known_labels(scene.prompt.strip(), reference_slots),
-                duration=scene.duration,
-            )
-        )
-        start = end
-
-    credit_cost = calculate_video_credit_cost(run.jimengModel, [scene.duration for scene in payload.scenes])
-    generation_tasks = [
-        GenerationTask(run_id=run.id, scene_id=scene.id, owner_id=run.userId)
-        for scene in confirmed_scenes
-    ]
-
-    def commit_confirmed_run() -> None:
-        nonlocal run
-        next_run = run.model_copy(deep=True)
-        next_run.selectedCandidateId = payload.candidateId
-        next_run.confirmationFingerprint = request_fingerprint
-        next_run.scenes = confirmed_scenes
-        next_run.estimatedCreditCost = credit_cost
-        next_run.creditCost = credit_cost
-        next_run.creditChargedAt = time.time()
-        next_run.status = "queued"
-        next_run.stage = "jimeng_queued"
-        next_run.progress = 20
-        next_run.error = None
-        next_run.updatedAt = time.time()
-        confirmed_shots = [
-            Shot(
-                id=scene.id,
-                prompt=scene.prompt,
-                duration=scene.duration,
-                engine="jimeng",
-                status="waiting",
-                progress=0,
-                caption=f"{scene.title} / {next_run.ratio}",
-            )
-            for scene in confirmed_scenes
-        ]
-        try:
-            user_data = get_state_store().get_user(user_id=next_run.userId)
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="生成任务所属用户不存在") from exc
-        billing_user = UserRecord(**user_data)
-        transaction = create_credit_transaction(
-            billing_user,
-            "debit",
-            -credit_cost,
-            billing_user.creditBalance - credit_cost,
-            f"视频生成扣费：{next_run.duration} 秒 / {len(confirmed_scenes)} 段 / {next_run.jimengModel}",
-            run_id=next_run.id,
-        )
-        try:
-            get_state_store().apply_credit_change(
-                user_id=next_run.userId,
-                amount=-credit_cost,
-                transaction=jsonable_encoder(transaction),
-                run=agent_run_storage_payload(next_run),
-                shots=[
-                    {**jsonable_encoder(shot), "runId": next_run.id}
-                    for shot in confirmed_shots
-                ],
-            )
-        except InsufficientBalanceError as exc:
-            raise HTTPException(
-                status_code=402,
-                detail=(
-                    f"积分不足，本次需要 {credit_cost} 积分，"
-                    f"当前余额 {billing_user.creditBalance} 积分"
-                ),
-            ) from exc
-        run = next_run
-        for shot in confirmed_shots:
-            shots_db[shot.id] = shot
-        agent_runs[run.id] = run
-
-    try:
-        await generation_scheduler.submit_many(
-            generation_tasks,
-            before_enqueue=commit_confirmed_run,
-        )
-    except QueueCapacityError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="视频生成队列已满，请稍后重试",
-            headers={"Retry-After": "10"},
-        ) from exc
-    return agent_run_with_queue_info(run)
 
 
 @app.get("/agent/runs", response_model=List[AgentRun])
@@ -5301,7 +4419,6 @@ def probe_writable_directory(path: Path) -> bool:
 @app.get("/health/ready")
 def readiness_check():
     scheduler_status = generation_scheduler.snapshot()
-    planning_status = planning_scheduler.snapshot()
     database_ready = False
     try:
         get_state_store().database_info()
@@ -5316,7 +4433,6 @@ def readiness_check():
         "database": database_ready,
         "dataDirectory": probe_writable_directory(DATA_DIR),
         "outputDirectory": probe_writable_directory(OUTPUTS_DIR),
-        "planningScheduler": bool(planning_status["started"]),
         "generationScheduler": bool(scheduler_status["started"]),
         "generationCli": settings.jimengMode != "cli" or bool(cli_status["available"]),
     }
@@ -5344,7 +4460,6 @@ def readiness_check():
         "capabilities": {
             "generationCredentials": generation_credentials_ready,
             "jimengAvailableAccounts": pool_status["summary"]["available"],
-            "storyboardMode": "deepseek" if settings.deepseekApiKey else "local",
         },
     }
     return payload if ready else JSONResponse(status_code=503, content=payload)
@@ -5413,7 +4528,7 @@ async def validate_cookie(cookie_id: str, _: UserRecord = Depends(require_admin)
     c.failCount = 0
     return {"status": "success", "message": f"Cookie {c.alias} verified successfully."}
 
-# --- Storyboard & Task Dispatch ---
+# --- Legacy mock generation diagnostics ---
 
 @app.get("/shots", response_model=List[Shot])
 def get_all_shots(_: UserRecord = Depends(require_admin)):
@@ -5446,35 +4561,3 @@ async def queue_generation(
     
     await task_queue.put(shot_id)
     return {"status": "queued", "shot_id": shot_id, "queue_position": task_queue.qsize()}
-
-@app.post("/compile")
-async def compile_final_video(params: CompileParams, _: UserRecord = Depends(require_admin)):
-    """
-    Mock endpoint representing the final ffmpeg mixing process.
-    Mixes BGM audio, voice-overs, and stacks the completed video clips.
-    """
-    logger.info(f"Starting compile task for shots {params.shotIds}")
-    
-    # Verify all referenced shots exist and are completed
-    completed_videos = []
-    for s_id in params.shotIds:
-        shot = shots_db.get(s_id)
-        if shot and shot.status == "completed" and shot.videoUrl:
-            completed_videos.append(shot.videoUrl)
-            
-    if not completed_videos:
-        raise HTTPException(
-            status_code=400, 
-            detail="Must have at least one successfully generated shot to compile."
-        )
-
-    # Return the first clip as the compiled result, simulating a successful edit
-    result_url = completed_videos[0]
-    
-    return {
-        "status": "success",
-        "video_url": result_url,
-        "bgm": params.bgm,
-        "total_duration": params.totalDuration,
-        "message": f"Compilation successful with BGM: {params.bgm}"
-    }

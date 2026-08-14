@@ -14,7 +14,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DREAMINA_HEALTHCHECK_PATH=/health/ready
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates chromium curl ffmpeg nodejs npm passwd \
+    && apt-get install -y --no-install-recommends ca-certificates chromium curl nodejs npm passwd \
     && npm install --global --omit=dev "jimeng-cli@${JIMENG_CLI_VERSION}" \
     && npm cache clean --force \
     && groupadd --gid "${APP_GID}" dreamina \
@@ -22,14 +22,18 @@ RUN apt-get update \
         --home-dir /app/runtime-home --shell /usr/sbin/nologin dreamina \
     && rm -rf /var/lib/apt/lists/*
 
+COPY patch_jimeng_cli.py /tmp/patch_jimeng_cli.py
+RUN python /tmp/patch_jimeng_cli.py /usr/local/lib/node_modules/jimeng-cli \
+    && rm /tmp/patch_jimeng_cli.py
+
 WORKDIR /app
 
 COPY requirements.txt ./
 RUN python -m pip install -r requirements.txt
 
 COPY --chown=${APP_UID}:${APP_GID} . ./
-RUN mkdir -p /app/data /app/outputs /app/runtime-home/.config /app/runtime-home/.jimeng \
-    && chown -R "${APP_UID}:${APP_GID}" /app/data /app/outputs /app/runtime-home
+RUN mkdir -p /app/data /app/logs /app/outputs /app/runtime-home/.config /app/runtime-home/.jimeng \
+    && chown -R "${APP_UID}:${APP_GID}" /app/data /app/logs /app/outputs /app/runtime-home
 
 USER ${APP_UID}:${APP_GID}
 

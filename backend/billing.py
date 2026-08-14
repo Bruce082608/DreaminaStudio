@@ -13,6 +13,7 @@ FIRST_REGISTER_BONUS_CREDITS = 15
 FIRST_TRIAL_PACKAGE_ID = "first_trial_50"
 
 SITE_CREDIT_PRICES_PER_5_SECONDS: Dict[str, int] = {
+    "seedance2.5": 130,
     "seedance2.0": 15,
     "seedance2.0fast": 10,
     "seedance2.0_vip": 70,

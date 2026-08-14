@@ -1,19 +1,5 @@
-export const durationOptions = [
-  { label: '15秒', value: 15 },
-  { label: '30秒', value: 30 },
-  { label: '45秒', value: 45 },
-  { label: '1分钟', value: 60 },
-  { label: '2分钟', value: 120 },
-  { label: '3分钟', value: 180 },
-  { label: '5分钟', value: 300 },
-  { label: '7分钟', value: 420 },
-  { label: '10分钟', value: 600 },
-];
-
-export const segmentDurationOptions = [5, 10, 15];
 export const singleClipDurationOptions = Array.from({ length: 11 }, (_, index) => index + 5);
 
-export const styleOptions = ['电影感', '写实', '动漫', '商业广告', 'MV', '纪录片'];
 export const ratioOptions = ['16:9', '9:16', '1:1'];
 
 export const jimengModelOptions = [
@@ -38,16 +24,6 @@ export const jimengModelOptions = [
     cost: '15积分 / 5秒',
   },
   {
-    value: 'seedance2.0mini',
-    label: 'Seedance 2.0 Mini',
-    shortLabel: 'Seedance 2.0 Mini',
-    pricePer5: 30,
-    priceLabel: '30积分 / 5秒',
-    speed: '最快',
-    quality: '轻量',
-    cost: '30积分 / 5秒',
-  },
-  {
     value: 'seedance2.0_vip',
     label: 'Seedance 2.0 VIP',
     shortLabel: 'Seedance 2.0 VIP',
@@ -66,6 +42,26 @@ export const jimengModelOptions = [
     speed: '快',
     quality: '高',
     cost: '45积分 / 5秒',
+  },
+  {
+    value: 'seedance2.5',
+    label: 'Seedance 2.5',
+    shortLabel: 'Seedance 2.5',
+    pricePer5: 130,
+    priceLabel: '130积分 / 5秒',
+    speed: '旗舰',
+    quality: '最高',
+    cost: '130积分 / 5秒',
+  },
+  {
+    value: 'seedance2.0mini',
+    label: 'Seedance 2.0 Mini',
+    shortLabel: 'Seedance 2.0 Mini',
+    pricePer5: 30,
+    priceLabel: '30积分 / 5秒',
+    speed: '最快',
+    quality: '轻量',
+    cost: '30积分 / 5秒',
   },
 ];
 
@@ -89,8 +85,8 @@ export const jimengCliDocs = [
   {
     title: '模型与限制',
     points: [
-      '官方 CLI 支持 seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini。',
-      '单段视频 duration 支持 4-15 秒，本网站会按目标总长拆分为多段顺序生成。',
+      '平台支持 Seedance 2.5，以及 Seedance 2.0 的普通、VIP、Fast、Fast VIP 和 Mini 通道。',
+      '单片视频 duration 支持 5-15 秒，每次提交生成一个完整视频。',
       'ratio 支持 1:1、3:4、16:9、4:3、9:16、21:9；当前创作台开放常用画幅。',
     ],
   },
@@ -99,7 +95,7 @@ export const jimengCliDocs = [
     points: [
       'multimodal2video 至少需要一个 image 或 video 输入。',
       '参考素材限制：image<=9、video<=3、audio<=3；audio 需为 2-15 秒。',
-      'seedance2.0_vip 支持 720p 或 1080p，其余模型官方帮助标注为 720p。',
+      '当前创作台统一输出 720p；Seedance 2.0 Mini 支持参考图生成。',
     ],
   },
   {

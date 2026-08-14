@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 
 
-ACTIVE_RUN_STATUSES = ("queued", "planning", "awaiting_confirmation", "generating", "assembling")
+ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
 
 
 class StateStoreError(RuntimeError):
@@ -1091,6 +1091,7 @@ class StateStore:
         user_id: str,
         statuses: Optional[Sequence[str]] = None,
         created_after: Optional[float] = None,
+        creation_mode: Optional[str] = None,
     ) -> int:
         clauses = ["user_id = ?"]
         parameters: List[Any] = [user_id]
@@ -1101,6 +1102,9 @@ class StateStore:
         if created_after is not None:
             clauses.append("created_at >= ?")
             parameters.append(float(created_after))
+        if creation_mode is not None:
+            clauses.append("json_extract(payload, '$.creationMode') = ?")
+            parameters.append(str(creation_mode))
         with self.connection() as connection:
             row = connection.execute(
                 f"SELECT COUNT(*) FROM agent_runs WHERE {' AND '.join(clauses)}",
@@ -1111,10 +1115,8 @@ class StateStore:
     def list_agent_runs_for_recovery(self) -> List[Dict[str, Any]]:
         recovery_statuses = (
             "queued",
-            "planning",
             "generating",
             "reconciling",
-            "assembling",
             "failed",
         )
         placeholders = ",".join("?" for _ in recovery_statuses)

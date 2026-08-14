@@ -19,8 +19,6 @@ import {
   FileText,
   GalleryVerticalEnd,
   ImagePlus,
-  Layers3,
-  Link2,
   Loader2,
   Lock,
   LogIn,
@@ -31,22 +29,18 @@ import {
   Plus,
   RefreshCw,
   Route,
-  Scissors,
   Settings2,
   Shield,
   ShieldCheck,
   Sparkles,
   Trash2,
-  UploadCloud,
   User,
   UserPlus,
   Users,
   WandSparkles,
   Workflow,
-  X,
   Zap,
 } from 'lucide-react';
-import CreditConsole from './components/CreditConsole';
 import AdminBillingPanel from './components/AdminBillingPanel';
 import AdminUsersPanel from './components/AdminUsersPanel';
 import JimengAccountsPanel from './components/JimengAccountsPanel';
@@ -56,13 +50,10 @@ import NotificationCenter from './components/NotificationCenter';
 import ReferenceMentionTextarea from './components/ReferenceMentionTextarea';
 import {
   calculateCreditCost,
-  durationOptions,
   getJimengModelOption,
   jimengCliDocs,
   jimengModelOptions,
   ratioOptions,
-  segmentDurationOptions,
-  styleOptions,
 } from './config/creation';
 import {
   formatNumber,
@@ -77,7 +68,12 @@ import {
   getPageFromHash,
   goTo,
 } from './config/routes';
-import { API_BASE_URL, apiBlobRequest, apiRequest } from './utils/api';
+import {
+  API_BASE_URL,
+  apiBlobRequest,
+  apiRequest,
+  apiRequestPolicies,
+} from './utils/api';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import './App.css';
 import './styles/application.css';
@@ -88,72 +84,33 @@ function BrandLogo() {
   return <img className="brand-logo-image" src="/dreamina-logo-192.png" alt="" />;
 }
 
-const agentStages = [
-  '提交创意与参考图',
-  '生成分镜剧本',
-  '查看并编辑分镜',
-  '账号池排队与生成',
-  '返回视频片段结果',
-];
-
 const agentStageLabels = {
   queued: '任务已进入队列',
-  deepseek_planning: '正在规划分镜',
-  storyboard_planning: '正在规划分镜',
-  local_planning: '正在规划分镜',
-  awaiting_confirmation: '分镜剧本等待确认',
   jimeng_dispatch: '正在提交视频生成任务',
   jimeng_queued: '视频任务正在站内排队',
   jimeng_waiting_external: '正在查询即梦官方排队',
   late_reconciliation: '已退款，正在后台回收即梦结果',
-  jimeng_generating: '即梦 CLI 正在逐段生成',
+  jimeng_generating: '即梦 CLI 正在生成视频',
   jimeng_retrying: '上游繁忙，正在自动重试',
-  assembling: '正在合成长视频',
+  result_ready: '正在整理视频结果',
   completed: '视频片段已全部返回',
   failed: '任务处理失败',
 };
 
-const agentStageIndexes = {
-  queued: 0,
-  deepseek_planning: 1,
-  storyboard_planning: 1,
-  local_planning: 1,
-  awaiting_confirmation: 2,
-  jimeng_dispatch: 3,
-  jimeng_queued: 3,
-  jimeng_waiting_external: 3,
-  late_reconciliation: 3,
-  jimeng_generating: 3,
-  jimeng_retrying: 3,
-  assembling: 4,
-  completed: 4,
-};
-
 const AGENT_POLL_INTERVAL = 1200;
 const SUBMISSION_PAUSED_MESSAGE = '开发者正在进行网站测试，暂停任务提交功能，请耐心等待或联系客服。';
-const LONG_MODE_CLOSED_MESSAGE = '长片创作台因稳定性问题暂时关闭，请使用单片创作台。';
 const REGISTRATION_CLOSED_MESSAGE = '新用户注册暂时关闭，请稍后再试或联系客服。';
 const RECHARGE_CLOSED_MESSAGE = '充值功能暂时关闭，请稍后再试或联系客服。';
 
 const runStatusLabels = {
   queued: '排队中',
-  planning: '规划中',
-  awaiting_confirmation: '待确认',
   generating: '生成中',
   reconciling: '结果回收中',
-  assembling: '合成中',
   completed: '已完成',
   failed: '失败',
 };
 
-const activeRunStatuses = new Set(['queued', 'planning', 'generating', 'reconciling', 'assembling']);
-const activeRunActionLabels = {
-  queued: '已提交，排队中',
-  planning: '正在编写分镜',
-  generating: '即梦生成中',
-  reconciling: '正在回收生成结果',
-  assembling: '正在合成长视频',
-};
+const activeRunStatuses = new Set(['queued', 'generating', 'reconciling']);
 const AUTH_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REFERENCE_IMAGE_ACCEPT = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.jpe,.jfif,.png,.webp';
 const REFERENCE_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/x-png', 'image/webp']);
@@ -178,39 +135,6 @@ function formatGenerationError(error, refunded = false) {
   }
   const reason = message.match(/"fail_reason"\s*:\s*"([^"]+)"/i)?.[1];
   return reason ? `即梦生成失败：${reason}` : message;
-}
-
-function getVideoDownloadUrl(videoUrl) {
-  if (!videoUrl) return '';
-
-  try {
-    const parsed = new URL(videoUrl, window.location.origin);
-    if (/\/(?:api\/)?outputs\//.test(parsed.pathname)) {
-      parsed.searchParams.set('download', 'true');
-    }
-    return parsed.origin === window.location.origin
-      ? `${parsed.pathname}${parsed.search}${parsed.hash}`
-      : parsed.toString();
-  } catch {
-    return videoUrl;
-  }
-}
-
-function getSceneDownloadName(runId, scene) {
-  const sceneNumber = String(scene?.number || 'clip').replace(/[^\w-]+/g, '-');
-  return `${runId || 'video'}-scene-${sceneNumber}.mp4`;
-}
-
-function StatusPill({ status }) {
-  const statusMap = {
-    done: '已完成',
-    active: '生成中',
-    queued: '等待中',
-    locked: '待提交',
-    failed: '失败',
-  };
-
-  return <span className={`status-pill ${status}`}>{statusMap[status]}</span>;
 }
 
 function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
@@ -386,7 +310,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
           </div>
           <h1>{isRegister ? '加入 Dreamina Studio 创作台' : '欢迎回到创作中枢'}</h1>
           <p>
-            登录后即可进入 AI 长视频创作台。新用户注册赠送 15 积分，可用于提交真实视频生成任务。
+            登录后即可进入 AI 单片视频创作台。新用户注册赠送 15 积分，可用于提交真实视频生成任务。
           </p>
           <div className="auth-proof-grid">
             <div>
@@ -596,9 +520,6 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   const [jimengPoolMessage, setJimengPoolMessage] = useState('');
   const [jimengPoolError, setJimengPoolError] = useState('');
   const [agentForm, setAgentForm] = useState({
-    deepseekBaseUrl: 'https://api.deepseek.com',
-    deepseekModel: 'deepseek-v4-flash',
-    deepseekApiKey: '',
     jimengMode: 'cli',
     jimengApiUrl: '',
     jimengModel: 'seedance2.0fast',
@@ -677,9 +598,6 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
           setAgentRuns(nextAgentRuns);
           setSubmissionControl(nextSubmissionControl);
           setAgentForm({
-            deepseekBaseUrl: nextConfig.deepseekBaseUrl,
-            deepseekModel: nextConfig.deepseekModel,
-            deepseekApiKey: '',
             jimengMode: nextConfig.jimengMode,
             jimengApiUrl: nextConfig.jimengApiUrl || '',
             jimengModel: nextConfig.jimengModel,
@@ -849,12 +767,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
       setAgentConfig(savedConfig);
       setAgentStatus(nextAgentStatus);
       setJimengPool(nextJimengPool);
-      setAgentForm((current) => ({ ...current, deepseekApiKey: '' }));
-      setAgentMessage(
-        savedConfig.deepseekApiKeySet
-          ? 'DeepSeek API Key 验证成功，配置已保存'
-          : '服务配置已保存',
-      );
+      setAgentMessage('服务配置已保存');
     } catch (requestError) {
       setAgentMessage('');
       setAgentConfigError(requestError.message);
@@ -916,8 +829,6 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
       setSubmissionControl(nextSubmissionControl);
       setAgentForm((current) => ({
         ...current,
-        deepseekBaseUrl: nextConfig.deepseekBaseUrl,
-        deepseekModel: nextConfig.deepseekModel,
         jimengMode: nextConfig.jimengMode,
         jimengApiUrl: nextConfig.jimengApiUrl || '',
         jimengModel: nextConfig.jimengModel,
@@ -1190,7 +1101,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     { label: '注册用户', value: stats?.totalUsers ?? '-', icon: Users },
     { label: '活跃账号', value: stats?.activeUsers ?? '-', icon: BadgeCheck },
     { label: '7 日登录', value: stats?.recentLogins ?? '-', icon: CalendarClock },
-    { label: '分镜任务', value: stats?.generatedShots ?? '-', icon: Clapperboard },
+    { label: '视频任务', value: stats?.generatedShots ?? '-', icon: Clapperboard },
     { label: '创作任务', value: stats?.agentRuns ?? '-', icon: Bot },
     { label: '用户积分', value: formatNumber(stats?.userCreditBalance ?? 0), icon: Coins },
     { label: '充值收入', value: `${formatNumber(stats?.rechargeRevenueCny ?? 0)}元`, icon: CreditCard },
@@ -1201,9 +1112,9 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
 
   const adminInsights = [
     {
-      label: '分镜服务状态',
-      value: agentConfig?.deepseekApiKeySet ? '已接入' : '待配置',
-      text: agentConfig?.deepseekApiKeySet ? '分镜服务密钥已保存，可直接处理创作任务。' : '配置 API Key 后可开启真实创作流程。',
+      label: '生成服务状态',
+      value: agentConfig?.jimengCliAvailable ? '已接入' : '不可用',
+      text: agentConfig?.jimengCliAvailable ? '即梦 CLI 已内置，可处理单片创作任务。' : '请检查后端镜像中的即梦 CLI。',
       icon: ShieldCheck,
     },
     {
@@ -1230,7 +1141,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     { id: 'overview', label: '运营概览', icon: BarChart3, description: '用户、创作任务与服务状态' },
     { id: 'billing', label: '积分与充值', icon: CreditCard, description: '充值审核、流水与管理员加分' },
     { id: 'tasks', label: '任务管理', icon: Workflow, description: '提交记录、内容与全站提交权限' },
-    { id: 'agent', label: '服务配置', icon: Bot, description: '分镜服务、即梦模式与最近运行' },
+    { id: 'agent', label: '服务配置', icon: Bot, description: '即梦模式、默认模型与最近运行' },
     { id: 'jimeng', label: '即梦账号', icon: Clapperboard, description: '会员、积分与调用明细' },
     { id: 'jimengDocs', label: 'CLI 文档', icon: FileText, description: '官方命令要点与注意事项' },
     { id: 'users', label: '用户管理', icon: Users, description: '账号、角色与登录状态' },
@@ -1385,7 +1296,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                     <p>
                       {submissionControl?.paused
                         ? submissionControl.message
-                        : '关闭后，普通用户的新任务与首次分镜确认将暂停，管理员仍可继续测试。'}
+                        : '关闭后，普通用户的新任务提交将暂停，管理员仍可继续测试。'}
                     </p>
                   </div>
                 </div>
@@ -1463,7 +1374,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                     const runUser = usersById.get(run.userId);
                     const statusTone = run.status === 'failed'
                       ? 'failed'
-                      : run.status === 'completed' ? 'done' : run.status === 'awaiting_confirmation' ? 'queued' : 'active';
+                      : run.status === 'completed' ? 'done' : 'active';
                     return (
                       <article className="admin-task-card" key={run.id}>
                         <div className="admin-task-card-head">
@@ -1482,10 +1393,10 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                         </div>
 
                         <div className="admin-task-meta">
-                          <span>{run.creationMode === 'single' ? '单片创作' : '长片创作'}</span>
+                          <span>单片创作</span>
                           <span>{formatProjectDuration(run.duration)}</span>
                           <span>{getJimengModelOption(run.jimengModel).shortLabel}</span>
-                          <span>{run.scenes?.length || 0} 个分镜</span>
+                          <span>{run.imageIds?.length || 0} 张参考图</span>
                           <span title={run.id}>ID {run.id}</span>
                         </div>
 
@@ -1501,7 +1412,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                           <div className="admin-task-detail-grid">
                             <div>
                               <strong>创作参数</strong>
-                              <p>风格：{run.style} · 画幅：{run.ratio} · 单段时长：{run.segmentDuration} 秒</p>
+                              <p>画幅：{run.ratio} · 时长：{run.duration} 秒</p>
                             </div>
                             <div>
                               <strong>参考图片与名称</strong>
@@ -1516,7 +1427,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                           </div>
                           {(run.scenes || []).length ? (
                             <div className="admin-task-scenes">
-                              <strong>已确认 / 已执行分镜</strong>
+                              <strong>生成提示词</strong>
                               {run.scenes.map((scene) => (
                                 <div key={scene.id}>
                                   <span>{scene.number} · {scene.title} · {scene.duration} 秒</span>
@@ -1542,52 +1453,11 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                   <Bot size={18} />
                   服务配置
                 </span>
-                <small>
-                  {agentConfig?.deepseekApiKeySet ? '分镜服务已配置' : '等待配置分镜服务 API Key'}
-                </small>
+                <small>即梦视频生成服务</small>
               </div>
 
               <div className="agent-console-grid">
                 <form className="agent-config-form" onSubmit={handleAgentConfigSubmit}>
-                <label className="auth-field">
-                  <span>分镜服务 Base URL</span>
-                  <div>
-                    <Link2 size={17} />
-                    <input
-                      type="password"
-                      value={agentForm.deepseekBaseUrl}
-                      onChange={(event) => updateAgentForm('deepseekBaseUrl', event.target.value)}
-                      placeholder="留空则保持当前服务地址"
-                    />
-                  </div>
-                </label>
-
-                <label className="auth-field">
-                  <span>分镜服务模型</span>
-                  <div>
-                    <Bot size={17} />
-                    <input
-                      type="password"
-                      value={agentForm.deepseekModel}
-                      onChange={(event) => updateAgentForm('deepseekModel', event.target.value)}
-                      placeholder="留空则保持当前模型"
-                    />
-                  </div>
-                </label>
-
-                <label className="auth-field">
-                  <span>分镜服务 API Key</span>
-                  <div>
-                    <Lock size={17} />
-                    <input
-                      type="password"
-                      value={agentForm.deepseekApiKey}
-                      onChange={(event) => updateAgentForm('deepseekApiKey', event.target.value)}
-                      placeholder={agentConfig?.deepseekApiKeySet ? '留空则保持当前密钥' : '请输入管理员 API Key'}
-                    />
-                  </div>
-                </label>
-
                 <label className="auth-field">
                   <span>即梦接入模式</span>
                   <div>
@@ -1644,11 +1514,6 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
 
               <div className="agent-status-panel">
                 <div className="agent-status-grid">
-                  <div className="agent-status-card">
-                    <span>分镜服务</span>
-                    <strong>{agentStatus?.config?.deepseekApiKeySet ? '已配置' : '待配置'}</strong>
-                    <small>{agentStatus?.config?.deepseekApiKeySet ? 'API Key 已保存' : '未配置 API Key'}</small>
-                  </div>
                   <div className="agent-status-card">
                     <span>即梦 CLI</span>
                     <strong>{agentStatus?.config?.jimengCliAvailable ? '已内置' : '不可用'}</strong>
@@ -1885,7 +1750,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                     服务模式
                   </span>
                   <strong>{agentConfig?.jimengMode || agentForm.jimengMode}</strong>
-                  <p>可在服务配置里调整即梦接入模式、默认视频模型与分镜服务参数。</p>
+                  <p>可在服务配置里调整即梦接入模式、默认视频模型与区域。</p>
                 </article>
               </div>
               <div className="admin-system-actions">
@@ -1906,43 +1771,9 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   );
 }
 
-function getSceneDurations(duration, segmentDuration) {
-  const count = Math.ceil(duration / segmentDuration);
-  const durations = Array.from({ length: count }, () => segmentDuration);
-  durations[durations.length - 1] = duration - segmentDuration * (count - 1);
-
-  if (durations.length > 1 && durations[durations.length - 1] < 4) {
-    const combined = durations[durations.length - 2] + durations[durations.length - 1];
-    durations[durations.length - 2] = Math.floor(combined / 2);
-    durations[durations.length - 1] = combined - durations[durations.length - 2];
-  }
-  return durations;
-}
-
-function createScenes(duration, idea, style, segmentDuration = 10, projectId = 'draft') {
-  let start = 0;
-  return getSceneDurations(duration, segmentDuration).map((sceneDuration, index) => {
-    const end = start + sceneDuration;
-    const status = 'locked';
-    const scene = {
-      id: `${projectId}-scene-${index + 1}`,
-      number: String(index + 1).padStart(2, '0'),
-      time: `${formatTime(start)} - ${formatTime(end)}`,
-      title: `分镜 ${String(index + 1).padStart(2, '0')}`,
-      status,
-      progress: 0,
-      prompt: `${style}，延续同一角色、场景光线和镜头语言：${idea}`,
-      duration: sceneDuration,
-    };
-    start = end;
-    return scene;
-  });
-}
-
-function formatTime(seconds) {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
+function createSubmissionIdempotencyKey() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  return `agent-${new Date().getTime()}-${String(Math.random()).slice(2)}`;
 }
 
 function formatQueueNumber(value) {
@@ -2077,7 +1908,6 @@ function LiveQueueStatus({ queue }) {
   const isUpstreamOfficialQueue = queue.source === 'jimeng_cli_upstream'
     || queue.phase === 'jimeng_official_upstream';
   const isOfficialQueue = isOfficialQueueInfo(queue);
-  const isStoryboardQueue = queue.phase === 'storyboard_planning';
   const hasPosition = Number.isInteger(queue.position) && queue.position > 0;
   const hasStudioUserCount = !isOfficialQueue && Number.isInteger(queue.usersAhead) && queue.usersAhead >= 0;
   const hasEta = Number.isFinite(queue.estimatedWaitSeconds) && queue.estimatedWaitSeconds >= 0;
@@ -2085,7 +1915,7 @@ function LiveQueueStatus({ queue }) {
     ? '前序任务 · 即梦官方排队'
     : isOfficialQueue
     ? '即梦官方排队'
-    : isStoryboardQueue ? '分镜规划队列' : '站内视频调度';
+    : '站内视频调度';
   const statusLabel = isUpstreamOfficialQueue
     ? '等待前序任务'
     : isOfficialQueue
@@ -2149,49 +1979,12 @@ function LiveQueueStatus({ queue }) {
         {!isOfficialQueue && hasPosition ? (
           <span>站内任务位次 {formatQueueNumber(queue.position)}/{formatQueueNumber(queue.total)}</span>
         ) : null}
-        {isOfficialQueue && queue.furthestTasksAhead > queue.tasksAhead ? (
-          <span>各分镜最多前方 {formatQueueNumber(queue.furthestTasksAhead)} 个任务</span>
-        ) : null}
         {!isOfficialQueue && Number.isInteger(queue.concurrency) ? (
           <span>{formatQueueNumber(queue.concurrency)} 路并发</span>
         ) : null}
-        {!isStoryboardQueue && runPending > 0 ? <span>本任务 {formatQueueNumber(runPending)} 段待调度</span> : null}
-        {!isStoryboardQueue && queue.runActive > 0 ? <span>{formatQueueNumber(queue.runActive)} 段生成中</span> : null}
+        {runPending > 0 ? <span>本任务等待调度</span> : null}
+        {queue.runActive > 0 ? <span>视频生成中</span> : null}
       </div>
-    </div>
-  );
-}
-
-function getProjectCreationMode(project) {
-  return project?.creationMode === 'single' ? 'single' : 'long';
-}
-
-function WorkspaceModeSwitch({
-  longModeEnabled,
-  longModeMessage,
-  mode,
-  onChange,
-}) {
-  return (
-    <div className="workspace-mode-switch" aria-label="创作台类型">
-      <button
-        className={mode === 'single' ? 'selected' : ''}
-        onClick={() => onChange('single')}
-        type="button"
-      >
-        <Play size={14} />
-        单片创作台
-      </button>
-      <button
-        className={mode === 'long' ? 'selected' : ''}
-        disabled={!longModeEnabled}
-        onClick={() => onChange('long')}
-        title={!longModeEnabled ? longModeMessage : undefined}
-        type="button"
-      >
-        {longModeEnabled ? <Clapperboard size={14} /> : <Lock size={14} />}
-        {longModeEnabled ? '长片创作台' : '长片创作台（暂时关闭）'}
-      </button>
     </div>
   );
 }
@@ -2207,7 +2000,7 @@ function SingleDropdownVisual({ type, option }) {
 
   return (
     <span className={`single-dropdown-option-visual ${type}`} aria-hidden="true">
-      {type === 'model' ? <Zap size={15} /> : <Sparkles size={15} />}
+      <Zap size={15} />
     </span>
   );
 }
@@ -2477,33 +2270,22 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
   const timers = useRef([]);
   const pollFailureRef = useRef({ runId: '', attempts: 0 });
   const imageUrls = useRef(new Set());
-  const scenesRef = useRef([]);
-  const restoreRunRef = useRef(null);
   const restoreDraftRequestRef = useRef(0);
   const submissionAttemptRef = useRef({ signature: '', key: '' });
-  const [workspaceMode, setWorkspaceMode] = useState('single');
   const [idea, setIdea] = useState('');
   const [duration, setDuration] = useState(5);
-  const [segmentDuration, setSegmentDuration] = useState(5);
-  const [style, setStyle] = useState('电影感');
   const [ratio, setRatio] = useState('16:9');
   const [jimengModel, setJimengModel] = useState('seedance2.0fast');
   const [images, setImages] = useState([]);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [stageIndex, setStageIndex] = useState(0);
   const [progress, setProgress] = useState(0);
-  const [scenes, setScenes] = useState([]);
   const [projects, setProjects] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
-  const [candidates, setCandidates] = useState([]);
-  const [selectedCandidateId, setSelectedCandidateId] = useState('');
   const [activeRunId, setActiveRunId] = useState('');
-  const [isConfirming, setIsConfirming] = useState(false);
   const [apiStatus, setApiStatus] = useState('正在连接创作服务...');
   const [apiError, setApiError] = useState('');
   const [finalVideoUrl, setFinalVideoUrl] = useState('');
-  const [previewScene, setPreviewScene] = useState(null);
   const [runStatus, setRunStatus] = useState('idle');
   const [queueInfo, setQueueInfo] = useState(null);
   const [officialQueueInfo, setOfficialQueueInfo] = useState(null);
@@ -2513,42 +2295,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
   const [submissionControl, setSubmissionControl] = useState(null);
   const [restoringProjectId, setRestoringProjectId] = useState('');
 
-  scenesRef.current = scenes;
-
-  const selectedDuration = useMemo(
-    () => durationOptions.find((item) => item.value === duration),
-    [duration],
-  );
-  const selectedDurationIndex = Math.max(
-    durationOptions.findIndex((item) => item.value === duration),
-    0,
-  );
-  const selectedJimengModel = getJimengModelOption(jimengModel);
-  const isSingleMode = workspaceMode === 'single';
   const estimatedCreditCost = useMemo(
     () => calculateCreditCost(jimengModel, [duration]),
     [jimengModel, duration],
   );
 
-  const completeCount = scenes.filter((scene) => scene.status === 'done').length;
-  const runLocked = isGenerating || isConfirming || runStatus === 'awaiting_confirmation';
-  const controlsLocked = isGenerating || isConfirming;
-  const isStoryboardReview = runStatus === 'awaiting_confirmation' && candidates.length > 0;
-  const storyboardTotalDuration = scenes.reduce((sum, scene) => sum + Number(scene.duration || 0), 0);
-  const storyboardDurationValid = storyboardTotalDuration === duration;
-  const storyboardPromptsValid = scenes.every(
-    (scene) => scene.title.trim().length > 0 && scene.prompt.trim().length >= 10 && Number(scene.duration) >= 4,
-  );
-  const storyboardCreditCost = useMemo(
-    () => calculateCreditCost(jimengModel, scenes.map((scene) => scene.duration)),
-    [jimengModel, scenes],
-  );
-  const activeCreditCost = isStoryboardReview ? storyboardCreditCost : estimatedCreditCost;
+  const runLocked = isGenerating;
   const creditBalance = billing?.balance ?? auth?.user?.creditBalance ?? 0;
-  const hasEnoughCredits = creditBalance >= activeCreditCost;
+  const hasEnoughCredits = creditBalance >= estimatedCreditCost;
   const submissionPaused = Boolean(submissionControl?.paused && auth?.user?.role !== 'admin');
-  const longModeEnabled = submissionControl?.longModeEnabled !== false;
-  const longModeMessage = submissionControl?.longModeMessage || LONG_MODE_CLOSED_MESSAGE;
   const activeProject = useMemo(
     () => projects.find((project) => project.id === activeRunId) || null,
     [activeRunId, projects],
@@ -2557,23 +2312,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     (scene) => scene.status === 'failed' && scene.error,
   )?.error;
   const singleProjects = useMemo(
-    () => projects.filter((project) => getProjectCreationMode(project) === 'single'),
+    () => projects.filter((project) => project.creationMode === 'single'),
     [projects],
   );
-  const longProjects = useMemo(
-    () => projects.filter((project) => getProjectCreationMode(project) === 'long'),
-    [projects],
-  );
-
-  useEffect(() => {
-    if (!previewScene) return undefined;
-
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setPreviewScene(null);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [previewScene]);
 
   useEffect(() => {
     const activeImageUrls = imageUrls.current;
@@ -2627,16 +2368,17 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
 
   useEffect(() => {
     let isMounted = true;
-    setHistoryLoading(true);
-    setHistoryError('');
 
-    apiRequest('/agent/runs?limit=100', { authToken: auth?.token })
+    apiRequest('/agent/runs?limit=100', {
+      authToken: auth?.token,
+      requestPolicy: apiRequestPolicies.agentRunStatus,
+    })
       .then((runs) => {
         if (!isMounted) return;
-        const nextProjects = Array.isArray(runs) ? runs : [];
+        const nextProjects = Array.isArray(runs)
+          ? runs.filter((run) => run.creationMode === 'single')
+          : [];
         setProjects(nextProjects);
-        const resumableRun = nextProjects.find((run) => activeRunStatuses.has(run.status));
-        if (resumableRun) restoreRunRef.current?.(resumableRun);
       })
       .catch((error) => {
         if (isMounted) setHistoryError(error.message);
@@ -2649,39 +2391,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       isMounted = false;
     };
   }, [auth?.token]);
-
-  useEffect(() => {
-    if (workspaceMode !== 'long') return;
-    if (Math.ceil(duration / segmentDuration) > 40) {
-      setSegmentDuration(15);
-    }
-  }, [duration, segmentDuration, workspaceMode]);
-
-  useEffect(() => {
-    if (longModeEnabled || workspaceMode !== 'long' || runStatus !== 'idle') return;
-    setWorkspaceMode('single');
-    setDuration(5);
-    setSegmentDuration(5);
-    scenesRef.current = [];
-    setScenes([]);
-    setApiError(longModeMessage);
-  }, [longModeEnabled, longModeMessage, runStatus, workspaceMode]);
-
-  useEffect(() => {
-    if (runStatus !== 'idle') return;
-
-    if (workspaceMode === 'single') {
-      scenesRef.current = [];
-      setScenes([]);
-      return;
-    }
-
-    const draftScenes = idea.trim()
-      ? createScenes(duration, idea, style, segmentDuration)
-      : [];
-    scenesRef.current = draftScenes;
-    setScenes(draftScenes);
-  }, [duration, idea, style, segmentDuration, runStatus, workspaceMode]);
 
   function clearTaskTimers() {
     timers.current.forEach((timer) => clearTimeout(timer));
@@ -2697,31 +2406,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
   }
 
   function syncAgentRun(latestRun) {
-    let syncedScenes = latestRun.scenes.length > 0
-      ? latestRun.scenes.map((scene) => ({
-          ...scene,
-          status: scene.status === 'completed'
-            ? 'done'
-            : scene.status === 'generating'
-              ? 'active'
-              : scene.status === 'failed'
-                ? 'failed'
-                : 'queued',
-        }))
-      : [];
-
-    if (latestRun.status === 'awaiting_confirmation' && latestRun.candidates?.length > 0) {
-      const firstCandidate = latestRun.candidates[0];
-      setCandidates(latestRun.candidates);
-      setSelectedCandidateId(firstCandidate.id);
-      syncedScenes = firstCandidate.scenes.map((scene) => ({ ...scene, status: 'locked', progress: 0 }));
-    }
-
-    scenesRef.current = syncedScenes;
-    setScenes(syncedScenes);
     setProgress(latestRun.progress ?? 0);
     setRunStatus(latestRun.status);
-    setStageIndex(agentStageIndexes[latestRun.stage] ?? 0);
     setApiStatus(`任务状态：${agentStageLabels[latestRun.stage] || latestRun.stage}`);
     const reportedQueue = latestRun.queue || null;
     const reportedQueueIsOfficial = reportedQueue?.source === 'jimeng_cli'
@@ -2746,13 +2432,14 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       setApiError('');
     }
 
-    return ['awaiting_confirmation', 'completed', 'failed'].includes(latestRun.status);
+    return ['completed', 'failed'].includes(latestRun.status);
   }
 
   async function pollAgentRun(runId) {
     try {
       const latestRun = await apiRequest(`/agent/runs/${encodeURIComponent(runId)}`, {
         authToken: auth?.token,
+        requestPolicy: apiRequestPolicies.agentRunStatus,
       });
       pollFailureRef.current = { runId, attempts: 0 };
       const isFinished = syncAgentRun(latestRun);
@@ -2836,7 +2523,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
         return;
       }
 
-      const projectMode = getProjectCreationMode(project);
       clearTaskTimers();
       images.forEach((image) => {
         URL.revokeObjectURL(image.url);
@@ -2844,31 +2530,21 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       });
       restoredImages.forEach((image) => imageUrls.current.add(image.url));
       submissionAttemptRef.current = { signature: '', key: '' };
-      scenesRef.current = [];
 
-      setWorkspaceMode(projectMode);
       setIdea(project.idea || '');
-      setDuration(project.duration || (projectMode === 'single' ? 5 : 180));
-      setSegmentDuration(project.segmentDuration || (projectMode === 'single' ? project.duration || 5 : 15));
-      setStyle(project.style || '电影感');
+      setDuration(project.duration || 5);
       setRatio(project.ratio || '16:9');
       setJimengModel(project.jimengModel || 'seedance2.0fast');
       setImages(restoredImages);
-      setScenes([]);
-      setCandidates([]);
-      setSelectedCandidateId('');
       setActiveRunId('');
       setIsGenerating(false);
-      setIsConfirming(false);
-      setStageIndex(0);
       setProgress(0);
       setFinalVideoUrl('');
-      setPreviewScene(null);
       setRunStatus('idle');
       setQueueInfo(null);
       setOfficialQueueInfo(null);
       setUpstreamOfficialQueueInfo(null);
-      setApiStatus(`已从历史任务恢复为${projectMode === 'single' ? '单片' : '长片'}可编辑草稿`);
+      setApiStatus('已从历史任务恢复为可编辑草稿');
       requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
     } catch (error) {
       if (restoreDraftRequestRef.current === requestId) {
@@ -2880,7 +2556,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
   }
 
   function openProject(project) {
-    const projectMode = getProjectCreationMode(project);
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
@@ -2889,19 +2564,13 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       imageUrls.current.delete(image.url);
     });
     setImages([]);
-    setWorkspaceMode(projectMode);
     setIdea(project.idea || '');
-    setDuration(project.duration || (projectMode === 'single' ? 5 : 180));
-    setSegmentDuration(project.segmentDuration || (projectMode === 'single' ? project.duration || 5 : 15));
-    setStyle(project.style || '电影感');
+    setDuration(project.duration || 5);
     setRatio(project.ratio || '16:9');
     setJimengModel(project.jimengModel || 'seedance2.0fast');
-    setCandidates([]);
-    setSelectedCandidateId('');
     setActiveRunId(project.id);
     setApiError('');
     setFinalVideoUrl('');
-    setPreviewScene(null);
 
     const finished = syncAgentRun(project);
     const shouldPoll = activeRunStatuses.has(project.status);
@@ -2910,8 +2579,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       timers.current = [setTimeout(() => pollAgentRun(project.id), 400)];
     }
   }
-
-  restoreRunRef.current = openProject;
 
   function handleImageUpload(event) {
     const files = Array.from(event.target.files || []);
@@ -2963,17 +2630,13 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     });
   }
 
-  async function handleSubmit({ regenerate = false } = {}) {
-    if ((!regenerate && runLocked) || isGenerating || isConfirming || !idea.trim()) return;
-    if (!isSingleMode && !longModeEnabled) {
-      setApiError(longModeMessage);
-      return;
-    }
+  async function handleSubmit() {
+    if (runLocked || !idea.trim()) return;
     if (submissionPaused) {
       setApiError(submissionControl?.message || SUBMISSION_PAUSED_MESSAGE);
       return;
     }
-    if (isSingleMode && !hasEnoughCredits) {
+    if (!hasEnoughCredits) {
       setApiError(`积分不足，本次预计需要 ${estimatedCreditCost} 积分，当前余额 ${creditBalance} 积分。`);
       return;
     }
@@ -2990,33 +2653,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
 
     clearTaskTimers();
 
-    const placeholderScenes = isSingleMode
-      ? [{
-          id: `pending-${Date.now()}-scene-1`,
-          number: '01',
-          time: `0:00 - ${formatTime(duration)}`,
-          title: '单片视频',
-          prompt: idea.trim(),
-          duration,
-          status: 'queued',
-          progress: 0,
-        }]
-      : createScenes(
-          duration,
-          idea,
-          style,
-          segmentDuration,
-          `pending-${Date.now()}`,
-        ).map((scene) => ({
-          ...scene,
-          status: 'queued',
-          progress: 0,
-        }));
-
-    scenesRef.current = placeholderScenes;
-    setScenes(placeholderScenes);
     setIsGenerating(true);
-    setStageIndex(0);
     setProgress(6);
     setRunStatus('queued');
     setQueueInfo(null);
@@ -3024,8 +2661,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     setUpstreamOfficialQueueInfo(null);
     setApiError('');
     setFinalVideoUrl('');
-    setCandidates([]);
-    setSelectedCandidateId('');
 
     try {
       const uploadedImages = await Promise.all(images.map(async (image) => {
@@ -3036,26 +2671,27 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
           method: 'POST',
           authToken: auth?.token,
           body: formData,
+          requestPolicy: {
+            ...apiRequestPolicies.uploadAgentReference,
+            requestLabel: `上传参考图「${image.name}」`,
+          },
         });
         return { ...image, uploadId: uploaded.id };
       }));
       setImages(uploadedImages);
 
       const submissionSignature = JSON.stringify({
-        creationMode: workspaceMode,
         idea: idea.trim(),
         duration,
-        segmentDuration,
-        style,
         ratio,
         jimengModel,
         imageIds: uploadedImages.map((image) => image.uploadId),
         imageRoles: uploadedImages.map((image) => image.roleName.trim()),
       });
-      if (regenerate || submissionAttemptRef.current.signature !== submissionSignature) {
+      if (submissionAttemptRef.current.signature !== submissionSignature) {
         submissionAttemptRef.current = {
           signature: submissionSignature,
-          key: globalThis.crypto?.randomUUID?.() || `agent-${Date.now()}-${Math.random()}`,
+          key: createSubmissionIdempotencyKey(),
         };
       }
 
@@ -3063,12 +2699,11 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
         method: 'POST',
         authToken: auth?.token,
         headers: { 'Idempotency-Key': submissionAttemptRef.current.key },
+        requestPolicy: apiRequestPolicies.createAgentRun,
         body: JSON.stringify({
-          creationMode: workspaceMode,
+          creationMode: 'single',
           idea,
           duration,
-          segmentDuration: isSingleMode ? duration : segmentDuration,
-          style,
           ratio,
           jimengModel,
           imageNames: uploadedImages.map((image) => image.name),
@@ -3080,111 +2715,24 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       setActiveRunId(agentRun.id);
       setApiStatus(`任务已创建：${agentRun.id}`);
       syncAgentRun(agentRun);
-      if (isSingleMode) {
-        try {
-          await refreshBilling();
-        } catch (billingRefreshError) {
-          setBillingError(billingRefreshError.message);
-        }
+      try {
+        await refreshBilling();
+      } catch (billingRefreshError) {
+        setBillingError(billingRefreshError.message);
       }
       timers.current = [setTimeout(() => pollAgentRun(agentRun.id), 400)];
     } catch (error) {
       clearTaskTimers();
       setApiError(error.message);
       if (error.message === SUBMISSION_PAUSED_MESSAGE) {
-        setSubmissionControl({ paused: true, message: error.message, updatedAt: Date.now() / 1000 });
+        setSubmissionControl({ paused: true, message: error.message });
       }
       setRunStatus('failed');
       setIsGenerating(false);
-      setScenes(placeholderScenes.map((scene) => ({ ...scene, status: 'failed', error: error.message })));
     }
   }
 
-  function handleRegenerateStoryboard() {
-    handleSubmit({ regenerate: true });
-  }
-
-  function updateDraftScene(index, field, value) {
-    const nextValue = field === 'duration' ? Number(value) : value;
-    const nextScenes = scenesRef.current.map((scene, sceneIndex) => (
-      sceneIndex === index ? { ...scene, [field]: nextValue } : scene
-    ));
-
-    scenesRef.current = nextScenes;
-    setScenes(nextScenes);
-    setCandidates((currentCandidates) => currentCandidates.map((candidate) => (
-      candidate.id === selectedCandidateId
-        ? { ...candidate, scenes: nextScenes }
-        : candidate
-    )));
-  }
-
-  async function handleConfirmStoryboard() {
-    if (!activeRunId || !selectedCandidateId || isConfirming || !storyboardDurationValid) return;
-    if (!longModeEnabled) {
-      setApiError(longModeMessage);
-      return;
-    }
-    if (submissionPaused) {
-      setApiError(submissionControl?.message || SUBMISSION_PAUSED_MESSAGE);
-      return;
-    }
-    if (!hasEnoughCredits) {
-      setApiError(`积分不足，本次预计需要 ${storyboardCreditCost} 积分，当前余额 ${creditBalance} 积分。`);
-      return;
-    }
-    setIsConfirming(true);
-    setIsGenerating(true);
-    setApiError('');
-
-    try {
-      const confirmedRun = await apiRequest(
-        `/agent/runs/${encodeURIComponent(activeRunId)}/confirm`,
-        {
-          method: 'POST',
-          authToken: auth?.token,
-          body: JSON.stringify({
-            candidateId: selectedCandidateId,
-            scenes: scenes.map((scene) => ({
-              title: scene.title,
-              prompt: scene.prompt,
-              duration: scene.duration,
-            })),
-          }),
-        },
-      );
-      syncAgentRun(confirmedRun);
-      timers.current = [setTimeout(() => pollAgentRun(confirmedRun.id), 400)];
-      refreshBilling().catch((billingRefreshError) => {
-        setBillingError(billingRefreshError.message);
-      });
-    } catch (error) {
-      setApiError(error.message);
-      if (error.message === SUBMISSION_PAUSED_MESSAGE) {
-        setSubmissionControl({ paused: true, message: error.message, updatedAt: Date.now() / 1000 });
-      }
-      setRunStatus('awaiting_confirmation');
-      setIsGenerating(false);
-    } finally {
-      setIsConfirming(false);
-    }
-  }
-
-  function handleDownloadStoryboard() {
-    if (scenes.length === 0) return;
-    const content = scenes.map((scene) => (
-      `${scene.number}  ${scene.time}\n${scene.title}\n${scene.prompt}`
-    )).join('\n\n');
-    const downloadUrl = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = downloadUrl;
-    link.download = `storyboard-${activeRunId || 'draft'}.txt`;
-    link.click();
-    URL.revokeObjectURL(downloadUrl);
-  }
-
-  function resetWorkspace(modeOverride) {
-    const nextMode = ['single', 'long'].includes(modeOverride) ? modeOverride : workspaceMode;
+  function resetWorkspace() {
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
@@ -3193,40 +2741,21 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       URL.revokeObjectURL(image.url);
       imageUrls.current.delete(image.url);
     });
-    scenesRef.current = [];
-    setWorkspaceMode(nextMode);
     setIdea('');
-    setDuration(nextMode === 'single' ? 5 : 180);
-    setSegmentDuration(nextMode === 'single' ? 5 : 15);
-    setStyle('电影感');
+    setDuration(5);
     setRatio('16:9');
     setJimengModel('seedance2.0fast');
     setImages([]);
-    setScenes([]);
-    setCandidates([]);
-    setSelectedCandidateId('');
     setActiveRunId('');
     setIsGenerating(false);
-    setIsConfirming(false);
-    setStageIndex(0);
     setProgress(0);
     setApiError('');
     setFinalVideoUrl('');
-    setPreviewScene(null);
     setRunStatus('idle');
     setQueueInfo(null);
     setOfficialQueueInfo(null);
     setUpstreamOfficialQueueInfo(null);
     setApiStatus('创作服务已连接');
-  }
-
-  function switchWorkspaceMode(nextMode) {
-    if (nextMode === workspaceMode) return;
-    if (nextMode === 'long' && !longModeEnabled) {
-      setApiError(longModeMessage);
-      return;
-    }
-    resetWorkspace(nextMode);
   }
 
   return (
@@ -3239,12 +2768,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
             <small>AI VIDEO WORKSPACE</small>
           </span>
         </div>
-        <WorkspaceModeSwitch
-          longModeEnabled={longModeEnabled}
-          longModeMessage={longModeMessage}
-          mode={workspaceMode}
-          onChange={switchWorkspaceMode}
-        />
         <div className="header-actions">
           <NotificationCenter
             auth={auth}
@@ -3260,17 +2783,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                   updatedAt: notification.createdAt,
                 }));
                 setApiError(notification.message || SUBMISSION_PAUSED_MESSAGE);
-              }
-              if (notification.type === 'long_mode_closed') {
-                setSubmissionControl((current) => ({
-                  ...current,
-                  longModeEnabled: false,
-                  longModeMessage: notification.message || LONG_MODE_CLOSED_MESSAGE,
-                  longModeUpdatedAt: notification.createdAt,
-                }));
-                if (workspaceMode === 'long') {
-                  setApiError(notification.message || LONG_MODE_CLOSED_MESSAGE);
-                }
               }
             }}
           />
@@ -3314,21 +2826,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
         </div>
       ) : null}
 
-      {!longModeEnabled ? (
-        <div className="workspace-submission-pause long-mode-closed" role="status">
-          <Lock size={18} />
-          <div>
-            <strong>长片创作台暂时关闭</strong>
-            <span>{longModeMessage}</span>
-          </div>
-        </div>
-      ) : null}
-
-      {isSingleMode ? (
         <main className="single-workspace">
           <section className="single-clip-stage">
             <div className="single-clip-title">
-              <span><Sparkles size={14} /> 单片创作台</span>
               <h1>你好，想创作什么？</h1>
             </div>
 
@@ -3406,10 +2906,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                   />
                   <SingleDurationSliderControl
                     value={duration}
-                    onChange={(nextDuration) => {
-                      setDuration(nextDuration);
-                      setSegmentDuration(nextDuration);
-                    }}
+                    onChange={setDuration}
                     disabled={runLocked}
                     creditCost={calculateCreditCost(jimengModel, [duration])}
                   />
@@ -3440,6 +2937,13 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                 <span>{apiError}</span>
               </div>
             ) : null}
+            {billingError ? (
+              <div className="api-error single-api-message" role="alert">
+                <AlertTriangle size={15} />
+                <span>{billingError}</span>
+              </div>
+            ) : null}
+            <p className="single-service-status" aria-live="polite">{apiStatus}</p>
           </section>
 
           {activeRunId && runStatus !== 'idle' ? (
@@ -3545,624 +3049,11 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
               </div>
             </section>
           ) : null}
+          {historyLoading ? <p className="project-list-state">正在读取任务...</p> : null}
+          {!historyLoading && historyError ? (
+            <p className="project-list-state error">{historyError}</p>
+          ) : null}
         </main>
-      ) : (
-        <>
-      <main className="workspace-grid">
-        <aside className="history-rail">
-          <div className="rail-section">
-            <p className="rail-label">项目</p>
-            <button className="rail-primary" onClick={resetWorkspace}>
-              <WandSparkles size={16} />
-              新创作
-            </button>
-          </div>
-
-          <div className="rail-section">
-            <p className="rail-label">历史</p>
-            <div className="project-list">
-              {historyLoading ? <p className="project-list-state">正在读取任务...</p> : null}
-              {!historyLoading && historyError ? (
-                <p className="project-list-state error">{historyError}</p>
-              ) : null}
-              {!historyLoading && !historyError && longProjects.length === 0 ? (
-                <p className="project-list-state">暂无历史任务</p>
-              ) : null}
-              {longProjects.map((project) => (
-                <div
-                  className="project-history-row"
-                  key={project.id}
-                >
-                  <button
-                    className={`project-item ${activeRunId === project.id ? 'active' : ''}`}
-                    onClick={() => openProject(project)}
-                    type="button"
-                  >
-                    <span>
-                      <strong>{project.idea || '未命名任务'}</strong>
-                      <small>{formatProjectTime(project.createdAt)} / {formatProjectDuration(project.duration)}</small>
-                    </span>
-                    <em>{runStatusLabels[project.status] || project.status}</em>
-                  </button>
-                  <button
-                    aria-label={`重新编辑${project.idea || '未命名任务'}`}
-                    className="project-edit-button"
-                    disabled={Boolean(restoringProjectId)}
-                    onClick={() => restoreProjectForEditing(project)}
-                    type="button"
-                  >
-                    {restoringProjectId === project.id
-                      ? <Loader2 className="spin" size={13} />
-                      : <PencilLine size={13} />}
-                    <span>{restoringProjectId === project.id ? '恢复中' : '重新编辑'}</span>
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        </aside>
-
-        <section className="creation-panel">
-          <div className="section-heading creation-heading">
-            <div className="creation-title-block">
-              <small>PROJECT / {activeRunId ? activeRunId.slice(-8).toUpperCase() : 'NEW'}</small>
-              <h1>
-                <Clapperboard size={20} />
-                {activeRunId ? '任务详情' : '新建视频'}
-              </h1>
-            </div>
-            <small className="service-status">
-              <i />
-              {apiStatus}
-            </small>
-          </div>
-
-          <div className="creation-compose-grid">
-            <section className="creation-brief-column" aria-label="创意简报">
-              <div className="workspace-panel-label">
-                <span>01</span>
-                <strong>创意简报</strong>
-              </div>
-
-              <div className="idea-composer">
-                <span>视频想法</span>
-                <ReferenceMentionTextarea
-                  aria-label="视频想法"
-                  value={idea}
-                  onChange={setIdea}
-                  images={images}
-                  placeholder="描述故事、画面氛围、人物和镜头语言..."
-                  disabled={runLocked}
-                />
-              </div>
-
-              <div className="upload-strip">
-                <label className="upload-drop">
-                  <input type="file" accept={REFERENCE_IMAGE_ACCEPT} multiple onChange={handleImageUpload} disabled={runLocked} />
-                  <UploadCloud size={20} />
-                  <span>添加参考图</span>
-                </label>
-                <div className="image-preview-row">
-                  {images.length === 0 ? (
-                    <div className="empty-image-slot">
-                      <ImagePlus size={19} />
-                      <span>人物 / 场景 / 风格</span>
-                    </div>
-                  ) : (
-                    images.map((image) => (
-                      <div className="reference-card" key={image.id}>
-                        <div className="reference-thumb">
-                          <img src={image.url} alt={image.name} />
-                          <button
-                            type="button"
-                            className="reference-remove-button"
-                            onClick={() => removeReferenceImage(image.id)}
-                            disabled={runLocked}
-                            title="移除参考图"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                        <label className="reference-role-field">
-                          <span>名称</span>
-                          <input
-                            type="text"
-                            value={image.roleName}
-                            onChange={(event) => updateImageRole(image.id, event.target.value)}
-                            placeholder="如：林夏 / 场景 A"
-                            disabled={runLocked}
-                            maxLength={24}
-                          />
-                        </label>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </section>
-
-            <section className="creation-settings-column" aria-label="镜头设置">
-              <div className="workspace-panel-label">
-                <span>02</span>
-                <strong>镜头设置</strong>
-              </div>
-
-              <div className="control-group duration-control-group">
-                <div className="control-head">
-                  <Clock3 size={16} />
-                  <span>目标时长</span>
-                </div>
-                <div className="duration-slider-control">
-                  <div className="duration-slider-value">
-                    <strong>{selectedDuration?.label}</strong>
-                    <span>预计 {Math.ceil(duration / segmentDuration)} 段</span>
-                  </div>
-                  <input
-                    aria-label="目标时长"
-                    type="range"
-                    min="0"
-                    max={durationOptions.length - 1}
-                    step="1"
-                    value={selectedDurationIndex}
-                    onChange={(event) => setDuration(durationOptions[Number(event.target.value)].value)}
-                    disabled={runLocked}
-                  />
-                  <div className="duration-slider-labels">
-                    {durationOptions.map((option) => (
-                      <button
-                        className={duration === option.value ? 'selected' : ''}
-                        key={option.value}
-                        onClick={() => setDuration(option.value)}
-                        disabled={runLocked}
-                        type="button"
-                      >
-                        {option.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="control-group segment-control-group">
-                <div className="control-head">
-                  <Scissors size={16} />
-                  <span>单段时长</span>
-                </div>
-                <div className="segmented-control segment-duration-control">
-                  {segmentDurationOptions.map((option) => {
-                    const exceedsLimit = Math.ceil(duration / option) > 40;
-                    return (
-                      <button
-                        className={segmentDuration === option ? 'selected' : ''}
-                        key={option}
-                        onClick={() => setSegmentDuration(option)}
-                        disabled={runLocked || exceedsLimit}
-                        title={exceedsLimit ? '该总时长最多支持 40 段，请选择更长的单段时长' : ''}
-                      >
-                        <strong>{option}秒</strong>
-                        <small>{Math.ceil(duration / option)}段</small>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="control-split visual-control-grid">
-                <div className="control-group">
-                  <div className="control-head">
-                    <GalleryVerticalEnd size={16} />
-                    <span>视觉风格</span>
-                  </div>
-                  <div className="segmented-control wrap">
-                    {styleOptions.map((option) => (
-                      <button
-                        className={style === option ? 'selected' : ''}
-                        key={option}
-                        onClick={() => setStyle(option)}
-                        disabled={runLocked}
-                      >
-                        {option}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="control-group">
-                  <div className="control-head">
-                    <Layers3 size={16} />
-                    <span>画幅</span>
-                  </div>
-                  <div className="segmented-control wrap">
-                    {ratioOptions.map((option) => (
-                      <button
-                        className={ratio === option ? 'selected' : ''}
-                        key={option}
-                        onClick={() => setRatio(option)}
-                        disabled={runLocked}
-                      >
-                        {option}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </section>
-          </div>
-
-          <div className="creation-billing-row">
-            <CreditConsole
-              activeCreditCost={activeCreditCost}
-              balance={creditBalance}
-              billingError={billingError}
-              hasEnoughCredits={hasEnoughCredits}
-              onOpenCredits={onShowCredits}
-            />
-          </div>
-
-          <div className="control-group model-control-group">
-            <div className="control-head">
-              <Zap size={16} />
-              <span>生成模型</span>
-            </div>
-            <div className="model-choice-grid">
-              {jimengModelOptions.map((option) => (
-                <button
-                  className={jimengModel === option.value ? 'selected' : ''}
-                  key={option.value}
-                  onClick={() => setJimengModel(option.value)}
-                  disabled={runLocked}
-                  type="button"
-                >
-                  <span>
-                    <strong>{option.label}</strong>
-                    <em>{option.priceLabel}</em>
-                  </span>
-                  <small>当前时长预计 {calculateCreditCost(option.value, [duration])} 积分</small>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="creation-action-row">
-            <div className="advanced-row">
-              <div>
-                <Lock size={15} />
-                <span>角色一致性</span>
-              </div>
-              <div>
-                <RefreshCw size={15} />
-                <span>自动转场</span>
-              </div>
-              <div>
-                <Bot size={15} />
-                <span>智能分镜</span>
-              </div>
-            </div>
-
-            <button className="submit-button" onClick={handleSubmit} disabled={!idea.trim() || runLocked || submissionPaused}>
-              {isGenerating ? <Loader2 className="spin" size={18} /> : <WandSparkles size={18} />}
-              {isGenerating
-                ? activeRunActionLabels[runStatus] || '任务处理中'
-                : runStatus === 'awaiting_confirmation' ? '请先确认分镜' : '生成分镜剧本'}
-            </button>
-          </div>
-          {apiError ? (
-            <div className="api-error">
-              <AlertTriangle size={15} />
-              <span>{apiError}</span>
-            </div>
-          ) : null}
-          {runStatus === 'completed' && finalVideoUrl ? (
-            <div className="api-success" aria-live="polite">
-              <BadgeCheck size={16} />
-              <span>即梦 CLI 已完成所有分镜，视频片段结果已返回。</span>
-            </div>
-          ) : null}
-        </section>
-
-        <section className="director-panel">
-          <div className="preview-panel">
-            <div className="section-heading">
-              <span>
-                <Play size={18} />
-                成片预览
-              </span>
-              <small>{ratio} / {selectedDuration?.label} / {selectedJimengModel.shortLabel}</small>
-            </div>
-            <div className="video-preview">
-              {finalVideoUrl ? (
-                <video className="preview-image preview-video" src={finalVideoUrl} controls playsInline />
-              ) : (
-                <div className="preview-empty" aria-hidden="true">
-                  <Film size={32} />
-                </div>
-              )}
-              <div className="preview-caption">
-                <strong>
-                  {finalVideoUrl
-                    ? '首段视频预览'
-                    : runStatus === 'awaiting_confirmation'
-                      ? '等待确认分镜'
-                      : isGenerating ? '任务处理中' : '等待最新任务'}
-                </strong>
-                <span>{completeCount}/{scenes.length} 段完成</span>
-              </div>
-            </div>
-            <div className="export-row">
-              <button onClick={() => finalVideoUrl && window.open(finalVideoUrl, '_blank')} disabled={!finalVideoUrl}>
-                <Download size={16} />
-                下载 MP4
-              </button>
-              <button onClick={handleDownloadStoryboard} disabled={scenes.length === 0}>
-                <Clapperboard size={16} />
-                分镜脚本
-              </button>
-            </div>
-          </div>
-
-          <div className="progress-panel">
-            <div className="section-heading">
-              <span>
-                <Bot size={18} />
-                后台进度
-              </span>
-              <small>{progress}%</small>
-            </div>
-            <div className="progress-track">
-              <span style={{ width: `${progress}%` }} />
-            </div>
-            <LiveQueueStatus queue={queueInfo} />
-            <LiveQueueStatus queue={officialQueueInfo} />
-            <LiveQueueStatus queue={upstreamOfficialQueueInfo} />
-            <div className="stage-list">
-              {agentStages.map((stage, index) => (
-                <div
-                  className={`stage-item ${index < stageIndex ? 'done' : ''} ${index === stageIndex ? 'active' : ''}`}
-                  key={stage}
-                >
-                  <span>{index < stageIndex ? <Check size={12} /> : index + 1}</span>
-                  <p>{stage}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-      </main>
-
-      {isStoryboardReview ? (
-        <section className="storyboard-review-panel">
-          <div className="section-heading">
-            <span>
-              <Workflow size={18} />
-              分镜剧本
-            </span>
-            <small>查看生成结果，可逐段修改，也可以重新生成一版</small>
-          </div>
-          <div className="storyboard-plan-summary">
-            <span>
-              <strong>{candidates[0]?.title || '分镜剧本'}</strong>
-              <small>{candidates[0]?.summary || '已生成一套可编辑分镜'}</small>
-            </span>
-            <em>{scenes.length} 段 / {storyboardTotalDuration} 秒 / {selectedJimengModel.label}</em>
-          </div>
-          <div className="storyboard-submit-row">
-            <div>
-              <strong>当前分镜总长 {storyboardTotalDuration} / {duration} 秒</strong>
-              <span>
-                {storyboardDurationValid
-                  ? `确认提交将扣除 ${storyboardCreditCost} 积分，当前余额 ${creditBalance} 积分。`
-                  : '请调整单段时长，让总时长与目标时长一致。'}
-              </span>
-            </div>
-            <button
-              className="secondary-link-button"
-              onClick={handleRegenerateStoryboard}
-              disabled={controlsLocked || !idea.trim() || submissionPaused}
-              type="button"
-            >
-              {isGenerating ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
-              重新生成分镜
-            </button>
-            <button
-              className="primary-button"
-              onClick={handleConfirmStoryboard}
-              disabled={isConfirming || !storyboardDurationValid || !storyboardPromptsValid || !hasEnoughCredits || submissionPaused}
-              type="button"
-            >
-              {isConfirming ? <Loader2 className="spin" size={18} /> : <Check size={18} />}
-              {isConfirming ? '正在提交' : hasEnoughCredits ? '确认提交' : '积分不足'}
-            </button>
-          </div>
-        </section>
-      ) : null}
-
-      <section className="timeline-panel">
-        <div className="section-heading">
-          <span>
-            <Film size={18} />
-            分镜时间线
-          </span>
-          <small>
-            {isStoryboardReview
-              ? '当前分镜可编辑，确认后将按顺序生成'
-              : `每段最长 15 秒，共 ${scenes.length} 段`}
-          </small>
-        </div>
-        {runStatus === 'failed' && activeFailureReason ? (
-          <div className="scene-failure-notice" role="alert">
-            <AlertTriangle size={15} />
-            <div>
-              <strong>失败原因</strong>
-              <span>{formatGenerationError(activeFailureReason, Boolean(activeProject?.creditRefundedAt))}</span>
-            </div>
-          </div>
-        ) : null}
-        {runStatus === 'failed' && activeProject?.creditRefundedAt && Number(activeProject.creditRefund) > 0 ? (
-          <div className="scene-refund-notice" role="status">
-            <BadgeCheck size={15} />
-            <span>生成未交付，已自动退回 <strong>{formatNumber(activeProject.creditRefund)} 积分</strong>，当前余额已更新。</span>
-          </div>
-        ) : null}
-        <div className="scene-list">
-          {scenes.length === 0 ? (
-            <div className="scene-list-empty">
-              <Film size={20} />
-              <span>暂无分镜</span>
-            </div>
-          ) : null}
-          {scenes.map((scene, index) => (
-            <article className={`scene-card ${isStoryboardReview ? 'editable' : ''}`} key={scene.id}>
-              <div className="scene-index">{scene.number}</div>
-              <div className="scene-main">
-                <div className="scene-title-row">
-                  {isStoryboardReview ? (
-                    <input
-                      aria-label={`分镜 ${scene.number} 标题`}
-                      className="scene-title-input"
-                      value={scene.title}
-                      onChange={(event) => updateDraftScene(index, 'title', event.target.value)}
-                    />
-                  ) : (
-                    <strong>{scene.title}</strong>
-                  )}
-                  <StatusPill status={scene.status} />
-                </div>
-                {isStoryboardReview ? (
-                  <ReferenceMentionTextarea
-                    aria-label={`分镜 ${scene.number} 提示词`}
-                    className="scene-prompt-editor"
-                    value={scene.prompt}
-                    onChange={(value) => updateDraftScene(index, 'prompt', value)}
-                    images={images}
-                  />
-                ) : (
-                  <p>{scene.prompt}</p>
-                )}
-                {scene.officialQueue && !['success', 'done', 'completed', 'failed', 'error'].includes(scene.officialQueue.status) ? (
-                  <div className="scene-official-queue">
-                    <Workflow size={13} />
-                    <span>
-                      即梦官方：{scene.officialQueue.position && scene.officialQueue.total
-                        ? `${formatQueueNumber(scene.officialQueue.position)}/${formatQueueNumber(scene.officialQueue.total)}`
-                        : Number.isInteger(scene.officialQueue.tasksAhead)
-                          ? `前方 ${formatQueueNumber(scene.officialQueue.tasksAhead)} 个任务`
-                          : '正在查询排队详情'}
-                    </span>
-                    {Number.isFinite(scene.officialQueue.estimatedWaitSeconds) ? (
-                      <em>预计 {formatQueueEta(scene.officialQueue.estimatedWaitSeconds)}</em>
-                    ) : null}
-                  </div>
-                ) : null}
-                {scene.error ? (
-                  <small className="scene-error">
-                    {formatGenerationError(
-                      scene.error,
-                      runStatus === 'failed' && Boolean(activeProject?.creditRefundedAt),
-                    )}
-                  </small>
-                ) : null}
-                <div className="mini-progress">
-                  <span style={{ width: `${scene.progress}%` }} />
-                </div>
-                {scene.videoUrl ? (
-                  <div className="scene-result-actions">
-                    <button
-                      className="scene-result-link"
-                      onClick={() => setPreviewScene({ ...scene, videoUrl: scene.videoUrl })}
-                      type="button"
-                    >
-                      <Play size={13} />
-                      单独预览
-                    </button>
-                    <a
-                      className="scene-result-link download"
-                      download={getSceneDownloadName(activeRunId, scene)}
-                      href={getVideoDownloadUrl(scene.videoUrl)}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <Download size={13} />
-                      下载此分镜
-                    </a>
-                  </div>
-                ) : null}
-              </div>
-              <div className="scene-time">
-                {isStoryboardReview ? (
-                  <label className="scene-duration-edit">
-                    <span>时长</span>
-                    <input
-                      aria-label={`分镜 ${scene.number} 时长`}
-                      min="4"
-                      max="15"
-                      type="number"
-                      value={scene.duration}
-                      onChange={(event) => updateDraftScene(index, 'duration', event.target.value)}
-                    />
-                    <em>秒</em>
-                  </label>
-                ) : (
-                  scene.time
-                )}
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
-        </>
-      )}
-      {previewScene ? (
-        <div
-          className="scene-preview-backdrop"
-          onMouseDown={(event) => {
-            if (event.currentTarget === event.target) setPreviewScene(null);
-          }}
-          role="presentation"
-        >
-          <section
-            aria-labelledby="scene-preview-title"
-            aria-modal="true"
-            className="scene-preview-dialog"
-            role="dialog"
-          >
-            <header>
-              <div>
-                <span>分镜 {previewScene.number}</span>
-                <strong id="scene-preview-title">{previewScene.title || '视频片段'}</strong>
-              </div>
-              <button aria-label="关闭分镜预览" onClick={() => setPreviewScene(null)} type="button">
-                <X size={18} />
-              </button>
-            </header>
-            <video
-              aria-label={`分镜 ${previewScene.number}：${previewScene.title || '视频片段'}`}
-              autoPlay
-              controls
-              playsInline
-              src={previewScene.videoUrl}
-            />
-            <footer>
-              <span>{previewScene.time || `${previewScene.duration || 0} 秒`}</span>
-              <div>
-                <a href={previewScene.videoUrl} target="_blank" rel="noreferrer">
-                  <Play size={15} />
-                  新窗口查看
-                </a>
-                <a
-                  className="primary"
-                  download={getSceneDownloadName(activeRunId, previewScene)}
-                  href={getVideoDownloadUrl(previewScene.videoUrl)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Download size={15} />
-                  下载此分镜
-                </a>
-              </div>
-            </footer>
-          </section>
-        </div>
-      ) : null}
     </div>
   );
 }
