@@ -359,6 +359,37 @@ class NotificationRecord(BaseModel):
     readAt: Optional[float] = None
 
 
+class AdminNotificationSendPayload(BaseModel):
+    audience: Literal["user", "all"] = "user"
+    recipientUserId: Optional[str] = Field(default=None, max_length=128)
+    title: str = Field(min_length=1, max_length=80)
+    message: str = Field(min_length=1, max_length=2000)
+    idempotencyKey: str = Field(
+        min_length=8,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+    )
+
+    @field_validator("recipientUserId", "title", "message", "idempotencyKey", mode="before")
+    @classmethod
+    def strip_admin_notification_text(cls, value: Any) -> Any:
+        return strip_text(value)
+
+    @model_validator(mode="after")
+    def require_recipient_for_user_audience(self) -> "AdminNotificationSendPayload":
+        if self.audience == "user" and not self.recipientUserId:
+            raise ValueError("指定用户通知必须选择接收用户")
+        return self
+
+
+class AdminNotificationSendResult(BaseModel):
+    audience: Literal["user", "all"]
+    recipientUserId: Optional[str] = None
+    batchId: str
+    notifiedUsers: int
+    sentAt: float
+
+
 SUBMISSION_PAUSED_MESSAGE = "开发者正在进行网站测试，暂停任务提交功能，请耐心等待或联系客服。"
 SUBMISSION_CONTROL_METADATA_KEY = "submission_control_v1"
 REGISTRATION_CLOSED_MESSAGE = "新用户注册暂时关闭，请稍后再试或联系客服。"
@@ -3678,6 +3709,65 @@ def get_users(_: UserRecord = Depends(require_admin)):
         [user_to_public(user) for user in users.values()],
         key=lambda user: user.createdAt,
         reverse=True,
+    )
+
+
+@app.post("/admin/notifications", response_model=AdminNotificationSendResult)
+def send_admin_notification(
+    payload: AdminNotificationSendPayload,
+    admin: UserRecord = Depends(require_admin),
+):
+    store = get_state_store()
+    batch_digest = hashlib.sha256(
+        f"{admin.id}:{payload.idempotencyKey}".encode("utf-8")
+    ).hexdigest()[:24]
+    batch_id = f"admin-message-{batch_digest}"
+
+    with store.transaction() as connection:
+        if payload.audience == "user":
+            try:
+                recipients = [
+                    store.get_user(
+                        user_id=payload.recipientUserId,
+                        connection=connection,
+                    )
+                ]
+            except RecordNotFoundError as exc:
+                raise HTTPException(status_code=404, detail="接收用户不存在") from exc
+        else:
+            recipients = store.list_users(status="active", connection=connection)
+
+        if not recipients:
+            raise HTTPException(status_code=400, detail="没有可接收通知的用户")
+
+        sent_at = time.time()
+        created_notifications = []
+        for recipient in recipients:
+            event_key = f"admin-message:{batch_id}:{recipient['id']}"
+            created_notifications.append(
+                store.create_notification(
+                    {
+                        "id": notification_id_for(event_key),
+                        "eventKey": event_key,
+                        "recipientUserId": recipient["id"],
+                        "type": "admin_message",
+                        "severity": "info",
+                        "title": payload.title,
+                        "message": payload.message,
+                        "entityId": batch_id,
+                        "createdAt": sent_at,
+                        "senderAdminId": admin.id,
+                    },
+                    connection=connection,
+                )
+            )
+
+    return AdminNotificationSendResult(
+        audience=payload.audience,
+        recipientUserId=payload.recipientUserId if payload.audience == "user" else None,
+        batchId=batch_id,
+        notifiedUsers=len(created_notifications),
+        sentAt=float(created_notifications[0]["createdAt"]),
     )
 
 

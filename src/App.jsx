@@ -11,8 +11,10 @@ import {
   ChevronDown,
   ChevronRight,
   Clapperboard,
+  CircleHelp,
   Clock3,
   Coins,
+  Copy,
   CreditCard,
   Download,
   Film,
@@ -24,6 +26,7 @@ import {
   LogIn,
   LogOut,
   Mail,
+  Megaphone,
   Play,
   PencilLine,
   Plus,
@@ -39,9 +42,11 @@ import {
   Users,
   WandSparkles,
   Workflow,
+  X,
   Zap,
 } from 'lucide-react';
 import AdminBillingPanel from './components/AdminBillingPanel';
+import AdminNotificationsPanel from './components/AdminNotificationsPanel';
 import AdminUsersPanel from './components/AdminUsersPanel';
 import JimengAccountsPanel from './components/JimengAccountsPanel';
 import CreditsPage from './components/CreditsPage';
@@ -540,6 +545,9 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   const [notificationConfigMessage, setNotificationConfigMessage] = useState('');
   const [notificationConfigError, setNotificationConfigError] = useState('');
   const [notificationConfigAction, setNotificationConfigAction] = useState('');
+  const [notificationSendAction, setNotificationSendAction] = useState('');
+  const [notificationSendMessage, setNotificationSendMessage] = useState('');
+  const [notificationSendError, setNotificationSendError] = useState('');
   const [agentRuns, setAgentRuns] = useState([]);
   const [submissionControl, setSubmissionControl] = useState(null);
   const [taskUserFilter, setTaskUserFilter] = useState('all');
@@ -553,6 +561,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   const [siteControlError, setSiteControlError] = useState('');
   const adminGrantAttemptRef = useRef({ signature: '', key: '' });
   const userGrantAttemptRef = useRef({ signature: '', key: '' });
+  const notificationSendAttemptRef = useRef({ signature: '', key: '' });
 
   useEffect(() => {
     let isMounted = true;
@@ -945,6 +954,38 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     }
   }
 
+  async function handleAdminNotificationSend(payload) {
+    const signature = JSON.stringify(payload);
+    if (notificationSendAttemptRef.current.signature !== signature) {
+      notificationSendAttemptRef.current = {
+        signature,
+        key: globalThis.crypto?.randomUUID?.() || `admin-notification-${Date.now()}-${Math.random()}`,
+      };
+    }
+    setNotificationSendAction('send');
+    setNotificationSendMessage('');
+    setNotificationSendError('');
+
+    try {
+      const result = await apiRequest('/admin/notifications', {
+        method: 'POST',
+        authToken: auth?.token,
+        body: JSON.stringify({
+          ...payload,
+          idempotencyKey: notificationSendAttemptRef.current.key,
+        }),
+      });
+      setNotificationSendMessage(`通知已发送给 ${result.notifiedUsers} 位用户。`);
+      notificationSendAttemptRef.current = { signature: '', key: '' };
+      return result;
+    } catch (requestError) {
+      setNotificationSendError(requestError.message);
+      return null;
+    } finally {
+      setNotificationSendAction('');
+    }
+  }
+
   async function handleRechargeDecision(requestId, approved) {
     setBillingActionKey(requestId);
     setBillingMessage('');
@@ -1145,6 +1186,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     { id: 'jimeng', label: '即梦账号', icon: Clapperboard, description: '会员、积分与调用明细' },
     { id: 'jimengDocs', label: 'CLI 文档', icon: FileText, description: '官方命令要点与注意事项' },
     { id: 'users', label: '用户管理', icon: Users, description: '账号、角色与登录状态' },
+    { id: 'notifications', label: '通知发送', icon: Megaphone, description: '定向通知与全站公告' },
     { id: 'system', label: '系统配置', icon: Settings2, description: '注册、充值与服务状态' },
   ];
   const activeAdminMeta = adminMenuItems.find((item) => item.id === activeAdminView) || adminMenuItems[0];
@@ -1651,6 +1693,16 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               grantMessage={userGrantMessage}
               isLoading={isLoading}
               onGrant={handleAdminUserGrant}
+              users={users}
+            />
+          ) : null}
+
+          {activeAdminView === 'notifications' ? (
+            <AdminNotificationsPanel
+              error={notificationSendError}
+              isSending={notificationSendAction === 'send'}
+              message={notificationSendMessage}
+              onSend={handleAdminNotificationSend}
               users={users}
             />
           ) : null}
@@ -2294,6 +2346,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
   const [billingError, setBillingError] = useState('');
   const [submissionControl, setSubmissionControl] = useState(null);
   const [restoringProjectId, setRestoringProjectId] = useState('');
+  const [supportDialogOpen, setSupportDialogOpen] = useState(false);
+  const [supportCopyStatus, setSupportCopyStatus] = useState('');
 
   const estimatedCreditCost = useMemo(
     () => calculateCreditCost(jimengModel, [duration]),
@@ -2315,6 +2369,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     () => projects.filter((project) => project.creationMode === 'single'),
     [projects],
   );
+
+  useEffect(() => {
+    if (!supportDialogOpen) return undefined;
+    function handleSupportDialogKeyDown(event) {
+      if (event.key === 'Escape') setSupportDialogOpen(false);
+    }
+    window.addEventListener('keydown', handleSupportDialogKeyDown);
+    return () => window.removeEventListener('keydown', handleSupportDialogKeyDown);
+  }, [supportDialogOpen]);
 
   useEffect(() => {
     const activeImageUrls = imageUrls.current;
@@ -2732,6 +2795,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     }
   }
 
+  async function copySupportGroupNumber() {
+    try {
+      await navigator.clipboard.writeText('466685111');
+      setSupportCopyStatus('copied');
+    } catch {
+      setSupportCopyStatus('failed');
+    }
+  }
+
   function resetWorkspace() {
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
@@ -2931,6 +3003,22 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
               </div>
             </div>
 
+            <button
+              className="workspace-support-button"
+              onClick={() => {
+                setSupportCopyStatus('');
+                setSupportDialogOpen(true);
+              }}
+              type="button"
+            >
+              <span className="workspace-support-icon"><CircleHelp size={19} /></span>
+              <span>
+                <strong>遇到问题？</strong>
+                <small>添加技术服务群 466685111，联系开发者</small>
+              </span>
+              <ChevronRight size={18} />
+            </button>
+
             {apiError ? (
               <div className="api-error single-api-message" role="alert">
                 <AlertTriangle size={15} />
@@ -3054,6 +3142,45 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
             <p className="project-list-state error">{historyError}</p>
           ) : null}
         </main>
+
+      {supportDialogOpen ? (
+        <div
+          className="workspace-support-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSupportDialogOpen(false);
+          }}
+        >
+          <section
+            aria-labelledby="workspace-support-title"
+            aria-modal="true"
+            className="workspace-support-dialog"
+            role="dialog"
+          >
+            <header>
+              <span><CircleHelp size={21} /></span>
+              <div>
+                <small>技术支持</small>
+                <h2 id="workspace-support-title">遇到问题？联系开发者</h2>
+              </div>
+              <button aria-label="关闭技术支持窗口" onClick={() => setSupportDialogOpen(false)} type="button">
+                <X size={18} />
+              </button>
+            </header>
+            <p>添加 Dreamina Studio 技术服务群，反馈创作、任务或账号问题。</p>
+            <div className="workspace-support-group">
+              <span>技术服务群</span>
+              <strong>466685111</strong>
+              <button onClick={copySupportGroupNumber} type="button">
+                {supportCopyStatus === 'copied' ? <Check size={16} /> : <Copy size={16} />}
+                {supportCopyStatus === 'copied' ? '已复制' : '复制群号'}
+              </button>
+            </div>
+            {supportCopyStatus === 'failed' ? (
+              <p className="workspace-support-copy-error" role="alert">自动复制失败，请手动选择群号复制。</p>
+            ) : null}
+          </section>
+        </div>
+      ) : null}
     </div>
   );
 }

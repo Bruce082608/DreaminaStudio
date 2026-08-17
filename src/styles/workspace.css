@@ -2947,3 +2947,205 @@
     border-bottom: 1px solid #e4e8e1;
   }
 }
+
+.workspace-shell .workspace-support-button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  margin-top: 0.9rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid #cbd8bc;
+  border-radius: 0.45rem;
+  background: #f4f8ef;
+  color: #31452a;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
+}
+
+.workspace-shell .workspace-support-button:hover {
+  border-color: #91ab70;
+  background: #edf5e6;
+  transform: translateY(-1px);
+}
+
+.workspace-shell .workspace-support-button:focus-visible {
+  outline: 3px solid rgba(98, 138, 40, 0.22);
+  outline-offset: 2px;
+}
+
+.workspace-shell .workspace-support-icon {
+  display: grid;
+  place-items: center;
+  width: 2.35rem;
+  height: 2.35rem;
+  border-radius: 50%;
+  background: #dfeccf;
+  color: #52751f;
+}
+
+.workspace-shell .workspace-support-button > span:nth-child(2) {
+  display: grid;
+  gap: 0.18rem;
+  min-width: 0;
+}
+
+.workspace-shell .workspace-support-button strong {
+  color: #314b24;
+  font-size: 0.82rem;
+}
+
+.workspace-shell .workspace-support-button small {
+  overflow: hidden;
+  color: #687968;
+  font-size: 0.7rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-shell .workspace-support-button > svg:last-child {
+  color: #78945a;
+}
+
+.workspace-support-backdrop {
+  position: fixed;
+  z-index: 1300;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(27, 33, 25, 0.46);
+  backdrop-filter: blur(6px);
+}
+
+.workspace-support-dialog {
+  width: min(28rem, 100%);
+  overflow: hidden;
+  border: 1px solid #d0d9c9;
+  border-radius: 0.55rem;
+  background: #ffffff;
+  color: #252d25;
+  box-shadow: 0 1.25rem 3.5rem rgba(31, 40, 29, 0.22);
+}
+
+.workspace-support-dialog > header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 1rem 1.1rem;
+  border-bottom: 1px solid #e4e9e1;
+}
+
+.workspace-support-dialog > header > span {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+  background: #edf5e6;
+  color: #52751f;
+}
+
+.workspace-support-dialog header small {
+  color: #7a857a;
+  font-size: 0.68rem;
+}
+
+.workspace-support-dialog header h2 {
+  margin: 0.18rem 0 0;
+  color: #263226;
+  font-size: 1.05rem;
+}
+
+.workspace-support-dialog header button {
+  display: grid;
+  place-items: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #7d887e;
+  cursor: pointer;
+}
+
+.workspace-support-dialog header button:hover {
+  background: #f0f3ee;
+  color: #263226;
+}
+
+.workspace-support-dialog > p {
+  margin: 1rem 1.1rem;
+  color: #657066;
+  font-size: 0.78rem;
+  line-height: 1.6;
+}
+
+.workspace-support-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  margin: 0 1.1rem 1.1rem;
+  padding: 0.85rem;
+  border: 1px solid #dbe5d3;
+  border-radius: 0.4rem;
+  background: #f5f9f1;
+}
+
+.workspace-support-group > span {
+  grid-column: 1 / -1;
+  color: #71806e;
+  font-size: 0.68rem;
+}
+
+.workspace-support-group > strong {
+  color: #385624;
+  font-size: 1.35rem;
+  letter-spacing: 0.08em;
+}
+
+.workspace-support-group > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 2.2rem;
+  padding: 0 0.7rem;
+  border: 1px solid #baccaa;
+  border-radius: 0.3rem;
+  background: #ffffff;
+  color: #52751f;
+  font: inherit;
+  font-size: 0.7rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.workspace-support-group > button:hover {
+  border-color: #789c52;
+  background: #edf5e6;
+}
+
+.workspace-support-copy-error {
+  margin: -0.65rem 1.1rem 1rem !important;
+  color: #a44838 !important;
+  font-size: 0.68rem !important;
+}
+
+@media (max-width: 520px) {
+  .workspace-shell .workspace-support-button {
+    padding: 0.75rem;
+  }
+
+  .workspace-shell .workspace-support-button small {
+    white-space: normal;
+  }
+
+  .workspace-support-group > strong {
+    font-size: 1.15rem;
+  }
+}

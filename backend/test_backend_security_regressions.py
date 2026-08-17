@@ -570,6 +570,110 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(stored_target["rechargeCount"], 0)
         self.assertEqual(stored_target["lifetimeRechargeCny"], 0)
 
+    def test_admin_can_send_targeted_and_broadcast_notifications(self):
+        admin = self.add_user(
+            user_id="notification-admin",
+            email="notification-admin@example.com",
+            role="admin",
+        )
+        target = self.add_user(
+            user_id="notification-target",
+            email="notification-target@example.com",
+        )
+        ordinary_user = self.add_user(
+            user_id="notification-ordinary",
+            email="notification-ordinary@example.com",
+        )
+        targeted_payload = {
+            "audience": "user",
+            "recipientUserId": target.id,
+            "title": "任务处理提醒",
+            "message": "你的任务已经恢复，可以继续创作。",
+            "idempotencyKey": "targeted-notification-001",
+        }
+
+        denied = self.client.post(
+            "/admin/notifications",
+            json=targeted_payload,
+            headers=self.auth_headers(ordinary_user.email),
+        )
+        sent = self.client.post(
+            "/admin/notifications",
+            json=targeted_payload,
+            headers=self.auth_headers(admin.email),
+        )
+        repeated = self.client.post(
+            "/admin/notifications",
+            json=targeted_payload,
+            headers=self.auth_headers(admin.email),
+        )
+        missing = self.client.post(
+            "/admin/notifications",
+            json={
+                **targeted_payload,
+                "recipientUserId": "missing-user",
+                "idempotencyKey": "targeted-notification-002",
+            },
+            headers=self.auth_headers(admin.email),
+        )
+        invalid = self.client.post(
+            "/admin/notifications",
+            json={
+                **targeted_payload,
+                "recipientUserId": None,
+                "idempotencyKey": "targeted-notification-003",
+            },
+            headers=self.auth_headers(admin.email),
+        )
+
+        targeted_notifications = self.client.get(
+            "/notifications",
+            headers=self.auth_headers(target.email),
+        )
+        broadcast = self.client.post(
+            "/admin/notifications",
+            json={
+                "audience": "all",
+                "title": "全站服务公告",
+                "message": "今晚将进行短时维护，请提前保存创作内容。",
+                "idempotencyKey": "broadcast-notification-001",
+            },
+            headers=self.auth_headers(admin.email),
+        )
+        target_after_broadcast = self.client.get(
+            "/notifications",
+            headers=self.auth_headers(target.email),
+        )
+        ordinary_after_broadcast = self.client.get(
+            "/notifications",
+            headers=self.auth_headers(ordinary_user.email),
+        )
+        admin_after_broadcast = self.client.get(
+            "/notifications",
+            headers=self.auth_headers(admin.email),
+        )
+
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertEqual(missing.status_code, 404, missing.text)
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+        self.assertEqual(sent.json()["audience"], "user")
+        self.assertEqual(sent.json()["recipientUserId"], target.id)
+        self.assertEqual(sent.json()["notifiedUsers"], 1)
+        self.assertEqual(repeated.json()["batchId"], sent.json()["batchId"])
+        self.assertEqual(len(targeted_notifications.json()), 1)
+        self.assertEqual(targeted_notifications.json()[0]["type"], "admin_message")
+        self.assertEqual(targeted_notifications.json()[0]["title"], targeted_payload["title"])
+        self.assertEqual(targeted_notifications.json()[0]["message"], targeted_payload["message"])
+        self.assertEqual(broadcast.status_code, 200, broadcast.text)
+        self.assertEqual(broadcast.json()["audience"], "all")
+        self.assertEqual(broadcast.json()["notifiedUsers"], 3)
+        self.assertEqual(len(target_after_broadcast.json()), 2)
+        self.assertEqual(len(ordinary_after_broadcast.json()), 1)
+        self.assertEqual(len(admin_after_broadcast.json()), 1)
+        self.assertEqual(ordinary_after_broadcast.json()[0]["title"], "全站服务公告")
+
     def test_public_email_registration_creates_one_user_and_bonus(self):
         payload = {
             "name": "New Creator",
