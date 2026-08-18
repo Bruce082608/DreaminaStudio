@@ -5,11 +5,11 @@ from typing import Optional
 from fastapi import Depends, Header, HTTPException
 
 try:
-    from .auth import parse_auth_token
+    from .auth import parse_auth_token_payload
     from .billing_service import load_users
     from .schemas import UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
-    from auth import parse_auth_token
+    from auth import parse_auth_token_payload
     from billing_service import load_users
     from schemas import UserRecord
 
@@ -20,11 +20,15 @@ def get_current_user(authorization: Optional[str] = Header(default=None)) -> Use
         raise HTTPException(status_code=401, detail="Missing authentication token")
 
     token = authorization.removeprefix("Bearer ").strip()
-    email = parse_auth_token(token)
+    token_payload = parse_auth_token_payload(token)
 
-    user = load_users().get(email)
+    user = load_users().get(token_payload["email"])
     if not user or user.status != "active":
         raise HTTPException(status_code=401, detail="User is not active")
+
+    expected_version = int(getattr(user, "tokenVersion", 0) or 0)
+    if int(token_payload.get("tv", 0)) != expected_version:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
 
     return user
 

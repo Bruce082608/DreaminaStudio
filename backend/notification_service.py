@@ -15,6 +15,8 @@ try:
         QQ_NOTIFICATION_MAX_ATTEMPTS,
         get_state_store,
     )
+    from .event_bus import user_topic
+    from .runtime_state import event_bus
     from .schemas import *  # noqa: F401,F403
     from .schemas import NotificationSettings, RechargeRequestRecord
     from .settings_service import load_notification_settings, mask_notification_email, notification_id_for
@@ -25,11 +27,28 @@ except ImportError:  # pragma: no cover - flat layout fallback
         QQ_NOTIFICATION_MAX_ATTEMPTS,
         get_state_store,
     )
+    from event_bus import user_topic
+    from runtime_state import event_bus
     from schemas import *  # noqa: F401,F403
     from schemas import NotificationSettings, RechargeRequestRecord
     from settings_service import load_notification_settings, mask_notification_email, notification_id_for
 
 logger = logging.getLogger("dreamina_backend")
+
+
+def publish_notification_event(notification: Dict[str, Any]) -> None:
+    """Fan a freshly persisted notification out to the recipient's streams."""
+    try:
+        recipient = str(notification.get("recipientUserId") or "")
+        if not recipient:
+            return
+        event_bus.publish(
+            user_topic(recipient),
+            {"type": "notification", "notification": dict(notification)},
+        )
+    except Exception:
+        logger.warning("Failed to publish notification event", exc_info=True)
+
 
 _qq_access_token_cache: Dict[str, Any] = {
     "credentialKey": None,
@@ -49,7 +68,7 @@ def create_admin_recharge_notifications(
     ]
     for admin_user in admin_users:
         event_key = f"recharge:{request_record.id}:pending:admin:{admin_user['id']}"
-        store.create_notification(
+        created = store.create_notification(
             {
                 "id": notification_id_for(event_key),
                 "eventKey": event_key,
@@ -68,6 +87,7 @@ def create_admin_recharge_notifications(
             },
             connection=connection,
         )
+        publish_notification_event(created)
 
     qq_event_key = f"recharge:{request_record.id}:pending:qq_group"
     store.enqueue_notification_delivery(
@@ -107,7 +127,7 @@ def create_user_recharge_notification(
         if approved
         else f"{request_record.packageLabel}申请未通过。{request_record.adminNote or ''}".strip()
     )
-    get_state_store().create_notification(
+    created = get_state_store().create_notification(
         {
             "id": notification_id_for(event_key),
             "eventKey": event_key,
@@ -122,6 +142,7 @@ def create_user_recharge_notification(
         },
         connection=connection,
     )
+    publish_notification_event(created)
 
 
 def validate_qq_notification_settings(settings: NotificationSettings) -> None:

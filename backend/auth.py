@@ -170,19 +170,20 @@ def decode_base64url(value: str) -> bytes:
     padding = "=" * (-len(value) % 4)
     return base64.urlsafe_b64decode(f"{value}{padding}")
 
-def create_auth_token(email: str) -> str:
+def create_auth_token(email: str, token_version: int = 0) -> str:
     issued_at = time.time()
     payload = {
         "email": email.lower(),
         "iat": issued_at,
         "exp": issued_at + AUTH_TOKEN_TTL_SECONDS,
         "nonce": secrets.token_hex(8),
+        "tv": int(token_version),
     }
     encoded_payload = encode_base64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     signature = hmac.new(AUTH_SECRET.encode("utf-8"), encoded_payload.encode("ascii"), hashlib.sha256).digest()
     return f"{encoded_payload}.{encode_base64url(signature)}"
 
-def parse_auth_token(token: str) -> str:
+def parse_auth_token_payload(token: str) -> dict:
     try:
         encoded_payload, encoded_signature = token.split(".", 1)
         expected_signature = hmac.new(
@@ -200,9 +201,16 @@ def parse_auth_token(token: str) -> str:
         issued_at = float(payload.get("iat", 0))
         if expires_at <= now or issued_at > now + 300:
             raise ValueError("Expired token")
-        return str(payload["email"]).lower()
+        try:
+            token_version = int(payload.get("tv", 0))
+        except (TypeError, ValueError):
+            token_version = 0
+        return {"email": str(payload["email"]).lower(), "tv": token_version}
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         raise HTTPException(status_code=401, detail="Invalid or expired session") from None
+
+def parse_auth_token(token: str) -> str:
+    return parse_auth_token_payload(token)["email"]
 
 def user_to_public(user: UserRecord) -> PublicUser:
     return PublicUser(**user.model_dump(exclude={"passwordHash"}))

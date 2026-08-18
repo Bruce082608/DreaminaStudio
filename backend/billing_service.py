@@ -56,6 +56,16 @@ def save_users(users: Dict[str, UserRecord]) -> None:
         for user in users.values():
             store.upsert_user(jsonable_encoder(user), connection=connection)
 
+def revoke_user_sessions(user_id: str) -> UserRecord:
+    """Bump the user's token version so every previously issued token fails."""
+    store = get_state_store()
+    user = UserRecord(**store.get_user(user_id=user_id))
+    user.tokenVersion = int(getattr(user, "tokenVersion", 0) or 0) + 1
+    store.upsert_user(jsonable_encoder(user))
+    logger.info("Revoked all sessions for user %s (tokenVersion=%s)", user.id, user.tokenVersion)
+    return user
+
+
 def load_credit_transactions() -> List[CreditTransaction]:
     return [
         CreditTransaction(**transaction)
@@ -469,6 +479,9 @@ def settle_run_refund(run: AgentRun, amount: int, description: str) -> CreditTra
     from .runtime_state import agent_runs  # local import keeps module import graph acyclic
 
     agent_runs[run.id] = run
+    from .agent_service import agent_run_storage_payload, publish_run_event  # local import: avoids circular dependency
+
+    publish_run_event(agent_run_storage_payload(run))
     return CreditTransaction(**result["transaction"])
 
 def ensure_default_admin() -> None:

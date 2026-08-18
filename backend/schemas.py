@@ -105,6 +105,7 @@ class UserRecord(BaseModel):
     emailVerifiedAt: Optional[float] = None
     lastLoginAt: Optional[float] = None
     loginCount: int = 0
+    tokenVersion: int = 0
 
 class PublicUser(BaseModel):
     id: str

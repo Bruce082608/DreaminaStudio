@@ -25,6 +25,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 try:
     from .. import agent_service, app_config, email_service, runtime_state
+    from ..event_bus import user_topic
+    from ..runtime_state import event_bus
     from ..agent_service import *  # noqa: F401,F403
     from ..app_config import *  # noqa: F401,F403
     from ..auth import *  # noqa: F401,F403
@@ -380,6 +382,7 @@ async def create_agent_run(
             shots_db[shot.id] = shot
             if scoped_idempotency_key:
                 agent_run_idempotency[scoped_idempotency_key] = run.id
+            publish_run_event(agent_run_storage_payload(run))
 
         try:
             await agent_service.generation_scheduler.submit_many(
@@ -437,4 +440,63 @@ def get_agent_run(run_id: str, current_user: UserRecord = Depends(get_current_us
         raise HTTPException(status_code=403, detail="You cannot view this Agent run")
     return agent_run_with_queue_info(run)
 
+@router.get("/agent/events")
+async def stream_agent_events(
+    request: Request,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    """Server-sent agent run updates for the calling user.
 
+    Sends a snapshot of in-flight runs on connect, then live updates from the
+    event bus; clients keep a slow polling fallback for resilience.
+    """
+    user_id = current_user.id
+    active_statuses = {"queued", "generating", "reconciling"}
+
+    async def event_stream():
+        topic = user_topic(user_id)
+        queue = event_bus.subscribe(topic)
+        try:
+            yield "retry: 2000\n\n"
+            snapshot = [
+                run
+                for run in list(runtime_state.agent_runs.values())
+                if run.userId == user_id and run.status in active_statuses
+            ]
+            snapshot.sort(key=lambda run: float(getattr(run, "createdAt", 0) or 0))
+            for run in snapshot[-20:]:
+                payload = json.dumps(
+                    jsonable_encoder(run),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                yield f"event: agent_run\ndata: {payload}\n\n"
+            while not await request.is_disconnected():
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+                    continue
+                if event.get("type") != "agent_run":
+                    continue
+                run_payload = event.get("run") or {}
+                if str(run_payload.get("userId") or "") != user_id:
+                    continue
+                payload = json.dumps(
+                    jsonable_encoder(run_payload),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                yield f"event: agent_run\ndata: {payload}\n\n"
+        finally:
+            event_bus.unsubscribe(topic, queue)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )

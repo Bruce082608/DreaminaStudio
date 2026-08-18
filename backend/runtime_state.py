@@ -9,8 +9,10 @@ from typing import Dict, List
 
 try:
     from .schemas import AgentRun, Cookie, Shot, UploadedReference
+    from .event_bus import EventBus
 except ImportError:  # pragma: no cover - flat layout fallback
     from schemas import AgentRun, Cookie, Shot, UploadedReference
+    from event_bus import EventBus
 
 # ==========================================
 # In-Memory Database / State
@@ -43,3 +45,6 @@ agent_run_idempotency: Dict[str, str] = {}
 agent_submission_lock = asyncio.Lock()
 uploaded_references: Dict[str, UploadedReference] = {}
 _data_lock = threading.RLock()
+
+# Realtime fan-out: SSE streams subscribe per-user instead of polling the DB.
+event_bus = EventBus()

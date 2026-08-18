@@ -25,6 +25,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 try:
     from .. import agent_service, app_config, email_service, runtime_state
+    from ..event_bus import user_topic
+    from ..runtime_state import event_bus
     from ..agent_service import *  # noqa: F401,F403
     from ..app_config import *  # noqa: F401,F403
     from ..auth import *  # noqa: F401,F403
@@ -312,7 +314,7 @@ def register_user(payload: RegisterPayload, request: Request):
 
     if registration_error is not None or user is None:
         raise HTTPException(status_code=400, detail=registration_error or "注册失败")
-    return AuthResponse(token=create_auth_token(email), user=user_to_public(user))
+    return AuthResponse(token=create_auth_token(email, user.tokenVersion), user=user_to_public(user))
 
 @router.post("/auth/login", response_model=AuthResponse)
 def login_user(payload: AuthPayload, request: Request):
@@ -337,7 +339,7 @@ def login_user(payload: AuthPayload, request: Request):
         save_users(users)
         clear_login_failures(request, email)
 
-    return AuthResponse(token=create_auth_token(email), user=user_to_public(user))
+    return AuthResponse(token=create_auth_token(email, user.tokenVersion), user=user_to_public(user))
 
 @router.get("/auth/me", response_model=PublicUser)
 def get_me(current_user: UserRecord = Depends(get_current_user)):
@@ -345,7 +347,18 @@ def get_me(current_user: UserRecord = Depends(get_current_user)):
 
 @router.post("/auth/refresh", response_model=AuthResponse)
 def refresh_auth(current_user: UserRecord = Depends(get_current_user)):
-    return AuthResponse(token=create_auth_token(current_user.email), user=user_to_public(current_user))
+    return AuthResponse(token=create_auth_token(current_user.email, current_user.tokenVersion), user=user_to_public(current_user))
+
+
+@router.post("/auth/revoke-sessions", response_model=AuthResponse)
+def revoke_own_sessions(current_user: UserRecord = Depends(get_current_user)):
+    """Revokes every outstanding session for this user, then issues a fresh
+    token so the calling device stays signed in."""
+    updated = revoke_user_sessions(current_user.id)
+    return AuthResponse(
+        token=create_auth_token(updated.email, updated.tokenVersion),
+        user=user_to_public(updated),
+    )
 
 
 @router.get("/notifications", response_model=List[NotificationRecord])
@@ -391,29 +404,54 @@ async def stream_notifications(
     after: float = 0,
     current_user: UserRecord = Depends(get_current_user),
 ):
+    """Server-sent notifications.
+
+    Uses the in-process event bus for live delivery and only touches the
+    database once, for the initial catch-up from the client's cursor.
+    """
+    user_id = current_user.id
+
+    def encode(notification: Dict[str, Any]) -> str:
+        return json.dumps(
+            jsonable_encoder(NotificationRecord(**notification)),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
     async def event_stream():
+        topic = user_topic(user_id)
+        queue = event_bus.subscribe(topic)
         cursor = max(float(after), 0.0)
         heartbeat_at = time.monotonic()
-        yield "retry: 2000\n\n"
-        while not await request.is_disconnected():
-            notifications = get_state_store().list_notifications(
-                recipient_user_id=current_user.id,
+        try:
+            yield "retry: 2000\n\n"
+            catch_up = get_state_store().list_notifications(
+                recipient_user_id=user_id,
                 after_created_at=cursor,
                 limit=100,
             )
-            for notification in reversed(notifications):
+            for notification in reversed(catch_up):
                 cursor = max(cursor, float(notification["createdAt"]))
-                payload = json.dumps(
-                    jsonable_encoder(NotificationRecord(**notification)),
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-                yield f"event: notification\ndata: {payload}\n\n"
+                yield f"event: notification\ndata: {encode(notification)}\n\n"
                 heartbeat_at = time.monotonic()
-            if time.monotonic() - heartbeat_at >= 15:
-                yield ": heartbeat\n\n"
+            while not await request.is_disconnected():
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+                    heartbeat_at = time.monotonic()
+                    continue
+                if event.get("type") != "notification":
+                    continue
+                notification = event.get("notification") or {}
+                created_at = float(notification.get("createdAt") or 0)
+                if created_at <= cursor:
+                    continue
+                cursor = max(cursor, created_at)
+                yield f"event: notification\ndata: {encode(notification)}\n\n"
                 heartbeat_at = time.monotonic()
-            await asyncio.sleep(1)
+        finally:
+            event_bus.unsubscribe(topic, queue)
 
     return StreamingResponse(
         event_stream(),

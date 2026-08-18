@@ -58,9 +58,11 @@ try:
         resume_dreamina_video,
         validate_generation_request,
     )
+    from .event_bus import user_topic
     from .runtime_state import (
         agent_run_idempotency,
         agent_runs,
+        event_bus,
         shots_db,
         uploaded_references,
     )
@@ -123,11 +125,13 @@ except ImportError:  # pragma: no cover - flat layout fallback
         resume_dreamina_video,
         validate_generation_request,
     )
+    from event_bus import user_topic
     from runtime_state import (
         agent_run_idempotency,
         agent_runs,
         shots_db,
         uploaded_references,
+        event_bus,
     )
     from schemas import *  # noqa: F401,F403
     from schemas import (
@@ -150,6 +154,17 @@ def agent_run_storage_payload(run: AgentRun) -> dict[str, Any]:
     )
 
 
+def publish_run_event(run_payload: Dict[str, Any]) -> None:
+    """Push a run snapshot to the owner's realtime stream (best effort)."""
+    try:
+        user_id = str(run_payload.get("userId") or "")
+        if not user_id:
+            return
+        event_bus.publish(user_topic(user_id), {"type": "agent_run", "run": dict(run_payload)})
+    except Exception:
+        logger.warning("Failed to publish agent run event", exc_info=True)
+
+
 def persist_agent_run(run: AgentRun) -> bool:
     store = get_state_store()
     try:
@@ -157,7 +172,9 @@ def persist_agent_run(run: AgentRun) -> bool:
     except RecordNotFoundError:
         logger.warning("Skipping persistence for run %s because user %s is missing", run.id, run.userId)
         return False
-    store.upsert_agent_run(agent_run_storage_payload(run))
+    payload = agent_run_storage_payload(run)
+    store.upsert_agent_run(payload)
+    publish_run_event(payload)
     return True
 
 

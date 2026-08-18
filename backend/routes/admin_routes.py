@@ -187,8 +187,7 @@ def send_admin_notification(
         created_notifications = []
         for recipient in recipients:
             event_key = f"admin-message:{batch_id}:{recipient['id']}"
-            created_notifications.append(
-                store.create_notification(
+            created_notification = store.create_notification(
                     {
                         "id": notification_id_for(event_key),
                         "eventKey": event_key,
@@ -203,7 +202,8 @@ def send_admin_notification(
                     },
                     connection=connection,
                 )
-            )
+            created_notifications.append(created_notification)
+            publish_notification_event(created_notification)
 
     return AdminNotificationSendResult(
         audience=payload.audience,
@@ -221,6 +221,19 @@ def create_admin_user_grant(
     admin: UserRecord = Depends(require_admin),
 ):
     return grant_user_credits(admin, user_id, payload)
+
+
+@router.post("/admin/users/{user_id}/revoke-sessions")
+def admin_revoke_user_sessions(
+    user_id: str,
+    _: UserRecord = Depends(require_admin),
+):
+    """Bumps the target user's token version, invalidating every device."""
+    try:
+        updated = revoke_user_sessions(user_id)
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="用户不存在") from exc
+    return {"user": user_to_public(updated), "tokenVersion": updated.tokenVersion}
 
 
 @router.get("/admin/agent/runs", response_model=List[AgentRun])
@@ -331,7 +344,7 @@ async def update_submission_control(
                 ]
                 for user in recipients:
                     event_key = f"submission-control:paused:{pause_event}:{user['id']}"
-                    store.create_notification(
+                    created_pause_notification = store.create_notification(
                         {
                             "id": notification_id_for(event_key),
                             "eventKey": event_key,
@@ -346,6 +359,7 @@ async def update_submission_control(
                         },
                         connection=connection,
                     )
+                    publish_notification_event(created_pause_notification)
                 notified_users = len(recipients)
 
     return SubmissionControlAdminResult(
