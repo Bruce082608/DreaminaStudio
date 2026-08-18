@@ -18,13 +18,43 @@ Module map:
 - routes/*: HTTP endpoints grouped by domain
 """
 import asyncio
+import json
 import logging
+import os
 import time  # noqa: F401  (re-exported for backwards-compatible tests)
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+class JsonLogFormatter(logging.Formatter):
+    """Single-line JSON log records for log shippers (DREAMINA_LOG_FORMAT=json)."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "timestamp": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def configure_logging() -> None:
+    if os.getenv("DREAMINA_LOG_FORMAT", "").strip().lower() == "json":
+        handler = logging.StreamHandler()
+        handler.setFormatter(JsonLogFormatter())
+        root = logging.getLogger()
+        root.handlers.clear()
+        root.addHandler(handler)
+        root.setLevel(logging.INFO)
+    else:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+
+configure_logging()
 logger = logging.getLogger("dreamina_backend")
 
 try:

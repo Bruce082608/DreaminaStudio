@@ -267,3 +267,15 @@ async def queue_generation(
     await runtime_state.task_queue.put(shot_id)
     return {"status": "queued", "shot_id": shot_id, "queue_position": runtime_state.task_queue.qsize()}
 
+
+@router.get("/metrics")
+def prometheus_metrics(_: UserRecord = Depends(require_admin)):
+    try:
+        from ..metrics import render_metrics
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from metrics import render_metrics
+
+    return StreamingResponse(
+        iter([render_metrics()]),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
