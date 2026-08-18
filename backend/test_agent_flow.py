@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from backend import main
+from backend import agent_service, app_config, main, runtime_state
 from backend.generation_scheduler import (
     GenerationAccount,
     GenerationScheduler,
@@ -20,22 +20,22 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.temp_dir.name)
         self.patches = [
-            patch.object(main, "DATA_DIR", self.data_dir),
-            patch.object(main, "USERS_FILE", self.data_dir / "users.json"),
-            patch.object(main, "SETTINGS_FILE", self.data_dir / "agent_settings.json"),
-            patch.object(main, "TRANSACTIONS_FILE", self.data_dir / "credit_transactions.json"),
-            patch.object(main, "UPLOADS_DIR", self.data_dir / "uploads"),
-            patch.object(main, "OUTPUTS_DIR", self.data_dir / "outputs"),
+            patch.object(app_config, "DATA_DIR", self.data_dir),
+            patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
+            patch.object(app_config, "SETTINGS_FILE", self.data_dir / "agent_settings.json"),
+            patch.object(app_config, "TRANSACTIONS_FILE", self.data_dir / "credit_transactions.json"),
+            patch.object(app_config, "UPLOADS_DIR", self.data_dir / "uploads"),
+            patch.object(app_config, "OUTPUTS_DIR", self.data_dir / "outputs"),
         ]
         for item in self.patches:
             item.start()
-        main._state_store_cache = None
-        main._migrated_store_paths.clear()
+        app_config._state_store_cache = None
+        app_config._migrated_store_paths.clear()
         main.agent_runs.clear()
         main.agent_run_idempotency.clear()
         main.shots_db.clear()
         main.uploaded_references.clear()
-        main.task_queue = asyncio.Queue()
+        runtime_state.task_queue = asyncio.Queue()
         self.scheduler = GenerationScheduler(
             accounts=[GenerationAccount(id="test-account", max_concurrency=1)],
             executor=main.execute_generation_task,
@@ -45,7 +45,7 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             max_attempts=2,
             retry_base_seconds=0.01,
         )
-        self.scheduler_patch = patch.object(main, "generation_scheduler", self.scheduler)
+        self.scheduler_patch = patch.object(agent_service, "generation_scheduler", self.scheduler)
         self.scheduler_patch.start()
         self.user = main.UserRecord(
             id="single-user",
@@ -62,8 +62,8 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         self.scheduler_patch.stop()
         for item in reversed(self.patches):
             item.stop()
-        main._state_store_cache = None
-        main._migrated_store_paths.clear()
+        app_config._state_store_cache = None
+        app_config._migrated_store_paths.clear()
         self.temp_dir.cleanup()
 
     def payload(self, **updates):

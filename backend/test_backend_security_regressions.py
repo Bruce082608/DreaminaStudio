@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from fastapi.testclient import TestClient
 
-from backend import main
+from backend import app_config, email_service, main
 from backend.email_service import EmailDeliveryReceipt
 
 
@@ -25,23 +25,23 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.original_registration_attempts = main.registration_limiter.max_attempts
 
         self.patches = [
-            patch.object(main, "DATA_DIR", self.data_dir),
-            patch.object(main, "DATABASE_URL", ""),
-            patch.object(main, "USERS_FILE", self.data_dir / "users.json"),
+            patch.object(app_config, "DATA_DIR", self.data_dir),
+            patch.object(app_config, "DATABASE_URL", ""),
+            patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
             patch.object(
-                main,
+                app_config,
                 "TRANSACTIONS_FILE",
                 self.data_dir / "credit_transactions.json",
             ),
-            patch.object(main, "UPLOADS_DIR", self.data_dir / "uploads"),
-            patch.object(main, "OUTPUTS_DIR", self.outputs_dir),
+            patch.object(app_config, "UPLOADS_DIR", self.data_dir / "uploads"),
+            patch.object(app_config, "OUTPUTS_DIR", self.outputs_dir),
             patch.object(
-                main,
+                app_config,
                 "NOTIFICATION_SETTINGS_FILE",
                 self.data_dir / "notification_settings.json",
             ),
-            patch.object(main, "_state_store_cache", None),
-            patch.object(main, "_migrated_store_paths", set()),
+            patch.object(app_config, "_state_store_cache", None),
+            patch.object(app_config, "_migrated_store_paths", set()),
         ]
         for active_patch in self.patches:
             active_patch.start()
@@ -188,8 +188,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
 
         with (
-            patch.object(main, "IS_PRODUCTION", True),
-            patch.object(main, "ENABLE_SELF_SERVICE_RECHARGE", False),
+            patch.object(app_config, "IS_PRODUCTION", True),
+            patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False),
         ):
             submitted = self.client.post(
                 "/billing/recharge",
@@ -311,7 +311,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         admin_headers = self.auth_headers(admin.email)
         user_headers = self.auth_headers(user.email)
 
-        with patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True):
+        with patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True):
             disabled = self.client.put(
                 "/admin/submission-control",
                 headers=admin_headers,
@@ -384,8 +384,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
 
         with (
-            patch.object(main, "IS_PRODUCTION", True),
-            patch.object(main, "ENABLE_SELF_SERVICE_RECHARGE", False),
+            patch.object(app_config, "IS_PRODUCTION", True),
+            patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False),
         ):
             starter = self.client.post(
                 "/billing/recharge",
@@ -691,8 +691,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             )
 
         with (
-            patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True),
-            patch.object(main, "send_verification_email", side_effect=capture_code),
+            patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True),
+            patch.object(email_service, "send_verification_email", side_effect=capture_code),
         ):
             code_response = self.client.post(
                 "/auth/register/code",
@@ -745,7 +745,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(current_user.json()["email"], "new-creator@example.com")
 
     def test_public_email_registration_can_be_disabled(self):
-        with patch.object(main, "ALLOW_PUBLIC_REGISTRATION", False):
+        with patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", False):
             code_response = self.client.post(
                 "/auth/register/code",
                 json={"email": "blocked@example.com"},
@@ -773,8 +773,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             delivered[kwargs["recipient"]] = kwargs["code"]
 
         with (
-            patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True),
-            patch.object(main, "send_verification_email", side_effect=capture_code),
+            patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True),
+            patch.object(email_service, "send_verification_email", side_effect=capture_code),
         ):
             code_response = self.client.post(
                 "/auth/register/code",
@@ -803,9 +803,9 @@ class BackendSecurityRegressionTest(unittest.TestCase):
 
     def test_registration_email_failure_never_creates_user(self):
         with (
-            patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True),
+            patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True),
             patch.object(
-                main,
+                email_service,
                 "send_verification_email",
                 side_effect=main.EmailDeliveryError("smtp unavailable"),
             ),
@@ -913,9 +913,9 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
 
         with (
-            patch.object(main, "TRUST_PROXY_HEADERS", False),
-            patch.object(main, "LOGIN_RATE_LIMIT_MAX_ATTEMPTS", 2),
-            patch.object(main, "LOGIN_RATE_LIMIT_WINDOW_SECONDS", 900),
+            patch.object(app_config, "TRUST_PROXY_HEADERS", False),
+            patch.object(app_config, "LOGIN_RATE_LIMIT_MAX_ATTEMPTS", 2),
+            patch.object(app_config, "LOGIN_RATE_LIMIT_WINDOW_SECONDS", 900),
         ):
             for forged_ip in ("198.51.100.10", "203.0.113.20"):
                 failed = self.client.post(
