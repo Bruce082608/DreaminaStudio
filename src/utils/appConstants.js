@@ -12,6 +12,7 @@ const agentStageLabels = {
 };
 
 const AGENT_POLL_INTERVAL = 1200;
+const AGENT_POLL_FALLBACK_INTERVAL = 15000;
 const SUBMISSION_PAUSED_MESSAGE = '开发者正在进行网站测试，暂停任务提交功能，请耐心等待或联系客服。';
 const REGISTRATION_CLOSED_MESSAGE = '新用户注册暂时关闭，请稍后再试或联系客服。';
 const RECHARGE_CLOSED_MESSAGE = '充值功能暂时关闭，请稍后再试或联系客服。';
@@ -27,6 +28,7 @@ const runStatusLabels = {
 const activeRunStatuses = new Set(['queued', 'generating', 'reconciling']);
 
 export {
+  AGENT_POLL_FALLBACK_INTERVAL,
   AGENT_POLL_INTERVAL,
   RECHARGE_CLOSED_MESSAGE,
   REGISTRATION_CLOSED_MESSAGE,

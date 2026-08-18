@@ -28,8 +28,8 @@ import {
 } from 'lucide-react';
 import { calculateCreditCost, getJimengModelOption, jimengModelOptions, ratioOptions } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
-import { apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
-import { AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, agentStageLabels, runStatusLabels } from '../utils/appConstants';
+import { API_BASE_URL, apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
+import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, agentStageLabels, runStatusLabels } from '../utils/appConstants';
 import { createSubmissionIdempotencyKey, formatProjectDuration, formatProjectTime, formatQueueEta, formatQueueNumber, isOfficialQueueInfo } from '../utils/queueFormat';
 import NotificationCenter from '../components/NotificationCenter';
 import ReferenceMentionTextarea from '../components/ReferenceMentionTextarea';
@@ -428,6 +428,9 @@ function SingleDurationSliderControl({ creditCost, disabled, onChange, value }) 
 function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) {
   const timers = useRef([]);
   const pollFailureRef = useRef({ runId: '', attempts: 0 });
+  const activeRunIdRef = useRef('');
+  const sseHealthyRef = useRef(false);
+  const pollAgentRunRef = useRef(null);
   const imageUrls = useRef(new Set());
   const restoreDraftRequestRef = useRef(0);
   const submissionAttemptRef = useRef({ signature: '', key: '' });
@@ -606,6 +609,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
   }
 
   async function pollAgentRun(runId) {
+    activeRunIdRef.current = runId;
     try {
       const latestRun = await apiRequest(`/agent/runs/${encodeURIComponent(runId)}`, {
         authToken: auth?.token,
@@ -627,7 +631,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
         return;
       }
 
-      timers.current = [setTimeout(() => pollAgentRun(runId), AGENT_POLL_INTERVAL)];
+      const nextDelay = sseHealthyRef.current ? AGENT_POLL_FALLBACK_INTERVAL : AGENT_POLL_INTERVAL;
+      timers.current = [setTimeout(() => pollAgentRun(runId), nextDelay)];
     } catch (error) {
       const status = Number(error?.status || 0);
       const retryable = status === 0 || status === 408 || status === 429 || status >= 500;
@@ -649,6 +654,95 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       setIsGenerating(false);
     }
   }
+
+  useEffect(() => {
+    pollAgentRunRef.current = pollAgentRun;
+  });
+
+  useEffect(() => {
+    if (!auth?.token) return undefined;
+    let cancelled = false;
+    let activeController = null;
+    let reconnectTimer = null;
+
+    function handleRunEvent(payload) {
+      if (!payload?.id) return;
+      if (payload.id === activeRunIdRef.current) {
+        timers.current.forEach((timer) => clearTimeout(timer));
+        timers.current = [];
+        pollAgentRunRef.current?.(payload.id);
+        return;
+      }
+      if (['completed', 'failed'].includes(payload.status)) {
+        setProjects((current) => [
+          payload,
+          ...current.filter((project) => project.id !== payload.id),
+        ].sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0)));
+      }
+    }
+
+    async function connect() {
+      while (!cancelled) {
+        activeController = new AbortController();
+        try {
+          const response = await fetch(`${API_BASE_URL}/agent/events`, {
+            headers: { Authorization: `Bearer ${auth.token}` },
+            signal: activeController.signal,
+            cache: 'no-store',
+          });
+          if (!response.ok || !response.body) {
+            throw new Error(`事件流连接失败：${response.status}`);
+          }
+          sseHealthyRef.current = true;
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (!cancelled) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+            let boundary = buffer.indexOf('\n\n');
+            while (boundary >= 0) {
+              const block = buffer.slice(0, boundary);
+              buffer = buffer.slice(boundary + 2);
+              const data = block
+                .split('\n')
+                .filter((line) => line.startsWith('data:'))
+                .map((line) => line.slice(5).trim())
+                .join('\n');
+              if (data) {
+                try {
+                  handleRunEvent(JSON.parse(data));
+                } catch {
+                  // Ignore malformed events and keep the stream alive.
+                }
+              }
+              boundary = buffer.indexOf('\n\n');
+            }
+          }
+        } catch (streamError) {
+          if (!cancelled && streamError.name !== 'AbortError') {
+            // Fall back to frequent polling until the stream reconnects.
+          }
+        }
+        sseHealthyRef.current = false;
+        if (!cancelled) {
+          await new Promise((resolve) => {
+            reconnectTimer = window.setTimeout(resolve, 2000);
+          });
+        }
+      }
+    }
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      sseHealthyRef.current = false;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (activeController) activeController.abort();
+    };
+  }, [auth?.token]);
 
   async function loadProjectReferences(project) {
     const references = (project.imageIds || [])
