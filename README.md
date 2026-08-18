@@ -129,11 +129,53 @@ sudo nginx -t
 
 如果前面还有代理，应只对该代理的固定 CIDR 配置 Nginx `set_real_ip_from`、`real_ip_header X-Forwarded-For` 和 `real_ip_recursive on`。当前反向代理会用解析后的 `$remote_addr` 覆盖发往应用的 `X-Forwarded-For`，不会把客户端伪造的链继续传给后端。不要在没有访问控制的公网源站上盲目信任任意转发头。
 
-## 验证
+## 代码结构
+
+后端按领域分层（`backend/`），`main.py` 只是组合根：
+
+- `app_config.py`：环境变量、路径与 StateStore 单例
+- `schemas.py`：全部 Pydantic 模型
+- `runtime_state.py`：进程内缓存与协调原语（SQLite 仍是持久化事实源）
+- `auth.py` / `deps.py`：密码哈希、令牌、限流、签名 URL 与鉴权依赖
+- `billing_service.py` / `settings_service.py` / `notification_service.py` / `agent_service.py`：业务服务层
+- `routes/{auth,billing,admin,agent,ops}_routes.py`：按域分组的 APIRouter
+- `metrics.py`：Prometheus 文本格式指标（`GET /metrics`，需管理员令牌）
+
+前端入口 `src/App.jsx` 是轻量壳（React.lazy + Suspense 按路由分包）：
+
+- `src/pages/{AuthPage,AdminPage,WorkspacePage}.jsx`：各页面组件
+- `src/utils/{appConstants,queueFormat}.js`：共享常量与格式化函数
+- `src/components/`：跨页面复用组件
+
+## 开发引导与验证
+
+首次开发环境引导（创建 `backend/.venv` 并安装前后端依赖）：
+
+```bash
+bash scripts/bootstrap.sh      # macOS / Linux
+# 或 Windows：powershell -File scripts\bootstrap.ps1
+```
+
+日常验证使用 Makefile（与 CI 相同的检查）：
+
+```bash
+make verify        # lint + 前端测试 + 后端测试 + 生产构建
+make test-backend  # 仅后端（必须在仓库根目录运行）
+make compose-check # 校验 docker compose 配置
+```
+
+运维辅助脚本：
+
+- `scripts/backup_database.py`：在线备份 SQLite（`--keep N` 保留份数，默认写入 `backend/backups/`），建议加入 cron。
+- 设置 `DREAMINA_LOG_FORMAT=json` 可将后端日志切换为单行 JSON，便于日志采集。
+- `GET /metrics`（管理员鉴权）输出 Prometheus 指标：调度器队列/重试计数、账号容量、按状态统计的任务数、用户数与进程运行时长。
+
+## 验证（CI 等价命令）
 
 ```powershell
 python -m unittest discover -s backend -p 'test_*.py' -v
 npm run lint
+npm test
 npm run build
 Set-Location backend
 docker compose config --quiet
