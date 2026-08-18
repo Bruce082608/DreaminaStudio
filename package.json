@@ -8,7 +8,8 @@
     "build": "vite build",
     "lint": "eslint .",
     "test": "node --test src/utils/api.test.js src/config/creation.test.js",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "jimeng-cli": "^0.3.9",
@@ -29,6 +30,7 @@
     "globals": "^17.6.0",
     "postcss": "^8.5.15",
     "tailwindcss": "^4.3.1",
+    "typescript": "^5.9.3",
     "vite": "^8.0.12"
   }
 }

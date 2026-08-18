@@ -5,7 +5,15 @@ export const REGISTER_ROUTE = '#/register';
 export const ADMIN_ROUTE = '#/admin';
 export const CREDITS_ROUTE = '#/credits';
 
-const routeMap = {
+export type PageName =
+  | 'home'
+  | 'create'
+  | 'login'
+  | 'register'
+  | 'admin'
+  | 'credits';
+
+const routeMap: Record<string, PageName> = {
   [CREATE_ROUTE]: 'create',
   [LOGIN_ROUTE]: 'login',
   [REGISTER_ROUTE]: 'register',
@@ -13,12 +21,12 @@ const routeMap = {
   [CREDITS_ROUTE]: 'credits',
 };
 
-export function getPageFromHash() {
+export function getPageFromHash(): PageName {
   if (typeof window === 'undefined') return 'home';
   return routeMap[window.location.hash] || 'home';
 }
 
-export function goTo(route) {
+export function goTo(route: string): void {
   window.location.hash = route;
   window.requestAnimationFrame(() => window.scrollTo({ top: 0, left: 0 }));
 }

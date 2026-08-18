@@ -1,7 +1,7 @@
 # Use the project venv when present; fall back to system python3 otherwise.
 PY := $(shell test -x backend/.venv/bin/python && echo backend/.venv/bin/python || echo python3)
 
-.PHONY: bootstrap test-backend test-frontend lint build compose-check verify
+.PHONY: bootstrap test-backend test-frontend lint typecheck build compose-check verify
 
 ## Create the Python venv, install backend deps and frontend deps.
 bootstrap:
@@ -19,6 +19,10 @@ test-frontend:
 lint:
 	npm run lint
 
+## Typecheck the frontend sources.
+typecheck:
+	npm run typecheck
+
 ## Build the production frontend bundle.
 build:
 	npm run build
@@ -28,4 +32,4 @@ compose-check:
 	cd backend && docker compose config --quiet
 
 ## Full local verification gate: the same checks CI runs.
-verify: lint test-frontend test-backend build
+verify: lint typecheck test-frontend test-backend build
