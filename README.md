@@ -136,15 +136,16 @@ sudo nginx -t
 - `app_config.py`：环境变量、路径与 StateStore 单例
 - `schemas.py`：全部 Pydantic 模型
 - `runtime_state.py`：进程内缓存与协调原语（SQLite 仍是持久化事实源）
-- `auth.py` / `deps.py`：密码哈希、令牌、限流、签名 URL 与鉴权依赖
+- `auth.py` / `deps.py`：密码哈希、令牌（含 tokenVersion 吊销位）、限流、签名 URL 与鉴权依赖
 - `billing_service.py` / `settings_service.py` / `notification_service.py` / `agent_service.py`：业务服务层
 - `routes/{auth,billing,admin,agent,ops}_routes.py`：按域分组的 APIRouter
 - `metrics.py`：Prometheus 文本格式指标（`GET /metrics`，需管理员令牌）
+- `event_bus.py`：进程内发布/订阅总线，驱动 `/notifications/stream` 与 `/agent/events` 两条 SSE
 
 前端入口 `src/App.jsx` 是轻量壳（React.lazy + Suspense 按路由分包）：
 
 - `src/pages/{AuthPage,AdminPage,WorkspacePage}.jsx`：各页面组件
-- `src/utils/{appConstants,queueFormat}.js`：共享常量与格式化函数
+- `src/utils/{appConstants,queueFormat}.js`：共享常量与格式化函数（`routes/formatters/session` 已迁移为 TypeScript，`npm run typecheck` 严格检查）
 - `src/components/`：跨页面复用组件
 
 ## 开发引导与验证
@@ -159,7 +160,7 @@ bash scripts/bootstrap.sh      # macOS / Linux
 日常验证使用 Makefile（与 CI 相同的检查）：
 
 ```bash
-make verify        # lint + 前端测试 + 后端测试 + 生产构建
+make verify        # lint + typecheck + 前端测试 + 后端测试 + 生产构建
 make test-backend  # 仅后端（必须在仓库根目录运行）
 make compose-check # 校验 docker compose 配置
 ```
@@ -169,6 +170,9 @@ make compose-check # 校验 docker compose 配置
 - `scripts/backup_database.py`：在线备份 SQLite（`--keep N` 保留份数，默认写入 `backend/backups/`），建议加入 cron。
 - 设置 `DREAMINA_LOG_FORMAT=json` 可将后端日志切换为单行 JSON，便于日志采集。
 - `GET /metrics`（管理员鉴权）输出 Prometheus 指标：调度器队列/重试计数、账号容量、按状态统计的任务数、用户数与进程运行时长。
+- 会话吊销：`POST /auth/revoke-sessions`（本人换发新令牌）与 `POST /admin/users/{id}/revoke-sessions`（管理员强制下线）。
+- `GET /agent/events`（用户鉴权）推送任务状态更新；`GET /notifications/stream` 改为事件总线驱动，不再逐连接轮询数据库。
+- Postgres/Redis 多实例迁移路线见 `docs/postgres-redis-migration.md`。
 
 ## 验证（CI 等价命令）
 
