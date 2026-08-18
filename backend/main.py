@@ -58,7 +58,7 @@ configure_logging()
 logger = logging.getLogger("dreamina_backend")
 
 try:
-    from . import agent_service, app_config, runtime_state
+    from . import agent_service, app_config, billing_service, notification_service, runtime_state
     from .app_config import (
         CORS_ALLOWED_ORIGINS,
         ENABLE_LEGACY_MOCK_WORKER,
@@ -71,6 +71,8 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import app_config
+    import billing_service
+    import notification_service
     import runtime_state
     from app_config import (
         CORS_ALLOWED_ORIGINS,
@@ -107,7 +109,7 @@ app.include_router(ops_routes.router)
 
 @app.on_event("startup")
 async def startup_event():
-    agent_service.ensure_default_admin()
+    billing_service.ensure_default_admin()
     agent_service.restore_persistent_state()
     agent_service.release_stale_generation_leases()
     agent_service.recover_late_downloaded_runs()
@@ -121,7 +123,7 @@ async def startup_event():
         name="late-result-reconciliation",
     ))
     runtime_state.active_workers.append(asyncio.create_task(
-        agent_service.qq_notification_delivery_worker(),
+        notification_service.qq_notification_delivery_worker(),
         name="qq-notification-delivery",
     ))
     if ENABLE_LEGACY_MOCK_WORKER:

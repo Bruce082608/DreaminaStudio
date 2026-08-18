@@ -14,6 +14,9 @@ try:
     from . import app_config
     from .app_config import (
         GENERATION_ESTIMATED_TASK_SECONDS,
+        LATE_RECONCILIATION_BATCH_SIZE,
+        LATE_RECONCILIATION_INTERVAL_SECONDS,
+        LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
         JIMENG_MODEL_ALIASES,
         SUPPORTED_JIMENG_MODELS,
         GENERATION_MAX_ATTEMPTS,
@@ -76,6 +79,9 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import (
         GENERATION_ESTIMATED_TASK_SECONDS,
+        LATE_RECONCILIATION_BATCH_SIZE,
+        LATE_RECONCILIATION_INTERVAL_SECONDS,
+        LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
         JIMENG_MODEL_ALIASES,
         SUPPORTED_JIMENG_MODELS,
         GENERATION_MAX_ATTEMPTS,

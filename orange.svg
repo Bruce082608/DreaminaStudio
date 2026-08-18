@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800">
+  <defs>
+    <!-- 果皮径向渐变 -->
+    <radialGradient id="peel" cx="38%" cy="32%" r="75%">
+      <stop offset="0%" stop-color="#ffd07a"/>
+      <stop offset="35%" stop-color="#ffab3d"/>
+      <stop offset="70%" stop-color="#f98a1b"/>
+      <stop offset="100%" stop-color="#e06a00"/>
+    </radialGradient>
+
+    <!-- 叶子渐变 -->
+    <linearGradient id="leaf" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7cc24a"/>
+      <stop offset="55%" stop-color="#4e9b2f"/>
+      <stop offset="100%" stop-color="#357a1e"/>
+    </linearGradient>
+
+    <!-- 高光 -->
+    <radialGradient id="shine" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.85"/>
+      <stop offset="60%" stop-color="#ffffff" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 底部阴影 -->
+    <radialGradient id="shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.28"/>
+      <stop offset="70%" stop-color="#000000" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 果皮颗粒纹理 -->
+    <filter id="texture">
+      <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7" result="noise"/>
+      <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0.85  0 0 0 0 0.45  0 0 0 0 0.05  0 0 0 0.10 0"/>
+      <feComposite operator="in" in2="SourceGraphic"/>
+    </filter>
+
+    <clipPath id="bodyClip">
+      <circle cx="400" cy="430" r="265"/>
+    </clipPath>
+  </defs>
+
+  <!-- 背景 -->
+  <rect width="800" height="800" fill="#fdf3e3"/>
+
+  <!-- 地面阴影 -->
+  <ellipse cx="400" cy="712" rx="240" ry="42" fill="url(#shadow)"/>
+
+  <!-- 橘子主体 -->
+  <circle cx="400" cy="430" r="265" fill="url(#peel)"/>
+
+  <!-- 果皮纹理层 -->
+  <g clip-path="url(#bodyClip)">
+    <circle cx="400" cy="430" r="265" fill="#f98a1b" filter="url(#texture)"/>
+  </g>
+
+  <!-- 底部反光 -->
+  <ellipse cx="470" cy="640" rx="130" ry="45" fill="#ffcf8e" opacity="0.35" transform="rotate(-18 470 640)"/>
+
+  <!-- 主高光 -->
+  <ellipse cx="300" cy="300" rx="110" ry="72" fill="url(#shine)" transform="rotate(-28 300 300)"/>
+  <circle cx="252" cy="262" r="26" fill="#ffffff" opacity="0.75"/>
+
+  <!-- 顶部果蒂凹陷 -->
+  <ellipse cx="400" cy="172" rx="34" ry="16" fill="#d96a06" opacity="0.55"/>
+
+  <!-- 果蒂 -->
+  <rect x="390" y="118" width="20" height="52" rx="9" fill="#8a5a2b"/>
+  <rect x="394" y="118" width="7" height="52" rx="3.5" fill="#a97943"/>
+
+  <!-- 叶子 -->
+  <path d="M 412 140 C 470 78 570 66 640 96 C 596 160 500 190 424 160 C 412 152 408 148 412 140 Z" fill="url(#leaf)"/>
+  <path d="M 424 152 C 490 132 560 116 624 100" stroke="#2e6b18" stroke-width="4" fill="none" stroke-linecap="round" opacity="0.6"/>
+  <path d="M 490 134 C 500 120 512 110 528 104 M 545 120 C 556 108 570 100 586 96" stroke="#2e6b18" stroke-width="3" fill="none" stroke-linecap="round" opacity="0.4"/>
+
+  <!-- 小叶子 -->
+  <path d="M 386 136 C 348 96 292 88 252 106 C 282 152 340 172 380 154 C 388 148 390 142 386 136 Z" fill="url(#leaf)" opacity="0.95"/>
+
+  <!-- 底部果脐 -->
+  <ellipse cx="402" cy="692" rx="15" ry="8" fill="#cf6408" opacity="0.5"/>
+</svg>
