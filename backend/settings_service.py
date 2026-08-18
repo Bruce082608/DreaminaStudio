@@ -13,6 +13,7 @@ try:
     from . import app_config
     from .app_config import get_state_store
     from .file_utils import atomic_write_json, quarantine_corrupt_json
+    from .security_utils import parse_bool
     from .schemas import *  # noqa: F401,F403
     from .schemas import (
         AgentSettings,
@@ -24,6 +25,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
     from file_utils import atomic_write_json, quarantine_corrupt_json
+    from security_utils import parse_bool
     from schemas import *  # noqa: F401,F403
     from schemas import (
         AgentSettings,

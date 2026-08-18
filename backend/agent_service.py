@@ -3,10 +3,13 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from urllib.parse import quote
 
+import httpx
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 
@@ -24,7 +27,12 @@ try:
         GENERATION_RETRY_BASE_SECONDS,
         JIMENG_ACCOUNTS_DIR,
         JIMENG_LOGIN_HEADLESS,
+        GENERATION_RUN_TIMEOUT_SECONDS,
         JIMENG_LOGIN_TIMEOUT_SECONDS,
+        LATE_RECONCILIATION_RETENTION_SECONDS,
+        MOCK_GENERATION_ERROR_RATE,
+        MOCK_GENERATION_STEP_SECONDS,
+        MOCK_VIDEOS,
         get_state_store,
     )
     from .auth import sign_output_url
@@ -46,6 +54,7 @@ try:
         JimengLoginAlreadyRunning,
     )
     from .jimeng_cli import (
+        JimengCliConcurrencyLimited,
         JimengCliError,
         JimengCliGenerationFailed,
         JimengCliQueueInfo,
@@ -57,8 +66,10 @@ try:
         get_account_snapshot,
         resume_dreamina_video,
         validate_generation_request,
+        cli_public_status,
     )
     from .event_bus import user_topic
+    from .legacy_mock_worker import simulate_mock_video_generation
     from .runtime_state import (
         agent_run_idempotency,
         agent_runs,
@@ -91,7 +102,12 @@ except ImportError:  # pragma: no cover - flat layout fallback
         GENERATION_RETRY_BASE_SECONDS,
         JIMENG_ACCOUNTS_DIR,
         JIMENG_LOGIN_HEADLESS,
+        GENERATION_RUN_TIMEOUT_SECONDS,
         JIMENG_LOGIN_TIMEOUT_SECONDS,
+        LATE_RECONCILIATION_RETENTION_SECONDS,
+        MOCK_GENERATION_ERROR_RATE,
+        MOCK_GENERATION_STEP_SECONDS,
+        MOCK_VIDEOS,
         get_state_store,
     )
     from auth import sign_output_url
@@ -113,6 +129,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         JimengLoginAlreadyRunning,
     )
     from jimeng_cli import (
+        JimengCliConcurrencyLimited,
         JimengCliError,
         JimengCliGenerationFailed,
         JimengCliQueueInfo,
@@ -124,8 +141,10 @@ except ImportError:  # pragma: no cover - flat layout fallback
         get_account_snapshot,
         resume_dreamina_video,
         validate_generation_request,
+        cli_public_status,
     )
     from event_bus import user_topic
+    from legacy_mock_worker import simulate_mock_video_generation
     from runtime_state import (
         agent_run_idempotency,
         agent_runs,
