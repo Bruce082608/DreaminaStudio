@@ -152,7 +152,10 @@ def get_recharge_package(package_id: str) -> RechargePackage:
     return billing.get_recharge_package(package_id)
 
 def calculate_video_credit_cost(model: str, durations: List[int]) -> int:
-    from .agent_service import normalize_jimeng_model  # local import: avoids circular dependency
+    try:
+        from .agent_service import normalize_jimeng_model  # local import: avoids circular dependency
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from agent_service import normalize_jimeng_model
     return billing.calculate_video_credit_cost(model, durations, normalize_jimeng_model)
 
 def recharge_user_credits(
@@ -469,18 +472,24 @@ def settle_run_refund(run: AgentRun, amount: int, description: str) -> CreditTra
             # Repair the run marker if an older process committed the refund
             # transaction but crashed before persisting creditRefundedAt.
             settled_run.creditRefund = int(result["transaction"]["amount"])
-            from .agent_service import agent_run_storage_payload  # local import: avoids circular dependency
+            try:
+                from .agent_service import agent_run_storage_payload  # local import: avoids circular dependency
+            except ImportError:  # pragma: no cover - flat layout fallback
+                from agent_service import agent_run_storage_payload
 
             store.upsert_agent_run(agent_run_storage_payload(settled_run), connection=connection)
 
     run.creditRefund = settled_run.creditRefund
     run.creditRefundedAt = settled_run.creditRefundedAt
     run.updatedAt = settled_run.updatedAt
-    from .runtime_state import agent_runs  # local import keeps module import graph acyclic
+    try:
+        from .agent_service import agent_run_storage_payload, publish_run_event  # local import: avoids circular dependency
+        from .runtime_state import agent_runs  # local import keeps module import graph acyclic
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from agent_service import agent_run_storage_payload, publish_run_event
+        from runtime_state import agent_runs
 
     agent_runs[run.id] = run
-    from .agent_service import agent_run_storage_payload, publish_run_event  # local import: avoids circular dependency
-
     publish_run_event(agent_run_storage_payload(run))
     return CreditTransaction(**result["transaction"])
 
