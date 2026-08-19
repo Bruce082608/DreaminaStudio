@@ -5,7 +5,7 @@ StateStore remains the source of truth for durable data.
 """
 import asyncio
 import threading
-from typing import Dict, List
+from typing import Dict
 
 try:
     from .schemas import AgentRun, Cookie, Shot, UploadedReference

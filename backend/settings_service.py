@@ -3,7 +3,7 @@ import hashlib
 import json
 import logging
 import os
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder

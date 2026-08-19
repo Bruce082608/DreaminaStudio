@@ -58,7 +58,7 @@ configure_logging()
 logger = logging.getLogger("dreamina_backend")
 
 try:
-    from . import agent_service, app_config, billing_service, notification_service, runtime_state
+    from . import agent_service, billing_service, notification_service, runtime_state
     from .app_config import (
         CORS_ALLOWED_ORIGINS,
         ENABLE_LEGACY_MOCK_WORKER,
@@ -70,7 +70,6 @@ try:
     from .routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
-    import app_config
     import billing_service
     import notification_service
     import runtime_state
@@ -180,7 +179,6 @@ try:
         create_auth_token,
         hash_password,
         login_failure_limiter,
-        parse_auth_token,
         registration_limiter,
         sign_output_url,
     )
@@ -252,7 +250,6 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         create_auth_token,
         hash_password,
         login_failure_limiter,
-        parse_auth_token,
         registration_limiter,
         sign_output_url,
     )

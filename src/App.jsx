@@ -12,7 +12,7 @@ import {
 } from './config/routes';
 import { apiRequest } from './utils/api';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
-import './App.css';
+import './styles/legacy-app.css';
 import './styles/application.css';
 import './styles/workspace.css';
 import './styles/reference-mentions.css';

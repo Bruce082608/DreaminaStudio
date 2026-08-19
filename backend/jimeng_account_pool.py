@@ -244,9 +244,6 @@ class JimengAccountPoolService:
         self._append_event(account_id, "created", "管理员创建了账号栏位", actor=actor)
         return record
 
-    def get_account(self, account_id: str) -> dict[str, Any]:
-        return self.store.get_jimeng_account(account_id)
-
     def set_enabled(self, account_id: str, *, enabled: bool, actor: str) -> dict[str, Any]:
         record = self.store.update_jimeng_account(account_id, {"enabled": bool(enabled)})
         self._append_event(

@@ -6,91 +6,49 @@ resolving exactly as before. Patchable singletons and constants are referenced
 through their owning modules at call time.
 """
 import asyncio
-import base64
-import hashlib
-import hmac
-import json
 import logging
-import re
+import os
 import secrets
-import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from urllib.parse import quote, unquote, urlsplit
+from typing import List, Optional
 
-import httpx
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
-from fastapi.encoders import jsonable_encoder
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 try:
-    from .. import agent_service, app_config, email_service, runtime_state
-    from ..agent_service import *  # noqa: F401,F403
-    from ..app_config import *  # noqa: F401,F403
-    from ..auth import *  # noqa: F401,F403
-    from ..billing import *  # noqa: F401,F403
-    from ..billing_service import *  # noqa: F401,F403
-    from ..deps import *  # noqa: F401,F403
-    from ..email_service import EmailDeliveryError
-    from ..file_utils import *  # noqa: F401,F403
-    from ..generation_scheduler import *  # noqa: F401,F403
-    from ..jimeng_account_pool import *  # noqa: F401,F403
-    from ..jimeng_cli import *  # noqa: F401,F403
-    from ..legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from ..notification_service import *  # noqa: F401,F403
-    from ..schemas import *  # noqa: F401,F403
-    from ..security_utils import *  # noqa: F401,F403
-    from ..settings_service import *  # noqa: F401,F403
-    from ..state_store import (  # noqa: F401
-        IdempotencyConflictError,
-        InsufficientBalanceError,
-        RecordNotFoundError,
-        StateStore,
+    from .. import agent_service, app_config, runtime_state
+    from ..agent_service import jimeng_account_pool
+    from ..app_config import (
+        ALLOW_DEGRADED_GENERATION_READINESS,
+        AUTH_SECRET,
+        ENABLE_LEGACY_MOCK_WORKER,
+        OUTPUT_URL_TTL_SECONDS,
+        get_state_store,
     )
-    from ..runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
-        agent_run_idempotency,
-        agent_runs,
-        agent_submission_lock,
-        cookie_pool,
-        shots_db,
-        uploaded_references,
-    )
+    from ..auth import cookie_to_public, normalize_output_relative_path
+    from ..deps import require_admin
+    from ..jimeng_cli import cli_public_status
+    from ..schemas import Cookie, PublicCookie, Shot, UserRecord
+    from ..security_utils import verify_download_signature
+    from ..settings_service import load_agent_settings
+    from ..runtime_state import cookie_pool, shots_db
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, app_config, email_service, runtime_state
-    from agent_service import *  # noqa: F401,F403
-    from app_config import *  # noqa: F401,F403
-    from auth import *  # noqa: F401,F403
-    from billing import *  # noqa: F401,F403
-    from billing_service import *  # noqa: F401,F403
-    from deps import *  # noqa: F401,F403
-    from email_service import EmailDeliveryError
-    from file_utils import *  # noqa: F401,F403
-    from generation_scheduler import *  # noqa: F401,F403
-    from jimeng_account_pool import *  # noqa: F401,F403
-    from jimeng_cli import *  # noqa: F401,F403
-    from legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from notification_service import *  # noqa: F401,F403
-    from schemas import *  # noqa: F401,F403
-    from security_utils import *  # noqa: F401,F403
-    from settings_service import *  # noqa: F401,F403
-    from state_store import (  # noqa: F401
-        IdempotencyConflictError,
-        InsufficientBalanceError,
-        RecordNotFoundError,
-        StateStore,
+    import agent_service, app_config, runtime_state
+    from agent_service import jimeng_account_pool
+    from app_config import (
+        ALLOW_DEGRADED_GENERATION_READINESS,
+        AUTH_SECRET,
+        ENABLE_LEGACY_MOCK_WORKER,
+        OUTPUT_URL_TTL_SECONDS,
+        get_state_store,
     )
-    from runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
-        agent_run_idempotency,
-        agent_runs,
-        agent_submission_lock,
-        cookie_pool,
-        shots_db,
-        uploaded_references,
-    )
+    from auth import cookie_to_public, normalize_output_relative_path
+    from deps import require_admin
+    from jimeng_cli import cli_public_status
+    from schemas import Cookie, PublicCookie, Shot, UserRecord
+    from security_utils import verify_download_signature
+    from settings_service import load_agent_settings
+    from runtime_state import cookie_pool, shots_db
 
 logger = logging.getLogger("dreamina_backend")
 

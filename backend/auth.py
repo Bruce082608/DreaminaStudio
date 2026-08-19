@@ -21,14 +21,11 @@ try:
         AUTH_SECRET,
         AUTH_TOKEN_TTL_SECONDS,
         EMAIL_VERIFICATION_SECRET,
-        LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
         LOGIN_RATE_LIMIT_MAX_KEYS,
-        LOGIN_RATE_LIMIT_WINDOW_SECONDS,
         OUTPUT_URL_TTL_SECONDS,
         REGISTER_RATE_LIMIT_MAX_ATTEMPTS,
         REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     )
-    from .schemas import *  # noqa: F401,F403
     from .settings_service import load_submission_control
     from .schemas import Cookie, PublicCookie, PublicUser, UserRecord
     from .security_utils import (
@@ -42,14 +39,11 @@ except ImportError:  # pragma: no cover - flat layout fallback
         AUTH_SECRET,
         AUTH_TOKEN_TTL_SECONDS,
         EMAIL_VERIFICATION_SECRET,
-        LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
         LOGIN_RATE_LIMIT_MAX_KEYS,
-        LOGIN_RATE_LIMIT_WINDOW_SECONDS,
         OUTPUT_URL_TTL_SECONDS,
         REGISTER_RATE_LIMIT_MAX_ATTEMPTS,
         REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     )
-    from schemas import *  # noqa: F401,F403
     from settings_service import load_submission_control
     from schemas import Cookie, PublicCookie, PublicUser, UserRecord
     from security_utils import (
@@ -209,8 +203,6 @@ def parse_auth_token_payload(token: str) -> dict:
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         raise HTTPException(status_code=401, detail="Invalid or expired session") from None
 
-def parse_auth_token(token: str) -> str:
-    return parse_auth_token_payload(token)["email"]
 
 def user_to_public(user: UserRecord) -> PublicUser:
     return PublicUser(**user.model_dump(exclude={"passwordHash"}))

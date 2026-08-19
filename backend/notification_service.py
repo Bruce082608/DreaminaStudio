@@ -1,10 +1,9 @@
 """Notification fan-out: in-app records, admin alerts and QQ bot delivery."""
 import asyncio
 import hashlib
-import json
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import quote
 
 import httpx
@@ -18,7 +17,6 @@ try:
     )
     from .event_bus import user_topic
     from .runtime_state import event_bus
-    from .schemas import *  # noqa: F401,F403
     from .schemas import NotificationSettings, RechargeRequestRecord
     from .settings_service import load_notification_settings, mask_notification_email, notification_id_for
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -30,7 +28,6 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from event_bus import user_topic
     from runtime_state import event_bus
-    from schemas import *  # noqa: F401,F403
     from schemas import NotificationSettings, RechargeRequestRecord
     from settings_service import load_notification_settings, mask_notification_email, notification_id_for
 

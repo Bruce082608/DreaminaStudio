@@ -358,7 +358,7 @@ def save_screenshot(client: CdpClient, screenshot_file: Optional[Path]) -> bool:
                         ? `${parent.id || ''} ${parent.className?.baseVal || parent.className || ''}`
                         : '';
                       const explicitQr = /qr|qrcode|二维码/i.test(`${ownContext} ${parentContext}`);
-                      const embeddedPng = node.tagName === 'IMG' && /^data:image\/png;base64,/i.test(src);
+                      const embeddedPng = node.tagName === 'IMG' && /^data:image/png;base64,/i.test(src);
                       const squareCanvas = node.tagName === 'CANVAS';
                       if (!explicitQr && !embeddedPng && !squareCanvas) return null;
                       let score = Math.min(rect.width, rect.height);

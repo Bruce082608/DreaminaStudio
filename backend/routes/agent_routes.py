@@ -6,90 +6,115 @@ resolving exactly as before. Patchable singletons and constants are referenced
 through their owning modules at call time.
 """
 import asyncio
-import base64
-import hashlib
-import hmac
 import json
 import logging
 import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from urllib.parse import quote, unquote, urlsplit
+from typing import List, Optional
 
-import httpx
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 try:
-    from .. import agent_service, app_config, email_service, runtime_state
+    from .. import agent_service, app_config, runtime_state
     from ..event_bus import user_topic
-    from ..runtime_state import event_bus
-    from ..agent_service import *  # noqa: F401,F403
-    from ..app_config import *  # noqa: F401,F403
-    from ..auth import *  # noqa: F401,F403
-    from ..billing import *  # noqa: F401,F403
-    from ..billing_service import *  # noqa: F401,F403
-    from ..deps import *  # noqa: F401,F403
-    from ..email_service import EmailDeliveryError
-    from ..file_utils import *  # noqa: F401,F403
-    from ..generation_scheduler import *  # noqa: F401,F403
-    from ..jimeng_account_pool import *  # noqa: F401,F403
-    from ..jimeng_cli import *  # noqa: F401,F403
-    from ..legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from ..notification_service import *  # noqa: F401,F403
-    from ..schemas import *  # noqa: F401,F403
-    from ..security_utils import *  # noqa: F401,F403
-    from ..settings_service import *  # noqa: F401,F403
-    from ..state_store import (  # noqa: F401
+    from ..agent_service import (
+        agent_run_storage_payload,
+        agent_run_with_queue_info,
+        assert_generation_request_supported,
+        build_reference_slots,
+        format_time,
+        load_agent_run_from_store,
+        normalize_jimeng_model,
+        persist_uploaded_reference,
+        publish_run_event,
+        resolve_reference_mentions,
+    )
+    from ..app_config import (
+        MAX_ACTIVE_RUNS_PER_USER,
+        MAX_RUNS_PER_USER_PER_DAY,
+        MAX_UPLOADS_PER_USER,
+        MAX_UPLOAD_BYTES,
+        MAX_UPLOAD_TOTAL_BYTES_PER_USER,
+        get_state_store,
+    )
+    from ..billing_service import calculate_video_credit_cost, create_credit_transaction
+    from ..deps import get_current_user
+    from ..generation_scheduler import GenerationTask, QueueCapacityError
+    from ..schemas import (
+        AgentCreatePayload,
+        AgentRun,
+        AgentRunScene,
+        AgentUploadResponse,
+        Shot,
+        UploadedReference,
+        UserRecord,
+    )
+    from ..security_utils import detect_image_type
+    from ..settings_service import assert_task_submission_allowed
+    from ..state_store import (
         IdempotencyConflictError,
         InsufficientBalanceError,
         RecordNotFoundError,
-        StateStore,
     )
-    from ..runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
+    from ..runtime_state import (
         agent_run_idempotency,
         agent_runs,
         agent_submission_lock,
-        cookie_pool,
+        event_bus,
         shots_db,
         uploaded_references,
     )
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, app_config, email_service, runtime_state
-    from agent_service import *  # noqa: F401,F403
-    from app_config import *  # noqa: F401,F403
-    from auth import *  # noqa: F401,F403
-    from billing import *  # noqa: F401,F403
-    from billing_service import *  # noqa: F401,F403
-    from deps import *  # noqa: F401,F403
-    from email_service import EmailDeliveryError
-    from file_utils import *  # noqa: F401,F403
-    from generation_scheduler import *  # noqa: F401,F403
-    from jimeng_account_pool import *  # noqa: F401,F403
-    from jimeng_cli import *  # noqa: F401,F403
-    from legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from notification_service import *  # noqa: F401,F403
-    from schemas import *  # noqa: F401,F403
-    from security_utils import *  # noqa: F401,F403
-    from settings_service import *  # noqa: F401,F403
-    from state_store import (  # noqa: F401
+    import agent_service, app_config, runtime_state
+    from event_bus import user_topic
+    from agent_service import (
+        agent_run_storage_payload,
+        agent_run_with_queue_info,
+        assert_generation_request_supported,
+        build_reference_slots,
+        format_time,
+        load_agent_run_from_store,
+        normalize_jimeng_model,
+        persist_uploaded_reference,
+        publish_run_event,
+        resolve_reference_mentions,
+    )
+    from app_config import (
+        MAX_ACTIVE_RUNS_PER_USER,
+        MAX_RUNS_PER_USER_PER_DAY,
+        MAX_UPLOADS_PER_USER,
+        MAX_UPLOAD_BYTES,
+        MAX_UPLOAD_TOTAL_BYTES_PER_USER,
+        get_state_store,
+    )
+    from billing_service import calculate_video_credit_cost, create_credit_transaction
+    from deps import get_current_user
+    from generation_scheduler import GenerationTask, QueueCapacityError
+    from schemas import (
+        AgentCreatePayload,
+        AgentRun,
+        AgentRunScene,
+        AgentUploadResponse,
+        Shot,
+        UploadedReference,
+        UserRecord,
+    )
+    from security_utils import detect_image_type
+    from settings_service import assert_task_submission_allowed
+    from state_store import (
         IdempotencyConflictError,
         InsufficientBalanceError,
         RecordNotFoundError,
-        StateStore,
     )
-    from runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
+    from runtime_state import (
         agent_run_idempotency,
         agent_runs,
         agent_submission_lock,
-        cookie_pool,
+        event_bus,
         shots_db,
         uploaded_references,
     )

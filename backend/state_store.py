@@ -896,15 +896,6 @@ class StateStore:
         with self.connection() as connection:
             return [self._decode_credit_transaction(row) for row in connection.execute(sql, parameters)]
 
-    def get_credit_transaction(self, transaction_id: str) -> Dict[str, Any]:
-        with self.connection() as connection:
-            transaction = self._find_credit_transaction(
-                connection,
-                transaction_id=transaction_id,
-            )
-            if transaction is None:
-                raise RecordNotFoundError("Credit transaction not found")
-            return transaction
 
     # Agent runs and shots
 
@@ -1157,10 +1148,6 @@ class StateStore:
                     recovered.append(run)
         return recovered
 
-    def delete_agent_run(self, run_id: str) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute("DELETE FROM agent_runs WHERE id = ?", (run_id,))
-            return cursor.rowcount > 0
 
     @staticmethod
     def _decode_shot(row: sqlite3.Row) -> Dict[str, Any]:
@@ -1254,10 +1241,6 @@ class StateStore:
         with self.connection() as connection:
             return [self._decode_shot(row) for row in connection.execute(sql, parameters)]
 
-    def delete_shot(self, shot_id: str) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute("DELETE FROM shots WHERE id = ?", (shot_id,))
-            return cursor.rowcount > 0
 
     # Recharge requests
 
@@ -1804,13 +1787,6 @@ class StateStore:
                 for row in connection.execute(sql, parameters)
             ]
 
-    def delete_uploaded_reference(self, reference_id: str) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute(
-                "DELETE FROM uploaded_references WHERE id = ?",
-                (reference_id,),
-            )
-            return cursor.rowcount > 0
 
     # Jimeng account pool, audit events, and scheduler leases
 

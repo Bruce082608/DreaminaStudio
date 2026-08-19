@@ -1,19 +1,18 @@
 """Pydantic models and request/response schemas for the Dreamina Studio API."""
-from typing import Annotated, Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, List, Literal, Optional
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    ValidationError,
     field_validator,
     model_validator,
 )
 
 try:
-    from .billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS, RechargePackage
+    from .billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS
 except ImportError:  # pragma: no cover - flat layout fallback
-    from billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS, RechargePackage
+    from billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS
 
 # ==========================================
 # Models & Schemas

@@ -1,12 +1,11 @@
 """Video generation domain: run persistence, scheduling, retries and reconciliation."""
 import asyncio
-import json
 import logging
 import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import quote
 
 import httpx
@@ -36,34 +35,23 @@ try:
         get_state_store,
     )
     from .auth import sign_output_url
-    from .billing_service import (
-        charge_user_credits,
-        refund_user_credits,
-        settle_run_refund,
-    )
+    from .billing_service import settle_run_refund
     from .generation_scheduler import (
         GenerationAccount,
         GenerationScheduler,
         GenerationTask,
-        QueueCapacityError,
         load_generation_accounts,
     )
-    from .jimeng_account_pool import (
-        JimengAccountPoolError,
-        JimengAccountPoolService,
-        JimengLoginAlreadyRunning,
-    )
+    from .jimeng_account_pool import JimengAccountPoolService
     from .jimeng_cli import (
         JimengCliConcurrencyLimited,
         JimengCliError,
         JimengCliGenerationFailed,
-        JimengCliQueueInfo,
         JimengCliResult,
         JimengCliSubmissionUncertain,
         JimengCliTaskPending,
         JimengCliTaskUpdate,
         generate_video,
-        get_account_snapshot,
         resume_dreamina_video,
         validate_generation_request,
         cli_public_status,
@@ -82,7 +70,6 @@ try:
         AgentOfficialQueueInfo,
         AgentQueueInfo,
         AgentRun,
-        AgentRunScene,
         Shot,
         UploadedReference,
     )
@@ -111,34 +98,23 @@ except ImportError:  # pragma: no cover - flat layout fallback
         get_state_store,
     )
     from auth import sign_output_url
-    from billing_service import (
-        charge_user_credits,
-        refund_user_credits,
-        settle_run_refund,
-    )
+    from billing_service import settle_run_refund
     from generation_scheduler import (
         GenerationAccount,
         GenerationScheduler,
         GenerationTask,
-        QueueCapacityError,
         load_generation_accounts,
     )
-    from jimeng_account_pool import (
-        JimengAccountPoolError,
-        JimengAccountPoolService,
-        JimengLoginAlreadyRunning,
-    )
+    from jimeng_account_pool import JimengAccountPoolService
     from jimeng_cli import (
         JimengCliConcurrencyLimited,
         JimengCliError,
         JimengCliGenerationFailed,
-        JimengCliQueueInfo,
         JimengCliResult,
         JimengCliSubmissionUncertain,
         JimengCliTaskPending,
         JimengCliTaskUpdate,
         generate_video,
-        get_account_snapshot,
         resume_dreamina_video,
         validate_generation_request,
         cli_public_status,
@@ -157,7 +133,6 @@ except ImportError:  # pragma: no cover - flat layout fallback
         AgentOfficialQueueInfo,
         AgentQueueInfo,
         AgentRun,
-        AgentRunScene,
         Shot,
         UploadedReference,
     )
@@ -503,7 +478,6 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True) -> AgentRun:
         if any(scene.status == "generating" for scene in run.scenes):
             run.stage = "jimeng_generating"
         if all(scene.status in {"completed", "failed"} for scene in run.scenes):
-            completed_scenes = [scene for scene in run.scenes if scene.status == "completed" and scene.videoUrl]
             failed_scenes = [scene for scene in run.scenes if scene.status == "failed"]
             if failed_scenes:
                 run.status = "failed"

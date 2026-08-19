@@ -6,93 +6,107 @@ resolving exactly as before. Patchable singletons and constants are referenced
 through their owning modules at call time.
 """
 import asyncio
-import base64
-import hashlib
-import hmac
 import json
 import logging
 import re
 import secrets
 import time
-from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote, unquote, urlsplit
 
-import httpx
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 
 try:
-    from .. import agent_service, app_config, email_service, runtime_state
+    from .. import app_config, email_service
     from ..event_bus import user_topic
-    from ..runtime_state import event_bus
-    from ..agent_service import *  # noqa: F401,F403
-    from ..app_config import *  # noqa: F401,F403
-    from ..auth import *  # noqa: F401,F403
-    from ..billing import *  # noqa: F401,F403
-    from ..billing_service import *  # noqa: F401,F403
-    from ..deps import *  # noqa: F401,F403
+    from ..app_config import (
+        EMAIL_VERIFICATION_MAX_ATTEMPTS,
+        EMAIL_VERIFICATION_MAX_PER_EMAIL,
+        EMAIL_VERIFICATION_MAX_PER_IP,
+        EMAIL_VERIFICATION_RATE_WINDOW_SECONDS,
+        EMAIL_VERIFICATION_RESEND_SECONDS,
+        EMAIL_VERIFICATION_TTL_SECONDS,
+        get_state_store,
+    )
+    from ..auth import (
+        assert_login_allowed,
+        assert_public_registration_enabled,
+        assert_registration_allowed,
+        clear_login_failures,
+        create_auth_token,
+        email_verification_digest,
+        email_verification_request_ip_hash,
+        hash_password,
+        normalize_email_address,
+        password_hash_needs_rehash,
+        record_login_failure,
+        user_to_public,
+        verify_password,
+    )
+    from ..billing import FIRST_REGISTER_BONUS_CREDITS
+    from ..billing_service import create_credit_transaction, load_users, revoke_user_sessions, save_users
+    from ..deps import get_current_user
     from ..email_service import EmailDeliveryError
-    from ..file_utils import *  # noqa: F401,F403
-    from ..generation_scheduler import *  # noqa: F401,F403
-    from ..jimeng_account_pool import *  # noqa: F401,F403
-    from ..jimeng_cli import *  # noqa: F401,F403
-    from ..legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from ..notification_service import *  # noqa: F401,F403
-    from ..schemas import *  # noqa: F401,F403
-    from ..security_utils import *  # noqa: F401,F403
-    from ..settings_service import *  # noqa: F401,F403
-    from ..state_store import (  # noqa: F401
-        IdempotencyConflictError,
-        InsufficientBalanceError,
-        RecordNotFoundError,
-        StateStore,
+    from ..schemas import (
+        AuthPayload,
+        AuthResponse,
+        EmailVerificationRequest,
+        EmailVerificationResponse,
+        NotificationRecord,
+        PublicUser,
+        RegisterPayload,
+        SubmissionControlPublic,
+        UserRecord,
     )
-    from ..runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
-        agent_run_idempotency,
-        agent_runs,
-        agent_submission_lock,
-        cookie_pool,
-        shots_db,
-        uploaded_references,
-    )
+    from ..settings_service import load_submission_control
+    from ..state_store import RecordNotFoundError
+    from ..runtime_state import _data_lock, event_bus
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, app_config, email_service, runtime_state
-    from agent_service import *  # noqa: F401,F403
-    from app_config import *  # noqa: F401,F403
-    from auth import *  # noqa: F401,F403
-    from billing import *  # noqa: F401,F403
-    from billing_service import *  # noqa: F401,F403
-    from deps import *  # noqa: F401,F403
+    import app_config, email_service
+    from event_bus import user_topic
+    from app_config import (
+        EMAIL_VERIFICATION_MAX_ATTEMPTS,
+        EMAIL_VERIFICATION_MAX_PER_EMAIL,
+        EMAIL_VERIFICATION_MAX_PER_IP,
+        EMAIL_VERIFICATION_RATE_WINDOW_SECONDS,
+        EMAIL_VERIFICATION_RESEND_SECONDS,
+        EMAIL_VERIFICATION_TTL_SECONDS,
+        get_state_store,
+    )
+    from auth import (
+        assert_login_allowed,
+        assert_public_registration_enabled,
+        assert_registration_allowed,
+        clear_login_failures,
+        create_auth_token,
+        email_verification_digest,
+        email_verification_request_ip_hash,
+        hash_password,
+        normalize_email_address,
+        password_hash_needs_rehash,
+        record_login_failure,
+        user_to_public,
+        verify_password,
+    )
+    from billing import FIRST_REGISTER_BONUS_CREDITS
+    from billing_service import create_credit_transaction, load_users, revoke_user_sessions, save_users
+    from deps import get_current_user
     from email_service import EmailDeliveryError
-    from file_utils import *  # noqa: F401,F403
-    from generation_scheduler import *  # noqa: F401,F403
-    from jimeng_account_pool import *  # noqa: F401,F403
-    from jimeng_cli import *  # noqa: F401,F403
-    from legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from notification_service import *  # noqa: F401,F403
-    from schemas import *  # noqa: F401,F403
-    from security_utils import *  # noqa: F401,F403
-    from settings_service import *  # noqa: F401,F403
-    from state_store import (  # noqa: F401
-        IdempotencyConflictError,
-        InsufficientBalanceError,
-        RecordNotFoundError,
-        StateStore,
+    from schemas import (
+        AuthPayload,
+        AuthResponse,
+        EmailVerificationRequest,
+        EmailVerificationResponse,
+        NotificationRecord,
+        PublicUser,
+        RegisterPayload,
+        SubmissionControlPublic,
+        UserRecord,
     )
-    from runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
-        agent_run_idempotency,
-        agent_runs,
-        agent_submission_lock,
-        cookie_pool,
-        shots_db,
-        uploaded_references,
-    )
+    from settings_service import load_submission_control
+    from state_store import RecordNotFoundError
+    from runtime_state import _data_lock, event_bus
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -422,7 +436,6 @@ async def stream_notifications(
         topic = user_topic(user_id)
         queue = event_bus.subscribe(topic)
         cursor = max(float(after), 0.0)
-        heartbeat_at = time.monotonic()
         try:
             yield "retry: 2000\n\n"
             catch_up = get_state_store().list_notifications(
@@ -433,13 +446,11 @@ async def stream_notifications(
             for notification in reversed(catch_up):
                 cursor = max(cursor, float(notification["createdAt"]))
                 yield f"event: notification\ndata: {encode(notification)}\n\n"
-                heartbeat_at = time.monotonic()
             while not await request.is_disconnected():
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15)
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
-                    heartbeat_at = time.monotonic()
                     continue
                 if event.get("type") != "notification":
                     continue
@@ -449,7 +460,6 @@ async def stream_notifications(
                     continue
                 cursor = max(cursor, created_at)
                 yield f"event: notification\ndata: {encode(notification)}\n\n"
-                heartbeat_at = time.monotonic()
         finally:
             event_bus.unsubscribe(topic, queue)
 

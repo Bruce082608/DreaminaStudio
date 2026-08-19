@@ -5,92 +5,150 @@ module imports the domain layers with wildcards to keep bare-name references
 resolving exactly as before. Patchable singletons and constants are referenced
 through their owning modules at call time.
 """
-import asyncio
-import base64
 import hashlib
-import hmac
-import json
 import logging
-import re
-import secrets
 import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional
-from urllib.parse import quote, unquote, urlsplit
+from typing import List, Optional
 
-import httpx
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
-from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 
 try:
-    from .. import agent_service, app_config, email_service, runtime_state
-    from ..agent_service import *  # noqa: F401,F403
-    from ..app_config import *  # noqa: F401,F403
-    from ..auth import *  # noqa: F401,F403
-    from ..billing import *  # noqa: F401,F403
-    from ..billing_service import *  # noqa: F401,F403
-    from ..deps import *  # noqa: F401,F403
-    from ..email_service import EmailDeliveryError
-    from ..file_utils import *  # noqa: F401,F403
-    from ..generation_scheduler import *  # noqa: F401,F403
-    from ..jimeng_account_pool import *  # noqa: F401,F403
-    from ..jimeng_cli import *  # noqa: F401,F403
-    from ..legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from ..notification_service import *  # noqa: F401,F403
-    from ..schemas import *  # noqa: F401,F403
-    from ..security_utils import *  # noqa: F401,F403
-    from ..settings_service import *  # noqa: F401,F403
-    from ..state_store import (  # noqa: F401
-        IdempotencyConflictError,
-        InsufficientBalanceError,
-        RecordNotFoundError,
-        StateStore,
+    from .. import agent_service, runtime_state
+    from ..agent_service import (
+        agent_run_with_queue_info,
+        agent_settings_to_public,
+        jimeng_account_pool,
+        load_agent_run_from_store,
+        normalize_jimeng_model,
+        sync_run_from_shots,
     )
-    from ..runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
-        agent_run_idempotency,
-        agent_runs,
-        agent_submission_lock,
-        cookie_pool,
-        shots_db,
-        uploaded_references,
+    from ..app_config import get_state_store
+    from ..auth import user_to_public
+    from ..billing import CreditTransaction
+    from ..billing_service import (
+        decide_recharge_request,
+        grant_admin_self_credits,
+        grant_user_credits,
+        load_credit_transactions,
+        load_users,
+        revoke_user_sessions,
     )
+    from ..deps import require_admin
+    from ..jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
+    from ..jimeng_cli import get_account_snapshot
+    from ..notification_service import (
+        get_qq_bot_access_token,
+        publish_notification_event,
+        send_qq_group_message,
+        validate_qq_notification_settings,
+    )
+    from ..schemas import (
+        AdminNotificationSendPayload,
+        AdminNotificationSendResult,
+        AdminSelfGrantPayload,
+        AdminSelfGrantResult,
+        AdminUserGrantResult,
+        AgentRun,
+        AgentSettings,
+        AgentSettingsPublic,
+        AgentSettingsUpdate,
+        JimengAccountCreatePayload,
+        JimengAccountEnabledUpdate,
+        NotificationSettings,
+        NotificationSettingsPublic,
+        NotificationSettingsUpdate,
+        PublicUser,
+        RECHARGE_CLOSED_MESSAGE,
+        REGISTRATION_CLOSED_MESSAGE,
+        RechargeDecision,
+        RechargeRequestRecord,
+        SUBMISSION_CONTROL_METADATA_KEY,
+        SUBMISSION_PAUSED_MESSAGE,
+        SubmissionControlAdminResult,
+        SubmissionControlPublic,
+        SubmissionControlUpdate,
+        UserRecord,
+    )
+    from ..settings_service import (
+        load_agent_settings,
+        load_notification_settings,
+        load_submission_control,
+        notification_id_for,
+        notification_settings_public,
+        save_agent_settings,
+        save_notification_settings,
+    )
+    from ..state_store import IdempotencyConflictError, RecordNotFoundError
+    from ..runtime_state import agent_runs, agent_submission_lock, shots_db
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, app_config, email_service, runtime_state
-    from agent_service import *  # noqa: F401,F403
-    from app_config import *  # noqa: F401,F403
-    from auth import *  # noqa: F401,F403
-    from billing import *  # noqa: F401,F403
-    from billing_service import *  # noqa: F401,F403
-    from deps import *  # noqa: F401,F403
-    from email_service import EmailDeliveryError
-    from file_utils import *  # noqa: F401,F403
-    from generation_scheduler import *  # noqa: F401,F403
-    from jimeng_account_pool import *  # noqa: F401,F403
-    from jimeng_cli import *  # noqa: F401,F403
-    from legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from notification_service import *  # noqa: F401,F403
-    from schemas import *  # noqa: F401,F403
-    from security_utils import *  # noqa: F401,F403
-    from settings_service import *  # noqa: F401,F403
-    from state_store import (  # noqa: F401
-        IdempotencyConflictError,
-        InsufficientBalanceError,
-        RecordNotFoundError,
-        StateStore,
+    import agent_service, runtime_state
+    from agent_service import (
+        agent_run_with_queue_info,
+        agent_settings_to_public,
+        jimeng_account_pool,
+        load_agent_run_from_store,
+        normalize_jimeng_model,
+        sync_run_from_shots,
     )
-    from runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
-        agent_run_idempotency,
-        agent_runs,
-        agent_submission_lock,
-        cookie_pool,
-        shots_db,
-        uploaded_references,
+    from app_config import get_state_store
+    from auth import user_to_public
+    from billing import CreditTransaction
+    from billing_service import (
+        decide_recharge_request,
+        grant_admin_self_credits,
+        grant_user_credits,
+        load_credit_transactions,
+        load_users,
+        revoke_user_sessions,
     )
+    from deps import require_admin
+    from jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
+    from jimeng_cli import get_account_snapshot
+    from notification_service import (
+        get_qq_bot_access_token,
+        publish_notification_event,
+        send_qq_group_message,
+        validate_qq_notification_settings,
+    )
+    from schemas import (
+        AdminNotificationSendPayload,
+        AdminNotificationSendResult,
+        AdminSelfGrantPayload,
+        AdminSelfGrantResult,
+        AdminUserGrantResult,
+        AgentRun,
+        AgentSettings,
+        AgentSettingsPublic,
+        AgentSettingsUpdate,
+        JimengAccountCreatePayload,
+        JimengAccountEnabledUpdate,
+        NotificationSettings,
+        NotificationSettingsPublic,
+        NotificationSettingsUpdate,
+        PublicUser,
+        RECHARGE_CLOSED_MESSAGE,
+        REGISTRATION_CLOSED_MESSAGE,
+        RechargeDecision,
+        RechargeRequestRecord,
+        SUBMISSION_CONTROL_METADATA_KEY,
+        SUBMISSION_PAUSED_MESSAGE,
+        SubmissionControlAdminResult,
+        SubmissionControlPublic,
+        SubmissionControlUpdate,
+        UserRecord,
+    )
+    from settings_service import (
+        load_agent_settings,
+        load_notification_settings,
+        load_submission_control,
+        notification_id_for,
+        notification_settings_public,
+        save_agent_settings,
+        save_notification_settings,
+    )
+    from state_store import IdempotencyConflictError, RecordNotFoundError
+    from runtime_state import agent_runs, agent_submission_lock, shots_db
 
 logger = logging.getLogger("dreamina_backend")
 

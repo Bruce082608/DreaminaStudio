@@ -1,11 +1,8 @@
 """User persistence, credit ledger and recharge workflows."""
-import hashlib
-import json
 import logging
 import secrets
 import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -20,12 +17,11 @@ try:
     )
     from .auth import hash_password, user_to_public
     from .billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS, RechargePackage
-    from .file_utils import atomic_write_json, quarantine_corrupt_json
     from .notification_service import create_admin_recharge_notifications, create_user_recharge_notification
     from .runtime_state import _data_lock
     from .schemas import *  # noqa: F401,F403
     from .schemas import RechargeRequestRecord, UserRecord
-    from .state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError
+    from .state_store import IdempotencyConflictError, RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     import billing
@@ -36,12 +32,11 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from auth import hash_password, user_to_public
     from billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS, RechargePackage
-    from file_utils import atomic_write_json, quarantine_corrupt_json
     from notification_service import create_admin_recharge_notifications, create_user_recharge_notification
     from runtime_state import _data_lock
     from schemas import *  # noqa: F401,F403
     from schemas import RechargeRequestRecord, UserRecord
-    from state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError
+    from state_store import IdempotencyConflictError, RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -72,25 +67,7 @@ def load_credit_transactions() -> List[CreditTransaction]:
         for transaction in get_state_store().list_credit_transactions()
     ]
 
-def save_credit_transactions(transactions: List[CreditTransaction]) -> None:
-    store = get_state_store()
-    with store.transaction() as connection:
-        for transaction in transactions:
-            store.append_credit_transaction(jsonable_encoder(transaction), connection=connection)
 
-def append_credit_transaction(transaction: CreditTransaction) -> None:
-    get_state_store().append_credit_transaction(jsonable_encoder(transaction))
-
-def user_has_recharged(user: UserRecord) -> bool:
-    if user.rechargeCount > 0:
-        return True
-    return bool(
-        get_state_store().list_credit_transactions(
-            user_id=user.id,
-            transaction_type="recharge",
-            limit=1,
-        )
-    )
 
 
 def user_has_purchased_package(user: UserRecord, package_id: str) -> bool:
@@ -386,56 +363,8 @@ def grant_user_credits(
         )
 
 
-def charge_user_credits(email: str, amount: int, description: str, run_id: Optional[str] = None) -> CreditTransaction:
-    with _data_lock:
-        try:
-            user_data = get_state_store().get_user(email=email)
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="用户不存在") from exc
-        user = UserRecord(**user_data)
-        transaction = create_credit_transaction(
-            user,
-            "debit",
-            -amount,
-            user.creditBalance - amount,
-            description,
-            run_id=run_id,
-        )
-        try:
-            result = get_state_store().apply_credit_change(
-                user_id=user.id,
-                amount=-amount,
-                transaction=jsonable_encoder(transaction),
-            )
-        except InsufficientBalanceError as exc:
-            raise HTTPException(
-                status_code=402,
-                detail=f"积分不足，本次需要 {amount} 积分，当前余额 {user.creditBalance} 积分",
-            ) from exc
-        return CreditTransaction(**result["transaction"])
 
 
-def refund_user_credits(email: str, amount: int, description: str, run_id: str) -> CreditTransaction:
-    with _data_lock:
-        try:
-            user_data = get_state_store().get_user(email=email)
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="用户不存在") from exc
-        user = UserRecord(**user_data)
-        transaction = create_credit_transaction(
-            user,
-            "refund",
-            amount,
-            user.creditBalance + amount,
-            description,
-            run_id=run_id,
-        )
-        result = get_state_store().apply_credit_change(
-            user_id=user.id,
-            amount=amount,
-            transaction=jsonable_encoder(transaction),
-        )
-        return CreditTransaction(**result["transaction"])
 
 
 def settle_run_refund(run: AgentRun, amount: int, description: str) -> CreditTransaction:

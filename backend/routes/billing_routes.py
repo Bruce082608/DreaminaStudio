@@ -5,92 +5,37 @@ module imports the domain layers with wildcards to keep bare-name references
 resolving exactly as before. Patchable singletons and constants are referenced
 through their owning modules at call time.
 """
-import asyncio
-import base64
-import hashlib
-import hmac
-import json
 import logging
-import re
-import secrets
-import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional
-from urllib.parse import quote, unquote, urlsplit
+from typing import List, Optional
 
-import httpx
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
-from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import APIRouter, Depends
 
 try:
-    from .. import agent_service, app_config, email_service, runtime_state
-    from ..agent_service import *  # noqa: F401,F403
-    from ..app_config import *  # noqa: F401,F403
-    from ..auth import *  # noqa: F401,F403
-    from ..billing import *  # noqa: F401,F403
-    from ..billing_service import *  # noqa: F401,F403
-    from ..deps import *  # noqa: F401,F403
-    from ..email_service import EmailDeliveryError
-    from ..file_utils import *  # noqa: F401,F403
-    from ..generation_scheduler import *  # noqa: F401,F403
-    from ..jimeng_account_pool import *  # noqa: F401,F403
-    from ..jimeng_cli import *  # noqa: F401,F403
-    from ..legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from ..notification_service import *  # noqa: F401,F403
-    from ..schemas import *  # noqa: F401,F403
-    from ..security_utils import *  # noqa: F401,F403
-    from ..settings_service import *  # noqa: F401,F403
-    from ..state_store import (  # noqa: F401
-        IdempotencyConflictError,
-        InsufficientBalanceError,
-        RecordNotFoundError,
-        StateStore,
+    from .. import app_config
+    from ..auth import assert_recharge_enabled
+    from ..billing import BillingOverview, RechargePayload
+    from ..billing_service import (
+        build_billing_overview,
+        get_state_store,
+        load_users,
+        recharge_user_credits,
+        submit_recharge_request,
     )
-    from ..runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
-        agent_run_idempotency,
-        agent_runs,
-        agent_submission_lock,
-        cookie_pool,
-        shots_db,
-        uploaded_references,
-    )
+    from ..deps import get_current_user
+    from ..schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, app_config, email_service, runtime_state
-    from agent_service import *  # noqa: F401,F403
-    from app_config import *  # noqa: F401,F403
-    from auth import *  # noqa: F401,F403
-    from billing import *  # noqa: F401,F403
-    from billing_service import *  # noqa: F401,F403
-    from deps import *  # noqa: F401,F403
-    from email_service import EmailDeliveryError
-    from file_utils import *  # noqa: F401,F403
-    from generation_scheduler import *  # noqa: F401,F403
-    from jimeng_account_pool import *  # noqa: F401,F403
-    from jimeng_cli import *  # noqa: F401,F403
-    from legacy_mock_worker import legacy_queue_worker, simulate_mock_video_generation
-    from notification_service import *  # noqa: F401,F403
-    from schemas import *  # noqa: F401,F403
-    from security_utils import *  # noqa: F401,F403
-    from settings_service import *  # noqa: F401,F403
-    from state_store import (  # noqa: F401
-        IdempotencyConflictError,
-        InsufficientBalanceError,
-        RecordNotFoundError,
-        StateStore,
+    import app_config
+    from auth import assert_recharge_enabled
+    from billing import BillingOverview, RechargePayload
+    from billing_service import (
+        build_billing_overview,
+        get_state_store,
+        load_users,
+        recharge_user_credits,
+        submit_recharge_request,
     )
-    from runtime_state import (  # noqa: F401
-        _data_lock,
-        active_workers,
-        agent_run_idempotency,
-        agent_runs,
-        agent_submission_lock,
-        cookie_pool,
-        shots_db,
-        uploaded_references,
-    )
+    from deps import get_current_user
+    from schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
 
 logger = logging.getLogger("dreamina_backend")
 
