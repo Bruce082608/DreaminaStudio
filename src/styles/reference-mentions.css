@@ -11,7 +11,7 @@
 
 .workspace-shell .reference-mention-hint {
   bottom: 0.7rem;
-  color: #8a938b;
+  color: #8f8f8b;
   font-size: 0.68rem;
   line-height: 1;
   pointer-events: none;
@@ -21,9 +21,9 @@
 
 .workspace-shell .reference-mention-menu {
   background: rgba(255, 255, 255, 0.99);
-  border: 1px solid #d7ddd4;
+  border: 1px solid #dcdcd9;
   border-radius: 0.5rem;
-  box-shadow: 0 1rem 2.4rem rgba(31, 40, 29, 0.14);
+  box-shadow: 0 1rem 2.4rem rgba(22, 22, 20, 0.12);
   display: grid;
   gap: 0.25rem;
   left: 0;
@@ -42,7 +42,7 @@
   background: transparent;
   border: 1px solid transparent;
   border-radius: 0.4rem;
-  color: #283028;
+  color: #262624;
   cursor: pointer;
   display: flex;
   gap: 0.65rem;
@@ -54,12 +54,12 @@
 
 .workspace-shell .reference-mention-menu button:hover,
 .workspace-shell .reference-mention-menu button.active {
-  background: #f2f6ee;
-  border-color: #c4d0b9;
+  background: #f4f4f2;
+  border-color: #c9c9c5;
 }
 
 .workspace-shell .reference-mention-menu img {
-  border: 1px solid #dce1d9;
+  border: 1px solid #dcdcd9;
   border-radius: 0.4rem;
   flex: 0 0 auto;
   height: 2.3rem;
@@ -74,7 +74,7 @@
 }
 
 .workspace-shell .reference-mention-menu strong {
-  color: #283028;
+  color: #262624;
   font-size: 0.8rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -83,7 +83,7 @@
 
 .workspace-shell .reference-mention-menu small,
 .workspace-shell .reference-mention-empty {
-  color: #788279;
+  color: #7b7b76;
   font-size: 0.7rem;
 }
 

@@ -5,7 +5,6 @@ import {
   BadgeCheck,
   Check,
   ChevronDown,
-  ChevronRight,
   CircleHelp,
   Clock3,
   Coins,
@@ -21,7 +20,6 @@ import {
   Shield,
   Sparkles,
   Trash2,
-  User,
   Workflow,
   X,
   Zap,
@@ -60,6 +58,131 @@ function formatGenerationError(error, refunded = false) {
   return reason ? `即梦生成失败：${reason}` : message;
 }
 
+const PROMPT_TEMPLATES = [
+  {
+    id: 'product',
+    title: '产品展示镜头',
+    hint: '干净台面 · 慢推',
+    summary: '柔光静物，镜头缓慢推进到杯口特写。',
+    ratio: '16:9',
+    duration: 8,
+    prompt: '一只哑光金属水杯置于浅灰色台面上，柔和侧光勾勒轮廓。镜头从正面缓慢推进到杯口特写，背景虚化，无人物，无字幕。环境安静，只有极轻的室内空气声。',
+  },
+  {
+    id: 'portrait',
+    title: '人物特写运镜',
+    hint: '侧脸光影 · 竖屏',
+    summary: '窗边自然光，镜头沿脸颊横移到眼睛。',
+    ratio: '9:16',
+    duration: 6,
+    prompt: '年轻女性侧脸特写，窗边自然光从左侧打来，发丝轻微晃动。镜头沿脸颊缓慢横移到眼睛，景深浅，神情平静。环境声只有远处城市的低噪。',
+  },
+  {
+    id: 'atmosphere',
+    title: '氛围空镜',
+    hint: '清晨街道 · 横移',
+    summary: '湿润石板路、浅雾与远处骑楼轮廓。',
+    ratio: '16:9',
+    duration: 10,
+    prompt: '清晨无人的湿润石板街道，暖黄路灯还没完全熄灭。镜头平稳横移，浅雾、远处骑楼轮廓。没有人物特写，只有远处偶尔的自行车铃声。',
+  },
+  {
+    id: 'turntable',
+    title: '商品旋转特写',
+    hint: '静物转台 · 方形',
+    summary: '白底柔光，鞋子缓慢旋转一周。',
+    ratio: '1:1',
+    duration: 5,
+    prompt: '一双白色运动鞋置于旋转展示台上，纯白背景，顶部柔光。镜头固定，鞋子缓慢旋转一周，突出鞋面纹理与侧面线条。无字幕，无背景音乐。',
+  },
+];
+
+function WorkspaceAccountMenu({ auth, onShowIntro, onShowAdmin, onLogout }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const menuRef = useRef(null);
+  const triggerRef = useRef(null);
+  const menuId = useId();
+  const displayName = auth?.user?.name || '账户';
+  const initial = Array.from(displayName)[0] || 'D';
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const handlePointerDown = (event) => {
+      if (!menuRef.current?.contains(event.target)) setIsOpen(false);
+    };
+    const handleEscape = (event) => {
+      if (event.key !== 'Escape') return;
+      setIsOpen(false);
+      triggerRef.current?.focus();
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isOpen]);
+
+  return (
+    <div className={`workspace-account ${isOpen ? 'is-open' : ''}`} ref={menuRef}>
+      <button
+        aria-controls={menuId}
+        aria-expanded={isOpen}
+        aria-haspopup="menu"
+        className="workspace-account-trigger"
+        onClick={() => setIsOpen((open) => !open)}
+        ref={triggerRef}
+        type="button"
+      >
+        <span className="workspace-account-avatar">{initial}</span>
+        <span className="workspace-account-name">{displayName}</span>
+        <ChevronDown size={14} />
+      </button>
+      {isOpen ? (
+        <div className="workspace-account-menu" id={menuId} role="menu">
+          <button
+            onClick={() => {
+              setIsOpen(false);
+              onShowIntro();
+            }}
+            role="menuitem"
+            type="button"
+          >
+            <Sparkles size={16} />
+            团队官网
+          </button>
+          {auth?.user?.role === 'admin' ? (
+            <button
+              onClick={() => {
+                setIsOpen(false);
+                onShowAdmin();
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <Shield size={16} />
+              管理后台
+            </button>
+          ) : null}
+          <button
+            onClick={() => {
+              setIsOpen(false);
+              onLogout();
+            }}
+            role="menuitem"
+            type="button"
+          >
+            <LogOut size={16} />
+            退出登录
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function LiveQueueStatus({ queue }) {
   if (!queue) return null;
 
@@ -87,7 +210,7 @@ function LiveQueueStatus({ queue }) {
 
   return (
     <div
-      className={`live-queue-status ${queue.status} ${isUpstreamOfficialQueue ? 'upstream' : ''}`}
+      className={`live-queue-status ${queue.status} ${isUpstreamOfficialQueue ? 'upstream' : ''} ${isOfficialQueue ? 'official' : 'studio'}`}
       aria-live="polite"
       aria-label={`${phaseLabel}实时状态`}
     >
@@ -479,6 +602,26 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     () => projects.filter((project) => project.creationMode === 'single'),
     [projects],
   );
+  const serviceState = apiStatus === '创作服务离线'
+    ? 'offline'
+    : apiStatus.startsWith('正在连接')
+      ? 'pending'
+      : 'online';
+  const serviceStateLabel = serviceState === 'offline'
+    ? '创作服务离线'
+    : serviceState === 'pending'
+      ? '正在连接创作服务'
+      : '创作服务在线';
+  const submitLabel = isGenerating
+    ? '生成中'
+    : submissionPaused
+      ? '已暂停'
+      : hasEnoughCredits
+        ? '生成'
+        : '积分不足';
+  const showInspiration = !historyLoading
+    && singleProjects.length === 0
+    && (!activeRunId || runStatus === 'idle');
 
   useEffect(() => {
     if (!supportDialogOpen) return undefined;
@@ -1031,6 +1174,22 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     setApiStatus('创作服务已连接');
   }
 
+  function applyInspiration(template) {
+    if (runLocked) return;
+    setIdea(template.prompt);
+    setRatio(template.ratio);
+    setDuration(template.duration);
+  }
+
+  function handlePrimaryAction() {
+    if (runLocked || submissionPaused) return;
+    if (!hasEnoughCredits) {
+      onShowCredits();
+      return;
+    }
+    handleSubmit();
+  }
+
   return (
     <div className="workspace-shell">
       <header className="app-header">
@@ -1040,6 +1199,13 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
             <strong>Dreamina Studio</strong>
             <small>AI VIDEO WORKSPACE</small>
           </span>
+          {serviceState !== 'online' ? (
+            <span
+              aria-label={serviceStateLabel}
+              className={`workspace-service-dot ${serviceState}`}
+              title={serviceStateLabel}
+            />
+          ) : null}
         </div>
         <div className="header-actions">
           <NotificationCenter
@@ -1059,32 +1225,19 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
               }
             }}
           />
-          {auth?.user ? (
-            <div className="session-chip">
-              <User size={15} />
-              <span>{auth.user.name}</span>
-            </div>
-          ) : null}
           <button className="credit-header-button" title="积分中心" type="button" onClick={onShowCredits}>
             <Coins size={16} />
             <span>积分</span>
             <strong>{formatNumber(creditBalance, '0')}</strong>
           </button>
-          <button className="icon-text-button" title="团队官网" onClick={onShowIntro}>
-            <Sparkles size={16} />
-            团队官网
-          </button>
-          {auth?.user?.role === 'admin' ? (
-            <button className="icon-text-button" title="管理后台" onClick={onShowAdmin}>
-              <Shield size={16} />
-              管理后台
-            </button>
-          ) : null}
-          <button className="icon-button" title="新建项目" onClick={resetWorkspace}>
+          <WorkspaceAccountMenu
+            auth={auth}
+            onLogout={onLogout}
+            onShowAdmin={onShowAdmin}
+            onShowIntro={onShowIntro}
+          />
+          <button className="icon-button" title="新建项目" onClick={resetWorkspace} type="button">
             <Plus size={18} />
-          </button>
-          <button className="icon-button" title="退出登录" onClick={onLogout}>
-            <LogOut size={18} />
           </button>
         </div>
       </header>
@@ -1100,18 +1253,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       ) : null}
 
         <main className="single-workspace">
+          <p className="sr-only" aria-live="polite">{apiStatus}</p>
           <section className="single-clip-stage">
             <div className="single-clip-title">
               <h1>你好，想创作什么？</h1>
+              <p>描述一个镜头，提交后即可跟踪排队、预览与下载。</p>
             </div>
 
             <div className="single-composer">
               <div className="single-composer-main">
-                <label className="single-reference-button" title="添加参考图">
-                  <input type="file" accept={REFERENCE_IMAGE_ACCEPT} multiple onChange={handleImageUpload} disabled={runLocked} />
-                  <ImagePlus size={20} />
-                  <span>参考图</span>
-                </label>
                 <ReferenceMentionTextarea
                   aria-label="单片视频提示词"
                   value={idea}
@@ -1152,6 +1302,21 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
 
               <div className="single-composer-toolbar">
                 <div className="single-toolbar-options">
+                  <label
+                    className={`single-toolbar-control single-reference-trigger ${runLocked ? 'is-disabled' : ''}`}
+                    title="添加参考图"
+                  >
+                    <input
+                      accept={REFERENCE_IMAGE_ACCEPT}
+                      disabled={runLocked}
+                      multiple
+                      onChange={handleImageUpload}
+                      type="file"
+                    />
+                    <ImagePlus className="single-dropdown-trigger-icon" size={15} />
+                    <span>参考图</span>
+                    <strong>{images.length > 0 ? `${images.length}/6` : '添加'}</strong>
+                  </label>
                   <SingleDropdownControl
                     icon={Zap}
                     label="模型"
@@ -1185,40 +1350,26 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                   />
                 </div>
 
-                <div className="single-submit-zone">
-                  <button className="single-credit-button" onClick={onShowCredits} title="打开积分中心" type="button">
-                    <Coins size={14} />
-                    <span>{estimatedCreditCost} / {formatNumber(creditBalance, '0')}</span>
-                  </button>
-                  <button
-                    aria-label="生成单片视频"
-                    className="single-submit-button"
-                    onClick={handleSubmit}
-                    disabled={!idea.trim() || runLocked || !hasEnoughCredits || submissionPaused}
-                    title={submissionPaused ? '任务提交功能暂时关闭' : hasEnoughCredits ? '生成单片视频' : '积分不足'}
-                    type="button"
-                  >
-                    {isGenerating ? <Loader2 className="spin" size={20} /> : <ArrowUp size={20} />}
-                  </button>
-                </div>
+                <button
+                  aria-label={submitLabel}
+                  className={`single-submit-button ${!hasEnoughCredits && !isGenerating ? 'is-warning' : ''}`}
+                  disabled={!idea.trim() || runLocked || submissionPaused}
+                  onClick={handlePrimaryAction}
+                  title={
+                    submissionPaused
+                      ? '任务提交功能暂时关闭'
+                      : hasEnoughCredits
+                        ? '生成单片视频'
+                        : '积分不足，前往积分中心'
+                  }
+                  type="button"
+                >
+                  <span className="single-submit-cost">{estimatedCreditCost} 积分</span>
+                  <strong>{submitLabel}</strong>
+                  {isGenerating ? <Loader2 className="spin" size={16} /> : <ArrowUp size={16} />}
+                </button>
               </div>
             </div>
-
-            <button
-              className="workspace-support-button"
-              onClick={() => {
-                setSupportCopyStatus('');
-                setSupportDialogOpen(true);
-              }}
-              type="button"
-            >
-              <span className="workspace-support-icon"><CircleHelp size={19} /></span>
-              <span>
-                <strong>遇到问题？</strong>
-                <small>添加技术服务群 466685111，联系开发者</small>
-              </span>
-              <ChevronRight size={18} />
-            </button>
 
             {apiError ? (
               <div className="api-error single-api-message" role="alert">
@@ -1232,8 +1383,33 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                 <span>{billingError}</span>
               </div>
             ) : null}
-            <p className="single-service-status" aria-live="polite">{apiStatus}</p>
           </section>
+
+          {showInspiration ? (
+            <section className="single-inspiration">
+              <div className="single-section-heading">
+                <div>
+                  <span>灵感</span>
+                  <strong>试试这些镜头</strong>
+                </div>
+              </div>
+              <div className="single-inspiration-grid">
+                {PROMPT_TEMPLATES.map((template) => (
+                  <button
+                    className="single-inspiration-card"
+                    disabled={runLocked}
+                    key={template.id}
+                    onClick={() => applyInspiration(template)}
+                    type="button"
+                  >
+                    <small>{template.hint}</small>
+                    <strong>{template.title}</strong>
+                    <p>{template.summary}</p>
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           {activeRunId && runStatus !== 'idle' ? (
             <section className="single-result-panel" aria-live="polite">
@@ -1245,9 +1421,18 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                 <em className={`single-run-status ${runStatus}`}>{runStatusLabels[runStatus] || runStatus}</em>
               </div>
               <div className="single-result-grid">
-                <div className="single-result-preview">
+                <div
+                  className="single-result-preview"
+                  style={{ aspectRatio: String(activeProject?.ratio || ratio).replace(':', ' / ') }}
+                >
                   {finalVideoUrl ? (
-                    <video src={finalVideoUrl} controls playsInline />
+                    <>
+                      <video src={finalVideoUrl} controls playsInline />
+                      <button className="single-download-button" onClick={() => window.open(finalVideoUrl, '_blank')} type="button">
+                        <Download size={16} />
+                        下载 MP4
+                      </button>
+                    </>
                   ) : (
                     <div className="single-result-placeholder">
                       {isGenerating ? <Loader2 className="spin" size={28} /> : <Film size={28} />}
@@ -1262,12 +1447,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                     <span>{formatProjectDuration(activeProject?.duration || duration)}</span>
                     <span>{progress}%</span>
                   </div>
-                  <div className="progress-track">
+                  <div className={`progress-track ${isGenerating ? 'is-active' : ''}`}>
                     <span style={{ width: `${progress}%` }} />
                   </div>
-                  <LiveQueueStatus queue={queueInfo} />
-                  <LiveQueueStatus queue={officialQueueInfo} />
-                  <LiveQueueStatus queue={upstreamOfficialQueueInfo} />
+                  <p className="single-stage-copy">{apiStatus}</p>
+                  <div className="result-queue-stack">
+                    <LiveQueueStatus queue={queueInfo} />
+                    <LiveQueueStatus queue={officialQueueInfo} />
+                    <LiveQueueStatus queue={upstreamOfficialQueueInfo} />
+                  </div>
                   {runStatus === 'failed' && activeFailureReason ? (
                     <div className="scene-failure-notice" role="alert">
                       <AlertTriangle size={15} />
@@ -1283,18 +1471,12 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                       <span>已自动退回 <strong>{formatNumber(activeProject.creditRefund)} 积分</strong></span>
                     </div>
                   ) : null}
-                  {finalVideoUrl ? (
-                    <button className="single-download-button" onClick={() => window.open(finalVideoUrl, '_blank')} type="button">
-                      <Download size={16} />
-                      下载 MP4
-                    </button>
-                  ) : null}
                 </div>
               </div>
             </section>
           ) : null}
 
-          {singleProjects.length > 0 ? (
+          {historyLoading ? (
             <section className="single-history-panel">
               <div className="single-section-heading">
                 <div>
@@ -1302,47 +1484,84 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                   <strong>最近的单片任务</strong>
                 </div>
               </div>
-              <div className="single-history-list">
-                {singleProjects.slice(0, 8).map((project) => (
-                  <div
-                    className={`single-history-item ${activeRunId === project.id ? 'active' : ''}`}
-                    key={project.id}
-                  >
-                    <button
-                      className="single-history-open-button"
-                      onClick={() => openProject(project)}
-                      type="button"
-                    >
-                      <Film size={17} />
-                      <span>
-                        <strong>{project.idea || '未命名单片'}</strong>
-                        <small>{formatProjectTime(project.createdAt)} / {formatProjectDuration(project.duration)}</small>
-                      </span>
-                      <em>{runStatusLabels[project.status] || project.status}</em>
-                      <ChevronRight size={15} />
-                    </button>
-                    <button
-                      aria-label={`重新编辑${project.idea || '未命名单片'}`}
-                      className="history-edit-button"
-                      disabled={Boolean(restoringProjectId)}
-                      onClick={() => restoreProjectForEditing(project)}
-                      type="button"
-                    >
-                      {restoringProjectId === project.id
-                        ? <Loader2 className="spin" size={14} />
-                        : <PencilLine size={14} />}
-                      <span>{restoringProjectId === project.id ? '恢复中' : '重新编辑'}</span>
-                    </button>
-                  </div>
+              <div className="single-history-grid">
+                {Array.from({ length: 4 }, (_, index) => (
+                  <div className="single-history-skeleton" key={`history-skeleton-${index}`} />
                 ))}
               </div>
             </section>
           ) : null}
-          {historyLoading ? <p className="project-list-state">正在读取任务...</p> : null}
+
+          {!historyLoading && singleProjects.length > 0 ? (
+            <section className="single-history-panel">
+              <div className="single-section-heading">
+                <div>
+                  <span>历史</span>
+                  <strong>最近的单片任务</strong>
+                </div>
+              </div>
+              <div className="single-history-grid">
+                {singleProjects.slice(0, 12).map((project) => (
+                  <article
+                    className={`single-history-card ${activeRunId === project.id ? 'active' : ''}`}
+                    key={project.id}
+                  >
+                    <button
+                      className="single-history-preview"
+                      onClick={() => openProject(project)}
+                      type="button"
+                    >
+                      {project.finalVideoUrl ? (
+                        <video muted playsInline preload="metadata" src={project.finalVideoUrl} />
+                      ) : (
+                        <span className="single-history-placeholder"><Film size={26} /></span>
+                      )}
+                      <em className={`single-run-status ${project.status}`}>
+                        {runStatusLabels[project.status] || project.status}
+                      </em>
+                    </button>
+                    <div className="single-history-body">
+                      <strong>{project.idea || '未命名单片'}</strong>
+                      <small>
+                        {formatProjectTime(project.createdAt)}
+                        {' · '}
+                        {formatProjectDuration(project.duration)}
+                        {project.ratio ? ` · ${project.ratio}` : ''}
+                      </small>
+                      <button
+                        aria-label={`重新编辑${project.idea || '未命名单片'}`}
+                        className="history-edit-button"
+                        disabled={Boolean(restoringProjectId)}
+                        onClick={() => restoreProjectForEditing(project)}
+                        type="button"
+                      >
+                        {restoringProjectId === project.id
+                          ? <Loader2 className="spin" size={14} />
+                          : <PencilLine size={14} />}
+                        <span>{restoringProjectId === project.id ? '恢复中' : '重新编辑'}</span>
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ) : null}
           {!historyLoading && historyError ? (
             <p className="project-list-state error">{historyError}</p>
           ) : null}
         </main>
+
+      <button
+        aria-label="遇到问题？联系开发者"
+        className="workspace-support-fab"
+        onClick={() => {
+          setSupportCopyStatus('');
+          setSupportDialogOpen(true);
+        }}
+        type="button"
+      >
+        <CircleHelp size={20} />
+      </button>
 
       {supportDialogOpen ? (
         <div
