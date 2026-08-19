@@ -1052,7 +1052,12 @@ body:has(.workspace-shell) {
   position: relative;
   display: grid;
   place-items: center;
+  overflow: hidden;
+  width: 100%;
+  /* aspect-ratio 来自内联样式；min-width: 0 阻止其把最小宽度扩到列轨道之外 */
+  min-width: 0;
   min-height: 18rem;
+  max-height: 28rem;
   background: var(--studio-monitor);
 }
 
