@@ -183,6 +183,31 @@ function WorkspaceAccountMenu({ auth, onShowIntro, onShowAdmin, onLogout }) {
   );
 }
 
+function HistoryPreviewVideo({ src }) {
+  // 记录加载失败的地址；src 更新（如重新签名）后自动重试。
+  const [failedSrc, setFailedSrc] = useState('');
+
+  if (failedSrc === src) {
+    return <span className="single-history-placeholder"><Film size={26} /></span>;
+  }
+
+  return (
+    <video
+      muted
+      playsInline
+      preload="metadata"
+      src={src}
+      onError={() => setFailedSrc(src)}
+      onLoadedMetadata={(event) => {
+        // preload=metadata 时部分浏览器不解码首帧，缩略图会是纯黑；
+        // 主动 seek 一小段，强制浏览器绘制第一帧。
+        const media = event.currentTarget;
+        if (media.currentTime === 0) media.currentTime = 0.1;
+      }}
+    />
+  );
+}
+
 function LiveQueueStatus({ queue }) {
   if (!queue) return null;
 
@@ -1512,7 +1537,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                       type="button"
                     >
                       {project.finalVideoUrl ? (
-                        <video muted playsInline preload="metadata" src={project.finalVideoUrl} />
+                        <HistoryPreviewVideo src={project.finalVideoUrl} />
                       ) : (
                         <span className="single-history-placeholder"><Film size={26} /></span>
                       )}
