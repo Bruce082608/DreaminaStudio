@@ -1618,6 +1618,24 @@ body:has(.workspace-shell) {
     flex-direction: column;
   }
 
+  /* Chips wrap to arbitrary positions on narrow screens, so anchor the
+     parameter dropdowns to the whole options row instead of each chip;
+     a full-width panel can never overflow the viewport. */
+  .workspace-shell .single-toolbar-options {
+    position: relative;
+  }
+
+  .workspace-shell .single-toolbar-control {
+    position: static;
+  }
+
+  .workspace-shell .single-toolbar-options .single-dropdown-menu {
+    top: calc(100% + 0.5rem);
+    right: 0;
+    left: 0;
+    width: auto;
+  }
+
   .workspace-shell .single-submit-button {
     justify-content: center;
   }
