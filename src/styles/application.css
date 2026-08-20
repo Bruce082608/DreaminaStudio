@@ -1885,6 +1885,22 @@
     padding: 0.8rem;
     border-radius: 0.35rem;
   }
+
+  .admin-shell .admin-panel .section-heading {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    row-gap: 0.4rem;
+  }
+
+  .admin-shell .admin-panel .section-heading > span {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .admin-shell .jimeng-pool-heading > div {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
