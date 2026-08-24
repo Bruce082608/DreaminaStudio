@@ -1968,6 +1968,12 @@ class StateStore:
             "lastLoginAt",
             "lastHealthAt",
             "lastUsedAt",
+            # Official dreamina CLI OAuth state (persisted in the JSON payload
+            # column; no schema migration required).
+            "officialLoginState",
+            "officialCredit",
+            "officialCheckedAt",
+            "officialLastLoginAt",
         }
         with self._write_scope(connection) as active_connection:
             current = self.get_jimeng_account(account_id, connection=active_connection)

@@ -33,6 +33,9 @@ class GenerationTask:
     owner_id: Optional[str] = None
     attempt: int = 1
     enqueued_at: float = field(default_factory=time.time)
+    # True when the task type can only run on the official dreamina CLI, so
+    # accounts that merely hold a legacy npm-CLI login must not pick it up.
+    requires_official: bool = False
 
 
 @dataclass
@@ -135,6 +138,9 @@ class GenerationScheduler:
         circuit_breaker_cooldown_seconds: float = 30.0,
         estimated_task_seconds: float = 60.0,
         availability_predicate: Optional[Callable[[GenerationAccount], bool]] = None,
+        task_availability_predicate: Optional[
+            Callable[[GenerationTask, GenerationAccount], bool]
+        ] = None,
     ) -> None:
         self.accounts = list(accounts)
         if not self.accounts:
@@ -149,6 +155,7 @@ class GenerationScheduler:
         self.circuit_breaker_cooldown_seconds = max(0.1, circuit_breaker_cooldown_seconds)
         self._estimated_task_seconds = max(1.0, float(estimated_task_seconds))
         self.availability_predicate = availability_predicate or (lambda _: True)
+        self.task_availability_predicate = task_availability_predicate or (lambda _task, _account: True)
 
         self._queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue(maxsize=self.max_pending)
         self._submit_lock = asyncio.Lock()
@@ -192,6 +199,17 @@ class GenerationScheduler:
             return bool(self.availability_predicate(account))
         except Exception:
             logger.exception("Generation account availability check failed for %s.", account.id)
+            return False
+
+    def _can_account_run_task(self, task: GenerationTask, account: GenerationAccount) -> bool:
+        try:
+            return bool(self.task_availability_predicate(task, account))
+        except Exception:
+            logger.exception(
+                "Generation task compatibility check failed for account %s / scene %s.",
+                account.id,
+                task.scene_id,
+            )
             return False
 
     def _spawn_account_workers(self, account: GenerationAccount) -> None:
@@ -445,7 +463,12 @@ class GenerationScheduler:
                 if cooldown:
                     await asyncio.sleep(cooldown)
                 scheduled_task = await self._queue.get()
-                if not self._is_account_available(account):
+                if not self._is_account_available(account) or not self._can_account_run_task(
+                    scheduled_task.task, account
+                ):
+                    # The account cannot serve this task (offline, or the task
+                    # needs the official CLI and this account only has a
+                    # legacy login); requeue it for a compatible account.
                     self._mark_queued(scheduled_task)
                     self._queue.put_nowait(scheduled_task)
                     self._queue.task_done()

@@ -115,6 +115,19 @@ class JimengCliSubmissionUncertain(JimengCliError):
     pass
 
 
+class JimengCliOfficialLoginRequired(JimengCliError):
+    """The official dreamina CLI has no usable OAuth login for this account."""
+
+
+# Task types the legacy npm jimeng-cli can still execute. Every other official
+# task type is only implemented by the official ``dreamina`` binary.
+LEGACY_COMPATIBLE_TASK_TYPES = {"text2video", "multimodal2video"}
+
+# Exact stderr line printed by the official CLI when the local OAuth state is
+# missing or expired (verified against dreamina CLI v1.4.17 behaviour).
+OFFICIAL_LOGIN_REQUIRED_MARKER = "未检测到有效登录态"
+
+
 LEGACY_CLI_MODEL_IDS = {
     "seedance2.5": "jimeng-video-seedance-2.5",
     "seedance2.0": "jimeng-video-seedance-2.0",
@@ -209,39 +222,105 @@ def resolve_legacy_cli_command() -> Optional[list[str]]:
     return None
 
 
+def home_directory_from_env(env_overrides: Optional[dict[str, str]] = None) -> Path:
+    """HOME the CLI subprocess will observe for the given env overrides."""
+    configured = (env_overrides or {}).get("HOME") or os.getenv("HOME")
+    return Path(configured).expanduser() if configured else Path.home()
+
+
+def official_credentials_file_for_home(home_dir: Optional[Path] = None) -> Path:
+    """Official OAuth token file for one CLI HOME.
+
+    The official ``dreamina`` binary ignores ``XDG_DATA_HOME`` and always
+    persists its login state to ``$HOME/.local/share/dreamina`` (verified
+    empirically against the released binary).
+    """
+    base = Path(home_dir).expanduser() if home_dir else home_directory_from_env()
+    return base / ".local" / "share" / "dreamina" / "byted_cli_user_token.json"
+
+
 def official_credentials_file() -> Path:
-    data_home = Path(
-        os.getenv("XDG_DATA_HOME", Path.home() / ".local" / "share")
-    ).expanduser()
-    return data_home / "dreamina" / "byted_cli_user_token.json"
+    return official_credentials_file_for_home(None)
+
+
+def _find_non_empty_text(value: Any, key: str) -> Optional[str]:
+    if isinstance(value, dict):
+        candidate = value.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+        for nested in value.values():
+            found = _find_non_empty_text(nested, key)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for nested in value:
+            found = _find_non_empty_text(nested, key)
+            if found:
+                return found
+    return None
+
+
+def official_login_state(home_dir: Optional[Path] = None) -> str:
+    """Official OAuth login state for one CLI HOME.
+
+    ``dreamina login --headless`` writes the device-flow material to the token
+    file before authorization completes, so file presence alone never proves a
+    valid login. Only a persisted ``access_token`` counts as logged in;
+    device-flow material without a token means an authorization is pending.
+    Returns one of ``logged_in`` / ``authorizing`` / ``not_logged_in``.
+    """
+    credentials = official_credentials_file_for_home(home_dir)
+    try:
+        raw = credentials.read_text(encoding="utf-8-sig")
+    except OSError:
+        return "not_logged_in"
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return "not_logged_in"
+    if _find_non_empty_text(data, "access_token"):
+        return "logged_in"
+    if _find_non_empty_text(data, "device_code"):
+        return "authorizing"
+    return "not_logged_in"
+
+
+def legacy_token_pool_file(env_overrides: Optional[dict[str, str]] = None) -> Path:
+    configured = (env_overrides or {}).get("TOKEN_POOL_FILE") or os.getenv("TOKEN_POOL_FILE")
+    if configured:
+        return Path(configured).expanduser()
+    return home_directory_from_env(env_overrides) / ".jimeng" / "token-pool.json"
+
+
+def legacy_token_count(env_overrides: Optional[dict[str, str]] = None) -> int:
+    token_pool = legacy_token_pool_file(env_overrides)
+    if not token_pool.is_file():
+        return 0
+    try:
+        data = json.loads(token_pool.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    tokens = data.get("tokens", []) if isinstance(data, dict) else data
+    return len(tokens) if isinstance(tokens, list) else 0
+
+
+def legacy_credentials_ready(env_overrides: Optional[dict[str, str]] = None) -> bool:
+    return legacy_token_count(env_overrides) > 0
 
 
 def cli_public_status() -> dict[str, Any]:
     official_command = resolve_dreamina_command()
     legacy_command = resolve_legacy_cli_command()
     command = official_command or legacy_command
-    credentials_file = official_credentials_file()
-    try:
-        official_credentials_configured = (
-            credentials_file.is_file() and credentials_file.stat().st_size > 0
-        )
-    except OSError:
-        official_credentials_configured = False
-    token_pool = Path(os.getenv("TOKEN_POOL_FILE", Path.home() / ".jimeng" / "token-pool.json"))
-    token_count = 0
-    if token_pool.is_file():
-        try:
-            data = json.loads(token_pool.read_text(encoding="utf-8-sig"))
-            tokens = data.get("tokens", []) if isinstance(data, dict) else data
-            token_count = len(tokens) if isinstance(tokens, list) else 0
-        except (OSError, json.JSONDecodeError):
-            token_count = 0
+    official_state = official_login_state()
+    token_count = legacy_token_count()
 
     return {
         "available": bool(command),
         "command": " ".join(command) if command else None,
         "officialCliAvailable": bool(official_command),
-        "officialCredentialsConfigured": official_credentials_configured,
+        "officialLoginState": official_state,
+        "officialCredentialsConfigured": official_state == "logged_in",
         "legacyCliAvailable": bool(legacy_command),
         "tokenPoolConfigured": token_count > 0,
         "tokenCount": token_count,
@@ -899,6 +978,11 @@ async def run_cli_json(
         detail = cli_error_detail(stdout_text, stderr_text)
         if is_concurrency_limit_message(detail):
             raise JimengCliConcurrencyLimited(detail)
+        if OFFICIAL_LOGIN_REQUIRED_MARKER in detail:
+            raise JimengCliOfficialLoginRequired(
+                "官方 dreamina CLI 登录已失效或未完成，请管理员在后台"
+                "【即梦账号】页对该账号重新完成官方 CLI 授权后重试"
+            )
         raise JimengCliError(f"即梦 CLI 命令失败：{detail[:400]}")
 
     return parse_json_value(stdout_text)
@@ -1309,6 +1393,11 @@ async def wait_for_dreamina_result(
         if status in pending_statuses:
             await asyncio.sleep(min(5, remaining))
             remaining = deadline - asyncio.get_running_loop().time()
+        elif queried_result:
+            # Success reported but the media is not downloadable yet; back off
+            # briefly so repeated query_result calls never become a busy loop.
+            await asyncio.sleep(min(2, remaining))
+            remaining = deadline - asyncio.get_running_loop().time()
         query_timeout = max(1, min(60, int(max(remaining, 1))))
         try:
             result = await run_cli_json(
@@ -1382,6 +1471,76 @@ async def resume_dreamina_video(
     )
 
 
+def resolve_effective_backend(
+    *,
+    task_type: str,
+    cli_backend: str = "auto",
+    command_override: Iterable[str] = (),
+    env_overrides: Optional[dict[str, str]] = None,
+) -> str:
+    """Choose the CLI backend that can actually execute this task.
+
+    Selection is credential-aware: the official ``dreamina`` backend is used
+    only when the account HOME holds a completed OAuth login, and the legacy
+    npm CLI is only a fallback for the task types it supports. Tasks that
+    require the official CLI fail fast with an accurate reason (binary
+    missing, OAuth pending, or OAuth never completed) instead of a generic
+    error.
+    """
+    selected_backend = (cli_backend or "auto").strip().lower()
+    if selected_backend not in {"auto", "dreamina", "legacy"}:
+        raise JimengCliError(f"Unsupported Dreamina CLI backend: {selected_backend}")
+    if selected_backend == "dreamina":
+        return "dreamina"
+
+    configured_command = list(command_override)
+    if selected_backend == "auto" and configured_command:
+        # An explicit command override (DREAMINA_CLI env or per-account
+        # command config) is operator-managed and authoritative.
+        return "dreamina"
+    official_command_available = bool(resolve_dreamina_command())
+    home_dir = home_directory_from_env(env_overrides)
+    login_state = official_login_state(home_dir)
+    legacy_supported = task_type in LEGACY_COMPATIBLE_TASK_TYPES
+
+    if not legacy_supported:
+        # The official CLI is mandatory for this task type; a legacy backend
+        # preference never downgrades it, it only changes the failure detail.
+        if not official_command_available:
+            raise JimengCliError(
+                "服务器未安装官方 dreamina CLI（dreamina 命令缺失），"
+                "无法执行该任务类型，请管理员安装官方 CLI 后重试"
+            )
+        if login_state == "authorizing":
+            raise JimengCliOfficialLoginRequired(
+                "该账号的官方 dreamina CLI 授权尚未完成，"
+                "请管理员在后台【即梦账号】页完成本次授权后重试"
+            )
+        if login_state != "logged_in":
+            raise JimengCliOfficialLoginRequired(
+                "该任务类型需要官方 dreamina CLI。当前账号尚未完成官方 CLI 授权登录"
+                "（仅完成旧版扫码登录），请管理员在后台【即梦账号】页"
+                "对该账号执行“官方 CLI 授权”后重试"
+            )
+        return "dreamina"
+
+    if selected_backend == "legacy":
+        # Legacy-preference accounts still run on the official CLI once their
+        # official OAuth login is ready; otherwise they stay on the npm CLI.
+        if resolve_dreamina_command() and login_state == "logged_in":
+            return "dreamina"
+        return "legacy"
+
+    # auto + legacy-compatible task type
+    if resolve_dreamina_command() and login_state == "logged_in":
+        return "dreamina"
+    if legacy_credentials_ready(env_overrides) and resolve_legacy_cli_command():
+        return "legacy"
+    if resolve_dreamina_command():
+        return "dreamina"
+    return "legacy"
+
+
 async def generate_media(
     *,
     task_type: str,
@@ -1446,10 +1605,16 @@ async def generate_media(
 
     selected_backend = (cli_backend or "auto").strip().lower()
     configured_command = list(command_override)
-    use_dreamina = selected_backend == "dreamina" or (
-        selected_backend == "auto" and (configured_command or resolve_dreamina_command())
+    effective_backend = resolve_effective_backend(
+        task_type=task_type,
+        cli_backend=selected_backend,
+        command_override=configured_command,
+        env_overrides=env_overrides,
     )
-    if use_dreamina:
+    if effective_backend == "dreamina":
+        # An account configured for the legacy backend carries a legacy CLI
+        # command; that command must never be handed to the official path.
+        official_override = configured_command if selected_backend != "legacy" else []
         return await generate_media_with_dreamina(
             request=request,
             output_dir=output_dir,
@@ -1459,18 +1624,12 @@ async def generate_media(
             public_root=public_root,
             public_url_prefix=public_url_prefix,
             timeout_seconds=timeout_seconds,
-            command_override=configured_command,
+            command_override=official_override,
             env_overrides=env_overrides,
             on_submit=on_submit,
             on_update=on_update,
         )
 
-    if selected_backend not in {"auto", "legacy"}:
-        raise JimengCliError(f"Unsupported Dreamina CLI backend: {selected_backend}")
-    if task_type not in {"text2video", "multimodal2video"}:
-        raise JimengCliError(
-            "该任务类型需要官方 dreamina CLI，请管理员先完成官方 CLI 登录"
-        )
     return await _generate_video_legacy(
         prompt=prompt,
         duration=int(duration or 5),
@@ -1510,10 +1669,13 @@ async def generate_video(
     validate_generation_request(model, bool(reference_paths))
     selected_backend = (cli_backend or "auto").strip().lower()
     configured_command = list(command_override)
-    use_dreamina = selected_backend == "dreamina" or (
-        selected_backend == "auto" and (configured_command or resolve_dreamina_command())
+    effective_backend = resolve_effective_backend(
+        task_type="multimodal2video" if reference_paths else "text2video",
+        cli_backend=selected_backend,
+        command_override=configured_command,
+        env_overrides=env_overrides,
     )
-    if use_dreamina:
+    if effective_backend == "dreamina":
         return await generate_video_with_dreamina(
             prompt=prompt,
             duration=duration,
@@ -1524,14 +1686,12 @@ async def generate_video(
             public_root=public_root,
             public_url_prefix=public_url_prefix,
             timeout_seconds=timeout_seconds,
-            command_override=configured_command,
+            command_override=configured_command if selected_backend != "legacy" else [],
             env_overrides=env_overrides,
             on_submit=on_submit,
             on_update=on_update,
         )
 
-    if selected_backend not in {"auto", "legacy"}:
-        raise JimengCliError(f"Unsupported Dreamina CLI backend: {selected_backend}")
     return await _generate_video_legacy(
         prompt=prompt,
         duration=duration,

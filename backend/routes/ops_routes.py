@@ -123,6 +123,10 @@ def readiness_check():
         "capabilities": {
             "generationCredentials": generation_credentials_ready,
             "jimengAvailableAccounts": pool_status["summary"]["available"],
+            # Accounts that completed the official dreamina OAuth login and
+            # can therefore run official-CLI-only task types (image tasks).
+            "officialCliReadyAccounts": pool_status["summary"].get("officialReady", 0),
+            "officialCliAvailable": bool(cli_status["officialCliAvailable"]),
         },
     }
     return payload if ready else JSONResponse(status_code=503, content=payload)

@@ -52,6 +52,7 @@ try:
         JimengCliSubmissionUncertain,
         JimengCliTaskPending,
         JimengCliTaskUpdate,
+        LEGACY_COMPATIBLE_TASK_TYPES,
         generate_media,
         media_extensions,
         resume_dreamina_video,
@@ -117,6 +118,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         JimengCliSubmissionUncertain,
         JimengCliTaskPending,
         JimengCliTaskUpdate,
+        LEGACY_COMPATIBLE_TASK_TYPES,
         generate_media,
         media_extensions,
         resume_dreamina_video,
@@ -362,7 +364,12 @@ async def resume_persistent_tasks() -> None:
             shot.status = "waiting"
             shot.progress = 0
             generation_tasks.append(
-                GenerationTask(run_id=run.id, scene_id=scene.id, owner_id=run.userId)
+                GenerationTask(
+                    run_id=run.id,
+                    scene_id=scene.id,
+                    owner_id=run.userId,
+                    requires_official=task_requires_official_cli(run_task_type(run)),
+                )
             )
         persist_runtime_state(run)
 
@@ -539,6 +546,39 @@ def backend_status_to_agent_status(status: str) -> str:
 def run_task_type(run: AgentRun) -> str:
     """Effective official task type; legacy records are inferred."""
     return run.taskType or ("multimodal2video" if run.imageIds else "text2video")
+
+
+def task_requires_official_cli(task_type: str) -> bool:
+    """Whether only the official dreamina CLI can execute this task type."""
+    return task_type not in LEGACY_COMPATIBLE_TASK_TYPES
+
+
+def assert_account_pool_supports_task_type(task_type: str) -> None:
+    """Fail fast at submission when no account can ever run this task type.
+
+    Official-CLI-only tasks would otherwise sit in the queue until the run
+    deadline expires, or historically fail with a misleading generic error
+    even though the admin UI showed the (legacy) account as logged in.
+    """
+    settings = load_agent_settings()
+    if settings.jimengMode == "mock":
+        return
+    if not task_requires_official_cli(task_type):
+        return
+    status = cli_public_status()
+    if not status["officialCliAvailable"]:
+        raise HTTPException(
+            status_code=503,
+            detail="服务器未安装官方 dreamina CLI，无法执行该任务类型，请联系管理员安装官方 CLI",
+        )
+    if not jimeng_account_pool.has_account_for_task(requires_official=True):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "该任务类型需要官方 dreamina CLI 授权。当前没有已完成官方授权的即梦账号，"
+                "请管理员在后台【即梦账号】页对账号执行“官方 CLI 授权”后再提交"
+            ),
+        )
 
 
 def run_media_kind(run: AgentRun) -> str:
@@ -1331,6 +1371,14 @@ def is_generation_account_available(account: GenerationAccount) -> bool:
     )
 
 
+def can_account_run_generation_task(task: GenerationTask, account: GenerationAccount) -> bool:
+    return jimeng_account_pool.can_run_task(
+        account.id,
+        requires_official=bool(task.requires_official),
+        allow_mock=load_agent_settings().jimengMode == "mock",
+    )
+
+
 generation_scheduler = GenerationScheduler(
     accounts=configured_generation_accounts,
     executor=execute_generation_task,
@@ -1341,6 +1389,7 @@ generation_scheduler = GenerationScheduler(
     retry_base_seconds=GENERATION_RETRY_BASE_SECONDS,
     estimated_task_seconds=GENERATION_ESTIMATED_TASK_SECONDS,
     availability_predicate=is_generation_account_available,
+    task_availability_predicate=can_account_run_generation_task,
 )
 
 

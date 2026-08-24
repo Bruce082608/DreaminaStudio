@@ -380,6 +380,7 @@ async def create_agent_run(
     validated_request = build_generation_request(payload)
     task_type = validated_request.task_type
     media_kind = task_media_kind(task_type)
+    agent_service.assert_account_pool_supports_task_type(task_type)
 
     if task_type == "multimodal2video" and payload.imageIds:
         if len(payload.imageRoles) != len(payload.imageIds):
@@ -571,7 +572,14 @@ async def create_agent_run(
 
         try:
             await agent_service.generation_scheduler.submit_many(
-                [GenerationTask(run_id=run.id, scene_id=scene.id, owner_id=current_user.id)],
+                [
+                    GenerationTask(
+                        run_id=run.id,
+                        scene_id=scene.id,
+                        owner_id=current_user.id,
+                        requires_official=agent_service.task_requires_official_cli(task_type),
+                    )
+                ],
                 before_enqueue=commit_single_run,
             )
         except IdempotencyConflictError as exc:

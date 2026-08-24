@@ -611,6 +611,42 @@ async def restart_jimeng_account_login(
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
 
 
+@router.post("/admin/jimeng/accounts/{account_id}/official-login", status_code=202)
+async def official_login_jimeng_account(
+    account_id: str,
+    current_user: UserRecord = Depends(require_admin),
+):
+    """Start the official dreamina OAuth Device Flow for one pool account."""
+    try:
+        await jimeng_account_pool.start_official_login(account_id, actor=current_user.email)
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except JimengLoginAlreadyRunning as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except JimengAccountPoolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
+
+
+@router.post("/admin/jimeng/accounts/{account_id}/official-login/restart", status_code=202)
+async def restart_official_login_jimeng_account(
+    account_id: str,
+    current_user: UserRecord = Depends(require_admin),
+):
+    """Force a fresh official OAuth authorization (clears stale local state)."""
+    try:
+        await jimeng_account_pool.start_official_login(
+            account_id,
+            actor=current_user.email,
+            restart=True,
+        )
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except JimengAccountPoolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
+
+
 @router.post("/admin/jimeng/accounts/{account_id}/health")
 async def check_jimeng_account_health(
     account_id: str,

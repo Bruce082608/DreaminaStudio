@@ -16,7 +16,10 @@ try:
     from .generation_scheduler import GenerationAccount
     from .jimeng_cli import (
         JimengCliError,
+        JimengCliOfficialLoginRequired,
         build_process_env,
+        official_login_state,
+        resolve_dreamina_command,
         resolve_legacy_cli_command,
         run_cli_json,
     )
@@ -25,7 +28,10 @@ except ImportError:
     from generation_scheduler import GenerationAccount
     from jimeng_cli import (
         JimengCliError,
+        JimengCliOfficialLoginRequired,
         build_process_env,
+        official_login_state,
+        resolve_dreamina_command,
         resolve_legacy_cli_command,
         run_cli_json,
     )
@@ -43,6 +49,21 @@ class JimengLoginAlreadyRunning(JimengAccountPoolError):
 def _safe_directory_name(account_id: str) -> str:
     normalized = re.sub(r"[^A-Za-z0-9._-]+", "-", account_id).strip(".-")[:48]
     return normalized or f"account-{secrets.token_hex(4)}"
+
+
+def _parse_rfc3339_timestamp(value: str) -> Optional[float]:
+    """Epoch seconds for an RFC3339 timestamp such as the CLI's expires_at."""
+    from datetime import datetime
+
+    normalized = (value or "").strip()
+    if not normalized:
+        return None
+    # Python 3.10 fromisoformat rejects "Z" and >6 fractional digits.
+    normalized = re.sub(r"(\.\d{6})\d+", r"\1", normalized).replace("Z", "+00:00")
+    try:
+        return datetime.fromisoformat(normalized).timestamp()
+    except ValueError:
+        return None
 
 
 def _find_numeric_credit(value: Any) -> Optional[int]:
@@ -82,6 +103,10 @@ class JimengAccountPoolService:
         self._login_processes: dict[str, asyncio.subprocess.Process] = {}
         self._login_started_at: dict[str, float] = {}
         self._account_locks: dict[str, asyncio.Lock] = {}
+        self._official_login_tasks: dict[str, asyncio.Task] = {}
+        # Public device-flow material only (verification_uri / user_code);
+        # the device_code secret never leaves the polling coroutine.
+        self._official_login_sessions: dict[str, dict[str, Any]] = {}
 
     @property
     def store(self) -> StateStore:
@@ -156,12 +181,17 @@ class JimengAccountPoolService:
                 ),
             }
         )
-        command = configured.command if configured else tuple(resolve_legacy_cli_command() or ())
+        # Only an explicitly configured command sticks to the account. The
+        # generation layer resolves the right binary (official dreamina or
+        # legacy npm CLI) per task; pinning the legacy CLI here used to force
+        # every admin-created account onto the legacy backend and broke all
+        # official-CLI-only task types.
+        command = tuple(configured.command) if configured else ()
         account = GenerationAccount(
             id=record["id"],
-            backend=configured.backend if configured else record.get("backend", "legacy"),
+            backend=configured.backend if configured else (record.get("backend") or "auto"),
             max_concurrency=int(record.get("maxConcurrency") or 1),
-            command=tuple(command),
+            command=command,
             env=env,
         )
         self._runtime_accounts[account.id] = account
@@ -204,6 +234,12 @@ class JimengAccountPoolService:
 
         records = self.store.list_jimeng_accounts()
         for record in records:
+            # Historical records pinned admin-created accounts to the legacy
+            # backend, which blocked every official-CLI-only task type. Any
+            # account without an explicit environment configuration is
+            # backend-agnostic ("auto").
+            if record["id"] not in self.configured_accounts and record.get("backend") == "legacy":
+                record = self.store.update_jimeng_account(record["id"], {"backend": "auto"})
             self.runtime_account(record)
         await asyncio.gather(
             *(
@@ -231,9 +267,10 @@ class JimengAccountPoolService:
                 "displayName": display_name,
                 "enabled": True,
                 "loginState": "not_logged_in",
+                "officialLoginState": "not_logged_in",
                 "healthState": "offline",
                 "region": region,
-                "backend": "legacy",
+                "backend": "auto",
                 "maxConcurrency": 1,
                 "tokenPoolFile": str(pool_file),
                 "homeDir": str(home_dir),
@@ -254,7 +291,19 @@ class JimengAccountPoolService:
         )
         return record
 
-    def is_available(self, account_id: str, *, allow_mock: bool = False) -> bool:
+    def is_available(
+        self,
+        account_id: str,
+        *,
+        allow_mock: bool = False,
+        require_official: bool = False,
+    ) -> bool:
+        """Whether the account can accept new work.
+
+        ``require_official`` narrows the check to accounts whose official
+        ``dreamina`` OAuth login is actually completed; a legacy npm-CLI token
+        pool never satisfies an official-CLI-only task.
+        """
         try:
             record = self.store.get_jimeng_account(account_id)
         except RecordNotFoundError:
@@ -263,15 +312,49 @@ class JimengAccountPoolService:
             return False
         if allow_mock:
             return True
-        return (
+        if self.login_running(account_id) or self.official_login_running(account_id):
+            return False
+        official_ready = record.get("officialLoginState") == "logged_in"
+        if require_official:
+            return official_ready
+        legacy_ready = (
             record["loginState"] == "logged_in"
             and record["healthState"] in {"healthy", "checking"}
-            and not self.login_running(account_id)
+        )
+        return official_ready or legacy_ready
+
+    def can_run_task(
+        self,
+        account_id: str,
+        *,
+        requires_official: bool,
+        allow_mock: bool = False,
+    ) -> bool:
+        return self.is_available(
+            account_id,
+            allow_mock=allow_mock,
+            require_official=requires_official,
+        )
+
+    def has_account_for_task(self, *, requires_official: bool) -> bool:
+        return any(
+            self.is_available(record["id"], require_official=requires_official)
+            for record in self.store.list_jimeng_accounts()
         )
 
     def login_running(self, account_id: str) -> bool:
         task = self._login_tasks.get(account_id)
         return bool(task and not task.done())
+
+    def official_login_running(self, account_id: str) -> bool:
+        task = self._official_login_tasks.get(account_id)
+        return bool(task and not task.done())
+
+    def official_login_session(self, account_id: str) -> Optional[dict[str, Any]]:
+        session = self._official_login_sessions.get(account_id)
+        if not session or not self.official_login_running(account_id):
+            return None
+        return dict(session)
 
     def _login_command(self) -> list[str]:
         command = resolve_legacy_cli_command()
@@ -478,6 +561,290 @@ class JimengAccountPoolService:
             self._login_processes.pop(account_id, None)
             self._login_started_at.pop(account_id, None)
 
+    def _official_command(self) -> list[str]:
+        command = resolve_dreamina_command()
+        if not command:
+            raise JimengAccountPoolError(
+                "未找到官方 dreamina CLI（dreamina 命令），请先在服务器安装官方 CLI"
+            )
+        return command
+
+    async def _run_cli_process(
+        self,
+        command: list[str],
+        *,
+        env: dict[str, str],
+        cwd: str,
+        timeout_seconds: int,
+    ) -> tuple[int, str, str]:
+        creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=cwd,
+            env=build_process_env(env),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=creation_flags,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(),
+                timeout=timeout_seconds,
+            )
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                process.kill()
+                await process.communicate()
+            raise
+        except asyncio.TimeoutError as exc:
+            process.kill()
+            await process.communicate()
+            raise JimengAccountPoolError("官方 dreamina CLI 命令超时") from exc
+        return (
+            process.returncode or 0,
+            stdout.decode("utf-8", errors="replace"),
+            stderr.decode("utf-8", errors="replace"),
+        )
+
+    @staticmethod
+    def _parse_device_flow_output(stdout_text: str) -> dict[str, str]:
+        """Parse the plain-text device-flow material of ``login --headless``.
+
+        Verified CLI output lines: ``verification_uri:`` / ``user_code:`` /
+        ``device_code:`` / ``poll_interval:`` / ``expires_at:``.
+        """
+        fields: dict[str, str] = {}
+        for line in stdout_text.splitlines():
+            stripped = line.strip()
+            for key in ("verification_uri", "user_code", "device_code", "poll_interval", "expires_at"):
+                prefix = f"{key}:"
+                if stripped.lower().startswith(prefix):
+                    fields[key] = stripped[len(prefix):].strip()
+        return fields
+
+    @staticmethod
+    def _redact_secret(text: str, secret: Optional[str]) -> str:
+        message = text or ""
+        if secret:
+            message = message.replace(secret, "[redacted]")
+        message = re.sub(
+            r"device_code\s*[:=]\s*\S+",
+            "device_code=[redacted]",
+            message,
+            flags=re.IGNORECASE,
+        )
+        return message.strip()
+
+    def _forget_official_login_task(self, account_id: str, task: asyncio.Task) -> None:
+        if self._official_login_tasks.get(account_id) is task:
+            self._official_login_tasks.pop(account_id, None)
+
+    async def start_official_login(
+        self,
+        account_id: str,
+        *,
+        actor: str,
+        restart: bool = False,
+    ) -> dict[str, Any]:
+        """Begin the official dreamina OAuth Device Flow for one account.
+
+        Runs ``dreamina login --headless`` (or ``relogin --headless`` when the
+        admin forces a fresh authorization) inside the account's isolated
+        HOME, keeps the device_code in memory only, and polls
+        ``login checklogin`` in the background until authorization completes.
+        """
+        lock = self._account_locks.setdefault(account_id, asyncio.Lock())
+        async with lock:
+            record = self.store.get_jimeng_account(account_id)
+            if self.login_running(account_id):
+                raise JimengAccountPoolError(
+                    "该账号正在进行旧版 CLI 扫码登录，请等待其结束后再发起官方授权"
+                )
+            if self.official_login_running(account_id):
+                if not restart:
+                    raise JimengLoginAlreadyRunning("该账号的官方 CLI 授权已经在进行中")
+                running_task = self._official_login_tasks.get(account_id)
+                if running_task:
+                    running_task.cancel()
+                    await asyncio.gather(running_task, return_exceptions=True)
+            command = self._official_command()
+            home_dir = Path(record["homeDir"]).expanduser().resolve()
+            home_dir.mkdir(parents=True, exist_ok=True)
+            (home_dir / ".config").mkdir(parents=True, exist_ok=True)
+            runtime = self.runtime_account(record)
+
+            # "relogin" clears any stale local OAuth state first; a plain
+            # "login" reuses a still-valid login instead of a new device flow.
+            force_fresh = restart or record.get("officialLoginState") == "logged_in"
+            login_arguments = (
+                [*command, "relogin", "--headless"]
+                if force_fresh
+                else [*command, "login", "--headless"]
+            )
+            returncode, stdout_text, stderr_text = await self._run_cli_process(
+                login_arguments,
+                env=runtime.env,
+                cwd=str(home_dir),
+                timeout_seconds=90,
+            )
+            if returncode != 0:
+                detail = self._redact_secret(stderr_text or stdout_text, None)[:300]
+                raise JimengAccountPoolError(f"官方 CLI 授权启动失败：{detail or '未知错误'}")
+
+            fields = self._parse_device_flow_output(stdout_text)
+            device_code = fields.get("device_code", "")
+            if not device_code:
+                # No device flow was started: the CLI reused a valid local
+                # login state. Confirm from the token file and finish.
+                if official_login_state(home_dir) == "logged_in":
+                    self.store.update_jimeng_account(
+                        account_id,
+                        {
+                            "officialLoginState": "logged_in",
+                            "officialLastLoginAt": time.time(),
+                            "lastError": None,
+                        },
+                    )
+                    self._append_event(
+                        account_id,
+                        "official_login_succeeded",
+                        "官方 CLI 登录态仍然有效，已直接复用",
+                        actor=actor,
+                    )
+                    return self.store.get_jimeng_account(account_id)
+                raise JimengAccountPoolError(
+                    "官方 CLI 未返回授权链接，请稍后重试或检查服务器网络"
+                )
+
+            expires_at = _parse_rfc3339_timestamp(fields.get("expires_at", ""))
+            if expires_at is None:
+                expires_at = time.time() + 300
+            session = {
+                "verificationUri": fields.get("verification_uri", ""),
+                "userCode": fields.get("user_code", ""),
+                "startedAt": time.time(),
+                "expiresAt": expires_at,
+            }
+            self._official_login_sessions[account_id] = session
+            self.store.update_jimeng_account(
+                account_id,
+                {"officialLoginState": "authorizing", "lastError": None},
+            )
+            self._append_event(
+                account_id,
+                "official_login_started",
+                "已生成官方 CLI 授权链接，请在已登录即梦的浏览器中打开完成授权",
+                actor=actor,
+            )
+            task = asyncio.create_task(
+                self._poll_official_login(
+                    account_id,
+                    device_code=device_code,
+                    expires_at=expires_at,
+                    actor=actor,
+                ),
+                name=f"dreamina-official-login-{account_id}",
+            )
+            self._official_login_tasks[account_id] = task
+            task.add_done_callback(
+                lambda finished, current_id=account_id: self._forget_official_login_task(
+                    current_id, finished
+                )
+            )
+            return self.store.get_jimeng_account(account_id)
+
+    async def _poll_official_login(
+        self,
+        account_id: str,
+        *,
+        device_code: str,
+        expires_at: float,
+        actor: str,
+    ) -> None:
+        try:
+            command = self._official_command()
+            record = self.store.get_jimeng_account(account_id)
+            runtime = self.runtime_account(record)
+            home_dir = Path(record["homeDir"]).expanduser().resolve()
+            while True:
+                remaining = expires_at - time.time()
+                if remaining <= 0:
+                    raise JimengAccountPoolError("官方 CLI 授权已超时，请重新发起授权")
+                poll_seconds = max(5, min(30, int(remaining)))
+                returncode, stdout_text, stderr_text = await self._run_cli_process(
+                    [
+                        *command,
+                        "login",
+                        "checklogin",
+                        f"--device_code={device_code}",
+                        f"--poll={poll_seconds}",
+                    ],
+                    env=runtime.env,
+                    cwd=str(home_dir),
+                    timeout_seconds=poll_seconds + 60,
+                )
+                if returncode == 0:
+                    break
+                detail = self._redact_secret(stderr_text or stdout_text, device_code)
+                pending_markers = ("尚未完成", "authorization_pending", "slow_down", "pending")
+                if any(marker in detail for marker in pending_markers):
+                    await asyncio.sleep(1)
+                    continue
+                raise JimengAccountPoolError(f"官方 CLI 授权失败：{detail[:300] or '未知错误'}")
+
+            if official_login_state(home_dir) != "logged_in":
+                raise JimengAccountPoolError(
+                    "授权程序已结束，但没有在账号目录中检测到有效官方登录态"
+                )
+            self.store.update_jimeng_account(
+                account_id,
+                {
+                    "officialLoginState": "logged_in",
+                    "officialLastLoginAt": time.time(),
+                    "lastError": None,
+                },
+            )
+            self._append_event(
+                account_id,
+                "official_login_succeeded",
+                "官方 CLI 授权成功，该账号现在可以执行全部官方任务类型",
+                actor=actor,
+            )
+            self._official_login_sessions.pop(account_id, None)
+            await self.refresh_account(
+                account_id,
+                record_event=False,
+                allow_during_login=True,
+            )
+        except asyncio.CancelledError:
+            self._official_login_sessions.pop(account_id, None)
+            raise
+        except Exception as exc:
+            self._official_login_sessions.pop(account_id, None)
+            error_message = self._redact_secret(str(exc), device_code)[:400]
+            record_state = "not_logged_in"
+            try:
+                record = self.store.get_jimeng_account(account_id)
+                file_state = official_login_state(
+                    Path(record["homeDir"]).expanduser().resolve()
+                )
+                record_state = "logged_in" if file_state == "logged_in" else "not_logged_in"
+                self.store.update_jimeng_account(
+                    account_id,
+                    {
+                        "officialLoginState": record_state,
+                        "lastError": error_message,
+                    },
+                )
+                self._append_event(
+                    account_id,
+                    "official_login_failed",
+                    f"官方 CLI 授权未完成：{error_message[:300]}",
+                    actor=actor,
+                )
+            except RecordNotFoundError:
+                pass
+
     async def refresh_account(
         self,
         account_id: str,
@@ -488,63 +855,132 @@ class JimengAccountPoolService:
         fetch_credit: bool = True,
     ) -> dict[str, Any]:
         record = self.store.get_jimeng_account(account_id)
-        if self.login_running(account_id) and not allow_during_login:
+        if (
+            self.login_running(account_id) or self.official_login_running(account_id)
+        ) and not allow_during_login:
             return record
         self.store.update_jimeng_account(account_id, {"healthState": "checking"})
         runtime = self.runtime_account(record)
-        command = list(runtime.command) or self._login_command()
+        home_dir = Path(record["homeDir"]).expanduser().resolve()
+        probe_errors: list[str] = []
+
         try:
-            result = await run_cli_json(
-                [*command, "token", "pool", "--json"],
-                timeout_seconds=30,
-                env_overrides=runtime.env,
-            )
-            data = result.get("data", result) if isinstance(result, dict) else {}
-            summary = data.get("summary", {}) if isinstance(data, dict) else {}
-            items = data.get("items", []) if isinstance(data, dict) else []
-            token_count = int(summary.get("total") or (len(items) if isinstance(items, list) else 0))
-            enabled_count = int(summary.get("enabledCount") or 0)
-            live_count = int(summary.get("liveCount") or 0)
-            if token_count > 0 and enabled_count == 0 and isinstance(items, list):
-                enabled_count = len([item for item in items if item.get("enabled", True)])
-            logged_in = token_count > 0 and enabled_count > 0
-            healthy = logged_in and (live_count > 0 or not summary.get("lastHealthCheckAt"))
-            total_credit = _find_numeric_credit(items)
-            if total_credit is None:
-                total_credit = record.get("totalCredit")
-            if logged_in:
+            # --- Legacy npm jimeng-cli token pool -------------------------
+            configured = self.configured_accounts.get(account_id)
+            legacy_command: Optional[list[str]] = None
+            if configured and configured.backend == "legacy" and configured.command:
+                legacy_command = list(configured.command)
+            else:
+                legacy_command = resolve_legacy_cli_command()
+            legacy_logged_in = False
+            legacy_healthy = False
+            token_count = 0
+            total_credit = record.get("totalCredit")
+            if legacy_command:
                 try:
-                    await run_cli_json(
-                        [*command, "models", "refresh", "--json"],
+                    result = await run_cli_json(
+                        [*legacy_command, "token", "pool", "--json"],
+                        timeout_seconds=30,
+                        env_overrides=runtime.env,
+                    )
+                    data = result.get("data", result) if isinstance(result, dict) else {}
+                    summary = data.get("summary", {}) if isinstance(data, dict) else {}
+                    items = data.get("items", []) if isinstance(data, dict) else []
+                    token_count = int(
+                        summary.get("total") or (len(items) if isinstance(items, list) else 0)
+                    )
+                    enabled_count = int(summary.get("enabledCount") or 0)
+                    live_count = int(summary.get("liveCount") or 0)
+                    if token_count > 0 and enabled_count == 0 and isinstance(items, list):
+                        enabled_count = len([item for item in items if item.get("enabled", True)])
+                    legacy_logged_in = token_count > 0 and enabled_count > 0
+                    legacy_healthy = legacy_logged_in and (
+                        live_count > 0 or not summary.get("lastHealthCheckAt")
+                    )
+                    item_credit = _find_numeric_credit(items)
+                    if item_credit is not None:
+                        total_credit = item_credit
+                    if legacy_logged_in:
+                        try:
+                            await run_cli_json(
+                                [*legacy_command, "models", "refresh", "--json"],
+                                timeout_seconds=60,
+                                env_overrides=runtime.env,
+                            )
+                        except JimengCliError:
+                            # Keep a valid login available during a temporary
+                            # config outage. Generation performs the same
+                            # bounded refresh before retrying a cache miss.
+                            pass
+                    if legacy_logged_in and fetch_credit:
+                        try:
+                            points_result = await run_cli_json(
+                                [*legacy_command, "token", "points", "--json"],
+                                timeout_seconds=60,
+                                env_overrides=runtime.env,
+                            )
+                            refreshed_credit = _find_numeric_credit(points_result)
+                            if refreshed_credit is not None:
+                                total_credit = refreshed_credit
+                        except JimengCliError:
+                            # The local token-pool state remains useful during
+                            # a brief upstream points outage.
+                            pass
+                except (JimengCliError, OSError, ValueError) as exc:
+                    probe_errors.append(f"旧版 CLI：{str(exc)[:200]}")
+
+            # --- Official dreamina CLI OAuth state ------------------------
+            official_command = resolve_dreamina_command()
+            official_state = official_login_state(home_dir)
+            official_credit = record.get("officialCredit")
+            # A running device-flow poll shows as authorizing only until the
+            # CLI persists a real access_token (the poll task itself refreshes
+            # this account right after the token lands on disk).
+            if self.official_login_running(account_id) and official_state != "logged_in":
+                official_state = "authorizing"
+            elif official_command and official_state == "logged_in" and fetch_credit:
+                try:
+                    credit_result = await run_cli_json(
+                        [*official_command, "user_credit"],
                         timeout_seconds=60,
                         env_overrides=runtime.env,
                     )
-                except JimengCliError:
-                    # Keep a valid login available during a temporary config
-                    # outage. Generation performs the same bounded refresh
-                    # before retrying a cache-miss rejection.
-                    pass
-            if logged_in and fetch_credit:
-                try:
-                    points_result = await run_cli_json(
-                        [*command, "token", "points", "--json"],
-                        timeout_seconds=60,
-                        env_overrides=runtime.env,
-                    )
-                    refreshed_credit = _find_numeric_credit(points_result)
-                    if refreshed_credit is not None:
-                        total_credit = refreshed_credit
-                except JimengCliError:
-                    # The local token-pool state remains useful during a brief
-                    # upstream points outage; task execution has its own retry
-                    # and circuit-breaker path.
-                    pass
+                    refreshed_official_credit = _find_numeric_credit(credit_result)
+                    if refreshed_official_credit is not None:
+                        official_credit = refreshed_official_credit
+                except JimengCliOfficialLoginRequired:
+                    # The token file exists but the server rejected it: the
+                    # OAuth login is expired and must be re-authorized.
+                    official_state = "expired"
+                except JimengCliError as exc:
+                    # A transient credit outage must not flip a valid login.
+                    probe_errors.append(f"官方 CLI：{str(exc)[:200]}")
+
+            official_ready = official_state == "logged_in"
+            logged_in_any = legacy_logged_in or official_ready
+            if logged_in_any:
+                last_error = None
+            elif official_state == "expired":
+                last_error = "官方 CLI 授权已过期，请重新完成官方授权"
+            elif probe_errors:
+                last_error = "；".join(probe_errors)[:400]
+            else:
+                last_error = "未检测到可用登录凭证：旧版 CLI 与官方 CLI 均未登录"
             updates = {
-                "loginState": "logged_in" if logged_in else "not_logged_in",
-                "healthState": "healthy" if healthy else "unhealthy" if token_count else "offline",
+                "loginState": "logged_in" if legacy_logged_in else "not_logged_in",
+                "officialLoginState": official_state,
+                "healthState": (
+                    "healthy"
+                    if (legacy_healthy or official_ready)
+                    else "unhealthy"
+                    if (token_count or official_state in {"expired", "authorizing"} or probe_errors)
+                    else "offline"
+                ),
                 "tokenCount": token_count,
                 "totalCredit": total_credit,
-                "lastError": None if logged_in else "未检测到可用登录令牌",
+                "officialCredit": official_credit,
+                "officialCheckedAt": time.time(),
+                "lastError": last_error,
                 "lastHealthAt": time.time(),
             }
             refreshed = self.store.update_jimeng_account(account_id, updates)
@@ -582,14 +1018,21 @@ class JimengAccountPoolService:
             runtime = runtime_by_id.get(record["id"], {})
             active = max(int(runtime.get("active") or 0), lease_counts.get(record["id"], 0))
             available = self.is_available(record["id"])
+            official_ready = self.is_available(record["id"], require_official=True)
+            official_session = self.official_login_session(record["id"])
+            any_login_running = self.login_running(record["id"]) or self.official_login_running(
+                record["id"]
+            )
             account = {
                 **record,
+                "officialLoginState": record.get("officialLoginState") or "not_logged_in",
                 "available": available,
+                "officialReady": official_ready,
                 "dispatchState": (
                     "disabled"
                     if not record["enabled"]
                     else "logging_in"
-                    if self.login_running(record["id"])
+                    if any_login_running
                     else "busy"
                     if active > 0
                     else "idle"
@@ -606,17 +1049,32 @@ class JimengAccountPoolService:
                     "startedAt": self._login_started_at.get(record["id"]),
                     "qrAvailable": self.login_qr_path(record["id"]) is not None,
                 },
+                "officialLogin": {
+                    "running": self.official_login_running(record["id"]),
+                    "verificationUri": (official_session or {}).get("verificationUri"),
+                    "userCode": (official_session or {}).get("userCode"),
+                    "startedAt": (official_session or {}).get("startedAt"),
+                    "expiresAt": (official_session or {}).get("expiresAt"),
+                },
             }
             accounts.append(account)
         summary = {
             "total": len(accounts),
             "enabled": len([account for account in accounts if account["enabled"]]),
             "available": len([account for account in accounts if account["available"]]),
+            "officialReady": len([account for account in accounts if account["officialReady"]]),
+            "officialCliAvailable": bool(resolve_dreamina_command()),
             "busy": len([account for account in accounts if account["active"] > 0]),
-            "loggingIn": len([account for account in accounts if account["login"]["running"]]),
+            "loggingIn": len([
+                account for account in accounts
+                if account["login"]["running"] or account["officialLogin"]["running"]
+            ]),
             "offline": len([
                 account for account in accounts
-                if account["enabled"] and not account["available"] and not account["login"]["running"]
+                if account["enabled"]
+                and not account["available"]
+                and not account["login"]["running"]
+                and not account["officialLogin"]["running"]
             ]),
             "totalConcurrency": sum(int(account["maxConcurrency"]) for account in accounts if account["enabled"]),
             "availableConcurrency": scheduler_snapshot.get("availableConcurrency", 0),
@@ -628,11 +1086,16 @@ class JimengAccountPoolService:
     async def stop(self) -> None:
         for task in list(self._login_tasks.values()):
             task.cancel()
-        if self._login_tasks:
-            await asyncio.gather(*self._login_tasks.values(), return_exceptions=True)
+        for task in list(self._official_login_tasks.values()):
+            task.cancel()
+        pending_tasks = list(self._login_tasks.values()) + list(self._official_login_tasks.values())
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
         self._login_tasks.clear()
         self._login_processes.clear()
         self._login_started_at.clear()
+        self._official_login_tasks.clear()
+        self._official_login_sessions.clear()
 
 
 __all__ = [
