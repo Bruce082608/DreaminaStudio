@@ -1,0 +1,232 @@
+"""Environment-driven configuration, paths and the StateStore singleton."""
+import logging
+import os
+from pathlib import Path
+from typing import List, Optional
+
+try:
+    from .security_utils import parse_bool
+    from .state_store import StateStore
+except ImportError:  # pragma: no cover - flat layout fallback
+    from security_utils import parse_bool
+    from state_store import StateStore
+
+logger = logging.getLogger("dreamina_backend")
+
+def parse_env_list(value: str) -> List[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+APP_ENV = os.getenv("ENV", os.getenv("DREAMINA_ENV", "development")).strip().lower()
+IS_PRODUCTION = APP_ENV in {"prod", "production"}
+
+
+def get_cors_origins() -> List[str]:
+    configured = os.getenv("DREAMINA_CORS_ORIGINS") or os.getenv("DREAMINA_CORS_ORIGIN") or ""
+    origins = parse_env_list(configured)
+    if origins:
+        return origins
+    if IS_PRODUCTION:
+        return []
+    return [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ]
+
+
+CORS_ALLOWED_ORIGINS = get_cors_origins()
+
+DATA_DIR = Path(os.getenv("DREAMINA_DATA_DIR", Path(__file__).resolve().parent / "data")).expanduser()
+USERS_FILE = DATA_DIR / "users.json"
+SETTINGS_FILE = DATA_DIR / "agent_settings.json"
+NOTIFICATION_SETTINGS_FILE = DATA_DIR / "notification_settings.json"
+TRANSACTIONS_FILE = DATA_DIR / "credit_transactions.json"
+UPLOADS_DIR = DATA_DIR / "uploads"
+OUTPUTS_DIR = Path(os.getenv("DREAMINA_OUTPUTS_DIR", DATA_DIR / "outputs")).expanduser()
+JIMENG_ACCOUNTS_DIR = Path(
+    os.getenv("DREAMINA_JIMENG_ACCOUNTS_DIR", DATA_DIR / "jimeng-accounts")
+).expanduser()
+JIMENG_LOGIN_HEADLESS = parse_bool(
+    os.getenv("DREAMINA_JIMENG_LOGIN_HEADLESS"),
+    default=IS_PRODUCTION,
+)
+JIMENG_LOGIN_TIMEOUT_SECONDS = max(
+    60,
+    int(os.getenv("DREAMINA_JIMENG_LOGIN_TIMEOUT_SECONDS", "300")),
+)
+DATABASE_URL = os.getenv("DREAMINA_DATABASE_URL", "").strip()
+DEFAULT_ADMIN_EMAIL = os.getenv("DREAMINA_ADMIN_EMAIL", "admin@dreamina.local").lower()
+DEFAULT_ADMIN_PASSWORD = os.getenv("DREAMINA_ADMIN_PASSWORD")
+AUTH_SECRET = os.getenv("DREAMINA_AUTH_SECRET")
+if not AUTH_SECRET and not IS_PRODUCTION:
+    AUTH_SECRET = "dreamina-studio-local-dev-secret"
+if not AUTH_SECRET:
+    raise RuntimeError("DREAMINA_AUTH_SECRET must be set")
+if IS_PRODUCTION and len(AUTH_SECRET) < 32:
+    raise RuntimeError("DREAMINA_AUTH_SECRET must be at least 32 characters in production")
+if IS_PRODUCTION and AUTH_SECRET.startswith("replace-with-"):
+    raise RuntimeError("DREAMINA_AUTH_SECRET still contains the public placeholder value")
+if IS_PRODUCTION and DEFAULT_ADMIN_PASSWORD and DEFAULT_ADMIN_PASSWORD.startswith("replace-with-"):
+    raise RuntimeError("DREAMINA_ADMIN_PASSWORD still contains the public placeholder value")
+AUTH_TOKEN_TTL_SECONDS = max(300, int(os.getenv("DREAMINA_AUTH_TOKEN_TTL_SECONDS", "604800")))
+EMAIL_VERIFICATION_SECRET = os.getenv("DREAMINA_EMAIL_VERIFICATION_SECRET") or f"{AUTH_SECRET}:email-verification"
+EMAIL_VERIFICATION_TTL_SECONDS = max(
+    60,
+    int(os.getenv("DREAMINA_EMAIL_VERIFICATION_TTL_SECONDS", "300")),
+)
+EMAIL_VERIFICATION_RESEND_SECONDS = max(
+    10,
+    int(os.getenv("DREAMINA_EMAIL_VERIFICATION_RESEND_SECONDS", "60")),
+)
+EMAIL_VERIFICATION_MAX_ATTEMPTS = max(
+    1,
+    int(os.getenv("DREAMINA_EMAIL_VERIFICATION_MAX_ATTEMPTS", "5")),
+)
+EMAIL_VERIFICATION_RATE_WINDOW_SECONDS = max(
+    60,
+    int(os.getenv("DREAMINA_EMAIL_VERIFICATION_RATE_WINDOW_SECONDS", "3600")),
+)
+EMAIL_VERIFICATION_MAX_PER_EMAIL = max(
+    1,
+    int(os.getenv("DREAMINA_EMAIL_VERIFICATION_MAX_PER_EMAIL", "5")),
+)
+EMAIL_VERIFICATION_MAX_PER_IP = max(
+    1,
+    int(os.getenv("DREAMINA_EMAIL_VERIFICATION_MAX_PER_IP", "10")),
+)
+LOGIN_RATE_LIMIT_WINDOW_SECONDS = max(60, int(os.getenv("DREAMINA_LOGIN_RATE_LIMIT_WINDOW_SECONDS", "900")))
+LOGIN_RATE_LIMIT_MAX_ATTEMPTS = max(1, int(os.getenv("DREAMINA_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", "5")))
+LOGIN_RATE_LIMIT_MAX_KEYS = max(100, int(os.getenv("DREAMINA_LOGIN_RATE_LIMIT_MAX_KEYS", "10000")))
+REGISTER_RATE_LIMIT_WINDOW_SECONDS = max(
+    60,
+    int(os.getenv("DREAMINA_REGISTER_RATE_LIMIT_WINDOW_SECONDS", "3600")),
+)
+REGISTER_RATE_LIMIT_MAX_ATTEMPTS = max(
+    1,
+    int(os.getenv("DREAMINA_REGISTER_RATE_LIMIT_MAX_ATTEMPTS", "5")),
+)
+TRUST_PROXY_HEADERS = parse_bool(os.getenv("DREAMINA_TRUST_PROXY_HEADERS"), default=False)
+ALLOW_PUBLIC_REGISTRATION = parse_bool(
+    os.getenv("DREAMINA_ALLOW_PUBLIC_REGISTRATION"),
+    default=not IS_PRODUCTION,
+)
+ENABLE_SELF_SERVICE_RECHARGE = parse_bool(
+    os.getenv("DREAMINA_ENABLE_SELF_SERVICE_RECHARGE"),
+    default=not IS_PRODUCTION,
+)
+ALLOW_DEGRADED_GENERATION_READINESS = parse_bool(
+    os.getenv("DREAMINA_ALLOW_DEGRADED_GENERATION_READINESS"),
+    default=False,
+)
+OUTPUT_URL_TTL_SECONDS = max(300, int(os.getenv("DREAMINA_OUTPUT_URL_TTL_SECONDS", "3600")))
+MAX_UPLOAD_BYTES = max(1024, int(os.getenv("DREAMINA_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024))))
+MAX_UPLOADS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_UPLOADS_PER_USER", "20")))
+MAX_UPLOAD_TOTAL_BYTES_PER_USER = max(
+    MAX_UPLOAD_BYTES,
+    int(os.getenv("DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER", str(100 * 1024 * 1024))),
+)
+MAX_ACTIVE_RUNS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_ACTIVE_RUNS_PER_USER", "3")))
+MAX_RUNS_PER_USER_PER_DAY = max(1, int(os.getenv("DREAMINA_MAX_RUNS_PER_USER_PER_DAY", "20")))
+QQ_BOT_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
+QQ_BOT_API_BASE = "https://api.sgroup.qq.com"
+QQ_NOTIFICATION_MAX_ATTEMPTS = max(
+    1,
+    int(os.getenv("DREAMINA_QQ_NOTIFICATION_MAX_ATTEMPTS", "10")),
+)
+
+_state_store_cache: Optional[tuple[Path, StateStore]] = None
+_migrated_store_paths: set[Path] = set()
+
+
+def get_state_database_path() -> Path:
+    if DATABASE_URL:
+        if not DATABASE_URL.startswith("sqlite:///"):
+            raise RuntimeError("DREAMINA_DATABASE_URL currently supports sqlite:/// paths only")
+        return Path(DATABASE_URL.removeprefix("sqlite:///")).expanduser().resolve()
+    return (DATA_DIR / "dreamina_state.sqlite3").resolve()
+
+
+def get_state_store() -> StateStore:
+    global _state_store_cache
+    database_path = get_state_database_path()
+    if _state_store_cache is None or _state_store_cache[0] != database_path:
+        _state_store_cache = (database_path, StateStore(database_path))
+    store = _state_store_cache[1]
+    if database_path not in _migrated_store_paths:
+        legacy_transactions_path = (
+            TRANSACTIONS_FILE
+            if TRANSACTIONS_FILE.parent.resolve() == DATA_DIR.resolve()
+            else DATA_DIR / "credit_transactions.json"
+        )
+        store.migrate_legacy_json(
+            users_path=USERS_FILE,
+            transactions_path=legacy_transactions_path,
+        )
+        _migrated_store_paths.add(database_path)
+    return store
+
+OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+
+SUPPORTED_JIMENG_MODELS = {
+    "seedance2.5",
+    "seedance2.0",
+    "seedance2.0_vip",
+    "seedance2.0fast",
+    "seedance2.0fast_vip",
+    "seedance2.0mini",
+}
+
+JIMENG_MODEL_ALIASES = {
+    "jimeng-video-seedance-2.5": "seedance2.5",
+    "jimeng-video-seedance-2.0": "seedance2.0",
+    "jimeng-video-seedance-2.0-vip": "seedance2.0_vip",
+    "jimeng-video-seedance-2.0-fast": "seedance2.0fast",
+    "jimeng-video-seedance-2.0-fast-vip": "seedance2.0fast_vip",
+    "jimeng-video-seedance-2.0-mini": "seedance2.0mini",
+}
+
+# Mock Video URLs
+MOCK_VIDEOS = [
+    "https://assets.mixkit.co/videos/preview/mixkit-barista-pouring-milk-into-a-cup-of-coffee-41617-large.mp4",
+    "https://assets.mixkit.co/videos/preview/mixkit-pouring-hot-water-into-a-chemex-41712-large.mp4",
+    "https://assets.mixkit.co/videos/preview/mixkit-steaming-cup-of-coffee-close-up-41713-large.mp4",
+    "https://assets.mixkit.co/videos/preview/mixkit-freshly-brewed-coffee-dripping-into-a-pot-41714-large.mp4"
+]
+MOCK_GENERATION_STEP_SECONDS = float(os.getenv("DREAMINA_MOCK_STEP_SECONDS", "0.4"))
+MOCK_GENERATION_ERROR_RATE = float(os.getenv("DREAMINA_MOCK_ERROR_RATE", "0"))
+ENABLE_LEGACY_MOCK_WORKER = os.getenv("DREAMINA_ENABLE_LEGACY_MOCK_WORKER", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+GENERATION_MAX_PENDING = max(1, int(os.getenv("DREAMINA_MAX_PENDING_SCENES", "1000")))
+GENERATION_MAX_ATTEMPTS = max(1, int(os.getenv("DREAMINA_GENERATION_MAX_ATTEMPTS", "3")))
+GENERATION_RETRY_BASE_SECONDS = max(0.01, float(os.getenv("DREAMINA_RETRY_BASE_SECONDS", "2")))
+GENERATION_ESTIMATED_TASK_SECONDS = max(
+    1.0,
+    float(os.getenv("DREAMINA_GENERATION_ESTIMATED_TASK_SECONDS", "300")),
+)
+GENERATION_RUN_TIMEOUT_SECONDS = max(
+    60,
+    int(os.getenv("DREAMINA_GENERATION_RUN_TIMEOUT_SECONDS", "21600")),
+)
+LATE_RECONCILIATION_INTERVAL_SECONDS = max(
+    10,
+    int(os.getenv("DREAMINA_LATE_RECONCILIATION_INTERVAL_SECONDS", "60")),
+)
+LATE_RECONCILIATION_RETENTION_SECONDS = max(
+    3600,
+    int(os.getenv("DREAMINA_LATE_RECONCILIATION_RETENTION_SECONDS", "604800")),
+)
+LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS = max(
+    10,
+    min(int(os.getenv("DREAMINA_LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS", "20")), 120),
+)
+LATE_RECONCILIATION_BATCH_SIZE = max(
+    1,
+    min(int(os.getenv("DREAMINA_LATE_RECONCILIATION_BATCH_SIZE", "20")), 100),
+)
+

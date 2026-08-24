@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from fastapi.testclient import TestClient
 
-from backend import main
+from backend import app_config, email_service, main
 from backend.email_service import EmailDeliveryReceipt
 
 
@@ -25,23 +25,23 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.original_registration_attempts = main.registration_limiter.max_attempts
 
         self.patches = [
-            patch.object(main, "DATA_DIR", self.data_dir),
-            patch.object(main, "DATABASE_URL", ""),
-            patch.object(main, "USERS_FILE", self.data_dir / "users.json"),
+            patch.object(app_config, "DATA_DIR", self.data_dir),
+            patch.object(app_config, "DATABASE_URL", ""),
+            patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
             patch.object(
-                main,
+                app_config,
                 "TRANSACTIONS_FILE",
                 self.data_dir / "credit_transactions.json",
             ),
-            patch.object(main, "UPLOADS_DIR", self.data_dir / "uploads"),
-            patch.object(main, "OUTPUTS_DIR", self.outputs_dir),
+            patch.object(app_config, "UPLOADS_DIR", self.data_dir / "uploads"),
+            patch.object(app_config, "OUTPUTS_DIR", self.outputs_dir),
             patch.object(
-                main,
+                app_config,
                 "NOTIFICATION_SETTINGS_FILE",
                 self.data_dir / "notification_settings.json",
             ),
-            patch.object(main, "_state_store_cache", None),
-            patch.object(main, "_migrated_store_paths", set()),
+            patch.object(app_config, "_state_store_cache", None),
+            patch.object(app_config, "_migrated_store_paths", set()),
         ]
         for active_patch in self.patches:
             active_patch.start()
@@ -188,8 +188,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
 
         with (
-            patch.object(main, "IS_PRODUCTION", True),
-            patch.object(main, "ENABLE_SELF_SERVICE_RECHARGE", False),
+            patch.object(app_config, "IS_PRODUCTION", True),
+            patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False),
         ):
             submitted = self.client.post(
                 "/billing/recharge",
@@ -311,7 +311,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         admin_headers = self.auth_headers(admin.email)
         user_headers = self.auth_headers(user.email)
 
-        with patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True):
+        with patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True):
             disabled = self.client.put(
                 "/admin/submission-control",
                 headers=admin_headers,
@@ -384,8 +384,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
 
         with (
-            patch.object(main, "IS_PRODUCTION", True),
-            patch.object(main, "ENABLE_SELF_SERVICE_RECHARGE", False),
+            patch.object(app_config, "IS_PRODUCTION", True),
+            patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False),
         ):
             starter = self.client.post(
                 "/billing/recharge",
@@ -570,6 +570,110 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(stored_target["rechargeCount"], 0)
         self.assertEqual(stored_target["lifetimeRechargeCny"], 0)
 
+    def test_admin_can_send_targeted_and_broadcast_notifications(self):
+        admin = self.add_user(
+            user_id="notification-admin",
+            email="notification-admin@example.com",
+            role="admin",
+        )
+        target = self.add_user(
+            user_id="notification-target",
+            email="notification-target@example.com",
+        )
+        ordinary_user = self.add_user(
+            user_id="notification-ordinary",
+            email="notification-ordinary@example.com",
+        )
+        targeted_payload = {
+            "audience": "user",
+            "recipientUserId": target.id,
+            "title": "任务处理提醒",
+            "message": "你的任务已经恢复，可以继续创作。",
+            "idempotencyKey": "targeted-notification-001",
+        }
+
+        denied = self.client.post(
+            "/admin/notifications",
+            json=targeted_payload,
+            headers=self.auth_headers(ordinary_user.email),
+        )
+        sent = self.client.post(
+            "/admin/notifications",
+            json=targeted_payload,
+            headers=self.auth_headers(admin.email),
+        )
+        repeated = self.client.post(
+            "/admin/notifications",
+            json=targeted_payload,
+            headers=self.auth_headers(admin.email),
+        )
+        missing = self.client.post(
+            "/admin/notifications",
+            json={
+                **targeted_payload,
+                "recipientUserId": "missing-user",
+                "idempotencyKey": "targeted-notification-002",
+            },
+            headers=self.auth_headers(admin.email),
+        )
+        invalid = self.client.post(
+            "/admin/notifications",
+            json={
+                **targeted_payload,
+                "recipientUserId": None,
+                "idempotencyKey": "targeted-notification-003",
+            },
+            headers=self.auth_headers(admin.email),
+        )
+
+        targeted_notifications = self.client.get(
+            "/notifications",
+            headers=self.auth_headers(target.email),
+        )
+        broadcast = self.client.post(
+            "/admin/notifications",
+            json={
+                "audience": "all",
+                "title": "全站服务公告",
+                "message": "今晚将进行短时维护，请提前保存创作内容。",
+                "idempotencyKey": "broadcast-notification-001",
+            },
+            headers=self.auth_headers(admin.email),
+        )
+        target_after_broadcast = self.client.get(
+            "/notifications",
+            headers=self.auth_headers(target.email),
+        )
+        ordinary_after_broadcast = self.client.get(
+            "/notifications",
+            headers=self.auth_headers(ordinary_user.email),
+        )
+        admin_after_broadcast = self.client.get(
+            "/notifications",
+            headers=self.auth_headers(admin.email),
+        )
+
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertEqual(missing.status_code, 404, missing.text)
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+        self.assertEqual(sent.json()["audience"], "user")
+        self.assertEqual(sent.json()["recipientUserId"], target.id)
+        self.assertEqual(sent.json()["notifiedUsers"], 1)
+        self.assertEqual(repeated.json()["batchId"], sent.json()["batchId"])
+        self.assertEqual(len(targeted_notifications.json()), 1)
+        self.assertEqual(targeted_notifications.json()[0]["type"], "admin_message")
+        self.assertEqual(targeted_notifications.json()[0]["title"], targeted_payload["title"])
+        self.assertEqual(targeted_notifications.json()[0]["message"], targeted_payload["message"])
+        self.assertEqual(broadcast.status_code, 200, broadcast.text)
+        self.assertEqual(broadcast.json()["audience"], "all")
+        self.assertEqual(broadcast.json()["notifiedUsers"], 3)
+        self.assertEqual(len(target_after_broadcast.json()), 2)
+        self.assertEqual(len(ordinary_after_broadcast.json()), 1)
+        self.assertEqual(len(admin_after_broadcast.json()), 1)
+        self.assertEqual(ordinary_after_broadcast.json()[0]["title"], "全站服务公告")
+
     def test_public_email_registration_creates_one_user_and_bonus(self):
         payload = {
             "name": "New Creator",
@@ -587,8 +691,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             )
 
         with (
-            patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True),
-            patch.object(main, "send_verification_email", side_effect=capture_code),
+            patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True),
+            patch.object(email_service, "send_verification_email", side_effect=capture_code),
         ):
             code_response = self.client.post(
                 "/auth/register/code",
@@ -641,7 +745,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(current_user.json()["email"], "new-creator@example.com")
 
     def test_public_email_registration_can_be_disabled(self):
-        with patch.object(main, "ALLOW_PUBLIC_REGISTRATION", False):
+        with patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", False):
             code_response = self.client.post(
                 "/auth/register/code",
                 json={"email": "blocked@example.com"},
@@ -669,8 +773,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             delivered[kwargs["recipient"]] = kwargs["code"]
 
         with (
-            patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True),
-            patch.object(main, "send_verification_email", side_effect=capture_code),
+            patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True),
+            patch.object(email_service, "send_verification_email", side_effect=capture_code),
         ):
             code_response = self.client.post(
                 "/auth/register/code",
@@ -699,9 +803,9 @@ class BackendSecurityRegressionTest(unittest.TestCase):
 
     def test_registration_email_failure_never_creates_user(self):
         with (
-            patch.object(main, "ALLOW_PUBLIC_REGISTRATION", True),
+            patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True),
             patch.object(
-                main,
+                email_service,
                 "send_verification_email",
                 side_effect=main.EmailDeliveryError("smtp unavailable"),
             ),
@@ -809,9 +913,9 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
 
         with (
-            patch.object(main, "TRUST_PROXY_HEADERS", False),
-            patch.object(main, "LOGIN_RATE_LIMIT_MAX_ATTEMPTS", 2),
-            patch.object(main, "LOGIN_RATE_LIMIT_WINDOW_SECONDS", 900),
+            patch.object(app_config, "TRUST_PROXY_HEADERS", False),
+            patch.object(app_config, "LOGIN_RATE_LIMIT_MAX_ATTEMPTS", 2),
+            patch.object(app_config, "LOGIN_RATE_LIMIT_WINDOW_SECONDS", 900),
         ):
             for forged_ip in ("198.51.100.10", "203.0.113.20"):
                 failed = self.client.post(

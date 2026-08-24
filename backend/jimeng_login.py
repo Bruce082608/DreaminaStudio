@@ -28,6 +28,19 @@ from urllib.parse import urlsplit
 
 LOGIN_URL = "https://jimeng.jianying.com/ai-tool/home/"
 CHROME_PROFILE_LOCKS = ("SingletonLock", "SingletonSocket", "SingletonCookie")
+BROWSER_CONTEXT_COOKIE_NAMES = frozenset(
+    {
+        "_tea_web_id",
+        "fpk1",
+        "passport_csrf_token",
+        "passport_csrf_token_default",
+        "s_v_web_id",
+        "ttwid",
+        "uifid",
+        "uifid_temp",
+        "x-web-secsdk-uid",
+    }
+)
 
 
 def find_chrome() -> Optional[str]:
@@ -345,7 +358,7 @@ def save_screenshot(client: CdpClient, screenshot_file: Optional[Path]) -> bool:
                         ? `${parent.id || ''} ${parent.className?.baseVal || parent.className || ''}`
                         : '';
                       const explicitQr = /qr|qrcode|二维码/i.test(`${ownContext} ${parentContext}`);
-                      const embeddedPng = node.tagName === 'IMG' && /^data:image\/png;base64,/i.test(src);
+                      const embeddedPng = node.tagName === 'IMG' && /^data:image/png;base64,/i.test(src);
                       const squareCanvas = node.tagName === 'CANVAS';
                       if (!explicitQr && !embeddedPng && !squareCanvas) return null;
                       let score = Math.min(rect.width, rect.height);
@@ -408,6 +421,33 @@ def find_session_cookie(client: CdpClient) -> Optional[str]:
     return None
 
 
+def save_browser_cookie_context(client: CdpClient, output_file: Path) -> list[str]:
+    try:
+        cookies = client.call("Network.getAllCookies").get("cookies") or []
+    except RuntimeError:
+        cookies = client.call("Storage.getCookies").get("cookies") or []
+    selected = {}
+    for cookie in cookies:
+        name = str(cookie.get("name") or "")
+        domain = str(cookie.get("domain") or "").lower().lstrip(".")
+        value = str(cookie.get("value") or "")
+        is_jianying_domain = domain == "jianying.com" or domain.endswith(".jianying.com")
+        if name in BROWSER_CONTEXT_COOKIE_NAMES and is_jianying_domain and value:
+            selected[name] = value
+    if not selected:
+        return []
+
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output_file.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps({"cookies": selected}, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    os.chmod(temporary, 0o600)
+    temporary.replace(output_file)
+    return sorted(selected)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--debug-port", type=int, default=9333)
@@ -424,6 +464,12 @@ def main() -> int:
     ).expanduser().resolve()
     screenshot_value = os.getenv("JIMENG_LOGIN_SCREENSHOT_FILE", "").strip()
     screenshot_file = Path(screenshot_value).expanduser().resolve() if screenshot_value else None
+    cookie_context_value = os.getenv("JIMENG_BROWSER_COOKIES_FILE", "").strip()
+    cookie_context_file = (
+        Path(cookie_context_value).expanduser().resolve()
+        if cookie_context_value
+        else None
+    )
     profile_dir.mkdir(parents=True, exist_ok=True)
     try:
         clear_stale_profile_locks(profile_dir)
@@ -505,6 +551,8 @@ def main() -> int:
                     pass
                 sessionid = find_session_cookie(client)
                 if sessionid:
+                    if cookie_context_file:
+                        save_browser_cookie_context(client, cookie_context_file)
                     print(f"sessionid: {sessionid}", flush=True)
                     return 0
             except Exception:

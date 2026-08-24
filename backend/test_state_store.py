@@ -67,6 +67,30 @@ class StateStoreTest(unittest.TestCase):
             }.issubset(tables)
         )
 
+    def test_count_agent_runs_can_exclude_legacy_creation_modes(self):
+        self.add_user()
+        for run_id, creation_mode in (("run-single", "single"), ("run-long", "long")):
+            self.store.upsert_agent_run(
+                {
+                    "id": run_id,
+                    "userId": "user-1",
+                    "status": "queued",
+                    "stage": "queued",
+                    "creationMode": creation_mode,
+                    "createdAt": 1001.0,
+                    "updatedAt": 1001.0,
+                }
+            )
+
+        self.assertEqual(
+            self.store.count_agent_runs(
+                user_id="user-1",
+                statuses=("queued",),
+                creation_mode="single",
+            ),
+            1,
+        )
+
     def test_jimeng_account_pool_state_events_and_leases(self):
         account = self.store.create_jimeng_account(
             {
@@ -400,20 +424,12 @@ class StateStoreTest(unittest.TestCase):
             "createdAt": 1002.0,
             "updatedAt": 1002.0,
         }
-        shots = [
-            {
-                "id": "shot-1",
-                "status": "waiting",
-                "prompt": "第一个分镜提示词",
-                "createdAt": 1002.0,
-            },
-            {
-                "id": "shot-2",
-                "status": "waiting",
-                "prompt": "第二个分镜提示词",
-                "createdAt": 1002.0,
-            },
-        ]
+        shots = [{
+            "id": "shot-1",
+            "status": "waiting",
+            "prompt": "单片视频提示词",
+            "createdAt": 1002.0,
+        }]
         transaction = {
             "id": "credit-1",
             "type": "debit",
@@ -442,7 +458,7 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(self.store.get_user(user_id=user["id"])["creditBalance"], 70)
         self.assertEqual(len(self.store.list_credit_transactions(run_id=run["id"])), 1)
         self.assertEqual(len(self.store.list_agent_runs()), 1)
-        self.assertEqual(len(self.store.list_shots(run_id=run["id"])), 2)
+        self.assertEqual(len(self.store.list_shots(run_id=run["id"])), 1)
         self.assertEqual(self.store.get_agent_run(run["id"])["idea"], run["idea"])
         self.assertEqual(self.store.get_shot("shot-1")["prompt"], shots[0]["prompt"])
 
@@ -625,14 +641,14 @@ class StateStoreTest(unittest.TestCase):
             "image/png",
         )
 
-    def test_recovery_query_includes_assembling_and_unsettled_failed_runs(self):
+    def test_recovery_query_includes_active_and_unsettled_failed_runs(self):
         user = self.add_user()
         runs = [
             {
-                "id": "run-assembling",
+                "id": "run-generating",
                 "userId": user["id"],
-                "status": "assembling",
-                "stage": "assembling",
+                "status": "generating",
+                "stage": "jimeng_generating",
             },
             {
                 "id": "run-unsettled-failed",
@@ -684,7 +700,7 @@ class StateStoreTest(unittest.TestCase):
             run["id"] for run in self.store.list_agent_runs_for_recovery()
         }
 
-        self.assertIn("run-assembling", recovered_ids)
+        self.assertIn("run-generating", recovered_ids)
         self.assertIn("run-unsettled-failed", recovered_ids)
         self.assertNotIn("run-settled-failed", recovered_ids)
         self.assertIn("run-settled-late-reconciliation", recovered_ids)

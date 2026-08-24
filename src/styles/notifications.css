@@ -10,17 +10,18 @@
   width: 2.4rem;
   height: 2.4rem;
   padding: 0;
-  border: 1px solid #3a3d36;
+  border: 1px solid #dde2da;
   border-radius: 0.3rem;
-  background: #171814;
-  color: #d8dbd3;
+  background: #ffffff;
+  color: #4f5950;
   cursor: pointer;
 }
 
 .notification-bell:hover,
 .notification-bell.has-unread {
-  border-color: #6d834b;
-  color: #d2ff7e;
+  border-color: #bdc8b5;
+  background: #f6f8f4;
+  color: #466b17;
 }
 
 .notification-bell > span {
@@ -32,7 +33,7 @@
   min-width: 1.15rem;
   height: 1.15rem;
   padding: 0 0.25rem;
-  border: 2px solid #10110e;
+  border: 2px solid #ffffff;
   border-radius: 999px;
   background: #ee5f52;
   color: #fff;
@@ -47,11 +48,11 @@
   right: 0;
   width: min(24rem, calc(100vw - 1.5rem));
   overflow: hidden;
-  border: 1px solid #42453d;
+  border: 1px solid #d8ddd5;
   border-radius: 0.45rem;
-  background: #191a16;
-  color: #f1f3ec;
-  box-shadow: 0 1.2rem 3rem rgba(0, 0, 0, 0.4);
+  background: #ffffff;
+  color: #242b24;
+  box-shadow: 0 1.2rem 3rem rgba(31, 40, 29, 0.16);
 }
 
 .notification-panel-head {
@@ -61,7 +62,7 @@
   gap: 1rem;
   min-height: 3.65rem;
   padding: 0.7rem 0.85rem;
-  border-bottom: 1px solid #30332c;
+  border-bottom: 1px solid #e4e8e1;
 }
 
 .notification-panel-head > div:first-child {
@@ -75,7 +76,7 @@
 
 .notification-panel-head span,
 .notification-list small {
-  color: #7f857a;
+  color: #7c867d;
   font-size: 0.62rem;
 }
 
@@ -94,14 +95,14 @@
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: #8f9589;
+  color: #7b857c;
   cursor: pointer;
 }
 
 .notification-panel-head button:hover,
 .notification-toast > button:last-child:hover {
-  background: #282a24;
-  color: #f1f3ec;
+  background: #f0f3ee;
+  color: #242b24;
 }
 
 .notification-panel-head button:disabled {
@@ -113,12 +114,12 @@
 .notification-empty {
   margin: 0;
   padding: 0.8rem;
-  color: #9da298;
+  color: #7b857c;
   font-size: 0.68rem;
 }
 
 .notification-error {
-  color: #e7a090;
+  color: #a44838;
 }
 
 .notification-list {
@@ -133,20 +134,20 @@
   width: 100%;
   padding: 0.78rem 0.85rem;
   border: 0;
-  border-bottom: 1px solid #2a2c26;
+  border-bottom: 1px solid #e7eae5;
   background: transparent;
-  color: #dce0d7;
+  color: #333b33;
   text-align: left;
   cursor: pointer;
 }
 
 .notification-list > button:hover,
 .notification-list > button.unread {
-  background: #20231b;
+  background: #f4f7f1;
 }
 
 .notification-list > button.unread {
-  box-shadow: inset 3px 0 #b9ed5b;
+  box-shadow: inset 3px 0 #628a28;
 }
 
 .notification-list > button > span {
@@ -154,15 +155,15 @@
   place-items: center;
   width: 2rem;
   height: 2rem;
-  border: 1px solid #4a5040;
+  border: 1px solid #c8d2bf;
   border-radius: 50%;
-  color: #b9ed5b;
+  color: #52751f;
 }
 
 .notification-list > button.warning > span,
 .notification-list > button.urgent > span {
-  border-color: #725b38;
-  color: #f2b45e;
+  border-color: #dec69a;
+  color: #a66b1c;
 }
 
 .notification-list > button > div {
@@ -177,7 +178,7 @@
 
 .notification-list p {
   margin: 0;
-  color: #a2a89d;
+  color: #687269;
   font-size: 0.68rem;
   line-height: 1.45;
 }
@@ -242,18 +243,18 @@
   gap: 0.7rem;
   width: min(25rem, calc(100vw - 2rem));
   padding: 0.85rem;
-  border: 1px solid #6a7b4d;
+  border: 1px solid #b9c9ad;
   border-radius: 0.45rem;
-  background: #20231a;
-  color: #f3f5ee;
-  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.45), inset 4px 0 #b9ed5b;
+  background: #ffffff;
+  color: #293129;
+  box-shadow: 0 1rem 3rem rgba(31, 40, 29, 0.16), inset 4px 0 #628a28;
   animation: notification-enter 220ms ease-out;
 }
 
 .notification-toast.urgent,
 .notification-toast.warning {
-  border-color: #80623c;
-  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.45), inset 4px 0 #f2b45e;
+  border-color: #dec69a;
+  box-shadow: 0 1rem 3rem rgba(31, 40, 29, 0.16), inset 4px 0 #ad6e18;
 }
 
 .notification-toast > span {
@@ -262,14 +263,14 @@
   width: 2.4rem;
   height: 2.4rem;
   border-radius: 50%;
-  background: rgba(185, 237, 91, 0.1);
-  color: #b9ed5b;
+  background: #eff5ea;
+  color: #52751f;
 }
 
 .notification-toast.urgent > span,
 .notification-toast.warning > span {
-  background: rgba(242, 180, 94, 0.1);
-  color: #f2b45e;
+  background: #fff7e8;
+  color: #a66b1c;
 }
 
 .notification-toast > div {
@@ -283,7 +284,7 @@
 
 .notification-toast p {
   margin: 0;
-  color: #adb3a7;
+  color: #687269;
   font-size: 0.7rem;
   line-height: 1.45;
 }
@@ -293,7 +294,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: #cfff78;
+  color: #52751f;
   font-size: 0.68rem;
   font-weight: 800;
   cursor: pointer;

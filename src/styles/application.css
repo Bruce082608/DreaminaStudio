@@ -447,10 +447,8 @@
 
 .workspace-shell .history-rail,
 .workspace-shell .creation-panel,
-.workspace-shell .timeline-panel,
 .workspace-shell .preview-panel,
-.workspace-shell .progress-panel,
-.workspace-shell .storyboard-review-panel {
+.workspace-shell .progress-panel {
   border-radius: 0.45rem;
   box-shadow: none;
   backdrop-filter: none;
@@ -520,29 +518,21 @@
   color: var(--app-ink);
 }
 
-.workspace-shell .creation-panel .section-heading,
-.workspace-shell .timeline-panel .section-heading,
-.workspace-shell .storyboard-review-panel .section-heading {
+.workspace-shell .creation-panel .section-heading {
   margin-bottom: 1rem;
   padding-bottom: 0.8rem;
   border-bottom: 1px solid var(--app-line);
 }
 
-.workspace-shell .creation-panel .section-heading span,
-.workspace-shell .timeline-panel .section-heading span,
-.workspace-shell .storyboard-review-panel .section-heading span {
+.workspace-shell .creation-panel .section-heading span {
   color: var(--app-ink);
 }
 
-.workspace-shell .creation-panel .section-heading span svg,
-.workspace-shell .timeline-panel .section-heading span svg,
-.workspace-shell .storyboard-review-panel .section-heading span svg {
+.workspace-shell .creation-panel .section-heading span svg {
   color: #5f762f;
 }
 
-.workspace-shell .creation-panel .section-heading small,
-.workspace-shell .timeline-panel .section-heading small,
-.workspace-shell .storyboard-review-panel .section-heading small {
+.workspace-shell .creation-panel .section-heading small {
   color: var(--app-muted);
 }
 
@@ -852,97 +842,10 @@
   color: var(--app-ink);
 }
 
-.workspace-shell .storyboard-review-panel,
-.workspace-shell .timeline-panel {
-  width: min(96rem, calc(100% - 1.5rem));
-  border: 1px solid var(--app-line);
-  background: var(--app-paper-strong);
-  color: var(--app-ink);
-}
-
-.workspace-shell .storyboard-review-panel {
-  padding: 1.05rem;
-  margin-bottom: 0.75rem;
-}
-
-.workspace-shell .storyboard-plan-summary,
-.workspace-shell .storyboard-submit-row {
-  border-color: var(--app-line);
-  border-radius: 0.35rem;
-  background: #f0efe8;
-}
-
-.workspace-shell .storyboard-plan-summary strong,
-.workspace-shell .storyboard-submit-row strong {
-  color: var(--app-ink);
-}
-
-.workspace-shell .storyboard-plan-summary small,
-.workspace-shell .storyboard-submit-row span {
-  color: var(--app-muted);
-}
-
-.workspace-shell .storyboard-plan-summary em {
-  border-radius: 0.25rem;
-  background: #e2efc5;
-  color: #4f6722;
-}
-
-.workspace-shell .timeline-panel {
-  padding: 1.05rem;
-}
-
-.workspace-shell .scene-list {
-  gap: 0.65rem;
-}
-
-.workspace-shell .scene-card {
-  min-height: 12.5rem;
-  border-color: #313631;
-  border-radius: 0.35rem;
-  background: #101310;
-  box-shadow: none;
-}
-
-.workspace-shell .scene-card::after {
-  background: linear-gradient(180deg, rgba(7, 9, 7, 0.18), rgba(7, 9, 7, 0.9));
-}
-
-.workspace-shell .scene-card:hover {
-  border-color: var(--app-acid);
-  background: #101310;
-  box-shadow: none;
-  transform: translateY(-2px);
-}
-
-.workspace-shell .scene-index {
-  border-radius: 50%;
-  background: var(--app-acid);
-  color: var(--app-ink);
-}
-
-.workspace-shell .scene-title-row strong {
-  color: #f3f5f0;
-}
-
-.workspace-shell .scene-main p,
-.workspace-shell .scene-time {
-  color: #a0a79e;
-}
-
 .workspace-shell .status-pill.locked {
   border-color: rgba(255, 180, 92, 0.45);
   background: rgba(255, 180, 92, 0.12);
   color: var(--app-warm);
-}
-
-.workspace-shell .scene-title-input,
-.workspace-shell .scene-prompt-editor,
-.workspace-shell .scene-duration-edit input {
-  border-color: #414741;
-  border-radius: 0.3rem;
-  background: #171b17;
-  color: #ffffff;
 }
 
 /* Administration */
@@ -1347,6 +1250,54 @@
 .admin-shell .admin-system-card p,
 .admin-shell .jimeng-doc-card ul {
   color: var(--app-muted);
+}
+
+.admin-shell .jimeng-cmd-card {
+  border-color: var(--app-line);
+  border-radius: 0.35rem;
+  background: #f1f0e9;
+  box-shadow: none;
+}
+
+.admin-shell .jimeng-cmd-name svg {
+  color: #61782f;
+}
+
+.admin-shell .jimeng-cmd-name code {
+  border-color: #88a84a;
+  background: #eaf5d3;
+  color: #22290f;
+}
+
+.admin-shell .jimeng-cmd-summary {
+  color: #2f342d;
+}
+
+.admin-shell .jimeng-cmd-block > strong {
+  color: #565b53;
+}
+
+.admin-shell .jimeng-cmd-block ul {
+  color: #3f443c;
+}
+
+.admin-shell .jimeng-flag-row {
+  border: 1px solid #e3e3d8;
+  background: #ffffff;
+}
+
+.admin-shell .jimeng-flag-row code {
+  color: #3d5a17;
+}
+
+.admin-shell .jimeng-flag-row span {
+  color: #3f443c;
+}
+
+.admin-shell .jimeng-cmd-examples {
+  border-color: #171a17;
+  background: #171a17;
+  color: #d5e4b8;
 }
 
 .admin-shell .jimeng-account-tile.primary {
@@ -1925,17 +1876,13 @@
     padding: 0 0.75rem;
   }
 
-  .workspace-shell .workspace-grid,
-  .workspace-shell .timeline-panel,
-  .workspace-shell .storyboard-review-panel {
+  .workspace-shell .workspace-grid {
     width: calc(100% - 0.75rem);
   }
 
   .workspace-shell .creation-panel,
   .workspace-shell .preview-panel,
-  .workspace-shell .progress-panel,
-  .workspace-shell .timeline-panel,
-  .workspace-shell .storyboard-review-panel {
+  .workspace-shell .progress-panel {
     padding: 0.8rem;
     border-radius: 0.35rem;
   }
@@ -1950,11 +1897,6 @@
 
   .workspace-shell .duration-slider-labels {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .workspace-shell .scene-list,
-  .workspace-shell .scene-list:has(.scene-card.editable) {
-    grid-template-columns: 1fr;
   }
 
   .admin-shell .admin-topbar {
@@ -1990,6 +1932,22 @@
   .admin-shell .admin-panel {
     padding: 0.8rem;
     border-radius: 0.35rem;
+  }
+
+  .admin-shell .admin-panel .section-heading {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    row-gap: 0.4rem;
+  }
+
+  .admin-shell .admin-panel .section-heading > span {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .admin-shell .jimeng-pool-heading > div {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
   }
 }
 

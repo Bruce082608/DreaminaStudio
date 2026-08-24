@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import socket
 import sys
@@ -14,6 +15,29 @@ from backend.state_store import StateStore
 
 
 class JimengLoginHelperTest(unittest.TestCase):
+    def test_browser_cookie_context_is_domain_scoped_allowlisted_and_private(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_file = Path(temp_dir) / "private" / "browser-cookies.json"
+            client = MagicMock()
+            client.call.return_value = {
+                "cookies": [
+                    {"name": "_tea_web_id", "domain": ".jianying.com", "value": "device-1"},
+                    {"name": "ttwid", "domain": "jimeng.jianying.com", "value": "trusted"},
+                    {"name": "sessionid", "domain": ".jianying.com", "value": "must-not-save"},
+                    {"name": "uifid", "domain": ".example.com", "value": "wrong-domain"},
+                    {"name": "fpk1", "domain": "fakejianying.com", "value": "lookalike-domain"},
+                ]
+            }
+
+            names = jimeng_login.save_browser_cookie_context(client, output_file)
+
+            self.assertEqual(names, ["_tea_web_id", "ttwid"])
+            self.assertEqual(
+                json.loads(output_file.read_text(encoding="utf-8")),
+                {"cookies": {"_tea_web_id": "device-1", "ttwid": "trusted"}},
+            )
+            self.assertEqual(output_file.stat().st_mode & 0o777, 0o600)
+
     def test_profile_lock_owner_must_be_on_this_host_and_alive(self):
         live_target = f"{socket.gethostname()}-4321"
         with patch("backend.jimeng_login.os.kill") as kill:
@@ -177,7 +201,12 @@ class JimengAccountPoolServiceTest(unittest.IsolatedAsyncioTestCase):
 
         migrated = self.store.get_jimeng_account("primary")
         self.assertEqual(migrated["homeDir"], str(runtime_home.resolve()))
-        self.assertEqual(service.runtime_accounts()[0].env["HOME"], str(runtime_home.resolve()))
+        runtime = service.runtime_accounts()[0]
+        self.assertEqual(runtime.env["HOME"], str(runtime_home.resolve()))
+        self.assertEqual(
+            runtime.env["JIMENG_BROWSER_COOKIES_FILE"],
+            str((runtime_home / ".jimeng" / "browser-cookies.json").resolve()),
+        )
 
     async def test_admin_account_becomes_available_after_pool_health_check(self):
         with patch(
@@ -201,9 +230,15 @@ class JimengAccountPoolServiceTest(unittest.IsolatedAsyncioTestCase):
                 "items": [{"enabled": True, "live": True, "credit": 2888}],
             }
         }
-        with patch(
-            "backend.jimeng_account_pool.run_cli_json",
-            new=AsyncMock(return_value=pool_result),
+        with (
+            patch(
+                "backend.jimeng_account_pool.resolve_legacy_cli_command",
+                return_value=["jimeng"],
+            ),
+            patch(
+                "backend.jimeng_account_pool.run_cli_json",
+                new=AsyncMock(return_value=pool_result),
+            ) as cli,
         ):
             refreshed = await self.service.refresh_account(
                 record["id"],
@@ -215,6 +250,13 @@ class JimengAccountPoolServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(refreshed["tokenCount"], 1)
         self.assertEqual(refreshed["totalCredit"], 2888)
         self.assertTrue(self.service.is_available(record["id"]))
+        commands = [call.args[0] for call in cli.await_args_list]
+        self.assertIn(["jimeng", "models", "refresh", "--json"], commands)
+        for call in cli.await_args_list:
+            self.assertEqual(
+                call.kwargs["env_overrides"]["TOKEN_POOL_FILE"],
+                record["tokenPoolFile"],
+            )
 
         disabled = self.service.set_enabled(
             record["id"],
@@ -245,7 +287,13 @@ class JimengAccountPoolServiceTest(unittest.IsolatedAsyncioTestCase):
                 "items": [{"enabled": True, "live": True}],
             }
         }
-        cli = AsyncMock(side_effect=[{"data": {"added": True}}, pool_result])
+        cli = AsyncMock(
+            side_effect=[
+                {"data": {"added": True}},
+                pool_result,
+                {"data": [{"videoModels": 7}]},
+            ]
+        )
         create_process = AsyncMock(return_value=process)
 
         with (
@@ -271,6 +319,10 @@ class JimengAccountPoolServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             registration_command[registration_command.index("--sessionid") + 1],
             "secret-login-token",
+        )
+        self.assertEqual(
+            cli.await_args_list[2].args[0],
+            ["jimeng", "models", "refresh", "--json"],
         )
         refreshed = self.store.get_jimeng_account(record["id"])
         self.assertEqual(refreshed["loginState"], "logged_in")

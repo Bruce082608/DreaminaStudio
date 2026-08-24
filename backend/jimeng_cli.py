@@ -100,6 +100,24 @@ class JimengCliSubmissionUncertain(JimengCliError):
     pass
 
 
+LEGACY_CLI_MODEL_IDS = {
+    "seedance2.5": "jimeng-video-seedance-2.5",
+    "seedance2.0": "jimeng-video-seedance-2.0",
+    "seedance2.0_vip": "jimeng-video-seedance-2.0-vip",
+    "seedance2.0fast": "jimeng-video-seedance-2.0-fast",
+    "seedance2.0fast_vip": "jimeng-video-seedance-2.0-fast-vip",
+    "seedance2.0mini": "jimeng-video-seedance-2.0-mini",
+}
+REFERENCE_CAPABLE_MODELS = {
+    "seedance2.5",
+    "seedance2.0",
+    "seedance2.0_vip",
+    "seedance2.0fast",
+    "seedance2.0fast_vip",
+    "seedance2.0mini",
+}
+
+
 @dataclass
 class JimengCliResult:
     video_url: str
@@ -228,6 +246,32 @@ def parse_json_output(output: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise JimengCliError("即梦 CLI 未返回 JSON object")
     return value
+
+
+def cli_error_detail(stdout: str, stderr: str) -> str:
+    combined = "\n".join(part.strip() for part in (stdout, stderr) if part.strip())
+    try:
+        value = parse_json_value(combined)
+    except JimengCliError:
+        value = None
+
+    if isinstance(value, dict):
+        candidates = [
+            value.get("data", {}).get("message") if isinstance(value.get("data"), dict) else None,
+            value.get("message"),
+            value.get("error"),
+            value.get("detail"),
+        ]
+        for candidate in candidates:
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+
+    meaningful_lines = [
+        line.strip()
+        for line in combined.splitlines()
+        if line.strip() and line.strip() not in {"{", "}", "[", "]"}
+    ]
+    return meaningful_lines[-1] if meaningful_lines else "未知错误"
 
 
 def collect_files_recursive(value: Any) -> list[str]:
@@ -548,12 +592,55 @@ def file_to_public_url(file_path: Path, public_root: Path, public_url_prefix: st
 def normalize_model_version(model: str) -> str:
     normalized = (model or "").strip()
     aliases = {
+        "jimeng-video-seedance-2.5": "seedance2.5",
         "jimeng-video-seedance-2.0": "seedance2.0",
-        "jimeng-video-seedance-2.0-fast": "seedance2.0fast",
         "jimeng-video-seedance-2.0-vip": "seedance2.0_vip",
+        "jimeng-video-seedance-2.0-fast": "seedance2.0fast",
         "jimeng-video-seedance-2.0-fast-vip": "seedance2.0fast_vip",
+        "jimeng-video-seedance-2.0-mini": "seedance2.0mini",
     }
     return aliases.get(normalized, normalized or "seedance2.0fast")
+
+
+def legacy_cli_model_id(model: str) -> str:
+    normalized = normalize_model_version(model)
+    model_id = LEGACY_CLI_MODEL_IDS.get(normalized)
+    if not model_id:
+        raise JimengCliError(f"当前即梦 CLI 不支持模型：{model or '未指定'}")
+    return model_id
+
+
+def validate_generation_request(model: str, has_references: bool = False) -> None:
+    normalized = normalize_model_version(model)
+    if normalized not in LEGACY_CLI_MODEL_IDS:
+        raise JimengCliError(f"当前平台不支持即梦模型：{model or '未指定'}")
+    if has_references and normalized not in REFERENCE_CAPABLE_MODELS:
+        raise JimengCliError(
+            "当前模型暂不支持参考图生成，请选择平台提供的 Seedance 2.0 或 2.5 模型"
+        )
+
+
+def is_model_capability_cache_miss(message: str) -> bool:
+    normalized = (message or "").strip().lower()
+    return (
+        "region" in normalized
+        and (
+            "无 token 支持模型" in normalized
+            or ("no token" in normalized and "support" in normalized and "model" in normalized)
+        )
+    )
+
+
+def friendly_generation_failure_detail(message: str) -> str:
+    detail = (message or "").strip() or "未知错误"
+    normalized = detail.lower()
+    if "4013" in normalized or "疑似存在异常行为" in detail:
+        return (
+            "即梦官方拒绝了本次生成（错误码 4013）。请管理员先登录即梦官网，"
+            "在视频生成页按提示完成“绑定剪映账号”；若已绑定，可能是短时间"
+            "连续提交触发风控，请稍后再试"
+        )
+    return detail
 
 
 def _bounded_environment_integer(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -737,8 +824,7 @@ async def run_cli_json(
     stdout_text = stdout.decode("utf-8", errors="replace")
     stderr_text = stderr.decode("utf-8", errors="replace")
     if process.returncode != 0:
-        message = (stderr_text or stdout_text).strip().splitlines()
-        detail = message[-1] if message else "未知错误"
+        detail = cli_error_detail(stdout_text, stderr_text)
         if is_concurrency_limit_message(detail):
             raise JimengCliConcurrencyLimited(detail)
         raise JimengCliError(f"即梦 CLI 命令失败：{detail[:400]}")
@@ -1055,6 +1141,8 @@ async def generate_video(
     on_submit: Optional[Callable[[str], Any]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
 ) -> JimengCliResult:
+    reference_paths = tuple(reference_paths)
+    validate_generation_request(model, bool(reference_paths))
     selected_backend = (cli_backend or "auto").strip().lower()
     configured_command = list(command_override)
     use_dreamina = selected_backend == "dreamina" or (
@@ -1083,86 +1171,117 @@ async def generate_video(
     if not command:
         raise JimengCliError("未找到内置即梦 CLI，请先安装项目依赖")
 
-    references = [path.resolve() for path in reference_paths]
+    references = [Path(path).resolve() for path in reference_paths]
     missing_references = [str(path) for path in references if not path.is_file()]
     if missing_references:
         raise JimengCliError("参考图片文件不存在，无法提交即梦任务")
 
+    validate_generation_request(model, bool(references))
     mode = "omni_reference" if references else "text_to_video"
     output_dir.mkdir(parents=True, exist_ok=True)
-    arguments = [
-        *command,
-        "video",
-        "generate",
-        "--mode",
-        mode,
-        "--model",
-        model,
-        "--region",
-        region,
-        "--prompt",
-        prompt,
-        "--ratio",
-        ratio,
-        "--resolution",
-        "720p",
-        "--duration",
-        str(max(4, min(duration, 15))),
-        "--wait",
-        "--json",
-        "--output-dir",
-        str(output_dir.resolve()),
-    ]
-    for reference in references:
-        arguments.extend(["--image-file", str(reference)])
+    cache_root = reference_image_cache_root()
+    with tempfile.TemporaryDirectory(prefix="submission-", dir=cache_root) as cache_name:
+        if references:
+            references = await prepare_reference_images(references, Path(cache_name))
 
-    creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    process = await asyncio.create_subprocess_exec(
-        *arguments,
-        cwd=str(cli_working_directory()),
-        env=build_process_env(env_overrides),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        creationflags=creation_flags,
-    )
+        arguments = [
+            *command,
+            "video",
+            "generate",
+            "--mode",
+            mode,
+            "--model",
+            legacy_cli_model_id(model),
+            "--region",
+            region,
+            "--prompt",
+            prompt,
+            "--ratio",
+            ratio,
+            "--resolution",
+            "720p",
+            "--duration",
+            str(max(4, min(duration, 15))),
+            "--wait",
+            "--json",
+            "--output-dir",
+            str(output_dir.resolve()),
+        ]
+        for reference in references:
+            arguments.extend(["--image-file", str(reference)])
 
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout_seconds)
-    except asyncio.CancelledError:
-        if process.returncode is None:
-            process.kill()
-            await process.communicate()
-        raise
-    except asyncio.TimeoutError as exc:
-        process.kill()
-        await process.communicate()
-        raise JimengCliError("即梦 CLI 生成超时") from exc
+        creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        refreshed_model_cache = False
+        while True:
+            process = await asyncio.create_subprocess_exec(
+                *arguments,
+                cwd=str(cli_working_directory()),
+                env=build_process_env(env_overrides),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                creationflags=creation_flags,
+            )
 
-    stdout_text = stdout.decode("utf-8", errors="replace")
-    stderr_text = stderr.decode("utf-8", errors="replace")
-    if process.returncode != 0:
-        message = (stderr_text or stdout_text).strip().splitlines()
-        detail = message[-1] if message else "未知错误"
-        if is_concurrency_limit_message(detail):
-            raise JimengCliConcurrencyLimited(detail)
-        raise JimengCliError(f"即梦 CLI 生成失败：{detail[:400]}")
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(),
+                    timeout=timeout_seconds,
+                )
+            except asyncio.CancelledError:
+                if process.returncode is None:
+                    process.kill()
+                    await process.communicate()
+                raise
+            except asyncio.TimeoutError as exc:
+                process.kill()
+                await process.communicate()
+                raise JimengCliError("即梦 CLI 生成超时") from exc
 
-    result = parse_json_output(stdout_text)
-    concurrency_detail = find_concurrency_limit_detail(result)
-    if concurrency_detail:
-        raise JimengCliConcurrencyLimited(concurrency_detail)
-    files = collect_files(result)
-    video_url = find_first_url(result)
-    if not video_url and public_root:
-        for file_name in files:
-            file_path = Path(file_name)
-            if not file_path.is_absolute():
-                file_path = output_dir / file_path
-            if file_path.is_file():
-                video_url = file_to_public_url(file_path, public_root, public_url_prefix)
-                if video_url:
-                    break
+            stdout_text = stdout.decode("utf-8", errors="replace")
+            stderr_text = stderr.decode("utf-8", errors="replace")
+            if process.returncode == 0:
+                break
 
-    if not video_url:
-        raise JimengCliError("即梦 CLI 已结束，但结果中没有视频地址")
-    return JimengCliResult(video_url=video_url, files=files)
+            detail = cli_error_detail(stdout_text, stderr_text)
+            if is_concurrency_limit_message(detail):
+                raise JimengCliConcurrencyLimited(detail)
+            if not refreshed_model_cache and is_model_capability_cache_miss(detail):
+                refreshed_model_cache = True
+                try:
+                    await run_cli_json(
+                        [*command, "models", "refresh", "--json"],
+                        timeout_seconds=min(max(timeout_seconds, 30), 90),
+                        env_overrides=env_overrides,
+                    )
+                except JimengCliError as exc:
+                    raise JimengCliError(
+                        f"即梦账号模型能力刷新失败，请稍后重试：{str(exc)[:300]}"
+                    ) from exc
+                continue
+            friendly_detail = friendly_generation_failure_detail(detail)
+            raise JimengCliError(f"即梦 CLI 生成失败：{friendly_detail[:400]}")
+
+        result = parse_json_output(stdout_text)
+        submit_id = find_submit_id(result)
+        if submit_id and on_submit:
+            callback_result = on_submit(submit_id)
+            if inspect.isawaitable(callback_result):
+                await callback_result
+        concurrency_detail = find_concurrency_limit_detail(result)
+        if concurrency_detail:
+            raise JimengCliConcurrencyLimited(concurrency_detail)
+        files = collect_files(result)
+        video_url = find_first_url(result)
+        if not video_url and public_root:
+            for file_name in files:
+                file_path = Path(file_name)
+                if not file_path.is_absolute():
+                    file_path = output_dir / file_path
+                if file_path.is_file():
+                    video_url = file_to_public_url(file_path, public_root, public_url_prefix)
+                    if video_url:
+                        break
+
+        if not video_url:
+            raise JimengCliError("即梦 CLI 已结束，但结果中没有视频地址")
+        return JimengCliResult(video_url=video_url, files=files, submit_id=submit_id)

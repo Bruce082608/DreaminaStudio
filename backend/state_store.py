@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 
 
-ACTIVE_RUN_STATUSES = ("queued", "planning", "awaiting_confirmation", "generating", "assembling")
+ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
 
 
 class StateStoreError(RuntimeError):
@@ -896,15 +896,6 @@ class StateStore:
         with self.connection() as connection:
             return [self._decode_credit_transaction(row) for row in connection.execute(sql, parameters)]
 
-    def get_credit_transaction(self, transaction_id: str) -> Dict[str, Any]:
-        with self.connection() as connection:
-            transaction = self._find_credit_transaction(
-                connection,
-                transaction_id=transaction_id,
-            )
-            if transaction is None:
-                raise RecordNotFoundError("Credit transaction not found")
-            return transaction
 
     # Agent runs and shots
 
@@ -1091,6 +1082,7 @@ class StateStore:
         user_id: str,
         statuses: Optional[Sequence[str]] = None,
         created_after: Optional[float] = None,
+        creation_mode: Optional[str] = None,
     ) -> int:
         clauses = ["user_id = ?"]
         parameters: List[Any] = [user_id]
@@ -1101,6 +1093,9 @@ class StateStore:
         if created_after is not None:
             clauses.append("created_at >= ?")
             parameters.append(float(created_after))
+        if creation_mode is not None:
+            clauses.append("json_extract(payload, '$.creationMode') = ?")
+            parameters.append(str(creation_mode))
         with self.connection() as connection:
             row = connection.execute(
                 f"SELECT COUNT(*) FROM agent_runs WHERE {' AND '.join(clauses)}",
@@ -1111,10 +1106,8 @@ class StateStore:
     def list_agent_runs_for_recovery(self) -> List[Dict[str, Any]]:
         recovery_statuses = (
             "queued",
-            "planning",
             "generating",
             "reconciling",
-            "assembling",
             "failed",
         )
         placeholders = ",".join("?" for _ in recovery_statuses)
@@ -1155,10 +1148,6 @@ class StateStore:
                     recovered.append(run)
         return recovered
 
-    def delete_agent_run(self, run_id: str) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute("DELETE FROM agent_runs WHERE id = ?", (run_id,))
-            return cursor.rowcount > 0
 
     @staticmethod
     def _decode_shot(row: sqlite3.Row) -> Dict[str, Any]:
@@ -1252,10 +1241,6 @@ class StateStore:
         with self.connection() as connection:
             return [self._decode_shot(row) for row in connection.execute(sql, parameters)]
 
-    def delete_shot(self, shot_id: str) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute("DELETE FROM shots WHERE id = ?", (shot_id,))
-            return cursor.rowcount > 0
 
     # Recharge requests
 
@@ -1802,13 +1787,6 @@ class StateStore:
                 for row in connection.execute(sql, parameters)
             ]
 
-    def delete_uploaded_reference(self, reference_id: str) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute(
-                "DELETE FROM uploaded_references WHERE id = ?",
-                (reference_id,),
-            )
-            return cursor.rowcount > 0
 
     # Jimeng account pool, audit events, and scheduler leases
 

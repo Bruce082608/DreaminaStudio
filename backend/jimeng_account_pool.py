@@ -151,6 +151,9 @@ class JimengAccountPoolService:
                 "HOME": str(home_dir),
                 "XDG_CONFIG_HOME": str(home_dir / ".config"),
                 "TOKEN_POOL_FILE": str(token_pool_file),
+                "JIMENG_BROWSER_COOKIES_FILE": str(
+                    home_dir / ".jimeng" / "browser-cookies.json"
+                ),
             }
         )
         command = configured.command if configured else tuple(resolve_legacy_cli_command() or ())
@@ -240,9 +243,6 @@ class JimengAccountPoolService:
         self.runtime_account(record)
         self._append_event(account_id, "created", "管理员创建了账号栏位", actor=actor)
         return record
-
-    def get_account(self, account_id: str) -> dict[str, Any]:
-        return self.store.get_jimeng_account(account_id)
 
     def set_enabled(self, account_id: str, *, enabled: bool, actor: str) -> dict[str, Any]:
         record = self.store.update_jimeng_account(account_id, {"enabled": bool(enabled)})
@@ -378,6 +378,9 @@ class JimengAccountPoolService:
                 "JIMENG_LOGIN_PROFILE_DIR": str(home_dir / "chrome-profile"),
                 "JIMENG_LOGIN_SCREENSHOT_FILE": str(screenshot_file),
                 "JIMENG_LOGIN_TIMEOUT_SECONDS": str(self.login_timeout_seconds),
+                "JIMENG_BROWSER_COOKIES_FILE": runtime.env[
+                    "JIMENG_BROWSER_COOKIES_FILE"
+                ],
             }
             # jimeng-cli 0.3.x attempts to discover the helper with a POSIX
             # `which` command. On Windows that can resolve to the literal
@@ -509,6 +512,18 @@ class JimengAccountPoolService:
             total_credit = _find_numeric_credit(items)
             if total_credit is None:
                 total_credit = record.get("totalCredit")
+            if logged_in:
+                try:
+                    await run_cli_json(
+                        [*command, "models", "refresh", "--json"],
+                        timeout_seconds=60,
+                        env_overrides=runtime.env,
+                    )
+                except JimengCliError:
+                    # Keep a valid login available during a temporary config
+                    # outage. Generation performs the same bounded refresh
+                    # before retrying a cache-miss rejection.
+                    pass
             if logged_in and fetch_credit:
                 try:
                     points_result = await run_cli_json(

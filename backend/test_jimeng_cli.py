@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -6,9 +7,421 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from backend import jimeng_cli
+from backend import patch_jimeng_cli
+
+
+class FakeCliProcess:
+    def __init__(self, returncode=0, stdout=b"", stderr=b""):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+    async def communicate(self):
+        return self.stdout, self.stderr
+
+    def kill(self):
+        self.returncode = -9
 
 
 class JimengCliTest(unittest.IsolatedAsyncioTestCase):
+    def test_legacy_model_ids_are_explicit_and_never_fall_back(self):
+        self.assertEqual(
+            jimeng_cli.legacy_cli_model_id("seedance2.5"),
+            "jimeng-video-seedance-2.5",
+        )
+        self.assertEqual(
+            jimeng_cli.legacy_cli_model_id("seedance2.0fast"),
+            "jimeng-video-seedance-2.0-fast",
+        )
+        with self.assertRaises(jimeng_cli.JimengCliError):
+            jimeng_cli.legacy_cli_model_id("future-model")
+
+    def test_cli_error_detail_extracts_nested_message_from_multiline_json(self):
+        output = """
+CLI output
+{
+  "object": "jimeng_cli_result",
+  "data": {
+    "message": "omni_reference 模式不支持当前模型"
+  }
+}
+"""
+
+        self.assertEqual(
+            jimeng_cli.cli_error_detail(output, ""),
+            "omni_reference 模式不支持当前模型",
+        )
+
+    def test_4013_error_has_clear_chinese_message(self):
+        detail = jimeng_cli.friendly_generation_failure_detail(
+            "[请求失败]: 生成失败，疑似存在异常行为，请重新尝试 (错误码: 4013)"
+        )
+
+        self.assertIn("即梦官方拒绝", detail)
+        self.assertIn("错误码 4013", detail)
+        self.assertIn("绑定剪映账号", detail)
+
+    def test_seedance_mini_accepts_reference_images(self):
+        jimeng_cli.validate_generation_request("seedance2.0mini", has_references=True)
+        self.assertEqual(
+            jimeng_cli.legacy_cli_model_id("seedance2.0mini"),
+            "jimeng-video-seedance-2.0-mini",
+        )
+
+    def test_all_advertised_models_accept_reference_images(self):
+        expected = {
+            "seedance2.5",
+            "seedance2.0",
+            "seedance2.0_vip",
+            "seedance2.0fast",
+            "seedance2.0fast_vip",
+            "seedance2.0mini",
+        }
+        self.assertEqual(set(jimeng_cli.LEGACY_CLI_MODEL_IDS), expected)
+        self.assertEqual(jimeng_cli.REFERENCE_CAPABLE_MODELS, expected)
+        for model in expected:
+            jimeng_cli.validate_generation_request(model, has_references=True)
+
+    def test_vip_models_use_their_distinct_cli_ids(self):
+        self.assertEqual(
+            jimeng_cli.legacy_cli_model_id("seedance2.0_vip"),
+            "jimeng-video-seedance-2.0-vip",
+        )
+        self.assertEqual(
+            jimeng_cli.legacy_cli_model_id("seedance2.0fast_vip"),
+            "jimeng-video-seedance-2.0-fast-vip",
+        )
+        self.assertEqual(
+            jimeng_cli.legacy_cli_model_id("jimeng-video-seedance-2.0-vip"),
+            "jimeng-video-seedance-2.0-vip",
+        )
+        self.assertEqual(
+            jimeng_cli.legacy_cli_model_id("jimeng-video-seedance-2.0-fast-vip"),
+            "jimeng-video-seedance-2.0-fast-vip",
+        )
+
+    def test_cli_patch_uses_current_fast_5_second_benefit(self):
+        self.assertEqual(
+            patch_jimeng_cli.FAST_VIDEO_BENEFIT,
+            "seedance_20_fast_720p_output",
+        )
+
+    def test_cli_patch_adds_current_roi_query_for_every_video_model(self):
+        source = Path(patch_jimeng_cli.__file__).read_text(encoding="utf-8")
+
+        self.assertEqual(
+            patch_jimeng_cli.VIDEO_ROI_SCENARIO,
+            "image_video_generation",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.VIDEO_ROI_FEATURE_ENTRANCE,
+            "to-generate",
+        )
+        self.assertEqual(patch_jimeng_cli.VIDEO_ROI_TOOL_ID, "tool_video")
+        self.assertIn('generate_id: `gen-${{util_default.uuid()}}`', source)
+        self.assertIn("babi_param: JSON.stringify", source)
+        self.assertIn('model_id: model', source)
+        self.assertIn('generate_type: roiGenerateType', source)
+        self.assertNotIn("babi_param: encodeURIComponent", source)
+
+    def test_cli_patch_resolves_the_cookie_user_identity(self):
+        source = Path(patch_jimeng_cli.__file__).read_text(encoding="utf-8")
+        self.assertIn("COOKIE_USER_ID_BY_TOKEN", source)
+        self.assertIn("resolveCookieUserId", source)
+        self.assertIn('uri !== "/passport/account/info/v2"', source)
+        self.assertEqual(
+            patch_jimeng_cli.FAST_REFERENCE_BENEFIT,
+            "seedance_20_fast_720p_output",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.FAST_MODEL_KEY,
+            "dreamina_seedance_40",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.FAST_VIP_MODEL_KEY,
+            "dreamina_seedance_40_vision",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.PRO_MODEL_KEY,
+            "dreamina_seedance_40_pro",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.PRO_VIP_MODEL_KEY,
+            "dreamina_seedance_40_pro_vision",
+        )
+        # Standard and VIP tiers must never share a request key, otherwise the
+        # official platform bills standard generations at the VIP credit rate.
+        self.assertNotEqual(
+            patch_jimeng_cli.FAST_MODEL_KEY,
+            patch_jimeng_cli.FAST_VIP_MODEL_KEY,
+        )
+        self.assertNotEqual(
+            patch_jimeng_cli.PRO_MODEL_KEY,
+            patch_jimeng_cli.PRO_VIP_MODEL_KEY,
+        )
+        self.assertEqual(
+            patch_jimeng_cli.FAST_VIP_5_SECOND_BENEFIT,
+            "seedance_20_fast_720p_output",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.PRO_REFERENCE_BENEFIT,
+            "seedance_20_pro_720p_output",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.PRO_VIP_REFERENCE_BENEFIT,
+            "seedance_20_pro_720p_output",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.MINI_REFERENCE_BENEFIT,
+            "seedance_20_mini_720p_output",
+        )
+
+    def test_cli_patch_reuses_browser_device_identity_without_session_override(self):
+        source = Path(patch_jimeng_cli.__file__).read_text(encoding="utf-8")
+
+        self.assertIn("resolveBrowserCookies", source)
+        self.assertIn("getCookieWebId", source)
+        self.assertIn("JIMENG_BROWSER_COOKIES_FILE", source)
+        self.assertIn("{ webId: getCookieWebId(tokenWithRegion) }", source)
+        for protected_name in (
+            "sessionid",
+            "sessionid_ss",
+            "sid_tt",
+            "sid_guard",
+            "uid_tt",
+            "uid_tt_ss",
+        ):
+            self.assertNotIn(f'  "{protected_name}",', source)
+
+    def test_cli_patch_expands_current_vision_models_to_all_platform_aliases(self):
+        source = Path(patch_jimeng_cli.__file__).read_text(encoding="utf-8")
+
+        self.assertIn("expandCurrentSeedanceAliases", source)
+        self.assertIn(
+            'const videoIds = expandCurrentSeedanceAliases(videoModels.map',
+            source,
+        )
+        self.assertIn(
+            '["jimeng-video-seedance-2.0", "jimeng-video-seedance-2.0-vip"]',
+            source,
+        )
+        self.assertIn(
+            '["jimeng-video-seedance-2.0-fast", "jimeng-video-seedance-2.0-fast-vip"]',
+            source,
+        )
+
+    async def test_legacy_reference_submission_uses_normalized_model_and_prepared_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "original.png"
+            prepared = root / "prepared.jpg"
+            source.write_bytes(b"original")
+            prepared.write_bytes(b"prepared")
+            payload = json.dumps(
+                {
+                    "data": {"video_url": "https://media.example/video.mp4"},
+                    "task_id": "official-history-1",
+                }
+            ).encode()
+            process = FakeCliProcess(stdout=payload)
+            submitted_ids = []
+
+            with (
+                patch.object(
+                    jimeng_cli,
+                    "prepare_reference_images",
+                    AsyncMock(return_value=[prepared.resolve()]),
+                ) as optimizer,
+                patch.object(
+                    jimeng_cli.asyncio,
+                    "create_subprocess_exec",
+                    AsyncMock(return_value=process),
+                ) as spawn,
+            ):
+                result = await jimeng_cli.generate_video(
+                    prompt="test",
+                    duration=5,
+                    ratio="16:9",
+                    model="seedance2.0fast",
+                    region="cn",
+                    output_dir=root / "output",
+                    reference_paths=[source],
+                    cli_backend="legacy",
+                    command_override=["jimeng"],
+                    on_submit=submitted_ids.append,
+                )
+
+            optimizer.assert_awaited_once()
+            command = list(spawn.await_args.args)
+            self.assertEqual(command[command.index("--model") + 1], "jimeng-video-seedance-2.0-fast")
+            self.assertEqual(command[command.index("--image-file") + 1], str(prepared.resolve()))
+            self.assertNotIn(str(source.resolve()), command)
+            self.assertEqual(result.video_url, "https://media.example/video.mp4")
+            self.assertEqual(result.submit_id, "official-history-1")
+            self.assertEqual(submitted_ids, ["official-history-1"])
+
+    async def test_legacy_multiline_json_error_exposes_real_message(self):
+        process = FakeCliProcess(
+            returncode=1,
+            stdout=(
+                b'log line\n{\n  "object": "jimeng_cli_result",\n'
+                b'  "data": {"message": "reference model is unsupported"}\n}\n'
+            ),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(
+                jimeng_cli.asyncio,
+                "create_subprocess_exec",
+                AsyncMock(return_value=process),
+            ):
+                with self.assertRaises(jimeng_cli.JimengCliError) as raised:
+                    await jimeng_cli.generate_video(
+                        prompt="test",
+                        duration=5,
+                        ratio="16:9",
+                        model="seedance2.0fast",
+                        region="cn",
+                        output_dir=Path(temp_dir),
+                        cli_backend="legacy",
+                        command_override=["jimeng"],
+                    )
+
+        self.assertIn("reference model is unsupported", str(raised.exception))
+        self.assertNotIn("：}", str(raised.exception))
+
+    async def test_legacy_4013_error_is_not_retried_and_is_user_friendly(self):
+        process = FakeCliProcess(
+            returncode=1,
+            stdout=json.dumps(
+                {
+                    "data": {
+                        "message": (
+                            "[请求失败]: 生成失败，疑似存在异常行为，"
+                            "请重新尝试 (错误码: 4013)"
+                        )
+                    }
+                },
+                ensure_ascii=False,
+            ).encode(),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(
+                jimeng_cli.asyncio,
+                "create_subprocess_exec",
+                AsyncMock(return_value=process),
+            ) as spawn:
+                with self.assertRaises(jimeng_cli.JimengCliError) as raised:
+                    await jimeng_cli.generate_video(
+                        prompt="test",
+                        duration=5,
+                        ratio="16:9",
+                        model="seedance2.0fast",
+                        region="cn",
+                        output_dir=Path(temp_dir),
+                        cli_backend="legacy",
+                        command_override=["jimeng"],
+                    )
+
+        self.assertEqual(spawn.await_count, 1)
+        self.assertIn("即梦官方拒绝", str(raised.exception))
+        self.assertIn("错误码 4013", str(raised.exception))
+        self.assertIn("绑定剪映账号", str(raised.exception))
+
+    async def test_legacy_model_cache_miss_refreshes_same_pool_and_retries_once(self):
+        cache_miss = FakeCliProcess(
+            returncode=1,
+            stdout=json.dumps(
+                {
+                    "data": {
+                        "message": (
+                            "region 已匹配，但无 token 支持模型 "
+                            "jimeng-video-seedance-2.0-fast"
+                        )
+                    }
+                },
+                ensure_ascii=False,
+            ).encode(),
+        )
+        success = FakeCliProcess(
+            stdout=json.dumps(
+                {"data": {"video_url": "https://media.example/retried.mp4"}}
+            ).encode(),
+        )
+        account_env = {
+            "HOME": "/account/home",
+            "TOKEN_POOL_FILE": "/account/home/.jimeng/token-pool.json",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(
+                    jimeng_cli.asyncio,
+                    "create_subprocess_exec",
+                    AsyncMock(side_effect=[cache_miss, success]),
+                ) as spawn,
+                patch.object(
+                    jimeng_cli,
+                    "run_cli_json",
+                    AsyncMock(return_value={"data": [{"videoModels": 7}]}),
+                ) as cli,
+            ):
+                result = await jimeng_cli.generate_video(
+                    prompt="test",
+                    duration=5,
+                    ratio="16:9",
+                    model="seedance2.0fast",
+                    region="cn",
+                    output_dir=Path(temp_dir),
+                    cli_backend="legacy",
+                    command_override=["jimeng"],
+                    env_overrides=account_env,
+                )
+
+        self.assertEqual(spawn.await_count, 2)
+        cli.assert_awaited_once_with(
+            ["jimeng", "models", "refresh", "--json"],
+            timeout_seconds=90,
+            env_overrides=account_env,
+        )
+        self.assertEqual(result.video_url, "https://media.example/retried.mp4")
+
+    async def test_legacy_model_cache_retry_is_bounded(self):
+        failures = [
+            FakeCliProcess(
+                returncode=1,
+                stdout=(
+                    b'{"data":{"message":"region matched but no token supports model"}}'
+                ),
+            )
+            for _ in range(2)
+        ]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(
+                    jimeng_cli.asyncio,
+                    "create_subprocess_exec",
+                    AsyncMock(side_effect=failures),
+                ) as spawn,
+                patch.object(
+                    jimeng_cli,
+                    "run_cli_json",
+                    AsyncMock(return_value={"data": []}),
+                ) as cli,
+            ):
+                with self.assertRaises(jimeng_cli.JimengCliError):
+                    await jimeng_cli.generate_video(
+                        prompt="test",
+                        duration=5,
+                        ratio="16:9",
+                        model="seedance2.0fast",
+                        region="cn",
+                        output_dir=Path(temp_dir),
+                        cli_backend="legacy",
+                        command_override=["jimeng"],
+                    )
+
+        self.assertEqual(spawn.await_count, 2)
+        self.assertEqual(cli.await_count, 1)
+
     async def test_concurrency_limit_response_becomes_unbounded_studio_requeue(self):
         detail = "api error: ret=1310, message=ExceedConcurrencyLimit, logid=test-log"
         self.assertTrue(jimeng_cli.is_concurrency_limit_message(detail))

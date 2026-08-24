@@ -12,7 +12,11 @@ dist
 dist-ssr
 *.local
 /tmp/
-/output/recovered-videos/
+/output/
+
+# Deployment artifacts (built locally, never committed)
+/dreamina_studio_deploy.zip
+*.zip
 
 # Python
 __pycache__/
@@ -21,6 +25,7 @@ __pycache__/
 backend/.venv/
 backend/data/
 backend/outputs/
+backend/backups/
 backend/dreamina-cli-home/
 backend/.env
 

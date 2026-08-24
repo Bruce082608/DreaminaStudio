@@ -1,0 +1,72 @@
+"""Billing and recharge routes.
+
+Route bodies were moved verbatim from the legacy monolithic main.py, so this
+module imports the domain layers with wildcards to keep bare-name references
+resolving exactly as before. Patchable singletons and constants are referenced
+through their owning modules at call time.
+"""
+import logging
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends
+
+try:
+    from .. import app_config
+    from ..auth import assert_recharge_enabled
+    from ..billing import BillingOverview, RechargePayload
+    from ..billing_service import (
+        build_billing_overview,
+        get_state_store,
+        load_users,
+        recharge_user_credits,
+        submit_recharge_request,
+    )
+    from ..deps import get_current_user
+    from ..schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
+except ImportError:  # pragma: no cover - flat layout fallback
+    import app_config
+    from auth import assert_recharge_enabled
+    from billing import BillingOverview, RechargePayload
+    from billing_service import (
+        build_billing_overview,
+        get_state_store,
+        load_users,
+        recharge_user_credits,
+        submit_recharge_request,
+    )
+    from deps import get_current_user
+    from schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
+
+logger = logging.getLogger("dreamina_backend")
+
+router = APIRouter()
+
+
+@router.get("/billing/me", response_model=BillingOverview)
+def get_billing_overview(current_user: UserRecord = Depends(get_current_user)):
+    return build_billing_overview(current_user)
+
+@router.post("/billing/recharge", response_model=RechargeSubmission)
+def create_recharge(payload: RechargePayload, current_user: UserRecord = Depends(get_current_user)):
+    assert_recharge_enabled()
+    request_record: Optional[RechargeRequestRecord] = None
+    if app_config.ENABLE_SELF_SERVICE_RECHARGE:
+        recharge_user_credits(current_user.email, payload.packageId)
+    else:
+        request_record = submit_recharge_request(current_user, payload.packageId)
+    refreshed_user = load_users()[current_user.email.lower()]
+    return RechargeSubmission(
+        billing=build_billing_overview(refreshed_user),
+        request=request_record,
+    )
+
+
+@router.get("/billing/recharge-requests", response_model=List[RechargeRequestRecord])
+def get_my_recharge_requests(current_user: UserRecord = Depends(get_current_user)):
+    return [
+        RechargeRequestRecord(**item)
+        for item in get_state_store().list_recharge_requests(user_id=current_user.id, limit=50)
+    ]
+
+
+
