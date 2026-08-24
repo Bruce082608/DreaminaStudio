@@ -8,9 +8,24 @@ import shutil
 import subprocess
 import tempfile
 from urllib.parse import quote
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
+
+try:
+    from .dreamina_capabilities import (
+        CapabilityError,
+        GenerationRequest,
+        validate_generation_request_params,
+        task_media_kind,
+    )
+except ImportError:  # pragma: no cover - flat layout fallback
+    from dreamina_capabilities import (
+        CapabilityError,
+        GenerationRequest,
+        validate_generation_request_params,
+        task_media_kind,
+    )
 
 
 logger = logging.getLogger(__name__)
@@ -118,11 +133,21 @@ REFERENCE_CAPABLE_MODELS = {
 }
 
 
+VIDEO_MEDIA_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
+IMAGE_MEDIA_EXTENSIONS = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".gif"}
+
+
+def media_extensions(media_kind: str) -> set[str]:
+    return IMAGE_MEDIA_EXTENSIONS if media_kind == "image" else VIDEO_MEDIA_EXTENSIONS
+
+
 @dataclass
 class JimengCliResult:
     video_url: str
     files: list[str]
     submit_id: Optional[str] = None
+    media_type: str = "video"
+    media_urls: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -322,14 +347,61 @@ def collect_files(value: Any) -> list[str]:
     return []
 
 
-def has_local_media(files: Iterable[str], output_dir: Path) -> bool:
+def has_local_media(
+    files: Iterable[str],
+    output_dir: Path,
+    media_kind: str = "video",
+) -> bool:
+    extensions = media_extensions(media_kind)
     for file_name in files:
         file_path = Path(file_name).expanduser()
         if not file_path.is_absolute():
             file_path = output_dir / file_path
-        if file_path.is_file() and file_path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}:
+        if file_path.is_file() and file_path.suffix.lower() in extensions:
             return True
     return False
+
+
+_MEDIA_URL_KEY_EXCLUDES = ("cover", "thumb", "avatar", "icon", "preview")
+
+
+def _collect_url_entries(value: Any, entries: list[tuple[str, str]]) -> None:
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            if (
+                isinstance(nested, str)
+                and "url" in str(key).lower()
+                and nested.startswith(("http://", "https://"))
+            ):
+                entries.append((str(key).lower(), nested))
+            else:
+                _collect_url_entries(nested, entries)
+    elif isinstance(value, list):
+        for nested in value:
+            _collect_url_entries(nested, entries)
+
+
+def find_media_urls(value: Any, media_kind: str = "video") -> list[str]:
+    """Collect result media URLs, preferring keys that match the media kind."""
+    entries: list[tuple[str, str]] = []
+    _collect_url_entries(value, entries)
+    other_kind = "image" if media_kind == "video" else "video"
+    preferred: list[str] = []
+    generic: list[str] = []
+    for key, url in entries:
+        if any(marker in key for marker in _MEDIA_URL_KEY_EXCLUDES):
+            continue
+        if other_kind in key:
+            continue
+        if media_kind in key or (media_kind == "image" and "large" in key):
+            preferred.append(url)
+        else:
+            generic.append(url)
+    ordered: list[str] = []
+    for url in preferred + generic:
+        if url not in ordered:
+            ordered.append(url)
+    return ordered
 
 
 def find_submit_id(value: Any) -> Optional[str]:
@@ -897,83 +969,201 @@ def result_to_video_url(result: Any, output_dir: Path, public_root: Optional[Pat
     return None
 
 
-async def generate_video_with_dreamina(
-    *,
-    prompt: str,
-    duration: int,
-    ratio: str,
-    model: str,
+def result_to_media_urls(
+    result: Any,
     output_dir: Path,
-    reference_paths: Iterable[Path],
     public_root: Optional[Path],
     public_url_prefix: str,
-    timeout_seconds: int,
+    media_kind: str = "video",
+) -> list[str]:
+    """All result URLs for the media kind; local downloads take precedence."""
+    urls: list[str] = []
+    extensions = media_extensions(media_kind)
+    if public_root:
+        for file_name in collect_files(result):
+            file_path = Path(file_name)
+            if not file_path.is_absolute():
+                file_path = output_dir / file_path
+            if file_path.is_file() and file_path.suffix.lower() in extensions:
+                public_url = file_to_public_url(file_path, public_root, public_url_prefix)
+                if public_url and public_url not in urls:
+                    urls.append(public_url)
+    for url in find_media_urls(result, media_kind):
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+def _format_cli_float(value: float) -> str:
+    return f"{float(value):g}"
+
+
+def build_generation_arguments(
+    request: GenerationRequest,
+    *,
+    image_paths: Iterable[Path] = (),
+    video_paths: Iterable[Path] = (),
+    audio_paths: Iterable[Path] = (),
+) -> list[str]:
+    """Build official dreamina CLI argv (without the executable prefix).
+
+    The request must already be validated by
+    :func:`dreamina_capabilities.validate_generation_request_params`.
+    Only官方 flags are used: --prompt / --images / --image / --first / --last /
+    --video / --audio / --ratio / --width / --height / --resolution_type /
+    --video_resolution / --duration / --generate_num / --model_version /
+    --transition-prompt / --transition-duration / --poll.
+    """
+    images = [str(path) for path in image_paths]
+    videos = [str(path) for path in video_paths]
+    audios = [str(path) for path in audio_paths]
+    task_type = request.task_type
+    arguments: list[str] = [task_type]
+
+    if task_type == "text2image":
+        arguments += ["--prompt", request.prompt]
+        arguments += ["--model_version", request.model]
+        if request.width is not None and request.height is not None:
+            arguments += ["--width", str(request.width), "--height", str(request.height)]
+        elif request.ratio:
+            arguments += ["--ratio", request.ratio]
+        arguments += ["--resolution_type", request.resolution]
+        arguments += ["--generate_num", str(request.generate_num)]
+    elif task_type == "image2image":
+        for path in images:
+            arguments += ["--images", path]
+        arguments += ["--prompt", request.prompt]
+        arguments += ["--model_version", request.model]
+        if request.width is not None and request.height is not None:
+            arguments += ["--width", str(request.width), "--height", str(request.height)]
+        elif request.ratio:
+            arguments += ["--ratio", request.ratio]
+        arguments += ["--resolution_type", request.resolution]
+        arguments += ["--generate_num", str(request.generate_num)]
+    elif task_type == "image_upscale":
+        arguments += ["--image", images[0]]
+        arguments += ["--resolution_type", request.resolution]
+    elif task_type == "text2video":
+        arguments += ["--prompt", request.prompt]
+        arguments += ["--duration", str(request.duration)]
+        if request.ratio:
+            arguments += ["--ratio", request.ratio]
+        arguments += ["--video_resolution", request.resolution]
+        arguments += ["--model_version", request.model]
+    elif task_type == "image2video":
+        arguments += ["--image", images[0]]
+        arguments += ["--prompt", request.prompt]
+        arguments += ["--duration", str(request.duration)]
+        arguments += ["--video_resolution", request.resolution]
+        arguments += ["--model_version", request.model]
+    elif task_type == "frames2video":
+        arguments += ["--first", images[0], "--last", images[1]]
+        if request.prompt:
+            arguments += ["--prompt", request.prompt]
+        arguments += ["--duration", str(request.duration)]
+        arguments += ["--video_resolution", request.resolution]
+        arguments += ["--model_version", request.model]
+    elif task_type == "multimodal2video":
+        for path in images:
+            arguments += ["--image", path]
+        for path in videos:
+            arguments += ["--video", path]
+        for path in audios:
+            arguments += ["--audio", path]
+        if request.prompt:
+            arguments += ["--prompt", request.prompt]
+        arguments += ["--duration", str(request.duration)]
+        if request.ratio:
+            arguments += ["--ratio", request.ratio]
+        arguments += ["--video_resolution", request.resolution]
+        arguments += ["--model_version", request.model]
+    elif task_type == "multiframe2video":
+        for path in images:
+            arguments += ["--images", path]
+        if len(images) == 2:
+            arguments += ["--prompt", request.prompt]
+            segment_duration = (
+                request.transition_durations[0]
+                if request.transition_durations
+                else 3.0
+            )
+            arguments += ["--duration", _format_cli_float(segment_duration)]
+        else:
+            for prompt in request.transition_prompts:
+                arguments += ["--transition-prompt", prompt]
+            for duration_value in request.transition_durations:
+                arguments += ["--transition-duration", _format_cli_float(duration_value)]
+        arguments += ["--video_resolution", request.resolution]
+    else:  # pragma: no cover - guarded by validation
+        raise JimengCliError(f"不支持的任务类型：{task_type}")
+
+    arguments += ["--poll", "0"]
+    return arguments
+
+
+def _verify_media_files(paths: Iterable[Path], label: str) -> list[Path]:
+    resolved = [Path(path).resolve() for path in paths]
+    missing = [str(path) for path in resolved if not path.is_file()]
+    if missing:
+        raise JimengCliError(f"{label}文件不存在，无法提交即梦任务")
+    return resolved
+
+
+async def generate_media_with_dreamina(
+    *,
+    request: GenerationRequest,
+    output_dir: Path,
+    image_paths: Iterable[Path] = (),
+    video_paths: Iterable[Path] = (),
+    audio_paths: Iterable[Path] = (),
+    public_root: Optional[Path] = None,
+    public_url_prefix: str = "/api/outputs",
+    timeout_seconds: int = 1800,
     command_override: Iterable[str] = (),
     env_overrides: Optional[dict[str, str]] = None,
     on_submit: Optional[Callable[[str], Any]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
 ) -> JimengCliResult:
+    """Submit one validated official-CLI generation task and await its result."""
     command = list(command_override) or resolve_dreamina_command()
     if not command:
         raise JimengCliError("未找到官方 dreamina CLI")
 
-    references = [Path(path).resolve() for path in reference_paths]
-    missing_references = [str(path) for path in references if not path.is_file()]
-    if missing_references:
-        raise JimengCliError("参考图片文件不存在，无法提交即梦任务")
+    try:
+        request = validate_generation_request_params(request)
+    except CapabilityError as exc:
+        raise JimengCliError(str(exc)) from exc
+
+    images = _verify_media_files(image_paths, "参考图片")
+    videos = _verify_media_files(video_paths, "参考视频")
+    audios = _verify_media_files(audio_paths, "参考音频")
     output_dir.mkdir(parents=True, exist_ok=True)
-    clipped_duration = str(max(4, min(duration, 15)))
-    model_version = normalize_model_version(model)
+    media_kind = task_media_kind(request.task_type)
     reference_cache: Optional[tempfile.TemporaryDirectory] = None
 
-    if references:
+    # Only multimodal reference images tolerate lossy downscaling; image
+    # editing / upscaling / multiframe inputs must keep their original pixels.
+    if images and request.task_type == "multimodal2video":
         cache_root = reference_image_cache_root()
         reference_cache = tempfile.TemporaryDirectory(prefix="submission-", dir=cache_root)
         try:
-            references = await prepare_reference_images(
-                references,
+            images = await prepare_reference_images(
+                images,
                 Path(reference_cache.name),
             )
         except Exception:
             reference_cache.cleanup()
             raise
 
-    if references:
-        arguments = [
-            *command,
-            "multimodal2video",
-            "--prompt",
-            prompt,
-            "--duration",
-            clipped_duration,
-            "--ratio",
-            ratio,
-            "--video_resolution",
-            "720p",
-            "--model_version",
-            model_version,
-            "--poll",
-            "0",
-        ]
-        for reference in references:
-            arguments.extend(["--image", str(reference)])
-    else:
-        arguments = [
-            *command,
-            "text2video",
-            "--prompt",
-            prompt,
-            "--duration",
-            clipped_duration,
-            "--ratio",
-            ratio,
-            "--video_resolution",
-            "720p",
-            "--model_version",
-            model_version,
-            "--poll",
-            "0",
-        ]
+    arguments = [
+        *command,
+        *build_generation_arguments(
+            request,
+            image_paths=images,
+            video_paths=videos,
+            audio_paths=audios,
+        ),
+    ]
 
     try:
         try:
@@ -1010,6 +1200,56 @@ async def generate_video_with_dreamina(
         timeout_seconds=timeout_seconds,
         env_overrides=env_overrides,
         on_update=on_update,
+        media_kind=media_kind,
+    )
+
+
+async def generate_video_with_dreamina(
+    *,
+    prompt: str,
+    duration: int,
+    ratio: str,
+    model: str,
+    output_dir: Path,
+    reference_paths: Iterable[Path],
+    public_root: Optional[Path],
+    public_url_prefix: str,
+    timeout_seconds: int,
+    command_override: Iterable[str] = (),
+    env_overrides: Optional[dict[str, str]] = None,
+    on_submit: Optional[Callable[[str], Any]] = None,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
+) -> JimengCliResult:
+    """Legacy single-clip entry: text2video, or multimodal2video with images."""
+    references = tuple(reference_paths)
+    model_version = normalize_model_version(model)
+    task_type = "multimodal2video" if references else "text2video"
+    try:
+        from .dreamina_capabilities import task_duration_range
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from dreamina_capabilities import task_duration_range
+    duration_range = task_duration_range(task_type, model_version) or (4, 15)
+    clipped_duration = max(duration_range[0], min(int(duration), duration_range[1]))
+    request = GenerationRequest(
+        task_type=task_type,
+        prompt=prompt,
+        model=model_version,
+        ratio=ratio,
+        resolution="720p",
+        duration=clipped_duration,
+        image_count=len(references),
+    )
+    return await generate_media_with_dreamina(
+        request=request,
+        output_dir=output_dir,
+        image_paths=references,
+        public_root=public_root,
+        public_url_prefix=public_url_prefix,
+        timeout_seconds=timeout_seconds,
+        command_override=command_override,
+        env_overrides=env_overrides,
+        on_submit=on_submit,
+        on_update=on_update,
     )
 
 
@@ -1023,6 +1263,7 @@ async def wait_for_dreamina_result(
     timeout_seconds: int,
     env_overrides: Optional[dict[str, str]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
+    media_kind: str = "video",
 ) -> JimengCliResult:
     result = initial_result
     deadline = asyncio.get_running_loop().time() + max(timeout_seconds, 1)
@@ -1034,14 +1275,23 @@ async def wait_for_dreamina_result(
         latest_update = await notify_task_update(result, on_update) or latest_update
         submit_id = find_submit_id(result)
         status = find_generation_status(result)
-        video_url = result_to_video_url(result, output_dir, public_root, public_url_prefix)
+        media_urls = result_to_media_urls(
+            result,
+            output_dir,
+            public_root,
+            public_url_prefix,
+            media_kind,
+        )
+        primary_url = media_urls[0] if media_urls else None
         files = collect_files(result)
-        local_media_ready = has_local_media(files, output_dir)
+        local_media_ready = has_local_media(files, output_dir, media_kind)
 
+        # A failed task must never be reported as querying again; terminal
+        # failure states always exit the polling loop immediately.
         if status in {"fail", "failed", "error"}:
             break
         if status in success_statuses and (
-            local_media_ready or not submit_id or (queried_result and bool(video_url))
+            local_media_ready or not submit_id or (queried_result and bool(primary_url))
         ):
             break
         if status not in pending_statuses | success_statuses:
@@ -1087,10 +1337,17 @@ async def wait_for_dreamina_result(
             reason=find_generation_failure_reason(result) or "",
             result=result,
         )
-    if not video_url:
-        raise JimengCliError("即梦 CLI 已结束，但结果中没有视频地址或本地下载文件")
+    if not primary_url:
+        media_label = "图片" if media_kind == "image" else "视频"
+        raise JimengCliError(f"即梦 CLI 已结束，但结果中没有{media_label}地址或本地下载文件")
 
-    return JimengCliResult(video_url=video_url, files=files, submit_id=submit_id)
+    return JimengCliResult(
+        video_url=primary_url,
+        files=files,
+        submit_id=submit_id,
+        media_type=media_kind,
+        media_urls=media_urls,
+    )
 
 
 async def resume_dreamina_video(
@@ -1103,6 +1360,7 @@ async def resume_dreamina_video(
     command_override: Iterable[str] = (),
     env_overrides: Optional[dict[str, str]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
+    media_kind: str = "video",
 ) -> JimengCliResult:
     command = list(command_override) or resolve_dreamina_command()
     if not command:
@@ -1120,6 +1378,113 @@ async def resume_dreamina_video(
         timeout_seconds=timeout_seconds,
         env_overrides=env_overrides,
         on_update=on_update,
+        media_kind=media_kind,
+    )
+
+
+async def generate_media(
+    *,
+    task_type: str,
+    prompt: str,
+    model: str = "",
+    ratio: str = "",
+    resolution: str = "",
+    duration: Optional[int] = None,
+    generate_num: int = 1,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    image_paths: Iterable[Path] = (),
+    video_paths: Iterable[Path] = (),
+    audio_paths: Iterable[Path] = (),
+    transition_prompts: Iterable[str] = (),
+    transition_durations: Iterable[float] = (),
+    region: str = "cn",
+    output_dir: Path,
+    public_root: Optional[Path] = None,
+    public_url_prefix: str = "/api/outputs",
+    timeout_seconds: int = 1800,
+    cli_backend: str = "auto",
+    command_override: Iterable[str] = (),
+    env_overrides: Optional[dict[str, str]] = None,
+    on_submit: Optional[Callable[[str], Any]] = None,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
+) -> JimengCliResult:
+    """Generate any official Dreamina media task (image or video).
+
+    All eight official generator commands are supported. Accounts that only
+    have the legacy CLI configured can still run text2video /
+    multimodal2video through the legacy path; every other task type requires
+    the official ``dreamina`` CLI.
+    """
+    image_paths = tuple(image_paths)
+    video_paths = tuple(video_paths)
+    audio_paths = tuple(audio_paths)
+    normalized_model = (
+        normalize_model_version(model)
+        if task_type in {"text2video", "image2video", "frames2video", "multimodal2video"}
+        and model
+        else (model or "").strip()
+    )
+    if not resolution and task_media_kind(task_type) == "video":
+        resolution = "720p"
+    request = GenerationRequest(
+        task_type=task_type,
+        prompt=prompt,
+        model=normalized_model,
+        ratio=ratio,
+        resolution=resolution,
+        duration=duration,
+        generate_num=generate_num,
+        width=width,
+        height=height,
+        image_count=len(image_paths),
+        video_count=len(video_paths),
+        audio_count=len(audio_paths),
+        transition_prompts=tuple(transition_prompts),
+        transition_durations=tuple(float(value) for value in transition_durations),
+    )
+
+    selected_backend = (cli_backend or "auto").strip().lower()
+    configured_command = list(command_override)
+    use_dreamina = selected_backend == "dreamina" or (
+        selected_backend == "auto" and (configured_command or resolve_dreamina_command())
+    )
+    if use_dreamina:
+        return await generate_media_with_dreamina(
+            request=request,
+            output_dir=output_dir,
+            image_paths=image_paths,
+            video_paths=video_paths,
+            audio_paths=audio_paths,
+            public_root=public_root,
+            public_url_prefix=public_url_prefix,
+            timeout_seconds=timeout_seconds,
+            command_override=configured_command,
+            env_overrides=env_overrides,
+            on_submit=on_submit,
+            on_update=on_update,
+        )
+
+    if selected_backend not in {"auto", "legacy"}:
+        raise JimengCliError(f"Unsupported Dreamina CLI backend: {selected_backend}")
+    if task_type not in {"text2video", "multimodal2video"}:
+        raise JimengCliError(
+            "该任务类型需要官方 dreamina CLI，请管理员先完成官方 CLI 登录"
+        )
+    return await _generate_video_legacy(
+        prompt=prompt,
+        duration=int(duration or 5),
+        ratio=ratio or "16:9",
+        model=model,
+        region=region,
+        output_dir=output_dir,
+        reference_paths=image_paths,
+        public_root=public_root,
+        public_url_prefix=public_url_prefix,
+        timeout_seconds=timeout_seconds,
+        command_override=configured_command,
+        env_overrides=env_overrides,
+        on_submit=on_submit,
     )
 
 
@@ -1167,6 +1532,40 @@ async def generate_video(
 
     if selected_backend not in {"auto", "legacy"}:
         raise JimengCliError(f"Unsupported Dreamina CLI backend: {selected_backend}")
+    return await _generate_video_legacy(
+        prompt=prompt,
+        duration=duration,
+        ratio=ratio,
+        model=model,
+        region=region,
+        output_dir=output_dir,
+        reference_paths=reference_paths,
+        public_root=public_root,
+        public_url_prefix=public_url_prefix,
+        timeout_seconds=timeout_seconds,
+        command_override=configured_command,
+        env_overrides=env_overrides,
+        on_submit=on_submit,
+    )
+
+
+async def _generate_video_legacy(
+    *,
+    prompt: str,
+    duration: int,
+    ratio: str,
+    model: str,
+    region: str,
+    output_dir: Path,
+    reference_paths: Iterable[Path] = (),
+    public_root: Optional[Path] = None,
+    public_url_prefix: str = "/api/outputs",
+    timeout_seconds: int = 1800,
+    command_override: Iterable[str] = (),
+    env_overrides: Optional[dict[str, str]] = None,
+    on_submit: Optional[Callable[[str], Any]] = None,
+) -> JimengCliResult:
+    configured_command = list(command_override)
     command = configured_command or resolve_legacy_cli_command()
     if not command:
         raise JimengCliError("未找到内置即梦 CLI，请先安装项目依赖")
@@ -1284,4 +1683,9 @@ async def generate_video(
 
         if not video_url:
             raise JimengCliError("即梦 CLI 已结束，但结果中没有视频地址")
-        return JimengCliResult(video_url=video_url, files=files, submit_id=submit_id)
+        return JimengCliResult(
+            video_url=video_url,
+            files=files,
+            submit_id=submit_id,
+            media_urls=[video_url],
+        )
