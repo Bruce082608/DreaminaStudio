@@ -67,7 +67,7 @@ $env:DREAMINA_RETRY_BASE_SECONDS='2'
 
 ## CLI 与后台账号池
 
-Docker 镜像内置 `jimeng-cli`、Chromium 和扫码登录辅助程序。管理员进入后台“即梦账号”页面后可以：
+Docker 镜像同时内置官方 `dreamina` CLI（安装到 `/usr/local/bin`，构建参数 `INSTALL_DREAMINA_CLI=false` 可跳过，离线部署时可挂载二进制并设置 `DREAMINA_CLI` 环境变量指向它）、旧版 npm `jimeng-cli`（构建期由 `patch_jimeng_cli.py` 打补丁，仅作兼容回退）、Chromium 和扫码登录辅助程序。后端优先调用官方 `dreamina` 入口，全部生成 argv 按官方 flags 构建。管理员进入后台“即梦账号”页面后可以：
 
 - 创建一个账号栏位；每个栏位拥有独立的 `HOME`、Chrome profile 和 token pool。
 - 点击“登录”启动 CLI 登录。容器使用无头 Chromium，并把登录页面作为受管理员鉴权保护的二维码画面返回后台；本地开发也会打开 Chrome 登录窗口。
@@ -101,7 +101,7 @@ docker compose up -d --build
 
 - `backend/data`：用户、积分流水、上传素材、账号池状态和各账号的隔离登录目录。
 - `backend/outputs`：生成后的视频与图片输出文件。
-- `backend/dreamina-cli-home`：容器内 `HOME`，保存 `jimeng-cli` token pool 和其他 CLI 状态。
+- `backend/dreamina-cli-home`：容器内 `HOME`，保存官方 `dreamina` CLI 登录态、旧版 `jimeng-cli` token pool 和其他 CLI 状态。
 
 Linux 主机首次启动前需要让非 root 容器用户拥有这些目录：
 

@@ -580,8 +580,8 @@ export const jimengCliDocs = {
             '上传本地图片、视频与音频后，提交即梦旗舰多模态视频生成模式，对应网页端「全能参考」（All-around reference，原名 ref2video）功能。这是 CLI 目前开放的最强视频生成模式，支持全方位参考素材，支持 Seedance 2.0 全系与 seedance2.0mini。任务异步执行，--poll 可短暂等待。',
           combinations: [
             '输入：--image、--video、--audio 任意组合',
-            '默认模型：image<=9、video<=3、audio<=3（总数 <=12），且至少需要一个 --image 或 --video；audio 输入时长 2-15 秒',
-            'seedance2.5：image<=30、video<=10、audio<=10（总数 <=50），允许纯音频输入；参考音视频时长 2-30 秒',
+            '默认模型：image<=9、video<=3、audio<=3（总数 <=12），且至少需要一个 --image 或 --video；参考音视频时长（单个与总计）2-15 秒',
+            'seedance2.5：image<=30、video<=10、audio<=10（总数 <=50），允许纯音频输入；参考音视频时长（单个与总计）2-30 秒',
             'model_version：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
             'ratio：1:1、3:4、16:9、4:3、9:16、21:9',
             'seedance2.5：video_resolution 480p/720p/1080p；duration 4-30 秒',
