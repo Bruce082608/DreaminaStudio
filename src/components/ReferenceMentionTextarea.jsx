@@ -17,6 +17,7 @@ export default function ReferenceMentionTextarea({
   className = '',
   disabled = false,
   images = [],
+  mentionEnabled = true,
   onChange,
   placeholder = '',
   value = '',
@@ -43,6 +44,7 @@ export default function ReferenceMentionTextarea({
   }, [mention, namedImages]);
 
   function syncMention(nextValue, caret) {
+    if (!mentionEnabled) return;
     setActiveIndex(0);
     setMention(findActiveMention(nextValue, caret));
   }
@@ -113,7 +115,7 @@ export default function ReferenceMentionTextarea({
         }}
         placeholder={placeholder}
       />
-      {!disabled ? <span className="reference-mention-hint">@ 调用参考图</span> : null}
+      {!disabled && mentionEnabled ? <span className="reference-mention-hint">@ 调用参考图</span> : null}
       {menuOpen ? (
         <div className="reference-mention-menu" id={listboxId} role="listbox" aria-label="选择参考图">
           {images.length === 0 ? (

@@ -100,6 +100,26 @@ export const defaultTaskModels = {
   multiframe2video: '',
 };
 
+export const videoModelDisplayNames = {
+  'seedance1.0fast': 'Seedance 1.0 Fast',
+  'seedance1.5pro': 'Seedance 1.5 Pro',
+  'seedance2.0': 'Seedance 2.0',
+  'seedance2.0fast': 'Seedance 2.0 Fast',
+  'seedance2.0_vip': 'Seedance 2.0 VIP',
+  'seedance2.0fast_vip': 'Seedance 2.0 Fast VIP',
+  'seedance2.0mini': 'Seedance 2.0 Mini',
+  'seedance2.5': 'Seedance 2.5',
+};
+
+export function modelDisplayName(taskType, model) {
+  if (!model) return '官方默认';
+  if (taskMediaKind(taskType) === 'image') {
+    const option = imageModelOptions.find((item) => item.value === model);
+    return option ? option.label : `Seedream ${model}`;
+  }
+  return videoModelDisplayNames[model] || model;
+}
+
 // 与 backend/billing.py 保持一致的展示用价格表。
 export const videoResolutionCreditMultipliers = { '480p': 1, '720p': 1, '1080p': 2, '4k': 4 };
 export const videoModelCreditPrices = {
@@ -175,7 +195,7 @@ export function getTaskDurationRange(taskType, model) {
 export function getReferenceLimits(taskType, model) {
   if (taskType === 'multimodal2video') {
     const limits = multimodalReferenceLimits[model] || multimodalReferenceLimits.default;
-    return { image: [0, limits.image], video: limits.video, audio: limits.audio, ...limits };
+    return { ...limits, image: [0, limits.image] };
   }
   if (taskType === 'image2image') return { image: image2imageInputRange, video: 0, audio: 0 };
   if (['image_upscale', 'image2video'].includes(taskType)) return { image: [1, 1], video: 0, audio: 0 };

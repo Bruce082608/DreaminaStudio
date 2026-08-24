@@ -5,6 +5,8 @@ import {
   BadgeCheck,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleHelp,
   Clock3,
   Coins,
@@ -13,10 +15,13 @@ import {
   Film,
   GalleryVerticalEnd,
   ImagePlus,
+  Layers,
   Loader2,
   LogOut,
+  Music,
   PencilLine,
   Plus,
+  Ruler,
   Shield,
   Sparkles,
   Trash2,
@@ -24,7 +29,28 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { calculateCreditCost, getJimengModelOption, jimengModelOptions, ratioOptions } from '../config/creation';
+import {
+  calculateTaskCreditCost,
+  customSizeLimits,
+  defaultTaskModels,
+  generateNumRange,
+  getReferenceLimits,
+  getTaskDurationRange,
+  getTaskModels,
+  getTaskRatios,
+  getTaskResolutions,
+  getTaskTypeOption,
+  imageCreditPricesPerImage,
+  imageUpscaleCreditPrices,
+  modelDisplayName,
+  multiframeDefaultSegmentDuration,
+  multiframeSegmentDurationRange,
+  taskMediaKind,
+  taskTypeOptions,
+  validateGenerationDraft,
+  videoModelCreditPrices,
+  videoResolutionCreditMultipliers,
+} from '../config/creation';
 import { formatNumber } from '../utils/formatters';
 import { API_BASE_URL, apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
 import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, agentStageLabels, runStatusLabels } from '../utils/appConstants';
@@ -33,14 +59,58 @@ import NotificationCenter from '../components/NotificationCenter';
 import ReferenceMentionTextarea from '../components/ReferenceMentionTextarea';
 import BrandLogo from '../components/BrandLogo';
 
-const REFERENCE_IMAGE_ACCEPT = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.jpe,.jfif,.png,.webp';
 const REFERENCE_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/x-png', 'image/webp']);
-const REFERENCE_IMAGE_EXTENSION_PATTERN = /\.(?:jpe?g|jpe|jfif|png|webp)$/i;
 
-function isSupportedReferenceImage(file) {
+const REFERENCE_MEDIA_ACCEPT = {
+  image: 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.jpe,.jfif,.png,.webp',
+  video: 'video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.mkv',
+  audio: 'audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/x-wav,audio/ogg,audio/flac,.mp3,.m4a,.wav,.ogg,.flac',
+};
+
+const REFERENCE_MEDIA_PATTERNS = {
+  image: /\.(?:jpe?g|jpe|jfif|png|webp)$/i,
+  video: /\.(?:mp4|mov|webm|mkv)$/i,
+  audio: /\.(?:mp3|m4a|wav|ogg|flac)$/i,
+};
+
+const REFERENCE_KIND_LABELS = { image: '图片', video: '视频', audio: '音频' };
+
+const PROMPT_PLACEHOLDERS = {
+  text2video: '描述你想生成的画面、人物动作、镜头运动和声音...',
+  image2video: '描述首帧图片如何运动、镜头如何推进...',
+  multimodal2video: '结合参考素材描述你想生成的视频，可用 @ 引用参考图...',
+  frames2video: '描述首帧到尾帧之间的过渡与运动...',
+  multiframe2video: '两张图片时在此描述转场；三张及以上请使用下方逐段转场提示词。',
+  text2image: '描述你想生成的图像内容、风格、光影与构图...',
+  image2image: '描述希望如何修改或重绘上传的图片...',
+  image_upscale: '',
+};
+
+function isSupportedReferenceFile(file, kind) {
   const declaredType = String(file?.type || '').toLowerCase();
-  return REFERENCE_IMAGE_MIME_TYPES.has(declaredType)
-    || REFERENCE_IMAGE_EXTENSION_PATTERN.test(String(file?.name || ''));
+  if (kind === 'image') {
+    return REFERENCE_IMAGE_MIME_TYPES.has(declaredType)
+      || REFERENCE_MEDIA_PATTERNS.image.test(String(file?.name || ''));
+  }
+  if (declaredType.startsWith(`${kind}/`)) return true;
+  return REFERENCE_MEDIA_PATTERNS[kind].test(String(file?.name || ''));
+}
+
+function inferProjectTaskType(project) {
+  if (project?.taskType) return project.taskType;
+  return (project?.imageIds || []).length > 0 ? 'multimodal2video' : 'text2video';
+}
+
+function clampToRange(value, range) {
+  if (!range) return value;
+  return Math.min(Math.max(value, range[0]), range[1]);
+}
+
+function pickResolution(options, preferred, kind) {
+  if (options.includes(preferred)) return preferred;
+  const fallback = kind === 'image' ? '2k' : '720p';
+  if (options.includes(fallback)) return fallback;
+  return options[0] || '';
 }
 
 function formatGenerationError(error, refunded = false) {
@@ -221,7 +291,7 @@ function LiveQueueStatus({ queue }) {
     ? '前序任务 · 即梦官方排队'
     : isOfficialQueue
     ? '即梦官方排队'
-    : '站内视频调度';
+    : '站内任务调度';
   const statusLabel = isUpstreamOfficialQueue
     ? '等待前序任务'
     : isOfficialQueue
@@ -289,7 +359,7 @@ function LiveQueueStatus({ queue }) {
           <span>{formatQueueNumber(queue.concurrency)} 路并发</span>
         ) : null}
         {runPending > 0 ? <span>本任务等待调度</span> : null}
-        {queue.runActive > 0 ? <span>视频生成中</span> : null}
+        {queue.runActive > 0 ? <span>任务生成中</span> : null}
       </div>
     </div>
   );
@@ -461,13 +531,13 @@ function SingleDropdownControl({
   );
 }
 
-function SingleDurationSliderControl({ creditCost, disabled, onChange, value }) {
+function SingleDurationSliderControl({ creditCost, disabled, max = 15, min = 5, onChange, value }) {
   const [isOpen, setIsOpen] = useState(false);
   const controlRef = useRef(null);
   const triggerRef = useRef(null);
   const sliderRef = useRef(null);
   const panelId = useId();
-  const progress = ((value - 5) / 10) * 100;
+  const progress = max > min ? ((value - min) / (max - min)) * 100 : 100;
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -504,12 +574,12 @@ function SingleDurationSliderControl({ creditCost, disabled, onChange, value }) 
 
   function handleSliderKeyDown(event) {
     const keyValues = {
-      ArrowDown: Math.max(value - 1, 5),
-      ArrowLeft: Math.max(value - 1, 5),
-      ArrowRight: Math.min(value + 1, 15),
-      ArrowUp: Math.min(value + 1, 15),
-      End: 15,
-      Home: 5,
+      ArrowDown: Math.max(value - 1, min),
+      ArrowLeft: Math.max(value - 1, min),
+      ArrowRight: Math.min(value + 1, max),
+      ArrowUp: Math.min(value + 1, max),
+      End: max,
+      Home: min,
     };
     if (!(event.key in keyValues)) return;
     event.preventDefault();
@@ -552,8 +622,8 @@ function SingleDurationSliderControl({ creditCost, disabled, onChange, value }) 
           </div>
           <input
             aria-label="视频时长"
-            max="15"
-            min="5"
+            max={max}
+            min={min}
             onChange={(event) => onChange(Number(event.target.value))}
             onKeyDown={handleSliderKeyDown}
             ref={sliderRef}
@@ -563,8 +633,8 @@ function SingleDurationSliderControl({ creditCost, disabled, onChange, value }) 
             value={value}
           />
           <div className="single-duration-slider-bounds" aria-hidden="true">
-            <span>5 秒</span>
-            <span>15 秒</span>
+            <span>{min} 秒</span>
+            <span>{max} 秒</span>
           </div>
         </div>
       ) : null}
@@ -582,11 +652,18 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
   const imageUrls = useRef(new Set());
   const restoreDraftRequestRef = useRef(0);
   const submissionAttemptRef = useRef({ signature: '', key: '' });
+  const [taskType, setTaskType] = useState('text2video');
   const [idea, setIdea] = useState('');
   const [duration, setDuration] = useState(5);
   const [ratio, setRatio] = useState('16:9');
-  const [jimengModel, setJimengModel] = useState('seedance2.0fast');
-  const [images, setImages] = useState([]);
+  const [jimengModel, setJimengModel] = useState(defaultTaskModels.text2video);
+  const [resolution, setResolution] = useState('720p');
+  const [generateNum, setGenerateNum] = useState(1);
+  const [useCustomSize, setUseCustomSize] = useState(false);
+  const [customWidth, setCustomWidth] = useState('');
+  const [customHeight, setCustomHeight] = useState('');
+  const [references, setReferences] = useState([]);
+  const [transitions, setTransitions] = useState([]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [progress, setProgress] = useState(0);
   const [projects, setProjects] = useState([]);
@@ -607,10 +684,87 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
   const [supportDialogOpen, setSupportDialogOpen] = useState(false);
   const [supportCopyStatus, setSupportCopyStatus] = useState('');
 
-  const estimatedCreditCost = useMemo(
-    () => calculateCreditCost(jimengModel, [duration]),
-    [jimengModel, duration],
+  const taskOption = getTaskTypeOption(taskType);
+  const mediaKind = taskMediaKind(taskType);
+  const isImageGen = taskType === 'text2image' || taskType === 'image2image';
+  const isMultimodal = taskType === 'multimodal2video';
+  const isMultiframe = taskType === 'multiframe2video';
+  const isUpscale = taskType === 'image_upscale';
+  const taskModelValues = getTaskModels(taskType);
+  const allowedRatios = getTaskRatios(taskType);
+  const allowedResolutions = getTaskResolutions(taskType, jimengModel);
+  const durationRange = getTaskDurationRange(taskType, jimengModel);
+  const referenceLimits = getReferenceLimits(taskType, jimengModel);
+  const imageRefs = useMemo(
+    () => references.filter((item) => item.mediaKind === 'image'),
+    [references],
   );
+  const videoRefs = useMemo(
+    () => references.filter((item) => item.mediaKind === 'video'),
+    [references],
+  );
+  const audioRefs = useMemo(
+    () => references.filter((item) => item.mediaKind === 'audio'),
+    [references],
+  );
+  const customSizeActive = isImageGen && useCustomSize;
+  const showRatioControl = allowedRatios.length > 0 && !customSizeActive;
+  const usePerSegmentPrompts = isMultiframe && imageRefs.length >= 3;
+  const showPromptField = !isUpscale && !usePerSegmentPrompts;
+  const activeSizeLimits = customSizeLimits[resolution] || null;
+
+  // 转场数组按 “图片数 - 1” 在渲染期派生，用户编辑写回 transitions 状态。
+  const segmentCount = isMultiframe ? Math.max(imageRefs.length - 1, 0) : 0;
+  const effectiveTransitions = useMemo(() => (
+    Array.from({ length: segmentCount }, (_, index) => (
+      transitions[index] || { prompt: '', duration: String(multiframeDefaultSegmentDuration) }
+    ))
+  ), [segmentCount, transitions]);
+
+  const draft = useMemo(() => ({
+    taskType,
+    prompt: idea,
+    model: jimengModel,
+    ratio: showRatioControl ? ratio : '',
+    resolution,
+    duration,
+    generateNum: isImageGen ? generateNum : 1,
+    width: customSizeActive && customWidth !== '' ? Number(customWidth) : null,
+    height: customSizeActive && customHeight !== '' ? Number(customHeight) : null,
+    imageCount: imageRefs.length,
+    videoCount: videoRefs.length,
+    audioCount: audioRefs.length,
+    transitionPrompts: usePerSegmentPrompts ? effectiveTransitions.map((item) => item.prompt) : [],
+    transitionDurations: isMultiframe ? effectiveTransitions.map((item) => Number(item.duration)) : [],
+  }), [
+    taskType,
+    idea,
+    jimengModel,
+    showRatioControl,
+    ratio,
+    resolution,
+    duration,
+    isImageGen,
+    generateNum,
+    customSizeActive,
+    customWidth,
+    customHeight,
+    imageRefs.length,
+    videoRefs.length,
+    audioRefs.length,
+    usePerSegmentPrompts,
+    isMultiframe,
+    effectiveTransitions,
+  ]);
+
+  const draftError = useMemo(() => {
+    if (customSizeActive && (draft.width === null || draft.height === null)) {
+      return '自定义宽高需要同时填写宽度与高度';
+    }
+    return validateGenerationDraft(draft);
+  }, [draft, customSizeActive]);
+
+  const estimatedCreditCost = useMemo(() => calculateTaskCreditCost(draft), [draft]);
 
   const runLocked = isGenerating;
   const creditBalance = billing?.balance ?? auth?.user?.creditBalance ?? 0;
@@ -623,6 +777,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
   const activeFailureReason = activeProject?.scenes?.find(
     (scene) => scene.status === 'failed' && scene.error,
   )?.error;
+  const activeTaskType = activeProject ? inferProjectTaskType(activeProject) : taskType;
+  const activeTaskOption = getTaskTypeOption(activeTaskType);
+  const activeMediaKind = activeProject?.mediaType || taskMediaKind(activeTaskType);
+  const activeScene = activeProject?.scenes?.[0] || null;
+  const activeMediaUrls = activeScene?.mediaUrls?.length
+    ? activeScene.mediaUrls
+    : finalVideoUrl
+      ? [finalVideoUrl]
+      : [];
   const singleProjects = useMemo(
     () => projects.filter((project) => project.creationMode === 'single'),
     [projects],
@@ -644,7 +807,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       : hasEnoughCredits
         ? '生成'
         : '积分不足';
-  const showInspiration = !historyLoading
+  const showInspiration = taskType === 'text2video'
+    && !historyLoading
     && singleProjects.length === 0
     && (!activeRunId || runStatus === 'idle');
 
@@ -912,23 +1076,107 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     };
   }, [auth?.token]);
 
+  function releaseReference(item) {
+    URL.revokeObjectURL(item.url);
+    imageUrls.current.delete(item.url);
+  }
+
+  function referenceKindLimit(limits, kind) {
+    if (kind === 'image') return limits.image[1];
+    if (kind === 'video') return limits.video || 0;
+    return limits.audio || 0;
+  }
+
+  function trimReferencesForTask(nextTaskType, nextModel) {
+    const limits = getReferenceLimits(nextTaskType, nextModel);
+    const capacity = {
+      image: referenceKindLimit(limits, 'image'),
+      video: referenceKindLimit(limits, 'video'),
+      audio: referenceKindLimit(limits, 'audio'),
+    };
+    const kept = [];
+    const dropped = [];
+    references.forEach((item) => {
+      if (capacity[item.mediaKind] > 0) {
+        capacity[item.mediaKind] -= 1;
+        kept.push(item);
+      } else {
+        dropped.push(item);
+      }
+    });
+    if (dropped.length > 0) {
+      dropped.forEach(releaseReference);
+      setReferences(kept);
+    }
+  }
+
+  function applyTaskType(nextTaskType) {
+    if (runLocked || nextTaskType === taskType) return;
+    const models = getTaskModels(nextTaskType);
+    const nextModel = models.includes(jimengModel)
+      ? jimengModel
+      : (defaultTaskModels[nextTaskType] || '');
+    const nextRatios = getTaskRatios(nextTaskType);
+    const nextKind = taskMediaKind(nextTaskType);
+    setTaskType(nextTaskType);
+    setJimengModel(nextModel);
+    setRatio(nextRatios.length > 0 ? (nextRatios.includes(ratio) ? ratio : '16:9') : '');
+    setResolution(pickResolution(getTaskResolutions(nextTaskType, nextModel), resolution, nextKind));
+    const nextRange = getTaskDurationRange(nextTaskType, nextModel);
+    if (nextRange) setDuration(clampToRange(duration, nextRange));
+    if (!(nextTaskType === 'text2image' || nextTaskType === 'image2image')) {
+      setGenerateNum(1);
+      setUseCustomSize(false);
+      setCustomWidth('');
+      setCustomHeight('');
+    }
+    trimReferencesForTask(nextTaskType, nextModel);
+    setApiError('');
+  }
+
+  function applyModel(nextModel) {
+    setJimengModel(nextModel);
+    setResolution(pickResolution(getTaskResolutions(taskType, nextModel), resolution, mediaKind));
+    const nextRange = getTaskDurationRange(taskType, nextModel);
+    if (nextRange) setDuration((current) => clampToRange(current, nextRange));
+    if (isMultimodal) trimReferencesForTask(taskType, nextModel);
+  }
+
   async function loadProjectReferences(project) {
-    const references = (project.imageIds || [])
-      .map((uploadId, index) => ({ uploadId, index }))
-      .filter(({ uploadId }) => Boolean(uploadId));
+    const slots = [
+      ...(project.imageIds || []).map((uploadId, index) => ({
+        uploadId,
+        kind: 'image',
+        name: project.imageNames?.[index] || `参考图 ${index + 1}`,
+        roleName: project.imageRoles?.[index] || '',
+      })),
+      ...(project.videoIds || []).map((uploadId, index) => ({
+        uploadId,
+        kind: 'video',
+        name: project.videoNames?.[index] || `参考视频 ${index + 1}`,
+        roleName: '',
+      })),
+      ...(project.audioIds || []).map((uploadId, index) => ({
+        uploadId,
+        kind: 'audio',
+        name: project.audioNames?.[index] || `参考音频 ${index + 1}`,
+        roleName: '',
+      })),
+    ].filter((slot) => Boolean(slot.uploadId));
     const results = await Promise.allSettled(
-      references.map(async ({ uploadId, index }) => {
-        const blob = await apiBlobRequest(`/agent/uploads/${encodeURIComponent(uploadId)}`, {
+      slots.map(async (slot, index) => {
+        const blob = await apiBlobRequest(`/agent/uploads/${encodeURIComponent(slot.uploadId)}`, {
           authToken: auth?.token,
         });
         const url = URL.createObjectURL(blob);
         return {
-          id: `history-${project.id}-${uploadId}-${index}`,
-          name: project.imageNames?.[index] || `参考图 ${index + 1}`,
-          roleName: project.imageRoles?.[index] || '',
+          id: `history-${project.id}-${slot.uploadId}-${index}`,
+          name: slot.name,
+          roleName: slot.roleName,
           url,
           file: null,
-          uploadId,
+          uploadId: slot.uploadId,
+          mediaKind: slot.kind,
         };
       }),
     );
@@ -942,6 +1190,40 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     return results.map((result) => result.value);
   }
 
+  function applyProjectDraftFields(project) {
+    const nextTaskType = inferProjectTaskType(project);
+    const models = getTaskModels(nextTaskType);
+    const nextModel = models.includes(project.jimengModel)
+      ? project.jimengModel
+      : (defaultTaskModels[nextTaskType] || '');
+    const nextRatios = getTaskRatios(nextTaskType);
+    const nextResolutions = getTaskResolutions(nextTaskType, nextModel);
+    const nextRange = getTaskDurationRange(nextTaskType, nextModel);
+    setTaskType(nextTaskType);
+    setIdea(project.idea || '');
+    setJimengModel(nextModel);
+    setRatio(
+      nextRatios.length > 0
+        ? (nextRatios.includes(project.ratio) ? project.ratio : '16:9')
+        : '',
+    );
+    setResolution(pickResolution(
+      nextResolutions,
+      project.resolution || '',
+      taskMediaKind(nextTaskType),
+    ));
+    setDuration(nextRange ? clampToRange(project.duration || 5, nextRange) : 5);
+    setGenerateNum(clampToRange(Number(project.generateNum) || 1, generateNumRange));
+    const hasCustomSize = Boolean(project.width && project.height);
+    setUseCustomSize(hasCustomSize);
+    setCustomWidth(project.width ? String(project.width) : '');
+    setCustomHeight(project.height ? String(project.height) : '');
+    setTransitions((project.transitionDurations || []).map((value, index) => ({
+      prompt: project.transitionPrompts?.[index] || '',
+      duration: String(value),
+    })));
+  }
+
   async function restoreProjectForEditing(project) {
     const requestId = restoreDraftRequestRef.current + 1;
     restoreDraftRequestRef.current = requestId;
@@ -949,25 +1231,19 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     setApiError('');
 
     try {
-      const restoredImages = await loadProjectReferences(project);
+      const restoredReferences = await loadProjectReferences(project);
       if (restoreDraftRequestRef.current !== requestId) {
-        restoredImages.forEach((image) => URL.revokeObjectURL(image.url));
+        restoredReferences.forEach((item) => URL.revokeObjectURL(item.url));
         return;
       }
 
       clearTaskTimers();
-      images.forEach((image) => {
-        URL.revokeObjectURL(image.url);
-        imageUrls.current.delete(image.url);
-      });
-      restoredImages.forEach((image) => imageUrls.current.add(image.url));
+      references.forEach(releaseReference);
+      restoredReferences.forEach((item) => imageUrls.current.add(item.url));
       submissionAttemptRef.current = { signature: '', key: '' };
 
-      setIdea(project.idea || '');
-      setDuration(project.duration || 5);
-      setRatio(project.ratio || '16:9');
-      setJimengModel(project.jimengModel || 'seedance2.0fast');
-      setImages(restoredImages);
+      applyProjectDraftFields(project);
+      setReferences(restoredReferences);
       setActiveRunId('');
       setIsGenerating(false);
       setProgress(0);
@@ -980,7 +1256,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
     } catch (error) {
       if (restoreDraftRequestRef.current === requestId) {
-        setApiError(`无法恢复历史任务的参考图：${error.message}`);
+        setApiError(`无法恢复历史任务的参考素材：${error.message}`);
       }
     } finally {
       if (restoreDraftRequestRef.current === requestId) setRestoringProjectId('');
@@ -991,15 +1267,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
-    images.forEach((image) => {
-      URL.revokeObjectURL(image.url);
-      imageUrls.current.delete(image.url);
-    });
-    setImages([]);
-    setIdea(project.idea || '');
-    setDuration(project.duration || 5);
-    setRatio(project.ratio || '16:9');
-    setJimengModel(project.jimengModel || 'seedance2.0fast');
+    references.forEach(releaseReference);
+    setReferences([]);
+    applyProjectDraftFields(project);
     setActiveRunId(project.id);
     setApiError('');
     setFinalVideoUrl('');
@@ -1012,75 +1282,97 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     }
   }
 
-  function handleImageUpload(event) {
+  function handleReferenceUpload(event, kind) {
     const files = Array.from(event.target.files || []);
-    const supportedFiles = files.filter(isSupportedReferenceImage);
+    event.target.value = '';
+    if (files.length === 0) return;
+    const kindLabel = REFERENCE_KIND_LABELS[kind];
+    const supportedFiles = files.filter((file) => isSupportedReferenceFile(file, kind));
     const unsupportedCount = files.length - supportedFiles.length;
+    const maxForKind = referenceKindLimit(referenceLimits, kind);
+    const currentOfKind = references.filter((item) => item.mediaKind === kind).length;
+    const room = Math.max(maxForKind - currentOfKind, 0);
+
     if (unsupportedCount > 0) {
-      setApiError(`已忽略 ${unsupportedCount} 个不支持的文件，仅支持 JPG、PNG 或 WebP 图片。`);
-    } else if (files.length > 0) {
+      setApiError(`已忽略 ${unsupportedCount} 个不支持的文件，请上传有效的参考${kindLabel}。`);
+    } else if (supportedFiles.length > room) {
+      setApiError(`该任务最多上传 ${maxForKind} 个参考${kindLabel}。`);
+    } else {
       setApiError('');
     }
-    const nextImages = supportedFiles.slice(0, 6).map((file) => ({
-      id: `${file.name}-${file.lastModified}`,
-      name: file.name,
-      roleName: '',
-      url: URL.createObjectURL(file),
-      file,
-      uploadId: '',
-    }));
 
-    nextImages.forEach((image) => imageUrls.current.add(image.url));
-
-    setImages((current) => {
-      const allImages = [...current, ...nextImages];
-      const visibleImages = allImages.slice(0, 6);
-      allImages.slice(6).forEach((image) => {
-        URL.revokeObjectURL(image.url);
-        imageUrls.current.delete(image.url);
-      });
-      return visibleImages;
+    const accepted = supportedFiles.slice(0, room).map((file) => {
+      const url = URL.createObjectURL(file);
+      imageUrls.current.add(url);
+      return {
+        id: `${file.name}-${file.lastModified}-${Math.random().toString(36).slice(2, 8)}`,
+        name: file.name,
+        roleName: '',
+        url,
+        file,
+        uploadId: '',
+        mediaKind: kind,
+      };
     });
-
-    event.target.value = '';
+    if (accepted.length > 0) setReferences((current) => [...current, ...accepted]);
   }
 
-  function updateImageRole(imageId, roleName) {
-    setImages((current) => current.map((image) => (
-      image.id === imageId ? { ...image, roleName } : image
+  function updateReferenceRole(referenceId, roleName) {
+    setReferences((current) => current.map((item) => (
+      item.id === referenceId ? { ...item, roleName } : item
     )));
   }
 
-  function removeReferenceImage(imageId) {
-    setImages((current) => {
-      const imageToRemove = current.find((image) => image.id === imageId);
-      if (imageToRemove) {
-        URL.revokeObjectURL(imageToRemove.url);
-        imageUrls.current.delete(imageToRemove.url);
-      }
-      return current.filter((image) => image.id !== imageId);
+  function removeReference(referenceId) {
+    setReferences((current) => {
+      const itemToRemove = current.find((item) => item.id === referenceId);
+      if (itemToRemove) releaseReference(itemToRemove);
+      return current.filter((item) => item.id !== referenceId);
     });
   }
 
+  function moveReference(referenceId, direction) {
+    setReferences((current) => {
+      const index = current.findIndex((item) => item.id === referenceId);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= current.length) return current;
+      const next = [...current];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }
+
+  function updateTransition(index, patch) {
+    setTransitions(effectiveTransitions.map((item, itemIndex) => (
+      itemIndex === index ? { ...item, ...patch } : item
+    )));
+  }
+
   async function handleSubmit() {
-    if (runLocked || !idea.trim()) return;
+    if (runLocked) return;
     if (submissionPaused) {
       setApiError(submissionControl?.message || SUBMISSION_PAUSED_MESSAGE);
+      return;
+    }
+    if (draftError) {
+      setApiError(draftError);
       return;
     }
     if (!hasEnoughCredits) {
       setApiError(`积分不足，本次预计需要 ${estimatedCreditCost} 积分，当前余额 ${creditBalance} 积分。`);
       return;
     }
-    const missingRoleImage = images.find((image) => !image.roleName.trim());
-    if (missingRoleImage) {
-      setApiError('请为每张参考图片填写名称。');
-      return;
-    }
-    const normalizedReferenceNames = images.map((image) => image.roleName.trim().toLocaleLowerCase());
-    if (new Set(normalizedReferenceNames).size !== normalizedReferenceNames.length) {
-      setApiError('参考图名称不可重复。');
-      return;
+    if (isMultimodal && imageRefs.length > 0) {
+      const missingRoleImage = imageRefs.find((item) => !item.roleName.trim());
+      if (missingRoleImage) {
+        setApiError('请为每张参考图片填写名称。');
+        return;
+      }
+      const normalizedReferenceNames = imageRefs.map((item) => item.roleName.trim().toLocaleLowerCase());
+      if (new Set(normalizedReferenceNames).size !== normalizedReferenceNames.length) {
+        setApiError('参考图名称不可重复。');
+        return;
+      }
     }
 
     clearTaskTimers();
@@ -1095,31 +1387,55 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     setFinalVideoUrl('');
 
     try {
-      const uploadedImages = await Promise.all(images.map(async (image) => {
-        if (image.uploadId) return image;
+      const uploadedReferences = await Promise.all(references.map(async (item) => {
+        if (item.uploadId) return item;
         const formData = new FormData();
-        formData.append('image', image.file, image.name);
+        formData.append('image', item.file, item.name);
         const uploaded = await apiRequest('/agent/uploads', {
           method: 'POST',
           authToken: auth?.token,
           body: formData,
           requestPolicy: {
             ...apiRequestPolicies.uploadAgentReference,
-            requestLabel: `上传参考图「${image.name}」`,
+            requestLabel: `上传参考素材「${item.name}」`,
           },
         });
-        return { ...image, uploadId: uploaded.id };
+        return { ...item, uploadId: uploaded.id };
       }));
-      setImages(uploadedImages);
+      setReferences(uploadedReferences);
+      const uploadedImages = uploadedReferences.filter((item) => item.mediaKind === 'image');
+      const uploadedVideos = uploadedReferences.filter((item) => item.mediaKind === 'video');
+      const uploadedAudios = uploadedReferences.filter((item) => item.mediaKind === 'audio');
 
-      const submissionSignature = JSON.stringify({
-        idea: idea.trim(),
-        duration,
-        ratio,
+      const payload = {
+        creationMode: 'single',
+        taskType,
+        idea,
+        duration: durationRange ? duration : 5,
+        ratio: showRatioControl ? ratio : '',
         jimengModel,
-        imageIds: uploadedImages.map((image) => image.uploadId),
-        imageRoles: uploadedImages.map((image) => image.roleName.trim()),
-      });
+        resolution,
+        generateNum: isImageGen ? generateNum : 1,
+        imageNames: uploadedImages.map((item) => item.name),
+        imageRoles: isMultimodal ? uploadedImages.map((item) => item.roleName.trim()) : [],
+        imageIds: uploadedImages.map((item) => item.uploadId),
+        videoNames: uploadedVideos.map((item) => item.name),
+        videoIds: uploadedVideos.map((item) => item.uploadId),
+        audioNames: uploadedAudios.map((item) => item.name),
+        audioIds: uploadedAudios.map((item) => item.uploadId),
+        transitionPrompts: usePerSegmentPrompts
+          ? effectiveTransitions.map((item) => item.prompt.trim())
+          : [],
+        transitionDurations: isMultiframe
+          ? effectiveTransitions.map((item) => Number(item.duration))
+          : [],
+      };
+      if (customSizeActive) {
+        payload.width = Number(customWidth);
+        payload.height = Number(customHeight);
+      }
+
+      const submissionSignature = JSON.stringify(payload);
       if (submissionAttemptRef.current.signature !== submissionSignature) {
         submissionAttemptRef.current = {
           signature: submissionSignature,
@@ -1132,16 +1448,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
         authToken: auth?.token,
         headers: { 'Idempotency-Key': submissionAttemptRef.current.key },
         requestPolicy: apiRequestPolicies.createAgentRun,
-        body: JSON.stringify({
-          creationMode: 'single',
-          idea,
-          duration,
-          ratio,
-          jimengModel,
-          imageNames: uploadedImages.map((image) => image.name),
-          imageRoles: uploadedImages.map((image) => image.roleName.trim()),
-          imageIds: uploadedImages.map((image) => image.uploadId),
-        }),
+        body: JSON.stringify(payload),
       });
 
       setActiveRunId(agentRun.id);
@@ -1178,15 +1485,19 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     setRestoringProjectId('');
     clearTaskTimers();
     submissionAttemptRef.current = { signature: '', key: '' };
-    images.forEach((image) => {
-      URL.revokeObjectURL(image.url);
-      imageUrls.current.delete(image.url);
-    });
+    references.forEach(releaseReference);
+    setTaskType('text2video');
     setIdea('');
     setDuration(5);
     setRatio('16:9');
-    setJimengModel('seedance2.0fast');
-    setImages([]);
+    setJimengModel(defaultTaskModels.text2video);
+    setResolution('720p');
+    setGenerateNum(1);
+    setUseCustomSize(false);
+    setCustomWidth('');
+    setCustomHeight('');
+    setReferences([]);
+    setTransitions([]);
     setActiveRunId('');
     setIsGenerating(false);
     setProgress(0);
@@ -1203,7 +1514,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     if (runLocked) return;
     setIdea(template.prompt);
     setRatio(template.ratio);
-    setDuration(template.duration);
+    setDuration(durationRange ? clampToRange(template.duration, durationRange) : template.duration);
   }
 
   function handlePrimaryAction() {
@@ -1282,110 +1593,368 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
           <section className="single-clip-stage">
             <div className="single-clip-title">
               <h1>你好，想创作什么？</h1>
-              <p>描述一个镜头，提交后即可跟踪排队、预览与下载。</p>
+              <p>选择任务类型并描述你的创意，提交后即可跟踪排队、预览与下载。</p>
+            </div>
+
+            <div className="single-task-tabs" role="tablist" aria-label="选择任务类型">
+              {taskTypeOptions.map((option) => (
+                <button
+                  aria-selected={taskType === option.value}
+                  className={`single-task-tab ${taskType === option.value ? 'active' : ''}`}
+                  disabled={runLocked}
+                  key={option.value}
+                  onClick={() => applyTaskType(option.value)}
+                  role="tab"
+                  type="button"
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
 
             <div className="single-composer">
               <div className="single-composer-main">
-                <ReferenceMentionTextarea
-                  aria-label="单片视频提示词"
-                  value={idea}
-                  onChange={setIdea}
-                  images={images}
-                  placeholder="描述你想生成的画面、人物动作、镜头运动和声音..."
-                  disabled={runLocked}
-                />
+                {showPromptField ? (
+                  <ReferenceMentionTextarea
+                    ariaLabel={`${taskOption.label}提示词`}
+                    value={idea}
+                    onChange={setIdea}
+                    images={isMultimodal ? imageRefs : []}
+                    mentionEnabled={isMultimodal}
+                    placeholder={PROMPT_PLACEHOLDERS[taskType] || ''}
+                    disabled={runLocked}
+                  />
+                ) : (
+                  <p className="single-composer-note">
+                    {isUpscale
+                      ? '上传一张图片并选择目标分辨率即可放大，无需填写提示词（4k / 8k 需要官方 VIP 账号）。'
+                      : '已启用逐段转场模式：请在下方为每段转场填写提示词与时长。'}
+                  </p>
+                )}
               </div>
 
-              {images.length > 0 ? (
-                <div className="single-reference-list" aria-label="已添加的参考图">
-                  {images.map((image) => (
-                    <div className="single-reference-item" key={image.id}>
-                      <img src={image.url} alt={image.name} />
-                      <input
-                        aria-label={`${image.name}的名称`}
-                        type="text"
-                        value={image.roleName}
-                        onChange={(event) => updateImageRole(image.id, event.target.value)}
-                        placeholder="名称"
-                        disabled={runLocked}
-                        maxLength={24}
-                      />
-                      <button
-                        aria-label={`移除${image.name}`}
-                        onClick={() => removeReferenceImage(image.id)}
-                        disabled={runLocked}
-                        title="移除参考图"
-                        type="button"
-                      >
-                        <Trash2 size={14} />
-                      </button>
+              {references.length > 0 ? (
+                <div className="single-reference-list" aria-label="已添加的参考素材">
+                  {references.map((item) => {
+                    const imageOrder = item.mediaKind === 'image'
+                      ? imageRefs.findIndex((image) => image.id === item.id)
+                      : -1;
+                    const orderBadge = item.mediaKind === 'image' && taskType === 'frames2video'
+                      ? (imageOrder === 0 ? '首帧' : '尾帧')
+                      : item.mediaKind === 'image' && isMultiframe
+                        ? `图 ${imageOrder + 1}`
+                        : '';
+                    const canReorder = item.mediaKind === 'image'
+                      && (taskType === 'frames2video' || isMultiframe)
+                      && imageRefs.length > 1;
+                    return (
+                      <div className={`single-reference-item media-${item.mediaKind}`} key={item.id}>
+                        {orderBadge ? (
+                          <span className="single-reference-order">{orderBadge}</span>
+                        ) : null}
+                        {item.mediaKind === 'image' ? (
+                          <img src={item.url} alt={item.name} />
+                        ) : item.mediaKind === 'video' ? (
+                          <video muted playsInline preload="metadata" src={item.url} />
+                        ) : (
+                          <span className="single-reference-icon"><Music size={18} /></span>
+                        )}
+                        {isMultimodal && item.mediaKind === 'image' ? (
+                          <input
+                            aria-label={`${item.name}的名称`}
+                            type="text"
+                            value={item.roleName}
+                            onChange={(event) => updateReferenceRole(item.id, event.target.value)}
+                            placeholder="名称"
+                            disabled={runLocked}
+                            maxLength={24}
+                          />
+                        ) : (
+                          <em className="single-reference-name" title={item.name}>{item.name}</em>
+                        )}
+                        {canReorder ? (
+                          <span className="single-reference-move">
+                            <button
+                              aria-label={`将${item.name}前移`}
+                              disabled={runLocked}
+                              onClick={() => moveReference(item.id, -1)}
+                              type="button"
+                            >
+                              <ChevronLeft size={13} />
+                            </button>
+                            <button
+                              aria-label={`将${item.name}后移`}
+                              disabled={runLocked}
+                              onClick={() => moveReference(item.id, 1)}
+                              type="button"
+                            >
+                              <ChevronRight size={13} />
+                            </button>
+                          </span>
+                        ) : null}
+                        <button
+                          aria-label={`移除${item.name}`}
+                          className="single-reference-remove"
+                          onClick={() => removeReference(item.id)}
+                          disabled={runLocked}
+                          title="移除参考素材"
+                          type="button"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {customSizeActive ? (
+                <div className="single-custom-size-row">
+                  <label>
+                    <span>宽</span>
+                    <input
+                      aria-label="自定义宽度（像素）"
+                      disabled={runLocked}
+                      max={activeSizeLimits?.maxSide}
+                      min={activeSizeLimits?.minSide}
+                      onChange={(event) => setCustomWidth(event.target.value)}
+                      placeholder="宽度"
+                      type="number"
+                      value={customWidth}
+                    />
+                  </label>
+                  <i aria-hidden="true">×</i>
+                  <label>
+                    <span>高</span>
+                    <input
+                      aria-label="自定义高度（像素）"
+                      disabled={runLocked}
+                      max={activeSizeLimits?.maxSide}
+                      min={activeSizeLimits?.minSide}
+                      onChange={(event) => setCustomHeight(event.target.value)}
+                      placeholder="高度"
+                      type="number"
+                      value={customHeight}
+                    />
+                  </label>
+                  {activeSizeLimits ? (
+                    <small>
+                      {resolution} 分辨率宽高需在 {activeSizeLimits.minSide}-{activeSizeLimits.maxSide} 像素之间，
+                      总像素不超过 {formatNumber(activeSizeLimits.maxPixels)}；自定义宽高与画幅互斥。
+                    </small>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {isMultiframe && imageRefs.length >= 2 ? (
+                <div className="single-transition-editor" aria-label="逐段转场设置">
+                  {effectiveTransitions.map((transition, index) => (
+                    <div className="single-transition-row" key={`transition-${index}`}>
+                      <span className="single-transition-label">转场 {index + 1}</span>
+                      {usePerSegmentPrompts ? (
+                        <input
+                          aria-label={`转场 ${index + 1} 提示词`}
+                          disabled={runLocked}
+                          maxLength={2000}
+                          onChange={(event) => updateTransition(index, { prompt: event.target.value })}
+                          placeholder={`描述图 ${index + 1} 到图 ${index + 2} 的变化`}
+                          type="text"
+                          value={transition.prompt}
+                        />
+                      ) : (
+                        <em className="single-transition-note">两张图片时请在上方提示词中描述转场内容</em>
+                      )}
+                      <label className="single-transition-duration">
+                        <input
+                          aria-label={`转场 ${index + 1} 时长（秒）`}
+                          disabled={runLocked}
+                          max={multiframeSegmentDurationRange[1]}
+                          min={multiframeSegmentDurationRange[0]}
+                          onChange={(event) => updateTransition(index, { duration: event.target.value })}
+                          step={0.5}
+                          type="number"
+                          value={transition.duration}
+                        />
+                        <span>秒</span>
+                      </label>
                     </div>
                   ))}
+                  <small className="single-transition-hint">
+                    共 {imageRefs.length} 张图片 · {effectiveTransitions.length} 段转场 ·
+                    每段 {multiframeSegmentDurationRange[0]}-{multiframeSegmentDurationRange[1]} 秒，总时长不少于 2 秒
+                  </small>
                 </div>
               ) : null}
 
               <div className="single-composer-toolbar">
                 <div className="single-toolbar-options">
-                  <label
-                    className={`single-toolbar-control single-reference-trigger ${runLocked ? 'is-disabled' : ''}`}
-                    title="添加参考图"
-                  >
-                    <input
-                      accept={REFERENCE_IMAGE_ACCEPT}
+                  {referenceLimits.image[1] > 0 ? (
+                    <label
+                      className={`single-toolbar-control single-reference-trigger ${runLocked ? 'is-disabled' : ''}`}
+                      title="添加参考图片"
+                    >
+                      <input
+                        accept={REFERENCE_MEDIA_ACCEPT.image}
+                        disabled={runLocked}
+                        multiple={referenceLimits.image[1] > 1}
+                        onChange={(event) => handleReferenceUpload(event, 'image')}
+                        type="file"
+                      />
+                      <ImagePlus className="single-dropdown-trigger-icon" size={15} />
+                      <span>图片</span>
+                      <strong>
+                        {imageRefs.length > 0
+                          ? `${imageRefs.length}/${referenceLimits.image[1]}`
+                          : '添加'}
+                      </strong>
+                    </label>
+                  ) : null}
+                  {referenceLimits.video > 0 ? (
+                    <label
+                      className={`single-toolbar-control single-reference-trigger ${runLocked ? 'is-disabled' : ''}`}
+                      title="添加参考视频"
+                    >
+                      <input
+                        accept={REFERENCE_MEDIA_ACCEPT.video}
+                        disabled={runLocked}
+                        multiple={referenceLimits.video > 1}
+                        onChange={(event) => handleReferenceUpload(event, 'video')}
+                        type="file"
+                      />
+                      <Film className="single-dropdown-trigger-icon" size={15} />
+                      <span>视频</span>
+                      <strong>
+                        {videoRefs.length > 0
+                          ? `${videoRefs.length}/${referenceLimits.video}`
+                          : '添加'}
+                      </strong>
+                    </label>
+                  ) : null}
+                  {referenceLimits.audio > 0 ? (
+                    <label
+                      className={`single-toolbar-control single-reference-trigger ${runLocked ? 'is-disabled' : ''}`}
+                      title="添加参考音频"
+                    >
+                      <input
+                        accept={REFERENCE_MEDIA_ACCEPT.audio}
+                        disabled={runLocked}
+                        multiple={referenceLimits.audio > 1}
+                        onChange={(event) => handleReferenceUpload(event, 'audio')}
+                        type="file"
+                      />
+                      <Music className="single-dropdown-trigger-icon" size={15} />
+                      <span>音频</span>
+                      <strong>
+                        {audioRefs.length > 0
+                          ? `${audioRefs.length}/${referenceLimits.audio}`
+                          : '添加'}
+                      </strong>
+                    </label>
+                  ) : null}
+                  {taskModelValues.length > 0 ? (
+                    <SingleDropdownControl
+                      icon={Zap}
+                      label="模型"
+                      value={jimengModel}
+                      onChange={applyModel}
                       disabled={runLocked}
-                      multiple
-                      onChange={handleImageUpload}
-                      type="file"
+                      type="model"
+                      options={taskModelValues.map((value) => ({
+                        value,
+                        label: modelDisplayName(taskType, value),
+                        meta: mediaKind === 'image'
+                          ? getTaskResolutions(taskType, value).join(' / ')
+                          : `${videoModelCreditPrices[value] ?? '—'}积分 / 5秒`,
+                      }))}
                     />
-                    <ImagePlus className="single-dropdown-trigger-icon" size={15} />
-                    <span>参考图</span>
-                    <strong>{images.length > 0 ? `${images.length}/6` : '添加'}</strong>
-                  </label>
-                  <SingleDropdownControl
-                    icon={Zap}
-                    label="模型"
-                    value={jimengModel}
-                    onChange={setJimengModel}
-                    disabled={runLocked}
-                    type="model"
-                    options={jimengModelOptions.map((option) => ({
-                      value: option.value,
-                      label: option.shortLabel,
-                      meta: option.priceLabel,
-                    }))}
-                  />
-                  <SingleDropdownControl
-                    icon={GalleryVerticalEnd}
-                    label="画幅"
-                    value={ratio}
-                    onChange={setRatio}
-                    disabled={runLocked}
-                    type="ratio"
-                    options={ratioOptions.map((option) => ({
-                      value: option,
-                      label: option,
-                    }))}
-                  />
-                  <SingleDurationSliderControl
-                    value={duration}
-                    onChange={setDuration}
-                    disabled={runLocked}
-                    creditCost={calculateCreditCost(jimengModel, [duration])}
-                  />
+                  ) : null}
+                  {showRatioControl ? (
+                    <SingleDropdownControl
+                      icon={GalleryVerticalEnd}
+                      label="画幅"
+                      value={ratio}
+                      onChange={setRatio}
+                      disabled={runLocked}
+                      type="ratio"
+                      options={allowedRatios.map((option) => ({
+                        value: option,
+                        label: option,
+                      }))}
+                    />
+                  ) : null}
+                  {allowedResolutions.length > 0 ? (
+                    <SingleDropdownControl
+                      icon={Sparkles}
+                      label="分辨率"
+                      value={resolution}
+                      onChange={setResolution}
+                      disabled={runLocked}
+                      type="resolution"
+                      options={allowedResolutions.map((value) => ({
+                        value,
+                        label: value,
+                        meta: isImageGen
+                          ? `${(imageCreditPricesPerImage[jimengModel] || {})[value] ?? '—'}积分 / 张`
+                          : isUpscale
+                            ? `${imageUpscaleCreditPrices[value] ?? '—'}积分 / 次`
+                            : (videoResolutionCreditMultipliers[value] || 1) > 1
+                              ? `积分 ×${videoResolutionCreditMultipliers[value]}`
+                              : '标准计费',
+                      }))}
+                    />
+                  ) : null}
+                  {durationRange ? (
+                    <SingleDurationSliderControl
+                      value={duration}
+                      onChange={setDuration}
+                      disabled={runLocked}
+                      min={durationRange[0]}
+                      max={durationRange[1]}
+                      creditCost={estimatedCreditCost}
+                    />
+                  ) : null}
+                  {isImageGen ? (
+                    <SingleDropdownControl
+                      icon={Layers}
+                      label="张数"
+                      value={generateNum}
+                      onChange={(value) => setGenerateNum(Number(value))}
+                      disabled={runLocked}
+                      type="count"
+                      options={Array.from({ length: generateNumRange[1] }, (_, index) => ({
+                        value: index + 1,
+                        label: `${index + 1} 张`,
+                      }))}
+                    />
+                  ) : null}
+                  {isImageGen ? (
+                    <button
+                      className={`single-toolbar-control single-size-toggle ${useCustomSize ? 'is-active' : ''}`}
+                      disabled={runLocked}
+                      onClick={() => setUseCustomSize((current) => !current)}
+                      title="自定义宽高（与画幅互斥）"
+                      type="button"
+                    >
+                      <Ruler className="single-dropdown-trigger-icon" size={15} />
+                      <span>尺寸</span>
+                      <strong>{useCustomSize ? '自定义' : '按画幅'}</strong>
+                    </button>
+                  ) : null}
                 </div>
 
                 <button
                   aria-label={submitLabel}
                   className={`single-submit-button ${!hasEnoughCredits && !isGenerating ? 'is-warning' : ''}`}
-                  disabled={!idea.trim() || runLocked || submissionPaused}
+                  disabled={runLocked || submissionPaused || Boolean(draftError)}
                   onClick={handlePrimaryAction}
                   title={
                     submissionPaused
                       ? '任务提交功能暂时关闭'
-                      : hasEnoughCredits
-                        ? '生成单片视频'
-                        : '积分不足，前往积分中心'
+                      : draftError
+                        ? draftError
+                        : hasEnoughCredits
+                          ? `提交${taskOption.label}任务`
+                          : '积分不足，前往积分中心'
                   }
                   type="button"
                 >
@@ -1440,36 +2009,71 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
             <section className="single-result-panel" aria-live="polite">
               <div className="single-section-heading">
                 <div>
-                  <span>当前任务</span>
-                  <strong>{activeProject?.idea || idea || '单片视频'}</strong>
+                  <span>当前任务 · {activeTaskOption.label}</span>
+                  <strong>{activeProject?.idea || idea || activeTaskOption.label}</strong>
                 </div>
                 <em className={`single-run-status ${runStatus}`}>{runStatusLabels[runStatus] || runStatus}</em>
               </div>
               <div className="single-result-grid">
-                <div
-                  className="single-result-preview"
-                  style={{ aspectRatio: String(activeProject?.ratio || ratio).replace(':', ' / ') }}
-                >
-                  {finalVideoUrl ? (
-                    <>
-                      <video src={finalVideoUrl} controls playsInline />
-                      <button className="single-download-button" onClick={() => window.open(finalVideoUrl, '_blank')} type="button">
-                        <Download size={16} />
-                        下载 MP4
-                      </button>
-                    </>
-                  ) : (
-                    <div className="single-result-placeholder">
-                      {isGenerating ? <Loader2 className="spin" size={28} /> : <Film size={28} />}
-                      <span>{runStatus === 'failed' ? '生成未完成' : '正在生成片段'}</span>
-                    </div>
-                  )}
-                </div>
+                {activeMediaKind === 'image' ? (
+                  <div className="single-image-results">
+                    {activeMediaUrls.length > 0 ? (
+                      activeMediaUrls.map((url, index) => (
+                        <figure className="single-image-result" key={`${url}-${index}`}>
+                          <img src={url} alt={`生成结果 ${index + 1}`} loading="lazy" />
+                          <button
+                            onClick={() => window.open(url, '_blank')}
+                            title="在新窗口打开并下载"
+                            type="button"
+                          >
+                            <Download size={14} />
+                            下载
+                          </button>
+                        </figure>
+                      ))
+                    ) : (
+                      <div className="single-result-placeholder">
+                        {isGenerating ? <Loader2 className="spin" size={28} /> : <ImagePlus size={28} />}
+                        <span>{runStatus === 'failed' ? '生成未完成' : '正在生成图片'}</span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    className="single-result-preview"
+                    style={{ aspectRatio: String(activeProject?.ratio || ratio || '16:9').replace(':', ' / ') }}
+                  >
+                    {finalVideoUrl ? (
+                      <>
+                        <video src={finalVideoUrl} controls playsInline />
+                        <button className="single-download-button" onClick={() => window.open(finalVideoUrl, '_blank')} type="button">
+                          <Download size={16} />
+                          下载 MP4
+                        </button>
+                      </>
+                    ) : (
+                      <div className="single-result-placeholder">
+                        {isGenerating ? <Loader2 className="spin" size={28} /> : <Film size={28} />}
+                        <span>{runStatus === 'failed' ? '生成未完成' : '正在生成片段'}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="single-result-status">
                   <div className="single-result-meta">
-                    <span>{getJimengModelOption(activeProject?.jimengModel || jimengModel).shortLabel}</span>
-                    <span>{activeProject?.ratio || ratio}</span>
-                    <span>{formatProjectDuration(activeProject?.duration || duration)}</span>
+                    <span>{activeTaskOption.label}</span>
+                    <span>{modelDisplayName(activeTaskType, activeProject ? activeProject.jimengModel : jimengModel)}</span>
+                    {(activeProject?.resolution || resolution) ? (
+                      <span>{activeProject?.resolution || resolution}</span>
+                    ) : null}
+                    {(activeProject ? activeProject.ratio : (showRatioControl ? ratio : '')) ? (
+                      <span>{activeProject ? activeProject.ratio : ratio}</span>
+                    ) : null}
+                    {activeMediaKind === 'video' ? (
+                      <span>{formatProjectDuration(activeProject?.duration || duration)}</span>
+                    ) : (
+                      <span>{Number(activeProject?.generateNum || (isImageGen ? generateNum : 1))} 张</span>
+                    )}
                     <span>{progress}%</span>
                   </div>
                   <div className={`progress-track ${isGenerating ? 'is-active' : ''}`}>
@@ -1506,7 +2110,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
               <div className="single-section-heading">
                 <div>
                   <span>历史</span>
-                  <strong>最近的单片任务</strong>
+                  <strong>最近的生成任务</strong>
                 </div>
               </div>
               <div className="single-history-grid">
@@ -1522,52 +2126,70 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
               <div className="single-section-heading">
                 <div>
                   <span>历史</span>
-                  <strong>最近的单片任务</strong>
+                  <strong>最近的生成任务</strong>
                 </div>
               </div>
               <div className="single-history-grid">
-                {singleProjects.slice(0, 12).map((project) => (
-                  <article
-                    className={`single-history-card ${activeRunId === project.id ? 'active' : ''}`}
-                    key={project.id}
-                  >
-                    <button
-                      className="single-history-preview"
-                      onClick={() => openProject(project)}
-                      type="button"
+                {singleProjects.slice(0, 12).map((project) => {
+                  const projectTaskLabel = getTaskTypeOption(inferProjectTaskType(project)).label;
+                  const projectMediaKind = project.mediaType
+                    || taskMediaKind(inferProjectTaskType(project));
+                  const projectPreviewUrl = project.scenes?.[0]?.mediaUrls?.[0]
+                    || project.finalVideoUrl
+                    || '';
+                  return (
+                    <article
+                      className={`single-history-card ${activeRunId === project.id ? 'active' : ''}`}
+                      key={project.id}
                     >
-                      {project.finalVideoUrl ? (
-                        <HistoryPreviewVideo src={project.finalVideoUrl} />
-                      ) : (
-                        <span className="single-history-placeholder"><Film size={26} /></span>
-                      )}
-                      <em className={`single-run-status ${project.status}`}>
-                        {runStatusLabels[project.status] || project.status}
-                      </em>
-                    </button>
-                    <div className="single-history-body">
-                      <strong>{project.idea || '未命名单片'}</strong>
-                      <small>
-                        {formatProjectTime(project.createdAt)}
-                        {' · '}
-                        {formatProjectDuration(project.duration)}
-                        {project.ratio ? ` · ${project.ratio}` : ''}
-                      </small>
                       <button
-                        aria-label={`重新编辑${project.idea || '未命名单片'}`}
-                        className="history-edit-button"
-                        disabled={Boolean(restoringProjectId)}
-                        onClick={() => restoreProjectForEditing(project)}
+                        className="single-history-preview"
+                        onClick={() => openProject(project)}
                         type="button"
                       >
-                        {restoringProjectId === project.id
-                          ? <Loader2 className="spin" size={14} />
-                          : <PencilLine size={14} />}
-                        <span>{restoringProjectId === project.id ? '恢复中' : '重新编辑'}</span>
+                        {projectMediaKind === 'image' ? (
+                          projectPreviewUrl ? (
+                            <img src={projectPreviewUrl} alt="" loading="lazy" />
+                          ) : (
+                            <span className="single-history-placeholder"><ImagePlus size={26} /></span>
+                          )
+                        ) : project.finalVideoUrl ? (
+                          <HistoryPreviewVideo src={project.finalVideoUrl} />
+                        ) : (
+                          <span className="single-history-placeholder"><Film size={26} /></span>
+                        )}
+                        <em className={`single-run-status ${project.status}`}>
+                          {runStatusLabels[project.status] || project.status}
+                        </em>
                       </button>
-                    </div>
-                  </article>
-                ))}
+                      <div className="single-history-body">
+                        <strong>{project.idea || projectTaskLabel}</strong>
+                        <small>
+                          {formatProjectTime(project.createdAt)}
+                          {' · '}
+                          {projectTaskLabel}
+                          {projectMediaKind === 'video' ? ` · ${formatProjectDuration(project.duration)}` : ''}
+                          {projectMediaKind === 'image' && Number(project.generateNum) > 1
+                            ? ` · ${project.generateNum} 张`
+                            : ''}
+                          {project.ratio ? ` · ${project.ratio}` : ''}
+                        </small>
+                        <button
+                          aria-label={`重新编辑${project.idea || projectTaskLabel}`}
+                          className="history-edit-button"
+                          disabled={Boolean(restoringProjectId)}
+                          onClick={() => restoreProjectForEditing(project)}
+                          type="button"
+                        >
+                          {restoringProjectId === project.id
+                            ? <Loader2 className="spin" size={14} />
+                            : <PencilLine size={14} />}
+                          <span>{restoringProjectId === project.id ? '恢复中' : '重新编辑'}</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             </section>
           ) : null}
