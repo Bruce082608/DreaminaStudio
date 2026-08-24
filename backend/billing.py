@@ -21,6 +21,42 @@ SITE_CREDIT_PRICES_PER_5_SECONDS: Dict[str, int] = {
     "seedance2.0_vip": 70,
     "seedance2.0fast_vip": 45,
     "seedance2.0mini": 30,
+    # Seedance 1.x models are only selectable on image2video / frames2video.
+    "seedance1.0fast": 8,
+    "seedance1.5pro": 12,
+}
+
+# Video price multipliers per official video_resolution. 720p keeps the
+# historical baseline so existing video pricing is unchanged.
+VIDEO_RESOLUTION_CREDIT_MULTIPLIERS: Dict[str, int] = {
+    "480p": 1,
+    "720p": 1,
+    "1080p": 2,
+    "4k": 4,
+}
+
+# multiframe2video uses a fixed official model (no --model_version); billed at
+# the Seedance 2.0 baseline per 5 seconds of total transition duration.
+MULTIFRAME_CREDIT_PRICE_PER_5_SECONDS = 15
+
+# Image generation credits per image, by model x resolution_type.
+SITE_IMAGE_CREDIT_PRICES_PER_IMAGE: Dict[str, Dict[str, int]] = {
+    "3.0": {"1k": 1, "2k": 2},
+    "3.1": {"1k": 1, "2k": 2},
+    "4.0": {"2k": 2, "4k": 4},
+    "4.1": {"2k": 2, "4k": 4},
+    "4.5": {"2k": 3, "4k": 6},
+    "4.6": {"2k": 3, "4k": 6},
+    "4.7": {"2k": 3, "4k": 6},
+    "5.0": {"2k": 4, "4k": 8},
+    "5.0Pro": {"1.5k": 6, "2k": 8, "4k": 16},
+}
+
+# Image upscale credits per task, by resolution_type (4k/8k are官方 VIP tiers).
+SITE_IMAGE_UPSCALE_CREDIT_PRICES: Dict[str, int] = {
+    "2k": 2,
+    "4k": 6,
+    "8k": 12,
 }
 
 
@@ -142,7 +178,32 @@ def calculate_video_credit_cost(
     model: str,
     durations: List[int],
     normalize_model: Callable[[str], str],
+    resolution: str = "720p",
 ) -> int:
     normalized_model = normalize_model(model)
     price_per_5_seconds = SITE_CREDIT_PRICES_PER_5_SECONDS[normalized_model]
-    return sum(max((int(duration) + 4) // 5, 1) * price_per_5_seconds for duration in durations)
+    multiplier = VIDEO_RESOLUTION_CREDIT_MULTIPLIERS.get(resolution or "720p", 1)
+    return sum(
+        max((int(duration) + 4) // 5, 1) * price_per_5_seconds * multiplier
+        for duration in durations
+    )
+
+
+def calculate_image_credit_cost(model: str, resolution: str, generate_num: int) -> int:
+    prices = SITE_IMAGE_CREDIT_PRICES_PER_IMAGE.get(model)
+    if not prices or resolution not in prices:
+        raise HTTPException(status_code=400, detail="该图像模型/分辨率暂不支持计费")
+    return prices[resolution] * max(int(generate_num), 1)
+
+
+def calculate_image_upscale_credit_cost(resolution: str) -> int:
+    price = SITE_IMAGE_UPSCALE_CREDIT_PRICES.get(resolution)
+    if price is None:
+        raise HTTPException(status_code=400, detail="该放大分辨率暂不支持计费")
+    return price
+
+
+def calculate_multiframe_credit_cost(total_duration: float, resolution: str) -> int:
+    blocks = max(int((float(total_duration) + 4.999) // 5), 1)
+    multiplier = VIDEO_RESOLUTION_CREDIT_MULTIPLIERS.get(resolution or "720p", 1)
+    return blocks * MULTIFRAME_CREDIT_PRICE_PER_5_SECONDS * multiplier

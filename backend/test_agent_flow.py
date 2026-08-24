@@ -85,7 +85,9 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValidationError):
             main.AgentCreatePayload(idea="旧分段字段", duration=5, segmentDuration=5)
         with self.assertRaises(ValidationError):
-            main.AgentCreatePayload(idea="时长越界", duration=16)
+            main.AgentCreatePayload(idea="时长越界", duration=31)
+        with self.assertRaises(ValidationError):
+            main.AgentCreatePayload(idea="非法任务类型", taskType="not-a-task")
 
     async def test_mini_reference_submission_charges_once_and_is_idempotent(self):
         reference = main.UploadedReference(

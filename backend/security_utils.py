@@ -97,3 +97,45 @@ def detect_image_type(content: bytes) -> Optional[str]:
     if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+_MP4_AUDIO_BRANDS = {b"M4A ", b"M4B ", b"M4P "}
+
+
+def detect_media_type(content: bytes) -> Optional[str]:
+    """Detect the MIME type of an uploaded reference asset via magic bytes.
+
+    Supports the image, video and audio formats accepted as official Dreamina
+    CLI reference inputs. Returns None for unknown content.
+    """
+    image_type = detect_image_type(content)
+    if image_type:
+        return image_type
+    if len(content) >= 12 and content[4:8] == b"ftyp":
+        brand = content[8:12]
+        if brand in _MP4_AUDIO_BRANDS:
+            return "audio/mp4"
+        if brand == b"qt  ":
+            return "video/quicktime"
+        return "video/mp4"
+    if content.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video/webm"
+    if content.startswith(b"ID3") or content[:2] in {b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"}:
+        return "audio/mpeg"
+    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WAVE":
+        return "audio/wav"
+    if content.startswith(b"OggS"):
+        return "audio/ogg"
+    if content.startswith(b"fLaC"):
+        return "audio/flac"
+    return None
+
+
+def media_kind_for_mime(mime_type: str) -> Optional[str]:
+    if mime_type.startswith("image/"):
+        return "image"
+    if mime_type.startswith("video/"):
+        return "video"
+    if mime_type.startswith("audio/"):
+        return "audio"
+    return None

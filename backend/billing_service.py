@@ -128,12 +128,50 @@ def build_billing_overview(user: UserRecord) -> BillingOverview:
 def get_recharge_package(package_id: str) -> RechargePackage:
     return billing.get_recharge_package(package_id)
 
-def calculate_video_credit_cost(model: str, durations: List[int]) -> int:
+def calculate_video_credit_cost(
+    model: str,
+    durations: List[int],
+    resolution: str = "720p",
+) -> int:
     try:
         from .agent_service import normalize_jimeng_model  # local import: avoids circular dependency
     except ImportError:  # pragma: no cover - flat layout fallback
         from agent_service import normalize_jimeng_model
-    return billing.calculate_video_credit_cost(model, durations, normalize_jimeng_model)
+    return billing.calculate_video_credit_cost(
+        model,
+        durations,
+        normalize_jimeng_model,
+        resolution,
+    )
+
+
+def calculate_generation_credit_cost(request) -> int:
+    """Credit cost for a validated official-CLI :class:`GenerationRequest`."""
+    try:
+        from .dreamina_capabilities import multiframe_total_duration
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from dreamina_capabilities import multiframe_total_duration
+
+    task_type = request.task_type
+    if task_type in {"text2image", "image2image"}:
+        return billing.calculate_image_credit_cost(
+            request.model,
+            request.resolution,
+            request.generate_num,
+        )
+    if task_type == "image_upscale":
+        return billing.calculate_image_upscale_credit_cost(request.resolution)
+    if task_type == "multiframe2video":
+        return billing.calculate_multiframe_credit_cost(
+            multiframe_total_duration(request),
+            request.resolution,
+        )
+    duration = int(request.duration or 5)
+    return calculate_video_credit_cost(
+        request.model,
+        [duration],
+        request.resolution,
+    )
 
 def recharge_user_credits(
     email: str,

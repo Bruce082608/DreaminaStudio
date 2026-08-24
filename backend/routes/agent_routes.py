@@ -38,11 +38,25 @@ try:
         MAX_RUNS_PER_USER_PER_DAY,
         MAX_UPLOADS_PER_USER,
         MAX_UPLOAD_BYTES,
+        MAX_VIDEO_UPLOAD_BYTES,
+        MAX_AUDIO_UPLOAD_BYTES,
         MAX_UPLOAD_TOTAL_BYTES_PER_USER,
+        JIMENG_MODEL_ALIASES,
         get_state_store,
     )
-    from ..billing_service import calculate_video_credit_cost, create_credit_transaction
+    from ..billing_service import (
+        calculate_generation_credit_cost,
+        create_credit_transaction,
+    )
     from ..deps import get_current_user
+    from ..dreamina_capabilities import (
+        CapabilityError,
+        GenerationRequest,
+        TASK_TYPE_LABELS,
+        multiframe_total_duration,
+        task_media_kind,
+        validate_generation_request_params,
+    )
     from ..generation_scheduler import GenerationTask, QueueCapacityError
     from ..schemas import (
         AgentCreatePayload,
@@ -53,7 +67,7 @@ try:
         UploadedReference,
         UserRecord,
     )
-    from ..security_utils import detect_image_type
+    from ..security_utils import detect_media_type
     from ..settings_service import assert_task_submission_allowed
     from ..state_store import (
         IdempotencyConflictError,
@@ -88,11 +102,25 @@ except ImportError:  # pragma: no cover - flat layout fallback
         MAX_RUNS_PER_USER_PER_DAY,
         MAX_UPLOADS_PER_USER,
         MAX_UPLOAD_BYTES,
+        MAX_VIDEO_UPLOAD_BYTES,
+        MAX_AUDIO_UPLOAD_BYTES,
         MAX_UPLOAD_TOTAL_BYTES_PER_USER,
+        JIMENG_MODEL_ALIASES,
         get_state_store,
     )
-    from billing_service import calculate_video_credit_cost, create_credit_transaction
+    from billing_service import (
+        calculate_generation_credit_cost,
+        create_credit_transaction,
+    )
     from deps import get_current_user
+    from dreamina_capabilities import (
+        CapabilityError,
+        GenerationRequest,
+        TASK_TYPE_LABELS,
+        multiframe_total_duration,
+        task_media_kind,
+        validate_generation_request_params,
+    )
     from generation_scheduler import GenerationTask, QueueCapacityError
     from schemas import (
         AgentCreatePayload,
@@ -103,7 +131,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         UploadedReference,
         UserRecord,
     )
-    from security_utils import detect_image_type
+    from security_utils import detect_media_type
     from settings_service import assert_task_submission_allowed
     from state_store import (
         IdempotencyConflictError,
@@ -124,40 +152,66 @@ logger = logging.getLogger("dreamina_backend")
 router = APIRouter()
 
 
+REFERENCE_MEDIA_TYPES = {
+    "image/jpeg": {"extension": ".jpg", "kind": "image", "suffixes": {".jpg", ".jpeg"}},
+    "image/png": {"extension": ".png", "kind": "image", "suffixes": {".png"}},
+    "image/webp": {"extension": ".webp", "kind": "image", "suffixes": {".webp"}},
+    "video/mp4": {"extension": ".mp4", "kind": "video", "suffixes": {".mp4"}},
+    "video/quicktime": {"extension": ".mov", "kind": "video", "suffixes": {".mov"}},
+    "video/webm": {"extension": ".webm", "kind": "video", "suffixes": {".webm", ".mkv"}},
+    "audio/mpeg": {"extension": ".mp3", "kind": "audio", "suffixes": {".mp3"}},
+    "audio/mp4": {"extension": ".m4a", "kind": "audio", "suffixes": {".m4a"}},
+    "audio/wav": {"extension": ".wav", "kind": "audio", "suffixes": {".wav"}},
+    "audio/ogg": {"extension": ".ogg", "kind": "audio", "suffixes": {".ogg"}},
+    "audio/flac": {"extension": ".flac", "kind": "audio", "suffixes": {".flac"}},
+}
+
+REFERENCE_KIND_LABELS = {"image": "图片", "video": "视频", "audio": "音频"}
+
+
+def reference_upload_byte_limit(kind: str) -> int:
+    if kind == "video":
+        return MAX_VIDEO_UPLOAD_BYTES
+    if kind == "audio":
+        return MAX_AUDIO_UPLOAD_BYTES
+    return MAX_UPLOAD_BYTES
+
+
 @router.post("/agent/uploads", response_model=AgentUploadResponse)
 async def upload_agent_reference(
     image: UploadFile = File(...),
     current_user: UserRecord = Depends(get_current_user),
 ):
-    allowed_types = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
-
     owned_references = [
         reference for reference in uploaded_references.values()
         if reference.userId == current_user.id
     ]
     if len(owned_references) >= MAX_UPLOADS_PER_USER:
-        raise HTTPException(status_code=429, detail="参考图片数量已达到账号上限")
+        raise HTTPException(status_code=429, detail="参考素材数量已达到账号上限")
     current_total = sum(
         Path(reference.path).stat().st_size
         for reference in owned_references
         if Path(reference.path).is_file()
     )
     if current_total >= MAX_UPLOAD_TOTAL_BYTES_PER_USER:
-        raise HTTPException(status_code=429, detail="参考图片存储空间已达到账号上限")
+        raise HTTPException(status_code=429, detail="参考素材存储空间已达到账号上限")
 
-    content = await image.read(MAX_UPLOAD_BYTES + 1)
+    max_media_bytes = max(MAX_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES, MAX_AUDIO_UPLOAD_BYTES)
+    content = await image.read(max_media_bytes + 1)
     await image.close()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="单张参考图片超过大小限制")
     if not content:
-        raise HTTPException(status_code=400, detail="参考图片为空")
-    detected_type = detect_image_type(content)
-    extension = allowed_types.get(detected_type or "")
-    if not extension:
+        raise HTTPException(status_code=400, detail="参考素材为空")
+    detected_type = detect_media_type(content)
+    spec = REFERENCE_MEDIA_TYPES.get(detected_type or "")
+    if not spec:
         raise HTTPException(
             status_code=400,
-            detail="参考图片内容不是有效的 JPG、PNG 或 WebP 文件",
+            detail="参考素材必须是有效的图片（JPG/PNG/WebP）、视频（MP4/MOV/WebM）或音频（MP3/M4A/WAV/OGG/FLAC）文件",
         )
+    media_kind = spec["kind"]
+    kind_label = REFERENCE_KIND_LABELS[media_kind]
+    if len(content) > reference_upload_byte_limit(media_kind):
+        raise HTTPException(status_code=413, detail=f"单个参考{kind_label}超过大小限制")
     declared_type = (image.content_type or "").split(";", 1)[0].strip().lower()
     normalized_declared_type = {
         "image/jpg": "image/jpeg",
@@ -171,8 +225,9 @@ async def upload_agent_reference(
             detected_type,
         )
     if current_total + len(content) > MAX_UPLOAD_TOTAL_BYTES_PER_USER:
-        raise HTTPException(status_code=429, detail="参考图片存储空间已达到账号上限")
+        raise HTTPException(status_code=429, detail="参考素材存储空间已达到账号上限")
 
+    extension = spec["extension"]
     image_id = f"ref-{secrets.token_hex(12)}"
     user_dir = app_config.UPLOADS_DIR / current_user.id
     user_dir.mkdir(parents=True, exist_ok=True)
@@ -183,12 +238,7 @@ async def upload_agent_reference(
         "",
         Path(image.filename or f"reference{extension}").name,
     )[:255]
-    compatible_suffixes = {
-        "image/jpeg": {".jpg", ".jpeg"},
-        "image/png": {".png"},
-        "image/webp": {".webp"},
-    }[detected_type]
-    if Path(safe_name).suffix.lower() not in compatible_suffixes:
+    if Path(safe_name).suffix.lower() not in spec["suffixes"]:
         safe_stem = Path(safe_name).stem.strip()[: 255 - len(extension)] or "reference"
         safe_name = f"{safe_stem}{extension}"
     reference = UploadedReference(
@@ -196,10 +246,11 @@ async def upload_agent_reference(
         userId=current_user.id,
         name=safe_name or f"reference{extension}",
         path=str(file_path),
+        mediaType=media_kind,
     )
     uploaded_references[image_id] = reference
     persist_uploaded_reference(reference)
-    return AgentUploadResponse(id=image_id, name=reference.name)
+    return AgentUploadResponse(id=image_id, name=reference.name, mediaType=media_kind)
 
 
 @router.get("/agent/uploads/{image_id}")
@@ -209,7 +260,7 @@ def get_agent_reference(
 ):
     reference = uploaded_references.get(image_id)
     if not reference or reference.userId != current_user.id:
-        raise HTTPException(status_code=404, detail="参考图片不存在")
+        raise HTTPException(status_code=404, detail="参考素材不存在")
 
     file_path = Path(reference.path).resolve()
     user_upload_root = (app_config.UPLOADS_DIR / current_user.id).resolve()
@@ -220,19 +271,27 @@ def get_agent_reference(
             "Rejected reference path outside the user's upload directory: %s",
             reference.path,
         )
-        raise HTTPException(status_code=404, detail="参考图片不存在") from exc
+        raise HTTPException(status_code=404, detail="参考素材不存在") from exc
     if not file_path.is_file():
-        raise HTTPException(status_code=404, detail="参考图片不存在")
+        raise HTTPException(status_code=404, detail="参考素材不存在")
 
     media_types = {
         ".jpg": "image/jpeg",
         ".jpeg": "image/jpeg",
         ".png": "image/png",
         ".webp": "image/webp",
+        ".mp4": "video/mp4",
+        ".mov": "video/quicktime",
+        ".webm": "video/webm",
+        ".mp3": "audio/mpeg",
+        ".m4a": "audio/mp4",
+        ".wav": "audio/wav",
+        ".ogg": "audio/ogg",
+        ".flac": "audio/flac",
     }
     media_type = media_types.get(file_path.suffix.lower())
     if not media_type:
-        raise HTTPException(status_code=404, detail="参考图片不存在")
+        raise HTTPException(status_code=404, detail="参考素材不存在")
     return FileResponse(
         file_path,
         media_type=media_type,
@@ -242,22 +301,87 @@ def get_agent_reference(
         },
     )
 
+def _assert_owned_references(
+    reference_ids: List[str],
+    expected_kind: str,
+    user_id: str,
+) -> None:
+    kind_label = REFERENCE_KIND_LABELS[expected_kind]
+    for reference_id in reference_ids:
+        reference = uploaded_references.get(reference_id)
+        if not reference or reference.userId != user_id:
+            raise HTTPException(
+                status_code=400,
+                detail=f"存在无效或无权访问的参考{kind_label}",
+            )
+        if (reference.mediaType or "image") != expected_kind:
+            raise HTTPException(
+                status_code=400,
+                detail=f"参考素材 {reference.name} 不是{kind_label}文件",
+            )
+
+
+def build_generation_request(payload: AgentCreatePayload) -> GenerationRequest:
+    """Translate an API payload into a normalized official-CLI request."""
+    task_type = payload.taskType or (
+        "multimodal2video" if payload.imageIds else "text2video"
+    )
+    media_kind = task_media_kind(task_type)
+    raw_model = (payload.jimengModel or "").strip()
+    model = JIMENG_MODEL_ALIASES.get(raw_model, raw_model)
+    resolution = (payload.resolution or "").strip()
+    if not resolution and media_kind == "video":
+        # Legacy clients never sent a resolution; keep the historical 720p.
+        resolution = "720p"
+    request = GenerationRequest(
+        task_type=task_type,
+        prompt=payload.idea.strip(),
+        model=model,
+        ratio=payload.ratio,
+        resolution=resolution,
+        duration=payload.duration,
+        generate_num=payload.generateNum,
+        width=payload.width,
+        height=payload.height,
+        image_count=len(payload.imageIds),
+        video_count=len(payload.videoIds),
+        audio_count=len(payload.audioIds),
+        transition_prompts=tuple(payload.transitionPrompts),
+        transition_durations=tuple(payload.transitionDurations),
+    )
+    try:
+        return validate_generation_request_params(request)
+    except CapabilityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def generation_charge_description(request: GenerationRequest) -> str:
+    label = TASK_TYPE_LABELS[request.task_type]
+    if request.task_type in {"text2image", "image2image"}:
+        return f"{label}生成扣费：{request.generate_num} 张 / {request.model} / {request.resolution}"
+    if request.task_type == "image_upscale":
+        return f"{label}扣费：{request.resolution}"
+    if request.task_type == "multiframe2video":
+        total = multiframe_total_duration(request)
+        return f"{label}生成扣费：{total:g} 秒 / {request.resolution}"
+    return f"{label}生成扣费：{request.duration} 秒 / {request.model} / {request.resolution}"
+
+
 @router.post("/agent/runs", response_model=AgentRun)
 async def create_agent_run(
     payload: AgentCreatePayload,
     current_user: UserRecord = Depends(get_current_user),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
-    if not payload.idea.strip():
-        raise HTTPException(status_code=400, detail="请先填写视频创意")
-    invalid_references = [
-        image_id for image_id in payload.imageIds
-        if image_id not in uploaded_references
-        or uploaded_references[image_id].userId != current_user.id
-    ]
-    if invalid_references:
-        raise HTTPException(status_code=400, detail="存在无效或无权访问的参考图片")
-    if payload.imageIds:
+    _assert_owned_references(payload.imageIds, "image", current_user.id)
+    _assert_owned_references(payload.videoIds, "video", current_user.id)
+    _assert_owned_references(payload.audioIds, "audio", current_user.id)
+
+    validated_request = build_generation_request(payload)
+    task_type = validated_request.task_type
+    media_kind = task_media_kind(task_type)
+
+    if task_type == "multimodal2video" and payload.imageIds:
         if len(payload.imageRoles) != len(payload.imageIds):
             raise HTTPException(status_code=400, detail="每张参考图片都需要填写对应名称")
         if any(not role.strip() for role in payload.imageRoles):
@@ -265,12 +389,15 @@ async def create_agent_run(
         normalized_reference_names = [role.strip().casefold() for role in payload.imageRoles]
         if len(set(normalized_reference_names)) != len(normalized_reference_names):
             raise HTTPException(status_code=400, detail="参考图名称不可重复")
-    jimeng_model = normalize_jimeng_model(payload.jimengModel)
-    assert_generation_request_supported(jimeng_model, bool(payload.imageIds))
-    estimated_credit_cost = calculate_video_credit_cost(
-        jimeng_model,
-        [payload.duration],
-    )
+
+    # Legacy clients (no explicit taskType) may run on npm-CLI-only accounts;
+    # keep the legacy capability check for them.
+    if not payload.taskType:
+        assert_generation_request_supported(
+            normalize_jimeng_model(validated_request.model),
+            bool(payload.imageIds),
+        )
+    estimated_credit_cost = calculate_generation_credit_cost(validated_request)
     normalized_idempotency_key = (idempotency_key or "").strip()
     if len(normalized_idempotency_key) > 128:
         raise HTTPException(status_code=400, detail="Idempotency-Key cannot exceed 128 characters")
@@ -307,7 +434,7 @@ async def create_agent_run(
         ) >= MAX_ACTIVE_RUNS_PER_USER:
             raise HTTPException(
                 status_code=429,
-                detail="同时处理中的视频任务已达上限，请等待现有任务完成",
+                detail="同时处理中的生成任务已达上限，请等待现有任务完成",
                 headers={"Retry-After": "30"},
             )
         if store.count_agent_runs(
@@ -317,9 +444,16 @@ async def create_agent_run(
         ) >= MAX_RUNS_PER_USER_PER_DAY:
             raise HTTPException(
                 status_code=429,
-                detail="过去 24 小时创建的视频任务已达上限",
+                detail="过去 24 小时创建的生成任务已达上限",
                 headers={"Retry-After": "3600"},
             )
+
+        if task_type == "multiframe2video":
+            display_duration = max(int(round(multiframe_total_duration(validated_request))), 1)
+        elif media_kind == "image":
+            display_duration = 0
+        else:
+            display_duration = int(validated_request.duration or 5)
 
         run_id = f"agent-{int(time.time() * 1000)}-{secrets.token_hex(4)}"
         run = AgentRun(
@@ -330,28 +464,53 @@ async def create_agent_run(
             stage="queued",
             progress=2,
             creationMode="single",
+            taskType=task_type,
             idea=payload.idea.strip(),
-            duration=payload.duration,
+            duration=display_duration,
             style=payload.style,
-            ratio=payload.ratio,
-            jimengModel=jimeng_model,
+            ratio=validated_request.ratio,
+            jimengModel=validated_request.model,
+            resolution=validated_request.resolution,
+            generateNum=validated_request.generate_num,
+            width=validated_request.width,
+            height=validated_request.height,
+            mediaType=media_kind,
             estimatedCreditCost=estimated_credit_cost,
             imageNames=payload.imageNames,
             imageRoles=payload.imageRoles,
             imageIds=payload.imageIds,
+            videoNames=payload.videoNames,
+            videoIds=payload.videoIds,
+            audioNames=payload.audioNames,
+            audioIds=payload.audioIds,
+            transitionPrompts=list(validated_request.transition_prompts),
+            transitionDurations=list(validated_request.transition_durations),
             idempotencyKey=normalized_idempotency_key or None,
             createdAt=time.time(),
             updatedAt=time.time(),
         )
 
-        reference_slots = build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
+        scene_prompt = payload.idea.strip()
+        if task_type == "multimodal2video":
+            reference_slots = build_reference_slots(
+                payload.imageIds,
+                payload.imageNames,
+                payload.imageRoles,
+            )
+            scene_prompt = resolve_reference_mentions(scene_prompt, reference_slots)
+        task_label = TASK_TYPE_LABELS[task_type]
         scene = AgentRunScene(
             id=f"{run.id}-scene-1",
             number="01",
-            time=f"{format_time(0)} - {format_time(payload.duration)}",
-            title="单片视频",
-            prompt=resolve_reference_mentions(payload.idea.strip(), reference_slots),
-            duration=payload.duration,
+            time=(
+                f"{format_time(0)} - {format_time(display_duration)}"
+                if media_kind == "video"
+                else "—"
+            ),
+            title=task_label,
+            prompt=scene_prompt,
+            duration=display_duration,
+            mediaType=media_kind,
         )
         run.scenes = [scene]
         run.estimatedCreditCost = estimated_credit_cost
@@ -363,11 +522,12 @@ async def create_agent_run(
         shot = Shot(
             id=scene.id,
             prompt=scene.prompt,
-            duration=scene.duration,
+            duration=max(display_duration, 1),
             engine="jimeng",
             status="waiting",
             progress=0,
-            caption=f"{scene.title} / {run.ratio}",
+            mediaType=media_kind,
+            caption=f"{scene.title} / {validated_request.resolution}",
         )
 
         def commit_single_run() -> None:
@@ -381,7 +541,7 @@ async def create_agent_run(
                 "debit",
                 -estimated_credit_cost,
                 billing_user.creditBalance - estimated_credit_cost,
-                f"单片视频生成扣费：{run.duration} 秒 / {run.jimengModel}",
+                generation_charge_description(validated_request),
                 run_id=run.id,
             )
             try:
@@ -432,7 +592,7 @@ async def create_agent_run(
         except QueueCapacityError as exc:
             raise HTTPException(
                 status_code=503,
-                detail="视频生成队列已满，请稍后重试",
+                detail="生成队列已满，请稍后重试",
                 headers={"Retry-After": "10"},
             ) from exc
         return agent_run_with_queue_info(run)

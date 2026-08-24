@@ -122,10 +122,20 @@ ALLOW_DEGRADED_GENERATION_READINESS = parse_bool(
 )
 OUTPUT_URL_TTL_SECONDS = max(300, int(os.getenv("DREAMINA_OUTPUT_URL_TTL_SECONDS", "3600")))
 MAX_UPLOAD_BYTES = max(1024, int(os.getenv("DREAMINA_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024))))
-MAX_UPLOADS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_UPLOADS_PER_USER", "20")))
-MAX_UPLOAD_TOTAL_BYTES_PER_USER = max(
+MAX_VIDEO_UPLOAD_BYTES = max(
     MAX_UPLOAD_BYTES,
-    int(os.getenv("DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER", str(100 * 1024 * 1024))),
+    int(os.getenv("DREAMINA_MAX_VIDEO_UPLOAD_BYTES", str(200 * 1024 * 1024))),
+)
+MAX_AUDIO_UPLOAD_BYTES = max(
+    1024,
+    int(os.getenv("DREAMINA_MAX_AUDIO_UPLOAD_BYTES", str(30 * 1024 * 1024))),
+)
+# multiframe2video accepts up to 20 images and seedance2.5 multimodal up to 50
+# reference assets, so the per-user upload cap must stay above those numbers.
+MAX_UPLOADS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_UPLOADS_PER_USER", "60")))
+MAX_UPLOAD_TOTAL_BYTES_PER_USER = max(
+    MAX_VIDEO_UPLOAD_BYTES,
+    int(os.getenv("DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER", str(500 * 1024 * 1024))),
 )
 MAX_ACTIVE_RUNS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_ACTIVE_RUNS_PER_USER", "3")))
 MAX_RUNS_PER_USER_PER_DAY = max(1, int(os.getenv("DREAMINA_MAX_RUNS_PER_USER_PER_DAY", "20")))
@@ -176,6 +186,9 @@ SUPPORTED_JIMENG_MODELS = {
     "seedance2.0fast",
     "seedance2.0fast_vip",
     "seedance2.0mini",
+    # Seedance 1.x tiers are only selectable on image2video / frames2video.
+    "seedance1.0fast",
+    "seedance1.5pro",
 }
 
 JIMENG_MODEL_ALIASES = {

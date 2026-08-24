@@ -168,10 +168,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
 
         self.assertEqual(uploaded.status_code, 400, uploaded.text)
-        self.assertEqual(
-            uploaded.json()["detail"],
-            "参考图片内容不是有效的 JPG、PNG 或 WebP 文件",
-        )
+        self.assertIn("参考素材必须是有效的图片", uploaded.json()["detail"])
         self.assertEqual(main.uploaded_references, {})
 
     def test_disabled_self_service_recharge_requires_single_admin_approval(self):
