@@ -7,9 +7,12 @@ from pathlib import Path
 
 MODEL_ID = "jimeng-video-seedance-2.5"
 MODEL_KEY = "dreamina_seedance_45_pro"
-PRO_MODEL_KEY = "dreamina_seedance_40_pro_vision"
+# Standard (non-VIP) tiers must keep the plain official request keys; the
+# "_vision" keys are the VIP/全能参考 tier on the official platform, and
+# sending them for standard selections is billed at the VIP credit rate.
+PRO_MODEL_KEY = "dreamina_seedance_40_pro"
 PRO_VIP_MODEL_KEY = "dreamina_seedance_40_pro_vision"
-FAST_MODEL_KEY = "dreamina_seedance_40_vision"
+FAST_MODEL_KEY = "dreamina_seedance_40"
 FAST_VIP_MODEL_KEY = "dreamina_seedance_40_vision"
 MINI_MODEL_KEY = "dreamina_seedance_40_mini"
 MODEL_BENEFIT = "seedance_25_720p_output"

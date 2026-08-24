@@ -1164,6 +1164,101 @@
   color: #9aa7b8;
   font-size: 0.82rem;
   line-height: 1.65;
+}.jimeng-docs-overview {
+  min-height: 0;
+}.jimeng-docs-overview-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}.jimeng-doc-section {
+  display: grid;
+  gap: 0.75rem;
+}.jimeng-cmd-card {
+  display: grid;
+  gap: 0.7rem;
+  padding: 1rem;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 0.85rem;
+  background: rgba(255, 255, 255, 0.04);
+}.jimeng-cmd-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}.jimeng-cmd-name svg {
+  color: #7dd3fc;
+  flex-shrink: 0;
+}.jimeng-cmd-name code {
+  padding: 0.18rem 0.5rem;
+  border: 1px solid rgba(125, 211, 252, 0.25);
+  border-radius: 0.45rem;
+  background: rgba(125, 211, 252, 0.08);
+  color: #eef5ff;
+  font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  font-weight: 700;
+}.jimeng-cmd-summary {
+  margin: 0;
+  color: #c3cddb;
+  font-size: 0.84rem;
+  line-height: 1.7;
+}.jimeng-cmd-block {
+  display: grid;
+  gap: 0.5rem;
+}.jimeng-cmd-block > strong {
+  color: #738094;
+  font-size: 0.72rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}.jimeng-cmd-block ul {
+  display: grid;
+  gap: 0.42rem;
+  margin: 0;
+  padding-left: 1.05rem;
+  color: #9aa7b8;
+  font-size: 0.82rem;
+  line-height: 1.65;
+}.jimeng-flag-table {
+  display: grid;
+  gap: 0.35rem;
+}.jimeng-flag-row {
+  display: grid;
+  grid-template-columns: minmax(15rem, 0.9fr) minmax(0, 1.6fr);
+  gap: 0.75rem;
+  align-items: baseline;
+  padding: 0.42rem 0.55rem;
+  border-radius: 0.55rem;
+  background: rgba(255, 255, 255, 0.025);
+}.jimeng-flag-row code {
+  color: #a5e3ff;
+  font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  font-weight: 650;
+  word-break: break-all;
+}.jimeng-flag-row span {
+  color: #9aa7b8;
+  font-size: 0.8rem;
+  line-height: 1.6;
+}.jimeng-cmd-examples {
+  margin: 0;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0.6rem;
+  background: rgba(3, 8, 16, 0.55);
+  color: #b8e3a8;
+  font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.75;
+  overflow-x: auto;
+  white-space: pre;
+}@media (max-width: 900px) {
+  .jimeng-docs-overview-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .jimeng-flag-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.25rem;
+  }
 }.jimeng-model-reference {
   display: grid;
   gap: 0.65rem;

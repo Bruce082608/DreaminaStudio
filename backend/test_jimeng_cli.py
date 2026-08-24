@@ -135,11 +135,29 @@ CLI output
         )
         self.assertEqual(
             patch_jimeng_cli.FAST_MODEL_KEY,
-            "dreamina_seedance_40_vision",
+            "dreamina_seedance_40",
         )
         self.assertEqual(
             patch_jimeng_cli.FAST_VIP_MODEL_KEY,
             "dreamina_seedance_40_vision",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.PRO_MODEL_KEY,
+            "dreamina_seedance_40_pro",
+        )
+        self.assertEqual(
+            patch_jimeng_cli.PRO_VIP_MODEL_KEY,
+            "dreamina_seedance_40_pro_vision",
+        )
+        # Standard and VIP tiers must never share a request key, otherwise the
+        # official platform bills standard generations at the VIP credit rate.
+        self.assertNotEqual(
+            patch_jimeng_cli.FAST_MODEL_KEY,
+            patch_jimeng_cli.FAST_VIP_MODEL_KEY,
+        )
+        self.assertNotEqual(
+            patch_jimeng_cli.PRO_MODEL_KEY,
+            patch_jimeng_cli.PRO_VIP_MODEL_KEY,
         )
         self.assertEqual(
             patch_jimeng_cli.FAST_VIP_5_SECOND_BENEFIT,
@@ -148,10 +166,6 @@ CLI output
         self.assertEqual(
             patch_jimeng_cli.PRO_REFERENCE_BENEFIT,
             "seedance_20_pro_720p_output",
-        )
-        self.assertEqual(
-            patch_jimeng_cli.PRO_VIP_MODEL_KEY,
-            "dreamina_seedance_40_pro_vision",
         )
         self.assertEqual(
             patch_jimeng_cli.PRO_VIP_REFERENCE_BENEFIT,

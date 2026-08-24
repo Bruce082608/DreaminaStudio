@@ -1252,6 +1252,54 @@
   color: var(--app-muted);
 }
 
+.admin-shell .jimeng-cmd-card {
+  border-color: var(--app-line);
+  border-radius: 0.35rem;
+  background: #f1f0e9;
+  box-shadow: none;
+}
+
+.admin-shell .jimeng-cmd-name svg {
+  color: #61782f;
+}
+
+.admin-shell .jimeng-cmd-name code {
+  border-color: #88a84a;
+  background: #eaf5d3;
+  color: #22290f;
+}
+
+.admin-shell .jimeng-cmd-summary {
+  color: #2f342d;
+}
+
+.admin-shell .jimeng-cmd-block > strong {
+  color: #565b53;
+}
+
+.admin-shell .jimeng-cmd-block ul {
+  color: #3f443c;
+}
+
+.admin-shell .jimeng-flag-row {
+  border: 1px solid #e3e3d8;
+  background: #ffffff;
+}
+
+.admin-shell .jimeng-flag-row code {
+  color: #3d5a17;
+}
+
+.admin-shell .jimeng-flag-row span {
+  color: #3f443c;
+}
+
+.admin-shell .jimeng-cmd-examples {
+  border-color: #171a17;
+  background: #171a17;
+  color: #d5e4b8;
+}
+
 .admin-shell .jimeng-account-tile.primary {
   border-color: #88a84a;
   background: #eaf5d3;

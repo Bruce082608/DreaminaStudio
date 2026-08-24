@@ -713,7 +713,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     { id: 'tasks', label: '任务管理', icon: Workflow, description: '提交记录、内容与全站提交权限' },
     { id: 'agent', label: '服务配置', icon: Bot, description: '即梦模式、默认模型与最近运行' },
     { id: 'jimeng', label: '即梦账号', icon: Clapperboard, description: '会员、积分与调用明细' },
-    { id: 'jimengDocs', label: 'CLI 文档', icon: FileText, description: '官方命令要点与注意事项' },
+    { id: 'jimengDocs', label: 'CLI 文档', icon: FileText, description: '官方 CLI 完整命令与说明' },
     { id: 'users', label: '用户管理', icon: Users, description: '账号、角色与登录状态' },
     { id: 'notifications', label: '通知发送', icon: Megaphone, description: '定向通知与全站公告' },
     { id: 'system', label: '系统配置', icon: Settings2, description: '注册、充值与服务状态' },
@@ -1163,54 +1163,97 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               <div className="section-heading">
                 <span>
                   <FileText size={18} />
-                  即梦 CLI 文档要点
+                  即梦官方 CLI（{jimengCliDocs.tool}）文档
                 </span>
-                <small>整理自官方 CLI 帮助、安装脚本与随 CLI 分发的 SKILL.md</small>
+                <small>{jimengCliDocs.source}</small>
               </div>
 
-              <div className="jimeng-docs-grid">
-                {jimengCliDocs.map((section) => (
-                  <article className="jimeng-doc-card" key={section.title}>
-                    <span>
-                      <FileText size={16} />
-                      {section.title}
-                    </span>
+              <article className="jimeng-doc-card jimeng-docs-overview">
+                <span>
+                  <FileText size={16} />
+                  概览：{jimengCliDocs.tagline}
+                </span>
+                <div className="jimeng-docs-overview-cols">
+                  <div className="jimeng-cmd-block">
+                    <strong>快速上手</strong>
                     <ul>
-                      {section.points.map((point) => (
-                        <li key={point}>{point}</li>
+                      {jimengCliDocs.quickStart.map((step) => (
+                        <li key={step}>{step}</li>
                       ))}
                     </ul>
-                  </article>
-                ))}
-              </div>
+                  </div>
+                  <div className="jimeng-cmd-block">
+                    <strong>使用提示</strong>
+                    <ul>
+                      {jimengCliDocs.tips.map((tip) => (
+                        <li key={tip}>{tip}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </article>
 
-              <div className="jimeng-model-reference">
-                <div className="agent-run-list-head">
-                  <strong>模型选择参考</strong>
-                  <small>速度、质量和成本为产品侧倾向说明，实际积分消耗以调用明细为准</small>
-                </div>
-                <div className="jimeng-model-table">
-                  <div className="jimeng-model-row jimeng-model-head">
-	                    <span>模型</span>
-	                    <span>速度</span>
-	                    <span>质量</span>
-	                    <span>定价</span>
-	                    <span>扣费规则</span>
-	                  </div>
-                  {jimengModelOptions.map((option) => (
-                    <div className="jimeng-model-row" key={option.value}>
-                      <span>
-                        <strong>{option.label}</strong>
-                        <small>{option.value}</small>
+              {jimengCliDocs.sections.map((section) => (
+                <div className="jimeng-doc-section" key={section.title}>
+                  <div className="agent-run-list-head">
+                    <strong>{section.title}</strong>
+                    <small>共 {section.commands.length} 个命令</small>
+                  </div>
+                  {section.commands.map((command) => (
+                    <article className="jimeng-cmd-card" key={command.name}>
+                      <span className="jimeng-cmd-name">
+                        <FileText size={15} />
+                        <code>
+                          {jimengCliDocs.tool} {command.name}
+                        </code>
                       </span>
-	                      <span>{option.speed}</span>
-	                      <span>{option.quality}</span>
-	                      <span>{option.cost}</span>
-	                      <span>每 5 秒片段 {option.pricePer5} 积分</span>
-	                    </div>
-	                  ))}
+                      <p className="jimeng-cmd-summary">{command.summary}</p>
+                      {command.combinations && command.combinations.length ? (
+                        <div className="jimeng-cmd-block">
+                          <strong>支持的组合</strong>
+                          <ul>
+                            {command.combinations.map((item) => (
+                              <li key={item}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+                      {command.flags && command.flags.length ? (
+                        <div className="jimeng-cmd-block">
+                          <strong>参数</strong>
+                          <div className="jimeng-flag-table">
+                            {command.flags.map((flag) => (
+                              <div className="jimeng-flag-row" key={flag.flag}>
+                                <code>{flag.flag}</code>
+                                <span>{flag.help}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                      {command.notes && command.notes.length ? (
+                        <div className="jimeng-cmd-block">
+                          <strong>说明</strong>
+                          <ul>
+                            {command.notes.map((note) => (
+                              <li key={note}>{note}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+                      {command.examples && command.examples.length ? (
+                        <div className="jimeng-cmd-block">
+                          <strong>示例</strong>
+                          <pre className="jimeng-cmd-examples">
+                            {command.examples.map((example) => `$ ${example}`).join('\n')}
+                          </pre>
+                        </div>
+                      ) : null}
+                    </article>
+                  ))}
                 </div>
-              </div>
+              ))}
+
             </section>
           ) : null}
 
