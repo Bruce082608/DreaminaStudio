@@ -169,6 +169,18 @@
   color: #365d18;
 }
 
+.jimeng-pool-notice.warning {
+  border-color: #d9c48a;
+  background: #fbf5e3;
+  color: #7b5b0d;
+}
+
+.jimeng-account-row .jimeng-pool-notice.warning {
+  margin: 0 0.85rem 0.75rem;
+  padding: 0.55rem 0.65rem;
+  font-size: 0.7rem;
+}
+
 .jimeng-account-rows {
   display: grid;
   gap: 0.72rem;
@@ -293,6 +305,25 @@
   color: #9a372e;
 }
 
+.jimeng-state-pill.official-logged_in {
+  border-color: #a0bd7d;
+  background: #edf6e4;
+  color: #376313;
+}
+
+.jimeng-state-pill.official-authorizing {
+  border-color: #9cbcc4;
+  background: #edf6f7;
+  color: #17677a;
+}
+
+.jimeng-state-pill.official-not_logged_in,
+.jimeng-state-pill.official-expired {
+  border-color: #d9c48a;
+  background: #fbf5e3;
+  color: #7b5b0d;
+}
+
 .jimeng-account-metrics {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -336,10 +367,11 @@
   white-space: nowrap;
 }
 
-.jimeng-account-actions button:first-child {
-  border-color: #83aeb9;
-  background: #e9f4f6;
-  color: #125d70;
+.jimeng-account-actions button:first-child,
+.jimeng-account-actions button.primary {
+  border-color: #78913f;
+  background: #dff2b6;
+  color: #304515;
 }
 
 .jimeng-account-actions button.danger {
@@ -427,6 +459,47 @@
   color: #475569;
   font-size: 0.72rem;
   font-weight: 800;
+}
+
+.jimeng-official-auth {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.85rem;
+  border: 1px solid #9fbec5;
+  border-radius: 0.72rem;
+  background: #ffffff;
+}
+
+.jimeng-official-auth a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.3rem;
+  padding: 0.5rem 0.8rem;
+  border: 1px solid #78913f;
+  border-radius: 0.62rem;
+  background: #dff2b6;
+  color: #304515;
+  font-size: 0.8rem;
+  font-weight: 850;
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.jimeng-official-auth code {
+  padding: 0.35rem 0.55rem;
+  border: 1px dashed #b8bdb3;
+  border-radius: 0.5rem;
+  background: #f8f8f3;
+  color: #1f271f;
+  font-size: 0.76rem;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.jimeng-official-auth small {
+  color: #596159;
+  font-size: 0.7rem;
 }
 
 .jimeng-pool-empty {

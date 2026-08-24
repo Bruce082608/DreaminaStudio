@@ -261,6 +261,19 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     );
   }
 
+  function handleJimengOfficialLogin(accountId, restart = false) {
+    return runJimengPoolAction(
+      `${accountId}:official-login`,
+      () => apiRequest(`/admin/jimeng/accounts/${encodeURIComponent(accountId)}/official-login${restart ? '/restart' : ''}`, {
+        method: 'POST',
+        authToken: auth?.token,
+      }),
+      restart
+        ? '官方授权流程已重新启动，请打开新的授权链接完成授权。'
+        : '官方授权流程已启动，请打开授权链接完成授权。',
+    );
+  }
+
   function handleJimengAccountHealth(accountId) {
     return runJimengPoolAction(
       `${accountId}:health`,
@@ -1152,6 +1165,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               onCreate={handleJimengAccountCreate}
               onHealth={handleJimengAccountHealth}
               onLogin={handleJimengAccountLogin}
+              onOfficialLogin={handleJimengOfficialLogin}
               onRefresh={handleJimengPoolRefresh}
               onToggle={handleJimengAccountToggle}
               pool={jimengPool}
