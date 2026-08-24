@@ -2,6 +2,352 @@ export const singleClipDurationOptions = Array.from({ length: 11 }, (_, index) =
 
 export const ratioOptions = ['16:9', '9:16', '1:1'];
 
+// ------------------------------------------------------------------
+// 官方 dreamina CLI 任务类型与「模型 × 参数」能力矩阵（v1.4.17 / 2026-08-18）。
+// 后端 backend/dreamina_capabilities.py 是同一矩阵的权威实现；此处仅用于
+// 前端选项过滤与提交前的即时校验，后端仍会二次校验。
+// ------------------------------------------------------------------
+
+export const taskTypeOptions = [
+  { value: 'text2video', label: '文生视频', kind: 'video' },
+  { value: 'image2video', label: '图生视频', kind: 'video' },
+  { value: 'multimodal2video', label: '全能参考', kind: 'video' },
+  { value: 'frames2video', label: '首尾帧', kind: 'video' },
+  { value: 'multiframe2video', label: '智能多帧', kind: 'video' },
+  { value: 'text2image', label: '文生图', kind: 'image' },
+  { value: 'image2image', label: '图生图', kind: 'image' },
+  { value: 'image_upscale', label: '图片放大', kind: 'image' },
+];
+
+export const imageRatioOptions = ['21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16'];
+export const videoRatioOptions = ['1:1', '3:4', '16:9', '4:3', '9:16', '21:9'];
+
+export const imageModelOptions = [
+  { value: '3.0', label: 'Seedream 3.0', resolutions: ['1k', '2k'] },
+  { value: '3.1', label: 'Seedream 3.1', resolutions: ['1k', '2k'] },
+  { value: '4.0', label: 'Seedream 4.0', resolutions: ['2k', '4k'] },
+  { value: '4.1', label: 'Seedream 4.1', resolutions: ['2k', '4k'] },
+  { value: '4.5', label: 'Seedream 4.5', resolutions: ['2k', '4k'] },
+  { value: '4.6', label: 'Seedream 4.6', resolutions: ['2k', '4k'] },
+  { value: '4.7', label: 'Seedream 4.7', resolutions: ['2k', '4k'] },
+  { value: '5.0', label: 'Seedream 5.0', resolutions: ['2k', '4k'] },
+  { value: '5.0Pro', label: 'Seedream 5.0 Pro', resolutions: ['1.5k', '2k', '4k'] },
+];
+
+export const imageUpscaleResolutions = ['2k', '4k', '8k'];
+
+// 自定义宽高限制（仅 text2image / image2image；与 --ratio 互斥）。
+export const customSizeLimits = {
+  '1k': { minSide: 512, maxSide: 2016, maxPixels: 1_763_584 },
+  '1.5k': { minSide: 972, maxSide: 2268, maxPixels: 2_359_296 },
+  '2k': { minSide: 768, maxSide: 3072, maxPixels: 4_194_304 },
+  '4k': { minSide: 1536, maxSide: 6240, maxPixels: 16_777_216 },
+};
+
+// 每个视频模型的 video_resolution 与 duration 支持范围。
+export const videoModelSpecs = {
+  'seedance2.5': { resolutions: ['480p', '720p', '1080p'], duration: [4, 30] },
+  'seedance2.0': { resolutions: ['720p'], duration: [4, 15] },
+  'seedance2.0fast': { resolutions: ['720p'], duration: [4, 15] },
+  'seedance2.0_vip': { resolutions: ['720p', '1080p', '4k'], duration: [4, 15] },
+  'seedance2.0fast_vip': { resolutions: ['720p'], duration: [4, 15] },
+  'seedance2.0mini': { resolutions: ['720p'], duration: [4, 15] },
+  'seedance1.0fast': { resolutions: ['720p'], duration: [5, 10] },
+  'seedance1.5pro': { resolutions: ['720p'], duration: [5, 12] },
+};
+
+const SEEDANCE_20_FAMILY = [
+  'seedance2.0fast',
+  'seedance2.0',
+  'seedance2.0_vip',
+  'seedance2.0fast_vip',
+  'seedance2.5',
+  'seedance2.0mini',
+];
+
+export const videoTaskModels = {
+  text2video: SEEDANCE_20_FAMILY,
+  image2video: ['seedance1.0fast', 'seedance1.5pro', ...SEEDANCE_20_FAMILY],
+  frames2video: ['seedance1.5pro', ...SEEDANCE_20_FAMILY],
+  multimodal2video: SEEDANCE_20_FAMILY,
+};
+
+// 全能参考的素材数量与时长限制。
+export const multimodalReferenceLimits = {
+  'seedance2.5': {
+    image: 30, video: 10, audio: 10, total: 50, requiresVisual: false, mediaDuration: [2, 30],
+  },
+  default: {
+    image: 9, video: 3, audio: 3, total: 12, requiresVisual: true, mediaDuration: [2, 15],
+  },
+};
+
+export const multiframeImageRange = [2, 20];
+export const multiframeSegmentDurationRange = [1, 8];
+export const multiframeMinTotalDuration = 2;
+export const multiframeDefaultSegmentDuration = 3;
+export const generateNumRange = [1, 10];
+export const image2imageInputRange = [1, 10];
+
+export const defaultTaskModels = {
+  text2image: '5.0',
+  image2image: '5.0',
+  image_upscale: '',
+  text2video: 'seedance2.0fast',
+  image2video: 'seedance2.0_vip',
+  frames2video: 'seedance2.0_vip',
+  multimodal2video: 'seedance2.0_vip',
+  multiframe2video: '',
+};
+
+// 与 backend/billing.py 保持一致的展示用价格表。
+export const videoResolutionCreditMultipliers = { '480p': 1, '720p': 1, '1080p': 2, '4k': 4 };
+export const videoModelCreditPrices = {
+  'seedance2.5': 130,
+  'seedance2.0': 15,
+  'seedance2.0fast': 10,
+  'seedance2.0_vip': 70,
+  'seedance2.0fast_vip': 45,
+  'seedance2.0mini': 30,
+  'seedance1.0fast': 8,
+  'seedance1.5pro': 12,
+};
+export const imageCreditPricesPerImage = {
+  '3.0': { '1k': 1, '2k': 2 },
+  '3.1': { '1k': 1, '2k': 2 },
+  '4.0': { '2k': 2, '4k': 4 },
+  '4.1': { '2k': 2, '4k': 4 },
+  '4.5': { '2k': 3, '4k': 6 },
+  '4.6': { '2k': 3, '4k': 6 },
+  '4.7': { '2k': 3, '4k': 6 },
+  '5.0': { '2k': 4, '4k': 8 },
+  '5.0Pro': { '1.5k': 6, '2k': 8, '4k': 16 },
+};
+export const imageUpscaleCreditPrices = { '2k': 2, '4k': 6, '8k': 12 };
+export const multiframeCreditPricePer5Seconds = 15;
+
+export function taskMediaKind(taskType) {
+  return ['text2image', 'image2image', 'image_upscale'].includes(taskType) ? 'image' : 'video';
+}
+
+export function getTaskTypeOption(taskType) {
+  return taskTypeOptions.find((option) => option.value === taskType) || taskTypeOptions[0];
+}
+
+export function getTaskModels(taskType) {
+  if (taskType === 'text2image') return imageModelOptions.map((option) => option.value);
+  if (taskType === 'image2image') {
+    return imageModelOptions
+      .filter((option) => !['3.0', '3.1'].includes(option.value))
+      .map((option) => option.value);
+  }
+  return videoTaskModels[taskType] || [];
+}
+
+export function getTaskRatios(taskType) {
+  if (['text2image', 'image2image'].includes(taskType)) return imageRatioOptions;
+  if (['text2video', 'multimodal2video'].includes(taskType)) return videoRatioOptions;
+  // image2video / frames2video / multiframe2video 的画幅由输入图片推断；
+  // image_upscale 不涉及画幅。
+  return [];
+}
+
+export function getTaskResolutions(taskType, model) {
+  const effectiveModel = model || defaultTaskModels[taskType] || '';
+  if (['text2image', 'image2image'].includes(taskType)) {
+    const option = imageModelOptions.find((item) => item.value === effectiveModel);
+    return option ? option.resolutions : [];
+  }
+  if (taskType === 'image_upscale') return imageUpscaleResolutions;
+  if (taskType === 'multiframe2video') return ['720p', '1080p'];
+  const spec = videoModelSpecs[effectiveModel];
+  return spec ? spec.resolutions : [];
+}
+
+export function getTaskDurationRange(taskType, model) {
+  if (!['text2video', 'image2video', 'frames2video', 'multimodal2video'].includes(taskType)) {
+    return null;
+  }
+  const spec = videoModelSpecs[model || defaultTaskModels[taskType]];
+  return spec ? spec.duration : null;
+}
+
+export function getReferenceLimits(taskType, model) {
+  if (taskType === 'multimodal2video') {
+    const limits = multimodalReferenceLimits[model] || multimodalReferenceLimits.default;
+    return { image: [0, limits.image], video: limits.video, audio: limits.audio, ...limits };
+  }
+  if (taskType === 'image2image') return { image: image2imageInputRange, video: 0, audio: 0 };
+  if (['image_upscale', 'image2video'].includes(taskType)) return { image: [1, 1], video: 0, audio: 0 };
+  if (taskType === 'frames2video') return { image: [2, 2], video: 0, audio: 0 };
+  if (taskType === 'multiframe2video') return { image: multiframeImageRange, video: 0, audio: 0 };
+  return { image: [0, 0], video: 0, audio: 0 };
+}
+
+export function taskRequiresPrompt(taskType, imageCount = 0) {
+  if (['text2image', 'image2image', 'text2video', 'image2video'].includes(taskType)) return true;
+  if (taskType === 'multiframe2video') return imageCount === 2;
+  return false;
+}
+
+// 提交前的草稿校验；返回空字符串表示合法，否则返回中文错误信息。
+export function validateGenerationDraft(draft) {
+  const {
+    taskType,
+    prompt = '',
+    model = '',
+    ratio = '',
+    resolution = '',
+    duration = null,
+    generateNum = 1,
+    width = null,
+    height = null,
+    imageCount = 0,
+    videoCount = 0,
+    audioCount = 0,
+    transitionPrompts = [],
+    transitionDurations = [],
+  } = draft;
+
+  if (!taskTypeOptions.some((option) => option.value === taskType)) {
+    return `不支持的任务类型：${taskType || '未指定'}`;
+  }
+  const effectiveModel = model || defaultTaskModels[taskType] || '';
+  const supportedModels = getTaskModels(taskType);
+  if (supportedModels.length > 0 && !supportedModels.includes(effectiveModel)) {
+    return `${getTaskTypeOption(taskType).label}不支持模型 ${effectiveModel || '未指定'}`;
+  }
+
+  const hasCustomSize = width !== null || height !== null;
+  if (hasCustomSize) {
+    if (!['text2image', 'image2image'].includes(taskType)) return '仅文生图 / 图生图支持自定义宽高';
+    if (width === null || height === null) return '自定义宽高必须同时提供宽度与高度';
+    if (ratio) return '自定义宽高与画幅 ratio 不能同时使用';
+    const limits = customSizeLimits[resolution];
+    if (!limits) return `分辨率 ${resolution || '未指定'} 不支持自定义宽高`;
+    if (width < limits.minSide || width > limits.maxSide || height < limits.minSide || height > limits.maxSide) {
+      return `${resolution} 分辨率的宽高必须在 ${limits.minSide}-${limits.maxSide} 像素之间`;
+    }
+    if (width * height > limits.maxPixels) {
+      return `${resolution} 分辨率的总像素不能超过 ${limits.maxPixels}`;
+    }
+  } else {
+    const allowedRatios = getTaskRatios(taskType);
+    if (ratio && allowedRatios.length > 0 && !allowedRatios.includes(ratio)) {
+      return `${getTaskTypeOption(taskType).label}不支持画幅 ${ratio}`;
+    }
+  }
+
+  if (!resolution) return '请先选择生成分辨率';
+  const allowedResolutions = getTaskResolutions(taskType, effectiveModel);
+  if (!allowedResolutions.includes(resolution)) {
+    return `${getTaskTypeOption(taskType).label}${effectiveModel ? `模型 ${effectiveModel} ` : ''}不支持分辨率 ${resolution}`;
+  }
+
+  if (['text2image', 'image2image'].includes(taskType)) {
+    const [minNum, maxNum] = generateNumRange;
+    if (generateNum < minNum || generateNum > maxNum) return '生成张数必须在 1-10 之间';
+  } else if (Number(generateNum) !== 1) {
+    return '该任务类型不支持一次生成多个结果';
+  }
+
+  const limits = getReferenceLimits(taskType, effectiveModel);
+  if (taskType === 'multimodal2video') {
+    if (imageCount > limits.image[1]) return `全能参考最多上传 ${limits.image[1]} 张图片`;
+    if (videoCount > limits.video) return `全能参考最多上传 ${limits.video} 个视频`;
+    if (audioCount > limits.audio) return `全能参考最多上传 ${limits.audio} 个音频`;
+    const total = imageCount + videoCount + audioCount;
+    if (total > limits.total) return `全能参考素材总数不能超过 ${limits.total} 个`;
+    if (total === 0) return '全能参考至少需要上传一个参考素材';
+    if (limits.requiresVisual && imageCount + videoCount === 0) {
+      return '当前模型的全能参考至少需要一张图片或一个视频';
+    }
+  } else {
+    if (videoCount > 0 || audioCount > 0) return '该任务类型不支持上传视频或音频素材';
+    const [minImages, maxImages] = limits.image;
+    if (imageCount < minImages) {
+      if (taskType === 'frames2video') return '首尾帧任务需要上传首帧与尾帧两张图片';
+      if (taskType === 'multiframe2video') return '智能多帧至少需要上传 2 张图片';
+      return '请先上传该任务需要的输入图片';
+    }
+    if (imageCount > maxImages) {
+      if (maxImages === 0) return '该任务类型不支持上传图片素材';
+      return `该任务最多上传 ${maxImages} 张图片`;
+    }
+  }
+
+  if (taskType === 'multiframe2video') {
+    const segmentCount = imageCount - 1;
+    const durations = transitionDurations.length > 0
+      ? transitionDurations
+      : Array.from({ length: segmentCount }, () => multiframeDefaultSegmentDuration);
+    if (!(imageCount === 2 && durations.length === 1) && durations.length !== segmentCount) {
+      return `${imageCount} 张图片需要提供 ${segmentCount} 段转场时长`;
+    }
+    const [minSeg, maxSeg] = multiframeSegmentDurationRange;
+    if (durations.some((value) => !(Number(value) >= minSeg && Number(value) <= maxSeg))) {
+      return '每段转场时长必须在 1-8 秒之间';
+    }
+    const totalDuration = durations.reduce((sum, value) => sum + Number(value), 0);
+    if (totalDuration < multiframeMinTotalDuration) return '智能多帧总时长必须不少于 2 秒';
+    if (imageCount === 2) {
+      if (!prompt.trim()) return '两张图片的智能多帧需要填写提示词';
+    } else {
+      const prompts = transitionPrompts.map((value) => String(value || '').trim());
+      if (prompts.length !== segmentCount || prompts.some((value) => !value)) {
+        return `${imageCount} 张图片需要提供 ${segmentCount} 条转场提示词`;
+      }
+    }
+  } else {
+    const durationRange = getTaskDurationRange(taskType, effectiveModel);
+    if (durationRange) {
+      const effectiveDuration = duration === null ? 5 : Number(duration);
+      if (effectiveDuration < durationRange[0] || effectiveDuration > durationRange[1]) {
+        return `模型 ${effectiveModel} 的视频时长必须在 ${durationRange[0]}-${durationRange[1]} 秒之间`;
+      }
+    }
+  }
+
+  if (taskRequiresPrompt(taskType, imageCount) && !prompt.trim()) {
+    return '请先填写生成提示词';
+  }
+  return '';
+}
+
+// 与 backend/billing.py 一致的任务级积分预估。
+export function calculateTaskCreditCost(draft) {
+  const {
+    taskType,
+    model = '',
+    resolution = '',
+    duration = 5,
+    generateNum = 1,
+    imageCount = 0,
+    transitionDurations = [],
+  } = draft;
+  const effectiveModel = model || defaultTaskModels[taskType] || '';
+  if (['text2image', 'image2image'].includes(taskType)) {
+    const prices = imageCreditPricesPerImage[effectiveModel] || {};
+    const perImage = prices[resolution] ?? 0;
+    return perImage * Math.max(Number(generateNum) || 1, 1);
+  }
+  if (taskType === 'image_upscale') {
+    return imageUpscaleCreditPrices[resolution] ?? 0;
+  }
+  const multiplier = videoResolutionCreditMultipliers[resolution || '720p'] || 1;
+  if (taskType === 'multiframe2video') {
+    const segmentCount = Math.max(Number(imageCount) - 1, 1);
+    const totalDuration = transitionDurations.length > 0
+      ? transitionDurations.reduce((sum, value) => sum + Number(value || 0), 0)
+      : segmentCount * multiframeDefaultSegmentDuration;
+    const blocks = Math.max(Math.ceil(totalDuration / 5), 1);
+    return blocks * multiframeCreditPricePer5Seconds * multiplier;
+  }
+  const pricePer5 = videoModelCreditPrices[effectiveModel] ?? 0;
+  const blocks = Math.max(Math.ceil(Number(duration || 0) / 5), 1);
+  return blocks * pricePer5 * multiplier;
+}
+
 export const jimengModelOptions = [
   {
     value: 'seedance2.0fast',
