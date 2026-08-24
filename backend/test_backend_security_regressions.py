@@ -171,6 +171,43 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertIn("参考素材必须是有效的图片", uploaded.json()["detail"])
         self.assertEqual(main.uploaded_references, {})
 
+    def test_reference_upload_accepts_video_and_audio_by_magic_bytes(self):
+        owner = self.add_user(
+            user_id="reference-media-owner",
+            email="reference-media-owner@example.com",
+        )
+        mp4_bytes = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 24
+        mp3_bytes = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 24
+
+        video_upload = self.client.post(
+            "/agent/uploads",
+            headers=self.auth_headers(owner.email),
+            files={"image": ("clip.bin", mp4_bytes, "application/octet-stream")},
+        )
+        audio_upload = self.client.post(
+            "/agent/uploads",
+            headers=self.auth_headers(owner.email),
+            files={"image": ("voice.bin", mp3_bytes, "application/octet-stream")},
+        )
+
+        self.assertEqual(video_upload.status_code, 200, video_upload.text)
+        self.assertEqual(video_upload.json()["mediaType"], "video")
+        self.assertEqual(audio_upload.status_code, 200, audio_upload.text)
+        self.assertEqual(audio_upload.json()["mediaType"], "audio")
+        video_reference = main.uploaded_references[video_upload.json()["id"]]
+        audio_reference = main.uploaded_references[audio_upload.json()["id"]]
+        self.assertEqual(Path(video_reference.path).suffix, ".mp4")
+        self.assertEqual(video_reference.mediaType, "video")
+        self.assertEqual(Path(audio_reference.path).suffix, ".mp3")
+        self.assertEqual(audio_reference.mediaType, "audio")
+
+        downloaded = self.client.get(
+            f"/agent/uploads/{video_upload.json()['id']}",
+            headers=self.auth_headers(owner.email),
+        )
+        self.assertEqual(downloaded.status_code, 200, downloaded.text)
+        self.assertEqual(downloaded.headers["content-type"], "video/mp4")
+
     def test_disabled_self_service_recharge_requires_single_admin_approval(self):
         user = self.add_user(
             user_id="user-recharge",

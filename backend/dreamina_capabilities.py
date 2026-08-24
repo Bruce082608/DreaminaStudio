@@ -392,16 +392,12 @@ def validate_generation_request_params(request: GenerationRequest) -> Generation
         model = ""
 
     ratio = (request.ratio or "").strip()
-    if task_type in RATIO_INFERRED_TASKS:
+    if task_type in RATIO_INFERRED_TASKS or task_type == "image_upscale":
         # Official CLI infers ratio from the input image; never pass --ratio.
-        ratio = ""
-    elif request.width is not None or request.height is not None:
         ratio = ""
     else:
         allowed_ratios = task_ratios(task_type)
-        if task_type == "image_upscale":
-            ratio = ""
-        elif ratio and ratio not in allowed_ratios:
+        if ratio and ratio not in allowed_ratios:
             raise CapabilityError(f"{TASK_TYPE_LABELS[task_type]}不支持画幅 {ratio}")
 
     resolution = (request.resolution or "").strip()
@@ -409,8 +405,12 @@ def validate_generation_request_params(request: GenerationRequest) -> Generation
         raise CapabilityError("必须显式选择生成分辨率")
     allowed_resolutions = task_resolutions(task_type, model)
     if resolution not in allowed_resolutions:
+        if model:
+            raise CapabilityError(
+                f"{TASK_TYPE_LABELS[task_type]}模型 {model} 不支持分辨率 {resolution}"
+            )
         raise CapabilityError(
-            f"{TASK_TYPE_LABELS[task_type]}模型 {model or '默认'} 不支持分辨率 {resolution}"
+            f"{TASK_TYPE_LABELS[task_type]}不支持分辨率 {resolution}"
         )
 
     generate_num = int(request.generate_num or 1)

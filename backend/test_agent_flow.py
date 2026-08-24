@@ -207,6 +207,201 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(refunds), 1)
 
+    def add_reference(self, reference_id, name, media_type="image"):
+        reference = main.UploadedReference(
+            id=reference_id,
+            userId=self.user.id,
+            name=name,
+            path=str(self.data_dir / name),
+            mediaType=media_type,
+        )
+        Path(reference.path).write_bytes(b"reference")
+        main.uploaded_references[reference.id] = reference
+        return reference
+
+    async def create_run(self, payload, key):
+        async def accept(tasks, before_enqueue=None):
+            if before_enqueue:
+                before_enqueue()
+            return len(tasks)
+
+        with patch.object(self.scheduler, "submit_many", AsyncMock(side_effect=accept)):
+            return await main.create_agent_run(payload, self.user, key)
+
+    async def assert_creation_rejected(self, payload, message_fragment):
+        with self.assertRaises(HTTPException) as caught:
+            await self.create_run(payload, f"reject-{message_fragment[:8]}")
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn(message_fragment, str(caught.exception.detail))
+
+    async def test_image2image_without_input_images_is_rejected(self):
+        await self.assert_creation_rejected(
+            self.payload(
+                taskType="image2image",
+                idea="把照片变成油画",
+                jimengModel="5.0",
+                ratio="1:1",
+                resolution="2k",
+            ),
+            "缺少必需的输入图片",
+        )
+
+    async def test_width_without_height_is_rejected(self):
+        await self.assert_creation_rejected(
+            self.payload(
+                taskType="text2image",
+                idea="星空",
+                jimengModel="5.0",
+                ratio="",
+                resolution="2k",
+                width=1024,
+            ),
+            "必须同时提供",
+        )
+
+    async def test_ratio_with_custom_size_is_rejected(self):
+        await self.assert_creation_rejected(
+            self.payload(
+                taskType="text2image",
+                idea="星空",
+                jimengModel="5.0",
+                ratio="1:1",
+                resolution="2k",
+                width=1024,
+                height=1024,
+            ),
+            "不能同时使用",
+        )
+
+    async def test_multimodal_reference_count_over_limit_is_rejected(self):
+        references = [
+            self.add_reference(f"ref-multi-{index}", f"multi-{index}.png")
+            for index in range(10)
+        ]
+        await self.assert_creation_rejected(
+            self.payload(
+                taskType="multimodal2video",
+                idea="多素材",
+                jimengModel="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                imageIds=[reference.id for reference in references],
+                imageNames=[reference.name for reference in references],
+                imageRoles=[f"角色{index}" for index in range(10)],
+            ),
+            "最多上传 9 张图片",
+        )
+
+    async def test_video_reference_cannot_be_used_as_image(self):
+        reference = self.add_reference("ref-video-1", "clip.mp4", media_type="video")
+        await self.assert_creation_rejected(
+            self.payload(
+                taskType="image2video",
+                idea="让画面动起来",
+                jimengModel="seedance2.0fast",
+                resolution="720p",
+                imageIds=[reference.id],
+                imageNames=[reference.name],
+            ),
+            "不是图片文件",
+        )
+
+    async def test_text2image_run_charges_per_image_price(self):
+        created = await self.create_run(
+            self.payload(
+                taskType="text2image",
+                idea="星空下的城市",
+                jimengModel="5.0",
+                ratio="1:1",
+                resolution="2k",
+                generateNum=2,
+            ),
+            "image-run-1",
+        )
+
+        self.assertEqual(created.taskType, "text2image")
+        self.assertEqual(created.mediaType, "image")
+        self.assertEqual(created.resolution, "2k")
+        self.assertEqual(created.generateNum, 2)
+        # 5.0 at 2k costs 4 credits per image.
+        self.assertEqual(created.creditCost, 8)
+        self.assertEqual(
+            main.get_state_store().get_user(user_id=self.user.id)["creditBalance"],
+            192,
+        )
+
+    async def test_image_upscale_run_needs_no_prompt_and_charges(self):
+        reference = self.add_reference("ref-upscale-1", "photo.png")
+        created = await self.create_run(
+            self.payload(
+                taskType="image_upscale",
+                idea="",
+                jimengModel="",
+                ratio="",
+                resolution="4k",
+                imageIds=[reference.id],
+                imageNames=[reference.name],
+            ),
+            "upscale-run-1",
+        )
+
+        self.assertEqual(created.taskType, "image_upscale")
+        self.assertEqual(created.creditCost, 6)
+        self.assertEqual(created.jimengModel, "")
+
+    async def test_seedance25_video_supports_30_seconds_and_resolution_multiplier(self):
+        created = await self.create_run(
+            self.payload(
+                taskType="text2video",
+                idea="城市夜景延时",
+                jimengModel="seedance2.5",
+                ratio="16:9",
+                resolution="480p",
+                duration=4,
+            ),
+            "video25-run-1",
+        )
+        self.assertEqual(created.creditCost, 130)
+        self.assertEqual(created.duration, 4)
+
+        await self.assert_creation_rejected(
+            self.payload(
+                taskType="text2video",
+                idea="超长时长",
+                jimengModel="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                duration=30,
+            ),
+            "4-15 秒",
+        )
+
+    async def test_multiframe_run_normalizes_transitions_and_charges_total_duration(self):
+        references = [
+            self.add_reference(f"ref-frame-{index}", f"frame-{index}.png")
+            for index in range(3)
+        ]
+        created = await self.create_run(
+            self.payload(
+                taskType="multiframe2video",
+                idea="",
+                jimengModel="",
+                ratio="",
+                resolution="720p",
+                imageIds=[reference.id for reference in references],
+                imageNames=[reference.name for reference in references],
+                transitionPrompts=["推近镜头", "拉远镜头"],
+                transitionDurations=[2.0, 4.0],
+            ),
+            "multiframe-run-1",
+        )
+
+        self.assertEqual(created.taskType, "multiframe2video")
+        self.assertEqual(created.transitionDurations, [2.0, 4.0])
+        self.assertEqual(created.duration, 6)
+        # 6 seconds => two 5-second blocks at the multiframe base price.
+        self.assertEqual(created.creditCost, 30)
+
     def test_legacy_non_single_records_are_not_loaded_or_returned(self):
         main.get_state_store().upsert_agent_run({
             "id": "legacy-long",
