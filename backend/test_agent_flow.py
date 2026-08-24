@@ -47,6 +47,14 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         )
         self.scheduler_patch = patch.object(agent_service, "generation_scheduler", self.scheduler)
         self.scheduler_patch.start()
+        # These tests exercise billing/idempotency, not CLI pool readiness;
+        # the submission gate is covered by dedicated tests.
+        self.pool_gate_patch = patch.object(
+            agent_service,
+            "assert_account_pool_supports_task_type",
+            lambda task_type: None,
+        )
+        self.pool_gate_patch.start()
         self.user = main.UserRecord(
             id="single-user",
             name="单片用户",
@@ -60,6 +68,7 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.scheduler.stop()
         self.scheduler_patch.stop()
+        self.pool_gate_patch.stop()
         for item in reversed(self.patches):
             item.stop()
         app_config._state_store_cache = None

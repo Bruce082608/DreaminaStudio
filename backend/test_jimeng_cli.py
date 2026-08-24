@@ -15,6 +15,23 @@ from backend.dreamina_capabilities import (
 )
 
 
+def write_official_token(home_dir: Path, *, logged_in: bool) -> Path:
+    """Create an official CLI token file inside one isolated HOME."""
+    credentials = home_dir / ".local" / "share" / "dreamina" / "byted_cli_user_token.json"
+    credentials.parent.mkdir(parents=True, exist_ok=True)
+    if logged_in:
+        credentials.write_text(
+            '{"access_token":"valid-token","token_expires_at":"2999-01-01T00:00:00Z"}',
+            encoding="utf-8",
+        )
+    else:
+        credentials.write_text(
+            '{"device_code":"pending-device-flow","user_code":"ABCD"}',
+            encoding="utf-8",
+        )
+    return credentials
+
+
 class FakeCliProcess:
     def __init__(self, returncode=0, stdout=b"", stderr=b""):
         self.returncode = returncode
@@ -661,9 +678,10 @@ CLI output
 
     async def test_cli_status_requires_persisted_official_credentials(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            data_home = Path(temp_dir) / "data-home"
+            home_dir = Path(temp_dir) / "cli-home"
+            home_dir.mkdir()
             with (
-                patch.dict(os.environ, {"XDG_DATA_HOME": str(data_home)}, clear=False),
+                patch.dict(os.environ, {"HOME": str(home_dir)}, clear=False),
                 patch.object(jimeng_cli, "resolve_dreamina_command", return_value=["dreamina"]),
                 patch.object(jimeng_cli, "resolve_legacy_cli_command", return_value=None),
             ):
@@ -671,13 +689,28 @@ CLI output
                     jimeng_cli.cli_public_status()["officialCredentialsConfigured"]
                 )
 
-                credentials_file = data_home / "dreamina" / "byted_cli_user_token.json"
-                credentials_file.parent.mkdir(parents=True)
-                credentials_file.write_text('{"configured":true}', encoding="utf-8")
-
-                self.assertTrue(
-                    jimeng_cli.cli_public_status()["officialCredentialsConfigured"]
+                # The official CLI persists to $HOME/.local/share/dreamina and
+                # writes the device-flow material there before authorization
+                # completes: that pending file must NOT count as configured.
+                credentials_file = (
+                    home_dir / ".local" / "share" / "dreamina" / "byted_cli_user_token.json"
                 )
+                credentials_file.parent.mkdir(parents=True)
+                credentials_file.write_text(
+                    '{"device_code":"pending-device-flow","user_code":"ABCD"}',
+                    encoding="utf-8",
+                )
+                pending_status = jimeng_cli.cli_public_status()
+                self.assertFalse(pending_status["officialCredentialsConfigured"])
+                self.assertEqual(pending_status["officialLoginState"], "authorizing")
+
+                credentials_file.write_text(
+                    '{"access_token":"valid-token","token_expires_at":"2999-01-01T00:00:00Z"}',
+                    encoding="utf-8",
+                )
+                ready_status = jimeng_cli.cli_public_status()
+                self.assertTrue(ready_status["officialCredentialsConfigured"])
+                self.assertEqual(ready_status["officialLoginState"], "logged_in")
 
     async def test_cli_process_uses_configured_writable_working_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1498,6 +1531,185 @@ class DreaminaImageResultTest(unittest.IsolatedAsyncioTestCase):
                 )
 
         self.assertIn("官方 dreamina CLI", str(raised.exception))
+
+    async def test_legacy_backend_account_with_official_login_runs_image_task_officially(self):
+        """The production bug: a legacy-backend pool account must not block
+        image tasks when the official CLI is installed and authorized."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home_dir = Path(temp_dir) / "account-home"
+            write_official_token(home_dir, logged_in=True)
+            output_dir = Path(temp_dir) / "scene"
+            downloaded = output_dir / "img.png"
+
+            async def fake_run(command, **_kwargs):
+                if "query_result" in command:
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    downloaded.write_bytes(b"png")
+                    return {
+                        "submit_id": "official-1",
+                        "gen_status": "success",
+                        "downloaded_files": [str(downloaded)],
+                    }
+                return {"submit_id": "official-1", "gen_status": "querying"}
+
+            runner = AsyncMock(side_effect=fake_run)
+            with (
+                patch.object(jimeng_cli, "run_cli_json", runner),
+                patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+                patch.object(
+                    jimeng_cli,
+                    "resolve_dreamina_command",
+                    return_value=["/usr/local/bin/dreamina"],
+                ),
+            ):
+                result = await jimeng_cli.generate_media(
+                    task_type="text2image",
+                    prompt="星空",
+                    model="5.0",
+                    ratio="1:1",
+                    resolution="2k",
+                    output_dir=output_dir,
+                    public_root=Path(temp_dir),
+                    public_url_prefix="/api/outputs",
+                    cli_backend="legacy",
+                    command_override=["node", "/legacy/jimeng-cli/index.js"],
+                    env_overrides={"HOME": str(home_dir)},
+                )
+
+            submit_command = runner.await_args_list[0].args[0]
+            # The official binary must be used; the account's legacy npm CLI
+            # command must never leak into the official invocation.
+            self.assertEqual(submit_command[0], "/usr/local/bin/dreamina")
+            self.assertIn("text2image", submit_command)
+            self.assertEqual(result.media_type, "image")
+
+    async def test_image_task_without_official_login_reports_missing_authorization(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home_dir = Path(temp_dir) / "account-home"
+            home_dir.mkdir(parents=True)
+            runner = AsyncMock()
+            with (
+                patch.object(jimeng_cli, "run_cli_json", runner),
+                patch.object(
+                    jimeng_cli,
+                    "resolve_dreamina_command",
+                    return_value=["/usr/local/bin/dreamina"],
+                ),
+            ):
+                with self.assertRaises(jimeng_cli.JimengCliOfficialLoginRequired) as raised:
+                    await jimeng_cli.generate_media(
+                        task_type="text2image",
+                        prompt="星空",
+                        model="5.0",
+                        ratio="1:1",
+                        resolution="2k",
+                        output_dir=Path(temp_dir) / "scene",
+                        cli_backend="auto",
+                        env_overrides={"HOME": str(home_dir)},
+                    )
+
+        self.assertEqual(runner.await_count, 0)
+        self.assertIn("尚未完成官方 CLI 授权登录", str(raised.exception))
+
+    async def test_image_task_with_pending_authorization_reports_pending(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home_dir = Path(temp_dir) / "account-home"
+            write_official_token(home_dir, logged_in=False)
+            with patch.object(
+                jimeng_cli,
+                "resolve_dreamina_command",
+                return_value=["/usr/local/bin/dreamina"],
+            ):
+                with self.assertRaises(jimeng_cli.JimengCliOfficialLoginRequired) as raised:
+                    await jimeng_cli.generate_media(
+                        task_type="text2image",
+                        prompt="星空",
+                        model="5.0",
+                        ratio="1:1",
+                        resolution="2k",
+                        output_dir=Path(temp_dir) / "scene",
+                        env_overrides={"HOME": str(home_dir)},
+                    )
+
+        self.assertIn("授权尚未完成", str(raised.exception))
+
+    async def test_image_task_without_official_binary_reports_missing_binary(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(jimeng_cli, "resolve_dreamina_command", return_value=None):
+                with self.assertRaises(jimeng_cli.JimengCliError) as raised:
+                    await jimeng_cli.generate_media(
+                        task_type="text2image",
+                        prompt="星空",
+                        model="5.0",
+                        ratio="1:1",
+                        resolution="2k",
+                        output_dir=Path(temp_dir) / "scene",
+                        env_overrides={"HOME": temp_dir},
+                    )
+
+        self.assertIn("未安装官方 dreamina CLI", str(raised.exception))
+
+    def test_video_backend_selection_is_credential_aware_and_home_isolated(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            official_home = Path(temp_dir) / "official-home"
+            write_official_token(official_home, logged_in=True)
+            legacy_home = Path(temp_dir) / "legacy-home"
+            token_pool = legacy_home / ".jimeng" / "token-pool.json"
+            token_pool.parent.mkdir(parents=True)
+            token_pool.write_text('{"tokens": [{"enabled": true}]}', encoding="utf-8")
+
+            with (
+                patch.object(
+                    jimeng_cli,
+                    "resolve_dreamina_command",
+                    return_value=["/usr/local/bin/dreamina"],
+                ),
+                patch.object(
+                    jimeng_cli,
+                    "resolve_legacy_cli_command",
+                    return_value=["node", "/legacy/index.js"],
+                ),
+            ):
+                # Official login in the account HOME wins.
+                self.assertEqual(
+                    jimeng_cli.resolve_effective_backend(
+                        task_type="text2video",
+                        env_overrides={"HOME": str(official_home)},
+                    ),
+                    "dreamina",
+                )
+                # No official login but a legacy token pool: legacy fallback,
+                # so already-logged-in legacy video accounts keep working.
+                self.assertEqual(
+                    jimeng_cli.resolve_effective_backend(
+                        task_type="text2video",
+                        env_overrides={
+                            "HOME": str(legacy_home),
+                            "TOKEN_POOL_FILE": str(token_pool),
+                        },
+                    ),
+                    "legacy",
+                )
+                # Image tasks are official-only even for the legacy HOME.
+                with self.assertRaises(jimeng_cli.JimengCliOfficialLoginRequired):
+                    jimeng_cli.resolve_effective_backend(
+                        task_type="text2image",
+                        env_overrides={
+                            "HOME": str(legacy_home),
+                            "TOKEN_POOL_FILE": str(token_pool),
+                        },
+                    )
+
+    async def test_run_cli_json_maps_login_loss_to_actionable_error(self):
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write('未检测到有效登录态，请先执行 dreamina login\\n'); sys.exit(1)",
+        ]
+        with self.assertRaises(jimeng_cli.JimengCliOfficialLoginRequired) as raised:
+            await jimeng_cli.run_cli_json(command, timeout_seconds=15)
+
+        self.assertIn("官方 dreamina CLI 登录已失效或未完成", str(raised.exception))
 
     async def test_image_editing_inputs_are_never_lossy_optimized(self):
         with tempfile.TemporaryDirectory() as temp_dir:

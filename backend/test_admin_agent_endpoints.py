@@ -8,11 +8,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import app_config, main
+from backend import agent_service, app_config, main
+from backend.jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
+from backend.state_store import RecordNotFoundError
 
 
 class AdminAgentEndpointsTest(unittest.TestCase):
@@ -92,6 +95,108 @@ class AdminAgentEndpointsTest(unittest.TestCase):
                 path, headers=self.headers_for(self.member.email)
             )
             self.assertEqual(response.status_code, 403, path)
+
+    def test_official_login_endpoint_starts_device_flow_with_admin_actor(self):
+        start = AsyncMock(return_value={})
+        with patch.object(agent_service.jimeng_account_pool, "start_official_login", start):
+            response = self.client.post(
+                "/admin/jimeng/accounts/pool-account-1/official-login",
+                headers=self.headers_for(self.admin.email),
+            )
+
+        self.assertEqual(response.status_code, 202, response.text)
+        start.assert_awaited_once_with("pool-account-1", actor=self.admin.email)
+        body = response.json()
+        self.assertIn("summary", body)
+        self.assertIn("officialReady", body["summary"])
+
+    def test_official_login_restart_endpoint_forces_fresh_authorization(self):
+        start = AsyncMock(return_value={})
+        with patch.object(agent_service.jimeng_account_pool, "start_official_login", start):
+            response = self.client.post(
+                "/admin/jimeng/accounts/pool-account-1/official-login/restart",
+                headers=self.headers_for(self.admin.email),
+            )
+
+        self.assertEqual(response.status_code, 202, response.text)
+        start.assert_awaited_once_with(
+            "pool-account-1", actor=self.admin.email, restart=True
+        )
+
+    def test_official_login_endpoint_maps_pool_errors_to_http_statuses(self):
+        cases = [
+            (RecordNotFoundError("账号不存在"), 404),
+            (JimengLoginAlreadyRunning("授权已在进行中"), 409),
+            (JimengAccountPoolError("未找到官方 dreamina CLI"), 400),
+        ]
+        for error, expected_status in cases:
+            with patch.object(
+                agent_service.jimeng_account_pool,
+                "start_official_login",
+                AsyncMock(side_effect=error),
+            ):
+                response = self.client.post(
+                    "/admin/jimeng/accounts/pool-account-1/official-login",
+                    headers=self.headers_for(self.admin.email),
+                )
+            self.assertEqual(response.status_code, expected_status, response.text)
+
+    def test_official_login_endpoints_require_admin(self):
+        for path in (
+            "/admin/jimeng/accounts/pool-account-1/official-login",
+            "/admin/jimeng/accounts/pool-account-1/official-login/restart",
+        ):
+            response = self.client.post(path, headers=self.headers_for(self.member.email))
+            self.assertEqual(response.status_code, 403, path)
+
+    def test_readiness_reports_official_cli_capabilities(self):
+        response = self.client.get("/health/ready")
+        capabilities = response.json()["capabilities"]
+        self.assertIn("officialCliReadyAccounts", capabilities)
+        self.assertIn("officialCliAvailable", capabilities)
+        self.assertIsInstance(capabilities["officialCliReadyAccounts"], int)
+
+    def test_submission_gate_blocks_official_tasks_until_an_account_is_authorized(self):
+        status_available = {
+            "available": True,
+            "officialCliAvailable": True,
+            "officialCredentialsConfigured": False,
+        }
+        with (
+            patch.object(agent_service, "cli_public_status", return_value=status_available),
+            patch.object(
+                agent_service.jimeng_account_pool,
+                "has_account_for_task",
+                return_value=False,
+            ),
+        ):
+            with self.assertRaises(HTTPException) as no_account:
+                agent_service.assert_account_pool_supports_task_type("text2image")
+            # Legacy-compatible video tasks are never blocked by this gate.
+            agent_service.assert_account_pool_supports_task_type("text2video")
+
+        self.assertEqual(no_account.exception.status_code, 503)
+        self.assertIn("官方 CLI 授权", no_account.exception.detail)
+
+        with patch.object(
+            agent_service,
+            "cli_public_status",
+            return_value={**status_available, "officialCliAvailable": False},
+        ):
+            with self.assertRaises(HTTPException) as no_binary:
+                agent_service.assert_account_pool_supports_task_type("text2image")
+        self.assertEqual(no_binary.exception.status_code, 503)
+        self.assertIn("未安装官方 dreamina CLI", no_binary.exception.detail)
+
+        with (
+            patch.object(agent_service, "cli_public_status", return_value=status_available),
+            patch.object(
+                agent_service.jimeng_account_pool,
+                "has_account_for_task",
+                return_value=True,
+            ),
+        ):
+            agent_service.assert_account_pool_supports_task_type("text2image")
 
 
 if __name__ == "__main__":
