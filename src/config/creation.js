@@ -2,6 +2,372 @@ export const singleClipDurationOptions = Array.from({ length: 11 }, (_, index) =
 
 export const ratioOptions = ['16:9', '9:16', '1:1'];
 
+// ------------------------------------------------------------------
+// 官方 dreamina CLI 任务类型与「模型 × 参数」能力矩阵（v1.4.17 / 2026-08-18）。
+// 后端 backend/dreamina_capabilities.py 是同一矩阵的权威实现；此处仅用于
+// 前端选项过滤与提交前的即时校验，后端仍会二次校验。
+// ------------------------------------------------------------------
+
+export const taskTypeOptions = [
+  { value: 'text2video', label: '文生视频', kind: 'video' },
+  { value: 'image2video', label: '图生视频', kind: 'video' },
+  { value: 'multimodal2video', label: '全能参考', kind: 'video' },
+  { value: 'frames2video', label: '首尾帧', kind: 'video' },
+  { value: 'multiframe2video', label: '智能多帧', kind: 'video' },
+  { value: 'text2image', label: '文生图', kind: 'image' },
+  { value: 'image2image', label: '图生图', kind: 'image' },
+  { value: 'image_upscale', label: '图片放大', kind: 'image' },
+];
+
+export const imageRatioOptions = ['21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16'];
+export const videoRatioOptions = ['1:1', '3:4', '16:9', '4:3', '9:16', '21:9'];
+
+export const imageModelOptions = [
+  { value: '3.0', label: 'Seedream 3.0', resolutions: ['1k', '2k'] },
+  { value: '3.1', label: 'Seedream 3.1', resolutions: ['1k', '2k'] },
+  { value: '4.0', label: 'Seedream 4.0', resolutions: ['2k', '4k'] },
+  { value: '4.1', label: 'Seedream 4.1', resolutions: ['2k', '4k'] },
+  { value: '4.5', label: 'Seedream 4.5', resolutions: ['2k', '4k'] },
+  { value: '4.6', label: 'Seedream 4.6', resolutions: ['2k', '4k'] },
+  { value: '4.7', label: 'Seedream 4.7', resolutions: ['2k', '4k'] },
+  { value: '5.0', label: 'Seedream 5.0', resolutions: ['2k', '4k'] },
+  { value: '5.0Pro', label: 'Seedream 5.0 Pro', resolutions: ['1.5k', '2k', '4k'] },
+];
+
+export const imageUpscaleResolutions = ['2k', '4k', '8k'];
+
+// 自定义宽高限制（仅 text2image / image2image；与 --ratio 互斥）。
+export const customSizeLimits = {
+  '1k': { minSide: 512, maxSide: 2016, maxPixels: 1_763_584 },
+  '1.5k': { minSide: 972, maxSide: 2268, maxPixels: 2_359_296 },
+  '2k': { minSide: 768, maxSide: 3072, maxPixels: 4_194_304 },
+  '4k': { minSide: 1536, maxSide: 6240, maxPixels: 16_777_216 },
+};
+
+// 每个视频模型的 video_resolution 与 duration 支持范围。
+export const videoModelSpecs = {
+  'seedance2.5': { resolutions: ['480p', '720p', '1080p'], duration: [4, 30] },
+  'seedance2.0': { resolutions: ['720p'], duration: [4, 15] },
+  'seedance2.0fast': { resolutions: ['720p'], duration: [4, 15] },
+  'seedance2.0_vip': { resolutions: ['720p', '1080p', '4k'], duration: [4, 15] },
+  'seedance2.0fast_vip': { resolutions: ['720p'], duration: [4, 15] },
+  'seedance2.0mini': { resolutions: ['720p'], duration: [4, 15] },
+  'seedance1.0fast': { resolutions: ['720p'], duration: [5, 10] },
+  'seedance1.5pro': { resolutions: ['720p'], duration: [5, 12] },
+};
+
+const SEEDANCE_20_FAMILY = [
+  'seedance2.0fast',
+  'seedance2.0',
+  'seedance2.0_vip',
+  'seedance2.0fast_vip',
+  'seedance2.5',
+  'seedance2.0mini',
+];
+
+export const videoTaskModels = {
+  text2video: SEEDANCE_20_FAMILY,
+  image2video: ['seedance1.0fast', 'seedance1.5pro', ...SEEDANCE_20_FAMILY],
+  frames2video: ['seedance1.5pro', ...SEEDANCE_20_FAMILY],
+  multimodal2video: SEEDANCE_20_FAMILY,
+};
+
+// 全能参考的素材数量与时长限制。
+export const multimodalReferenceLimits = {
+  'seedance2.5': {
+    image: 30, video: 10, audio: 10, total: 50, requiresVisual: false, mediaDuration: [2, 30],
+  },
+  default: {
+    image: 9, video: 3, audio: 3, total: 12, requiresVisual: true, mediaDuration: [2, 15],
+  },
+};
+
+export const multiframeImageRange = [2, 20];
+export const multiframeSegmentDurationRange = [1, 8];
+export const multiframeMinTotalDuration = 2;
+export const multiframeDefaultSegmentDuration = 3;
+export const generateNumRange = [1, 10];
+export const image2imageInputRange = [1, 10];
+
+export const defaultTaskModels = {
+  text2image: '5.0',
+  image2image: '5.0',
+  image_upscale: '',
+  text2video: 'seedance2.0fast',
+  image2video: 'seedance2.0_vip',
+  frames2video: 'seedance2.0_vip',
+  multimodal2video: 'seedance2.0_vip',
+  multiframe2video: '',
+};
+
+export const videoModelDisplayNames = {
+  'seedance1.0fast': 'Seedance 1.0 Fast',
+  'seedance1.5pro': 'Seedance 1.5 Pro',
+  'seedance2.0': 'Seedance 2.0',
+  'seedance2.0fast': 'Seedance 2.0 Fast',
+  'seedance2.0_vip': 'Seedance 2.0 VIP',
+  'seedance2.0fast_vip': 'Seedance 2.0 Fast VIP',
+  'seedance2.0mini': 'Seedance 2.0 Mini',
+  'seedance2.5': 'Seedance 2.5',
+};
+
+export function modelDisplayName(taskType, model) {
+  if (!model) return '官方默认';
+  if (taskMediaKind(taskType) === 'image') {
+    const option = imageModelOptions.find((item) => item.value === model);
+    return option ? option.label : `Seedream ${model}`;
+  }
+  return videoModelDisplayNames[model] || model;
+}
+
+// 与 backend/billing.py 保持一致的展示用价格表。
+export const videoResolutionCreditMultipliers = { '480p': 1, '720p': 1, '1080p': 2, '4k': 4 };
+export const videoModelCreditPrices = {
+  'seedance2.5': 130,
+  'seedance2.0': 15,
+  'seedance2.0fast': 10,
+  'seedance2.0_vip': 70,
+  'seedance2.0fast_vip': 45,
+  'seedance2.0mini': 30,
+  'seedance1.0fast': 8,
+  'seedance1.5pro': 12,
+};
+export const imageCreditPricesPerImage = {
+  '3.0': { '1k': 1, '2k': 2 },
+  '3.1': { '1k': 1, '2k': 2 },
+  '4.0': { '2k': 2, '4k': 4 },
+  '4.1': { '2k': 2, '4k': 4 },
+  '4.5': { '2k': 3, '4k': 6 },
+  '4.6': { '2k': 3, '4k': 6 },
+  '4.7': { '2k': 3, '4k': 6 },
+  '5.0': { '2k': 4, '4k': 8 },
+  '5.0Pro': { '1.5k': 6, '2k': 8, '4k': 16 },
+};
+export const imageUpscaleCreditPrices = { '2k': 2, '4k': 6, '8k': 12 };
+export const multiframeCreditPricePer5Seconds = 15;
+
+export function taskMediaKind(taskType) {
+  return ['text2image', 'image2image', 'image_upscale'].includes(taskType) ? 'image' : 'video';
+}
+
+export function getTaskTypeOption(taskType) {
+  return taskTypeOptions.find((option) => option.value === taskType) || taskTypeOptions[0];
+}
+
+export function getTaskModels(taskType) {
+  if (taskType === 'text2image') return imageModelOptions.map((option) => option.value);
+  if (taskType === 'image2image') {
+    return imageModelOptions
+      .filter((option) => !['3.0', '3.1'].includes(option.value))
+      .map((option) => option.value);
+  }
+  return videoTaskModels[taskType] || [];
+}
+
+export function getTaskRatios(taskType) {
+  if (['text2image', 'image2image'].includes(taskType)) return imageRatioOptions;
+  if (['text2video', 'multimodal2video'].includes(taskType)) return videoRatioOptions;
+  // image2video / frames2video / multiframe2video 的画幅由输入图片推断；
+  // image_upscale 不涉及画幅。
+  return [];
+}
+
+export function getTaskResolutions(taskType, model) {
+  const effectiveModel = model || defaultTaskModels[taskType] || '';
+  if (['text2image', 'image2image'].includes(taskType)) {
+    const option = imageModelOptions.find((item) => item.value === effectiveModel);
+    return option ? option.resolutions : [];
+  }
+  if (taskType === 'image_upscale') return imageUpscaleResolutions;
+  if (taskType === 'multiframe2video') return ['720p', '1080p'];
+  const spec = videoModelSpecs[effectiveModel];
+  return spec ? spec.resolutions : [];
+}
+
+export function getTaskDurationRange(taskType, model) {
+  if (!['text2video', 'image2video', 'frames2video', 'multimodal2video'].includes(taskType)) {
+    return null;
+  }
+  const spec = videoModelSpecs[model || defaultTaskModels[taskType]];
+  return spec ? spec.duration : null;
+}
+
+export function getReferenceLimits(taskType, model) {
+  if (taskType === 'multimodal2video') {
+    const limits = multimodalReferenceLimits[model] || multimodalReferenceLimits.default;
+    return { ...limits, image: [0, limits.image] };
+  }
+  if (taskType === 'image2image') return { image: image2imageInputRange, video: 0, audio: 0 };
+  if (['image_upscale', 'image2video'].includes(taskType)) return { image: [1, 1], video: 0, audio: 0 };
+  if (taskType === 'frames2video') return { image: [2, 2], video: 0, audio: 0 };
+  if (taskType === 'multiframe2video') return { image: multiframeImageRange, video: 0, audio: 0 };
+  return { image: [0, 0], video: 0, audio: 0 };
+}
+
+export function taskRequiresPrompt(taskType, imageCount = 0) {
+  if (['text2image', 'image2image', 'text2video', 'image2video'].includes(taskType)) return true;
+  if (taskType === 'multiframe2video') return imageCount === 2;
+  return false;
+}
+
+// 提交前的草稿校验；返回空字符串表示合法，否则返回中文错误信息。
+export function validateGenerationDraft(draft) {
+  const {
+    taskType,
+    prompt = '',
+    model = '',
+    ratio = '',
+    resolution = '',
+    duration = null,
+    generateNum = 1,
+    width = null,
+    height = null,
+    imageCount = 0,
+    videoCount = 0,
+    audioCount = 0,
+    transitionPrompts = [],
+    transitionDurations = [],
+  } = draft;
+
+  if (!taskTypeOptions.some((option) => option.value === taskType)) {
+    return `不支持的任务类型：${taskType || '未指定'}`;
+  }
+  const effectiveModel = model || defaultTaskModels[taskType] || '';
+  const supportedModels = getTaskModels(taskType);
+  if (supportedModels.length > 0 && !supportedModels.includes(effectiveModel)) {
+    return `${getTaskTypeOption(taskType).label}不支持模型 ${effectiveModel || '未指定'}`;
+  }
+
+  const hasCustomSize = width !== null || height !== null;
+  if (hasCustomSize) {
+    if (!['text2image', 'image2image'].includes(taskType)) return '仅文生图 / 图生图支持自定义宽高';
+    if (width === null || height === null) return '自定义宽高必须同时提供宽度与高度';
+    if (ratio) return '自定义宽高与画幅 ratio 不能同时使用';
+    const limits = customSizeLimits[resolution];
+    if (!limits) return `分辨率 ${resolution || '未指定'} 不支持自定义宽高`;
+    if (width < limits.minSide || width > limits.maxSide || height < limits.minSide || height > limits.maxSide) {
+      return `${resolution} 分辨率的宽高必须在 ${limits.minSide}-${limits.maxSide} 像素之间`;
+    }
+    if (width * height > limits.maxPixels) {
+      return `${resolution} 分辨率的总像素不能超过 ${limits.maxPixels}`;
+    }
+  } else {
+    const allowedRatios = getTaskRatios(taskType);
+    if (ratio && allowedRatios.length > 0 && !allowedRatios.includes(ratio)) {
+      return `${getTaskTypeOption(taskType).label}不支持画幅 ${ratio}`;
+    }
+  }
+
+  if (!resolution) return '请先选择生成分辨率';
+  const allowedResolutions = getTaskResolutions(taskType, effectiveModel);
+  if (!allowedResolutions.includes(resolution)) {
+    return `${getTaskTypeOption(taskType).label}${effectiveModel ? `模型 ${effectiveModel} ` : ''}不支持分辨率 ${resolution}`;
+  }
+
+  if (['text2image', 'image2image'].includes(taskType)) {
+    const [minNum, maxNum] = generateNumRange;
+    if (generateNum < minNum || generateNum > maxNum) return '生成张数必须在 1-10 之间';
+  } else if (Number(generateNum) !== 1) {
+    return '该任务类型不支持一次生成多个结果';
+  }
+
+  const limits = getReferenceLimits(taskType, effectiveModel);
+  if (taskType === 'multimodal2video') {
+    if (imageCount > limits.image[1]) return `全能参考最多上传 ${limits.image[1]} 张图片`;
+    if (videoCount > limits.video) return `全能参考最多上传 ${limits.video} 个视频`;
+    if (audioCount > limits.audio) return `全能参考最多上传 ${limits.audio} 个音频`;
+    const total = imageCount + videoCount + audioCount;
+    if (total > limits.total) return `全能参考素材总数不能超过 ${limits.total} 个`;
+    if (total === 0) return '全能参考至少需要上传一个参考素材';
+    if (limits.requiresVisual && imageCount + videoCount === 0) {
+      return '当前模型的全能参考至少需要一张图片或一个视频';
+    }
+  } else {
+    if (videoCount > 0 || audioCount > 0) return '该任务类型不支持上传视频或音频素材';
+    const [minImages, maxImages] = limits.image;
+    if (imageCount < minImages) {
+      if (taskType === 'frames2video') return '首尾帧任务需要上传首帧与尾帧两张图片';
+      if (taskType === 'multiframe2video') return '智能多帧至少需要上传 2 张图片';
+      return '请先上传该任务需要的输入图片';
+    }
+    if (imageCount > maxImages) {
+      if (maxImages === 0) return '该任务类型不支持上传图片素材';
+      return `该任务最多上传 ${maxImages} 张图片`;
+    }
+  }
+
+  if (taskType === 'multiframe2video') {
+    const segmentCount = imageCount - 1;
+    const durations = transitionDurations.length > 0
+      ? transitionDurations
+      : Array.from({ length: segmentCount }, () => multiframeDefaultSegmentDuration);
+    if (!(imageCount === 2 && durations.length === 1) && durations.length !== segmentCount) {
+      return `${imageCount} 张图片需要提供 ${segmentCount} 段转场时长`;
+    }
+    const [minSeg, maxSeg] = multiframeSegmentDurationRange;
+    if (durations.some((value) => !(Number(value) >= minSeg && Number(value) <= maxSeg))) {
+      return '每段转场时长必须在 1-8 秒之间';
+    }
+    const totalDuration = durations.reduce((sum, value) => sum + Number(value), 0);
+    if (totalDuration < multiframeMinTotalDuration) return '智能多帧总时长必须不少于 2 秒';
+    if (imageCount === 2) {
+      if (!prompt.trim()) return '两张图片的智能多帧需要填写提示词';
+    } else {
+      const prompts = transitionPrompts.map((value) => String(value || '').trim());
+      if (prompts.length !== segmentCount || prompts.some((value) => !value)) {
+        return `${imageCount} 张图片需要提供 ${segmentCount} 条转场提示词`;
+      }
+    }
+  } else {
+    const durationRange = getTaskDurationRange(taskType, effectiveModel);
+    if (durationRange) {
+      const effectiveDuration = duration === null ? 5 : Number(duration);
+      if (effectiveDuration < durationRange[0] || effectiveDuration > durationRange[1]) {
+        return `模型 ${effectiveModel} 的视频时长必须在 ${durationRange[0]}-${durationRange[1]} 秒之间`;
+      }
+    }
+  }
+
+  if (taskRequiresPrompt(taskType, imageCount) && !prompt.trim()) {
+    return '请先填写生成提示词';
+  }
+  return '';
+}
+
+// 与 backend/billing.py 一致的任务级积分预估。
+export function calculateTaskCreditCost(draft) {
+  const {
+    taskType,
+    model = '',
+    resolution = '',
+    duration = 5,
+    generateNum = 1,
+    imageCount = 0,
+    transitionDurations = [],
+  } = draft;
+  const effectiveModel = model || defaultTaskModels[taskType] || '';
+  if (['text2image', 'image2image'].includes(taskType)) {
+    const prices = imageCreditPricesPerImage[effectiveModel] || {};
+    const perImage = prices[resolution] ?? 0;
+    return perImage * Math.max(Number(generateNum) || 1, 1);
+  }
+  if (taskType === 'image_upscale') {
+    return imageUpscaleCreditPrices[resolution] ?? 0;
+  }
+  const multiplier = videoResolutionCreditMultipliers[resolution || '720p'] || 1;
+  if (taskType === 'multiframe2video') {
+    const segmentCount = Math.max(Number(imageCount) - 1, 1);
+    const totalDuration = transitionDurations.length > 0
+      ? transitionDurations.reduce((sum, value) => sum + Number(value || 0), 0)
+      : segmentCount * multiframeDefaultSegmentDuration;
+    const blocks = Math.max(Math.ceil(totalDuration / 5), 1);
+    return blocks * multiframeCreditPricePer5Seconds * multiplier;
+  }
+  const pricePer5 = videoModelCreditPrices[effectiveModel] ?? 0;
+  const blocks = Math.max(Math.ceil(Number(duration || 0) / 5), 1);
+  return blocks * pricePer5 * multiplier;
+}
+
 export const jimengModelOptions = [
   {
     value: 'seedance2.0fast',
@@ -68,11 +434,11 @@ export const jimengModelOptions = [
 export const jimengCliDocs = {
   tool: 'dreamina',
   tagline: '即梦官方 AIGC CLI 工具，覆盖登录、账号与生成工作流',
-  source: '内容整理自官方 dreamina CLI 内置帮助（build 54f1bdf，2026-06-18）',
+  source: '内容整理自官方 dreamina CLI 内置帮助与飞书体验指南更新日志（v1.4.17，2026-08-18）',
   quickStart: [
     '先运行 dreamina login 完成 OAuth 设备登录。',
     '无界面环境运行 dreamina login --headless，再执行 dreamina login checklogin --device_code=<device_code> 完成登录。',
-    '运行生成命令，例如 dreamina text2image --prompt="a cat portrait"。',
+    '运行生成命令，例如 dreamina text2image --prompt="a cat portrait" --resolution_type=2k。',
     '异步任务用 dreamina query_result --submit_id=<id> 查询；用 dreamina list_task 查看已保存任务。',
     '用 dreamina user_credit 查询当前账号剩余积分。',
   ],
@@ -80,7 +446,8 @@ export const jimengCliDocs = {
     '任意子命令后加 -h 可查看该命令的详细帮助。',
     '登录采用 OAuth Device Flow，终端会输出 verification_uri、user_code 与 device_code。',
     '所有生成操作都会消耗积分。',
-    'Seedance 2.0 系列是旗舰视频生成模型家族，追求输出质量时是优选。',
+    '图片生成必须显式提供 --resolution_type；视频生成必须显式提供 --video_resolution。',
+    'Seedance 2.5 是当前旗舰视频模型：480p/720p/1080p，时长 4-30 秒。',
     '全局参数 --version 可输出构建版本信息。',
   ],
   sections: [
@@ -158,6 +525,9 @@ export const jimengCliDocs = {
             { flag: '--download_dir string', help: '将结果媒体下载到指定目录' },
             { flag: '--submit_id string', help: '任务的 submit_id' },
           ],
+          notes: [
+            '已失败的任务再次查询会返回 fail 与失败原因，不会显示为 querying。',
+          ],
           examples: ['dreamina query_result --submit_id=3f6eb41f425d23a3'],
         },
       ],
@@ -170,23 +540,27 @@ export const jimengCliDocs = {
           summary:
             '提交即梦文生视频任务。任务异步执行，--poll 可先短暂等待，超时后自动退回 query_result 查询。',
           combinations: [
-            'model_version：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini',
+            'model_version：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
             'ratio：1:1、3:4、16:9、4:3、9:16、21:9',
-            'seedance2.0_vip：video_resolution 可选 720p 或 1080p；duration 4-15 秒',
+            'seedance2.5：video_resolution 可选 480p、720p、1080p；duration 4-30 秒',
+            'seedance2.0_vip：video_resolution 可选 720p、1080p、4k；duration 4-15 秒',
             '其余模型：video_resolution 仅 720p；duration 4-15 秒',
           ],
           flags: [
             { flag: '--prompt string', help: '生成提示词' },
             { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
-            { flag: '--duration int', help: '视频时长（秒），支持范围 4-15（默认 5）' },
+            {
+              flag: '--duration int',
+              help: '视频时长（秒）；seedance2.5 支持 4-30，其余模型 4-15（默认 5）',
+            },
             { flag: '--ratio string', help: '支持值：1:1、3:4、16:9、4:3、9:16、21:9' },
             {
               flag: '--video_resolution string',
-              help: '按模型支持：seedance2.0_vip 可选 720p 或 1080p；其余模型仅 720p',
+              help: '必须显式提供；seedance2.5 可选 480p/720p/1080p，seedance2.0_vip 可选 720p/1080p/4k，其余模型仅 720p',
             },
             {
               flag: '--model_version string',
-              help: '支持值：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini；默认 seedance2.0fast',
+              help: '支持值：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5；默认 seedance2.0fast',
             },
             {
               flag: '--poll int',
@@ -195,37 +569,41 @@ export const jimengCliDocs = {
           ],
           notes: [
             '默认 model_version 为 seedance2.0fast。',
-            '省略 --video_resolution 时使用模型默认分辨率；省略 --ratio 时使用默认画幅。',
+            'v1.4.x 起视频生成必须显式提供 --video_resolution；省略 --ratio 时使用默认画幅。',
             '部分高内容安全风险模型首次使用前，可能需要先在 Dreamina Web 端完成授权确认；若返回 AigcComplianceConfirmationRequired，请先完成授权后重试。',
           ],
-          examples: ['dreamina text2video --prompt="a cat running" --duration=5'],
+          examples: ['dreamina text2video --prompt="a cat running" --duration=5 --video_resolution=720p'],
         },
         {
           name: 'multimodal2video',
           summary:
             '上传本地图片、视频与音频后，提交即梦旗舰多模态视频生成模式，对应网页端「全能参考」（All-around reference，原名 ref2video）功能。这是 CLI 目前开放的最强视频生成模式，支持全方位参考素材，支持 Seedance 2.0 全系与 seedance2.0mini。任务异步执行，--poll 可短暂等待。',
           combinations: [
-            '输入：--image、--video、--audio 任意组合；至少需要一个 --image 或 --video',
-            'audio 输入时长必须为 2-15 秒',
-            'model_version：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini',
+            '输入：--image、--video、--audio 任意组合',
+            '默认模型：image<=9、video<=3、audio<=3（总数 <=12），且至少需要一个 --image 或 --video；参考音视频时长（单个与总计）2-15 秒',
+            'seedance2.5：image<=30、video<=10、audio<=10（总数 <=50），允许纯音频输入；参考音视频时长（单个与总计）2-30 秒',
+            'model_version：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
             'ratio：1:1、3:4、16:9、4:3、9:16、21:9',
-            'seedance2.0_vip：video_resolution 可选 720p 或 1080p；其余模型仅 720p',
-            'duration：4-15 秒',
+            'seedance2.5：video_resolution 480p/720p/1080p；duration 4-30 秒',
+            'seedance2.0_vip：video_resolution 720p/1080p/4k；其余模型仅 720p；duration 4-15 秒',
           ],
           flags: [
             { flag: '--image stringArray', help: '每个本地输入图片路径重复一次' },
             { flag: '--video stringArray', help: '每个本地输入视频路径重复一次' },
             { flag: '--audio stringArray', help: '每个本地输入音频路径重复一次' },
             { flag: '--prompt string', help: '可选的多模态编辑提示词' },
-            { flag: '--duration int', help: '视频时长（秒），支持范围 4-15（默认 5）' },
+            {
+              flag: '--duration int',
+              help: '视频时长（秒）；seedance2.5 支持 4-30，其余模型 4-15（默认 5）',
+            },
             { flag: '--ratio string', help: '支持值：1:1、3:4、16:9、4:3、9:16、21:9' },
             {
               flag: '--video_resolution string',
-              help: '按模型支持：seedance2.0_vip 可选 720p 或 1080p；其余模型仅 720p',
+              help: '必须显式提供；seedance2.5 可选 480p/720p/1080p，seedance2.0_vip 可选 720p/1080p/4k，其余模型仅 720p',
             },
             {
               flag: '--model_version string',
-              help: '支持值：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini',
+              help: '支持值：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
             },
             { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
             {
@@ -235,7 +613,7 @@ export const jimengCliDocs = {
           ],
           notes: [
             '本地文件会在提交前自动上传。',
-            '输入数量限制：image<=9、video<=3、audio<=3。',
+            '默认模型输入数量限制：image<=9、video<=3、audio<=3；seedance2.5 提升为 image<=30、video<=10、audio<=10。',
             '部分高内容安全风险模型首次使用前，可能需要先在 Dreamina Web 端完成授权确认；若返回 AigcComplianceConfirmationRequired，请先完成授权后重试。',
           ],
           examples: [
@@ -250,9 +628,10 @@ export const jimengCliDocs = {
             '上传一张本地图片后提交即梦图生视频任务。多图叙事请用 multiframe2video；全参考混合素材生成请用 multimodal2video。任务异步执行，--poll 可短暂等待。',
           combinations: [
             '基础用法：--image + --prompt',
-            '高级控制：--duration、--video_resolution、--model_version 任意组合',
-            '高级 model_version：3.0、3.0fast、3.0pro、3.0_fast、3.0_pro、3.5pro、3.5_pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini',
-            'seedance2.0_vip：video_resolution 可选 720p 或 1080p；其余模型仅 720p',
+            'model_version：seedance1.0fast、seedance1.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
+            'seedance1.0fast：duration 5-10 秒；seedance1.5pro：duration 5-12 秒（均仅 720p）',
+            'seedance2.5：video_resolution 480p/720p/1080p；duration 4-30 秒',
+            'seedance2.0_vip：video_resolution 720p/1080p/4k；其余 2.0 系模型仅 720p；duration 4-15 秒',
             'ratio 由输入图片推断，本命令不设置该参数',
           ],
           flags: [
@@ -260,15 +639,15 @@ export const jimengCliDocs = {
             { flag: '--prompt string', help: '生成提示词' },
             {
               flag: '--duration int',
-              help: '仅高级控制；按模型支持时长：3.0/3.0fast/3.0pro 为 3-10，3.5pro 为 4-12，seedance2.0 全系/seedance2.0mini 为 4-15（默认 5）',
+              help: '按模型支持时长：seedance1.0fast 为 5-10，seedance1.5pro 为 5-12，seedance2.0 全系为 4-15，seedance2.5 为 4-30（默认 5）',
             },
             {
               flag: '--video_resolution string',
-              help: '仅高级控制；按模型支持：seedance2.0_vip 可选 720p 或 1080p；其余模型仅 720p',
+              help: '必须显式提供；seedance2.5 可选 480p/720p/1080p，seedance2.0_vip 可选 720p/1080p/4k，其余模型仅 720p',
             },
             {
               flag: '--model_version string',
-              help: '仅高级控制；支持值：3.0、3.0fast、3.0pro、3.0_fast、3.0_pro、3.5pro、3.5_pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini',
+              help: '支持值：seedance1.0fast、seedance1.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
             },
             { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
             {
@@ -277,21 +656,20 @@ export const jimengCliDocs = {
             },
           ],
           notes: [
-            '省略高级控制参数时走默认图生视频路径。',
             'duration、model_version、video_resolution 必须以受支持的组合同时提供。',
             '部分高内容安全风险模型首次使用前，可能需要先在 Dreamina Web 端完成授权确认；若返回 AigcComplianceConfirmationRequired，请先完成授权后重试。',
           ],
-          examples: ['dreamina image2video --image=./first.png --prompt="camera push in"'],
+          examples: ['dreamina image2video --image=./first.png --prompt="camera push in" --video_resolution=720p'],
         },
         {
           name: 'frames2video',
           summary:
             '上传两张本地图片作为首帧与尾帧，提交即梦视频生成任务。任务异步执行，--poll 可短暂等待。',
           combinations: [
-            'model_version：3.0、3.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini',
-            'seedance2.0_vip：video_resolution 可选 720p 或 1080p；duration 4-15 秒',
-            '3.0：video_resolution 720p；duration 3-10 秒',
-            '3.5pro：video_resolution 720p；duration 4-12 秒',
+            'model_version：seedance1.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
+            'seedance1.5pro：video_resolution 720p；duration 5-12 秒',
+            'seedance2.5：video_resolution 480p/720p/1080p；duration 4-30 秒',
+            'seedance2.0_vip：video_resolution 720p/1080p/4k；duration 4-15 秒',
             '其余 seedance2.0 模型：video_resolution 720p；duration 4-15 秒',
           ],
           flags: [
@@ -301,15 +679,15 @@ export const jimengCliDocs = {
             { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
             {
               flag: '--duration int',
-              help: '视频时长（秒），支持范围：3.0 为 3-10，3.5pro 为 4-12，seedance2.0 全系/seedance2.0mini 为 4-15（默认 5）',
+              help: '视频时长（秒），支持范围：seedance1.5pro 为 5-12，seedance2.0 全系为 4-15，seedance2.5 为 4-30（默认 5）',
             },
             {
               flag: '--video_resolution string',
-              help: '按模型支持：seedance2.0_vip 可选 720p 或 1080p；其余模型仅 720p',
+              help: '必须显式提供；seedance2.5 可选 480p/720p/1080p，seedance2.0_vip 可选 720p/1080p/4k，其余模型仅 720p',
             },
             {
               flag: '--model_version string',
-              help: '支持值：3.0、3.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini；默认 seedance2.0fast',
+              help: '支持值：seedance1.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5；默认 seedance2.0fast',
             },
             {
               flag: '--poll int',
@@ -318,11 +696,11 @@ export const jimengCliDocs = {
           ],
           notes: [
             'ratio 由首帧图片尺寸推断。',
-            '默认 model_version 为 seedance2.0fast；省略 --video_resolution 时使用模型默认分辨率。',
+            '默认 model_version 为 seedance2.0fast；v1.4.x 起必须显式提供 --video_resolution。',
             '部分高内容安全风险模型首次使用前，可能需要先在 Dreamina Web 端完成授权确认；若返回 AigcComplianceConfirmationRequired，请先完成授权后重试。',
           ],
           examples: [
-            'dreamina frames2video --first=./start.png --last=./end.png --prompt="season changes"',
+            'dreamina frames2video --first=./start.png --last=./end.png --prompt="season changes" --video_resolution=720p',
           ],
         },
         {
@@ -334,13 +712,14 @@ export const jimengCliDocs = {
             '恰好 2 张图：使用简写 --prompt 与可选 --duration',
             '3 张及以上：每个转场片段重复一次 --transition-prompt，描述上一帧如何演变到下一帧',
             '每个转场片段重复一次 --transition-duration；省略时每段默认 3 秒',
+            'video_resolution：720p 或 1080p',
           ],
           flags: [
             { flag: '--images strings', help: '本地参考图片路径列表' },
             { flag: '--prompt string', help: '恰好 2 张图片时使用的简写提示词' },
             {
               flag: '--duration float',
-              help: '恰好 2 张图片时的简写转场时长（秒）；后端将每段限制在 [0.5, 8] 且要求总时长 >= 2（默认 3）',
+              help: '恰好 2 张图片时的简写转场时长（秒）；每段限制在 [1, 8] 且要求总时长 >= 2（默认 3）',
             },
             {
               flag: '--transition-prompt stringArray',
@@ -349,6 +728,10 @@ export const jimengCliDocs = {
             {
               flag: '--transition-duration stringArray',
               help: '每个转场片段重复一次（秒）；N 张图片需提供 N-1 个时长，省略时每段默认 3 秒',
+            },
+            {
+              flag: '--video_resolution string',
+              help: '必须显式提供；支持值：720p、1080p',
             },
             { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
             {
@@ -360,12 +743,12 @@ export const jimengCliDocs = {
             '面向多图故事生成，不是完整的多模态编辑。',
             'N 张图片对应 N-1 个转场。',
             'ratio 由第一张图片推断。',
-            '本命令不支持 model_version 与 video_resolution 覆盖。',
-            '每段时长限制在 [0.5, 8] 秒，且总时长必须 >= 2 秒。',
+            '本命令不支持 model_version 覆盖；v1.4.x 起可通过 --video_resolution 指定 720p 或 1080p。',
+            '每段时长限制在 [1, 8] 秒，且总时长必须 >= 2 秒。',
           ],
           examples: [
-            'dreamina multiframe2video --images ./a.png,./b.png --prompt="character turns around"',
-            'dreamina multiframe2video --images ./a.png,./b.png,./c.png --transition-prompt="turn from A to B" --transition-prompt="turn from B to C"',
+            'dreamina multiframe2video --images ./a.png,./b.png --prompt="character turns around" --video_resolution=720p',
+            'dreamina multiframe2video --images ./a.png,./b.png,./c.png --transition-prompt="turn from A to B" --transition-prompt="turn from B to C" --video_resolution=1080p',
           ],
         },
       ],
@@ -377,51 +760,27 @@ export const jimengCliDocs = {
           name: 'text2image',
           summary: '提交即梦文生图任务。任务异步执行，--poll 可短暂等待。',
           combinations: [
-            'model_version：3.0、3.1、4.0、4.1、4.5、4.6、4.7、5.0',
-            'ratio：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16',
+            'model_version：3.0、3.1、4.0、4.1、4.5、4.6、4.7、5.0、5.0Pro',
+            'ratio：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16；或成对 --width/--height（与 --ratio 互斥）',
             '3.0/3.1：resolution_type 可选 1k 或 2k',
             '4.0/4.1/4.5/4.6/4.7/5.0：resolution_type 可选 2k 或 4k',
+            '5.0Pro：resolution_type 可选 1.5k、2k 或 4k（已移除 1k）',
+            'generate_num：一次生成 1-10 张',
           ],
           flags: [
             { flag: '--prompt string', help: '生成提示词' },
             { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
-            { flag: '--ratio string', help: '支持值：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16' },
+            { flag: '--ratio string', help: '支持值：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16；不能与 --width/--height 同时使用' },
+            { flag: '--width int', help: '自定义宽度（像素）；必须与 --height 成对出现，且不能与 --ratio 同时使用' },
+            { flag: '--height int', help: '自定义高度（像素）；必须与 --width 成对出现，且不能与 --ratio 同时使用' },
             {
               flag: '--resolution_type string',
-              help: '按模型支持：3.0/3.1 可选 1k 或 2k；4.0/4.1/4.5/4.6/4.7/5.0 可选 2k 或 4k；省略时使用模型默认',
+              help: '必须显式提供；3.0/3.1 可选 1k/2k，4.0-5.0 可选 2k/4k，5.0Pro 可选 1.5k/2k/4k',
             },
+            { flag: '--generate_num int', help: '一次生成的图片张数，1-10（默认 1）' },
             {
               flag: '--model_version string',
-              help: '支持值：3.0、3.1、4.0、4.1、4.5、4.6、4.7、5.0',
-            },
-            {
-              flag: '--poll int',
-              help: '提交后按 1 秒间隔轮询 query_result，最多 N 秒（0 表示不轮询）',
-            },
-          ],
-          notes: ['省略 --model_version 时使用默认模型；省略 --resolution_type 时使用模型默认分辨率。'],
-          examples: ['dreamina text2image --prompt="a cat portrait" --ratio=1:1 --resolution_type=2k'],
-        },
-        {
-          name: 'image2image',
-          summary: '上传 1-10 张本地图片后提交即梦图生图任务。任务异步执行，--poll 可短暂等待。',
-          combinations: [
-            'model_version：4.0、4.1、4.5、4.6、4.7、5.0',
-            'ratio：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16',
-            'resolution_type：2k、4k',
-          ],
-          flags: [
-            { flag: '--images strings', help: '本地输入图片路径列表' },
-            { flag: '--prompt string', help: '编辑提示词' },
-            { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
-            { flag: '--ratio string', help: '支持值：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16' },
-            {
-              flag: '--resolution_type string',
-              help: '支持值：2k、4k；省略时使用模型默认',
-            },
-            {
-              flag: '--model_version string',
-              help: '支持值：4.0、4.1、4.5、4.6、4.7、5.0',
+              help: '支持值：3.0、3.1、4.0、4.1、4.5、4.6、4.7、5.0、5.0Pro',
             },
             {
               flag: '--poll int',
@@ -429,11 +788,50 @@ export const jimengCliDocs = {
             },
           ],
           notes: [
-            'image2image 不支持 1k。',
-            '省略 --model_version 时使用默认模型；省略 --resolution_type 时使用模型默认分辨率。',
+            'v1.4.x 起必须显式提供 --resolution_type。',
+            '自定义 --width/--height 的取值范围随 resolution_type 变化（例如 2k 为 768-3072 像素）。',
+          ],
+          examples: [
+            'dreamina text2image --prompt="a cat portrait" --ratio=1:1 --resolution_type=2k',
+            'dreamina text2image --prompt="a cat portrait" --width=2048 --height=1024 --resolution_type=2k --generate_num=4',
+          ],
+        },
+        {
+          name: 'image2image',
+          summary: '上传 1-10 张本地图片后提交即梦图生图任务。任务异步执行，--poll 可短暂等待。',
+          combinations: [
+            'model_version：4.0、4.1、4.5、4.6、4.7、5.0、5.0Pro（不支持 3.0/3.1）',
+            'ratio：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16；或成对 --width/--height（与 --ratio 互斥）',
+            'resolution_type：2k、4k；5.0Pro 另支持 1.5k',
+            'generate_num：一次生成 1-10 张',
+          ],
+          flags: [
+            { flag: '--images strings', help: '本地输入图片路径列表（1-10 张）' },
+            { flag: '--prompt string', help: '编辑提示词' },
+            { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
+            { flag: '--ratio string', help: '支持值：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16；不能与 --width/--height 同时使用' },
+            { flag: '--width int', help: '自定义宽度（像素）；必须与 --height 成对出现，且不能与 --ratio 同时使用' },
+            { flag: '--height int', help: '自定义高度（像素）；必须与 --width 成对出现，且不能与 --ratio 同时使用' },
+            {
+              flag: '--resolution_type string',
+              help: '必须显式提供；支持值：2k、4k；5.0Pro 另支持 1.5k',
+            },
+            { flag: '--generate_num int', help: '一次生成的图片张数，1-10（默认 1）' },
+            {
+              flag: '--model_version string',
+              help: '支持值：4.0、4.1、4.5、4.6、4.7、5.0、5.0Pro',
+            },
+            {
+              flag: '--poll int',
+              help: '提交后按 1 秒间隔轮询 query_result，最多 N 秒（0 表示不轮询）',
+            },
+          ],
+          notes: [
+            'image2image 不支持 1k，也不支持 3.0/3.1 模型。',
+            'v1.4.x 起必须显式提供 --resolution_type。',
             '一次最多上传 10 张图片，否则可能导致生图失败。',
           ],
-          examples: ['dreamina image2image --images ./input.png --prompt="turn into watercolor"'],
+          examples: ['dreamina image2image --images ./input.png --prompt="turn into watercolor" --resolution_type=2k'],
         },
         {
           name: 'image_upscale',

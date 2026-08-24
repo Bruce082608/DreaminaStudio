@@ -3,6 +3,7 @@ FROM python:3.10-slim-bookworm
 ARG APP_UID=10001
 ARG APP_GID=10001
 ARG JIMENG_CLI_VERSION=0.3.9
+ARG INSTALL_DREAMINA_CLI=true
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -25,6 +26,20 @@ RUN apt-get update \
 COPY patch_jimeng_cli.py /tmp/patch_jimeng_cli.py
 RUN python /tmp/patch_jimeng_cli.py /usr/local/lib/node_modules/jimeng-cli \
     && rm /tmp/patch_jimeng_cli.py
+
+# Official Dreamina CLI (entry command `dreamina`): powers all generation task
+# types; the patched npm jimeng-cli above stays as the legacy fallback backend.
+# Install to /usr/local/bin because /app/runtime-home is bind-mounted at run
+# time and would shadow anything placed there during the build. For offline
+# builds set INSTALL_DREAMINA_CLI=false and mount a binary, then point the
+# DREAMINA_CLI env var at it.
+RUN if [ "${INSTALL_DREAMINA_CLI}" = "true" ]; then \
+        HOME=/tmp/dreamina-install DREAMINA_INSTALL_DIR=/usr/local/bin \
+            bash -c "curl -fsSL https://jimeng.jianying.com/cli | bash" \
+        && test -x /usr/local/bin/dreamina \
+        && /usr/local/bin/dreamina --version \
+        && rm -rf /tmp/dreamina-install; \
+    fi
 
 WORKDIR /app
 

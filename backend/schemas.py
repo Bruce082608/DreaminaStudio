@@ -19,7 +19,20 @@ except ImportError:  # pragma: no cover - flat layout fallback
 # ==========================================
 
 AgentStyle = Literal["电影感", "写实", "动漫", "商业广告", "MV", "纪录片"]
-AgentRatio = Literal["16:9", "9:16", "1:1"]
+# Union of the official image ratios and video ratios; the per-task subset is
+# enforced by dreamina_capabilities.validate_generation_request_params.
+AgentRatio = Literal["", "21:9", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16"]
+AgentTaskType = Literal[
+    "",
+    "text2image",
+    "image2image",
+    "image_upscale",
+    "text2video",
+    "image2video",
+    "frames2video",
+    "multimodal2video",
+    "multiframe2video",
+]
 ReferenceName = Annotated[str, Field(min_length=1, max_length=255)]
 ReferenceRole = Annotated[str, Field(min_length=1, max_length=80)]
 ReferenceId = Annotated[str, Field(min_length=1, max_length=80)]
@@ -76,6 +89,8 @@ class Shot(BaseModel):
     status: str = "idle"  # idle, waiting, generating, completed, failed
     progress: int = 0
     videoUrl: Optional[str] = None
+    mediaType: str = "video"
+    mediaUrls: List[str] = Field(default_factory=list)
     caption: Optional[str] = None
     error: Optional[str] = None
     attempts: int = 0
@@ -376,29 +391,54 @@ class AgentCreatePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     creationMode: Literal["single"] = "single"
-    idea: str = Field(min_length=1, max_length=5000)
-    duration: int = Field(default=5, ge=5, le=15)
+    # Empty taskType keeps legacy clients working: it is inferred as
+    # multimodal2video when imageIds is non-empty and text2video otherwise.
+    taskType: AgentTaskType = ""
+    idea: str = Field(default="", max_length=5000)
+    duration: int = Field(default=5, ge=1, le=30)
     style: AgentStyle = "电影感"
     ratio: AgentRatio = "16:9"
-    jimengModel: str = Field(default="seedance2.0fast", max_length=80)
-    imageNames: List[ReferenceName] = Field(default_factory=list, max_length=9)
-    imageRoles: List[ReferenceRole] = Field(default_factory=list, max_length=9)
-    imageIds: List[ReferenceId] = Field(default_factory=list, max_length=9)
+    jimengModel: str = Field(default="", max_length=80)
+    # resolution_type for image tasks / video_resolution for video tasks.
+    resolution: str = Field(default="", max_length=16)
+    generateNum: int = Field(default=1, ge=1, le=10)
+    width: Optional[int] = Field(default=None, ge=1, le=8192)
+    height: Optional[int] = Field(default=None, ge=1, le=8192)
+    imageNames: List[ReferenceName] = Field(default_factory=list, max_length=30)
+    imageRoles: List[ReferenceRole] = Field(default_factory=list, max_length=30)
+    imageIds: List[ReferenceId] = Field(default_factory=list, max_length=30)
+    videoNames: List[ReferenceName] = Field(default_factory=list, max_length=10)
+    videoIds: List[ReferenceId] = Field(default_factory=list, max_length=10)
+    audioNames: List[ReferenceName] = Field(default_factory=list, max_length=10)
+    audioIds: List[ReferenceId] = Field(default_factory=list, max_length=10)
+    transitionPrompts: List[str] = Field(default_factory=list, max_length=19)
+    transitionDurations: List[float] = Field(default_factory=list, max_length=19)
 
-    @field_validator("idea", "style", "ratio", "jimengModel", mode="before")
+    @field_validator("idea", "style", "ratio", "jimengModel", "resolution", "taskType", mode="before")
     @classmethod
     def strip_payload_text(cls, value: Any) -> Any:
         return strip_text(value)
 
-    @field_validator("imageNames", "imageRoles", "imageIds", mode="before")
+    @field_validator(
+        "imageNames",
+        "imageRoles",
+        "imageIds",
+        "videoNames",
+        "videoIds",
+        "audioNames",
+        "audioIds",
+        "transitionPrompts",
+        mode="before",
+    )
     @classmethod
     def strip_payload_lists(cls, value: Any) -> Any:
         return strip_text_list(value)
 
     @model_validator(mode="after")
-    def validate_creation_duration(self) -> "AgentCreatePayload":
-        if not 5 <= self.duration <= 15:
-            raise ValueError("单片创作时长必须在 5-15 秒之间")
+    def validate_transition_prompt_lengths(self) -> "AgentCreatePayload":
+        for prompt in self.transitionPrompts:
+            if len(prompt) > 2000:
+                raise ValueError("单条转场提示词不能超过 2000 字")
         return self
 
 class AgentOfficialQueueInfo(BaseModel):
@@ -435,6 +475,8 @@ class AgentRunScene(BaseModel):
     status: str = "queued"
     progress: int = 0
     videoUrl: Optional[str] = None
+    mediaType: str = "video"
+    mediaUrls: List[str] = Field(default_factory=list)
     error: Optional[str] = None
     attempts: int = 0
     accountId: Optional[str] = None
@@ -461,6 +503,7 @@ class AgentQueueInfo(BaseModel):
 class AgentUploadResponse(BaseModel):
     id: str
     name: str
+    mediaType: str = "image"
 
 class AgentRun(BaseModel):
     id: str
@@ -471,11 +514,19 @@ class AgentRun(BaseModel):
     progress: int = 0
     # Keep this permissive only so historical records remain readable after
     creationMode: str = "single"
+    # Empty taskType means a legacy record: multimodal2video when imageIds is
+    # non-empty, text2video otherwise.
+    taskType: str = ""
     idea: str
     duration: int
     style: str
     ratio: str
     jimengModel: str = "seedance2.0fast"
+    resolution: str = ""
+    generateNum: int = 1
+    width: Optional[int] = None
+    height: Optional[int] = None
+    mediaType: str = "video"
     estimatedCreditCost: int = 0
     creditCost: int = 0
     creditChargedAt: Optional[float] = None
@@ -484,6 +535,12 @@ class AgentRun(BaseModel):
     imageNames: List[str] = Field(default_factory=list)
     imageRoles: List[str] = Field(default_factory=list)
     imageIds: List[str] = Field(default_factory=list)
+    videoNames: List[str] = Field(default_factory=list)
+    videoIds: List[str] = Field(default_factory=list)
+    audioNames: List[str] = Field(default_factory=list)
+    audioIds: List[str] = Field(default_factory=list)
+    transitionPrompts: List[str] = Field(default_factory=list)
+    transitionDurations: List[float] = Field(default_factory=list)
     scenes: List[AgentRunScene] = Field(default_factory=list)
     finalVideoUrl: Optional[str] = None
     error: Optional[str] = None
@@ -499,4 +556,6 @@ class UploadedReference(BaseModel):
     userId: str
     name: str
     path: str
+    # image / video / audio; historical records default to image.
+    mediaType: str = "image"
 

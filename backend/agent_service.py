@@ -43,6 +43,7 @@ try:
         load_generation_accounts,
     )
     from .jimeng_account_pool import JimengAccountPoolService
+    from .dreamina_capabilities import task_media_kind
     from .jimeng_cli import (
         JimengCliConcurrencyLimited,
         JimengCliError,
@@ -51,7 +52,8 @@ try:
         JimengCliSubmissionUncertain,
         JimengCliTaskPending,
         JimengCliTaskUpdate,
-        generate_video,
+        generate_media,
+        media_extensions,
         resume_dreamina_video,
         validate_generation_request,
         cli_public_status,
@@ -106,6 +108,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         load_generation_accounts,
     )
     from jimeng_account_pool import JimengAccountPoolService
+    from dreamina_capabilities import task_media_kind
     from jimeng_cli import (
         JimengCliConcurrencyLimited,
         JimengCliError,
@@ -114,7 +117,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
         JimengCliSubmissionUncertain,
         JimengCliTaskPending,
         JimengCliTaskUpdate,
-        generate_video,
+        generate_media,
+        media_extensions,
         resume_dreamina_video,
         validate_generation_request,
         cli_public_status,
@@ -266,11 +270,12 @@ def release_stale_generation_leases() -> int:
 
 def recover_late_downloaded_runs() -> int:
     recovered = 0
-    video_extensions = {".mp4", ".mov", ".mkv", ".webm"}
     for run in agent_runs.values():
         if run.status not in {"failed", "reconciling"} or not run.scenes:
             continue
-        scene_recoveries: List[tuple[Shot, Path]] = []
+        media_kind = run_media_kind(run)
+        allowed_extensions = media_extensions(media_kind)
+        scene_recoveries: List[tuple[Shot, List[Path]]] = []
         recoverable = True
         for scene in run.scenes:
             shot = shots_db.get(scene.id)
@@ -283,18 +288,25 @@ def recover_late_downloaded_runs() -> int:
             candidates = sorted(
                 path
                 for path in scene_dir.glob("**/*")
-                if path.is_file() and path.suffix.lower() in video_extensions
+                if path.is_file() and path.suffix.lower() in allowed_extensions
             ) if scene_dir.is_dir() else []
             if not candidates:
                 recoverable = False
                 break
-            scene_recoveries.append((shot, candidates[0]))
+            scene_recoveries.append((shot, candidates))
         if not recoverable:
             continue
-        for shot, video_path in scene_recoveries:
+        for shot, media_paths in scene_recoveries:
+            media_urls = [
+                url
+                for path in media_paths
+                if (url := local_path_to_output_url(path))
+            ]
             shot.status = "completed"
             shot.progress = 100
-            shot.videoUrl = local_path_to_output_url(video_path)
+            shot.mediaType = media_kind
+            shot.mediaUrls = media_urls
+            shot.videoUrl = media_urls[0] if media_urls else None
             shot.error = None
             shot.externalStatus = "success"
             shot.externalReconciliationState = "completed"
@@ -452,6 +464,12 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True) -> AgentRun:
             scene.status = backend_status_to_agent_status(shot.status)
             scene.progress = shot.progress
             scene.videoUrl = sign_output_url(shot.videoUrl)
+            scene.mediaType = shot.mediaType or "video"
+            scene.mediaUrls = [
+                signed_url
+                for url in (shot.mediaUrls or [])
+                if (signed_url := sign_output_url(url))
+            ]
             scene.error = shot.error
             scene.attempts = shot.attempts
             scene.accountId = shot.accountId
@@ -487,7 +505,8 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True) -> AgentRun:
                     (scene.error for scene in failed_scenes if scene.error),
                     "即梦官方未返回详细失败原因",
                 )
-                run.error = f"视频生成失败：{failure_reason}"
+                failure_label = "图片" if run_media_kind(run) == "image" else "视频"
+                run.error = f"{failure_label}生成失败：{failure_reason}"
             elif run.status == "completed":
                 # Synchronization runs on every read; keep terminal state idempotent.
                 run.stage = "completed"
@@ -517,13 +536,34 @@ def backend_status_to_agent_status(status: str) -> str:
         "failed": "failed",
     }.get(status, status)
 
-def get_run_reference_paths(run: AgentRun) -> List[Path]:
+def run_task_type(run: AgentRun) -> str:
+    """Effective official task type; legacy records are inferred."""
+    return run.taskType or ("multimodal2video" if run.imageIds else "text2video")
+
+
+def run_media_kind(run: AgentRun) -> str:
+    return task_media_kind(run_task_type(run))
+
+
+def _resolve_reference_paths(run: AgentRun, reference_ids: List[str]) -> List[Path]:
     paths = []
-    for image_id in run.imageIds:
-        reference = uploaded_references.get(image_id)
+    for reference_id in reference_ids:
+        reference = uploaded_references.get(reference_id)
         if reference and reference.userId == run.userId:
             paths.append(Path(reference.path))
     return paths
+
+
+def get_run_reference_paths(run: AgentRun) -> List[Path]:
+    return _resolve_reference_paths(run, run.imageIds)
+
+
+def get_run_reference_media(run: AgentRun) -> tuple[List[Path], List[Path], List[Path]]:
+    return (
+        _resolve_reference_paths(run, run.imageIds),
+        _resolve_reference_paths(run, run.videoIds),
+        _resolve_reference_paths(run, run.audioIds),
+    )
 
 
 def local_path_to_output_url(path: Path) -> Optional[str]:
@@ -622,7 +662,8 @@ LATE_RECONCILIATION_TERMINAL_STATES = {"completed", "failed", "expired"}
 
 def is_timeout_failure(run: AgentRun, shot: Shot) -> bool:
     message = f"{run.error or ''} {shot.error or ''}"
-    return "视频生成超过" in message and "分钟" in message
+    # Matches both the legacy "视频生成超过…" and the generic "…生成超过…" text.
+    return "生成超过" in message and "分钟" in message
 
 
 def should_reconcile_late_shot(run: AgentRun, shot: Shot) -> bool:
@@ -639,7 +680,8 @@ def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool
         return False
     expired_at = time.time() if now is None else now
     timeout_minutes = max(1, round(GENERATION_RUN_TIMEOUT_SECONDS / 60))
-    reason = f"视频生成超过 {timeout_minutes} 分钟，任务已自动终止"
+    media_label = "图片" if run_media_kind(run) == "image" else "视频"
+    reason = f"{media_label}生成超过 {timeout_minutes} 分钟，任务已自动终止"
     incomplete_shots = [
         shot
         for scene in run.scenes
@@ -690,7 +732,7 @@ def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool
         run.stage = "late_reconciliation"
         run.progress = 95
         run.error = (
-            f"视频生成超过 {timeout_minutes} 分钟，积分已自动退回；"
+            f"{media_label}生成超过 {timeout_minutes} 分钟，积分已自动退回；"
             "即梦官方任务仍在后台处理中，成功后将自动恢复结果"
         )
         run.updatedAt = expired_at
@@ -732,6 +774,7 @@ def apply_dreamina_result_to_shot(
     shot: Shot,
     result: JimengCliResult,
     scene_output_dir: Path,
+    media_kind: str = "video",
 ) -> None:
     if result.submit_id:
         shot.externalTaskId = result.submit_id
@@ -742,16 +785,23 @@ def apply_dreamina_result_to_shot(
     shot.externalQueueTotal = None
     shot.externalEstimatedWaitSeconds = None
     shot.externalQueueUpdatedAt = time.time()
-    local_video_url = None
+    allowed_extensions = media_extensions(media_kind)
+    local_media_urls: List[str] = []
     for file_value in result.files:
         candidate = Path(file_value).expanduser()
         if not candidate.is_absolute():
             candidate = scene_output_dir / candidate
-        if candidate.is_file() and candidate.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}:
-            local_video_url = local_path_to_output_url(candidate)
-            if local_video_url:
-                break
-    shot.videoUrl = local_video_url or result.video_url
+        if candidate.is_file() and candidate.suffix.lower() in allowed_extensions:
+            local_url = local_path_to_output_url(candidate)
+            if local_url and local_url not in local_media_urls:
+                local_media_urls.append(local_url)
+    remote_media_urls = [url for url in (result.media_urls or []) if url]
+    if not remote_media_urls and result.video_url:
+        remote_media_urls = [result.video_url]
+    media_urls = local_media_urls or remote_media_urls
+    shot.mediaType = media_kind
+    shot.mediaUrls = media_urls
+    shot.videoUrl = media_urls[0] if media_urls else None
     shot.progress = 100
     shot.status = "completed"
     shot.error = None
@@ -884,6 +934,7 @@ async def reconcile_late_official_results() -> int:
                 env_overrides=account.env,
                 on_update=record_late_update,
                 timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+                media_kind=run_media_kind(run),
             )
         except JimengCliTaskPending:
             persist_runtime_state(run)
@@ -904,7 +955,7 @@ async def reconcile_late_official_results() -> int:
             persist_runtime_state(run)
             continue
 
-        apply_dreamina_result_to_shot(shot, result, scene_output_dir)
+        apply_dreamina_result_to_shot(shot, result, scene_output_dir, run_media_kind(run))
         if all(
             (current := shots_db.get(scene.id))
             and current.status == "completed"
@@ -959,7 +1010,9 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     command_timeout_seconds = max(1, int(remaining_run_seconds))
 
     settings = load_agent_settings()
-    reference_paths = get_run_reference_paths(run)
+    task_type = run_task_type(run)
+    media_kind = task_media_kind(task_type)
+    image_paths, video_paths, audio_paths = get_run_reference_media(run)
     shot.status = "generating"
     shot.progress = 5
     shot.error = None
@@ -984,9 +1037,9 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             raise JimengCliError(shot.error or "Mock video generation failed")
     elif settings.jimengMode == "cli":
         reference_instruction = ""
-        if reference_paths:
+        if task_type == "multimodal2video" and image_paths:
             slots = build_reference_slots(
-                run.imageIds[: len(reference_paths)],
+                run.imageIds[: len(image_paths)],
                 run.imageNames,
                 run.imageRoles,
             )
@@ -1037,6 +1090,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 env_overrides=account.env,
                 on_update=record_external_update,
                 timeout_seconds=command_timeout_seconds,
+                media_kind=media_kind,
             )
         else:
             def record_external_task(submit_id: str) -> None:
@@ -1045,14 +1099,23 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 shot.externalSubmissionUncertain = False
                 persist_shot(shot, run.id)
 
-            result = await generate_video(
+            result = await generate_media(
+                task_type=task_type,
                 prompt=f"{reference_instruction}{scene.prompt}",
-                duration=scene.duration,
+                model=run.jimengModel or (settings.jimengModel if media_kind == "video" else ""),
                 ratio=run.ratio,
-                model=run.jimengModel or settings.jimengModel,
+                resolution=run.resolution,
+                duration=scene.duration if media_kind == "video" else None,
+                generate_num=run.generateNum,
+                width=run.width,
+                height=run.height,
+                image_paths=image_paths,
+                video_paths=video_paths,
+                audio_paths=audio_paths,
+                transition_prompts=run.transitionPrompts,
+                transition_durations=run.transitionDurations,
                 region=settings.jimengRegion,
                 output_dir=scene_output_dir,
-                reference_paths=reference_paths,
                 public_root=app_config.OUTPUTS_DIR,
                 public_url_prefix="/api/outputs",
                 cli_backend=account.backend,
@@ -1062,7 +1125,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 on_update=record_external_update,
                 timeout_seconds=command_timeout_seconds,
             )
-        apply_dreamina_result_to_shot(shot, result, scene_output_dir)
+        apply_dreamina_result_to_shot(shot, result, scene_output_dir, media_kind)
     else:
         raise RuntimeError(f"不支持的即梦接入模式：{settings.jimengMode}")
 

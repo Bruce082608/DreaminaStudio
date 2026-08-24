@@ -8,6 +8,11 @@ from unittest.mock import AsyncMock, patch
 
 from backend import jimeng_cli
 from backend import patch_jimeng_cli
+from backend.dreamina_capabilities import (
+    CapabilityError,
+    GenerationRequest,
+    validate_generation_request_params,
+)
 
 
 class FakeCliProcess:
@@ -886,6 +891,650 @@ CLI output
                         timeout_seconds=30,
                         command_override=["dreamina"],
                     )
+
+
+def official_request(**overrides):
+    values = dict(
+        task_type="text2image",
+        prompt="一只在星空下奔跑的猫",
+        model="5.0",
+        ratio="1:1",
+        resolution="2k",
+        generate_num=2,
+    )
+    values.update(overrides)
+    return GenerationRequest(**values)
+
+
+class DreaminaOfficialArgumentBuilderTest(unittest.TestCase):
+    def build(self, request, **paths):
+        validated = validate_generation_request_params(request)
+        return jimeng_cli.build_generation_arguments(validated, **paths)
+
+    def test_text2image_argv_uses_ratio_resolution_and_generate_num(self):
+        argv = self.build(official_request())
+
+        self.assertEqual(argv[0], "text2image")
+        self.assertEqual(argv[argv.index("--prompt") + 1], "一只在星空下奔跑的猫")
+        self.assertEqual(argv[argv.index("--model_version") + 1], "5.0")
+        self.assertEqual(argv[argv.index("--ratio") + 1], "1:1")
+        self.assertEqual(argv[argv.index("--resolution_type") + 1], "2k")
+        self.assertEqual(argv[argv.index("--generate_num") + 1], "2")
+        self.assertEqual(argv[argv.index("--poll") + 1], "0")
+        self.assertNotIn("--video_resolution", argv)
+
+    def test_text2image_custom_size_replaces_ratio(self):
+        argv = self.build(
+            official_request(ratio="", width=1024, height=2048, resolution="2k")
+        )
+
+        self.assertEqual(argv[argv.index("--width") + 1], "1024")
+        self.assertEqual(argv[argv.index("--height") + 1], "2048")
+        self.assertNotIn("--ratio", argv)
+
+    def test_image2image_argv_repeats_images_flag(self):
+        argv = self.build(
+            official_request(task_type="image2image", image_count=2),
+            image_paths=[Path("/tmp/a.png"), Path("/tmp/b.png")],
+        )
+
+        self.assertEqual(argv[0], "image2image")
+        self.assertEqual(argv.count("--images"), 2)
+        self.assertEqual(argv[argv.index("--images") + 1], "/tmp/a.png")
+        self.assertEqual(argv[argv.index("--resolution_type") + 1], "2k")
+
+    def test_image_upscale_argv_is_single_image_and_resolution(self):
+        argv = self.build(
+            official_request(
+                task_type="image_upscale",
+                model="",
+                prompt="",
+                ratio="",
+                resolution="8k",
+                generate_num=1,
+                image_count=1,
+            ),
+            image_paths=[Path("/tmp/photo.png")],
+        )
+
+        self.assertEqual(argv[0], "image_upscale")
+        self.assertEqual(argv[argv.index("--image") + 1], "/tmp/photo.png")
+        self.assertEqual(argv[argv.index("--resolution_type") + 1], "8k")
+        self.assertNotIn("--model_version", argv)
+        self.assertNotIn("--prompt", argv)
+        self.assertNotIn("--generate_num", argv)
+
+    def test_text2video_argv_uses_video_resolution(self):
+        argv = self.build(
+            official_request(
+                task_type="text2video",
+                model="seedance2.5",
+                ratio="16:9",
+                resolution="1080p",
+                duration=30,
+                generate_num=1,
+            )
+        )
+
+        self.assertEqual(argv[0], "text2video")
+        self.assertEqual(argv[argv.index("--duration") + 1], "30")
+        self.assertEqual(argv[argv.index("--video_resolution") + 1], "1080p")
+        self.assertEqual(argv[argv.index("--model_version") + 1], "seedance2.5")
+        self.assertNotIn("--resolution_type", argv)
+
+    def test_image2video_argv_never_passes_ratio(self):
+        argv = self.build(
+            official_request(
+                task_type="image2video",
+                model="seedance1.5pro",
+                ratio="16:9",
+                resolution="720p",
+                duration=12,
+                generate_num=1,
+                image_count=1,
+            ),
+            image_paths=[Path("/tmp/first.png")],
+        )
+
+        self.assertEqual(argv[0], "image2video")
+        self.assertEqual(argv[argv.index("--image") + 1], "/tmp/first.png")
+        self.assertNotIn("--ratio", argv)
+
+    def test_frames2video_argv_uses_first_and_last(self):
+        argv = self.build(
+            official_request(
+                task_type="frames2video",
+                model="seedance2.0_vip",
+                ratio="16:9",
+                resolution="4k",
+                duration=10,
+                generate_num=1,
+                image_count=2,
+            ),
+            image_paths=[Path("/tmp/first.png"), Path("/tmp/last.png")],
+        )
+
+        self.assertEqual(argv[0], "frames2video")
+        self.assertEqual(argv[argv.index("--first") + 1], "/tmp/first.png")
+        self.assertEqual(argv[argv.index("--last") + 1], "/tmp/last.png")
+        self.assertEqual(argv[argv.index("--video_resolution") + 1], "4k")
+        self.assertNotIn("--ratio", argv)
+
+    def test_multimodal_argv_passes_all_reference_kinds(self):
+        argv = self.build(
+            official_request(
+                task_type="multimodal2video",
+                model="seedance2.5",
+                ratio="16:9",
+                resolution="480p",
+                duration=8,
+                generate_num=1,
+                image_count=2,
+                video_count=1,
+                audio_count=1,
+            ),
+            image_paths=[Path("/tmp/a.png"), Path("/tmp/b.png")],
+            video_paths=[Path("/tmp/ref.mp4")],
+            audio_paths=[Path("/tmp/voice.mp3")],
+        )
+
+        self.assertEqual(argv[0], "multimodal2video")
+        self.assertEqual(argv.count("--image"), 2)
+        self.assertEqual(argv[argv.index("--video") + 1], "/tmp/ref.mp4")
+        self.assertEqual(argv[argv.index("--audio") + 1], "/tmp/voice.mp3")
+        self.assertEqual(argv[argv.index("--ratio") + 1], "16:9")
+
+    def test_multiframe_two_images_use_prompt_and_duration(self):
+        argv = self.build(
+            official_request(
+                task_type="multiframe2video",
+                model="",
+                ratio="",
+                resolution="720p",
+                generate_num=1,
+                image_count=2,
+                transition_durations=(4.5,),
+            ),
+            image_paths=[Path("/tmp/f1.png"), Path("/tmp/f2.png")],
+        )
+
+        self.assertEqual(argv[0], "multiframe2video")
+        self.assertEqual(argv.count("--images"), 2)
+        self.assertEqual(argv[argv.index("--prompt") + 1], "一只在星空下奔跑的猫")
+        self.assertEqual(argv[argv.index("--duration") + 1], "4.5")
+        self.assertEqual(argv[argv.index("--video_resolution") + 1], "720p")
+        self.assertNotIn("--model_version", argv)
+
+    def test_multiframe_many_images_use_transition_flags(self):
+        argv = self.build(
+            official_request(
+                task_type="multiframe2video",
+                model="",
+                prompt="",
+                ratio="",
+                resolution="1080p",
+                generate_num=1,
+                image_count=3,
+                transition_prompts=("推近镜头", "拉远镜头"),
+                transition_durations=(2.0, 3.0),
+            ),
+            image_paths=[Path("/tmp/f1.png"), Path("/tmp/f2.png"), Path("/tmp/f3.png")],
+        )
+
+        self.assertEqual(argv.count("--transition-prompt"), 2)
+        self.assertEqual(argv.count("--transition-duration"), 2)
+        self.assertEqual(argv[argv.index("--video_resolution") + 1], "1080p")
+        self.assertNotIn("--duration", argv)
+
+
+class DreaminaCapabilityValidationTest(unittest.TestCase):
+    def assert_rejected(self, request, message_fragment):
+        with self.assertRaises(CapabilityError) as raised:
+            validate_generation_request_params(request)
+        self.assertIn(message_fragment, str(raised.exception))
+
+    def test_ratio_and_custom_size_are_mutually_exclusive(self):
+        self.assert_rejected(
+            official_request(width=1024, height=1024),
+            "不能同时使用",
+        )
+
+    def test_width_requires_height(self):
+        self.assert_rejected(
+            official_request(ratio="", width=1024),
+            "必须同时提供",
+        )
+
+    def test_generate_num_range_is_official_1_to_10(self):
+        self.assert_rejected(official_request(generate_num=11), "1-10")
+        validated = validate_generation_request_params(official_request(generate_num=10))
+        self.assertEqual(validated.generate_num, 10)
+
+    def test_videos_never_accept_generate_num(self):
+        self.assert_rejected(
+            official_request(
+                task_type="text2video",
+                model="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                duration=5,
+                generate_num=2,
+            ),
+            "不支持一次生成多个结果",
+        )
+
+    def test_seedream_5_pro_supports_1_5k_but_not_1k(self):
+        validated = validate_generation_request_params(
+            official_request(model="5.0Pro", resolution="1.5k", generate_num=1)
+        )
+        self.assertEqual(validated.resolution, "1.5k")
+        self.assert_rejected(
+            official_request(model="5.0Pro", resolution="1k", generate_num=1),
+            "不支持分辨率 1k",
+        )
+
+    def test_image2image_rejects_legacy_1k_only_models(self):
+        self.assert_rejected(
+            official_request(task_type="image2image", model="3.0", image_count=1),
+            "不支持模型 3.0",
+        )
+
+    def test_resolution_must_be_explicit(self):
+        self.assert_rejected(official_request(resolution=""), "必须显式选择生成分辨率")
+
+    def test_seedance25_duration_reaches_30_seconds(self):
+        validated = validate_generation_request_params(
+            official_request(
+                task_type="text2video",
+                model="seedance2.5",
+                ratio="16:9",
+                resolution="720p",
+                duration=30,
+                generate_num=1,
+            )
+        )
+        self.assertEqual(validated.duration, 30)
+        self.assert_rejected(
+            official_request(
+                task_type="text2video",
+                model="seedance2.5",
+                ratio="16:9",
+                resolution="720p",
+                duration=31,
+                generate_num=1,
+            ),
+            "4-30 秒",
+        )
+        self.assert_rejected(
+            official_request(
+                task_type="text2video",
+                model="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                duration=16,
+                generate_num=1,
+            ),
+            "4-15 秒",
+        )
+
+    def test_video_resolutions_follow_model_matrix(self):
+        validated = validate_generation_request_params(
+            official_request(
+                task_type="text2video",
+                model="seedance2.0_vip",
+                ratio="16:9",
+                resolution="4k",
+                duration=5,
+                generate_num=1,
+            )
+        )
+        self.assertEqual(validated.resolution, "4k")
+        self.assert_rejected(
+            official_request(
+                task_type="text2video",
+                model="seedance2.0fast",
+                ratio="16:9",
+                resolution="1080p",
+                duration=5,
+                generate_num=1,
+            ),
+            "不支持分辨率 1080p",
+        )
+
+    def test_ratio_is_dropped_for_image_inferred_tasks(self):
+        validated = validate_generation_request_params(
+            official_request(
+                task_type="image2video",
+                model="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                duration=5,
+                generate_num=1,
+                image_count=1,
+            )
+        )
+        self.assertEqual(validated.ratio, "")
+
+    def test_multimodal_reference_limits_by_model(self):
+        self.assert_rejected(
+            official_request(
+                task_type="multimodal2video",
+                model="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                duration=5,
+                generate_num=1,
+                image_count=10,
+            ),
+            "最多上传 9 张图片",
+        )
+        # Audio-only input is rejected on 2.0 but allowed on Seedance 2.5.
+        self.assert_rejected(
+            official_request(
+                task_type="multimodal2video",
+                model="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                duration=5,
+                generate_num=1,
+                audio_count=1,
+            ),
+            "至少需要一张图片或一个视频",
+        )
+        validated = validate_generation_request_params(
+            official_request(
+                task_type="multimodal2video",
+                model="seedance2.5",
+                ratio="16:9",
+                resolution="720p",
+                duration=5,
+                generate_num=1,
+                audio_count=1,
+            )
+        )
+        self.assertEqual(validated.audio_count, 1)
+
+    def test_multimodal_requires_at_least_one_reference(self):
+        self.assert_rejected(
+            official_request(
+                task_type="multimodal2video",
+                model="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                duration=5,
+                generate_num=1,
+            ),
+            "至少需要上传一个参考素材",
+        )
+
+    def test_frames2video_requires_exactly_two_images(self):
+        self.assert_rejected(
+            official_request(
+                task_type="frames2video",
+                model="seedance2.0fast",
+                ratio="",
+                resolution="720p",
+                duration=5,
+                generate_num=1,
+                image_count=1,
+            ),
+            "首帧与尾帧",
+        )
+
+    def test_image_tasks_reject_video_and_audio_references(self):
+        self.assert_rejected(
+            official_request(task_type="image2image", image_count=1, video_count=1),
+            "不支持上传视频或音频素材",
+        )
+
+    def test_multiframe_rules(self):
+        self.assert_rejected(
+            official_request(
+                task_type="multiframe2video",
+                model="",
+                prompt="",
+                ratio="",
+                resolution="720p",
+                generate_num=1,
+                image_count=2,
+            ),
+            "需要填写提示词",
+        )
+        self.assert_rejected(
+            official_request(
+                task_type="multiframe2video",
+                model="",
+                prompt="",
+                ratio="",
+                resolution="720p",
+                generate_num=1,
+                image_count=3,
+                transition_prompts=("只有一条",),
+                transition_durations=(2.0, 2.0),
+            ),
+            "2 条转场提示词",
+        )
+        self.assert_rejected(
+            official_request(
+                task_type="multiframe2video",
+                model="",
+                ratio="",
+                resolution="720p",
+                generate_num=1,
+                image_count=2,
+                transition_durations=(9.0,),
+            ),
+            "1-8 秒",
+        )
+        self.assert_rejected(
+            official_request(
+                task_type="multiframe2video",
+                model="",
+                ratio="",
+                resolution="480p",
+                generate_num=1,
+                image_count=2,
+                transition_durations=(3.0,),
+            ),
+            "不支持分辨率 480p",
+        )
+
+    def test_image_upscale_only_supports_official_resolutions(self):
+        validated = validate_generation_request_params(
+            official_request(
+                task_type="image_upscale",
+                model="",
+                prompt="",
+                ratio="",
+                resolution="4k",
+                generate_num=1,
+                image_count=1,
+            )
+        )
+        self.assertEqual(validated.resolution, "4k")
+        self.assert_rejected(
+            official_request(
+                task_type="image_upscale",
+                model="",
+                prompt="",
+                ratio="",
+                resolution="1k",
+                generate_num=1,
+                image_count=1,
+            ),
+            "不支持分辨率 1k",
+        )
+
+
+class DreaminaImageResultTest(unittest.IsolatedAsyncioTestCase):
+    def test_find_media_urls_prefers_matching_media_kind(self):
+        result = {
+            "data": {
+                "image_urls": [],
+                "items": [
+                    {"image_url": "https://media.example/a.png"},
+                    {"image_url": "https://media.example/b.png"},
+                    {"cover_url": "https://media.example/cover.png"},
+                ],
+                "video_url": "https://media.example/clip.mp4",
+            }
+        }
+
+        image_urls = jimeng_cli.find_media_urls(result, "image")
+        self.assertEqual(
+            image_urls,
+            ["https://media.example/a.png", "https://media.example/b.png"],
+        )
+        video_urls = jimeng_cli.find_media_urls(result, "video")
+        self.assertEqual(video_urls[0], "https://media.example/clip.mp4")
+
+    async def test_text2image_generation_returns_all_downloaded_images(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_dir = Path(temp_dir) / "scene"
+            downloads = [output_dir / "img-1.png", output_dir / "img-2.png"]
+
+            async def fake_run(command, **_kwargs):
+                if "query_result" in command:
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    for path in downloads:
+                        path.write_bytes(b"png")
+                    return {
+                        "submit_id": "image-submit-1",
+                        "gen_status": "success",
+                        "image_urls": [
+                            "https://media.example/img-1.png",
+                            "https://media.example/img-2.png",
+                        ],
+                        "downloaded_files": [str(path) for path in downloads],
+                    }
+                return {"submit_id": "image-submit-1", "gen_status": "querying"}
+
+            runner = AsyncMock(side_effect=fake_run)
+            with (
+                patch.object(jimeng_cli, "run_cli_json", runner),
+                patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+            ):
+                result = await jimeng_cli.generate_media(
+                    task_type="text2image",
+                    prompt="星空下的城市",
+                    model="5.0",
+                    ratio="1:1",
+                    resolution="2k",
+                    generate_num=2,
+                    output_dir=output_dir,
+                    public_root=Path(temp_dir),
+                    public_url_prefix="/api/outputs",
+                    timeout_seconds=30,
+                    command_override=["dreamina"],
+                )
+
+            submit_command = runner.await_args_list[0].args[0]
+            self.assertIn("text2image", submit_command)
+            self.assertEqual(
+                submit_command[submit_command.index("--resolution_type") + 1],
+                "2k",
+            )
+            self.assertEqual(result.media_type, "image")
+            self.assertEqual(len(result.media_urls), 2)
+            self.assertTrue(all(url.startswith("/api/outputs/") for url in result.media_urls))
+            self.assertEqual(result.video_url, result.media_urls[0])
+
+    async def test_failed_image_task_raises_immediately_without_requerying(self):
+        runner = AsyncMock()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(jimeng_cli, "run_cli_json", runner):
+                with self.assertRaises(jimeng_cli.JimengCliGenerationFailed) as raised:
+                    await jimeng_cli.wait_for_dreamina_result(
+                        command=["dreamina"],
+                        initial_result={
+                            "submit_id": "failed-image-submit",
+                            "gen_status": "fail",
+                            "fail_reason": "图像生成失败",
+                        },
+                        output_dir=Path(temp_dir),
+                        public_root=Path(temp_dir),
+                        public_url_prefix="/api/outputs",
+                        timeout_seconds=30,
+                        media_kind="image",
+                    )
+
+        # A failed task must never be re-queried or reported as querying.
+        self.assertEqual(runner.await_count, 0)
+        self.assertEqual(raised.exception.submit_id, "failed-image-submit")
+
+    async def test_capability_violation_is_rejected_before_submission(self):
+        runner = AsyncMock()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(jimeng_cli, "run_cli_json", runner):
+                with self.assertRaises(jimeng_cli.JimengCliError) as raised:
+                    await jimeng_cli.generate_media(
+                        task_type="text2image",
+                        prompt="非法组合",
+                        model="5.0",
+                        ratio="1:1",
+                        resolution="2k",
+                        generate_num=1,
+                        width=1024,
+                        height=1024,
+                        output_dir=Path(temp_dir),
+                        command_override=["dreamina"],
+                    )
+
+        self.assertEqual(runner.await_count, 0)
+        self.assertIn("不能同时使用", str(raised.exception))
+
+    async def test_legacy_backend_rejects_official_only_task_types(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaises(jimeng_cli.JimengCliError) as raised:
+                await jimeng_cli.generate_media(
+                    task_type="text2image",
+                    prompt="仅官方 CLI 支持",
+                    model="5.0",
+                    ratio="1:1",
+                    resolution="2k",
+                    output_dir=Path(temp_dir),
+                    cli_backend="legacy",
+                    command_override=["jimeng"],
+                )
+
+        self.assertIn("官方 dreamina CLI", str(raised.exception))
+
+    async def test_image_editing_inputs_are_never_lossy_optimized(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "original.png"
+            source.write_bytes(b"original")
+
+            async def fake_run(command, **_kwargs):
+                return {
+                    "submit_id": "upscale-1",
+                    "gen_status": "fail",
+                    "fail_reason": "test stops here",
+                }
+
+            with (
+                patch.object(
+                    jimeng_cli,
+                    "prepare_reference_images",
+                    AsyncMock(side_effect=AssertionError("must not optimize")),
+                ) as optimizer,
+                patch.object(jimeng_cli, "run_cli_json", AsyncMock(side_effect=fake_run)) as runner,
+            ):
+                with self.assertRaises(jimeng_cli.JimengCliGenerationFailed):
+                    await jimeng_cli.generate_media(
+                        task_type="image_upscale",
+                        prompt="",
+                        resolution="2k",
+                        image_paths=[source],
+                        output_dir=root / "outputs",
+                        public_root=root / "outputs",
+                        timeout_seconds=30,
+                        command_override=["dreamina"],
+                    )
+
+            optimizer.assert_not_awaited()
+            command = runner.await_args_list[0].args[0]
+            self.assertEqual(command[command.index("--image") + 1], str(source.resolve()))
 
 
 if __name__ == "__main__":

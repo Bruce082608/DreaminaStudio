@@ -1,6 +1,6 @@
 # Dreamina Studio
 
-React + FastAPI 的 AI 单片视频创作工作台。后端负责积分计费、即梦 CLI 账号调度和视频生成状态管理。
+React + FastAPI 的 AI 创作工作台，完整接入即梦官方 CLI（`dreamina`）的图像与视频生成能力。后端负责积分计费、即梦 CLI 账号调度和生成任务状态管理。
 
 ## 本地启动
 
@@ -16,6 +16,35 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8000
 npm run dev
 ```
 
+## 官方生成任务类型
+
+工作台支持即梦官方 CLI 的全部面向用户生成命令（官方文档 v1.4.17 / 2026-08-18）：
+
+| 任务类型 | 官方命令 | 输入素材 | 关键参数 |
+| --- | --- | --- | --- |
+| 文生图 | `dreamina text2image` | 无 | `--prompt`、`--model_version`（3.0-5.0Pro）、`--ratio` 或成对 `--width`/`--height`（互斥）、`--resolution_type`、`--generate_num` 1-10 |
+| 图生图 | `dreamina image2image` | 1-10 张图片 | 同上（不支持 3.0/3.1 与 1k） |
+| 图片放大 | `dreamina image_upscale` | 1 张图片 | `--resolution_type` 2k/4k/8k（4k/8k 需官方 VIP） |
+| 文生视频 | `dreamina text2video` | 无 | `--prompt`、`--model_version`（Seedance 2.0 全系 + 2.5）、`--ratio`、`--video_resolution`、`--duration` |
+| 图生视频 | `dreamina image2video` | 1 张首帧图 | 画幅由图片推断；支持 Seedance 1.0 Fast / 1.5 Pro / 2.0 全系 / 2.5 |
+| 首尾帧 | `dreamina frames2video` | 首帧 + 尾帧 | `--first`/`--last`；画幅由首帧推断 |
+| 全能参考 | `dreamina multimodal2video` | 图片/视频/音频 | 默认模型 ≤9 图 / ≤3 视频 / ≤3 音频；Seedance 2.5 ≤30/10/10 且允许纯音频，参考音视频 2-30 秒 |
+| 智能多帧 | `dreamina multiframe2video` | 2-20 张图片 | 2 张用 `--prompt`/`--duration`；3+ 张逐段 `--transition-prompt`/`--transition-duration`（每段 1-8 秒，总时长 ≥2 秒）；`--video_resolution` 720p/1080p |
+
+模型 × 分辨率 × 时长组合严格按官方能力矩阵校验（`backend/dreamina_capabilities.py` 为权威实现，前端 `src/config/creation.js` 镜像同一矩阵用于选项过滤）。要点：图像必须显式 `--resolution_type`、视频必须显式 `--video_resolution`；Seedream 5.0 Pro 支持 1.5k（已移除 1k）；Seedance 2.5 支持 480p/720p/1080p 与 4-30 秒；seedance2.0_vip 支持 4k。所有任务提交后统一走 `dreamina query_result --submit_id=... --download_dir=...` 轮询，失败任务不会显示为 querying。
+
+## 积分定价
+
+视频任务按「每 5 秒计费块 × 模型单价 × 分辨率倍率」计费；图像任务按「张数 × 模型/分辨率单价」计费。权威价格表在 `backend/billing.py`，前端 `src/config/creation.js` 仅作展示：
+
+- 视频模型单价（积分 / 5 秒）：Seedance 2.5 = 130、2.0 VIP = 70、2.0 Fast VIP = 45、2.0 Mini = 30、2.0 = 15、2.0 Fast = 10、1.5 Pro = 12、1.0 Fast = 8。
+- 视频分辨率倍率：480p/720p ×1、1080p ×2、4k ×4。
+- 智能多帧：按转场总时长以 15 积分 / 5 秒计费（再乘分辨率倍率）。
+- 文生图 / 图生图（积分 / 张）：3.0/3.1 → 1k=1、2k=2；4.0/4.1 → 2k=2、4k=4；4.5/4.6/4.7 → 2k=3、4k=6；5.0 → 2k=4、4k=8；5.0 Pro → 1.5k=6、2k=8、4k=16。
+- 图片放大（积分 / 次）：2k=2、4k=6、8k=12。
+
+计费在后端提交时校验并扣除；任务失败或超时未交付会自动全额退款。
+
 ## 即梦生成调度
 
 默认配置使用项目镜像内置的 `jimeng-cli@0.3.9`（命令名为 `jimeng`）及其 token pool：
@@ -29,16 +58,16 @@ $env:DREAMINA_GENERATION_MAX_ATTEMPTS='3'
 $env:DREAMINA_RETRY_BASE_SECONDS='2'
 ```
 
-- 单账号默认只执行一个视频任务，避免同一账号并发超限。
-- 队列容量按视频任务数计算；容量不足时提交接口返回 `503` 和 `Retry-After`，不会扣除积分。
+- 单账号默认只执行一个生成任务，避免同一账号并发超限。
+- 队列容量按生成任务数计算；容量不足时提交接口返回 `503` 和 `Retry-After`，不会扣除积分。
 - `429`、超时、连接错误及部分 `5xx` 会指数退避重试。
 - 参考图上传阶段的瞬时失败会自动重新提交；官方排队和生成在 6 小时内持续占用原账号并查询，不会提前退款或释放并发。
-- 只要最终视频未能交付，系统自动全额退回本次积分。
+- 只要最终结果（视频或图片）未能交付，系统自动全额退回本次积分。
 - `/admin/agent/status` 返回真实的排队数、活动数、总并发和账号状态。
 
 ## CLI 与后台账号池
 
-Docker 镜像内置 `jimeng-cli`、Chromium 和扫码登录辅助程序。管理员进入后台“即梦账号”页面后可以：
+Docker 镜像同时内置官方 `dreamina` CLI（安装到 `/usr/local/bin`，构建参数 `INSTALL_DREAMINA_CLI=false` 可跳过，离线部署时可挂载二进制并设置 `DREAMINA_CLI` 环境变量指向它）、旧版 npm `jimeng-cli`（构建期由 `patch_jimeng_cli.py` 打补丁，仅作兼容回退）、Chromium 和扫码登录辅助程序。后端优先调用官方 `dreamina` 入口，全部生成 argv 按官方 flags 构建。管理员进入后台“即梦账号”页面后可以：
 
 - 创建一个账号栏位；每个栏位拥有独立的 `HOME`、Chrome profile 和 token pool。
 - 点击“登录”启动 CLI 登录。容器使用无头 Chromium，并把登录页面作为受管理员鉴权保护的二维码画面返回后台；本地开发也会打开 Chrome 登录窗口。
@@ -71,8 +100,8 @@ docker compose up -d --build
 持久化目录：
 
 - `backend/data`：用户、积分流水、上传素材、账号池状态和各账号的隔离登录目录。
-- `backend/outputs`：生成后的视频输出文件。
-- `backend/dreamina-cli-home`：容器内 `HOME`，保存 `jimeng-cli` token pool 和其他 CLI 状态。
+- `backend/outputs`：生成后的视频与图片输出文件。
+- `backend/dreamina-cli-home`：容器内 `HOME`，保存官方 `dreamina` CLI 登录态、旧版 `jimeng-cli` token pool 和其他 CLI 状态。
 
 Linux 主机首次启动前需要让非 root 容器用户拥有这些目录：
 
