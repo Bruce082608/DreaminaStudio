@@ -17,11 +17,25 @@ export interface StoredAuth {
 const AUTH_STORAGE_KEY = 'dreamina_studio_session_auth';
 const LEGACY_AUTH_STORAGE_KEY = 'dreamina_studio_auth';
 
+function readStorageValue(storage: Storage, key: string): string | null {
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 export function readStoredAuth(): StoredAuth | null {
   if (typeof window === 'undefined') return null;
 
   try {
-    return JSON.parse(window.sessionStorage.getItem(AUTH_STORAGE_KEY) ?? 'null') as StoredAuth | null;
+    // Persist sessions across browser restarts. Fall back to the previous
+    // sessionStorage location so an already-open tab can be migrated after
+    // the next successful refresh.
+    const raw = readStorageValue(window.localStorage, AUTH_STORAGE_KEY)
+      ?? readStorageValue(window.sessionStorage, AUTH_STORAGE_KEY)
+      ?? readStorageValue(window.localStorage, LEGACY_AUTH_STORAGE_KEY);
+    return JSON.parse(raw ?? 'null') as StoredAuth | null;
   } catch {
     return null;
   }
@@ -29,12 +43,22 @@ export function readStoredAuth(): StoredAuth | null {
 
 export function writeStoredAuth(nextAuth: StoredAuth): void {
   if (typeof window === 'undefined') return;
-  window.sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextAuth));
-  window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+  try {
+    window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextAuth));
+    window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+  } catch {
+    // Storage can be unavailable in privacy-restricted browser contexts.
+  }
 }
 
 export function clearStoredAuth(): void {
   if (typeof window === 'undefined') return;
-  window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
-  window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+  try {
+    window.localStorage.removeItem(AUTH_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+    window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
+  } catch {
+    // Storage can be unavailable in privacy-restricted browser contexts.
+  }
 }

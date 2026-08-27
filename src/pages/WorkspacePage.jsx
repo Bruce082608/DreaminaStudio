@@ -25,6 +25,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  UserRound,
   Workflow,
   X,
   Zap,
@@ -54,7 +55,7 @@ import {
 import { formatNumber } from '../utils/formatters';
 import { API_BASE_URL, apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
 import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, agentStageLabels, runStatusLabels } from '../utils/appConstants';
-import { createSubmissionIdempotencyKey, formatProjectDuration, formatProjectTime, formatQueueEta, formatQueueNumber, isOfficialQueueInfo } from '../utils/queueFormat';
+import { createSubmissionIdempotencyKey, formatProjectDuration, formatProjectTime, formatQueueNumber, isOfficialQueueInfo } from '../utils/queueFormat';
 import NotificationCenter from '../components/NotificationCenter';
 import ReferenceMentionTextarea from '../components/ReferenceMentionTextarea';
 import BrandLogo from '../components/BrandLogo';
@@ -167,7 +168,7 @@ const PROMPT_TEMPLATES = [
   },
 ];
 
-function WorkspaceAccountMenu({ auth, onShowIntro, onShowAdmin, onLogout }) {
+function WorkspaceAccountMenu({ auth, onShowIntro, onShowAdmin, onShowProfile, onLogout }) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef(null);
   const triggerRef = useRef(null);
@@ -206,7 +207,9 @@ function WorkspaceAccountMenu({ auth, onShowIntro, onShowAdmin, onLogout }) {
         ref={triggerRef}
         type="button"
       >
-        <span className="workspace-account-avatar">{initial}</span>
+        <span className="workspace-account-avatar">
+          {auth?.user?.avatarUrl ? <img alt="" src={auth.user.avatarUrl} /> : initial}
+        </span>
         <span className="workspace-account-name">{displayName}</span>
         <ChevronDown size={14} />
       </button>
@@ -236,6 +239,17 @@ function WorkspaceAccountMenu({ auth, onShowIntro, onShowAdmin, onLogout }) {
               管理后台
             </button>
           ) : null}
+          <button
+            onClick={() => {
+              setIsOpen(false);
+              onShowProfile();
+            }}
+            role="menuitem"
+            type="button"
+          >
+            <UserRound size={16} />
+            个人中心
+          </button>
           <button
             onClick={() => {
               setIsOpen(false);
@@ -286,7 +300,6 @@ function LiveQueueStatus({ queue }) {
   const isOfficialQueue = isOfficialQueueInfo(queue);
   const hasPosition = Number.isInteger(queue.position) && queue.position > 0;
   const hasStudioUserCount = !isOfficialQueue && Number.isInteger(queue.usersAhead) && queue.usersAhead >= 0;
-  const hasEta = Number.isFinite(queue.estimatedWaitSeconds) && queue.estimatedWaitSeconds >= 0;
   const phaseLabel = isUpstreamOfficialQueue
     ? '前序任务 · 即梦官方排队'
     : isOfficialQueue
@@ -334,12 +347,8 @@ function LiveQueueStatus({ queue }) {
         )}
         <em>
           <Clock3 size={14} />
-          {hasEta
-            ? isUpstreamOfficialQueue
-              ? `当前账号预计 ${formatQueueEta(queue.estimatedWaitSeconds)}`
-              : `预计 ${formatQueueEta(queue.estimatedWaitSeconds)}`
-            : isOfficialQueue
-              ? isUpstreamOfficialQueue ? '等待前序任务释放账号' : '官方任务已受理'
+          {isOfficialQueue
+            ? isUpstreamOfficialQueue ? '等待前序任务释放账号' : '官方任务已受理'
             : queue.status === 'processing'
               ? '已进入执行阶段'
               : '等待再次调度'}
@@ -643,7 +652,7 @@ function SingleDurationSliderControl({ creditCost, disabled, max = 15, min = 5, 
 }
 
 
-function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) {
+function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfile, onLogout }) {
   const timers = useRef([]);
   const pollFailureRef = useRef({ runId: '', attempts: 0 });
   const activeRunIdRef = useRef('');
@@ -764,9 +773,16 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     return validateGenerationDraft(draft);
   }, [draft, customSizeActive]);
 
-  const estimatedCreditCost = useMemo(() => calculateTaskCreditCost(draft), [draft]);
+  const estimatedCreditCost = useMemo(
+    () => calculateTaskCreditCost(draft, billing?.pricing),
+    [billing?.pricing, draft],
+  );
 
   const runLocked = isGenerating;
+  const activeVideoPrices = billing?.pricing?.videoModels || videoModelCreditPrices;
+  const activeImagePrices = billing?.pricing?.imageModels || imageCreditPricesPerImage;
+  const activeUpscalePrices = billing?.pricing?.imageUpscale || imageUpscaleCreditPrices;
+  const activeResolutionMultipliers = billing?.pricing?.videoResolutionMultipliers || videoResolutionCreditMultipliers;
   const creditBalance = billing?.balance ?? auth?.user?.creditBalance ?? 0;
   const hasEnoughCredits = creditBalance >= estimatedCreditCost;
   const submissionPaused = Boolean(submissionControl?.paused && auth?.user?.role !== 'admin');
@@ -801,7 +817,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       ? '正在连接创作服务'
       : '创作服务在线';
   const submitLabel = isGenerating
-    ? '生成中'
+    ? runStatus === 'queued' ? '排队中' : '生成中'
     : submissionPaused
       ? '已暂停'
       : hasEnoughCredits
@@ -933,11 +949,16 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
         ? ` 已自动退回 ${formatNumber(latestRun.creditRefund)} 积分。`
         : '';
       setApiError(`${latestRun.error || '任务未能完成，请稍后重试。'}${refundNotice}`);
+    } else if (latestRun.status === 'cancelled') {
+      const refundNotice = latestRun.creditRefundedAt && Number(latestRun.creditRefund) > 0
+        ? ` 已退回 ${formatNumber(latestRun.creditRefund)} 积分。`
+        : '';
+      setApiError(`已取消排队生成。${refundNotice}`);
     } else {
       setApiError('');
     }
 
-    return ['completed', 'failed'].includes(latestRun.status);
+    return ['completed', 'failed', 'cancelled'].includes(latestRun.status);
   }
 
   async function pollAgentRun(runId) {
@@ -953,7 +974,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
       if (isFinished) {
         clearTaskTimers();
         setIsGenerating(false);
-        if (['completed', 'failed'].includes(latestRun.status)) {
+        if (['completed', 'failed', 'cancelled'].includes(latestRun.status)) {
           try {
             await refreshBilling();
           } catch (billingRefreshError) {
@@ -1471,6 +1492,23 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
     }
   }
 
+  async function cancelQueuedRun() {
+    if (!activeRunId || runStatus !== 'queued') return;
+    clearTaskTimers();
+    try {
+      const cancelledRun = await apiRequest(`/agent/runs/${encodeURIComponent(activeRunId)}/cancel`, {
+        method: 'POST',
+        authToken: auth?.token,
+      });
+      syncAgentRun(cancelledRun);
+      setIsGenerating(false);
+      await refreshBilling();
+    } catch (error) {
+      setApiError(error.message);
+      timers.current = [setTimeout(() => pollAgentRun(activeRunId), 400)];
+    }
+  }
+
   async function copySupportGroupNumber() {
     try {
       await navigator.clipboard.writeText('466685111');
@@ -1570,11 +1608,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
             auth={auth}
             onLogout={onLogout}
             onShowAdmin={onShowAdmin}
+            onShowProfile={onShowProfile}
             onShowIntro={onShowIntro}
           />
-          <button className="icon-button" title="新建项目" onClick={resetWorkspace} type="button">
-            <Plus size={18} />
-          </button>
         </div>
       </header>
 
@@ -1592,7 +1628,13 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
           <p className="sr-only" aria-live="polite">{apiStatus}</p>
           <section className="single-clip-stage">
             <div className="single-clip-title">
-              <h1>你好，想创作什么？</h1>
+              <div className="single-clip-title-row">
+                <h1>你好，想创作什么？</h1>
+                <button className="single-new-project-button" onClick={resetWorkspace} title="新建项目" type="button">
+                  <Plus size={17} />
+                  <span>新建项目</span>
+                </button>
+              </div>
               <p>选择任务类型并描述你的创意，提交后即可跟踪排队、预览与下载。</p>
             </div>
 
@@ -1864,7 +1906,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                         label: modelDisplayName(taskType, value),
                         meta: mediaKind === 'image'
                           ? getTaskResolutions(taskType, value).join(' / ')
-                          : `${videoModelCreditPrices[value] ?? '—'}积分 / 5秒`,
+                          : `${activeVideoPrices[value] ?? '—'}积分 / 5秒`,
                       }))}
                     />
                   ) : null}
@@ -1894,11 +1936,11 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                         value,
                         label: value,
                         meta: isImageGen
-                          ? `${(imageCreditPricesPerImage[jimengModel] || {})[value] ?? '—'}积分 / 张`
+                          ? `${(activeImagePrices[jimengModel] || {})[value] ?? '—'}积分 / 张`
                           : isUpscale
-                            ? `${imageUpscaleCreditPrices[value] ?? '—'}积分 / 次`
-                            : (videoResolutionCreditMultipliers[value] || 1) > 1
-                              ? `积分 ×${videoResolutionCreditMultipliers[value]}`
+                            ? `${activeUpscalePrices[value] ?? '—'}积分 / 次`
+                            : (activeResolutionMultipliers[value] || 1) > 1
+                              ? `积分 ×${activeResolutionMultipliers[value]}`
                               : '标准计费',
                       }))}
                     />
@@ -2080,6 +2122,12 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onLogout }) 
                     <span style={{ width: `${progress}%` }} />
                   </div>
                   <p className="single-stage-copy">{apiStatus}</p>
+                  {runStatus === 'queued' && activeRunId ? (
+                    <button className="single-cancel-button" onClick={cancelQueuedRun} type="button">
+                      <X size={15} />
+                      取消生成
+                    </button>
+                  ) : null}
                   <div className="result-queue-stack">
                     <LiveQueueStatus queue={queueInfo} />
                     <LiveQueueStatus queue={officialQueueInfo} />

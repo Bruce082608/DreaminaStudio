@@ -304,6 +304,31 @@ class GenerationScheduler:
             return
         await asyncio.wait_for(self._idle.wait(), timeout=timeout)
 
+    def cancel_run(self, run_id: str) -> bool:
+        """Cancel queued work for one run without disturbing other queue items.
+
+        Queue entries remain in ``asyncio.Queue`` until a worker consumes them;
+        settled entries are skipped there. This preserves FIFO ordering for the
+        remaining tasks while avoiding unsafe direct mutation of the queue.
+        """
+        cancelled = False
+        for scheduled_task in list(self._scheduled_tasks.values()):
+            if scheduled_task.settled or scheduled_task.task.run_id != run_id:
+                continue
+            if scheduled_task.state not in {"queued", "retrying"}:
+                continue
+            scheduled_task.settled = True
+            scheduled_task.state = "cancelled"
+            self._scheduled_tasks.pop(id(scheduled_task), None)
+            self._pending = max(self._pending - 1, 0)
+            cancelled = True
+            for retry_task in list(self._retry_tasks):
+                if getattr(retry_task, "scheduled_task_id", None) == id(scheduled_task):
+                    retry_task.cancel()
+        if self._pending == 0:
+            self._idle.set()
+        return cancelled
+
     def snapshot(self) -> dict[str, Any]:
         now = time.time()
         return {
@@ -316,7 +341,14 @@ class GenerationScheduler:
             "availableConcurrency": self.available_concurrency,
             "maxPending": self.max_pending,
             "pending": self._pending,
-            "queued": self._queue.qsize(),
+            # Count logical queue entries rather than raw asyncio.Queue size;
+            # cancelled entries stay in the queue until a worker consumes and
+            # skips them.
+            "queued": sum(
+                1
+                for scheduled_task in self._scheduled_tasks.values()
+                if not scheduled_task.settled and scheduled_task.state == "queued"
+            ),
             "active": self._active,
             "retrying": len(self._retry_tasks),
             "availableCapacity": max(self.max_pending - self._pending, 0),
@@ -463,9 +495,15 @@ class GenerationScheduler:
                 if cooldown:
                     await asyncio.sleep(cooldown)
                 scheduled_task = await self._queue.get()
+                if scheduled_task.settled:
+                    self._queue.task_done()
+                    continue
                 if not self._is_account_available(account) or not self._can_account_run_task(
                     scheduled_task.task, account
                 ):
+                    if scheduled_task.settled:
+                        self._queue.task_done()
+                        continue
                     # The account cannot serve this task (offline, or the task
                     # needs the official CLI and this account only has a
                     # legacy login); requeue it for a compatible account.
@@ -546,6 +584,7 @@ class GenerationScheduler:
                                     self._retry_later(scheduled_task),
                                     name=f"dreamina-retry-{task.scene_id}-{next_task.attempt}",
                                 )
+                                retry_task.scheduled_task_id = id(scheduled_task)
                                 self._retry_tasks.add(retry_task)
                                 retry_task.add_done_callback(self._retry_tasks.discard)
                             self._retried += 1

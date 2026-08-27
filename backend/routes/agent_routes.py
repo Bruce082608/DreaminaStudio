@@ -25,6 +25,7 @@ try:
         agent_run_storage_payload,
         agent_run_with_queue_info,
         assert_generation_request_supported,
+        cancel_queued_generation_run,
         build_reference_slots,
         format_time,
         load_agent_run_from_store,
@@ -89,6 +90,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         agent_run_storage_payload,
         agent_run_with_queue_info,
         assert_generation_request_supported,
+        cancel_queued_generation_run,
         build_reference_slots,
         format_time,
         load_agent_run_from_store,
@@ -622,6 +624,25 @@ def get_my_agent_runs(
         if run:
             results.append(agent_run_with_queue_info(run))
     return results
+
+
+@router.post("/agent/runs/{run_id}/cancel", response_model=AgentRun)
+def cancel_agent_run(
+    run_id: str,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+    if current_user.role != "admin" and run.userId != current_user.id:
+        raise HTTPException(status_code=403, detail="You cannot cancel this Agent run")
+    if run.status == "cancelled":
+        return agent_run_with_queue_info(run)
+    if run.status != "queued":
+        raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
+    if not cancel_queued_generation_run(run):
+        raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
+    return agent_run_with_queue_info(run)
 
 
 @router.get("/agent/runs/{run_id}", response_model=AgentRun)

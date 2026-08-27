@@ -44,6 +44,7 @@ SETTINGS_FILE = DATA_DIR / "agent_settings.json"
 NOTIFICATION_SETTINGS_FILE = DATA_DIR / "notification_settings.json"
 TRANSACTIONS_FILE = DATA_DIR / "credit_transactions.json"
 UPLOADS_DIR = DATA_DIR / "uploads"
+AVATARS_DIR = DATA_DIR / "avatars"
 OUTPUTS_DIR = Path(os.getenv("DREAMINA_OUTPUTS_DIR", DATA_DIR / "outputs")).expanduser()
 JIMENG_ACCOUNTS_DIR = Path(
     os.getenv("DREAMINA_JIMENG_ACCOUNTS_DIR", DATA_DIR / "jimeng-accounts")
@@ -122,6 +123,10 @@ ALLOW_DEGRADED_GENERATION_READINESS = parse_bool(
 )
 OUTPUT_URL_TTL_SECONDS = max(300, int(os.getenv("DREAMINA_OUTPUT_URL_TTL_SECONDS", "3600")))
 MAX_UPLOAD_BYTES = max(1024, int(os.getenv("DREAMINA_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024))))
+MAX_AVATAR_BYTES = max(
+    1024,
+    min(int(os.getenv("DREAMINA_MAX_AVATAR_BYTES", str(5 * 1024 * 1024))), 20 * 1024 * 1024),
+)
 MAX_VIDEO_UPLOAD_BYTES = max(
     MAX_UPLOAD_BYTES,
     int(os.getenv("DREAMINA_MAX_VIDEO_UPLOAD_BYTES", str(200 * 1024 * 1024))),
@@ -242,4 +247,3 @@ LATE_RECONCILIATION_BATCH_SIZE = max(
     1,
     min(int(os.getenv("DREAMINA_LATE_RECONCILIATION_BATCH_SIZE", "20")), 100),
 )
-

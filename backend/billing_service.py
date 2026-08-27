@@ -16,7 +16,14 @@ try:
         get_state_store,
     )
     from .auth import hash_password, user_to_public
-    from .billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS, RechargePackage
+    from .billing import (
+        BillingOverview,
+        CreditTransaction,
+        FIRST_REGISTER_BONUS_CREDITS,
+        GenerationPricing,
+        RechargePackage,
+        default_generation_pricing,
+    )
     from .notification_service import create_admin_recharge_notifications, create_user_recharge_notification
     from .runtime_state import _data_lock
     from .schemas import *  # noqa: F401,F403
@@ -31,7 +38,14 @@ except ImportError:  # pragma: no cover - flat layout fallback
         get_state_store,
     )
     from auth import hash_password, user_to_public
-    from billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS, RechargePackage
+    from billing import (
+        BillingOverview,
+        CreditTransaction,
+        FIRST_REGISTER_BONUS_CREDITS,
+        GenerationPricing,
+        RechargePackage,
+        default_generation_pricing,
+    )
     from notification_service import create_admin_recharge_notifications, create_user_recharge_notification
     from runtime_state import _data_lock
     from schemas import *  # noqa: F401,F403
@@ -39,6 +53,53 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from state_store import IdempotencyConflictError, RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
+
+GENERATION_PRICING_METADATA_KEY = "generation-pricing-v1"
+
+
+def load_generation_pricing() -> GenerationPricing:
+    stored = get_state_store().get_metadata(GENERATION_PRICING_METADATA_KEY)
+    if not stored:
+        return default_generation_pricing()
+    try:
+        return GenerationPricing(**stored)
+    except Exception:
+        logger.exception("Invalid generation pricing metadata; using defaults")
+        return default_generation_pricing()
+
+
+def validate_generation_pricing(pricing: GenerationPricing) -> GenerationPricing:
+    defaults = default_generation_pricing()
+    keyed_groups = (
+        ("视频模型", pricing.videoModels, defaults.videoModels),
+        ("视频分辨率倍率", pricing.videoResolutionMultipliers, defaults.videoResolutionMultipliers),
+        ("图片放大", pricing.imageUpscale, defaults.imageUpscale),
+    )
+    for label, values, expected in keyed_groups:
+        if set(values) != set(expected):
+            raise HTTPException(status_code=400, detail=f"{label}定价项目不完整")
+        if any(not isinstance(value, int) or value < 1 or value > 1_000_000 for value in values.values()):
+            raise HTTPException(status_code=400, detail=f"{label}定价必须是 1 到 1,000,000 的整数")
+    if set(pricing.imageModels) != set(defaults.imageModels):
+        raise HTTPException(status_code=400, detail="图片模型定价项目不完整")
+    for model, expected_resolutions in defaults.imageModels.items():
+        values = pricing.imageModels.get(model) or {}
+        if set(values) != set(expected_resolutions):
+            raise HTTPException(status_code=400, detail=f"图片模型 {model} 的分辨率定价不完整")
+        if any(not isinstance(value, int) or value < 1 or value > 1_000_000 for value in values.values()):
+            raise HTTPException(status_code=400, detail="图片模型定价必须是 1 到 1,000,000 的整数")
+    if not isinstance(pricing.multiframePer5Seconds, int) or not 1 <= pricing.multiframePer5Seconds <= 1_000_000:
+        raise HTTPException(status_code=400, detail="智能多帧定价必须是 1 到 1,000,000 的整数")
+    return pricing
+
+
+def save_generation_pricing(pricing: GenerationPricing) -> GenerationPricing:
+    validated = validate_generation_pricing(pricing)
+    get_state_store().set_metadata(
+        GENERATION_PRICING_METADATA_KEY,
+        jsonable_encoder(validated),
+    )
+    return validated
 
 def load_users() -> Dict[str, UserRecord]:
     users = get_state_store().list_users()
@@ -120,7 +181,7 @@ def build_billing_overview(user: UserRecord) -> BillingOverview:
             user,
             billing.FIRST_TRIAL_PACKAGE_ID,
         ),
-        pricing=billing.SITE_CREDIT_PRICES_PER_5_SECONDS,
+        pricing=load_generation_pricing(),
         packages=billing.RECHARGE_PACKAGES,
         transactions=get_user_transactions(user),
     )
@@ -137,11 +198,14 @@ def calculate_video_credit_cost(
         from .agent_service import normalize_jimeng_model  # local import: avoids circular dependency
     except ImportError:  # pragma: no cover - flat layout fallback
         from agent_service import normalize_jimeng_model
+    pricing = load_generation_pricing()
     return billing.calculate_video_credit_cost(
         model,
         durations,
         normalize_jimeng_model,
         resolution,
+        prices=pricing.videoModels,
+        resolution_multipliers=pricing.videoResolutionMultipliers,
     )
 
 
@@ -153,18 +217,25 @@ def calculate_generation_credit_cost(request) -> int:
         from dreamina_capabilities import multiframe_total_duration
 
     task_type = request.task_type
+    pricing = load_generation_pricing()
     if task_type in {"text2image", "image2image"}:
         return billing.calculate_image_credit_cost(
             request.model,
             request.resolution,
             request.generate_num,
+            prices=pricing.imageModels,
         )
     if task_type == "image_upscale":
-        return billing.calculate_image_upscale_credit_cost(request.resolution)
+        return billing.calculate_image_upscale_credit_cost(
+            request.resolution,
+            prices=pricing.imageUpscale,
+        )
     if task_type == "multiframe2video":
         return billing.calculate_multiframe_credit_cost(
             multiframe_total_duration(request),
             request.resolution,
+            price_per_5_seconds=pricing.multiframePer5Seconds,
+            resolution_multipliers=pricing.videoResolutionMultipliers,
         )
     duration = int(request.duration or 5)
     return calculate_video_credit_cost(
@@ -503,4 +574,3 @@ def ensure_default_admin() -> None:
                 connection=connection,
             )
     logger.info("Default admin user created: %s", DEFAULT_ADMIN_EMAIL)
-

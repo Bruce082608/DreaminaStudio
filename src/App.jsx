@@ -6,6 +6,7 @@ import {
   CREATE_ROUTE,
   HOME_ROUTE,
   LOGIN_ROUTE,
+  PROFILE_ROUTE,
   REGISTER_ROUTE,
   getPageFromHash,
   goTo,
@@ -23,6 +24,7 @@ const AuthPage = lazy(() => import('./pages/AuthPage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
 const CreditsPage = lazy(() => import('./components/CreditsPage'));
 const Workspace = lazy(() => import('./pages/WorkspacePage'));
+const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 
 function PageLoader() {
   return (
@@ -41,8 +43,17 @@ function PageLoader() {
   );
 }
 
+function getInitialPage() {
+  const currentHash = typeof window === 'undefined' ? '' : window.location.hash;
+  const storedAuth = readStoredAuth();
+  if (!currentHash || currentHash === HOME_ROUTE) {
+    return storedAuth?.user ? 'create' : 'login';
+  }
+  return getPageFromHash();
+}
+
 export default function App() {
-  const [page, setPage] = useState(() => getPageFromHash());
+  const [page, setPage] = useState(getInitialPage);
   const [auth, setAuth] = useState(() => readStoredAuth());
 
   useEffect(() => {
@@ -54,7 +65,14 @@ export default function App() {
     };
 
     window.addEventListener('hashchange', handleHashChange);
-    if (!window.location.hash) window.history.replaceState(null, '', HOME_ROUTE);
+    if (!window.location.hash || window.location.hash === HOME_ROUTE) {
+      const storedAuth = readStoredAuth();
+      window.history.replaceState(
+        null,
+        '',
+        storedAuth?.user ? CREATE_ROUTE : LOGIN_ROUTE,
+      );
+    }
 
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
@@ -100,10 +118,15 @@ export default function App() {
     goTo(nextAuth.user.role === 'admin' ? ADMIN_ROUTE : CREATE_ROUTE);
   }
 
+  function handleAuthUpdated(nextAuth) {
+    setAuth(nextAuth);
+    writeStoredAuth(nextAuth);
+  }
+
   function handleLogout() {
     setAuth(null);
     clearStoredAuth();
-    goTo(HOME_ROUTE);
+    goTo(LOGIN_ROUTE);
   }
 
   function renderPage() {
@@ -155,6 +178,30 @@ export default function App() {
       );
     }
 
+    if (page === 'profile') {
+      if (!auth?.user) {
+        return (
+          <AuthPage
+            key="profile-login"
+            mode="login"
+            onAuthSuccess={handleAuthSuccess}
+            onSwitchMode={() => goTo(REGISTER_ROUTE)}
+            onShowHome={showIntroAgain}
+          />
+        );
+      }
+      return (
+        <ProfilePage
+          auth={auth}
+          onAuthUpdated={handleAuthUpdated}
+          onLogout={handleLogout}
+          onShowAdmin={() => goTo(ADMIN_ROUTE)}
+          onShowCreate={() => goTo(CREATE_ROUTE)}
+          onShowCredits={() => goTo(CREDITS_ROUTE)}
+        />
+      );
+    }
+
     if (page === 'admin') {
       return (
         <AdminPage
@@ -182,9 +229,11 @@ export default function App() {
       return (
         <Workspace
           auth={auth}
+          onAuthUpdated={handleAuthUpdated}
           onShowIntro={showIntroAgain}
           onShowAdmin={() => goTo(ADMIN_ROUTE)}
           onShowCredits={() => goTo(CREDITS_ROUTE)}
+          onShowProfile={() => goTo(PROFILE_ROUTE)}
           onLogout={handleLogout}
         />
       );

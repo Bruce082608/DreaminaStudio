@@ -68,6 +68,10 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   const [billingActionKey, setBillingActionKey] = useState('');
   const [billingMessage, setBillingMessage] = useState('');
   const [billingError, setBillingError] = useState('');
+  const [generationPricing, setGenerationPricing] = useState(null);
+  const [pricingAction, setPricingAction] = useState('');
+  const [pricingMessage, setPricingMessage] = useState('');
+  const [pricingError, setPricingError] = useState('');
   const [userGrantMessage, setUserGrantMessage] = useState('');
   const [userGrantError, setUserGrantError] = useState('');
   const [notificationConfig, setNotificationConfig] = useState(null);
@@ -109,6 +113,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
           nextCreditTransactions,
           nextAgentRuns,
           nextSubmissionControl,
+          nextGenerationPricing,
         ] = await Promise.all([
           apiRequest('/admin/stats', { authToken: auth?.token }),
           apiRequest('/admin/users', { authToken: auth?.token }),
@@ -121,6 +126,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
           apiRequest('/admin/credit-transactions?limit=200', { authToken: auth?.token }),
           apiRequest('/admin/agent/runs?limit=500', { authToken: auth?.token }),
           apiRequest('/admin/submission-control', { authToken: auth?.token }),
+          apiRequest('/admin/pricing', { authToken: auth?.token }),
         ]);
 
         if (isMounted) {
@@ -135,6 +141,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
           setCreditTransactions(nextCreditTransactions);
           setAgentRuns(nextAgentRuns);
           setSubmissionControl(nextSubmissionControl);
+          setGenerationPricing(nextGenerationPricing);
           setAgentForm({
             jimengMode: nextConfig.jimengMode,
             jimengApiUrl: nextConfig.jimengApiUrl || '',
@@ -353,6 +360,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
         nextCreditTransactions,
         nextAgentRuns,
         nextSubmissionControl,
+        nextGenerationPricing,
       ] = await Promise.all([
         apiRequest('/admin/stats', { authToken: auth?.token }),
         apiRequest('/admin/users', { authToken: auth?.token }),
@@ -365,6 +373,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
         apiRequest('/admin/credit-transactions?limit=200', { authToken: auth?.token }),
         apiRequest('/admin/agent/runs?limit=500', { authToken: auth?.token }),
         apiRequest('/admin/submission-control', { authToken: auth?.token }),
+        apiRequest('/admin/pricing', { authToken: auth?.token }),
       ]);
 
       setStats(nextStats);
@@ -378,6 +387,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
       setCreditTransactions(nextCreditTransactions);
       setAgentRuns(nextAgentRuns);
       setSubmissionControl(nextSubmissionControl);
+      setGenerationPricing(nextGenerationPricing);
       setAgentForm((current) => ({
         ...current,
         jimengMode: nextConfig.jimengMode,
@@ -393,18 +403,42 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   }
 
   async function refreshAdminBillingData() {
-    const [nextStats, nextUsers, nextAdminBilling, nextRechargeRequests, nextCreditTransactions] = await Promise.all([
+    const [nextStats, nextUsers, nextAdminBilling, nextRechargeRequests, nextCreditTransactions, nextGenerationPricing] = await Promise.all([
       apiRequest('/admin/stats', { authToken: auth?.token }),
       apiRequest('/admin/users', { authToken: auth?.token }),
       apiRequest('/billing/me', { authToken: auth?.token }),
       apiRequest('/admin/recharge-requests', { authToken: auth?.token }),
       apiRequest('/admin/credit-transactions?limit=200', { authToken: auth?.token }),
+      apiRequest('/admin/pricing', { authToken: auth?.token }),
     ]);
     setStats(nextStats);
     setUsers(nextUsers);
     setAdminBilling(nextAdminBilling);
     setRechargeRequests(nextRechargeRequests);
     setCreditTransactions(nextCreditTransactions);
+    setGenerationPricing(nextGenerationPricing);
+  }
+
+  async function handlePricingSave(payload) {
+    setPricingAction('save');
+    setPricingMessage('');
+    setPricingError('');
+    try {
+      const saved = await apiRequest('/admin/pricing', {
+        method: 'PUT',
+        authToken: auth?.token,
+        body: JSON.stringify(payload),
+      });
+      setGenerationPricing(saved);
+      setAdminBilling((current) => current ? { ...current, pricing: saved } : current);
+      setPricingMessage('模型积分定价已保存并立即生效。');
+      return saved;
+    } catch (requestError) {
+      setPricingError(requestError.message);
+      return null;
+    } finally {
+      setPricingAction('');
+    }
   }
 
   async function handleAdminSelfGrant({ amount, reason }) {
@@ -1138,7 +1172,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
 
           {activeAdminView === 'billing' ? (
             <AdminBillingPanel
-              key={`billing-${notificationConfig?.updatedAt || 'loading'}`}
+              key={`billing-${notificationConfig?.updatedAt || 'loading'}-${generationPricing ? generationPricing.updatedAt || 'defaults' : 'pricing-loading'}`}
               actionKey={billingActionKey}
               billing={adminBilling}
               error={billingError}
@@ -1150,7 +1184,12 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               onDecision={handleRechargeDecision}
               onGrant={handleAdminSelfGrant}
               onSaveNotificationConfig={handleNotificationConfigSave}
+              onSavePricing={handlePricingSave}
               onTestNotificationConfig={handleNotificationConfigTest}
+              pricing={generationPricing}
+              pricingAction={pricingAction}
+              pricingError={pricingError}
+              pricingMessage={pricingMessage}
               rechargeRequests={rechargeRequests}
               transactions={creditTransactions}
             />

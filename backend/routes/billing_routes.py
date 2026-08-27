@@ -13,11 +13,12 @@ from fastapi import APIRouter, Depends
 try:
     from .. import app_config
     from ..auth import assert_recharge_enabled
-    from ..billing import BillingOverview, RechargePayload
+    from ..billing import BillingOverview, GenerationPricing, RechargePayload
     from ..billing_service import (
         build_billing_overview,
         get_state_store,
         load_users,
+        load_generation_pricing,
         recharge_user_credits,
         submit_recharge_request,
     )
@@ -26,11 +27,12 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from auth import assert_recharge_enabled
-    from billing import BillingOverview, RechargePayload
+    from billing import BillingOverview, GenerationPricing, RechargePayload
     from billing_service import (
         build_billing_overview,
         get_state_store,
         load_users,
+        load_generation_pricing,
         recharge_user_credits,
         submit_recharge_request,
     )
@@ -40,6 +42,12 @@ except ImportError:  # pragma: no cover - flat layout fallback
 logger = logging.getLogger("dreamina_backend")
 
 router = APIRouter()
+
+
+@router.get("/pricing", response_model=GenerationPricing)
+def get_public_generation_pricing():
+    """Return the active model pricing for public pages such as the homepage."""
+    return load_generation_pricing()
 
 
 @router.get("/billing/me", response_model=BillingOverview)
@@ -67,6 +75,4 @@ def get_my_recharge_requests(current_user: UserRecord = Depends(get_current_user
         RechargeRequestRecord(**item)
         for item in get_state_store().list_recharge_requests(user_id=current_user.id, limit=50)
     ]
-
-
 

@@ -3,6 +3,115 @@
   gap: 1.2rem;
 }
 
+.admin-pricing-config {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid #deded9;
+  border-radius: 0.5rem;
+  background: #fafaf8;
+}
+
+.admin-pricing-config > form {
+  display: grid;
+  gap: 1rem;
+  margin-top: 0.9rem;
+}
+
+.admin-pricing-group {
+  padding: 0.9rem;
+  border: 1px solid #e3e3df;
+  border-radius: 0.45rem;
+  background: #fff;
+}
+
+.admin-pricing-group-title {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.75rem;
+  color: #3f3f3b;
+}
+
+.admin-pricing-group-title svg { color: #686862; }
+.admin-pricing-group-title strong { font-size: 0.82rem; }
+.admin-pricing-group-title span { margin-left: auto; color: #8a8a84; font-size: 0.7rem; }
+
+.admin-pricing-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.admin-pricing-config label {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.admin-pricing-config label > span {
+  overflow: hidden;
+  color: #676761;
+  font-size: 0.7rem;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-pricing-config input {
+  width: 100%;
+  min-height: 2.3rem;
+  padding: 0 0.55rem;
+  border: 1px solid #d5d5d0;
+  border-radius: 0.4rem;
+  background: #fff;
+  color: #292927;
+  font-size: 0.8rem;
+}
+
+.admin-pricing-config input:focus {
+  border-color: #8f8f89;
+  outline: 3px solid rgba(40, 40, 36, 0.07);
+}
+
+.admin-image-pricing-table {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.admin-image-pricing-row {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.55rem 0;
+  border-top: 1px solid #efefec;
+}
+
+.admin-image-pricing-row:first-child { border-top: 0; }
+.admin-image-pricing-row > strong { font-size: 0.75rem; }
+.admin-image-pricing-row > div { display: flex; flex-wrap: wrap; gap: 0.55rem; }
+.admin-image-pricing-row label { grid-template-columns: auto 4.7rem; align-items: center; }
+.admin-image-pricing-row label > span { text-transform: uppercase; }
+
+.admin-pricing-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.7rem;
+}
+
+.admin-pricing-actions small,
+.admin-pricing-loading { color: #85857f; font-size: 0.72rem; }
+
+@media (max-width: 980px) {
+  .admin-pricing-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 620px) {
+  .admin-pricing-fields { grid-template-columns: 1fr; }
+  .admin-image-pricing-row { grid-template-columns: 1fr; }
+}
+
 .admin-credit-summary {
   display: grid;
   grid-template-columns: minmax(14rem, 0.35fr) minmax(0, 1fr);

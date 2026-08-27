@@ -691,8 +691,47 @@ def maybe_refund_failed_run(run: AgentRun) -> None:
     )
 
 
+def cancel_queued_generation_run(run: AgentRun) -> bool:
+    """Cancel a run still waiting for a studio account and refund its charge."""
+    if run.status != "queued":
+        return False
+    if not generation_scheduler.cancel_run(run.id):
+        return False
+    for scene in run.scenes:
+        shot = shots_db.get(scene.id)
+        if not shot or shot.status in {"completed", "failed"}:
+            continue
+        shot.status = "failed"
+        shot.progress = 0
+        shot.error = "用户已取消排队生成"
+        shot.externalStatus = "cancelled"
+        shot.externalQueueAhead = None
+        shot.externalQueuePosition = None
+        shot.externalQueueTotal = None
+        shot.externalEstimatedWaitSeconds = None
+    run.status = "failed"
+    run.stage = "cancelled"
+    run.progress = 0
+    run.error = "用户已取消排队生成"
+    sync_run_from_shots(run, persist=False)
+    # Refund while the run is temporarily marked failed; the refund service
+    # records the charge reversal atomically, then expose a distinct cancelled
+    # terminal state to the client.
+    maybe_refund_failed_run(run)
+    run.status = "cancelled"
+    run.stage = "cancelled"
+    run.updatedAt = time.time()
+    persist_runtime_state(run)
+    return True
+
+
 def generation_run_remaining_seconds(run: AgentRun, *, now: Optional[float] = None) -> float:
-    started_at = run.creditChargedAt or run.createdAt
+    # A run may wait in the studio queue indefinitely. The delivery deadline
+    # starts once an account begins processing it, so upstream queue latency
+    # cannot expire a paid task before it has started.
+    if run.status == "queued":
+        return float(GENERATION_RUN_TIMEOUT_SECONDS)
+    started_at = run.generationStartedAt or run.creditChargedAt or run.createdAt
     elapsed = (time.time() if now is None else now) - started_at
     return max(float(GENERATION_RUN_TIMEOUT_SECONDS) - elapsed, 0.0)
 
@@ -1060,6 +1099,8 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     shot.accountId = account.id
     run.status = "generating"
     run.stage = "jimeng_generating"
+    if not run.generationStartedAt:
+        run.generationStartedAt = time.time()
     run.error = None
     run.updatedAt = time.time()
     sync_run_from_shots(run)
@@ -1195,10 +1236,10 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
         if run.status in {"completed", "failed"}:
             get_state_store().release_jimeng_account_leases_for_run(run.id)
         return
-    # Check the six-hour delivery deadline before trying to acquire an account
-    # lease. Otherwise an occupied account can cause an expired task to be
-    # requeued forever without reaching _execute_generation_task's timeout
-    # guard or refund path.
+    # Check the post-dispatch delivery deadline before trying to acquire an
+    # account lease. A task that is still in the studio queue intentionally has
+    # no deadline; once dispatched, an occupied account must not requeue it
+    # forever without reaching the timeout guard or refund path.
     if generation_run_remaining_seconds(run) <= 0:
         expire_generation_run(run)
         return
@@ -1517,4 +1558,3 @@ def agent_run_with_queue_info(run: AgentRun) -> AgentRun:
             "upstreamOfficialQueue": upstream_official_queue_info,
         }
     )
-

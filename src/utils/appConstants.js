@@ -9,6 +9,7 @@ const agentStageLabels = {
   result_ready: '正在整理视频结果',
   completed: '视频片段已全部返回',
   failed: '任务处理失败',
+  cancelled: '已取消排队',
 };
 
 const AGENT_POLL_INTERVAL = 1200;
@@ -23,6 +24,7 @@ const runStatusLabels = {
   reconciling: '结果回收中',
   completed: '已完成',
   failed: '失败',
+  cancelled: '已取消',
 };
 
 const activeRunStatuses = new Set(['queued', 'generating', 'reconciling']);

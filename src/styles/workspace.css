@@ -299,6 +299,12 @@ body:has(.workspace-shell) {
   font-weight: 700;
 }
 
+.workspace-account-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .workspace-account-name {
   max-width: 8.5rem;
   overflow: hidden;
@@ -402,6 +408,34 @@ body:has(.workspace-shell) {
   gap: 0.45rem;
   margin-bottom: 1.6rem;
   text-align: center;
+}
+
+.workspace-shell .single-clip-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+}
+
+.workspace-shell .single-new-project-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.35rem;
+  padding: 0 0.85rem;
+  border: 1px solid #d3d3ce;
+  border-radius: 0.65rem;
+  background: #ffffff;
+  color: #2a2a28;
+  font-size: 0.8rem;
+  font-weight: 700;
+  box-shadow: 0 3px 10px rgba(22, 22, 20, 0.08);
+}
+
+.workspace-shell .single-new-project-button:hover {
+  border-color: #9f9f99;
+  background: #f4f4f1;
 }
 
 .workspace-shell .single-clip-title h1 {
@@ -1131,6 +1165,26 @@ body:has(.workspace-shell) {
   color: #5a5a56;
 }
 
+.workspace-shell .single-cancel-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.2rem;
+  margin-top: 0.35rem;
+  padding: 0 0.75rem;
+  border: 1px solid #e2b9ae;
+  border-radius: 0.6rem;
+  background: #fff7f4;
+  color: #a44838;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.workspace-shell .single-cancel-button:hover {
+  border-color: #c98778;
+  background: #ffefea;
+}
+
 .workspace-shell .single-api-message {
   display: flex;
   align-items: flex-start;
@@ -1856,6 +1910,144 @@ body:has(.workspace-shell) {
   font-size: 0.75rem;
 }
 
+.workspace-modal-backdrop {
+  position: fixed;
+  z-index: 1300;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(20, 20, 19, 0.42);
+  backdrop-filter: blur(6px);
+}
+
+.workspace-modal {
+  width: min(27rem, 100%);
+  border: 1px solid #dcdcd9;
+  border-radius: 0.9rem;
+  background: #ffffff;
+  color: #242422;
+  box-shadow: var(--studio-shadow);
+}
+
+.profile-dialog {
+  padding: 1.15rem 1.2rem 1.1rem;
+}
+
+.workspace-modal-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.workspace-modal-kicker {
+  color: var(--studio-accent-strong);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.workspace-modal-heading h2 {
+  margin: 0.2rem 0 0;
+  font-size: 1.2rem;
+}
+
+.profile-field {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.75rem;
+}
+
+.profile-field > span {
+  color: #676761;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.profile-field input {
+  width: 100%;
+  min-height: 2.45rem;
+  padding: 0 0.7rem;
+  border: 1px solid #d8d8d3;
+  border-radius: 0.55rem;
+  background: #ffffff;
+  color: #292927;
+  font-size: 0.86rem;
+}
+
+.profile-field input:focus {
+  border-color: #9f9f99;
+  outline: 3px solid rgba(52, 52, 48, 0.08);
+}
+
+.profile-field input:disabled {
+  background: #f3f3f0;
+  color: #85857f;
+}
+
+.profile-divider {
+  height: 1px;
+  margin: 1rem 0 0.8rem;
+  background: #ecece8;
+}
+
+.profile-hint {
+  margin: 0;
+  color: #85857f;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.profile-feedback {
+  margin-top: 0.75rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 0.5rem;
+  font-size: 0.78rem;
+}
+
+.profile-feedback.error {
+  background: #fff2ef;
+  color: #a44838;
+}
+
+.profile-feedback.success {
+  background: #f0f8f1;
+  color: #3e7445;
+}
+
+.workspace-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  margin-top: 1rem;
+}
+
+.workspace-modal-actions button {
+  min-height: 2.35rem;
+  padding: 0 0.8rem;
+  border-radius: 0.55rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.workspace-modal-actions .button-secondary {
+  border: 1px solid #d6d6d1;
+  background: #ffffff;
+  color: #55554f;
+}
+
+.workspace-modal-actions .button-primary {
+  border: 1px solid #242422;
+  background: #242422;
+  color: #ffffff;
+}
+
+.workspace-modal-actions .button-primary:disabled {
+  opacity: 0.55;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .workspace-shell * {
     scroll-behavior: auto !important;
@@ -1912,6 +2104,10 @@ body:has(.workspace-shell) {
 
   .workspace-shell .single-clip-title h1 {
     font-size: 1.45rem;
+  }
+
+  .workspace-shell .single-clip-title-row {
+    gap: 0.55rem;
   }
 
   .workspace-shell .single-composer-toolbar {

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, BellRing, Check, Coins, CreditCard, Loader2, Plus, Save, Send, X } from 'lucide-react';
+import { AlertTriangle, BellRing, Check, Coins, CreditCard, Gauge, Image, Loader2, Plus, Save, Send, Video, X } from 'lucide-react';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
+import { videoModelDisplayNames } from '../config/creation';
 import '../styles/admin-billing.css';
 
 const transactionLabels = {
@@ -26,7 +27,12 @@ export default function AdminBillingPanel({
   onDecision,
   onGrant,
   onSaveNotificationConfig,
+  onSavePricing,
   onTestNotificationConfig,
+  pricing,
+  pricingAction,
+  pricingError,
+  pricingMessage,
   rechargeRequests,
   transactions,
 }) {
@@ -39,6 +45,7 @@ export default function AdminBillingPanel({
     qqBotClientSecret: '',
     qqBotGroupOpenId: notificationConfig?.qqBotGroupOpenId || '',
   }));
+  const [pricingForm, setPricingForm] = useState(pricing);
   const billingTransactions = useMemo(
     () => transactions.filter((item) => ['admin_grant', 'recharge'].includes(item.type)),
     [transactions],
@@ -72,6 +79,34 @@ export default function AdminBillingPanel({
 
   function updateQqForm(field, value) {
     setQqForm((current) => ({ ...current, [field]: value }));
+  }
+
+  function parsePrice(value) {
+    const numeric = Number(value);
+    return Number.isInteger(numeric) ? numeric : value;
+  }
+
+  function updatePricingMap(group, key, value) {
+    setPricingForm((current) => ({
+      ...current,
+      [group]: { ...current[group], [key]: parsePrice(value) },
+    }));
+  }
+
+  function updateImagePricing(model, resolution, value) {
+    setPricingForm((current) => ({
+      ...current,
+      imageModels: {
+        ...current.imageModels,
+        [model]: { ...current.imageModels[model], [resolution]: parsePrice(value) },
+      },
+    }));
+  }
+
+  async function handlePricingSubmit(event) {
+    event.preventDefault();
+    if (!pricingForm) return;
+    await onSavePricing(pricingForm);
   }
 
   return (
@@ -130,6 +165,82 @@ export default function AdminBillingPanel({
           {message}
         </div>
       ) : null}
+
+      <section className="admin-pricing-config">
+        <div className="admin-billing-subhead">
+          <div>
+            <span>生成计价</span>
+            <strong>模型积分定价</strong>
+          </div>
+          <Gauge size={18} />
+        </div>
+        {pricingForm ? (
+          <form onSubmit={handlePricingSubmit}>
+            <div className="admin-pricing-group">
+              <div className="admin-pricing-group-title"><Video size={16} /><strong>视频模型</strong><span>积分 / 5 秒</span></div>
+              <div className="admin-pricing-fields">
+                {Object.entries(pricingForm.videoModels).map(([model, value]) => (
+                  <label key={model}>
+                    <span>{videoModelDisplayNames[model] || model}</span>
+                    <input min="1" max="1000000" onChange={(event) => updatePricingMap('videoModels', model, event.target.value)} required step="1" type="number" value={value} />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="admin-pricing-group">
+              <div className="admin-pricing-group-title"><Image size={16} /><strong>图片模型</strong><span>积分 / 张</span></div>
+              <div className="admin-image-pricing-table">
+                {Object.entries(pricingForm.imageModels).map(([model, resolutions]) => (
+                  <div className="admin-image-pricing-row" key={model}>
+                    <strong>Seedream {model}</strong>
+                    <div>
+                      {Object.entries(resolutions).map(([resolution, value]) => (
+                        <label key={resolution}>
+                          <span>{resolution}</span>
+                          <input min="1" max="1000000" onChange={(event) => updateImagePricing(model, resolution, event.target.value)} required step="1" type="number" value={value} />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="admin-pricing-group compact">
+              <div className="admin-pricing-group-title"><Coins size={16} /><strong>其他生成项</strong><span>积分或倍率</span></div>
+              <div className="admin-pricing-fields">
+                {Object.entries(pricingForm.imageUpscale).map(([resolution, value]) => (
+                  <label key={`upscale-${resolution}`}>
+                    <span>图片放大 {resolution}</span>
+                    <input min="1" max="1000000" onChange={(event) => updatePricingMap('imageUpscale', resolution, event.target.value)} required step="1" type="number" value={value} />
+                  </label>
+                ))}
+                {Object.entries(pricingForm.videoResolutionMultipliers).map(([resolution, value]) => (
+                  <label key={`multiplier-${resolution}`}>
+                    <span>{resolution} 分辨率倍率</span>
+                    <input min="1" max="1000000" onChange={(event) => updatePricingMap('videoResolutionMultipliers', resolution, event.target.value)} required step="1" type="number" value={value} />
+                  </label>
+                ))}
+                <label>
+                  <span>智能多帧 / 5 秒</span>
+                  <input min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, multiframePer5Seconds: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.multiframePer5Seconds} />
+                </label>
+              </div>
+            </div>
+
+            <div className="admin-pricing-actions">
+              <button className="primary-button" disabled={pricingAction === 'save'} type="submit">
+                {pricingAction === 'save' ? <Loader2 className="spin" size={16} /> : <Save size={16} />}
+                {pricingAction === 'save' ? '保存中' : '保存全部定价'}
+              </button>
+              {pricingForm.updatedAt ? <small>当前配置已持久化</small> : <small>当前使用系统默认价格</small>}
+            </div>
+          </form>
+        ) : <p className="admin-pricing-loading">正在读取价格配置...</p>}
+        {pricingError ? <div className="admin-billing-message error" role="alert"><AlertTriangle size={16} />{pricingError}</div> : null}
+        {pricingMessage ? <div className="admin-billing-message success" role="status"><Check size={16} />{pricingMessage}</div> : null}
+      </section>
 
       <section className="admin-notification-config">
         <div className="admin-billing-subhead">

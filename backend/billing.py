@@ -4,6 +4,7 @@ Persistence and balance mutations live in billing_service.py (backed by
 StateStore). This module only keeps pricing/model definitions and small
 pure helpers that billing_service reuses.
 """
+import copy
 import secrets
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -89,10 +90,27 @@ class CreditTransaction(BaseModel):
     originalPriceCny: Optional[float] = None
 
 
+class GenerationPricing(BaseModel):
+    videoModels: Dict[str, int] = Field(
+        default_factory=lambda: copy.deepcopy(SITE_CREDIT_PRICES_PER_5_SECONDS)
+    )
+    videoResolutionMultipliers: Dict[str, int] = Field(
+        default_factory=lambda: copy.deepcopy(VIDEO_RESOLUTION_CREDIT_MULTIPLIERS)
+    )
+    imageModels: Dict[str, Dict[str, int]] = Field(
+        default_factory=lambda: copy.deepcopy(SITE_IMAGE_CREDIT_PRICES_PER_IMAGE)
+    )
+    imageUpscale: Dict[str, int] = Field(
+        default_factory=lambda: copy.deepcopy(SITE_IMAGE_UPSCALE_CREDIT_PRICES)
+    )
+    multiframePer5Seconds: int = MULTIFRAME_CREDIT_PRICE_PER_5_SECONDS
+    updatedAt: Optional[float] = None
+
+
 class BillingOverview(BaseModel):
     balance: int
     firstRechargeAvailable: bool
-    pricing: Dict[str, int]
+    pricing: GenerationPricing
     packages: List[RechargePackage]
     transactions: List[CreditTransaction] = Field(default_factory=list)
 
@@ -139,6 +157,10 @@ RECHARGE_PACKAGES: List[RechargePackage] = [
 ]
 
 
+def default_generation_pricing() -> GenerationPricing:
+    return GenerationPricing()
+
+
 def create_credit_transaction(
     user: Any,
     transaction_type: str,
@@ -179,31 +201,54 @@ def calculate_video_credit_cost(
     durations: List[int],
     normalize_model: Callable[[str], str],
     resolution: str = "720p",
+    *,
+    prices: Optional[Dict[str, int]] = None,
+    resolution_multipliers: Optional[Dict[str, int]] = None,
 ) -> int:
     normalized_model = normalize_model(model)
-    price_per_5_seconds = SITE_CREDIT_PRICES_PER_5_SECONDS[normalized_model]
-    multiplier = VIDEO_RESOLUTION_CREDIT_MULTIPLIERS.get(resolution or "720p", 1)
+    price_per_5_seconds = (prices or SITE_CREDIT_PRICES_PER_5_SECONDS)[normalized_model]
+    multiplier = (resolution_multipliers or VIDEO_RESOLUTION_CREDIT_MULTIPLIERS).get(
+        resolution or "720p", 1
+    )
     return sum(
         max((int(duration) + 4) // 5, 1) * price_per_5_seconds * multiplier
         for duration in durations
     )
 
 
-def calculate_image_credit_cost(model: str, resolution: str, generate_num: int) -> int:
-    prices = SITE_IMAGE_CREDIT_PRICES_PER_IMAGE.get(model)
-    if not prices or resolution not in prices:
+def calculate_image_credit_cost(
+    model: str,
+    resolution: str,
+    generate_num: int,
+    *,
+    prices: Optional[Dict[str, Dict[str, int]]] = None,
+) -> int:
+    model_prices = (prices or SITE_IMAGE_CREDIT_PRICES_PER_IMAGE).get(model)
+    if not model_prices or resolution not in model_prices:
         raise HTTPException(status_code=400, detail="该图像模型/分辨率暂不支持计费")
-    return prices[resolution] * max(int(generate_num), 1)
+    return model_prices[resolution] * max(int(generate_num), 1)
 
 
-def calculate_image_upscale_credit_cost(resolution: str) -> int:
-    price = SITE_IMAGE_UPSCALE_CREDIT_PRICES.get(resolution)
+def calculate_image_upscale_credit_cost(
+    resolution: str,
+    *,
+    prices: Optional[Dict[str, int]] = None,
+) -> int:
+    price = (prices or SITE_IMAGE_UPSCALE_CREDIT_PRICES).get(resolution)
     if price is None:
         raise HTTPException(status_code=400, detail="该放大分辨率暂不支持计费")
     return price
 
 
-def calculate_multiframe_credit_cost(total_duration: float, resolution: str) -> int:
+def calculate_multiframe_credit_cost(
+    total_duration: float,
+    resolution: str,
+    *,
+    price_per_5_seconds: int = MULTIFRAME_CREDIT_PRICE_PER_5_SECONDS,
+    resolution_multipliers: Optional[Dict[str, int]] = None,
+) -> int:
     blocks = max(int((float(total_duration) + 4.999) // 5), 1)
-    multiplier = VIDEO_RESOLUTION_CREDIT_MULTIPLIERS.get(resolution or "720p", 1)
-    return blocks * MULTIFRAME_CREDIT_PRICE_PER_5_SECONDS * multiplier
+    multiplier = (resolution_multipliers or VIDEO_RESOLUTION_CREDIT_MULTIPLIERS).get(
+        resolution or "720p", 1
+    )
+    return blocks * price_per_5_seconds * multiplier

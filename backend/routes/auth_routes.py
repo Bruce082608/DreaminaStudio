@@ -13,9 +13,9 @@ import secrets
 import time
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 try:
     from .. import app_config, email_service
@@ -27,6 +27,8 @@ try:
         EMAIL_VERIFICATION_RATE_WINDOW_SECONDS,
         EMAIL_VERIFICATION_RESEND_SECONDS,
         EMAIL_VERIFICATION_TTL_SECONDS,
+        AVATARS_DIR,
+        MAX_AVATAR_BYTES,
         get_state_store,
     )
     from ..auth import (
@@ -54,12 +56,14 @@ try:
         EmailVerificationRequest,
         EmailVerificationResponse,
         NotificationRecord,
+        ProfileUpdatePayload,
         PublicUser,
         RegisterPayload,
         SubmissionControlPublic,
         UserRecord,
     )
     from ..settings_service import load_submission_control
+    from ..security_utils import detect_image_type
     from ..state_store import RecordNotFoundError
     from ..runtime_state import _data_lock, event_bus
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -72,6 +76,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
         EMAIL_VERIFICATION_RATE_WINDOW_SECONDS,
         EMAIL_VERIFICATION_RESEND_SECONDS,
         EMAIL_VERIFICATION_TTL_SECONDS,
+        AVATARS_DIR,
+        MAX_AVATAR_BYTES,
         get_state_store,
     )
     from auth import (
@@ -99,18 +105,34 @@ except ImportError:  # pragma: no cover - flat layout fallback
         EmailVerificationRequest,
         EmailVerificationResponse,
         NotificationRecord,
+        ProfileUpdatePayload,
         PublicUser,
         RegisterPayload,
         SubmissionControlPublic,
         UserRecord,
     )
     from settings_service import load_submission_control
+    from security_utils import detect_image_type
     from state_store import RecordNotFoundError
     from runtime_state import _data_lock, event_bus
 
 logger = logging.getLogger("dreamina_backend")
 
 router = APIRouter()
+
+AVATAR_IMAGE_SPECS = {
+    "image/jpeg": (".jpg", "image/jpeg"),
+    "image/png": (".png", "image/png"),
+    "image/webp": (".webp", "image/webp"),
+}
+
+
+def avatar_path_for_user(user_id: str):
+    for extension, _mime_type in AVATAR_IMAGE_SPECS.values():
+        candidate = AVATARS_DIR / f"{user_id}{extension}"
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 @router.get("/submission-control", response_model=SubmissionControlPublic)
@@ -359,6 +381,97 @@ def login_user(payload: AuthPayload, request: Request):
 def get_me(current_user: UserRecord = Depends(get_current_user)):
     return user_to_public(current_user)
 
+
+@router.patch("/auth/me", response_model=AuthResponse)
+def update_me(
+    payload: ProfileUpdatePayload,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    """Update the signed-in user's display name and, optionally, password."""
+    next_name = payload.name.strip() if payload.name is not None else current_user.name
+    if len(next_name) < 2:
+        raise HTTPException(status_code=400, detail="昵称至少需要 2 个字符")
+
+    wants_password_change = bool(payload.newPassword)
+    if wants_password_change:
+        if not payload.currentPassword or not verify_password(
+            payload.currentPassword,
+            current_user.passwordHash,
+        ):
+            raise HTTPException(status_code=400, detail="当前密码不正确")
+
+    with _data_lock:
+        users = load_users()
+        stored = users.get(current_user.email.lower())
+        if not stored:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        stored.name = next_name
+        if wants_password_change:
+            stored.passwordHash = hash_password(payload.newPassword or "")
+        users[stored.email.lower()] = stored
+        save_users(users)
+
+    return AuthResponse(
+        token=create_auth_token(stored.email, stored.tokenVersion),
+        user=user_to_public(stored),
+    )
+
+
+@router.post("/auth/me/avatar", response_model=AuthResponse)
+async def upload_my_avatar(
+    avatar: UploadFile = File(...),
+    current_user: UserRecord = Depends(get_current_user),
+):
+    content = await avatar.read(MAX_AVATAR_BYTES + 1)
+    await avatar.close()
+    if not content:
+        raise HTTPException(status_code=400, detail="头像文件为空")
+    if len(content) > MAX_AVATAR_BYTES:
+        raise HTTPException(status_code=413, detail="头像不能超过 5 MB")
+    detected_type = detect_image_type(content)
+    spec = AVATAR_IMAGE_SPECS.get(detected_type or "")
+    if not spec:
+        raise HTTPException(status_code=400, detail="头像仅支持 JPG、PNG 或 WebP 图片")
+
+    extension, _mime_type = spec
+    AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+    next_path = AVATARS_DIR / f"{current_user.id}{extension}"
+    next_path.write_bytes(content)
+    for other_extension, _other_mime in AVATAR_IMAGE_SPECS.values():
+        old_path = AVATARS_DIR / f"{current_user.id}{other_extension}"
+        if old_path != next_path and old_path.is_file():
+            old_path.unlink()
+
+    updated_at = time.time()
+    with _data_lock:
+        stored = UserRecord(**get_state_store().get_user(user_id=current_user.id))
+        stored.avatarUpdatedAt = updated_at
+        stored.avatarUrl = f"/api/auth/avatars/{stored.id}?v={int(updated_at * 1000)}"
+        get_state_store().upsert_user(jsonable_encoder(stored))
+    return AuthResponse(
+        token=create_auth_token(stored.email, stored.tokenVersion),
+        user=user_to_public(stored),
+    )
+
+
+@router.get("/auth/avatars/{user_id}")
+def get_user_avatar(user_id: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", user_id):
+        raise HTTPException(status_code=404, detail="头像不存在")
+    avatar_path = avatar_path_for_user(user_id)
+    if not avatar_path:
+        raise HTTPException(status_code=404, detail="头像不存在")
+    media_type = next(
+        mime_type
+        for extension, mime_type in AVATAR_IMAGE_SPECS.values()
+        if avatar_path.suffix == extension
+    )
+    return FileResponse(
+        avatar_path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
 @router.post("/auth/refresh", response_model=AuthResponse)
 def refresh_auth(current_user: UserRecord = Depends(get_current_user)):
     return AuthResponse(token=create_auth_token(current_user.email, current_user.tokenVersion), user=user_to_public(current_user))
@@ -472,5 +585,3 @@ async def stream_notifications(
             "Connection": "keep-alive",
         },
     )
-
-

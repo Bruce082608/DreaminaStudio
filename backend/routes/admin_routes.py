@@ -25,14 +25,16 @@ try:
     )
     from ..app_config import get_state_store
     from ..auth import user_to_public
-    from ..billing import CreditTransaction
+    from ..billing import CreditTransaction, GenerationPricing
     from ..billing_service import (
         decide_recharge_request,
         grant_admin_self_credits,
         grant_user_credits,
         load_credit_transactions,
+        load_generation_pricing,
         load_users,
         revoke_user_sessions,
+        save_generation_pricing,
     )
     from ..deps import require_admin
     from ..jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
@@ -93,14 +95,16 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from app_config import get_state_store
     from auth import user_to_public
-    from billing import CreditTransaction
+    from billing import CreditTransaction, GenerationPricing
     from billing_service import (
         decide_recharge_request,
         grant_admin_self_credits,
         grant_user_credits,
         load_credit_transactions,
+        load_generation_pricing,
         load_users,
         revoke_user_sessions,
+        save_generation_pricing,
     )
     from deps import require_admin
     from jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
@@ -193,6 +197,20 @@ def get_admin_credit_transactions(
             limit=bounded_limit,
         )
     ]
+
+
+@router.get("/admin/pricing", response_model=GenerationPricing)
+def get_generation_pricing(_: UserRecord = Depends(require_admin)):
+    return load_generation_pricing()
+
+
+@router.put("/admin/pricing", response_model=GenerationPricing)
+def update_generation_pricing(
+    payload: GenerationPricing,
+    _: UserRecord = Depends(require_admin),
+):
+    payload.updatedAt = time.time()
+    return save_generation_pricing(payload)
 
 
 @router.post("/admin/billing/self-grant", response_model=AdminSelfGrantResult)
@@ -692,5 +710,4 @@ def get_jimeng_account_login_qr(
         media_type="image/png",
         headers={"Cache-Control": "no-store, max-age=0"},
     )
-
 

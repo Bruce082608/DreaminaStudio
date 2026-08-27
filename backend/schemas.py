@@ -120,6 +120,8 @@ class UserRecord(BaseModel):
     lastLoginAt: Optional[float] = None
     loginCount: int = 0
     tokenVersion: int = 0
+    avatarUrl: Optional[str] = None
+    avatarUpdatedAt: Optional[float] = None
 
 class PublicUser(BaseModel):
     id: str
@@ -134,6 +136,8 @@ class PublicUser(BaseModel):
     emailVerifiedAt: Optional[float] = None
     lastLoginAt: Optional[float] = None
     loginCount: int = 0
+    avatarUrl: Optional[str] = None
+    avatarUpdatedAt: Optional[float] = None
 
 class AuthPayload(BaseModel):
     email: str = Field(max_length=254)
@@ -142,6 +146,19 @@ class AuthPayload(BaseModel):
     @field_validator("email", mode="before")
     @classmethod
     def strip_email(cls, value: Any) -> Any:
+        return strip_text(value)
+
+
+class ProfileUpdatePayload(BaseModel):
+    """Editable fields exposed by the personal center."""
+
+    name: Optional[str] = Field(default=None, min_length=2, max_length=80)
+    currentPassword: Optional[str] = Field(default=None, max_length=128)
+    newPassword: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+    @field_validator("name", "currentPassword", "newPassword", mode="before")
+    @classmethod
+    def strip_profile_text(cls, value: Any) -> Any:
         return strip_text(value)
 
 class RegisterPayload(AuthPayload):
@@ -532,6 +549,7 @@ class AgentRun(BaseModel):
     creditChargedAt: Optional[float] = None
     creditRefundedAt: Optional[float] = None
     creditRefund: int = 0
+    generationStartedAt: Optional[float] = None
     imageNames: List[str] = Field(default_factory=list)
     imageRoles: List[str] = Field(default_factory=list)
     imageIds: List[str] = Field(default_factory=list)
@@ -558,4 +576,3 @@ class UploadedReference(BaseModel):
     path: str
     # image / video / audio; historical records default to image.
     mediaType: str = "image"
-

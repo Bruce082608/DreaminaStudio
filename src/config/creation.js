@@ -335,7 +335,7 @@ export function validateGenerationDraft(draft) {
 }
 
 // 与 backend/billing.py 一致的任务级积分预估。
-export function calculateTaskCreditCost(draft) {
+export function calculateTaskCreditCost(draft, pricing = null) {
   const {
     taskType,
     model = '',
@@ -345,25 +345,30 @@ export function calculateTaskCreditCost(draft) {
     imageCount = 0,
     transitionDurations = [],
   } = draft;
+  const activeVideoPrices = pricing?.videoModels || videoModelCreditPrices;
+  const activeResolutionMultipliers = pricing?.videoResolutionMultipliers || videoResolutionCreditMultipliers;
+  const activeImagePrices = pricing?.imageModels || imageCreditPricesPerImage;
+  const activeUpscalePrices = pricing?.imageUpscale || imageUpscaleCreditPrices;
+  const activeMultiframePrice = pricing?.multiframePer5Seconds || multiframeCreditPricePer5Seconds;
   const effectiveModel = model || defaultTaskModels[taskType] || '';
   if (['text2image', 'image2image'].includes(taskType)) {
-    const prices = imageCreditPricesPerImage[effectiveModel] || {};
+    const prices = activeImagePrices[effectiveModel] || {};
     const perImage = prices[resolution] ?? 0;
     return perImage * Math.max(Number(generateNum) || 1, 1);
   }
   if (taskType === 'image_upscale') {
-    return imageUpscaleCreditPrices[resolution] ?? 0;
+    return activeUpscalePrices[resolution] ?? 0;
   }
-  const multiplier = videoResolutionCreditMultipliers[resolution || '720p'] || 1;
+  const multiplier = activeResolutionMultipliers[resolution || '720p'] || 1;
   if (taskType === 'multiframe2video') {
     const segmentCount = Math.max(Number(imageCount) - 1, 1);
     const totalDuration = transitionDurations.length > 0
       ? transitionDurations.reduce((sum, value) => sum + Number(value || 0), 0)
       : segmentCount * multiframeDefaultSegmentDuration;
     const blocks = Math.max(Math.ceil(totalDuration / 5), 1);
-    return blocks * multiframeCreditPricePer5Seconds * multiplier;
+    return blocks * activeMultiframePrice * multiplier;
   }
-  const pricePer5 = videoModelCreditPrices[effectiveModel] ?? 0;
+  const pricePer5 = activeVideoPrices[effectiveModel] ?? 0;
   const blocks = Math.max(Math.ceil(Number(duration || 0) / 5), 1);
   return blocks * pricePer5 * multiplier;
 }

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -15,7 +15,8 @@ import {
   Workflow,
   Zap,
 } from 'lucide-react';
-import { jimengModelOptions } from '../config/creation';
+import { videoModelCreditPrices, videoModelDisplayNames } from '../config/creation';
+import { apiRequest } from '../utils/api';
 import '../styles/homepage.css';
 
 const homeAssets = {
@@ -67,30 +68,32 @@ const creationSteps = [
 
 const premiumPackage = { label: '尊享包', credits: 3000, priceCny: 218 };
 const premiumCreditRate = premiumPackage.priceCny / premiumPackage.credits;
-const pricingComparisons = [
+const pricingComparisonSpecs = [
   { value: 'seedance2.5', officialPrice: null },
   { value: 'seedance2.0', officialPrice: 4.5 },
   { value: 'seedance2.0fast', officialPrice: 3, featured: true },
   { value: 'seedance2.0_vip', officialPrice: 21 },
   { value: 'seedance2.0fast_vip', officialPrice: 13.5 },
   { value: 'seedance2.0mini', officialPrice: 9 },
-].map((item) => {
-  const model = jimengModelOptions.find((option) => option.value === item.value);
-  const creditsPer15Seconds = model.pricePer5 * 3;
-  const studioPrice = creditsPer15Seconds * premiumCreditRate;
-  const hasOfficialPrice = Number.isFinite(item.officialPrice);
-  return {
-    ...item,
-    label: model.label,
-    creditsPer15Seconds,
-    studioPrice,
-    savings: hasOfficialPrice ? item.officialPrice - studioPrice : null,
-    savingsRate: hasOfficialPrice ? Math.round((1 - studioPrice / item.officialPrice) * 100) : null,
-  };
-});
-const maximumSavingsRate = Math.max(
-  ...pricingComparisons.map((item) => item.savingsRate).filter(Number.isFinite),
-);
+];
+
+function buildPricingComparisons(pricing) {
+  const activePrices = pricing?.videoModels || videoModelCreditPrices;
+  return pricingComparisonSpecs.map((item) => {
+    const pricePer5 = Number(activePrices[item.value] ?? videoModelCreditPrices[item.value]);
+    const creditsPer15Seconds = pricePer5 * 3;
+    const studioPrice = creditsPer15Seconds * premiumCreditRate;
+    const hasOfficialPrice = Number.isFinite(item.officialPrice);
+    return {
+      ...item,
+      label: videoModelDisplayNames[item.value] || item.value,
+      creditsPer15Seconds,
+      studioPrice,
+      savings: hasOfficialPrice ? item.officialPrice - studioPrice : null,
+      savingsRate: hasOfficialPrice ? Math.round((1 - studioPrice / item.officialPrice) * 100) : null,
+    };
+  });
+}
 
 function formatCny(value) {
   return `¥${Number(value).toFixed(2)}`;
@@ -101,6 +104,8 @@ function ProductLogo() {
 }
 
 export default function HomePage({ onStart }) {
+  const [pricing, setPricing] = useState(null);
+
   useEffect(() => {
     const revealItems = document.querySelectorAll('.landing-reveal');
     if (!('IntersectionObserver' in window)) {
@@ -117,6 +122,26 @@ export default function HomePage({ onStart }) {
     revealItems.forEach((item) => observer.observe(item));
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+    apiRequest('/pricing')
+      .then((nextPricing) => {
+        if (isMounted) setPricing(nextPricing);
+      })
+      .catch(() => {
+        // Keep the bundled defaults when the public pricing endpoint is unavailable.
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const pricingComparisons = buildPricingComparisons(pricing);
+  const maximumSavingsRate = Math.max(
+    0,
+    ...pricingComparisons.map((item) => item.savingsRate).filter(Number.isFinite),
+  );
 
   return (
     <main className="landing-page" id="top">
