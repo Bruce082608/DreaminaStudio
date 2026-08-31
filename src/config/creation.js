@@ -23,11 +23,6 @@ export const imageRatioOptions = ['21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2
 export const videoRatioOptions = ['1:1', '3:4', '16:9', '4:3', '9:16', '21:9'];
 
 export const imageModelOptions = [
-  { value: '3.0', label: 'Seedream 3.0', resolutions: ['1k', '2k'] },
-  { value: '3.1', label: 'Seedream 3.1', resolutions: ['1k', '2k'] },
-  { value: '4.0', label: 'Seedream 4.0', resolutions: ['2k', '4k'] },
-  { value: '4.1', label: 'Seedream 4.1', resolutions: ['2k', '4k'] },
-  { value: '4.5', label: 'Seedream 4.5', resolutions: ['2k', '4k'] },
   { value: '4.6', label: 'Seedream 4.6', resolutions: ['2k', '4k'] },
   { value: '4.7', label: 'Seedream 4.7', resolutions: ['2k', '4k'] },
   { value: '5.0', label: 'Seedream 5.0', resolutions: ['2k', '4k'] },
@@ -52,8 +47,6 @@ export const videoModelSpecs = {
   'seedance2.0_vip': { resolutions: ['720p', '1080p', '4k'], duration: [4, 15] },
   'seedance2.0fast_vip': { resolutions: ['720p'], duration: [4, 15] },
   'seedance2.0mini': { resolutions: ['720p'], duration: [4, 15] },
-  'seedance1.0fast': { resolutions: ['720p'], duration: [5, 10] },
-  'seedance1.5pro': { resolutions: ['720p'], duration: [5, 12] },
 };
 
 const SEEDANCE_20_FAMILY = [
@@ -67,8 +60,8 @@ const SEEDANCE_20_FAMILY = [
 
 export const videoTaskModels = {
   text2video: SEEDANCE_20_FAMILY,
-  image2video: ['seedance1.0fast', 'seedance1.5pro', ...SEEDANCE_20_FAMILY],
-  frames2video: ['seedance1.5pro', ...SEEDANCE_20_FAMILY],
+  image2video: SEEDANCE_20_FAMILY,
+  frames2video: SEEDANCE_20_FAMILY,
   multimodal2video: SEEDANCE_20_FAMILY,
 };
 
@@ -101,8 +94,6 @@ export const defaultTaskModels = {
 };
 
 export const videoModelDisplayNames = {
-  'seedance1.0fast': 'Seedance 1.0 Fast',
-  'seedance1.5pro': 'Seedance 1.5 Pro',
   'seedance2.0': 'Seedance 2.0',
   'seedance2.0fast': 'Seedance 2.0 Fast',
   'seedance2.0_vip': 'Seedance 2.0 VIP',
@@ -129,15 +120,8 @@ export const videoModelCreditPrices = {
   'seedance2.0_vip': 70,
   'seedance2.0fast_vip': 45,
   'seedance2.0mini': 30,
-  'seedance1.0fast': 8,
-  'seedance1.5pro': 12,
 };
 export const imageCreditPricesPerImage = {
-  '3.0': { '1k': 1, '2k': 2 },
-  '3.1': { '1k': 1, '2k': 2 },
-  '4.0': { '2k': 2, '4k': 4 },
-  '4.1': { '2k': 2, '4k': 4 },
-  '4.5': { '2k': 3, '4k': 6 },
   '4.6': { '2k': 3, '4k': 6 },
   '4.7': { '2k': 3, '4k': 6 },
   '5.0': { '2k': 4, '4k': 8 },
@@ -156,11 +140,7 @@ export function getTaskTypeOption(taskType) {
 
 export function getTaskModels(taskType) {
   if (taskType === 'text2image') return imageModelOptions.map((option) => option.value);
-  if (taskType === 'image2image') {
-    return imageModelOptions
-      .filter((option) => !['3.0', '3.1'].includes(option.value))
-      .map((option) => option.value);
-  }
+  if (taskType === 'image2image') return imageModelOptions.map((option) => option.value);
   return videoTaskModels[taskType] || [];
 }
 
@@ -633,8 +613,7 @@ export const jimengCliDocs = {
             '上传一张本地图片后提交即梦图生视频任务。多图叙事请用 multiframe2video；全参考混合素材生成请用 multimodal2video。任务异步执行，--poll 可短暂等待。',
           combinations: [
             '基础用法：--image + --prompt',
-            'model_version：seedance1.0fast、seedance1.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
-            'seedance1.0fast：duration 5-10 秒；seedance1.5pro：duration 5-12 秒（均仅 720p）',
+            'model_version：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
             'seedance2.5：video_resolution 480p/720p/1080p；duration 4-30 秒',
             'seedance2.0_vip：video_resolution 720p/1080p/4k；其余 2.0 系模型仅 720p；duration 4-15 秒',
             'ratio 由输入图片推断，本命令不设置该参数',
@@ -644,7 +623,7 @@ export const jimengCliDocs = {
             { flag: '--prompt string', help: '生成提示词' },
             {
               flag: '--duration int',
-              help: '按模型支持时长：seedance1.0fast 为 5-10，seedance1.5pro 为 5-12，seedance2.0 全系为 4-15，seedance2.5 为 4-30（默认 5）',
+              help: '按模型支持时长：seedance2.0 全系为 4-15，seedance2.5 为 4-30（默认 5）',
             },
             {
               flag: '--video_resolution string',
@@ -652,7 +631,7 @@ export const jimengCliDocs = {
             },
             {
               flag: '--model_version string',
-              help: '支持值：seedance1.0fast、seedance1.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
+              help: '支持值：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
             },
             { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
             {
@@ -671,8 +650,7 @@ export const jimengCliDocs = {
           summary:
             '上传两张本地图片作为首帧与尾帧，提交即梦视频生成任务。任务异步执行，--poll 可短暂等待。',
           combinations: [
-            'model_version：seedance1.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
-            'seedance1.5pro：video_resolution 720p；duration 5-12 秒',
+            'model_version：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5',
             'seedance2.5：video_resolution 480p/720p/1080p；duration 4-30 秒',
             'seedance2.0_vip：video_resolution 720p/1080p/4k；duration 4-15 秒',
             '其余 seedance2.0 模型：video_resolution 720p；duration 4-15 秒',
@@ -684,7 +662,7 @@ export const jimengCliDocs = {
             { flag: '--session int', help: '会话 id（默认 0「默认对话」）' },
             {
               flag: '--duration int',
-              help: '视频时长（秒），支持范围：seedance1.5pro 为 5-12，seedance2.0 全系为 4-15，seedance2.5 为 4-30（默认 5）',
+              help: '视频时长（秒），支持范围：seedance2.0 全系为 4-15，seedance2.5 为 4-30（默认 5）',
             },
             {
               flag: '--video_resolution string',
@@ -692,7 +670,7 @@ export const jimengCliDocs = {
             },
             {
               flag: '--model_version string',
-              help: '支持值：seedance1.5pro、seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5；默认 seedance2.0fast',
+              help: '支持值：seedance2.0、seedance2.0fast、seedance2.0_vip、seedance2.0fast_vip、seedance2.0mini、seedance2.5；默认 seedance2.0fast',
             },
             {
               flag: '--poll int',
@@ -765,10 +743,9 @@ export const jimengCliDocs = {
           name: 'text2image',
           summary: '提交即梦文生图任务。任务异步执行，--poll 可短暂等待。',
           combinations: [
-            'model_version：3.0、3.1、4.0、4.1、4.5、4.6、4.7、5.0、5.0Pro',
+            'model_version：4.6、4.7、5.0、5.0Pro',
             'ratio：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16；或成对 --width/--height（与 --ratio 互斥）',
-            '3.0/3.1：resolution_type 可选 1k 或 2k',
-            '4.0/4.1/4.5/4.6/4.7/5.0：resolution_type 可选 2k 或 4k',
+            '4.6/4.7/5.0：resolution_type 可选 2k 或 4k',
             '5.0Pro：resolution_type 可选 1.5k、2k 或 4k（已移除 1k）',
             'generate_num：一次生成 1-10 张',
           ],
@@ -780,12 +757,12 @@ export const jimengCliDocs = {
             { flag: '--height int', help: '自定义高度（像素）；必须与 --width 成对出现，且不能与 --ratio 同时使用' },
             {
               flag: '--resolution_type string',
-              help: '必须显式提供；3.0/3.1 可选 1k/2k，4.0-5.0 可选 2k/4k，5.0Pro 可选 1.5k/2k/4k',
+              help: '必须显式提供；4.6/4.7/5.0 可选 2k/4k，5.0Pro 可选 1.5k/2k/4k',
             },
             { flag: '--generate_num int', help: '一次生成的图片张数，1-10（默认 1）' },
             {
               flag: '--model_version string',
-              help: '支持值：3.0、3.1、4.0、4.1、4.5、4.6、4.7、5.0、5.0Pro',
+              help: '支持值：4.6、4.7、5.0、5.0Pro',
             },
             {
               flag: '--poll int',
@@ -805,7 +782,7 @@ export const jimengCliDocs = {
           name: 'image2image',
           summary: '上传 1-10 张本地图片后提交即梦图生图任务。任务异步执行，--poll 可短暂等待。',
           combinations: [
-            'model_version：4.0、4.1、4.5、4.6、4.7、5.0、5.0Pro（不支持 3.0/3.1）',
+            'model_version：4.6、4.7、5.0、5.0Pro',
             'ratio：21:9、16:9、3:2、4:3、1:1、3:4、2:3、9:16；或成对 --width/--height（与 --ratio 互斥）',
             'resolution_type：2k、4k；5.0Pro 另支持 1.5k',
             'generate_num：一次生成 1-10 张',
@@ -824,7 +801,7 @@ export const jimengCliDocs = {
             { flag: '--generate_num int', help: '一次生成的图片张数，1-10（默认 1）' },
             {
               flag: '--model_version string',
-              help: '支持值：4.0、4.1、4.5、4.6、4.7、5.0、5.0Pro',
+              help: '支持值：4.6、4.7、5.0、5.0Pro',
             },
             {
               flag: '--poll int',
@@ -832,7 +809,7 @@ export const jimengCliDocs = {
             },
           ],
           notes: [
-            'image2image 不支持 1k，也不支持 3.0/3.1 模型。',
+            'image2image 不支持 1k。',
             'v1.4.x 起必须显式提供 --resolution_type。',
             '一次最多上传 10 张图片，否则可能导致生图失败。',
           ],

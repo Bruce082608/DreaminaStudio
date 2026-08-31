@@ -22,9 +22,6 @@ SITE_CREDIT_PRICES_PER_5_SECONDS: Dict[str, int] = {
     "seedance2.0_vip": 70,
     "seedance2.0fast_vip": 45,
     "seedance2.0mini": 30,
-    # Seedance 1.x models are only selectable on image2video / frames2video.
-    "seedance1.0fast": 8,
-    "seedance1.5pro": 12,
 }
 
 # Video price multipliers per official video_resolution. 720p keeps the
@@ -42,11 +39,6 @@ MULTIFRAME_CREDIT_PRICE_PER_5_SECONDS = 15
 
 # Image generation credits per image, by model x resolution_type.
 SITE_IMAGE_CREDIT_PRICES_PER_IMAGE: Dict[str, Dict[str, int]] = {
-    "3.0": {"1k": 1, "2k": 2},
-    "3.1": {"1k": 1, "2k": 2},
-    "4.0": {"2k": 2, "4k": 4},
-    "4.1": {"2k": 2, "4k": 4},
-    "4.5": {"2k": 3, "4k": 6},
     "4.6": {"2k": 3, "4k": 6},
     "4.7": {"2k": 3, "4k": 6},
     "5.0": {"2k": 4, "4k": 8},

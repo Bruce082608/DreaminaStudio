@@ -191,9 +191,6 @@ SUPPORTED_JIMENG_MODELS = {
     "seedance2.0fast",
     "seedance2.0fast_vip",
     "seedance2.0mini",
-    # Seedance 1.x tiers are only selectable on image2video / frames2video.
-    "seedance1.0fast",
-    "seedance1.5pro",
 }
 
 JIMENG_MODEL_ALIASES = {

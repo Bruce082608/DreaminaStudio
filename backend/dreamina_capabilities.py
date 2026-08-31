@@ -51,21 +51,12 @@ VIDEO_RATIOS = ("1:1", "3:4", "16:9", "4:3", "9:16", "21:9")
 
 # resolution_type support per image model (official help, v1.4.17).
 TEXT2IMAGE_RESOLUTIONS = {
-    "3.0": ("1k", "2k"),
-    "3.1": ("1k", "2k"),
-    "4.0": ("2k", "4k"),
-    "4.1": ("2k", "4k"),
-    "4.5": ("2k", "4k"),
     "4.6": ("2k", "4k"),
     "4.7": ("2k", "4k"),
     "5.0": ("2k", "4k"),
     "5.0Pro": ("1.5k", "2k", "4k"),
 }
-IMAGE2IMAGE_RESOLUTIONS = {
-    model: resolutions
-    for model, resolutions in TEXT2IMAGE_RESOLUTIONS.items()
-    if model not in {"3.0", "3.1"}
-}
+IMAGE2IMAGE_RESOLUTIONS = dict(TEXT2IMAGE_RESOLUTIONS)
 IMAGE_UPSCALE_RESOLUTIONS = ("2k", "4k", "8k")
 
 # Custom width/height limits per resolution_type (official help, v1.4.17).
@@ -107,16 +98,9 @@ TEXT2VIDEO_MODELS["seedance2.5"] = {
     "duration": (4, 30),
 }
 
-IMAGE2VIDEO_MODELS = {
-    "seedance1.0fast": {"resolutions": _DEFAULT_VIDEO_RESOLUTIONS, "duration": (5, 10)},
-    "seedance1.5pro": {"resolutions": _DEFAULT_VIDEO_RESOLUTIONS, "duration": (5, 12)},
-    **TEXT2VIDEO_MODELS,
-}
+IMAGE2VIDEO_MODELS = dict(TEXT2VIDEO_MODELS)
 
-FRAMES2VIDEO_MODELS = {
-    "seedance1.5pro": {"resolutions": _DEFAULT_VIDEO_RESOLUTIONS, "duration": (5, 12)},
-    **TEXT2VIDEO_MODELS,
-}
+FRAMES2VIDEO_MODELS = dict(TEXT2VIDEO_MODELS)
 
 MULTIMODAL2VIDEO_MODELS = dict(TEXT2VIDEO_MODELS)
 
@@ -284,9 +268,6 @@ def _validate_custom_size(request: GenerationRequest) -> None:
         raise CapabilityError("自定义宽高与画幅 ratio 不能同时使用")
     if request.width <= 0 or request.height <= 0:
         raise CapabilityError("自定义宽高必须为正整数")
-    if request.task_type == "text2image" and request.model in {"3.0", "3.1"}:
-        if request.resolution != "2k":
-            raise CapabilityError("3.0 / 3.1 模型使用自定义宽高时分辨率必须为 2k")
     limits = CUSTOM_SIZE_LIMITS.get(request.resolution)
     if not limits:
         raise CapabilityError(f"分辨率 {request.resolution} 不支持自定义宽高")

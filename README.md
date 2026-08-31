@@ -22,11 +22,11 @@ npm run dev
 
 | 任务类型 | 官方命令 | 输入素材 | 关键参数 |
 | --- | --- | --- | --- |
-| 文生图 | `dreamina text2image` | 无 | `--prompt`、`--model_version`（3.0-5.0Pro）、`--ratio` 或成对 `--width`/`--height`（互斥）、`--resolution_type`、`--generate_num` 1-10 |
-| 图生图 | `dreamina image2image` | 1-10 张图片 | 同上（不支持 3.0/3.1 与 1k） |
+| 文生图 | `dreamina text2image` | 无 | `--prompt`、`--model_version`（4.6/4.7/5.0/5.0Pro）、`--ratio` 或成对 `--width`/`--height`（互斥）、`--resolution_type`、`--generate_num` 1-10 |
+| 图生图 | `dreamina image2image` | 1-10 张图片 | 同上（不支持 1k） |
 | 图片放大 | `dreamina image_upscale` | 1 张图片 | `--resolution_type` 2k/4k/8k（4k/8k 需官方 VIP） |
 | 文生视频 | `dreamina text2video` | 无 | `--prompt`、`--model_version`（Seedance 2.0 全系 + 2.5）、`--ratio`、`--video_resolution`、`--duration` |
-| 图生视频 | `dreamina image2video` | 1 张首帧图 | 画幅由图片推断；支持 Seedance 1.0 Fast / 1.5 Pro / 2.0 全系 / 2.5 |
+| 图生视频 | `dreamina image2video` | 1 张首帧图 | 画幅由图片推断；支持 Seedance 2.0 全系 / 2.5 |
 | 首尾帧 | `dreamina frames2video` | 首帧 + 尾帧 | `--first`/`--last`；画幅由首帧推断 |
 | 全能参考 | `dreamina multimodal2video` | 图片/视频/音频 | 默认模型 ≤9 图 / ≤3 视频 / ≤3 音频；Seedance 2.5 ≤30/10/10 且允许纯音频，参考音视频 2-30 秒 |
 | 智能多帧 | `dreamina multiframe2video` | 2-20 张图片 | 2 张用 `--prompt`/`--duration`；3+ 张逐段 `--transition-prompt`/`--transition-duration`（每段 1-8 秒，总时长 ≥2 秒）；`--video_resolution` 720p/1080p |
@@ -37,10 +37,10 @@ npm run dev
 
 视频任务按「每 5 秒计费块 × 模型单价 × 分辨率倍率」计费；图像任务按「张数 × 模型/分辨率单价」计费。权威价格表在 `backend/billing.py`，前端 `src/config/creation.js` 仅作展示：
 
-- 视频模型单价（积分 / 5 秒）：Seedance 2.5 = 130、2.0 VIP = 70、2.0 Fast VIP = 45、2.0 Mini = 30、2.0 = 15、2.0 Fast = 10、1.5 Pro = 12、1.0 Fast = 8。
+- 视频模型单价（积分 / 5 秒）：Seedance 2.5 = 130、2.0 VIP = 70、2.0 Fast VIP = 45、2.0 Mini = 30、2.0 = 15、2.0 Fast = 10。
 - 视频分辨率倍率：480p/720p ×1、1080p ×2、4k ×4。
 - 智能多帧：按转场总时长以 15 积分 / 5 秒计费（再乘分辨率倍率）。
-- 文生图 / 图生图（积分 / 张）：3.0/3.1 → 1k=1、2k=2；4.0/4.1 → 2k=2、4k=4；4.5/4.6/4.7 → 2k=3、4k=6；5.0 → 2k=4、4k=8；5.0 Pro → 1.5k=6、2k=8、4k=16。
+- 文生图 / 图生图（积分 / 张）：4.6/4.7 → 2k=3、4k=6；5.0 → 2k=4、4k=8；5.0 Pro → 1.5k=6、2k=8、4k=16。
 - 图片放大（积分 / 次）：2k=2、4k=6、8k=12。
 
 计费在后端提交时校验并扣除；任务失败或超时未交付会自动全额退款。

@@ -62,7 +62,31 @@ def load_generation_pricing() -> GenerationPricing:
     if not stored:
         return default_generation_pricing()
     try:
-        return GenerationPricing(**stored)
+        pricing = GenerationPricing(**stored)
+        defaults = default_generation_pricing()
+        pricing.videoModels = {
+            model: pricing.videoModels.get(model, default_price)
+            for model, default_price in defaults.videoModels.items()
+        }
+        pricing.videoResolutionMultipliers = {
+            resolution: pricing.videoResolutionMultipliers.get(resolution, default_price)
+            for resolution, default_price in defaults.videoResolutionMultipliers.items()
+        }
+        pricing.imageModels = {
+            model: {
+                resolution: (pricing.imageModels.get(model) or {}).get(
+                    resolution,
+                    default_price,
+                )
+                for resolution, default_price in default_resolutions.items()
+            }
+            for model, default_resolutions in defaults.imageModels.items()
+        }
+        pricing.imageUpscale = {
+            resolution: pricing.imageUpscale.get(resolution, default_price)
+            for resolution, default_price in defaults.imageUpscale.items()
+        }
+        return validate_generation_pricing(pricing)
     except Exception:
         logger.exception("Invalid generation pricing metadata; using defaults")
         return default_generation_pricing()

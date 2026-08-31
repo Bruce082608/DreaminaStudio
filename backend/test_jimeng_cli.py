@@ -1019,7 +1019,7 @@ class DreaminaOfficialArgumentBuilderTest(unittest.TestCase):
         argv = self.build(
             official_request(
                 task_type="image2video",
-                model="seedance1.5pro",
+                model="seedance2.0",
                 ratio="16:9",
                 resolution="720p",
                 duration=12,
@@ -1170,6 +1170,19 @@ class DreaminaCapabilityValidationTest(unittest.TestCase):
         self.assert_rejected(
             official_request(task_type="image2image", model="3.0", image_count=1),
             "不支持模型 3.0",
+        )
+
+    def test_deleted_models_are_rejected_for_new_tasks(self):
+        self.assert_rejected(official_request(model="4.5"), "不支持模型 4.5")
+        self.assert_rejected(
+            official_request(
+                task_type="image2video",
+                model="seedance1.0fast",
+                resolution="720p",
+                duration=5,
+                image_count=1,
+            ),
+            "不支持模型 seedance1.0fast",
         )
 
     def test_resolution_must_be_explicit(self):

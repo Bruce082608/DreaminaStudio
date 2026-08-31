@@ -63,26 +63,24 @@ test('all eight official task types are exposed with the correct media kind', ()
   assert.equal(taskMediaKind('multiframe2video'), 'video');
 });
 
-test('per-task model lists follow the official matrix', () => {
+test('per-task model lists only expose enabled site models', () => {
   assert.deepEqual(
     getTaskModels('text2image'),
-    ['3.0', '3.1', '4.0', '4.1', '4.5', '4.6', '4.7', '5.0', '5.0Pro'],
+    ['4.6', '4.7', '5.0', '5.0Pro'],
   );
-  // image2image 不支持 3.0 / 3.1。
-  assert.ok(!getTaskModels('image2image').includes('3.0'));
-  assert.ok(!getTaskModels('image2image').includes('3.1'));
+  assert.deepEqual(getTaskModels('image2image'), ['4.6', '4.7', '5.0', '5.0Pro']);
   assert.ok(getTaskModels('text2video').includes('seedance2.5'));
-  assert.ok(getTaskModels('image2video').includes('seedance1.0fast'));
-  assert.ok(getTaskModels('image2video').includes('seedance1.5pro'));
-  assert.ok(getTaskModels('frames2video').includes('seedance1.5pro'));
+  assert.ok(!getTaskModels('image2video').includes('seedance1.0fast'));
+  assert.ok(!getTaskModels('image2video').includes('seedance1.5pro'));
+  assert.ok(!getTaskModels('frames2video').includes('seedance1.5pro'));
   assert.ok(!getTaskModels('frames2video').includes('seedance1.0fast'));
   // 图片放大与智能多帧不提供 model_version。
   assert.deepEqual(getTaskModels('image_upscale'), []);
   assert.deepEqual(getTaskModels('multiframe2video'), []);
 });
 
-test('per-model resolutions mirror the v1.4.17 changelog', () => {
-  assert.deepEqual(getTaskResolutions('text2image', '3.0'), ['1k', '2k']);
+test('enabled model resolutions mirror the supported matrix', () => {
+  assert.deepEqual(getTaskResolutions('text2image', '3.0'), []);
   assert.deepEqual(getTaskResolutions('text2image', '5.0'), ['2k', '4k']);
   // Seedream 5.0 Pro 支持 1.5k，且已移除 1k。
   assert.deepEqual(getTaskResolutions('text2image', '5.0Pro'), ['1.5k', '2k', '4k']);
@@ -98,8 +96,8 @@ test('per-model resolutions mirror the v1.4.17 changelog', () => {
 test('duration ranges depend on the selected model', () => {
   assert.deepEqual(getTaskDurationRange('text2video', 'seedance2.5'), [4, 30]);
   assert.deepEqual(getTaskDurationRange('text2video', 'seedance2.0fast'), [4, 15]);
-  assert.deepEqual(getTaskDurationRange('image2video', 'seedance1.0fast'), [5, 10]);
-  assert.deepEqual(getTaskDurationRange('frames2video', 'seedance1.5pro'), [5, 12]);
+  assert.equal(getTaskDurationRange('image2video', 'seedance1.0fast'), null);
+  assert.equal(getTaskDurationRange('frames2video', 'seedance1.5pro'), null);
   // 图像任务与智能多帧没有 duration 参数。
   assert.equal(getTaskDurationRange('text2image', '5.0'), null);
   assert.equal(getTaskDurationRange('multiframe2video', ''), null);
@@ -396,9 +394,8 @@ test('credit estimates match the backend pricing tables', () => {
   );
 });
 
-test('model display names cover image and extended video models', () => {
+test('model display names cover enabled image and video models', () => {
   assert.equal(modelDisplayName('text2image', '5.0Pro'), 'Seedream 5.0 Pro');
-  assert.equal(modelDisplayName('image2video', 'seedance1.0fast'), 'Seedance 1.0 Fast');
-  assert.equal(modelDisplayName('frames2video', 'seedance1.5pro'), 'Seedance 1.5 Pro');
+  assert.equal(modelDisplayName('image2video', 'seedance2.5'), 'Seedance 2.5');
   assert.equal(modelDisplayName('image_upscale', ''), '官方默认');
 });

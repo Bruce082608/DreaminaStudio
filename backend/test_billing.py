@@ -21,8 +21,6 @@ class BillingTest(unittest.TestCase):
                 "seedance2.0fast",
                 "seedance2.0fast_vip",
                 "seedance2.0mini",
-                "seedance1.0fast",
-                "seedance1.5pro",
             },
         )
 
