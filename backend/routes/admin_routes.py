@@ -466,7 +466,6 @@ def get_admin_stats(_: UserRecord = Depends(require_admin)):
         "generationQueueSize": scheduler_status["pending"],
         "queueActive": scheduler_status["active"],
         "queueConcurrency": scheduler_status["totalConcurrency"],
-        "legacyQueueSize": runtime_state.task_queue.qsize(),
         "agentRuns": len(agent_runs),
         "activeAgentRuns": len(active_agent_runs),
         "failedAgentRuns": len(failed_agent_runs),

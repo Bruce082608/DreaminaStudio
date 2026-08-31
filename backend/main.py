@@ -59,28 +59,14 @@ logger = logging.getLogger("dreamina_backend")
 
 try:
     from . import agent_service, billing_service, notification_service, runtime_state
-    from .app_config import (
-        CORS_ALLOWED_ORIGINS,
-        ENABLE_LEGACY_MOCK_WORKER,
-        MOCK_GENERATION_ERROR_RATE,
-        MOCK_GENERATION_STEP_SECONDS,
-        MOCK_VIDEOS,
-    )
-    from .legacy_mock_worker import legacy_queue_worker
+    from .app_config import CORS_ALLOWED_ORIGINS
     from .routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import billing_service
     import notification_service
     import runtime_state
-    from app_config import (
-        CORS_ALLOWED_ORIGINS,
-        ENABLE_LEGACY_MOCK_WORKER,
-        MOCK_GENERATION_ERROR_RATE,
-        MOCK_GENERATION_STEP_SECONDS,
-        MOCK_VIDEOS,
-    )
-    from legacy_mock_worker import legacy_queue_worker
+    from app_config import CORS_ALLOWED_ORIGINS
     from routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes
 
 
@@ -125,17 +111,6 @@ async def startup_event():
         notification_service.qq_notification_delivery_worker(),
         name="qq-notification-delivery",
     ))
-    if ENABLE_LEGACY_MOCK_WORKER:
-        worker_task = asyncio.create_task(legacy_queue_worker(
-            task_queue=runtime_state.task_queue,
-            shots_db=runtime_state.shots_db,
-            cookie_pool=runtime_state.cookie_pool,
-            mock_videos=MOCK_VIDEOS,
-            step_seconds=MOCK_GENERATION_STEP_SECONDS,
-            error_rate=MOCK_GENERATION_ERROR_RATE,
-            logger=logger,
-        ))
-        runtime_state.active_workers.append(worker_task)
 
 
 @app.on_event("shutdown")
@@ -205,9 +180,7 @@ try:
         agent_run_idempotency,
         agent_runs,
         agent_submission_lock,
-        cookie_pool,
         shots_db,
-        task_queue,
         uploaded_references,
     )
     from .schemas import (  # noqa: F401
@@ -276,9 +249,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         agent_run_idempotency,
         agent_runs,
         agent_submission_lock,
-        cookie_pool,
         shots_db,
-        task_queue,
         uploaded_references,
     )
     from schemas import (  # noqa: F401

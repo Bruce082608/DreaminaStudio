@@ -27,7 +27,7 @@ try:
         REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     )
     from .settings_service import load_submission_control
-    from .schemas import Cookie, PublicCookie, PublicUser, UserRecord
+    from .schemas import PublicUser, UserRecord
     from .security_utils import (
         BoundedFailureLimiter,
         extract_client_ip,
@@ -45,7 +45,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     )
     from settings_service import load_submission_control
-    from schemas import Cookie, PublicCookie, PublicUser, UserRecord
+    from schemas import PublicUser, UserRecord
     from security_utils import (
         BoundedFailureLimiter,
         extract_client_ip,
@@ -206,9 +206,6 @@ def parse_auth_token_payload(token: str) -> dict:
 
 def user_to_public(user: UserRecord) -> PublicUser:
     return PublicUser(**user.model_dump(exclude={"passwordHash"}))
-
-def cookie_to_public(cookie: Cookie) -> PublicCookie:
-    return PublicCookie(**cookie.model_dump(exclude={"value"}))
 
 def request_client_ip(request: Request) -> str:
     peer_ip = request.client.host if request.client else None

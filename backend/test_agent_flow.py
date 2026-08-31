@@ -1,4 +1,3 @@
-import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,7 +34,6 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         main.agent_run_idempotency.clear()
         main.shots_db.clear()
         main.uploaded_references.clear()
-        runtime_state.task_queue = asyncio.Queue()
         self.scheduler = GenerationScheduler(
             accounts=[GenerationAccount(id="test-account", max_concurrency=1)],
             executor=main.execute_generation_task,

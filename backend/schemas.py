@@ -50,29 +50,6 @@ def strip_text_list(value: Any) -> Any:
     return value
 
 
-class Cookie(BaseModel):
-    id: str
-    alias: str
-    value: str
-    status: str = "active"  # active, expired, rate_limited
-    activeTasks: int = Field(default=0, alias="activeTasks")
-    failCount: int = Field(default=0, alias="failCount")
-
-    class Config:
-        populate_by_name = True
-
-
-class PublicCookie(BaseModel):
-    id: str
-    alias: str
-    status: str
-    activeTasks: int = Field(default=0, alias="activeTasks")
-    failCount: int = Field(default=0, alias="failCount")
-
-    class Config:
-        populate_by_name = True
-
-
 class Character(BaseModel):
     id: str
     name: str

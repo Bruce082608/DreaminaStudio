@@ -201,7 +201,6 @@ make compose-check # 校验 docker compose 配置
 - `GET /metrics`（管理员鉴权）输出 Prometheus 指标：调度器队列/重试计数、账号容量、按状态统计的任务数、用户数与进程运行时长。
 - 会话吊销：`POST /auth/revoke-sessions`（本人换发新令牌）与 `POST /admin/users/{id}/revoke-sessions`（管理员强制下线）。
 - `GET /agent/events`（用户鉴权）推送任务状态更新；`GET /notifications/stream` 改为事件总线驱动，不再逐连接轮询数据库。
-- Postgres/Redis 多实例迁移路线见 `docs/postgres-redis-migration.md`。
 
 ## 验证（CI 等价命令）
 
