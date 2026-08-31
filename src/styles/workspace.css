@@ -1486,16 +1486,14 @@ body:has(.workspace-shell) {
   line-height: 1.5;
 }
 
-.workspace-shell .progress-track,
-.workspace-shell .mini-progress {
+.workspace-shell .progress-track {
   overflow: hidden;
   height: 0.38rem;
   border-radius: 999px;
   background: #e7e7e4;
 }
 
-.workspace-shell .progress-track span,
-.workspace-shell .mini-progress span {
+.workspace-shell .progress-track span {
   display: block;
   height: 100%;
   border-radius: inherit;

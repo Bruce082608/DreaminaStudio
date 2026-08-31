@@ -419,18 +419,6 @@
   gap: 0.42rem;
 }
 
-.workspace-shell .session-chip {
-  min-height: 2.45rem;
-  border: 1px solid var(--app-line-dark);
-  border-radius: 0.35rem;
-  background: #161916;
-  color: #ecf0e9;
-}
-
-.workspace-shell .session-chip svg {
-  color: var(--app-acid);
-}
-
 .workspace-shell .app-header .icon-text-button,
 .workspace-shell .app-header .icon-button {
   border-color: #323732;
@@ -472,15 +460,6 @@
 .workspace-shell .rail-label {
   color: #777f76;
   font-size: 0.67rem;
-}
-
-.workspace-shell .rail-primary {
-  min-height: 2.65rem;
-  padding: 0 0.8rem;
-  border: 1px solid var(--app-acid);
-  border-radius: 0.3rem;
-  background: var(--app-acid);
-  color: var(--app-ink);
 }
 
 .workspace-shell .project-list {
@@ -537,7 +516,6 @@
 }
 
 .workspace-shell .idea-composer > span,
-.workspace-shell .control-head,
 .workspace-shell .reference-role-field span {
   color: #525750;
 }
@@ -715,13 +693,6 @@
   color: var(--app-muted);
 }
 
-.workspace-shell .advanced-row div {
-  border: 1px solid #d1d2ca;
-  border-radius: 0.3rem;
-  background: #f0efe8;
-  color: #5a6058;
-}
-
 .workspace-shell .creation-panel > .submit-button {
   min-height: 3.35rem;
   border-color: var(--app-ink);
@@ -796,22 +767,13 @@
   color: #9aa198;
 }
 
-.workspace-shell .export-row button {
-  border-color: #353a35;
-  border-radius: 0.3rem;
-  background: #1a1e1a;
-  color: #dfe4dc;
-}
-
-.workspace-shell .progress-track,
-.workspace-shell .mini-progress {
+.workspace-shell .progress-track {
   height: 0.35rem;
   border-radius: 0;
   background: #303530;
 }
 
-.workspace-shell .progress-track span,
-.workspace-shell .mini-progress span {
+.workspace-shell .progress-track span {
   border-radius: 0;
   background: var(--app-acid);
 }
@@ -819,27 +781,6 @@
 .workspace-shell .stage-list {
   gap: 0;
   border-top: 1px solid #303530;
-}
-
-.workspace-shell .stage-item {
-  min-height: 2.9rem;
-  padding: 0 0.2rem;
-  border: 0;
-  border-bottom: 1px solid #303530;
-  border-radius: 0;
-  background: transparent;
-  color: #858d84;
-}
-
-.workspace-shell .stage-item.active {
-  background: transparent;
-  color: #ffffff;
-}
-
-.workspace-shell .stage-item.active span,
-.workspace-shell .stage-item.done span {
-  background: var(--app-acid);
-  color: var(--app-ink);
 }
 
 .workspace-shell .status-pill.locked {
@@ -1314,14 +1255,12 @@
 }
 
 .admin-shell .agent-run-item strong,
-.admin-shell .jimeng-task-row strong,
-.admin-shell .jimeng-model-row strong {
+.admin-shell .jimeng-task-row strong {
   color: var(--app-ink);
 }
 
 .admin-shell .agent-run-item small,
-.admin-shell .jimeng-task-row small,
-.admin-shell .jimeng-model-row small {
+.admin-shell .jimeng-task-row small {
   color: var(--app-muted);
 }
 
@@ -1335,7 +1274,6 @@
 }
 
 .admin-shell .jimeng-task-row,
-.admin-shell .jimeng-model-row,
 .admin-shell .user-row {
   border-color: #d4d5ce;
   color: #353a34;

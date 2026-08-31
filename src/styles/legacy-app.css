@@ -1,5 +1,4 @@
 /* Legacy rules migrated from App.css; only rules referenced by current JSX class names. */
-.intro-shell,
 .workspace-shell {
   position: relative;
   min-height: 100vh;
@@ -68,11 +67,6 @@
 }.brand-mark,
 .eyebrow,
 .section-heading span,
-.control-head,
-.hero-proof,
-.advanced-row div,
-.rail-primary,
-.export-row button,
 .icon-text-button,
 .ghost-button,
 .secondary-link-button,
@@ -97,15 +91,13 @@
   object-fit: cover;
 }.ghost-button,
 .icon-text-button,
-.icon-button,
-.export-row button {
+.icon-button {
   border: 1px solid rgba(255, 255, 255, 0.11);
   background: rgba(255, 255, 255, 0.045);
   color: #d8e0ec;
   transition: border-color 180ms ease, background 180ms ease, transform 180ms ease;
 }.ghost-button,
-.icon-text-button,
-.export-row button {
+.icon-text-button {
   min-height: 2.4rem;
   border-radius: 0.7rem;
   padding: 0 0.9rem;
@@ -128,8 +120,7 @@
   background: rgba(56, 189, 248, 0.11);
 }.ghost-button:hover,
 .icon-text-button:hover,
-.icon-button:hover,
-.export-row button:hover {
+.icon-button:hover {
   border-color: rgba(56, 189, 248, 0.5);
   background: rgba(56, 189, 248, 0.09);
 }.eyebrow {
@@ -165,8 +156,7 @@
   width: 4rem;
   height: 4rem;
   border: 0;
-}.console-step span.active,
-.stage-item.done span {
+}.console-step span.active {
   background: #22c55e;
   color: #03120a;
 }.workspace-shell {
@@ -265,26 +255,17 @@
   border-color: rgba(34, 197, 94, 0.3);
   background: rgba(34, 197, 94, 0.09);
   color: #bbf7d0;
-}.progress-track,
-.mini-progress {
+}.progress-track {
   height: 0.55rem;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.075);
   overflow: hidden;
-}.progress-track span,
-.mini-progress span {
+}.progress-track span {
   display: block;
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, #38bdf8, #22c55e, #f59e0b);
   transition: width 240ms ease;
-}.stage-item.active {
-  border-color: rgba(56, 189, 248, 0.44);
-  background: rgba(56, 189, 248, 0.1);
-  color: #e8f8ff;
-}.stage-item.active span {
-  background: #38bdf8;
-  color: #031018;
 }.status-pill {
   flex: 0 0 auto;
   min-width: 3.6rem;
@@ -353,7 +334,6 @@
   gap: 0.75rem;
   margin-top: 1.8rem;
 }.auth-proof-grid div,
-.session-chip,
 .admin-user-chip,
 .admin-stat-card,
 .auth-card,
@@ -460,8 +440,7 @@
   background: transparent;
   color: #8bdff4;
   font-weight: 800;
-}.session-chip,
-.admin-user-chip {
+}.admin-user-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.55rem;
@@ -1270,20 +1249,6 @@
   overflow-x: auto;
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 0.78rem;
-}.jimeng-model-row {
-  display: grid;
-  grid-template-columns: minmax(14rem, 1.3fr) minmax(5rem, 0.45fr) minmax(5rem, 0.45fr) minmax(5rem, 0.45fr) minmax(18rem, 1.45fr);
-  gap: 0.75rem;
-  align-items: center;
-  min-width: 56rem;
-  min-height: 4rem;
-  padding: 0.7rem 0.85rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  color: #cbd5e1;
-  font-size: 0.84rem;
-  font-weight: 780;
-}.jimeng-model-row:last-child {
-  border-bottom: 0;
 }.jimeng-model-head {
   min-height: 2.7rem;
   background: rgba(255, 255, 255, 0.035);
@@ -1291,16 +1256,6 @@
   font-size: 0.76rem;
   font-weight: 900;
   text-transform: uppercase;
-}.jimeng-model-row strong,
-.jimeng-model-row small {
-  display: block;
-}.jimeng-model-row strong {
-  color: #eef5ff;
-  font-size: 0.86rem;
-}.jimeng-model-row small {
-  margin-top: 0.22rem;
-  color: #738094;
-  font-size: 0.72rem;
 }.admin-system-panel {
   display: grid;
   gap: 1rem;
@@ -1410,34 +1365,9 @@
     transform: translateX(22%) scaleX(1);
     opacity: 1;
   }
-}@keyframes console-sheen {
-  0%,
-  35% {
-    transform: translateX(-100%);
-  }
-  78%,
-  100% {
-    transform: translateX(100%);
-  }
-}@keyframes segment-pulse {
-  0%,
-  100% {
-    opacity: 0.25;
-  }
-  50% {
-    opacity: 1;
-  }
 }@keyframes spin {
   to {
     transform: rotate(360deg);
-  }
-}@keyframes media-breathe {
-  0%,
-  100% {
-    transform: scale(1.03);
-  }
-  50% {
-    transform: scale(1.09);
   }
 }@media (max-width: 1180px) {
   .intro-copy h1 {
@@ -1793,9 +1723,8 @@
   }
 
   .intro-metrics,
-  .console-steps,
-  .upload-strip,
-  .export-row {
+.console-steps,
+.upload-strip {
     grid-template-columns: 1fr;
   }
 
@@ -1826,11 +1755,6 @@
   }
 
   .secondary-link-button {
-    width: 100%;
-  }
-
-  .hero-proof {
-    justify-content: center;
     width: 100%;
   }
 
@@ -1912,10 +1836,6 @@
   .admin-hero h1,
   .empty-admin-state h1 {
     font-size: clamp(2.05rem, 9vw, 2.85rem);
-  }
-
-  .session-chip {
-    display: none;
   }
 
   .admin-hero,
@@ -2068,26 +1988,6 @@
     padding: 0.35rem 0.4rem;
   }
 
-  .advanced-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.45rem;
-  }
-
-  .advanced-row div {
-    min-width: 0;
-    min-height: 2.7rem;
-    padding: 0.35rem;
-    gap: 0.3rem;
-    font-size: 0.7rem;
-    text-align: center;
-  }
-
-  .advanced-row div span {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    line-height: 1.2;
-  }
-
   .submit-button {
     min-height: 3rem;
   }
@@ -2102,11 +2002,6 @@
 
   .preview-caption span {
     margin-top: 0.25rem;
-  }
-
-  .stage-item {
-    min-height: 2.55rem;
-    padding: 0.55rem 0.65rem;
   }
 
   .intro-copy h1 {
@@ -2135,7 +2030,6 @@
     padding: 0.7rem;
   }
 
-  .control-head,
   .idea-composer > span {
     font-size: 0.78rem;
   }
