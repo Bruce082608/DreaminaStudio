@@ -658,6 +658,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   const activeRunIdRef = useRef('');
   const sseHealthyRef = useRef(false);
   const pollAgentRunRef = useRef(null);
+  const removeProjectRef = useRef(null);
   const imageUrls = useRef(new Set());
   const restoreDraftRequestRef = useRef(0);
   const submissionAttemptRef = useRef({ signature: '', key: '' });
@@ -690,6 +691,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   const [billingError, setBillingError] = useState('');
   const [submissionControl, setSubmissionControl] = useState(null);
   const [restoringProjectId, setRestoringProjectId] = useState('');
+  const [deletingProjectId, setDeletingProjectId] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
+  const confirmDeleteTimerRef = useRef(null);
   const [supportDialogOpen, setSupportDialogOpen] = useState(false);
   const [supportCopyStatus, setSupportCopyStatus] = useState('');
 
@@ -1020,6 +1024,10 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
 
     function handleRunEvent(payload) {
       if (!payload?.id) return;
+      if (payload.deleted) {
+        removeProjectRef.current?.(payload.id);
+        return;
+      }
       if (payload.id === activeRunIdRef.current) {
         timers.current.forEach((timer) => clearTimeout(timer));
         timers.current = [];
@@ -1096,6 +1104,12 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       if (activeController) activeController.abort();
     };
   }, [auth?.token]);
+
+  useEffect(() => {
+    // Keep the ref in sync so long-lived callbacks (SSE stream) can read the
+    // active record without capturing stale state.
+    activeRunIdRef.current = activeRunId;
+  }, [activeRunId]);
 
   function releaseReference(item) {
     URL.revokeObjectURL(item.url);
@@ -1301,6 +1315,72 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     if (shouldPoll && !finished) {
       timers.current = [setTimeout(() => pollAgentRun(project.id), 400)];
     }
+  }
+
+  function removeProjectFromHistory(runId) {
+    setProjects((current) => current.filter((project) => project.id !== runId));
+    setConfirmDeleteId((current) => (current === runId ? '' : current));
+    if (activeRunIdRef.current !== runId) return;
+    clearTaskTimers();
+    setActiveRunId('');
+    setRunStatus('idle');
+    setIsGenerating(false);
+    setFinalVideoUrl('');
+    setProgress(0);
+    setQueueInfo(null);
+    setOfficialQueueInfo(null);
+    setUpstreamOfficialQueueInfo(null);
+    setApiStatus('');
+  }
+
+  useEffect(() => {
+    removeProjectRef.current = removeProjectFromHistory;
+  });
+
+  useEffect(() => () => {
+    if (confirmDeleteTimerRef.current) clearTimeout(confirmDeleteTimerRef.current);
+  }, []);
+
+  function requestDeleteConfirmation(projectId) {
+    if (confirmDeleteTimerRef.current) clearTimeout(confirmDeleteTimerRef.current);
+    setConfirmDeleteId(projectId);
+    confirmDeleteTimerRef.current = setTimeout(() => setConfirmDeleteId(''), 3200);
+  }
+
+  async function deleteProject(project) {
+    if (deletingProjectId) return;
+    if (confirmDeleteTimerRef.current) {
+      clearTimeout(confirmDeleteTimerRef.current);
+      confirmDeleteTimerRef.current = null;
+    }
+    setConfirmDeleteId('');
+    setDeletingProjectId(project.id);
+    try {
+      await apiRequest(`/agent/runs/${encodeURIComponent(project.id)}`, {
+        method: 'DELETE',
+        authToken: auth?.token,
+      });
+      removeProjectFromHistory(project.id);
+    } catch (error) {
+      setApiError(`删除记录失败：${error.message}`);
+    } finally {
+      setDeletingProjectId('');
+    }
+  }
+
+  function resultPreviewStyle(sourceRatio) {
+    const [rawWidth, rawHeight] = String(sourceRatio || '16:9').split(':');
+    const widthPart = Number(rawWidth) || 16;
+    const heightPart = Number(rawHeight) || 9;
+    const style = { aspectRatio: `${widthPart} / ${heightPart}` };
+    if (heightPart > widthPart) {
+      // Portrait preview: cap the width so the CSS max-height (28rem) keeps
+      // the native ratio instead of letterboxing a wide wall of black.
+      style.maxWidth = `${((28 * widthPart) / heightPart).toFixed(2)}rem`;
+      style.width = '100%';
+      style.justifySelf = 'center';
+    }
+    return style;
   }
 
   function handleReferenceUpload(event, kind) {
@@ -2083,7 +2163,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                 ) : (
                   <div
                     className="single-result-preview"
-                    style={{ aspectRatio: String(activeProject?.ratio || ratio || '16:9').replace(':', ' / ') }}
+                    style={resultPreviewStyle(activeProject?.ratio || ratio)}
                   >
                     {finalVideoUrl ? (
                       <>
@@ -2185,6 +2265,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                   const projectPreviewUrl = project.scenes?.[0]?.mediaUrls?.[0]
                     || project.finalVideoUrl
                     || '';
+                  const projectDeletable = !activeRunStatuses.has(project.status);
+                  const confirmingDelete = confirmDeleteId === project.id;
                   return (
                     <article
                       className={`single-history-card ${activeRunId === project.id ? 'active' : ''}`}
@@ -2210,6 +2292,25 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                           {runStatusLabels[project.status] || project.status}
                         </em>
                       </button>
+                      {projectDeletable ? (
+                        <button
+                          aria-label={confirmingDelete
+                            ? `确认删除${project.idea || projectTaskLabel}`
+                            : `删除${project.idea || projectTaskLabel}`}
+                          className={`history-delete-button ${confirmingDelete ? 'confirming' : ''}`}
+                          disabled={Boolean(deletingProjectId)}
+                          onClick={() => (confirmingDelete
+                            ? deleteProject(project)
+                            : requestDeleteConfirmation(project.id))}
+                          title={confirmingDelete ? '再次点击，确认删除该记录' : '删除该记录'}
+                          type="button"
+                        >
+                          {deletingProjectId === project.id
+                            ? <Loader2 className="spin" size={13} />
+                            : <Trash2 size={13} />}
+                          {confirmingDelete ? <span>确认删除</span> : null}
+                        </button>
+                      ) : null}
                       <div className="single-history-body">
                         <strong>{project.idea || projectTaskLabel}</strong>
                         <small>
