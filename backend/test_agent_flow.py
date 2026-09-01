@@ -426,6 +426,36 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(main.load_agent_run_from_store("legacy-long"))
         self.assertEqual(main.get_my_agent_runs(current_user=self.user), [])
 
+    def test_history_listing_orders_newest_first_and_caps_limit(self):
+        now = main.time.time()
+        for index in range(3):
+            main.get_state_store().upsert_agent_run({
+                "id": f"run-order-{index}",
+                "userId": self.user.id,
+                "userEmail": self.user.email,
+                "creationMode": "single",
+                "idea": f"排序测试 {index}",
+                "duration": 5,
+                "style": "写实",
+                "ratio": "16:9",
+                "createdAt": now + index,
+                # Update timestamps run in the opposite order to prove the
+                # listing sorts by creation time, not by last update.
+                "updatedAt": now + (2 - index),
+            })
+
+        results = main.get_my_agent_runs(limit=500, current_user=self.user)
+        self.assertEqual(
+            [run.id for run in results],
+            ["run-order-2", "run-order-1", "run-order-0"],
+        )
+
+        limited = main.get_my_agent_runs(limit=2, current_user=self.user)
+        self.assertEqual([run.id for run in limited], ["run-order-2", "run-order-1"])
+
+        over_limit = main.get_my_agent_runs(limit=100000, current_user=self.user)
+        self.assertEqual(len(over_limit), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

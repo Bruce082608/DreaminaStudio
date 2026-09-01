@@ -76,6 +76,8 @@ const REFERENCE_MEDIA_PATTERNS = {
 
 const REFERENCE_KIND_LABELS = { image: '图片', video: '视频', audio: '音频' };
 
+const HISTORY_PAGE_SIZE = 12;
+
 const PROMPT_PLACEHOLDERS = {
   text2video: '描述你想生成的画面、人物动作、镜头运动和声音...',
   image2video: '描述首帧图片如何运动、镜头如何推进...',
@@ -679,6 +681,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   const [projects, setProjects] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
+  const [visibleHistoryCount, setVisibleHistoryCount] = useState(HISTORY_PAGE_SIZE);
   const [activeRunId, setActiveRunId] = useState('');
   const [apiStatus, setApiStatus] = useState('正在连接创作服务...');
   const [apiError, setApiError] = useState('');
@@ -894,16 +897,19 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   useEffect(() => {
     let isMounted = true;
 
-    apiRequest('/agent/runs?limit=100', {
+    apiRequest('/agent/runs?limit=500', {
       authToken: auth?.token,
       requestPolicy: apiRequestPolicies.agentRunStatus,
     })
       .then((runs) => {
         if (!isMounted) return;
         const nextProjects = Array.isArray(runs)
-          ? runs.filter((run) => run.creationMode === 'single')
+          ? runs
+            .filter((run) => run.creationMode === 'single')
+            .sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0))
           : [];
         setProjects(nextProjects);
+        setVisibleHistoryCount(HISTORY_PAGE_SIZE);
       })
       .catch((error) => {
         if (isMounted) setHistoryError(error.message);
@@ -1038,7 +1044,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         setProjects((current) => [
           payload,
           ...current.filter((project) => project.id !== payload.id),
-        ].sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0)));
+        ].sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0)));
       }
     }
 
@@ -2254,11 +2260,11 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
               <div className="single-section-heading">
                 <div>
                   <span>历史</span>
-                  <strong>最近的生成任务</strong>
+                  <strong>历史生成任务 · 共 {singleProjects.length} 条</strong>
                 </div>
               </div>
               <div className="single-history-grid">
-                {singleProjects.slice(0, 12).map((project) => {
+                {singleProjects.slice(0, visibleHistoryCount).map((project) => {
                   const projectTaskLabel = getTaskTypeOption(inferProjectTaskType(project)).label;
                   const projectMediaKind = project.mediaType
                     || taskMediaKind(inferProjectTaskType(project));
@@ -2340,6 +2346,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                   );
                 })}
               </div>
+              {singleProjects.length > visibleHistoryCount ? (
+                <button
+                  className="history-load-more-button"
+                  onClick={() => setVisibleHistoryCount((current) => current + HISTORY_PAGE_SIZE)}
+                  type="button"
+                >
+                  <span>加载更多（剩余 {singleProjects.length - visibleHistoryCount} 条）</span>
+                </button>
+              ) : null}
             </section>
           ) : null}
           {!historyLoading && historyError ? (

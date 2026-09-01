@@ -643,10 +643,11 @@ def get_my_agent_runs(
     limit: int = 50,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    bounded_limit = min(max(int(limit), 1), 100)
+    bounded_limit = min(max(int(limit), 1), 500)
     persisted_runs = get_state_store().list_agent_runs(
         user_id=current_user.id,
         limit=bounded_limit,
+        order_by_created=True,
     )
     results: List[AgentRun] = []
     for payload in persisted_runs:
