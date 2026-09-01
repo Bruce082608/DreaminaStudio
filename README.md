@@ -124,6 +124,8 @@ DREAMINA_CORS_ORIGINS=https://dreaminastudio.com,https://www.dreaminastudio.com
 
 生产环境默认关闭公开注册（`DREAMINA_ALLOW_PUBLIC_REGISTRATION=false`）和无支付验签的自助充值（`DREAMINA_ENABLE_SELF_SERVICE_RECHARGE=false`），并限制单用户上传总量、同时生成数和每日任务数。确有开放注册需求时，应先配置验证码或邀请机制，再显式开启并根据业务容量调整 `.env` 中的配额。自助充值只能在接入支付订单、服务端验签回调和交易号唯一约束后开启。
 
+参考素材配额（`DREAMINA_MAX_UPLOADS_PER_USER`，默认 60，需高于单任务最大素材数：seedance2.5 全能参考 50 个）之外，系统会自动清理孤儿素材：未被任何任务引用且超过宽限期（`DREAMINA_REFERENCE_CLEANUP_GRACE_SECONDS`，默认 24 小时，用于保护尚未提交的草稿素材）的上传会被定期清扫（`DREAMINA_REFERENCE_CLEANUP_INTERVAL_SECONDS`，默认 12 小时）；上传触顶时也会先为该用户即时清理一次再判定。删除历史任务会立即回收其专属素材。官方即梦平台不存在账号级素材数量限制，此配额纯属站内存储保护。
+
 Compose 默认限制容器使用 2 个 CPU、1 GiB 内存和 256 个进程，并轮转 JSON 日志。可在 `.env` 中用 `DREAMINA_CPU_LIMIT`、`DREAMINA_MEMORY_LIMIT`、`DREAMINA_PIDS_LIMIT`、`DREAMINA_LOG_MAX_SIZE` 和 `DREAMINA_LOG_MAX_FILES` 调整。容器根文件系统只读，只有上述持久化目录和内存中的 `/tmp` 可写。
 
 健康检查使用 `/health/ready`，它会验证数据库、可写目录、调度器、CLI 及生成凭据；`/health` 只用于进程存活检查。只有明确接受“后台可用但真实视频生成暂不可用”时，才可设置 `DREAMINA_ALLOW_DEGRADED_GENERATION_READINESS=true`，此时 readiness 返回 `degraded`。可通过 `DREAMINA_HEALTHCHECK_PATH` 临时覆盖路径。

@@ -996,6 +996,16 @@ class StateStore:
                 raise RecordNotFoundError("Agent run not found")
             return self._decode_agent_run(row)
 
+    def delete_agent_run(self, run_id: str) -> bool:
+        """Delete an agent run; child shots are removed via ON DELETE CASCADE.
+
+        Credit transactions intentionally keep their dangling ``run_id`` so the
+        billing audit trail survives record deletion.
+        """
+        with self.transaction() as connection:
+            cursor = connection.execute("DELETE FROM agent_runs WHERE id = ?", (run_id,))
+            return cursor.rowcount > 0
+
     def find_agent_run_by_idempotency(self, user_id: str, idempotency_key: str) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
             row = connection.execute(
@@ -1786,6 +1796,33 @@ class StateStore:
                 self._decode_uploaded_reference(row)
                 for row in connection.execute(sql, parameters)
             ]
+
+    def list_referenced_upload_ids(self) -> set[str]:
+        """Upload ids referenced by any agent run payload (image/video/audio slots).
+
+        Runs of every status count: a failed or cancelled task can still be
+        restored as an editable draft, so its reference inputs stay protected.
+        """
+        sql = """
+            SELECT DISTINCT j.value AS ref_id
+            FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.imageIds'), '[]')) AS j
+            UNION
+            SELECT DISTINCT j.value AS ref_id
+            FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.videoIds'), '[]')) AS j
+            UNION
+            SELECT DISTINCT j.value AS ref_id
+            FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.audioIds'), '[]')) AS j
+        """
+        with self.connection() as connection:
+            return {row["ref_id"] for row in connection.execute(sql) if row["ref_id"]}
+
+    def delete_uploaded_reference(self, reference_id: str) -> bool:
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                "DELETE FROM uploaded_references WHERE id = ?",
+                (reference_id,),
+            )
+            return cursor.rowcount > 0
 
 
     # Jimeng account pool, audit events, and scheduler leases

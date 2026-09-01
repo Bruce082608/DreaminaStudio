@@ -142,6 +142,14 @@ MAX_UPLOAD_TOTAL_BYTES_PER_USER = max(
     MAX_VIDEO_UPLOAD_BYTES,
     int(os.getenv("DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER", str(500 * 1024 * 1024))),
 )
+# Orphaned reference sweep: uploads younger than the grace period are kept so
+# in-progress composer drafts are never deleted out from under a user.
+REFERENCE_CLEANUP_GRACE_SECONDS = max(
+    0, int(os.getenv("DREAMINA_REFERENCE_CLEANUP_GRACE_SECONDS", str(24 * 3600)))
+)
+REFERENCE_CLEANUP_INTERVAL_SECONDS = max(
+    300, int(os.getenv("DREAMINA_REFERENCE_CLEANUP_INTERVAL_SECONDS", str(12 * 3600)))
+)
 MAX_ACTIVE_RUNS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_ACTIVE_RUNS_PER_USER", "3")))
 MAX_RUNS_PER_USER_PER_DAY = max(1, int(os.getenv("DREAMINA_MAX_RUNS_PER_USER_PER_DAY", "20")))
 QQ_BOT_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"

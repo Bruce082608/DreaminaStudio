@@ -111,6 +111,10 @@ async def startup_event():
         notification_service.qq_notification_delivery_worker(),
         name="qq-notification-delivery",
     ))
+    runtime_state.active_workers.append(asyncio.create_task(
+        agent_service.reference_cleanup_worker(),
+        name="reference-cleanup",
+    ))
 
 
 @app.on_event("shutdown")

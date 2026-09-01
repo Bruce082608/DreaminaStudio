@@ -199,6 +199,66 @@ def persist_uploaded_reference(reference: UploadedReference) -> None:
     get_state_store().upsert_uploaded_reference(jsonable_encoder(reference))
 
 
+def cleanup_orphaned_references(
+    *,
+    user_id: Optional[str] = None,
+    grace_seconds: Optional[float] = None,
+    now: Optional[float] = None,
+) -> int:
+    """Delete uploaded references that no generation task references anymore.
+
+    A reference is orphaned once it appears in no agent run payload at all
+    (any run status counts, because failed/cancelled tasks can be restored as
+    drafts). Uploads younger than the grace period are always kept, so a
+    composer draft that has not been submitted yet is never swept.
+
+    Returns the number of references removed.
+    """
+    store = get_state_store()
+    referenced_ids = store.list_referenced_upload_ids()
+    grace = (
+        app_config.REFERENCE_CLEANUP_GRACE_SECONDS
+        if grace_seconds is None
+        else max(0.0, float(grace_seconds))
+    )
+    cutoff = (time.time() if now is None else float(now)) - grace
+    removed = 0
+    for record in store.list_uploaded_references(user_id=user_id):
+        reference_id = record["id"]
+        if reference_id in referenced_ids:
+            continue
+        created_at = float(record.get("createdAt") or 0.0)
+        if created_at >= cutoff:
+            continue
+        if not store.delete_uploaded_reference(reference_id):
+            continue
+        uploaded_references.pop(reference_id, None)
+        material_path = Path(record.get("path") or "")
+        try:
+            if material_path.is_file():
+                material_path.unlink()
+        except OSError:
+            logger.warning(
+                "Failed to remove orphaned reference file %s", material_path, exc_info=True
+            )
+        removed += 1
+    if removed:
+        scope = f" for user {user_id}" if user_id else ""
+        logger.info("Cleaned %d orphaned reference(s)%s", removed, scope)
+    return removed
+
+
+async def reference_cleanup_worker() -> None:
+    """Periodically sweep orphaned references across all users."""
+    interval = app_config.REFERENCE_CLEANUP_INTERVAL_SECONDS
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.to_thread(cleanup_orphaned_references)
+        except Exception:
+            logger.warning("Orphaned reference cleanup sweep failed", exc_info=True)
+
+
 def load_agent_run_from_store(run_id: str) -> Optional[AgentRun]:
     try:
         payload = get_state_store().get_agent_run(run_id)

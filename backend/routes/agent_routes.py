@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import secrets
+import shutil
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -184,19 +185,48 @@ async def upload_agent_reference(
     image: UploadFile = File(...),
     current_user: UserRecord = Depends(get_current_user),
 ):
-    owned_references = [
-        reference for reference in uploaded_references.values()
-        if reference.userId == current_user.id
-    ]
+    def owned_reference_list() -> List[UploadedReference]:
+        return [
+            reference
+            for reference in uploaded_references.values()
+            if reference.userId == current_user.id
+        ]
+
+    def owned_total_bytes(references: List[UploadedReference]) -> int:
+        return sum(
+            Path(reference.path).stat().st_size
+            for reference in references
+            if Path(reference.path).is_file()
+        )
+
+    owned_references = owned_reference_list()
+    if (
+        len(owned_references) >= MAX_UPLOADS_PER_USER
+        or owned_total_bytes(owned_references) >= MAX_UPLOAD_TOTAL_BYTES_PER_USER
+    ):
+        # Quota exhausted: reclaim orphaned materials no task references, then
+        # re-check before rejecting the upload.
+        agent_service.cleanup_orphaned_references(user_id=current_user.id)
+        owned_references = owned_reference_list()
     if len(owned_references) >= MAX_UPLOADS_PER_USER:
-        raise HTTPException(status_code=429, detail="参考素材数量已达到账号上限")
-    current_total = sum(
-        Path(reference.path).stat().st_size
-        for reference in owned_references
-        if Path(reference.path).is_file()
-    )
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"参考素材数量已达账号上限（最多 {MAX_UPLOADS_PER_USER} 个）。"
+                "系统已自动清理未被任何任务引用的旧素材；"
+                "如仍超限，请手动删除不再需要的历史记录后重试。"
+            ),
+        )
+    current_total = owned_total_bytes(owned_references)
     if current_total >= MAX_UPLOAD_TOTAL_BYTES_PER_USER:
-        raise HTTPException(status_code=429, detail="参考素材存储空间已达到账号上限")
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "参考素材存储空间已达账号上限。"
+                "系统已自动清理未被任何任务引用的旧素材；"
+                "如仍超限，请手动删除不再需要的历史记录后重试。"
+            ),
+        )
 
     max_media_bytes = max(MAX_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES, MAX_AUDIO_UPLOAD_BYTES)
     content = await image.read(max_media_bytes + 1)
@@ -645,6 +675,54 @@ def cancel_agent_run(
     return agent_run_with_queue_info(run)
 
 
+@router.delete("/agent/runs/{run_id}", status_code=204)
+def delete_agent_run_record(
+    run_id: str,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    """Delete a finished generation record, its shots and output files.
+
+    Active runs must be cancelled first so a live account lease or an
+    in-flight upstream task is never orphaned by the deletion.
+    """
+    run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+    if current_user.role != "admin" and run.userId != current_user.id:
+        raise HTTPException(status_code=403, detail="You cannot delete this Agent run")
+    if run.status in {"queued", "generating", "reconciling"}:
+        raise HTTPException(status_code=409, detail="进行中的任务不能直接删除，请先取消生成")
+
+    store = get_state_store()
+    store.release_jimeng_account_leases_for_run(run_id)
+    # Best effort: the record may only live in memory, in which case the
+    # eviction and file cleanup below still apply.
+    store.delete_agent_run(run_id)
+
+    runtime_state.agent_runs.pop(run_id, None)
+    for scene in run.scenes:
+        shots_db.pop(scene.id, None)
+
+    output_dir = app_config.OUTPUTS_DIR / run_id
+    try:
+        shutil.rmtree(output_dir, ignore_errors=True)
+    except Exception:
+        logger.warning("Failed to remove output directory for run %s", run_id, exc_info=True)
+
+    # Deleting this record may orphan its reference inputs; reclaim them so
+    # the user immediately regains upload quota. Best effort only.
+    try:
+        agent_service.cleanup_orphaned_references(user_id=run.userId)
+    except Exception:
+        logger.warning("Reference cleanup after run %s deletion failed", run_id, exc_info=True)
+
+    event_bus.publish(
+        user_topic(run.userId),
+        {"type": "agent_run_deleted", "userId": run.userId, "runId": run_id},
+    )
+    return None
+
+
 @router.get("/agent/runs/{run_id}", response_model=AgentRun)
 def get_agent_run(run_id: str, current_user: UserRecord = Depends(get_current_user)):
     run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
@@ -691,17 +769,26 @@ async def stream_agent_events(
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
                     continue
-                if event.get("type") != "agent_run":
-                    continue
-                run_payload = event.get("run") or {}
-                if str(run_payload.get("userId") or "") != user_id:
-                    continue
-                payload = json.dumps(
-                    jsonable_encoder(run_payload),
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-                yield f"event: agent_run\ndata: {payload}\n\n"
+                event_type = event.get("type")
+                if event_type == "agent_run":
+                    run_payload = event.get("run") or {}
+                    if str(run_payload.get("userId") or "") != user_id:
+                        continue
+                    payload = json.dumps(
+                        jsonable_encoder(run_payload),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    yield f"event: agent_run\ndata: {payload}\n\n"
+                elif event_type == "agent_run_deleted":
+                    if str(event.get("userId") or "") != user_id:
+                        continue
+                    payload = json.dumps(
+                        {"id": event.get("runId"), "deleted": True},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    yield f"event: agent_run_deleted\ndata: {payload}\n\n"
         finally:
             event_bus.unsubscribe(topic, queue)
 
