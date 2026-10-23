@@ -877,7 +877,7 @@ export default function StudioAgentSidebar({
         )}
         <span className="agent-panel-title">
           <strong>{view === 'history' ? '历史对话' : 'AI 导演'}</strong>
-          <small>{view === 'history' ? '选择一个对话继续' : 'DeepSeek 驱动的创作助手'}</small>
+          {view === 'history' ? <small>选择一个对话继续</small> : null}
         </span>
         <div className="agent-panel-actions">
           {view === 'chat' ? (
