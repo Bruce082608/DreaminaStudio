@@ -33,6 +33,103 @@ const MAX_MESSAGE_CHARS = 4000;
 const MAX_ATTACHMENTS = 9;
 const ACTION_TOOLS = new Set(['propose_production_plan', 'propose_cancel_runs', 'propose_delete_runs']);
 const CONVERSATION_STORAGE_KEY = 'dreamina_studio_agent_conversation';
+const WIDTH_STORAGE_KEY = 'dreamina_studio_agent_width';
+const DEFAULT_PANEL_WIDTH = 376;
+const MIN_PANEL_WIDTH = 320;
+const KEYBOARD_RESIZE_STEP = 24;
+// Must match the docked breakpoint in studio-agent.css / WorkspacePage.
+const DOCKED_QUERY = '(min-width: 1180px)';
+
+function maxPanelWidth() {
+  const viewport = window.innerWidth;
+  // Phones: the drawer fills the screen and the handle is hidden (studio-agent-actions.css).
+  if (viewport <= 640) return viewport;
+  // Docked: leave the composer at least 560px. Drawer: leave a strip to tap outside.
+  const limit = window.matchMedia(DOCKED_QUERY).matches ? Math.min(960, viewport - 560) : viewport - 40;
+  return Math.max(MIN_PANEL_WIDTH, limit);
+}
+
+function clampPanelWidth(width) {
+  return Math.round(Math.min(Math.max(width, MIN_PANEL_WIDTH), maxPanelWidth()));
+}
+
+/** Width the user dragged to, kept per browser; the layout reads it as --agent-width. */
+function usePanelWidth(panelRef) {
+  const [initialWidth] = useState(() => Number(readStored(WIDTH_STORAGE_KEY)) || DEFAULT_PANEL_WIDTH);
+  const preferredRef = useRef(initialWidth);
+  const [width, setWidth] = useState(() => clampPanelWidth(initialWidth));
+
+  const apply = useCallback((next) => {
+    const clamped = clampPanelWidth(next);
+    // Set on the shell so the docked grid column and the support button follow it.
+    panelRef.current?.closest('.workspace-shell')?.style.setProperty('--agent-width', `${clamped}px`);
+    setWidth(clamped);
+    return clamped;
+  }, [panelRef]);
+
+  const commit = useCallback((next) => {
+    preferredRef.current = next;
+    writeStored(WIDTH_STORAGE_KEY, next === DEFAULT_PANEL_WIDTH ? null : String(next));
+  }, []);
+
+  useEffect(() => {
+    apply(preferredRef.current);
+    // Re-fit the saved width when the window shrinks or grows.
+    const handleResize = () => apply(preferredRef.current);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [apply]);
+
+  return { width, apply, commit };
+}
+
+function PanelResizeHandle({ panelRef, width, apply, commit }) {
+  const dragRef = useRef(null);
+
+  function stopDrag(event) {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    document.body.classList.remove('agent-panel-resizing');
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    commit(width);
+  }
+
+  return (
+    <div
+      className="agent-resize-handle"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="拖动调整 AI 导演宽度"
+      aria-valuemin={MIN_PANEL_WIDTH}
+      aria-valuemax={maxPanelWidth()}
+      aria-valuenow={width}
+      title="拖动调整宽度，双击恢复默认"
+      tabIndex={0}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        const right = panelRef.current?.getBoundingClientRect().right ?? window.innerWidth;
+        dragRef.current = { right };
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        document.body.classList.add('agent-panel-resizing');
+      }}
+      onPointerMove={(event) => {
+        if (dragRef.current) apply(dragRef.current.right - event.clientX);
+      }}
+      onPointerUp={stopDrag}
+      onPointerCancel={stopDrag}
+      onDoubleClick={() => commit(apply(DEFAULT_PANEL_WIDTH))}
+      onKeyDown={(event) => {
+        // The panel sits on the right, so ArrowLeft makes it wider.
+        const delta = { ArrowLeft: KEYBOARD_RESIZE_STEP, ArrowRight: -KEYBOARD_RESIZE_STEP }[event.key];
+        if (delta) {
+          event.preventDefault();
+          commit(apply(width + delta));
+        }
+      }}
+    />
+  );
+}
 
 const TOOL_LABELS = {
   get_studio_options: '查询任务类型与定价',
@@ -676,6 +773,8 @@ export default function StudioAgentSidebar({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const initializedRef = useRef(false);
+  const panelRef = useRef(null);
+  const panelWidth = usePanelWidth(panelRef);
 
   const startNewConversation = useCallback(() => {
     const id = newConversationId();
@@ -766,7 +865,8 @@ export default function StudioAgentSidebar({
   }
 
   return (
-    <aside className={`studio-agent-panel ${open ? 'open' : ''}`} aria-label="AI 导演" aria-hidden={!open}>
+    <aside ref={panelRef} className={`studio-agent-panel ${open ? 'open' : ''}`} aria-label="AI 导演" aria-hidden={!open}>
+      <PanelResizeHandle panelRef={panelRef} {...panelWidth} />
       <header className="agent-panel-header">
         {view === 'history' ? (
           <button type="button" className="agent-icon-button" title="返回对话" aria-label="返回对话" onClick={() => setView('chat')}>

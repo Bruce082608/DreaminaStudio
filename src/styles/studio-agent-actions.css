@@ -1,6 +1,55 @@
 /* AI 导演: chat attachments, thinking block and action cards (plans, cancel / delete).
    Uses the same light studio tokens as studio-agent.css. */
 
+/* ---------- width handle ---------- */
+
+.studio-agent-panel .agent-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  z-index: 5;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.studio-agent-panel .agent-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.studio-agent-panel .agent-resize-handle:hover::after,
+.studio-agent-panel .agent-resize-handle:focus-visible::after,
+body.agent-panel-resizing .studio-agent-panel .agent-resize-handle::after {
+  background: var(--studio-line-strong);
+}
+
+.studio-agent-panel .agent-resize-handle:focus-visible {
+  outline: none;
+}
+
+/* While dragging: no text selection, and the column cursor everywhere. */
+body.agent-panel-resizing,
+body.agent-panel-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+@media (max-width: 640px) {
+  /* The drawer already fills the screen. */
+  .studio-agent-panel .agent-resize-handle {
+    display: none;
+  }
+}
+
 /* ---------- attachments ---------- */
 
 .studio-agent-panel .agent-composer.dragging {

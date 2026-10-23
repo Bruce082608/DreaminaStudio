@@ -233,8 +233,28 @@
   gap: 0.9rem;
   min-height: 0;
   padding: 1rem 0.95rem 1.2rem;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* Grid and flex children default to their content's width, so one wide table or
+   long token would widen the whole reply. Cap everything at the panel width;
+   tables scroll inside themselves instead. */
+.studio-agent-panel .agent-message-list > *,
+.studio-agent-panel .agent-message.assistant > *,
+.studio-agent-panel .agent-tool-step > *,
+.studio-agent-panel .agent-action-card > *,
+.studio-agent-panel .agent-plan-shot > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.studio-agent-panel .agent-message.assistant,
+.studio-agent-panel .agent-tool-step,
+.studio-agent-panel .agent-action-card,
+.studio-agent-panel .agent-plan-shot {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .studio-agent-panel .agent-message {
