@@ -158,6 +158,8 @@ STUDIO_AGENT_ENABLED = parse_bool(
     os.getenv("DREAMINA_ENABLE_STUDIO_AGENT"),
     default=not IS_PRODUCTION,
 )
+# Send images the user attaches in the chat to the model (DeepSeek Flash reads images).
+STUDIO_AGENT_IMAGE_INPUT = parse_bool(os.getenv("DREAMINA_STUDIO_AGENT_IMAGE_INPUT"), default=True)
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
 DEEPSEEK_BASE_URL = (
     os.getenv("DREAMINA_DEEPSEEK_BASE_URL", "https://api.deepseek.com").strip().rstrip("/")

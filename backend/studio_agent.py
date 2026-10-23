@@ -6,9 +6,12 @@ action (see ``studio_actions``); it runs when the user approves its card.
 """
 
 import os
-from dataclasses import dataclass
+import re
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional
 
 # pydantic-ai prints a promotional banner on its first run unless told not to.
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
@@ -16,13 +19,16 @@ os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 from fastapi import HTTPException  # noqa: E402
 from openai import AsyncOpenAI  # noqa: E402
 from pydantic_ai import Agent, RunContext  # noqa: E402
-from pydantic_ai.models import Model  # noqa: E402
+from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, UserPromptPart  # noqa: E402
+from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse  # noqa: E402
+from pydantic_ai.models.wrapper import WrapperModel  # noqa: E402
+from pydantic_ai.settings import ModelSettings  # noqa: E402
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings  # noqa: E402
 from pydantic_ai.providers.deepseek import DeepSeekProvider  # noqa: E402
 from pydantic_ai.usage import UsageLimits  # noqa: E402
 
 try:
-    from . import studio_actions, video_service
+    from . import app_config, studio_actions, video_service
     from .app_config import get_state_store
     from .billing_service import get_user_transactions, load_generation_pricing
     from .dreamina_capabilities import (
@@ -38,9 +44,11 @@ try:
         task_ratios,
         task_resolutions,
     )
+    from .runtime_state import uploaded_references
     from .schemas import AgentRun, UserRecord
     from .settings_service import effective_studio_agent_config
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
+    import app_config
     import studio_actions
     import video_service
     from app_config import get_state_store
@@ -58,6 +66,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         task_ratios,
         task_resolutions,
     )
+    from runtime_state import uploaded_references
     from schemas import AgentRun, UserRecord
     from settings_service import effective_studio_agent_config
 
@@ -92,15 +101,29 @@ INSTRUCTIONS = """
 2. 调用 get_studio_options 确认可用的任务类型、模型和限制。
 3. 设计分镜方案：把视频拆成若干镜头（每个镜头就是一次生成任务，最多 10 个），
    为每个镜头选择任务类型和模型、写完整提示词、设定时长和画幅，用上用户提供的参考素材。
+   每个镜头的提示词必须遵守下面「分镜提示词硬性要求」。
 4. 调用 propose_production_plan 提交方案。工具会校验参数并计算每个镜头的积分；返回 shotErrors 时按提示修改后重新提交。
 5. 方案提交成功后，用几句话概括方案和总积分，请用户在方案卡片上检查并点「确认并生成」。
    用户点确认之前，任何内容都还没有生成，不要说已经开始生成。
 6. 用户要求修改时，重新调用 propose_production_plan 提交完整的新方案，旧方案会自动作废。
 7. 用户问进度时，用 get_action_status 或 get_run_status 查询。生成结果会出现在左侧创作台的历史记录里。
 
+## 分镜提示词硬性要求（必须严格遵守）
+- 每个镜头会单独提交给生成模型，生成模型看不到其他镜头的提示词。
+  所以每个镜头的提示词都必须完全独立、完整：人物（外貌、年龄、发型、毛色、服装及颜色、体型、表情等）、
+  场景与背景（地点、时间、光线、天气、陈设）、画面风格、动作、镜头运动、现场音效都要在这一段里完整写出。
+- 禁止任何引用或依赖其他镜头的写法，例如「与上一镜头相同」「同上」「延续上述场景」「如前所述」
+  「保持一致」「接上一镜头」「同一只猫」「前面提到的人物」等。
+- 同一个角色或场景在不同镜头里出现时，每次都用同一套具体描述完整重写一遍（措辞尽量保持一致），
+  靠重复的具体描述保证镜头之间的连贯，而不是靠指代。
+- 提交方案前逐个检查：任何一个镜头的提示词单独拿出来，都能让人完整想象出画面。
+  propose_production_plan 会拒绝含有指代其他镜头字样的提示词。
+
 ## 参考素材
 - 用户在对话里上传的素材会以「〔参考素材〕id | 类型 | 文件名」的形式附在消息末尾；之前上传的素材可用 list_my_references 查看。
-- 你看不到图片、视频和音频的内容，只知道文件名。不清楚素材内容或用途时，直接问用户。
+- 用户上传的图片会随消息一起发给你，你能直接看到图片内容。请仔细观察图片里的主体、外观、颜色、材质、
+  服装、场景、光线和风格，把看到的具体细节准确写进相关镜头的提示词（每个镜头都要完整写出，不能只写「参考图中的人物」）。
+- 视频和音频你看不到内容，只知道文件名；不清楚它们的内容或用途时，直接问用户。
 - 素材用法：图生视频、图生图用 image_ids；首尾帧需要 2 张图（首帧、尾帧顺序）；
   全能参考可同时用图片、视频、音频，并给每张图片起简短名称（image_roles，如「主角」「产品」），在提示词里用 @名称 引用；
   智能多帧需要多张图片，并为每段转场写 transition_prompts 和 transition_durations。
@@ -448,6 +471,116 @@ async def get_billing_records(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any
             for item in recharges
         ],
     }
+
+
+ATTACHMENT_MARKER = "\u3014\u53c2\u8003\u7d20\u6750\u3015"
+_IMAGE_ATTACHMENT_LINE = re.compile(
+    rf"^\s*{re.escape(ATTACHMENT_MARKER)}(\S+) \| image \| (.*)$",
+    re.MULTILINE,
+)
+IMAGE_MEDIA_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+# Each image costs up to ~1k DeepSeek tokens; older ones beyond this stay as text lines.
+MAX_IMAGES_PER_REQUEST = 12
+
+
+def load_reference_image(reference_id: str, user_id: str) -> Optional[BinaryContent]:
+    """The user's own uploaded image, read from their upload folder; None if unavailable."""
+    reference = uploaded_references.get(reference_id)
+    if not reference or reference.userId != user_id or (reference.mediaType or "image") != "image":
+        return None
+    path = Path(reference.path).resolve()
+    try:
+        path.relative_to((app_config.UPLOADS_DIR / user_id).resolve())
+    except ValueError:
+        return None
+    media_type = IMAGE_MEDIA_TYPES.get(path.suffix.lower())
+    if not media_type or not path.is_file():
+        return None
+    try:
+        return BinaryContent(data=path.read_bytes(), media_type=media_type)
+    except OSError:
+        return None
+
+
+def attach_reference_images(messages: List[ModelMessage], user_id: str) -> List[ModelMessage]:
+    """Add the images named in user messages, newest first, for the model request only.
+
+    The stored history keeps just the attachment lines, so conversations stay
+    small and an image is re-read from the upload store each time it is sent.
+    """
+    budget = MAX_IMAGES_PER_REQUEST
+    result = list(messages)
+    for index in range(len(result) - 1, -1, -1):
+        message = result[index]
+        if budget <= 0:
+            break
+        if not isinstance(message, ModelRequest):
+            continue
+        parts = list(message.parts)
+        changed = False
+        for part_index, part in enumerate(parts):
+            if not isinstance(part, UserPromptPart) or not isinstance(part.content, str):
+                continue
+            content: List[Any] = [part.content]
+            for match in _IMAGE_ATTACHMENT_LINE.finditer(part.content):
+                if budget <= 0:
+                    break
+                image = load_reference_image(match.group(1), user_id)
+                if image is None:
+                    continue
+                content.extend([f"参考图 {match.group(1)}（{match.group(2).strip()}）：", image])
+                budget -= 1
+            if len(content) > 1:
+                parts[part_index] = replace(part, content=content)
+                changed = True
+        if changed:
+            result[index] = replace(message, parts=parts)
+    return result
+
+
+class ReferenceImageModel(WrapperModel):
+    """Sends the user's attached images along with the text the model sees."""
+
+    def __init__(self, wrapped: Model, user_id: str):
+        super().__init__(wrapped)
+        self.user_id = user_id
+
+    async def request(
+        self,
+        messages: List[ModelMessage],
+        model_settings: Optional[ModelSettings],
+        model_request_parameters: ModelRequestParameters,
+    ):
+        return await super().request(
+            attach_reference_images(messages, self.user_id), model_settings, model_request_parameters
+        )
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: List[ModelMessage],
+        model_settings: Optional[ModelSettings],
+        model_request_parameters: ModelRequestParameters,
+        run_context: Optional[RunContext[Any]] = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        async with super().request_stream(
+            attach_reference_images(messages, self.user_id),
+            model_settings,
+            model_request_parameters,
+            run_context,
+        ) as response_stream:
+            yield response_stream
+
+
+def with_reference_images(model: Model, user: UserRecord) -> Model:
+    if not app_config.STUDIO_AGENT_IMAGE_INPUT:
+        return model
+    return ReferenceImageModel(model, user.id)
 
 
 def build_model() -> Model:

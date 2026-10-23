@@ -82,7 +82,14 @@ class PlanShotInput(BaseModel):
 
     title: str = Field(default="", max_length=40, description="镜头标题，例如「开场：咖啡豆特写」")
     task_type: str = Field(description="任务类型，取值见 get_studio_options")
-    prompt: str = Field(min_length=1, max_length=5000, description="这个镜头完整的生成提示词")
+    prompt: str = Field(
+        min_length=1,
+        max_length=5000,
+        description=(
+            "这个镜头完整、独立的生成提示词：人物外观服装、场景背景、光线、动作、镜头运动、音效都要完整写出，"
+            "不能引用或依赖其他镜头（禁止「同上」「与上一镜头一致」「延续上述场景」等）"
+        ),
+    )
     model: str = Field(default="", max_length=80, description="模型；留空用默认模型")
     resolution: str = Field(default="", max_length=16)
     duration: Optional[int] = Field(default=None, ge=1, le=30, description="视频时长（秒）")
@@ -98,6 +105,55 @@ class PlanShotInput(BaseModel):
     audio_ids: List[str] = Field(default_factory=list, max_length=10)
     transition_prompts: List[str] = Field(default_factory=list, max_length=19, description="智能多帧每段转场描述")
     transition_durations: List[float] = Field(default_factory=list, max_length=19, description="智能多帧每段转场秒数")
+
+
+# Each shot is generated on its own, so a prompt that points at another shot
+# leaves the generator without the details. Rejected so the model rewrites it.
+CROSS_SHOT_REFERENCES = (
+    "同上",
+    "如上",
+    "上述",
+    "前述",
+    "如前",
+    "同前",
+    "上一镜",
+    "上个镜头",
+    "上一个镜头",
+    "前一镜",
+    "前一个镜头",
+    "前面的镜头",
+    "之前的镜头",
+    "上一段",
+    "前一段",
+    "上一场景",
+    "上一个场景",
+    "下一镜",
+    "下一个镜头",
+    "其他镜头",
+    "其它镜头",
+    "前面提到",
+    "前文",
+    "与前面",
+    "和前面",
+    "跟前面",
+    "延续上",
+    "承接上",
+    "接上一",
+    "保持一致",
+    "与之前",
+    "和之前",
+    "同一场景",
+    "相同场景",
+    "同样的场景",
+)
+
+
+def cross_shot_reference(prompt: str) -> Optional[str]:
+    compact = "".join(prompt.split())
+    for phrase in CROSS_SHOT_REFERENCES:
+        if phrase in compact:
+            return phrase
+    return None
 
 
 def _new_action_id() -> str:
@@ -193,6 +249,16 @@ def propose_plan(
     stored_shots: List[Dict[str, Any]] = []
     shot_errors: List[Dict[str, Any]] = []
     for index, shot in enumerate(shots):
+        phrase = cross_shot_reference(shot.prompt)
+        if phrase:
+            shot_errors.append({
+                "shot": index + 1,
+                "error": (
+                    f"提示词里有「{phrase}」，引用了其他镜头。每个镜头单独生成、看不到其他镜头，"
+                    "请把人物外观、服装、场景、光线等完整写进这个镜头的提示词，不要依赖其他镜头"
+                ),
+            })
+            continue
         try:
             payload = build_shot_payload(shot)
             credits = price_shot(payload, user)

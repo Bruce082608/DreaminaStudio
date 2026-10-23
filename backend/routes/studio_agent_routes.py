@@ -55,7 +55,7 @@ MAX_USER_MESSAGE_CHARS = 4000
 MAX_ATTACHMENTS_PER_MESSAGE = 9
 # Attached uploads are written into the prompt as lines with this prefix, so the
 # model sees their ids and the stored history keeps them for the sidebar.
-ATTACHMENT_MARKER = "〔参考素材〕"
+ATTACHMENT_MARKER = studio_agent.ATTACHMENT_MARKER
 
 message_limiter = BoundedFailureLimiter(
     window_seconds=3600,
@@ -181,7 +181,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             detail="发送太频繁，请稍后再试",
             headers={"Retry-After": str(retry_after)},
         )
-    model = studio_agent.build_model()
+    model = studio_agent.with_reference_images(studio_agent.build_model(), current_user)
     reasoning_effort = effective_studio_agent_config().reasoning_effort
     if conversation_id in active_conversations:
         raise HTTPException(status_code=409, detail="上一条消息还在回复中，请稍候")
