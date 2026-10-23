@@ -17,8 +17,9 @@ from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 
 try:
-    from .. import app_config, studio_agent
+    from .. import app_config, studio_actions, studio_agent
     from ..app_config import get_state_store
+    from ..runtime_state import uploaded_references
     from ..deps import get_current_user, require_admin
     from ..schemas import StudioAgentSettingsPublic, StudioAgentSettingsUpdate, UserRecord
     from ..security_utils import BoundedFailureLimiter
@@ -30,8 +31,10 @@ try:
     )
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import app_config
+    import studio_actions
     import studio_agent
     from app_config import get_state_store
+    from runtime_state import uploaded_references
     from deps import get_current_user, require_admin
     from schemas import StudioAgentSettingsPublic, StudioAgentSettingsUpdate, UserRecord
     from security_utils import BoundedFailureLimiter
@@ -49,11 +52,16 @@ SDK_VERSION = 6
 CONVERSATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 DEFAULT_CONVERSATION_TITLE = "新对话"
 MAX_USER_MESSAGE_CHARS = 4000
+MAX_ATTACHMENTS_PER_MESSAGE = 9
+# Attached uploads are written into the prompt as lines with this prefix, so the
+# model sees their ids and the stored history keeps them for the sidebar.
+ATTACHMENT_MARKER = "〔参考素材〕"
 
 message_limiter = BoundedFailureLimiter(
     window_seconds=3600,
     max_attempts=app_config.STUDIO_AGENT_MAX_MESSAGES_PER_HOUR,
 )
+action_limiter = BoundedFailureLimiter(window_seconds=3600, max_attempts=120)
 # Single-process deployment: an in-memory set is enough to stop two streams
 # writing the same conversation at once.
 active_conversations: set[str] = set()
@@ -63,20 +71,56 @@ _ui_messages_adapter = TypeAdapter(List[UIMessage])
 def latest_user_text(messages: List[UIMessage]) -> str:
     if not messages or messages[-1].role != "user":
         return ""
-    return "\n".join(
+    text = "\n".join(
         part.text for part in messages[-1].parts if isinstance(part, TextUIPart)
-    ).strip()
+    )
+    # Typed lines must not pose as attachments; those come only from metadata.
+    lines = [line for line in text.splitlines() if not line.lstrip().startswith(ATTACHMENT_MARKER)]
+    return "\n".join(lines).strip()
+
+
+def latest_attachment_ids(messages: List[UIMessage]) -> List[str]:
+    if not messages or messages[-1].role != "user":
+        return []
+    metadata = messages[-1].metadata
+    raw = metadata.get("referenceIds") if isinstance(metadata, dict) else None
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise HTTPException(status_code=400, detail="参考素材格式无效")
+    return list(dict.fromkeys(item.strip() for item in raw if item.strip()))
+
+
+def attachment_lines(reference_ids: List[str], user: UserRecord) -> List[str]:
+    if len(reference_ids) > MAX_ATTACHMENTS_PER_MESSAGE:
+        raise HTTPException(status_code=400, detail=f"每条消息最多附带 {MAX_ATTACHMENTS_PER_MESSAGE} 个参考素材")
+    lines = []
+    for reference_id in reference_ids:
+        reference = uploaded_references.get(reference_id)
+        if not reference or reference.userId != user.id:
+            raise HTTPException(status_code=400, detail="参考素材不存在或已被清理，请重新上传")
+        name = re.sub(r"[\r\n|]", " ", reference.name).strip() or reference_id
+        lines.append(f"{ATTACHMENT_MARKER}{reference.id} | {reference.mediaType or 'image'} | {name}")
+    return lines
+
+
+def compose_user_prompt(text: str, attachments: List[str]) -> str:
+    if not attachments:
+        return text
+    return "\n\n".join(part for part in (text, "\n".join(attachments)) if part)
 
 
 class StudioChatAdapter(VercelAIAdapter[studio_agent.StudioAgentDeps, str]):
     """Vercel AI adapter that keeps only the newest user message from the client."""
 
+    # Set by the chat endpoint once the attachments are checked.
+    prompt_text: str = ""
+
     @cached_property
     def messages(self) -> List[ModelMessage]:
-        text = latest_user_text(self.run_input.messages)
-        if not text:
+        if not self.prompt_text:
             return []
-        return [ModelRequest(parts=[UserPromptPart(content=text)])]
+        return [ModelRequest(parts=[UserPromptPart(content=self.prompt_text)])]
 
 
 def load_history(conversation: Dict[str, Any]) -> List[ModelMessage]:
@@ -115,10 +159,12 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
     if not CONVERSATION_ID_PATTERN.fullmatch(conversation_id):
         raise HTTPException(status_code=400, detail="对话 id 无效")
     user_text = latest_user_text(run_input.messages)
-    if not user_text:
+    attachments = attachment_lines(latest_attachment_ids(run_input.messages), current_user)
+    if not user_text and not attachments:
         raise HTTPException(status_code=400, detail="请输入消息内容")
     if len(user_text) > MAX_USER_MESSAGE_CHARS:
         raise HTTPException(status_code=400, detail=f"单条消息不能超过 {MAX_USER_MESSAGE_CHARS} 字")
+    adapter.prompt_text = compose_user_prompt(user_text, attachments)
 
     store = get_state_store()
     conversation = store.get_studio_conversation(conversation_id)
@@ -136,6 +182,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             headers={"Retry-After": str(retry_after)},
         )
     model = studio_agent.build_model()
+    reasoning_effort = effective_studio_agent_config().reasoning_effort
     if conversation_id in active_conversations:
         raise HTTPException(status_code=409, detail="上一条消息还在回复中，请稍候")
 
@@ -154,7 +201,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
 
     title = None
     if conversation["title"] == DEFAULT_CONVERSATION_TITLE:
-        title = user_text.splitlines()[0][:40] or DEFAULT_CONVERSATION_TITLE
+        title = (user_text.splitlines() or ["参考素材"])[0][:40] or DEFAULT_CONVERSATION_TITLE
 
     def save_result(result: Any) -> None:
         messages = result.all_messages()
@@ -170,9 +217,9 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         stream = adapter.run_stream(
             message_history=history,
             conversation_id=conversation_id,
-            deps=studio_agent.StudioAgentDeps(user=current_user),
+            deps=studio_agent.StudioAgentDeps(user=current_user, conversation_id=conversation_id),
             model=model,
-            usage_limits=studio_agent.USAGE_LIMITS,
+            usage_limits=studio_agent.usage_limits_for(reasoning_effort),
             on_complete=save_result,
         )
     except BaseException:
@@ -217,6 +264,42 @@ def delete_conversation(conversation_id: str, current_user: UserRecord = Depends
     get_owned_conversation(conversation_id, current_user)
     get_state_store().delete_studio_conversation(conversation_id=conversation_id, user_id=current_user.id)
     return {"deleted": True}
+
+
+# ------------------------------------------------------------------
+# Pending actions: the user's approve / dismiss clicks on the sidebar cards
+# ------------------------------------------------------------------
+
+def check_action_rate(user: UserRecord) -> None:
+    allowed, retry_after = action_limiter.is_allowed(user.id)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="操作太频繁，请稍后再试",
+            headers={"Retry-After": str(retry_after)},
+        )
+    action_limiter.record_failure(user.id)
+
+
+@router.get("/actions/{action_id}")
+def get_action(action_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, Any]:
+    ensure_enabled()
+    action = studio_actions.get_owned_action(action_id, current_user)
+    return studio_actions.action_view(action, current_user)
+
+
+@router.post("/actions/{action_id}/approve")
+async def approve_action(action_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, Any]:
+    ensure_enabled()
+    check_action_rate(current_user)
+    return await studio_actions.approve(action_id, current_user)
+
+
+@router.post("/actions/{action_id}/dismiss")
+def dismiss_action(action_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, Any]:
+    ensure_enabled()
+    check_action_rate(current_user)
+    return studio_actions.dismiss(action_id, current_user)
 
 
 # ------------------------------------------------------------------

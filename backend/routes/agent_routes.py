@@ -10,7 +10,6 @@ import json
 import logging
 import re
 import secrets
-import shutil
 from pathlib import Path
 from typing import List, Optional
 
@@ -21,19 +20,13 @@ from fastapi.responses import FileResponse, StreamingResponse
 try:
     from .. import agent_service, app_config, runtime_state, video_service
     from ..event_bus import user_topic
-    from ..agent_service import (
-        agent_run_with_queue_info,
-        cancel_queued_generation_run,
-        load_agent_run_from_store,
-        persist_uploaded_reference,
-    )
+    from ..agent_service import persist_uploaded_reference
     from ..app_config import (
         MAX_UPLOADS_PER_USER,
         MAX_UPLOAD_BYTES,
         MAX_VIDEO_UPLOAD_BYTES,
         MAX_AUDIO_UPLOAD_BYTES,
         MAX_UPLOAD_TOTAL_BYTES_PER_USER,
-        get_state_store,
     )
     from ..deps import get_current_user
     from ..schemas import (
@@ -44,28 +37,17 @@ try:
         UserRecord,
     )
     from ..security_utils import detect_media_type
-    from ..runtime_state import (
-        agent_runs,
-        event_bus,
-        shots_db,
-        uploaded_references,
-    )
+    from ..runtime_state import event_bus, uploaded_references
 except ImportError:  # pragma: no cover - flat layout fallback
     import agent_service, app_config, runtime_state, video_service
     from event_bus import user_topic
-    from agent_service import (
-        agent_run_with_queue_info,
-        cancel_queued_generation_run,
-        load_agent_run_from_store,
-        persist_uploaded_reference,
-    )
+    from agent_service import persist_uploaded_reference
     from app_config import (
         MAX_UPLOADS_PER_USER,
         MAX_UPLOAD_BYTES,
         MAX_VIDEO_UPLOAD_BYTES,
         MAX_AUDIO_UPLOAD_BYTES,
         MAX_UPLOAD_TOTAL_BYTES_PER_USER,
-        get_state_store,
     )
     from deps import get_current_user
     from schemas import (
@@ -76,12 +58,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         UserRecord,
     )
     from security_utils import detect_media_type
-    from runtime_state import (
-        agent_runs,
-        event_bus,
-        shots_db,
-        uploaded_references,
-    )
+    from runtime_state import event_bus, uploaded_references
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -289,18 +266,7 @@ def cancel_agent_run(
     run_id: str,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Agent run not found")
-    if current_user.role != "admin" and run.userId != current_user.id:
-        raise HTTPException(status_code=403, detail="You cannot cancel this Agent run")
-    if run.status == "cancelled":
-        return agent_run_with_queue_info(run)
-    if run.status != "queued":
-        raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
-    if not cancel_queued_generation_run(run):
-        raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
-    return agent_run_with_queue_info(run)
+    return video_service.cancel_run(run_id, current_user)
 
 
 @router.delete("/agent/runs/{run_id}", status_code=204)
@@ -308,46 +274,8 @@ def delete_agent_run_record(
     run_id: str,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    """Delete a finished generation record, its shots and output files.
-
-    Active runs must be cancelled first so a live account lease or an
-    in-flight upstream task is never orphaned by the deletion.
-    """
-    run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Agent run not found")
-    if current_user.role != "admin" and run.userId != current_user.id:
-        raise HTTPException(status_code=403, detail="You cannot delete this Agent run")
-    if run.status in {"queued", "generating", "reconciling"}:
-        raise HTTPException(status_code=409, detail="进行中的任务不能直接删除，请先取消生成")
-
-    store = get_state_store()
-    store.release_jimeng_account_leases_for_run(run_id)
-    # Best effort: the record may only live in memory, in which case the
-    # eviction and file cleanup below still apply.
-    store.delete_agent_run(run_id)
-
-    runtime_state.agent_runs.pop(run_id, None)
-    for scene in run.scenes:
-        shots_db.pop(scene.id, None)
-
-    output_dir = app_config.OUTPUTS_DIR / run_id
-    try:
-        shutil.rmtree(output_dir, ignore_errors=True)
-    except Exception:
-        logger.warning("Failed to remove output directory for run %s", run_id, exc_info=True)
-
-    # Deleting this record may orphan its reference inputs; reclaim them so
-    # the user immediately regains upload quota. Best effort only.
-    try:
-        agent_service.cleanup_orphaned_references(user_id=run.userId)
-    except Exception:
-        logger.warning("Reference cleanup after run %s deletion failed", run_id, exc_info=True)
-
-    event_bus.publish(
-        user_topic(run.userId),
-        {"type": "agent_run_deleted", "userId": run.userId, "runId": run_id},
-    )
+    """Delete a finished generation record, its shots and output files."""
+    video_service.delete_run(run_id, current_user)
     return None
 
 

@@ -17,6 +17,7 @@ Module map:
 - agent_service: video generation lifecycle, scheduling and reconciliation
 - video_service: run creation, lookup and read-only helpers shared by routes and the assistant
 - studio_agent: DeepSeek assistant ("AI 导演") tools and model wiring
+- studio_actions: assistant proposals (plans, cancel/delete) that run after user approval
 - routes/*: HTTP endpoints grouped by domain
 """
 import asyncio
@@ -60,7 +61,7 @@ configure_logging()
 logger = logging.getLogger("dreamina_backend")
 
 try:
-    from . import agent_service, billing_service, notification_service, runtime_state
+    from . import agent_service, billing_service, notification_service, runtime_state, studio_actions
     from .app_config import CORS_ALLOWED_ORIGINS
     from .routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes, studio_agent_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
@@ -68,6 +69,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import billing_service
     import notification_service
     import runtime_state
+    import studio_actions
     from app_config import CORS_ALLOWED_ORIGINS
     from routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes, studio_agent_routes
 
@@ -118,6 +120,10 @@ async def startup_event():
     runtime_state.active_workers.append(asyncio.create_task(
         agent_service.reference_cleanup_worker(),
         name="reference-cleanup",
+    ))
+    runtime_state.active_workers.append(asyncio.create_task(
+        studio_actions.plan_dispatch_worker(),
+        name="studio-plan-dispatch",
     ))
 
 

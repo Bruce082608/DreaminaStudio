@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ArrowUp,
   Bot,
+  Brain,
   Check,
   ChevronLeft,
   Clapperboard,
@@ -16,14 +17,21 @@ import {
   Loader2,
   MessageSquarePlus,
   PanelRightClose,
+  Paperclip,
   Square,
   Trash2,
   WandSparkles,
 } from 'lucide-react';
-import { API_BASE_URL, apiRequest } from '../utils/api';
+import { API_BASE_URL, apiRequest, apiRequestPolicies } from '../utils/api';
+import StudioAgentActionCard from './StudioAgentActionCard';
+import { ReferenceTile } from './StudioAgentMedia';
+import { ATTACHMENT_ACCEPT, mediaKindOfFile, splitAttachments } from '../utils/studioAgentAttachments';
 import '../styles/studio-agent.css';
+import '../styles/studio-agent-actions.css';
 
 const MAX_MESSAGE_CHARS = 4000;
+const MAX_ATTACHMENTS = 9;
+const ACTION_TOOLS = new Set(['propose_production_plan', 'propose_cancel_runs', 'propose_delete_runs']);
 const CONVERSATION_STORAGE_KEY = 'dreamina_studio_agent_conversation';
 
 const TOOL_LABELS = {
@@ -33,6 +41,11 @@ const TOOL_LABELS = {
   list_my_references: '读取参考素材',
   list_my_runs: '读取历史任务',
   get_run_status: '查询任务进度',
+  get_billing_records: '查询积分流水',
+  propose_production_plan: '制作方案',
+  get_action_status: '查询方案进度',
+  propose_cancel_runs: '准备取消任务',
+  propose_delete_runs: '准备删除记录',
 };
 
 const RUN_STATUS_LABELS = {
@@ -45,9 +58,9 @@ const RUN_STATUS_LABELS = {
 };
 
 const SUGGESTIONS = [
-  '帮我构思一个 10 秒的咖啡产品广告',
-  '我还有多少积分？够生成几条视频？',
-  '文生视频、图生视频和全能参考有什么区别？',
+  '帮我做一条 15 秒的咖啡品牌广告，分 3 个镜头',
+  '我上传一张产品图，帮我出一套图生视频方案',
+  '我还有多少积分？最近都花在哪了？',
   '我最近的生成任务进度怎么样？',
 ];
 
@@ -111,6 +124,8 @@ function toolNameOf(part) {
 // Passed through context so the markdown components below keep a stable identity;
 // rebuilding them on every workspace render would remount each prompt block.
 const PromptFillContext = createContext({ canFill: false, onFill: () => false });
+// What action cards need from the workspace, also passed by context for the same reason.
+const ActionCardContext = createContext({ token: '', canOpenShot: false, onOpenShot: () => {}, onCreditsChanged: () => {} });
 
 function PromptBlock({ children }) {
   const { canFill, onFill } = useContext(PromptFillContext);
@@ -206,6 +221,7 @@ function RunCards({ runs, onOpenRun }) {
 }
 
 function ToolStep({ part, onOpenRun }) {
+  const actions = useContext(ActionCardContext);
   const name = toolNameOf(part);
   const label = TOOL_LABELS[name] || '调用工具';
   const output = part.state === 'output-available' ? part.output : null;
@@ -217,26 +233,73 @@ function ToolStep({ part, onOpenRun }) {
     if (name === 'list_my_runs') runs = output.runs;
     if (name === 'get_run_status') runs = [output];
   }
+  const showCard = ACTION_TOOLS.has(name) && output?.actionId;
+  // A failed plan is usually fixed by the assistant in the same reply, so keep its note short.
+  const errorText = output?.shotErrors?.length
+    ? `${output.error}（${output.shotErrors.map((item) => `镜头 ${item.shot}：${item.error}`).join('；')}）`
+    : output?.error || part.errorText || '未完成';
 
   return (
-    <div className={`agent-tool-step ${failed ? 'failed' : ''}`}>
-      <span className="agent-tool-label">
-        {running ? <Loader2 className="spin" size={12} /> : null}
-        {!running && !failed ? <Check size={12} /> : null}
-        {failed ? <AlertTriangle size={12} /> : null}
-        {label}
-        {failed ? <small>{output?.error || part.errorText || '未完成'}</small> : null}
-      </span>
+    <div className={`agent-tool-step ${failed ? 'failed' : ''} ${showCard ? 'with-card' : ''}`}>
+      {showCard ? null : (
+        <span className="agent-tool-label">
+          {running ? <Loader2 className="spin" size={12} /> : null}
+          {!running && !failed ? <Check size={12} /> : null}
+          {failed ? <AlertTriangle size={12} /> : null}
+          {label}
+          {failed ? <small>{errorText}</small> : null}
+        </span>
+      )}
       {runs ? <RunCards runs={runs} onOpenRun={onOpenRun} /> : null}
+      {showCard ? (
+        <StudioAgentActionCard
+          initial={output}
+          token={actions.token}
+          canOpenShot={actions.canOpenShot}
+          onOpenShot={actions.onOpenShot}
+          onOpenRun={onOpenRun}
+          onCreditsChanged={actions.onCreditsChanged}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ReasoningBlock({ part }) {
+  const streaming = part.state === 'streaming';
+  if (!part.text && !streaming) return null;
+  return (
+    <details className="agent-reasoning">
+      <summary>
+        {streaming ? <Loader2 className="spin" size={12} /> : <Brain size={12} />}
+        {streaming ? '正在思考…' : '思考过程'}
+      </summary>
+      <p>{part.text}</p>
+    </details>
+  );
+}
+
+function UserMessage({ message }) {
+  const { token } = useContext(ActionCardContext);
+  const raw = message.parts.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
+  const parsed = splitAttachments(raw);
+  const references = parsed.references.length ? parsed.references : (message.metadata?.references || []);
+  return (
+    <div className="agent-message user">
+      {references.length ? (
+        <div className="agent-message-references">
+          {references.map((reference) => (
+            <ReferenceTile key={reference.id} reference={reference} token={token} />
+          ))}
+        </div>
+      ) : null}
+      {parsed.text ? <p>{parsed.text}</p> : null}
     </div>
   );
 }
 
 function MessageItem({ message, onOpenRun }) {
-  if (message.role === 'user') {
-    const text = message.parts.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
-    return <div className="agent-message user"><p>{text}</p></div>;
-  }
+  if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role !== 'assistant') return null;
 
   return (
@@ -246,6 +309,7 @@ function MessageItem({ message, onOpenRun }) {
         if (part.type === 'text') {
           return part.text ? <AssistantMarkdown key={key} text={part.text} /> : null;
         }
+        if (part.type === 'reasoning') return <ReasoningBlock key={key} part={part} />;
         if (toolNameOf(part)) return <ToolStep key={key} part={part} onOpenRun={onOpenRun} />;
         return null;
       })}
@@ -253,8 +317,31 @@ function MessageItem({ message, onOpenRun }) {
   );
 }
 
-function ChatPane({ conversationId, initialMessages, token, canFillPrompt, onFillPrompt, onOpenRun, onFinished }) {
+let attachmentSequence = 0;
+
+function ChatPane({
+  conversationId,
+  initialMessages,
+  token,
+  canFillPrompt,
+  onFillPrompt,
+  onOpenRun,
+  onOpenShot,
+  onCreditsChanged,
+  onFinished,
+}) {
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState([]);
+  const [attachError, setAttachError] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef(null);
+  const attachmentsRef = useRef(attachments);
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+  useEffect(() => () => {
+    attachmentsRef.current.forEach((item) => item.previewUrl && URL.revokeObjectURL(item.previewUrl));
+  }, []);
   const listRef = useRef(null);
   const stickToBottomRef = useRef(true);
   const transport = useMemo(() => new DefaultChatTransport({
@@ -277,6 +364,10 @@ function ChatPane({ conversationId, initialMessages, token, canFillPrompt, onFil
     () => ({ canFill: canFillPrompt, onFill: onFillPrompt }),
     [canFillPrompt, onFillPrompt],
   );
+  const actionCards = useMemo(
+    () => ({ token, canOpenShot: canFillPrompt, onOpenShot, onCreditsChanged }),
+    [token, canFillPrompt, onOpenShot, onCreditsChanged],
+  );
   const busy = status === 'submitted' || status === 'streaming';
   const lastMessage = messages.at(-1);
   const waitingForFirstToken = status === 'submitted' || (status === 'streaming' && lastMessage?.role !== 'assistant');
@@ -286,19 +377,123 @@ function ChatPane({ conversationId, initialMessages, token, canFillPrompt, onFil
     if (list && stickToBottomRef.current) list.scrollTop = list.scrollHeight;
   }, [messages, status]);
 
+  // Action cards grow after they load their live state; stay pinned to the newest content.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver(() => {
+      if (stickToBottomRef.current) list.scrollTop = list.scrollHeight;
+    });
+    observer.observe(list, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, []);
+
   function handleScroll() {
     const list = listRef.current;
     if (!list) return;
     stickToBottomRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   }
 
+  function updateAttachment(localId, changes) {
+    setAttachments((current) => current.map((item) => (item.localId === localId ? { ...item, ...changes } : item)));
+  }
+
+  function removeAttachment(localId) {
+    setAttachments((current) => {
+      const removed = current.find((item) => item.localId === localId);
+      if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+      return current.filter((item) => item.localId !== localId);
+    });
+  }
+
+  async function uploadAttachment(item) {
+    const formData = new FormData();
+    formData.append('image', item.file, item.name);
+    try {
+      const uploaded = await apiRequest('/agent/uploads', {
+        method: 'POST',
+        authToken: token,
+        body: formData,
+        requestPolicy: { ...apiRequestPolicies.uploadAgentReference, requestLabel: `上传「${item.name}」` },
+      });
+      updateAttachment(item.localId, { status: 'ready', id: uploaded.id, mediaType: uploaded.mediaType || item.mediaType });
+    } catch (uploadError) {
+      updateAttachment(item.localId, { status: 'error', error: uploadError.message });
+    }
+  }
+
+  function addFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    setAttachError('');
+    const room = MAX_ATTACHMENTS - attachmentsRef.current.length;
+    if (room <= 0) {
+      setAttachError(`每条消息最多附带 ${MAX_ATTACHMENTS} 个素材`);
+      return;
+    }
+    const accepted = [];
+    for (const file of files.slice(0, room)) {
+      const mediaType = mediaKindOfFile(file);
+      if (!mediaType) {
+        setAttachError(`「${file.name}」不是支持的图片、视频或音频格式`);
+        continue;
+      }
+      attachmentSequence += 1;
+      accepted.push({
+        localId: `att-${attachmentSequence}`,
+        file,
+        name: file.name,
+        mediaType,
+        previewUrl: mediaType === 'image' ? URL.createObjectURL(file) : '',
+        status: 'uploading',
+        id: '',
+        error: '',
+      });
+    }
+    if (files.length > room) setAttachError(`每条消息最多附带 ${MAX_ATTACHMENTS} 个素材，多出的已忽略`);
+    if (!accepted.length) return;
+    setAttachments((current) => [...current, ...accepted]);
+    accepted.forEach(uploadAttachment);
+  }
+
+  const uploading = attachments.some((item) => item.status === 'uploading');
+  const readyAttachments = attachments.filter((item) => item.status === 'ready');
+
   function submit(text) {
     const trimmed = text.trim();
-    if (!trimmed || busy || trimmed.length > MAX_MESSAGE_CHARS) return;
+    if (busy || uploading || trimmed.length > MAX_MESSAGE_CHARS) return;
+    if (!trimmed && !readyAttachments.length) return;
     clearError();
     stickToBottomRef.current = true;
-    sendMessage({ text: trimmed });
+    if (readyAttachments.length) {
+      sendMessage({
+        text: trimmed,
+        metadata: {
+          referenceIds: readyAttachments.map((item) => item.id),
+          // Only for showing thumbnails until the conversation is reloaded from the server.
+          references: readyAttachments.map((item) => ({ id: item.id, name: item.name, mediaType: item.mediaType })),
+        },
+      });
+    } else {
+      sendMessage({ text: trimmed });
+    }
     setInput('');
+    setAttachments((current) => current.filter((item) => item.status !== 'ready'));
+    setAttachError('');
+  }
+
+  function handleDrop(event) {
+    event.preventDefault();
+    setDragging(false);
+    if (event.dataTransfer?.files?.length) addFiles(event.dataTransfer.files);
+  }
+
+  function handlePaste(event) {
+    const files = Array.from(event.clipboardData?.files || []);
+    if (files.length) {
+      event.preventDefault();
+      addFiles(files);
+    }
   }
 
   function handleKeyDown(event) {
@@ -318,7 +513,7 @@ function ChatPane({ conversationId, initialMessages, token, canFillPrompt, onFil
           <div className="agent-welcome">
             <span className="agent-welcome-icon"><Bot size={22} /></span>
             <strong>你好，我是 AI 导演</strong>
-            <p>告诉我你想拍什么，我帮你梳理创意、选择任务类型和模型、写提示词、估算积分，也能查看任务进度。</p>
+            <p>告诉我你想拍什么，我会拆好分镜、写好提示词、算好积分，出一份制作方案。你确认后我直接帮你生成，结果会出现在左侧历史记录里。也可以上传参考图、视频或音频。</p>
             <div className="agent-suggestions">
               {SUGGESTIONS.map((suggestion) => (
                 <button key={suggestion} type="button" onClick={() => submit(suggestion)}>{suggestion}</button>
@@ -327,9 +522,11 @@ function ChatPane({ conversationId, initialMessages, token, canFillPrompt, onFil
           </div>
         ) : null}
         <PromptFillContext.Provider value={promptFill}>
-          {messages.map((message) => (
-            <MessageItem key={message.id} message={message} onOpenRun={onOpenRun} />
-          ))}
+          <ActionCardContext.Provider value={actionCards}>
+            {messages.map((message) => (
+              <MessageItem key={message.id} message={message} onOpenRun={onOpenRun} />
+            ))}
+          </ActionCardContext.Provider>
         </PromptFillContext.Provider>
         {waitingForFirstToken ? (
           <div className="agent-message assistant">
@@ -345,30 +542,83 @@ function ChatPane({ conversationId, initialMessages, token, canFillPrompt, onFil
       </div>
 
       <form
-        className="agent-composer"
+        className={`agent-composer ${dragging ? 'dragging' : ''}`}
         onSubmit={(event) => {
           event.preventDefault();
           submit(input);
         }}
+        onDragOver={(event) => {
+          if (event.dataTransfer?.types?.includes('Files')) {
+            event.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+        }}
+        onDrop={handleDrop}
       >
+        {attachments.length ? (
+          <div className="agent-composer-attachments">
+            {attachments.map((item) => (
+              <ReferenceTile
+                key={item.localId}
+                reference={item}
+                token={token}
+                onRemove={() => removeAttachment(item.localId)}
+              />
+            ))}
+          </div>
+        ) : null}
+        {attachError ? <p className="agent-attach-error" role="alert">{attachError}</p> : null}
         <textarea
           aria-label="给 AI 导演发消息"
-          placeholder="描述你的想法，Enter 发送，Shift + Enter 换行"
+          placeholder="描述你想做的视频，可拖入或粘贴参考图、视频、音频"
           rows={3}
           value={input}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
         />
         <div className="agent-composer-footer">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={ATTACHMENT_ACCEPT}
+            multiple
+            hidden
+            onChange={(event) => {
+              addFiles(event.target.files);
+              event.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            className="agent-attach-button"
+            title="上传参考图、视频或音频"
+            aria-label="上传参考素材"
+            disabled={attachments.length >= MAX_ATTACHMENTS}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Paperclip size={15} />
+          </button>
           <small className={overLimit ? 'over' : ''}>
-            {input.length > MAX_MESSAGE_CHARS * 0.8 ? `${input.length} / ${MAX_MESSAGE_CHARS}` : 'AI 生成内容仅供参考'}
+            {input.length > MAX_MESSAGE_CHARS * 0.8
+              ? `${input.length} / ${MAX_MESSAGE_CHARS}`
+              : uploading ? '素材上传中…' : 'AI 生成内容仅供参考'}
           </small>
           {busy ? (
             <button className="agent-send stop" type="button" title="停止回复" aria-label="停止回复" onClick={stop}>
               <Square size={12} />
             </button>
           ) : (
-            <button className="agent-send" type="submit" title="发送" aria-label="发送" disabled={!input.trim() || overLimit}>
+            <button
+              className="agent-send"
+              type="submit"
+              title="发送"
+              aria-label="发送"
+              disabled={(!input.trim() && !readyAttachments.length) || overLimit || uploading}
+            >
               <ArrowUp size={16} />
             </button>
           )}
@@ -405,7 +655,16 @@ function ConversationHistory({ conversations, loading, error, activeId, onSelect
   );
 }
 
-export default function StudioAgentSidebar({ auth, open, onClose, canFillPrompt, onFillPrompt, onOpenRun }) {
+export default function StudioAgentSidebar({
+  auth,
+  open,
+  onClose,
+  canFillPrompt,
+  onFillPrompt,
+  onOpenRun,
+  onOpenShot,
+  onCreditsChanged,
+}) {
   const tokenRef = useRef(auth?.token);
   useEffect(() => {
     tokenRef.current = auth?.token;
@@ -581,6 +840,8 @@ export default function StudioAgentSidebar({ auth, open, onClose, canFillPrompt,
             canFillPrompt={canFillPrompt}
             onFillPrompt={onFillPrompt}
             onOpenRun={onOpenRun}
+            onOpenShot={onOpenShot}
+            onCreditsChanged={onCreditsChanged}
             onFinished={() => writeStored(CONVERSATION_STORAGE_KEY, conversation.id)}
           />
         </div>

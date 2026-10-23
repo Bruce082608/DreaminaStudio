@@ -381,6 +381,9 @@ class AgentSettingsPublic(BaseModel):
     jimengTokenPoolConfigured: bool = False
     updatedAt: Optional[float] = None
 
+ReasoningEffortLevel = Literal["off", "low", "high", "max"]
+
+
 class StudioAgentSettings(BaseModel):
     """Admin-saved settings for the AI assistant; None means "use the environment default"."""
 
@@ -388,6 +391,7 @@ class StudioAgentSettings(BaseModel):
     deepseekApiKey: Optional[str] = Field(default=None, max_length=512)
     deepseekBaseUrl: Optional[str] = Field(default=None, max_length=300)
     deepseekModel: Optional[str] = Field(default=None, max_length=80)
+    reasoningEffort: Optional[ReasoningEffortLevel] = None
     updatedAt: Optional[float] = None
 
 
@@ -400,6 +404,8 @@ class StudioAgentSettingsUpdate(BaseModel):
     clearApiKey: bool = False
     deepseekBaseUrl: str = Field(default="https://api.deepseek.com", max_length=300)
     deepseekModel: str = Field(default="deepseek-v4-flash", min_length=1, max_length=80)
+    # None keeps the current level, so older admin clients do not reset it.
+    reasoningEffort: Optional[ReasoningEffortLevel] = None
 
     @field_validator("deepseekApiKey", "deepseekBaseUrl", "deepseekModel", mode="before")
     @classmethod
@@ -414,6 +420,7 @@ class StudioAgentSettingsPublic(BaseModel):
     apiKeySource: Literal["admin", "environment", "none"]
     deepseekBaseUrl: str
     deepseekModel: str
+    reasoningEffort: ReasoningEffortLevel
     updatedAt: Optional[float] = None
 
 

@@ -9,7 +9,15 @@ const EMPTY_FORM = {
   deepseekApiKey: '',
   deepseekBaseUrl: 'https://api.deepseek.com',
   deepseekModel: 'deepseek-v4-flash',
+  reasoningEffort: 'off',
 };
+
+const REASONING_OPTIONS = [
+  { value: 'off', label: '关闭（最快，费用最低）' },
+  { value: 'low', label: '低' },
+  { value: 'high', label: '高（方案更周到）' },
+  { value: 'max', label: '最高（最慢，费用最高）' },
+];
 
 const KEY_SOURCE_LABELS = {
   admin: '后台配置',
@@ -23,6 +31,7 @@ function formFromConfig(config) {
     deepseekApiKey: '',
     deepseekBaseUrl: config.deepseekBaseUrl || EMPTY_FORM.deepseekBaseUrl,
     deepseekModel: config.deepseekModel || EMPTY_FORM.deepseekModel,
+    reasoningEffort: config.reasoningEffort || EMPTY_FORM.reasoningEffort,
   };
 }
 
@@ -68,6 +77,7 @@ export default function AdminStudioAgentPanel({ auth }) {
           clearApiKey,
           deepseekBaseUrl: form.deepseekBaseUrl.trim(),
           deepseekModel: form.deepseekModel.trim(),
+          reasoningEffort: form.reasoningEffort,
         }),
       });
       setConfig(saved);
@@ -168,6 +178,20 @@ export default function AdminStudioAgentPanel({ auth }) {
               spellCheck="false"
             />
           </label>
+          <label>
+            <span>思考档位</span>
+            <select
+              value={form.reasoningEffort}
+              onChange={(event) => updateForm('reasoningEffort', event.target.value)}
+            >
+              {REASONING_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+          <p className="studio-agent-config-note">
+            思考档位越高，AI 导演拆分镜、写提示词越周到，但回复更慢、DeepSeek 费用更高；修改档位不需要重新验证密钥。
+          </p>
           <p className="studio-agent-config-note">
             当前密钥来源：{KEY_SOURCE_LABELS[config.apiKeySource] || '未配置'}。
             保存时会先用该密钥向 DeepSeek 验证，验证通过才会生效；密钥保存后不会再显示。

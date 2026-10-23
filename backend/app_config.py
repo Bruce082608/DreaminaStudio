@@ -172,6 +172,13 @@ DEEPSEEK_ALLOWED_HOSTS = {
 }
 if IS_PRODUCTION and not DEEPSEEK_BASE_URL.startswith("https://"):
     raise RuntimeError("DREAMINA_DEEPSEEK_BASE_URL must use https in production")
+# DeepSeek thinking: off, or a reasoning_effort level (low / high / max).
+DEEPSEEK_REASONING_EFFORTS = ("off", "low", "high", "max")
+DEEPSEEK_REASONING_EFFORT = os.getenv("DREAMINA_DEEPSEEK_REASONING_EFFORT", "off").strip().lower()
+if DEEPSEEK_REASONING_EFFORT not in DEEPSEEK_REASONING_EFFORTS:
+    raise RuntimeError(
+        "DREAMINA_DEEPSEEK_REASONING_EFFORT must be one of: " + ", ".join(DEEPSEEK_REASONING_EFFORTS)
+    )
 STUDIO_AGENT_MAX_MESSAGES_PER_HOUR = max(
     1, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_MESSAGES_PER_HOUR", "60"))
 )

@@ -8,7 +8,9 @@ Errors are raised as ``HTTPException`` so the HTTP behaviour is unchanged;
 the assistant turns them into readable tool results.
 """
 
+import logging
 import secrets
+import shutil
 import time
 from typing import Any, Dict, List, Optional
 
@@ -17,6 +19,7 @@ from fastapi.encoders import jsonable_encoder
 
 try:
     from . import agent_service, app_config
+    from .event_bus import user_topic
     from .agent_service import (
         agent_run_storage_payload,
         agent_run_with_queue_info,
@@ -43,6 +46,7 @@ try:
         agent_run_idempotency,
         agent_runs,
         agent_submission_lock,
+        event_bus,
         shots_db,
         uploaded_references,
     )
@@ -52,6 +56,7 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import app_config
+    from event_bus import user_topic
     from agent_service import (
         agent_run_storage_payload,
         agent_run_with_queue_info,
@@ -78,12 +83,15 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         agent_run_idempotency,
         agent_runs,
         agent_submission_lock,
+        event_bus,
         shots_db,
         uploaded_references,
     )
     from schemas import AgentCreatePayload, AgentRun, AgentRunScene, Shot, UserRecord
     from settings_service import assert_task_submission_allowed
     from state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError
+
+logger = logging.getLogger("dreamina_backend")
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
 REFERENCE_KIND_LABELS = {"image": "图片", "video": "视频", "audio": "音频"}
@@ -413,6 +421,66 @@ def get_run(run_id: str, user: UserRecord) -> AgentRun:
     if user.role != "admin" and run.userId != user.id:
         raise HTTPException(status_code=403, detail="You cannot view this Agent run")
     return agent_run_with_queue_info(run)
+
+
+def _load_run_for_change(run_id: str, user: UserRecord, own_only: bool, verb: str) -> AgentRun:
+    run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+    if run.userId != user.id and (own_only or user.role != "admin"):
+        raise HTTPException(status_code=403, detail=f"You cannot {verb} this Agent run")
+    return run
+
+
+def cancel_run(run_id: str, user: UserRecord, *, own_only: bool = False) -> AgentRun:
+    """Cancel a queued run (credits are refunded by the scheduler's cancel path)."""
+    run = _load_run_for_change(run_id, user, own_only, "cancel")
+    if run.status == "cancelled":
+        return agent_run_with_queue_info(run)
+    if run.status != "queued":
+        raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
+    if not agent_service.cancel_queued_generation_run(run):
+        raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
+    return agent_run_with_queue_info(run)
+
+
+def delete_run(run_id: str, user: UserRecord, *, own_only: bool = False) -> None:
+    """Delete a finished generation record, its shots and output files.
+
+    Active runs must be cancelled first so a live account lease or an
+    in-flight upstream task is never orphaned by the deletion.
+    """
+    run = _load_run_for_change(run_id, user, own_only, "delete")
+    if run.status in ACTIVE_RUN_STATUSES:
+        raise HTTPException(status_code=409, detail="进行中的任务不能直接删除，请先取消生成")
+
+    store = get_state_store()
+    store.release_jimeng_account_leases_for_run(run_id)
+    # Best effort: the record may only live in memory, in which case the
+    # eviction and file cleanup below still apply.
+    store.delete_agent_run(run_id)
+
+    agent_runs.pop(run_id, None)
+    for scene in run.scenes:
+        shots_db.pop(scene.id, None)
+
+    output_dir = app_config.OUTPUTS_DIR / run_id
+    try:
+        shutil.rmtree(output_dir, ignore_errors=True)
+    except Exception:
+        logger.warning("Failed to remove output directory for run %s", run_id, exc_info=True)
+
+    # Deleting this record may orphan its reference inputs; reclaim them so
+    # the user immediately regains upload quota. Best effort only.
+    try:
+        agent_service.cleanup_orphaned_references(user_id=run.userId)
+    except Exception:
+        logger.warning("Reference cleanup after run %s deletion failed", run_id, exc_info=True)
+
+    event_bus.publish(
+        user_topic(run.userId),
+        {"type": "agent_run_deleted", "userId": run.userId, "runId": run_id},
+    )
 
 
 # ------------------------------------------------------------------

@@ -156,6 +156,11 @@ class StudioAgentConfig:
     api_key_source: str
     base_url: str
     model: str
+    reasoning_effort: str = "off"
+
+    @property
+    def thinking(self) -> bool:
+        return self.reasoning_effort != "off"
 
 
 def load_studio_agent_settings() -> StudioAgentSettings:
@@ -187,6 +192,7 @@ def effective_studio_agent_config(settings: Optional[StudioAgentSettings] = None
         api_key_source=source,
         base_url=settings.deepseekBaseUrl or app_config.DEEPSEEK_BASE_URL,
         model=settings.deepseekModel or app_config.DEEPSEEK_MODEL,
+        reasoning_effort=settings.reasoningEffort or app_config.DEEPSEEK_REASONING_EFFORT,
     )
 
 
@@ -201,6 +207,7 @@ def studio_agent_settings_public(settings: Optional[StudioAgentSettings] = None)
         apiKeySource=config.api_key_source,
         deepseekBaseUrl=config.base_url,
         deepseekModel=config.model,
+        reasoningEffort=config.reasoning_effort,
         updatedAt=settings.updatedAt,
     )
 
@@ -297,6 +304,8 @@ async def update_studio_agent_settings(payload: StudioAgentSettingsUpdate) -> St
         deepseekApiKey=stored_key,
         deepseekBaseUrl=base_url,
         deepseekModel=model,
+        # The level only changes request options, so it needs no new key check.
+        reasoningEffort=payload.reasoningEffort or current.reasoningEffort,
         updatedAt=time.time(),
     )
     next_config = effective_studio_agent_config(next_settings)

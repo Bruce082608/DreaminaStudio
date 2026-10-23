@@ -93,6 +93,13 @@
   cursor: default;
 }
 
+@media (max-width: 1179px) {
+  /* The drawer covers the support button's corner; it would sit on the send button. */
+  .workspace-shell .workspace-body.agent-open ~ .workspace-support-fab {
+    display: none;
+  }
+}
+
 @media (min-width: 1180px) {
   .workspace-shell .workspace-body.agent-open {
     display: grid;

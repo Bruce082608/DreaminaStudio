@@ -827,6 +827,16 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     return true;
   }
 
+  function openShotFromAgent(shot) {
+    if (runLocked || !shot?.draft) return;
+    // A plan shot carries the same fields as a run, so it restores like a history draft.
+    restoreProjectForEditing(
+      { ...shot.draft, id: `agent-shot-${shot.index}` },
+      `已把 AI 导演方案的「${shot.title}」填入创作台，可调整后再生成`,
+    );
+    closeAgentIfDrawer();
+  }
+
   async function openRunFromAgent(runId) {
     try {
       const project = projects.find((item) => item.id === runId)
@@ -1092,12 +1102,16 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         pollAgentRunRef.current?.(payload.id);
         return;
       }
-      if (['completed', 'failed'].includes(payload.status)) {
-        setProjects((current) => [
+      setProjects((current) => {
+        const known = current.some((project) => project.id === payload.id);
+        // New runs (for example from an AI 导演 plan) appear as soon as they are queued;
+        // known runs only refresh once they reach a final state, as before.
+        if (known && !['completed', 'failed', 'cancelled'].includes(payload.status)) return current;
+        return [
           payload,
           ...current.filter((project) => project.id !== payload.id),
-        ].sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0)));
-      }
+        ].sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0));
+      });
     }
 
     async function connect() {
@@ -1317,7 +1331,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     })));
   }
 
-  async function restoreProjectForEditing(project) {
+  async function restoreProjectForEditing(project, statusMessage = '已从历史任务恢复为可编辑草稿') {
     const requestId = restoreDraftRequestRef.current + 1;
     restoreDraftRequestRef.current = requestId;
     setRestoringProjectId(project.id);
@@ -1345,7 +1359,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       setQueueInfo(null);
       setOfficialQueueInfo(null);
       setUpstreamOfficialQueueInfo(null);
-      setApiStatus('已从历史任务恢复为可编辑草稿');
+      setApiStatus(statusMessage);
       requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
     } catch (error) {
       if (restoreDraftRequestRef.current === requestId) {
@@ -2444,6 +2458,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
             canFillPrompt={!runLocked}
             onFillPrompt={fillPromptFromAgent}
             onOpenRun={openRunFromAgent}
+            onOpenShot={openShotFromAgent}
+            onCreditsChanged={() => refreshBilling().catch(() => {})}
           />
         </Suspense>
       ) : null}

@@ -334,7 +334,8 @@ class StudioAgentToolTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         main.get_state_store().upsert_agent_run(agent_service.agent_run_storage_payload(run))
         return run
 
-    async def test_registered_tools_are_read_only(self):
+    async def test_registered_tools(self):
+        # Tools that change things only propose an action; see test_studio_actions.
         self.assertEqual(
             set(studio_agent.studio_agent._function_toolset.tools),
             {
@@ -344,6 +345,11 @@ class StudioAgentToolTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
                 "list_my_references",
                 "list_my_runs",
                 "get_run_status",
+                "get_billing_records",
+                "propose_production_plan",
+                "get_action_status",
+                "propose_cancel_runs",
+                "propose_delete_runs",
             },
         )
 
@@ -511,6 +517,7 @@ class StudioAgentAdminConfigTest(IsolatedDataMixin, unittest.TestCase):
                 "apiKeySource": "none",
                 "deepseekBaseUrl": app_config.DEEPSEEK_BASE_URL,
                 "deepseekModel": app_config.DEEPSEEK_MODEL,
+                "reasoningEffort": "off",
                 "updatedAt": None,
             },
         )
@@ -674,7 +681,8 @@ class StudioAgentModelRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["model"], "deepseek-v4-flash")
         self.assertEqual(body["thinking"], {"type": "disabled"})
         self.assertNotIn("reasoning_effort", body)
-        self.assertEqual(len(body["tools"]), 6)
+        self.assertEqual(len(body["tools"]), len(studio_agent.studio_agent._function_toolset.tools))
+        self.assertEqual(body["temperature"], 0.4)
         self.assertEqual(body["messages"][0]["role"], "system")
         self.assertIn("AI 导演", body["messages"][0]["content"])
 

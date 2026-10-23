@@ -42,7 +42,7 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(info["synchronous"], 2)
         self.assertEqual(info["foreign_keys"], 1)
         self.assertEqual(info["busy_timeout"], 10000)
-        self.assertEqual(info["user_version"], 7)
+        self.assertEqual(info["user_version"], 8)
 
         with self.store.connection() as connection:
             tables = {
@@ -65,6 +65,7 @@ class StateStoreTest(unittest.TestCase):
                 "jimeng_account_events",
                 "jimeng_account_leases",
                 "studio_agent_conversations",
+                "studio_agent_actions",
             }.issubset(tables)
         )
 

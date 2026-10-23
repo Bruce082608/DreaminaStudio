@@ -352,13 +352,31 @@ class StateStore:
                 CREATE INDEX IF NOT EXISTS ix_studio_agent_conversations_user_updated
                     ON studio_agent_conversations(user_id, updated_at DESC);
 
+                -- Changes the assistant proposes (generation plans, cancel/delete
+                -- requests). They only run after the user approves them.
+                CREATE TABLE IF NOT EXISTS studio_agent_actions (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    conversation_id TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_studio_agent_actions_user_status
+                    ON studio_agent_actions(user_id, status);
+                CREATE INDEX IF NOT EXISTS ix_studio_agent_actions_status
+                    ON studio_agent_actions(status, kind);
+
                 CREATE TABLE IF NOT EXISTS schema_metadata (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
                     updated_at REAL NOT NULL
                 );
 
-                PRAGMA user_version = 7;
+                PRAGMA user_version = 8;
                 """
             )
             self._mark_legacy_users_email_verified(connection)
@@ -1139,6 +1157,116 @@ class StateStore:
             )
             return cursor.rowcount > 0
 
+    # Studio agent actions: proposals that wait for the user's approval.
+
+    @staticmethod
+    def _decode_studio_action(row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "userId": row["user_id"],
+            "conversationId": row["conversation_id"],
+            "kind": row["kind"],
+            "status": row["status"],
+            "payload": json.loads(row["payload"]),
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    def create_studio_action(
+        self,
+        *,
+        action_id: str,
+        user_id: str,
+        conversation_id: str,
+        kind: str,
+        status: str,
+        payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        now = time.time()
+        with self.transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO studio_agent_actions
+                    (id, user_id, conversation_id, kind, status, payload, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    action_id,
+                    user_id,
+                    conversation_id,
+                    kind,
+                    status,
+                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                    now,
+                    now,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM studio_agent_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+            return self._decode_studio_action(row)
+
+    def get_studio_action(self, action_id: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM studio_agent_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+            return self._decode_studio_action(row) if row else None
+
+    def update_studio_action(
+        self,
+        action_id: str,
+        *,
+        status: Optional[str] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        expected_statuses: Optional[Sequence[str]] = None,
+    ) -> bool:
+        """Update status and/or payload; with ``expected_statuses`` only from those states."""
+        assignments = ["updated_at = ?"]
+        parameters: List[Any] = [time.time()]
+        if status is not None:
+            assignments.append("status = ?")
+            parameters.append(status)
+        if payload is not None:
+            assignments.append("payload = ?")
+            parameters.append(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        sql = f"UPDATE studio_agent_actions SET {', '.join(assignments)} WHERE id = ?"
+        parameters.append(action_id)
+        if expected_statuses:
+            sql += f" AND status IN ({','.join('?' for _ in expected_statuses)})"
+            parameters.extend(expected_statuses)
+        with self.transaction() as connection:
+            return connection.execute(sql, parameters).rowcount > 0
+
+    def list_studio_actions(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        kind: Optional[str] = None,
+        statuses: Optional[Sequence[str]] = None,
+        limit: int = 200,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        parameters: List[Any] = []
+        if user_id:
+            clauses.append("user_id = ?")
+            parameters.append(user_id)
+        if kind:
+            clauses.append("kind = ?")
+            parameters.append(kind)
+        if statuses:
+            clauses.append(f"status IN ({','.join('?' for _ in statuses)})")
+            parameters.extend(statuses)
+        sql = "SELECT * FROM studio_agent_actions"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at ASC LIMIT ?"
+        parameters.append(max(1, int(limit)))
+        with self.connection() as connection:
+            return [self._decode_studio_action(row) for row in connection.execute(sql, parameters)]
+
     # Generic application metadata
 
     def get_metadata(
@@ -1912,7 +2040,24 @@ class StateStore:
             FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.audioIds'), '[]')) AS j
         """
         with self.connection() as connection:
-            return {row["ref_id"] for row in connection.execute(sql) if row["ref_id"]}
+            referenced = {row["ref_id"] for row in connection.execute(sql) if row["ref_id"]}
+            # Uploads named in an assistant plan that has not finished yet are
+            # in use too, even before any run exists for them.
+            for row in connection.execute(
+                """
+                SELECT payload FROM studio_agent_actions
+                WHERE kind = 'generation_plan' AND status IN ('pending', 'running', 'partial')
+                """
+            ):
+                try:
+                    shots = json.loads(row["payload"]).get("shots") or []
+                except (ValueError, AttributeError):
+                    continue
+                for shot in shots:
+                    request = (shot or {}).get("request") or {}
+                    for key in ("imageIds", "videoIds", "audioIds"):
+                        referenced.update(str(item) for item in request.get(key) or [] if item)
+            return referenced
 
     def delete_uploaded_reference(self, reference_id: str) -> bool:
         with self.transaction() as connection:
