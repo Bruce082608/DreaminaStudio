@@ -3,8 +3,13 @@ import hashlib
 import json
 import logging
 import os
-from typing import Any
+import re
+import time
+from dataclasses import dataclass
+from typing import Any, List, Optional
+from urllib.parse import urlsplit
 
+import httpx
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
@@ -133,3 +138,176 @@ def mask_notification_email(email: str) -> str:
     return f"{prefix}***@{domain}"
 
 
+# ------------------------------------------------------------------
+# AI assistant (studio agent) settings
+# ------------------------------------------------------------------
+
+STUDIO_AGENT_SETTINGS_METADATA_KEY = "studio-agent-settings-v1"
+DEEPSEEK_MODEL_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+DEEPSEEK_API_KEY_PATTERN = re.compile(r"^[\x21-\x7e]{8,512}$")
+
+
+@dataclass(frozen=True)
+class StudioAgentConfig:
+    """What the assistant actually uses: admin-saved values win over the environment."""
+
+    enabled: bool
+    api_key: str
+    api_key_source: str
+    base_url: str
+    model: str
+
+
+def load_studio_agent_settings() -> StudioAgentSettings:
+    stored = get_state_store().get_metadata(STUDIO_AGENT_SETTINGS_METADATA_KEY)
+    if not stored:
+        return StudioAgentSettings()
+    try:
+        return StudioAgentSettings(**stored)
+    except ValidationError:
+        logger.exception("Invalid studio agent settings metadata; using environment defaults")
+        return StudioAgentSettings()
+
+
+def save_studio_agent_settings(settings: StudioAgentSettings) -> None:
+    get_state_store().set_metadata(STUDIO_AGENT_SETTINGS_METADATA_KEY, jsonable_encoder(settings))
+
+
+def effective_studio_agent_config(settings: Optional[StudioAgentSettings] = None) -> StudioAgentConfig:
+    settings = settings or load_studio_agent_settings()
+    if settings.deepseekApiKey:
+        api_key, source = settings.deepseekApiKey, "admin"
+    elif app_config.DEEPSEEK_API_KEY:
+        api_key, source = app_config.DEEPSEEK_API_KEY, "environment"
+    else:
+        api_key, source = "", "none"
+    return StudioAgentConfig(
+        enabled=app_config.STUDIO_AGENT_ENABLED if settings.enabled is None else settings.enabled,
+        api_key=api_key,
+        api_key_source=source,
+        base_url=settings.deepseekBaseUrl or app_config.DEEPSEEK_BASE_URL,
+        model=settings.deepseekModel or app_config.DEEPSEEK_MODEL,
+    )
+
+
+def studio_agent_settings_public(settings: Optional[StudioAgentSettings] = None) -> StudioAgentSettingsPublic:
+    settings = settings or load_studio_agent_settings()
+    config = effective_studio_agent_config(settings)
+    return StudioAgentSettingsPublic(
+        enabled=config.enabled,
+        apiKeySet=bool(config.api_key),
+        # Only a short hint is ever returned; the key itself is write-only.
+        apiKeyHint=config.api_key[-4:] if len(config.api_key) >= 12 else None,
+        apiKeySource=config.api_key_source,
+        deepseekBaseUrl=config.base_url,
+        deepseekModel=config.model,
+        updatedAt=settings.updatedAt,
+    )
+
+
+def validate_deepseek_base_url(value: str) -> str:
+    normalized = (value or "").strip().rstrip("/") or "https://api.deepseek.com"
+    try:
+        parsed = urlsplit(normalized)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="DeepSeek 接口地址格式无效") from exc
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise HTTPException(status_code=400, detail="DeepSeek 接口地址必须是不含账号和参数的 https 地址")
+    if parsed.hostname.lower() not in app_config.DEEPSEEK_ALLOWED_HOSTS:
+        allowed = "、".join(sorted(app_config.DEEPSEEK_ALLOWED_HOSTS))
+        raise HTTPException(status_code=400, detail=f"DeepSeek 接口地址只允许以下域名：{allowed}")
+    return normalized
+
+
+def validate_deepseek_model(value: str) -> str:
+    normalized = (value or "").strip()
+    if not DEEPSEEK_MODEL_PATTERN.fullmatch(normalized):
+        raise HTTPException(status_code=400, detail="DeepSeek 模型名称格式无效")
+    return normalized
+
+
+def validate_deepseek_api_key(value: str) -> str:
+    normalized = (value or "").strip()
+    if not DEEPSEEK_API_KEY_PATTERN.fullmatch(normalized):
+        raise HTTPException(status_code=400, detail="DeepSeek API Key 格式无效")
+    return normalized
+
+
+async def fetch_deepseek_models(base_url: str, api_key: str) -> List[str]:
+    """List the models the key can use; raises HTTPException with a readable reason."""
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            response = await client.get(
+                f"{base_url.rstrip('/')}/models",
+                headers={"Authorization": f"Bearer {api_key}"},
+            )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=400, detail="连接 DeepSeek 超时，请稍后重试") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=400, detail="无法连接 DeepSeek，请检查服务器网络与接口地址") from exc
+    if response.status_code in {401, 403}:
+        raise HTTPException(status_code=400, detail="DeepSeek API Key 验证失败，请检查密钥是否正确")
+    if response.status_code == 402:
+        raise HTTPException(status_code=400, detail="DeepSeek 账户余额不足，请先充值")
+    if response.status_code >= 400:
+        raise HTTPException(status_code=400, detail=f"DeepSeek 验证失败，服务返回 HTTP {response.status_code}")
+    try:
+        model_ids = [str(item["id"]) for item in response.json().get("data", [])]
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise HTTPException(status_code=400, detail="DeepSeek 返回了无法识别的模型列表") from exc
+    if not model_ids:
+        raise HTTPException(status_code=400, detail="DeepSeek 没有返回可用模型")
+    return model_ids
+
+
+async def verify_deepseek_credentials(base_url: str, api_key: str, model: str) -> List[str]:
+    model_ids = await fetch_deepseek_models(base_url, api_key)
+    if model not in model_ids:
+        raise HTTPException(
+            status_code=400,
+            detail=f"DeepSeek 模型 {model} 不可用，可用模型：{'、'.join(model_ids)}",
+        )
+    return model_ids
+
+
+async def update_studio_agent_settings(payload: StudioAgentSettingsUpdate) -> StudioAgentSettingsPublic:
+    """Validate and save the admin's settings. A changed key, URL or model is checked against DeepSeek first."""
+    current = load_studio_agent_settings()
+    current_config = effective_studio_agent_config(current)
+    base_url = validate_deepseek_base_url(payload.deepseekBaseUrl)
+    model = validate_deepseek_model(payload.deepseekModel)
+    new_key = validate_deepseek_api_key(payload.deepseekApiKey) if payload.deepseekApiKey else None
+
+    if new_key:
+        stored_key = new_key
+    elif payload.clearApiKey:
+        stored_key = None
+    else:
+        stored_key = current.deepseekApiKey
+
+    next_settings = StudioAgentSettings(
+        enabled=payload.enabled,
+        deepseekApiKey=stored_key,
+        deepseekBaseUrl=base_url,
+        deepseekModel=model,
+        updatedAt=time.time(),
+    )
+    next_config = effective_studio_agent_config(next_settings)
+    if next_config.enabled and not next_config.api_key:
+        raise HTTPException(status_code=400, detail="启用 AI 导演前请先填写 DeepSeek API Key")
+    connection_changed = (
+        next_config.api_key != current_config.api_key
+        or base_url != current_config.base_url
+        or model != current_config.model
+    )
+    if next_config.api_key and connection_changed:
+        await verify_deepseek_credentials(base_url, next_config.api_key, model)
+    save_studio_agent_settings(next_settings)
+    return studio_agent_settings_public(next_settings)

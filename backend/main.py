@@ -93,6 +93,7 @@ app.include_router(admin_routes.router)
 app.include_router(agent_routes.router)
 app.include_router(ops_routes.router)
 app.include_router(studio_agent_routes.router)
+app.include_router(studio_agent_routes.admin_router)
 
 
 @app.on_event("startup")

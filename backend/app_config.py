@@ -164,6 +164,12 @@ DEEPSEEK_BASE_URL = (
     or "https://api.deepseek.com"
 )
 DEEPSEEK_MODEL = os.getenv("DREAMINA_DEEPSEEK_MODEL", "deepseek-v4-flash").strip() or "deepseek-v4-flash"
+# Hosts an admin may point the assistant at from the dashboard, so a saved key
+# can only ever be sent to DeepSeek (or a host the operator explicitly allows).
+DEEPSEEK_ALLOWED_HOSTS = {
+    host.lower()
+    for host in parse_env_list(os.getenv("DREAMINA_DEEPSEEK_ALLOWED_HOSTS", "api.deepseek.com"))
+}
 if IS_PRODUCTION and not DEEPSEEK_BASE_URL.startswith("https://"):
     raise RuntimeError("DREAMINA_DEEPSEEK_BASE_URL must use https in production")
 STUDIO_AGENT_MAX_MESSAGES_PER_HOUR = max(

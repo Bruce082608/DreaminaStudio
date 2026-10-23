@@ -1,0 +1,39 @@
+/* AI 导演 (DeepSeek) settings in the admin 服务配置 view; layout reuses admin-billing.css. */
+
+.studio-agent-config {
+  margin-top: 1rem;
+}
+
+.studio-agent-config .studio-agent-config-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #626860;
+  font-size: 0.7rem;
+  line-height: 1.6;
+}
+
+.studio-agent-config .admin-notification-actions {
+  flex-wrap: wrap;
+}
+
+/* The shared secondary button is styled for dark surfaces; this panel is light. */
+.admin-shell .studio-agent-config .secondary-link-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0 0.85rem;
+  border-color: #b8bbb2;
+  background: #ffffff;
+  color: #31372f;
+}
+
+.admin-shell .studio-agent-config .secondary-link-button:hover:not(:disabled) {
+  border-color: #76933f;
+  background: #edf7dc;
+  color: #2f4710;
+}
+
+.admin-shell .studio-agent-config .secondary-link-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}

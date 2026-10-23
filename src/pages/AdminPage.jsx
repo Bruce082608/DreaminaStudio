@@ -36,6 +36,7 @@ import { RECHARGE_CLOSED_MESSAGE, REGISTRATION_CLOSED_MESSAGE, runStatusLabels }
 import { formatProjectDuration, formatQueueEta, formatQueueNumber, formatQueuePosition, formatTaskSubmitTime, isOfficialQueueInfo } from '../utils/queueFormat';
 import AdminBillingPanel from '../components/AdminBillingPanel';
 import AdminNotificationsPanel from '../components/AdminNotificationsPanel';
+import AdminStudioAgentPanel from '../components/AdminStudioAgentPanel';
 import AdminUsersPanel from '../components/AdminUsersPanel';
 import JimengAccountsPanel from '../components/JimengAccountsPanel';
 import NotificationCenter from '../components/NotificationCenter';
@@ -758,7 +759,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     { id: 'overview', label: '运营概览', icon: BarChart3, description: '用户、创作任务与服务状态' },
     { id: 'billing', label: '积分与充值', icon: CreditCard, description: '充值审核、流水与管理员加分' },
     { id: 'tasks', label: '任务管理', icon: Workflow, description: '提交记录、内容与全站提交权限' },
-    { id: 'agent', label: '服务配置', icon: Bot, description: '即梦模式、默认模型与最近运行' },
+    { id: 'agent', label: '服务配置', icon: Bot, description: '即梦模式、AI 导演（DeepSeek）与最近运行' },
     { id: 'jimeng', label: '即梦账号', icon: Clapperboard, description: '会员、积分与调用明细' },
     { id: 'jimengDocs', label: 'CLI 文档', icon: FileText, description: '官方 CLI 完整命令与说明' },
     { id: 'users', label: '用户管理', icon: Users, description: '账号、角色与登录状态' },
@@ -1167,6 +1168,8 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                 </div>
               </div>
               </div>
+
+              <AdminStudioAgentPanel auth={auth} />
             </section>
           ) : null}
 

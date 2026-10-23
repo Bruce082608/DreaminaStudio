@@ -6,10 +6,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
-from backend import agent_service, app_config, billing_service, main, studio_agent, video_service
+from backend import agent_service, app_config, billing_service, main, settings_service, studio_agent, video_service
 from backend.dreamina_capabilities import TASK_TYPE_LABELS
 from backend.routes import studio_agent_routes
 
@@ -432,6 +433,202 @@ class StudioAgentToolTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.make_run("agent-user-run", self.user)
         admin_ctx = SimpleNamespace(deps=studio_agent.StudioAgentDeps(user=admin))
         self.assertEqual(await studio_agent.get_run_status(admin_ctx, "agent-user-run"), {"error": "找不到这个任务"})
+
+
+class StudioAgentAdminConfigTest(IsolatedDataMixin, unittest.TestCase):
+    ADMIN_KEY = "sk-admin-saved-key-0001234"
+    ENV_KEY = "sk-environment-key-0009876"
+
+    def setUp(self):
+        self.start_isolated_data()
+        self.config_patches = [
+            patch.object(app_config, "STUDIO_AGENT_ENABLED", False),
+            patch.object(app_config, "DEEPSEEK_API_KEY", ""),
+            patch.object(app_config, "DEEPSEEK_ALLOWED_HOSTS", {"api.deepseek.com"}),
+        ]
+        for active_patch in self.config_patches:
+            active_patch.start()
+        self.verified = []
+        self.available_models = ["deepseek-v4-flash", "deepseek-v4-pro"]
+
+        async def fake_fetch_models(base_url, api_key):
+            self.verified.append((base_url, api_key))
+            if api_key.endswith("bad"):
+                raise HTTPException(status_code=400, detail="DeepSeek API Key 验证失败，请检查密钥是否正确")
+            return list(self.available_models)
+
+        self.fetch_patch = patch.object(settings_service, "fetch_deepseek_models", fake_fetch_models)
+        self.fetch_patch.start()
+        self.routes_fetch_patch = patch.object(studio_agent_routes, "fetch_deepseek_models", fake_fetch_models)
+        self.routes_fetch_patch.start()
+        self.client = TestClient(main.app)
+        self.admin = self.add_user("config-admin", "config-admin@example.com", role="admin")
+        self.member = self.add_user("config-member", "config-member@example.com")
+
+    def tearDown(self):
+        self.client.close()
+        self.routes_fetch_patch.stop()
+        self.fetch_patch.stop()
+        for active_patch in reversed(self.config_patches):
+            active_patch.stop()
+        self.stop_isolated_data()
+
+    @staticmethod
+    def auth(user):
+        return {"Authorization": f"Bearer {main.create_auth_token(user.email)}"}
+
+    def put_config(self, **overrides):
+        body = {
+            "enabled": True,
+            "deepseekApiKey": self.ADMIN_KEY,
+            "deepseekBaseUrl": "https://api.deepseek.com",
+            "deepseekModel": "deepseek-v4-flash",
+            **overrides,
+        }
+        return self.client.put("/admin/studio-agent/config", json=body, headers=self.auth(self.admin))
+
+    def test_only_admins_can_read_or_change_the_config(self):
+        for method, path in [
+            ("get", "/admin/studio-agent/config"),
+            ("put", "/admin/studio-agent/config"),
+            ("post", "/admin/studio-agent/config/test"),
+        ]:
+            with self.subTest(path=path, method=method):
+                body = {} if method != "get" else None
+                response = self.client.request(method.upper(), path, headers=self.auth(self.member), json=body)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(self.client.request(method.upper(), path, json=body).status_code, 401)
+
+    def test_defaults_follow_the_environment(self):
+        response = self.client.get("/admin/studio-agent/config", headers=self.auth(self.admin))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "enabled": False,
+                "apiKeySet": False,
+                "apiKeyHint": None,
+                "apiKeySource": "none",
+                "deepseekBaseUrl": app_config.DEEPSEEK_BASE_URL,
+                "deepseekModel": app_config.DEEPSEEK_MODEL,
+                "updatedAt": None,
+            },
+        )
+
+    def test_saving_verifies_the_key_and_never_returns_it(self):
+        response = self.put_config()
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertTrue(body["enabled"])
+        self.assertTrue(body["apiKeySet"])
+        self.assertEqual(body["apiKeySource"], "admin")
+        self.assertEqual(body["apiKeyHint"], self.ADMIN_KEY[-4:])
+        self.assertEqual(self.verified, [("https://api.deepseek.com", self.ADMIN_KEY)])
+        self.assertNotIn(self.ADMIN_KEY, response.text)
+        read_back = self.client.get("/admin/studio-agent/config", headers=self.auth(self.admin))
+        self.assertNotIn(self.ADMIN_KEY, read_back.text)
+
+        config = settings_service.effective_studio_agent_config()
+        self.assertEqual(config.api_key, self.ADMIN_KEY)
+        self.assertTrue(config.enabled)
+
+    def test_saved_settings_drive_the_assistant(self):
+        self.assertEqual(self.put_config(deepseekModel="deepseek-v4-pro").status_code, 200)
+        model = studio_agent.build_model()
+        self.assertEqual(model.model_name, "deepseek-v4-pro")
+        # Admin "enabled" wins over the environment default (patched off here).
+        listed = self.client.get("/studio-agent/conversations", headers=self.auth(self.member))
+        self.assertEqual(listed.status_code, 200)
+
+    def test_rejected_key_is_not_saved(self):
+        response = self.put_config(deepseekApiKey="sk-this-key-is-bad")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("验证失败", response.json()["detail"])
+        self.assertFalse(settings_service.effective_studio_agent_config().api_key)
+
+    def test_base_url_must_be_https_on_an_allowed_host(self):
+        for url in [
+            "http://api.deepseek.com",
+            "https://attacker.example.com",
+            "https://user:pass@api.deepseek.com",
+            "https://api.deepseek.com?x=1",
+        ]:
+            with self.subTest(url=url):
+                response = self.put_config(deepseekBaseUrl=url)
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.verified, [])
+
+    def test_unavailable_model_and_malformed_input_are_rejected(self):
+        response = self.put_config(deepseekModel="deepseek-v9")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("deepseek-v4-flash", response.json()["detail"])
+        self.assertEqual(self.put_config(deepseekModel="bad model!").status_code, 400)
+        self.assertEqual(self.put_config(deepseekApiKey="sk key with spaces").status_code, 400)
+
+    def test_cannot_enable_without_any_key(self):
+        response = self.put_config(deepseekApiKey=None)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("API Key", response.json()["detail"])
+
+    def test_empty_key_keeps_the_saved_key_without_reverifying(self):
+        self.assertEqual(self.put_config().status_code, 200)
+        self.verified.clear()
+        response = self.put_config(deepseekApiKey="", enabled=False)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["enabled"])
+        self.assertEqual(response.json()["apiKeySource"], "admin")
+        self.assertEqual(self.verified, [])
+
+    def test_clearing_the_key_falls_back_to_the_environment_key(self):
+        self.assertEqual(self.put_config().status_code, 200)
+        with patch.object(app_config, "DEEPSEEK_API_KEY", self.ENV_KEY):
+            response = self.put_config(deepseekApiKey=None, clearApiKey=True)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["apiKeySource"], "environment")
+            self.assertEqual(settings_service.effective_studio_agent_config().api_key, self.ENV_KEY)
+        self.assertEqual(self.verified[-1], ("https://api.deepseek.com", self.ENV_KEY))
+
+    def test_connection_test_reports_model_availability(self):
+        no_key = self.client.post("/admin/studio-agent/config/test", headers=self.auth(self.admin))
+        self.assertEqual(no_key.status_code, 400)
+        self.assertEqual(self.put_config().status_code, 200)
+        result = self.client.post("/admin/studio-agent/config/test", headers=self.auth(self.admin)).json()
+        self.assertEqual(result["ok"], True)
+        self.assertEqual(result["model"], "deepseek-v4-flash")
+
+
+class DeepSeekModelListTest(unittest.IsolatedAsyncioTestCase):
+    def client_returning(self, status_code, payload):
+        import httpx
+
+        captured = []
+
+        def handler(request):
+            captured.append(request)
+            return httpx.Response(status_code, json=payload)
+
+        real_client = httpx.AsyncClient
+
+        def factory(**kwargs):
+            return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+        return factory, captured
+
+    async def test_lists_models_with_bearer_key(self):
+        factory, captured = self.client_returning(200, {"data": [{"id": "deepseek-v4-flash"}]})
+        with patch.object(settings_service.httpx, "AsyncClient", factory):
+            models = await settings_service.fetch_deepseek_models("https://api.deepseek.com/", "sk-test-key")
+        self.assertEqual(models, ["deepseek-v4-flash"])
+        self.assertEqual(str(captured[0].url), "https://api.deepseek.com/models")
+        self.assertEqual(captured[0].headers["authorization"], "Bearer sk-test-key")
+
+    async def test_maps_auth_and_balance_errors(self):
+        for status_code, expected in [(401, "验证失败"), (402, "余额不足"), (500, "HTTP 500")]:
+            factory, _ = self.client_returning(status_code, {"error": "x"})
+            with self.subTest(status_code=status_code), patch.object(settings_service.httpx, "AsyncClient", factory):
+                with self.assertRaises(HTTPException) as raised:
+                    await settings_service.fetch_deepseek_models("https://api.deepseek.com", "sk-test-key")
+                self.assertIn(expected, raised.exception.detail)
 
 
 class StudioAgentModelRequestTest(unittest.IsolatedAsyncioTestCase):

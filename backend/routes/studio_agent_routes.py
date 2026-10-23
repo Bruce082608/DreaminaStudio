@@ -19,18 +19,31 @@ from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 try:
     from .. import app_config, studio_agent
     from ..app_config import get_state_store
-    from ..deps import get_current_user
-    from ..schemas import UserRecord
+    from ..deps import get_current_user, require_admin
+    from ..schemas import StudioAgentSettingsPublic, StudioAgentSettingsUpdate, UserRecord
     from ..security_utils import BoundedFailureLimiter
+    from ..settings_service import (
+        effective_studio_agent_config,
+        fetch_deepseek_models,
+        studio_agent_settings_public,
+        update_studio_agent_settings,
+    )
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import app_config
     import studio_agent
     from app_config import get_state_store
-    from deps import get_current_user
-    from schemas import UserRecord
+    from deps import get_current_user, require_admin
+    from schemas import StudioAgentSettingsPublic, StudioAgentSettingsUpdate, UserRecord
     from security_utils import BoundedFailureLimiter
+    from settings_service import (
+        effective_studio_agent_config,
+        fetch_deepseek_models,
+        studio_agent_settings_public,
+        update_studio_agent_settings,
+    )
 
 router = APIRouter(prefix="/studio-agent", tags=["studio-agent"])
+admin_router = APIRouter(prefix="/admin/studio-agent", tags=["studio-agent"])
 
 SDK_VERSION = 6
 CONVERSATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -71,7 +84,7 @@ def load_history(conversation: Dict[str, Any]) -> List[ModelMessage]:
 
 
 def ensure_enabled() -> None:
-    if not app_config.STUDIO_AGENT_ENABLED:
+    if not effective_studio_agent_config().enabled:
         raise HTTPException(status_code=503, detail="AI 导演暂未开放")
 
 
@@ -204,3 +217,29 @@ def delete_conversation(conversation_id: str, current_user: UserRecord = Depends
     get_owned_conversation(conversation_id, current_user)
     get_state_store().delete_studio_conversation(conversation_id=conversation_id, user_id=current_user.id)
     return {"deleted": True}
+
+
+# ------------------------------------------------------------------
+# Admin configuration (the API key is write-only)
+# ------------------------------------------------------------------
+
+@admin_router.get("/config", response_model=StudioAgentSettingsPublic)
+def get_studio_agent_config(_: UserRecord = Depends(require_admin)):
+    return studio_agent_settings_public()
+
+
+@admin_router.put("/config", response_model=StudioAgentSettingsPublic)
+async def put_studio_agent_config(
+    payload: StudioAgentSettingsUpdate,
+    _: UserRecord = Depends(require_admin),
+):
+    return await update_studio_agent_settings(payload)
+
+
+@admin_router.post("/config/test")
+async def test_studio_agent_config(_: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+    config = effective_studio_agent_config()
+    if not config.api_key:
+        raise HTTPException(status_code=400, detail="还没有配置 DeepSeek API Key")
+    models = await fetch_deepseek_models(config.base_url, config.api_key)
+    return {"ok": config.model in models, "model": config.model, "models": models}

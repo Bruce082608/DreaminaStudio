@@ -22,7 +22,7 @@ from pydantic_ai.providers.deepseek import DeepSeekProvider  # noqa: E402
 from pydantic_ai.usage import UsageLimits  # noqa: E402
 
 try:
-    from . import app_config, video_service
+    from . import video_service
     from .billing_service import load_generation_pricing
     from .dreamina_capabilities import (
         DEFAULT_MODELS,
@@ -38,8 +38,8 @@ try:
         task_resolutions,
     )
     from .schemas import AgentRun, UserRecord
+    from .settings_service import effective_studio_agent_config
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
-    import app_config
     import video_service
     from billing_service import load_generation_pricing
     from dreamina_capabilities import (
@@ -56,6 +56,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         task_resolutions,
     )
     from schemas import AgentRun, UserRecord
+    from settings_service import effective_studio_agent_config
 
 USAGE_LIMITS = UsageLimits(request_limit=8, tool_calls_limit=12, total_tokens_limit=200_000)
 
@@ -309,16 +310,17 @@ async def get_run_status(ctx: RunContext[StudioAgentDeps], run_id: str) -> Dict[
 
 
 def build_model() -> Model:
-    if not app_config.DEEPSEEK_API_KEY:
+    config = effective_studio_agent_config()
+    if not config.api_key:
         raise HTTPException(status_code=503, detail="管理员尚未配置 DeepSeek，AI 导演暂不可用")
     client = AsyncOpenAI(
-        base_url=app_config.DEEPSEEK_BASE_URL,
-        api_key=app_config.DEEPSEEK_API_KEY,
+        base_url=config.base_url,
+        api_key=config.api_key,
         timeout=120.0,
         max_retries=2,
     )
     return OpenAIChatModel(
-        app_config.DEEPSEEK_MODEL,
+        config.model,
         provider=DeepSeekProvider(openai_client=client),
         # Thinking off: faster and cheaper for a tool loop. DeepSeek's chat API only
         # honours the `thinking` body field; pydantic-ai's `thinking=False` becomes

@@ -381,6 +381,42 @@ class AgentSettingsPublic(BaseModel):
     jimengTokenPoolConfigured: bool = False
     updatedAt: Optional[float] = None
 
+class StudioAgentSettings(BaseModel):
+    """Admin-saved settings for the AI assistant; None means "use the environment default"."""
+
+    enabled: Optional[bool] = None
+    deepseekApiKey: Optional[str] = Field(default=None, max_length=512)
+    deepseekBaseUrl: Optional[str] = Field(default=None, max_length=300)
+    deepseekModel: Optional[str] = Field(default=None, max_length=80)
+    updatedAt: Optional[float] = None
+
+
+class StudioAgentSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    # Empty keeps the stored key; the key is write-only and never returned.
+    deepseekApiKey: Optional[str] = Field(default=None, max_length=512)
+    clearApiKey: bool = False
+    deepseekBaseUrl: str = Field(default="https://api.deepseek.com", max_length=300)
+    deepseekModel: str = Field(default="deepseek-v4-flash", min_length=1, max_length=80)
+
+    @field_validator("deepseekApiKey", "deepseekBaseUrl", "deepseekModel", mode="before")
+    @classmethod
+    def strip_studio_agent_text(cls, value: Any) -> Any:
+        return strip_text(value)
+
+
+class StudioAgentSettingsPublic(BaseModel):
+    enabled: bool
+    apiKeySet: bool
+    apiKeyHint: Optional[str] = None
+    apiKeySource: Literal["admin", "environment", "none"]
+    deepseekBaseUrl: str
+    deepseekModel: str
+    updatedAt: Optional[float] = None
+
+
 class AgentCreatePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
