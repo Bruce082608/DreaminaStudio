@@ -152,6 +152,26 @@ REFERENCE_CLEANUP_INTERVAL_SECONDS = max(
 )
 MAX_ACTIVE_RUNS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_ACTIVE_RUNS_PER_USER", "3")))
 MAX_RUNS_PER_USER_PER_DAY = max(1, int(os.getenv("DREAMINA_MAX_RUNS_PER_USER_PER_DAY", "20")))
+# Studio agent (the AI assistant sidebar). It talks to DeepSeek's OpenAI-compatible
+# API; the key is only read from the environment and never stored or returned.
+STUDIO_AGENT_ENABLED = parse_bool(
+    os.getenv("DREAMINA_ENABLE_STUDIO_AGENT"),
+    default=not IS_PRODUCTION,
+)
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
+DEEPSEEK_BASE_URL = (
+    os.getenv("DREAMINA_DEEPSEEK_BASE_URL", "https://api.deepseek.com").strip().rstrip("/")
+    or "https://api.deepseek.com"
+)
+DEEPSEEK_MODEL = os.getenv("DREAMINA_DEEPSEEK_MODEL", "deepseek-v4-flash").strip() or "deepseek-v4-flash"
+if IS_PRODUCTION and not DEEPSEEK_BASE_URL.startswith("https://"):
+    raise RuntimeError("DREAMINA_DEEPSEEK_BASE_URL must use https in production")
+STUDIO_AGENT_MAX_MESSAGES_PER_HOUR = max(
+    1, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_MESSAGES_PER_HOUR", "60"))
+)
+STUDIO_AGENT_MAX_STORED_MESSAGES = max(
+    20, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_STORED_MESSAGES", "200"))
+)
 QQ_BOT_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 QQ_BOT_API_BASE = "https://api.sgroup.qq.com"
 QQ_NOTIFICATION_MAX_ATTEMPTS = max(

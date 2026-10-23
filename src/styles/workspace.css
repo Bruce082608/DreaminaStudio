@@ -32,7 +32,11 @@ body:has(.workspace-shell) {
   min-width: 320px;
   min-height: 100svh;
   padding: 0;
+  /* `clip` trims horizontal overflow without making this a scroll container,
+     which would stop the sticky header and docked AI panel from sticking.
+     Browsers without `clip` keep the `hidden` fallback. */
   overflow-x: hidden;
+  overflow-x: clip;
   background: var(--studio-bg);
   color: var(--studio-text);
 }

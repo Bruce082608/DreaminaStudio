@@ -339,13 +339,26 @@ class StateStore:
                 CREATE INDEX IF NOT EXISTS ix_jimeng_account_leases_account_expiry
                     ON jimeng_account_leases(account_id, expires_at);
 
+                CREATE TABLE IF NOT EXISTS studio_agent_conversations (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    message_count INTEGER NOT NULL DEFAULT 0,
+                    messages TEXT NOT NULL DEFAULT '[]',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_studio_agent_conversations_user_updated
+                    ON studio_agent_conversations(user_id, updated_at DESC);
+
                 CREATE TABLE IF NOT EXISTS schema_metadata (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
                     updated_at REAL NOT NULL
                 );
 
-                PRAGMA user_version = 6;
+                PRAGMA user_version = 7;
                 """
             )
             self._mark_legacy_users_email_verified(connection)
@@ -1040,6 +1053,91 @@ class StateStore:
             parameters.append(max(0, int(limit)))
         with self.connection() as connection:
             return [self._decode_agent_run(row) for row in connection.execute(sql, parameters)]
+
+    # Studio agent conversations. ``messages`` holds the Pydantic AI message
+    # history as JSON; the server is the only writer, clients never supply it.
+
+    @staticmethod
+    def _decode_studio_conversation(row: sqlite3.Row, *, include_messages: bool) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "id": row["id"],
+            "userId": row["user_id"],
+            "title": row["title"],
+            "messageCount": row["message_count"],
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+        if include_messages:
+            payload["messages"] = row["messages"]
+        return payload
+
+    def create_studio_conversation(self, *, conversation_id: str, user_id: str, title: str) -> Dict[str, Any]:
+        """Insert the conversation if it is new; returns whatever row owns the id."""
+        now = time.time()
+        with self.transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO studio_agent_conversations (id, user_id, title, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO NOTHING
+                """,
+                (conversation_id, user_id, title, now, now),
+            )
+            row = connection.execute(
+                "SELECT * FROM studio_agent_conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
+            return self._decode_studio_conversation(row, include_messages=True)
+
+    def get_studio_conversation(self, conversation_id: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM studio_agent_conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
+            return self._decode_studio_conversation(row, include_messages=True) if row else None
+
+    def list_studio_conversations(self, *, user_id: str, limit: int = 30) -> List[Dict[str, Any]]:
+        with self.connection() as connection:
+            return [
+                self._decode_studio_conversation(row, include_messages=False)
+                for row in connection.execute(
+                    """
+                    SELECT * FROM studio_agent_conversations
+                    WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?
+                    """,
+                    (user_id, max(1, int(limit))),
+                )
+            ]
+
+    def save_studio_conversation_messages(
+        self,
+        *,
+        conversation_id: str,
+        user_id: str,
+        messages_json: str,
+        message_count: int,
+        title: Optional[str] = None,
+    ) -> bool:
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE studio_agent_conversations
+                SET messages = ?, message_count = ?, updated_at = ?,
+                    title = COALESCE(?, title)
+                WHERE id = ? AND user_id = ?
+                """,
+                (messages_json, int(message_count), time.time(), title, conversation_id, user_id),
+            )
+            return cursor.rowcount > 0
+
+    def delete_studio_conversation(self, *, conversation_id: str, user_id: str) -> bool:
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                "DELETE FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
+                (conversation_id, user_id),
+            )
+            return cursor.rowcount > 0
 
     # Generic application metadata
 

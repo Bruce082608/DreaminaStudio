@@ -15,6 +15,8 @@ Module map:
 - settings_service: agent/notification settings and submission control
 - notification_service: in-app notifications and QQ bot delivery
 - agent_service: video generation lifecycle, scheduling and reconciliation
+- video_service: run creation, lookup and read-only helpers shared by routes and the assistant
+- studio_agent: DeepSeek assistant ("AI 导演") tools and model wiring
 - routes/*: HTTP endpoints grouped by domain
 """
 import asyncio
@@ -60,14 +62,14 @@ logger = logging.getLogger("dreamina_backend")
 try:
     from . import agent_service, billing_service, notification_service, runtime_state
     from .app_config import CORS_ALLOWED_ORIGINS
-    from .routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes
+    from .routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes, studio_agent_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import billing_service
     import notification_service
     import runtime_state
     from app_config import CORS_ALLOWED_ORIGINS
-    from routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes
+    from routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes, studio_agent_routes
 
 
 app = FastAPI(
@@ -90,6 +92,7 @@ app.include_router(billing_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(agent_routes.router)
 app.include_router(ops_routes.router)
+app.include_router(studio_agent_routes.router)
 
 
 @app.on_event("startup")

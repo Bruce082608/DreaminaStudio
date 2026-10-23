@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
   BadgeCheck,
+  Bot,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -59,6 +60,22 @@ import { createSubmissionIdempotencyKey, formatProjectDuration, formatProjectTim
 import NotificationCenter from '../components/NotificationCenter';
 import ReferenceMentionTextarea from '../components/ReferenceMentionTextarea';
 import BrandLogo from '../components/BrandLogo';
+
+// Loaded on first open: the chat SDK and markdown renderer are large and many visits never use them.
+const StudioAgentSidebar = lazy(() => import('../components/StudioAgentSidebar'));
+const AGENT_OPEN_STORAGE_KEY = 'dreamina_studio_agent_open';
+// Keep in sync with the docking breakpoint in styles/studio-agent.css.
+const AGENT_DOCKED_QUERY = '(min-width: 1180px)';
+
+function readInitialAgentOpen() {
+  try {
+    const stored = window.localStorage.getItem(AGENT_OPEN_STORAGE_KEY);
+    if (stored !== null) return stored === '1';
+  } catch {
+    // Fall through to the screen-size default.
+  }
+  return window.matchMedia(AGENT_DOCKED_QUERY).matches;
+}
 
 const REFERENCE_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/x-png', 'image/webp']);
 
@@ -786,6 +803,41 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   );
 
   const runLocked = isGenerating;
+  const [agentOpen, setAgentOpen] = useState(readInitialAgentOpen);
+  const [agentMounted, setAgentMounted] = useState(agentOpen);
+
+  function updateAgentOpen(nextOpen) {
+    setAgentOpen(nextOpen);
+    if (nextOpen) setAgentMounted(true);
+    try {
+      window.localStorage.setItem(AGENT_OPEN_STORAGE_KEY, nextOpen ? '1' : '0');
+    } catch {
+      // Storage may be unavailable; the toggle still works for this visit.
+    }
+  }
+
+  function closeAgentIfDrawer() {
+    if (!window.matchMedia(AGENT_DOCKED_QUERY).matches) updateAgentOpen(false);
+  }
+
+  function fillPromptFromAgent(text) {
+    if (runLocked || !text.trim()) return false;
+    setIdea(text.trim());
+    closeAgentIfDrawer();
+    return true;
+  }
+
+  async function openRunFromAgent(runId) {
+    try {
+      const project = projects.find((item) => item.id === runId)
+        || await apiRequest(`/agent/runs/${encodeURIComponent(runId)}`, { authToken: auth?.token });
+      openProject(project);
+      closeAgentIfDrawer();
+    } catch (requestError) {
+      setApiError(requestError.message);
+    }
+  }
+
   const activeVideoPrices = billing?.pricing?.videoModels || videoModelCreditPrices;
   const activeImagePrices = billing?.pricing?.imageModels || imageCreditPricesPerImage;
   const activeUpscalePrices = billing?.pricing?.imageUpscale || imageUpscaleCreditPrices;
@@ -1668,6 +1720,17 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
           ) : null}
         </div>
         <div className="header-actions">
+          <button
+            className={`agent-header-button ${agentOpen ? 'active' : ''}`}
+            title={agentOpen ? '收起 AI 导演' : '打开 AI 导演'}
+            aria-label={agentOpen ? '收起 AI 导演' : '打开 AI 导演'}
+            aria-pressed={agentOpen}
+            type="button"
+            onClick={() => updateAgentOpen(!agentOpen)}
+          >
+            <Bot size={16} />
+            <span>AI 导演</span>
+          </button>
           <NotificationCenter
             auth={auth}
             onNotification={(notification) => {
@@ -1710,6 +1773,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         </div>
       ) : null}
 
+      <div className={`workspace-body ${agentOpen ? 'agent-open' : ''}`}>
+      <div className="workspace-main-area">
         <main className="single-workspace">
           <p className="sr-only" aria-live="polite">{apiStatus}</p>
           <section className="single-clip-stage">
@@ -2361,6 +2426,28 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
             <p className="project-list-state error">{historyError}</p>
           ) : null}
         </main>
+      </div>
+      {agentOpen ? (
+        <button
+          className="studio-agent-backdrop"
+          type="button"
+          aria-label="收起 AI 导演"
+          onClick={() => updateAgentOpen(false)}
+        />
+      ) : null}
+      {agentMounted ? (
+        <Suspense fallback={<aside className={`studio-agent-panel ${agentOpen ? 'open' : ''}`} aria-busy="true" />}>
+          <StudioAgentSidebar
+            auth={auth}
+            open={agentOpen}
+            onClose={() => updateAgentOpen(false)}
+            canFillPrompt={!runLocked}
+            onFillPrompt={fillPromptFromAgent}
+            onOpenRun={openRunFromAgent}
+          />
+        </Suspense>
+      ) : null}
+      </div>
 
       <button
         aria-label="遇到问题？联系开发者"
