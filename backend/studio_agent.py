@@ -5,6 +5,7 @@ and runs. Tools that would spend credits or delete data only create a pending
 action (see ``studio_actions``); it runs when the user approves its card.
 """
 
+import json
 import os
 import re
 from contextlib import asynccontextmanager
@@ -19,7 +20,17 @@ os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 from fastapi import HTTPException  # noqa: E402
 from openai import AsyncOpenAI  # noqa: E402
 from pydantic_ai import Agent, RunContext  # noqa: E402
-from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, UserPromptPart  # noqa: E402
+from pydantic_ai.messages import (  # noqa: E402
+    BinaryContent,
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    ThinkingPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse  # noqa: E402
 from pydantic_ai.models.wrapper import WrapperModel  # noqa: E402
 from pydantic_ai.settings import ModelSettings  # noqa: E402
@@ -70,7 +81,23 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from schemas import AgentRun, UserRecord
     from settings_service import effective_studio_agent_config
 
-USAGE_LIMITS = UsageLimits(request_limit=12, tool_calls_limit=16, total_tokens_limit=300_000)
+# Model requests in one reply. The last one is sent without tools, so the
+# assistant always ends with a summary instead of hitting the hard limit.
+MAX_STEPS_PER_REPLY = 14
+# Every request re-sends the conversation, so a total-token cap grows with the
+# square of the reply length and cut off long but normal replies. What is
+# capped instead: tokens the model writes, and the context of each request
+# (see compact_history).
+USAGE_LIMITS = UsageLimits(
+    request_limit=MAX_STEPS_PER_REPLY + 2,
+    tool_calls_limit=40,
+    output_tokens_limit=60_000,
+)
+THINKING_OUTPUT_TOKENS_LIMIT = 200_000
+
+# Conversations being written right now, by a chat stream or by the director
+# following up on a plan. One process serves everything, so a set is enough.
+active_conversations: set[str] = set()
 
 TaskTypeName = Literal[
     "text2image",
@@ -106,7 +133,21 @@ INSTRUCTIONS = """
 5. 方案提交成功后，用几句话概括方案和总积分，请用户在方案卡片上检查并点「确认并生成」。
    用户点确认之前，任何内容都还没有生成，不要说已经开始生成。
 6. 用户要求修改时，重新调用 propose_production_plan 提交完整的新方案，旧方案会自动作废。
-7. 用户问进度时，用 get_action_status 或 get_run_status 查询。生成结果会出现在左侧创作台的历史记录里。
+7. 用户问进度时，用 list_conversation_plans、get_action_status 或 get_run_status 查询。生成结果会出现在左侧创作台的历史记录里。
+
+## 生成后的跟进（方案确认后你要一直负责到交付）
+- 方案开始生成后，系统会在镜头生成失败、或全部镜头生成成功时，以「〔生成进度〕」开头的消息通知你。
+  这类消息来自系统，不是用户发的；处理时不要向用户提问，也不要等用户回复。
+- 有镜头失败时，按失败原因处理：
+  - 内容安全审核未通过：改写这个镜头的提示词，去掉或弱化可能触发审核的内容（血腥暴力、色情暴露、政治敏感、
+    真实名人、商标品牌、危险行为等），保留画面意图，仍然完整独立地描写人物和场景，然后调用 retry_shot 重新提交。
+  - 超时或原因不明：可以用原提示词或略作简化后调用 retry_shot 重试。
+  - 账号、合规确认、积分不足、每日上限等不是提示词的问题：不要重试，简短告诉用户原因和需要谁做什么。
+- 用户确认方案时已经同意了失败后自动重试：失败的任务会自动退回积分，重试只扣这一次，且不能超过确认时的价格。
+  每个镜头最多自动重试 3 次；用完后告诉用户失败原因，用户可以在方案卡片上点「继续生成」手动重试。
+- 每次处理完，用一两句话告诉用户你改了什么、为什么。不要重复粘贴整段提示词。
+- 收到全部镜头生成成功的通知时，向用户交付：按顺序列出每个镜头的标题和内容要点，告诉用户结果在左侧历史记录里，
+  可以在方案卡片上点「打开结果」查看。交付后这份方案的工作就结束了。
 
 ## 分镜提示词硬性要求（必须严格遵守）
 - 每个镜头会单独提交给生成模型，生成模型看不到其他镜头的提示词。
@@ -372,11 +413,11 @@ def model_settings_for(reasoning_effort: str) -> OpenAIChatModelSettings:
 def usage_limits_for(reasoning_effort: str) -> UsageLimits:
     if reasoning_effort == "off":
         return USAGE_LIMITS
-    # Thinking tokens count toward the total, so allow more of them.
+    # Thinking tokens are output tokens, so allow more of them.
     return UsageLimits(
         request_limit=USAGE_LIMITS.request_limit,
         tool_calls_limit=USAGE_LIMITS.tool_calls_limit,
-        total_tokens_limit=600_000,
+        output_tokens_limit=THINKING_OUTPUT_TOKENS_LIMIT,
     )
 
 
@@ -415,6 +456,49 @@ async def get_action_status(ctx: RunContext[StudioAgentDeps], action_id: str) ->
     for shot in view.get("shots", []):
         shot.pop("draft", None)
     return view
+
+
+@studio_agent.tool
+async def list_conversation_plans(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]:
+    """列出本对话里提交过的制作方案：方案 id、标题、状态，以及每个镜头的生成状态和尝试次数。"""
+    return {"plans": studio_actions.conversation_plans(ctx.deps.user, ctx.deps.conversation_id)}
+
+
+@studio_agent.tool
+async def retry_shot(
+    ctx: RunContext[StudioAgentDeps],
+    action_id: str,
+    shot_number: int,
+    prompt: str,
+    reason: str,
+    model: str = "",
+    resolution: str = "",
+    duration: Optional[int] = None,
+) -> Dict[str, Any]:
+    """重新生成一个失败的镜头。只用于已确认方案里生成失败的镜头，每个镜头最多自动重试 3 次。
+
+    新提示词同样必须完整、独立地描写人物和场景；新设置的价格不能超过用户确认时的价格。
+
+    Args:
+        action_id: 方案 id。
+        shot_number: 镜头序号，从 1 开始。
+        prompt: 修改后的完整提示词（不需要修改时传原提示词）。
+        reason: 一句话说明为什么这样改，会显示给用户。
+        model: 需要换模型时填写，留空保持不变。
+        resolution: 需要换分辨率时填写，留空保持不变。
+        duration: 需要换时长时填写（秒），留空保持不变。
+    """
+    return await studio_actions.retry_shot(
+        ctx.deps.user,
+        ctx.deps.conversation_id,
+        action_id,
+        shot_number,
+        prompt=prompt,
+        reason=reason,
+        model=model,
+        resolution=resolution,
+        duration=duration,
+    )
 
 
 @studio_agent.tool
@@ -543,12 +627,151 @@ def attach_reference_images(messages: List[ModelMessage], user_id: str) -> List[
     return result
 
 
-class ReferenceImageModel(WrapperModel):
-    """Sends the user's attached images along with the text the model sees."""
+# ------------------------------------------------------------------
+# What each model request carries
+# ------------------------------------------------------------------
+# The stored history is never changed here; only the copy sent to DeepSeek is.
+# The parts before the newest user message only change when a new message
+# arrives, so DeepSeek's prefix cache keeps hitting within a reply.
 
-    def __init__(self, wrapped: Model, user_id: str):
+# The newest user turns (counting the current one) are sent in full.
+RECENT_TURNS_IN_FULL = 3
+OLD_TOOL_RESULT_CHARS = 600
+OLD_TOOL_ARGS_CHARS = 1500
+# Rough cap on the text of one request (about 60-100k tokens).
+MAX_CONTEXT_CHARS = 120_000
+OMITTED_THINKING = "（较早的思考过程已省略）"
+EARLIER_TURNS_OMITTED = (
+    "〔系统〕为节省上下文，较早的对话已省略。本对话里方案和镜头的最新进度以 "
+    "list_conversation_plans 和 get_action_status 的查询结果为准。"
+)
+LAST_STEP_NOTE = (
+    "〔系统〕本轮已经执行了很多步骤，这一步不能再调用工具。请直接用简短的文字告诉用户目前完成了什么、"
+    "还差什么，并请用户回复「继续」让你接着做。"
+)
+
+
+def _is_turn_start(message: ModelMessage) -> bool:
+    return isinstance(message, ModelRequest) and any(isinstance(part, UserPromptPart) for part in message.parts)
+
+
+def _text_size(value: Any) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return len(value)
+    return len(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def _message_size(message: ModelMessage) -> int:
+    total = 0
+    for part in message.parts:
+        if isinstance(part, ToolCallPart):
+            total += _text_size(part.args)
+        elif isinstance(part, UserPromptPart) and not isinstance(part.content, str):
+            total += sum(_text_size(item) for item in part.content if isinstance(item, str))
+        else:
+            total += _text_size(getattr(part, "content", None))
+    return total
+
+
+def _shrink(message: ModelMessage, *, older_turn: bool, distant_turn: bool) -> ModelMessage:
+    if not older_turn:
+        return message
+    parts = list(message.parts)
+    changed = False
+    for index, part in enumerate(parts):
+        new_part = part
+        if isinstance(part, ThinkingPart) and len(part.content) > len(OMITTED_THINKING):
+            # Kept as a stub, not dropped: DeepSeek rejects an earlier tool-call
+            # turn that has no reasoning field while thinking is on.
+            new_part = replace(part, content=OMITTED_THINKING, signature=None)
+        elif distant_turn and isinstance(part, ToolCallPart) and _text_size(part.args) > OLD_TOOL_ARGS_CHARS:
+            new_part = replace(part, args={"省略": "较早的调用参数已省略，需要时用 get_action_status 查看"})
+        elif (
+            distant_turn
+            and isinstance(part, ToolReturnPart)
+            and _text_size(part.content) > OLD_TOOL_RESULT_CHARS
+        ):
+            new_part = replace(part, content={"省略": f"较早的 {part.tool_name} 结果已省略，需要时重新调用"})
+        if new_part is not part:
+            parts[index] = new_part
+            changed = True
+    return replace(message, parts=parts) if changed else message
+
+
+def compact_history(messages: List[ModelMessage]) -> List[ModelMessage]:
+    """The history to send: older turns slimmed down, the oldest dropped past the budget.
+
+    - Thinking from turns before the newest user message becomes a short stub.
+    - Long tool calls and results older than the last few turns become a note
+      telling the model which tool to call again.
+    - Past MAX_CONTEXT_CHARS, whole turns are dropped from the front, keeping
+      the first user message (the original brief) and a note saying so.
+    """
+    starts = [index for index, message in enumerate(messages) if _is_turn_start(message)]
+    if not starts:
+        return list(messages)
+    current = starts[-1]
+    full_from = starts[max(0, len(starts) - RECENT_TURNS_IN_FULL)]
+    result = [
+        _shrink(message, older_turn=index < current, distant_turn=index < full_from)
+        for index, message in enumerate(messages)
+    ]
+    sizes = [_message_size(message) for message in result]
+    if sum(sizes) <= MAX_CONTEXT_CHARS or len(starts) < 2:
+        return result
+
+    head_end = starts[0] + 1
+    head = result[:head_end]
+    note = ModelRequest(parts=[UserPromptPart(content=EARLIER_TURNS_OMITTED)])
+    budget = MAX_CONTEXT_CHARS - sum(sizes[:head_end]) - len(EARLIER_TURNS_OMITTED)
+    cut = current
+    for start in starts[1:]:
+        if sum(sizes[start:]) <= budget:
+            cut = start
+            break
+    return head + [note] + result[cut:]
+
+
+def steps_in_current_reply(messages: List[ModelMessage]) -> int:
+    """Model responses since the newest user message, i.e. requests already made."""
+    count = 0
+    for message in reversed(messages):
+        if _is_turn_start(message):
+            break
+        if isinstance(message, ModelResponse):
+            count += 1
+    return count
+
+
+class DirectorModel(WrapperModel):
+    """Prepares each request: slimmed history, attached images, and a tool-free last step."""
+
+    def __init__(self, wrapped: Model, user_id: str, *, images: bool = True):
         super().__init__(wrapped)
         self.user_id = user_id
+        self.images = images
+
+    def _prepare(
+        self,
+        messages: List[ModelMessage],
+        model_request_parameters: ModelRequestParameters,
+    ) -> tuple[List[ModelMessage], ModelRequestParameters]:
+        last_step = steps_in_current_reply(messages) >= MAX_STEPS_PER_REPLY - 1
+        prepared = compact_history(messages)
+        if self.images:
+            prepared = attach_reference_images(prepared, self.user_id)
+        if last_step:
+            # Tools are left out rather than refused with tool_choice, which
+            # DeepSeek does not accept while thinking is on.
+            prepared = prepared + [ModelRequest(parts=[UserPromptPart(content=LAST_STEP_NOTE)])]
+            model_request_parameters = replace(
+                model_request_parameters,
+                function_tools=[],
+                tool_visibility=None,
+            )
+        return prepared, model_request_parameters
 
     async def request(
         self,
@@ -556,9 +779,8 @@ class ReferenceImageModel(WrapperModel):
         model_settings: Optional[ModelSettings],
         model_request_parameters: ModelRequestParameters,
     ):
-        return await super().request(
-            attach_reference_images(messages, self.user_id), model_settings, model_request_parameters
-        )
+        prepared, parameters = self._prepare(messages, model_request_parameters)
+        return await super().request(prepared, model_settings, parameters)
 
     @asynccontextmanager
     async def request_stream(
@@ -568,19 +790,17 @@ class ReferenceImageModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: Optional[RunContext[Any]] = None,
     ) -> AsyncIterator[StreamedResponse]:
-        async with super().request_stream(
-            attach_reference_images(messages, self.user_id),
-            model_settings,
-            model_request_parameters,
-            run_context,
-        ) as response_stream:
+        prepared, parameters = self._prepare(messages, model_request_parameters)
+        async with super().request_stream(prepared, model_settings, parameters, run_context) as response_stream:
             yield response_stream
 
 
-def with_reference_images(model: Model, user: UserRecord) -> Model:
-    if not app_config.STUDIO_AGENT_IMAGE_INPUT:
-        return model
-    return ReferenceImageModel(model, user.id)
+def prepare_model(model: Model, user: UserRecord) -> Model:
+    return DirectorModel(model, user.id, images=app_config.STUDIO_AGENT_IMAGE_INPUT)
+
+
+def load_history(conversation: Dict[str, Any]) -> List[ModelMessage]:
+    return list(ModelMessagesTypeAdapter.validate_json(conversation.get("messages") or "[]"))
 
 
 def build_model() -> Model:

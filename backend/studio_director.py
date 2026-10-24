@@ -1,0 +1,139 @@
+"""Wakes the AI 导演 when an approved plan has new results.
+
+The plan dispatcher (``studio_actions``) queues events on a plan: a shot whose
+run failed, and "all shots succeeded". This worker turns them into one system
+message in the plan's conversation, runs the assistant on it in the
+background (no browser needed), and stores the reply with the conversation.
+The assistant may resubmit failed shots through its ``retry_shot`` tool; once
+everything has succeeded it writes the delivery message and the plan ends.
+
+A conversation is only written by one thing at a time: while the user's chat
+stream is open the director waits, and while the director works the chat
+endpoint asks the user to wait.
+"""
+
+import asyncio
+import logging
+import time
+from typing import Dict
+
+from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+try:
+    from . import studio_actions, studio_agent
+    from .app_config import get_state_store
+    from .schemas import UserRecord
+    from .settings_service import effective_studio_agent_config
+except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
+    import studio_actions
+    import studio_agent
+    from app_config import get_state_store
+    from schemas import UserRecord
+    from settings_service import effective_studio_agent_config
+
+logger = logging.getLogger("dreamina_backend")
+
+DIRECTOR_INTERVAL_SECONDS = 5.0
+MAX_PARALLEL_DIRECTOR_RUNS = 3
+# After this many failed follow-ups in a row (DeepSeek down, bad key), stop
+# following the plan; it then settles like a plan without follow-up.
+MAX_DIRECTOR_FAILURES = 3
+
+# Conversation id -> the background run handling it.
+director_tasks: Dict[str, asyncio.Task] = {}
+
+
+def is_working(conversation_id: str) -> bool:
+    return conversation_id in director_tasks
+
+
+def assistant_available() -> bool:
+    config = effective_studio_agent_config()
+    return bool(config.enabled and config.api_key)
+
+
+async def schedule_director_runs() -> int:
+    """Start a background run for each plan with new events; returns how many started."""
+    started = 0
+    available = assistant_available()
+    for action in studio_actions.plans_waiting_for_director():
+        action_id = action["id"]
+        conversation_id = action["conversationId"]
+        payload = action["payload"]
+        if not available or not studio_actions.autopilot_enabled(payload):
+            # Nobody can follow up: let the plan settle on its own.
+            await studio_actions.drop_events(action_id)
+            await studio_actions.dispatch_plan(action_id)
+            continue
+        if float(payload.get("directorRetryAt") or 0) > time.time():
+            continue
+        if conversation_id in studio_agent.active_conversations or conversation_id in director_tasks:
+            continue
+        if len(director_tasks) >= MAX_PARALLEL_DIRECTOR_RUNS:
+            break
+        # Claimed before the task starts, so a chat message arriving now waits.
+        studio_agent.active_conversations.add(conversation_id)
+        studio_actions.director_busy.add(action_id)
+        task = asyncio.create_task(run_director(action_id, conversation_id))
+        director_tasks[conversation_id] = task
+        task.add_done_callback(lambda _task, key=conversation_id: director_tasks.pop(key, None))
+        started += 1
+    return started
+
+
+async def run_director(action_id: str, conversation_id: str) -> None:
+    store = get_state_store()
+    try:
+        action = store.get_studio_action(action_id)
+        if not action or not action["payload"].get("events"):
+            return
+        events = list(action["payload"]["events"])
+        try:
+            user = UserRecord(**store.get_user(user_id=action["userId"]))
+        except Exception:
+            await studio_actions.drop_events(action_id, stop_following=True)
+            return
+        conversation = store.get_studio_conversation(conversation_id)
+        if not conversation or conversation["userId"] != user.id:
+            # The conversation was deleted: there is nowhere to report to.
+            await studio_actions.drop_events(action_id, stop_following=True)
+            return
+
+        notice = studio_actions.describe_events(action, events)
+        reasoning_effort = effective_studio_agent_config().reasoning_effort
+        result = await studio_agent.studio_agent.run(
+            notice,
+            message_history=studio_agent.load_history(conversation),
+            deps=studio_agent.StudioAgentDeps(user=user, conversation_id=conversation_id),
+            model=studio_agent.prepare_model(studio_agent.build_model(), user),
+            usage_limits=studio_agent.usage_limits_for(reasoning_effort),
+        )
+        messages = result.all_messages()
+        store.save_studio_conversation_messages(
+            conversation_id=conversation_id,
+            user_id=user.id,
+            messages_json=ModelMessagesTypeAdapter.dump_json(messages).decode("utf-8"),
+            message_count=len(messages),
+        )
+        await studio_actions.finish_events(action_id, [event["id"] for event in events])
+    except Exception:
+        logger.exception("AI director follow-up for plan %s failed", action_id)
+        failures = await studio_actions.record_director_failure(action_id)
+        if failures >= MAX_DIRECTOR_FAILURES:
+            await studio_actions.drop_events(action_id, stop_following=True)
+    finally:
+        studio_agent.active_conversations.discard(conversation_id)
+        studio_actions.director_busy.discard(action_id)
+        try:
+            await studio_actions.dispatch_plan(action_id)
+        except Exception:
+            logger.exception("Studio plan %s dispatch after follow-up failed", action_id)
+
+
+async def director_worker() -> None:
+    while True:
+        await asyncio.sleep(DIRECTOR_INTERVAL_SECONDS)
+        try:
+            await schedule_director_runs()
+        except Exception:
+            logger.exception("AI director scheduling failed")

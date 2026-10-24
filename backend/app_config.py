@@ -185,7 +185,7 @@ STUDIO_AGENT_MAX_MESSAGES_PER_HOUR = max(
     1, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_MESSAGES_PER_HOUR", "60"))
 )
 STUDIO_AGENT_MAX_STORED_MESSAGES = max(
-    20, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_STORED_MESSAGES", "200"))
+    20, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_STORED_MESSAGES", "1000"))
 )
 QQ_BOT_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 QQ_BOT_API_BASE = "https://api.sgroup.qq.com"

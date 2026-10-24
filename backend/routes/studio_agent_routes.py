@@ -11,13 +11,13 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 
 try:
-    from .. import app_config, studio_actions, studio_agent
+    from .. import app_config, studio_actions, studio_agent, studio_director
     from ..app_config import get_state_store
     from ..runtime_state import uploaded_references
     from ..deps import get_current_user, require_admin
@@ -33,6 +33,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import app_config
     import studio_actions
     import studio_agent
+    import studio_director
     from app_config import get_state_store
     from runtime_state import uploaded_references
     from deps import get_current_user, require_admin
@@ -62,9 +63,10 @@ message_limiter = BoundedFailureLimiter(
     max_attempts=app_config.STUDIO_AGENT_MAX_MESSAGES_PER_HOUR,
 )
 action_limiter = BoundedFailureLimiter(window_seconds=3600, max_attempts=120)
-# Single-process deployment: an in-memory set is enough to stop two streams
-# writing the same conversation at once.
-active_conversations: set[str] = set()
+# Single-process deployment: an in-memory set is enough to stop two writers
+# (a chat stream, or the director following up on a plan) at once.
+active_conversations = studio_agent.active_conversations
+load_history = studio_agent.load_history
 _ui_messages_adapter = TypeAdapter(List[UIMessage])
 
 
@@ -76,7 +78,11 @@ def latest_user_text(messages: List[UIMessage]) -> str:
     )
     # Typed lines must not pose as attachments; those come only from metadata.
     lines = [line for line in text.splitlines() if not line.lstrip().startswith(ATTACHMENT_MARKER)]
-    return "\n".join(lines).strip()
+    text = "\n".join(lines)
+    # Nor may they pose as the system's progress notices.
+    for marker in (studio_actions.NOTICE_MARKER, studio_actions.NOTICE_DETAILS_MARKER):
+        text = text.replace(marker, "")
+    return text.strip()
 
 
 def latest_attachment_ids(messages: List[UIMessage]) -> List[str]:
@@ -121,10 +127,6 @@ class StudioChatAdapter(VercelAIAdapter[studio_agent.StudioAgentDeps, str]):
         if not self.prompt_text:
             return []
         return [ModelRequest(parts=[UserPromptPart(content=self.prompt_text)])]
-
-
-def load_history(conversation: Dict[str, Any]) -> List[ModelMessage]:
-    return list(ModelMessagesTypeAdapter.validate_json(conversation.get("messages") or "[]"))
 
 
 def ensure_enabled() -> None:
@@ -181,9 +183,11 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             detail="发送太频繁，请稍后再试",
             headers={"Retry-After": str(retry_after)},
         )
-    model = studio_agent.with_reference_images(studio_agent.build_model(), current_user)
+    model = studio_agent.prepare_model(studio_agent.build_model(), current_user)
     reasoning_effort = effective_studio_agent_config().reasoning_effort
     if conversation_id in active_conversations:
+        if studio_director.is_working(conversation_id):
+            raise HTTPException(status_code=409, detail="AI 导演正在根据生成结果处理方案，请稍候再发消息")
         raise HTTPException(status_code=409, detail="上一条消息还在回复中，请稍候")
 
     if conversation is None:
@@ -258,6 +262,36 @@ def get_conversation(conversation_id: str, current_user: UserRecord = Depends(ge
     }
 
 
+@router.get("/conversations/{conversation_id}/activity")
+def get_conversation_activity(
+    conversation_id: str,
+    current_user: UserRecord = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Cheap check the sidebar polls while a plan is being followed up."""
+    ensure_enabled()
+    store = get_state_store()
+    conversation = store.get_studio_conversation(conversation_id)
+    if not conversation or conversation["userId"] != current_user.id:
+        # Not sent yet (a new conversation) or not this user's: nothing to follow.
+        return {"exists": False, "messageCount": 0, "updatedAt": None, "directorWorking": False, "following": False}
+    following = any(
+        studio_actions.autopilot_enabled(action["payload"])
+        for action in store.list_studio_actions(
+            user_id=current_user.id,
+            kind=studio_actions.KIND_PLAN,
+            statuses=[studio_actions.STATUS_RUNNING],
+            conversation_id=conversation_id,
+        )
+    )
+    return {
+        "exists": True,
+        "messageCount": conversation["messageCount"],
+        "updatedAt": conversation["updatedAt"],
+        "directorWorking": studio_director.is_working(conversation_id),
+        "following": following,
+    }
+
+
 @router.delete("/conversations/{conversation_id}")
 def delete_conversation(conversation_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, bool]:
     ensure_enabled()
@@ -293,6 +327,21 @@ async def approve_action(action_id: str, current_user: UserRecord = Depends(get_
     ensure_enabled()
     check_action_rate(current_user)
     return await studio_actions.approve(action_id, current_user)
+
+
+class AutopilotUpdate(BaseModel):
+    enabled: bool
+
+
+@router.post("/actions/{action_id}/autopilot")
+async def update_action_autopilot(
+    action_id: str,
+    payload: AutopilotUpdate,
+    current_user: UserRecord = Depends(get_current_user),
+) -> Dict[str, Any]:
+    ensure_enabled()
+    check_action_rate(current_user)
+    return await studio_actions.set_autopilot(action_id, current_user, payload.enabled)
 
 
 @router.post("/actions/{action_id}/dismiss")

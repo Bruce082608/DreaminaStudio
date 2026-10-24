@@ -631,3 +631,224 @@ body.agent-panel-resizing * {
   cursor: not-allowed;
   opacity: 0.5;
 }
+
+/* Follow-up: system notices, retries and the auto-follow switch */
+
+.studio-agent-panel .agent-notice {
+  display: flex;
+  gap: 0.5rem;
+  align-self: stretch;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px dashed var(--studio-line-strong);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface-soft);
+  color: var(--studio-muted);
+  font-size: 0.72rem;
+  line-height: 1.55;
+}
+
+.studio-agent-panel .agent-notice > div {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.studio-agent-panel .agent-notice strong {
+  color: var(--studio-ink);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.studio-agent-panel .agent-notice p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.studio-agent-panel .agent-notice-icon {
+  display: inline-flex;
+  flex: none;
+  margin-top: 0.15rem;
+  color: var(--studio-faint);
+}
+
+.studio-agent-panel .agent-director-working {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.studio-agent-panel .agent-director-working small {
+  color: var(--studio-muted);
+  font-size: 0.72rem;
+}
+
+.studio-agent-panel .agent-plan-attempt {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--studio-surface-soft);
+  color: var(--studio-muted);
+  font-size: 0.65rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.studio-agent-panel .agent-plan-retry-reason {
+  margin: 0;
+  color: var(--studio-muted);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.studio-agent-panel .agent-plan-history {
+  min-width: 0;
+  color: var(--studio-muted);
+  font-size: 0.6875rem;
+}
+
+.studio-agent-panel .agent-plan-history summary {
+  cursor: pointer;
+  color: var(--studio-faint);
+}
+
+.studio-agent-panel .agent-plan-history ol {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.35rem 0 0;
+  padding: 0 0 0 0.6rem;
+  border-left: 2px solid var(--studio-line);
+  list-style: none;
+}
+
+.studio-agent-panel .agent-plan-history li {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.studio-agent-panel .agent-plan-history strong {
+  color: var(--studio-ink);
+  font-weight: 600;
+}
+
+.studio-agent-panel .agent-plan-history small {
+  color: var(--studio-danger);
+  overflow-wrap: anywhere;
+}
+
+.studio-agent-panel .agent-plan-history p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.studio-agent-panel .agent-follow-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  color: var(--studio-muted);
+  font-size: 0.72rem;
+  line-height: 1.55;
+  cursor: pointer;
+}
+
+.studio-agent-panel .agent-follow-toggle input {
+  flex: none;
+  margin: 0.2rem 0 0;
+  accent-color: var(--studio-ink);
+}
+
+.studio-agent-panel .agent-follow-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--studio-muted);
+  font-size: 0.72rem;
+  line-height: 1.55;
+}
+
+.studio-agent-panel .agent-follow-state svg {
+  flex: none;
+}
+
+.studio-agent-panel .agent-follow-state.on svg {
+  color: var(--studio-ink);
+}
+
+.studio-agent-panel .agent-follow-state span {
+  flex: 1;
+  min-width: 10rem;
+}
+
+.studio-agent-panel .agent-follow-state button {
+  flex: none;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  color: var(--studio-muted);
+  font-size: 0.6875rem;
+  cursor: pointer;
+}
+
+.studio-agent-panel .agent-follow-state button:hover:not(:disabled) {
+  border-color: var(--studio-line-hover);
+  color: var(--studio-ink);
+}
+
+.studio-agent-panel .agent-tool-step.retry .agent-tool-label small {
+  color: var(--studio-muted);
+}
+
+/* ---------- message box height handle (top edge of the composer) ---------- */
+
+.studio-agent-panel .agent-composer {
+  position: relative;
+}
+
+.studio-agent-panel .agent-composer-resize {
+  position: absolute;
+  top: -6px;
+  right: 1rem;
+  left: 1rem;
+  z-index: 2;
+  height: 12px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.studio-agent-panel .agent-composer-resize::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--studio-line-strong);
+  opacity: 0;
+  transform: translateX(-50%);
+  transition: opacity 120ms ease;
+}
+
+.studio-agent-panel .agent-composer:hover .agent-composer-resize::after,
+.studio-agent-panel .agent-composer-resize:focus-visible::after,
+body.agent-composer-resizing .studio-agent-panel .agent-composer-resize::after {
+  opacity: 1;
+}
+
+.studio-agent-panel .agent-composer-resize:focus-visible {
+  outline: none;
+}
+
+body.agent-composer-resizing,
+body.agent-composer-resizing * {
+  cursor: row-resize !important;
+  user-select: none !important;
+}

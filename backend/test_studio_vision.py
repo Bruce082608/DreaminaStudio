@@ -96,8 +96,10 @@ class ReferenceImageTest(VisionTestBase, unittest.TestCase):
     def test_image_input_can_be_switched_off(self):
         model = ScriptedModel([]).model()
         with patch.object(app_config, "STUDIO_AGENT_IMAGE_INPUT", False):
-            self.assertIs(studio_agent.with_reference_images(model, self.alice), model)
-        self.assertIsInstance(studio_agent.with_reference_images(model, self.alice), studio_agent.ReferenceImageModel)
+            self.assertFalse(studio_agent.prepare_model(model, self.alice).images)
+        prepared = studio_agent.prepare_model(model, self.alice)
+        self.assertIsInstance(prepared, studio_agent.DirectorModel)
+        self.assertTrue(prepared.images)
 
 
 class ChatImageApiTest(VisionTestBase, unittest.TestCase):
@@ -222,7 +224,7 @@ class DeepSeekImageRequestTest(VisionTestBase, unittest.IsolatedAsyncioTestCase)
                 patch.object(studio_agent, "AsyncOpenAI", mocked_client):
             result = await studio_agent.studio_agent.run(
                 f"这是什么？\n\n{marker('ref-http-1', name='猫.png')}",
-                model=studio_agent.with_reference_images(studio_agent.build_model(), self.alice),
+                model=studio_agent.prepare_model(studio_agent.build_model(), self.alice),
                 deps=studio_agent.StudioAgentDeps(user=self.alice),
             )
 

@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
   ArrowUp,
+  BellRing,
   Bot,
   Brain,
   Check,
@@ -18,6 +19,7 @@ import {
   MessageSquarePlus,
   PanelRightClose,
   Paperclip,
+  RotateCcw,
   Square,
   Trash2,
   WandSparkles,
@@ -25,7 +27,7 @@ import {
 import { API_BASE_URL, apiRequest, apiRequestPolicies } from '../utils/api';
 import StudioAgentActionCard from './StudioAgentActionCard';
 import { ReferenceTile } from './StudioAgentMedia';
-import { ATTACHMENT_ACCEPT, mediaKindOfFile, splitAttachments } from '../utils/studioAgentAttachments';
+import { ATTACHMENT_ACCEPT, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
 import '../styles/studio-agent.css';
 import '../styles/studio-agent-actions.css';
 
@@ -37,6 +39,8 @@ const WIDTH_STORAGE_KEY = 'dreamina_studio_agent_width';
 const DEFAULT_PANEL_WIDTH = 376;
 const MIN_PANEL_WIDTH = 320;
 const KEYBOARD_RESIZE_STEP = 24;
+// While a plan is being followed up, check for the director's new messages this often.
+const ACTIVITY_POLL_MS = 4000;
 // Must match the docked breakpoint in studio-agent.css / WorkspacePage.
 const DOCKED_QUERY = '(min-width: 1180px)';
 
@@ -131,6 +135,84 @@ function PanelResizeHandle({ panelRef, width, apply, commit }) {
   );
 }
 
+const COMPOSER_HEIGHT_STORAGE_KEY = 'dreamina_studio_agent_composer_height';
+const MIN_COMPOSER_HEIGHT = 58;
+const COMPOSER_KEYBOARD_STEP = 24;
+
+function maxComposerHeight(textarea) {
+  const panelHeight = textarea?.closest('.studio-agent-panel')?.clientHeight || window.innerHeight;
+  return Math.max(MIN_COMPOSER_HEIGHT, Math.round(panelHeight * 0.55));
+}
+
+function clampComposerHeight(height, textarea) {
+  return Math.round(Math.min(Math.max(height, MIN_COMPOSER_HEIGHT), maxComposerHeight(textarea)));
+}
+
+function readComposerHeight() {
+  const stored = Number(readStored(COMPOSER_HEIGHT_STORAGE_KEY));
+  return Number.isFinite(stored) && stored >= MIN_COMPOSER_HEIGHT ? stored : null;
+}
+
+/** Drag strip on the top edge of the message box: dragging up makes the box taller. */
+function ComposerResizeHandle({ textareaRef, height, onChange }) {
+  const dragRef = useRef(null);
+
+  function stopDrag(event) {
+    if (!dragRef.current) return;
+    const { latest } = dragRef.current;
+    dragRef.current = null;
+    document.body.classList.remove('agent-composer-resizing');
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (latest) writeStored(COMPOSER_HEIGHT_STORAGE_KEY, String(latest));
+  }
+
+  function commit(next) {
+    onChange(next);
+    writeStored(COMPOSER_HEIGHT_STORAGE_KEY, next == null ? null : String(next));
+  }
+
+  return (
+    <div
+      className="agent-composer-resize"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="拖动调整输入框高度"
+      aria-valuemin={MIN_COMPOSER_HEIGHT}
+      aria-valuenow={height ?? undefined}
+      title="上下拖动调整输入框高度，双击恢复默认"
+      tabIndex={0}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        dragRef.current = {
+          startY: event.clientY,
+          startHeight: textareaRef.current?.offsetHeight ?? MIN_COMPOSER_HEIGHT,
+          latest: null,
+        };
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        document.body.classList.add('agent-composer-resizing');
+      }}
+      onPointerMove={(event) => {
+        const drag = dragRef.current;
+        if (!drag) return;
+        drag.latest = clampComposerHeight(drag.startHeight + drag.startY - event.clientY, textareaRef.current);
+        onChange(drag.latest);
+      }}
+      onPointerUp={stopDrag}
+      onPointerCancel={stopDrag}
+      onDoubleClick={() => commit(null)}
+      onKeyDown={(event) => {
+        const delta = { ArrowUp: COMPOSER_KEYBOARD_STEP, ArrowDown: -COMPOSER_KEYBOARD_STEP }[event.key];
+        if (delta) {
+          event.preventDefault();
+          const textarea = textareaRef.current;
+          commit(clampComposerHeight((textarea?.offsetHeight ?? MIN_COMPOSER_HEIGHT) + delta, textarea));
+        }
+      }}
+    />
+  );
+}
+
 const TOOL_LABELS = {
   get_studio_options: '查询任务类型与定价',
   get_my_balance: '查询积分余额',
@@ -141,6 +223,8 @@ const TOOL_LABELS = {
   get_billing_records: '查询积分流水',
   propose_production_plan: '制作方案',
   get_action_status: '查询方案进度',
+  list_conversation_plans: '查询本对话的方案',
+  retry_shot: '重新提交镜头',
   propose_cancel_runs: '准备取消任务',
   propose_delete_runs: '准备删除记录',
 };
@@ -222,7 +306,13 @@ function toolNameOf(part) {
 // rebuilding them on every workspace render would remount each prompt block.
 const PromptFillContext = createContext({ canFill: false, onFill: () => false });
 // What action cards need from the workspace, also passed by context for the same reason.
-const ActionCardContext = createContext({ token: '', canOpenShot: false, onOpenShot: () => {}, onCreditsChanged: () => {} });
+const ActionCardContext = createContext({
+  token: '',
+  canOpenShot: false,
+  onOpenShot: () => {},
+  onCreditsChanged: () => {},
+  onPlanChanged: () => {},
+});
 
 function PromptBlock({ children }) {
   const { canFill, onFill } = useContext(PromptFillContext);
@@ -336,6 +426,23 @@ function ToolStep({ part, onOpenRun }) {
     ? `${output.error}（${output.shotErrors.map((item) => `镜头 ${item.shot}：${item.error}`).join('；')}）`
     : output?.error || part.errorText || '未完成';
 
+  if (name === 'retry_shot') {
+    const number = output?.shot || part.input?.shot_number;
+    return (
+      <div className={`agent-tool-step retry ${failed ? 'failed' : ''}`}>
+        <span className="agent-tool-label">
+          {running ? <Loader2 className="spin" size={12} /> : null}
+          {!running && !failed ? <RotateCcw size={12} /> : null}
+          {failed ? <AlertTriangle size={12} /> : null}
+          {number ? `重新提交镜头 ${number}` : label}
+          {!failed && output?.attempt ? `（第 ${output.attempt} 次）` : null}
+          {failed ? <small>{errorText}</small> : null}
+          {!failed && part.input?.reason ? <small>{part.input.reason}</small> : null}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div className={`agent-tool-step ${failed ? 'failed' : ''} ${showCard ? 'with-card' : ''}`}>
       {showCard ? null : (
@@ -356,8 +463,23 @@ function ToolStep({ part, onOpenRun }) {
           onOpenShot={actions.onOpenShot}
           onOpenRun={onOpenRun}
           onCreditsChanged={actions.onCreditsChanged}
+          onPlanChanged={actions.onPlanChanged}
         />
       ) : null}
+    </div>
+  );
+}
+
+function NoticeMessage({ notice }) {
+  return (
+    <div className="agent-notice" role="status">
+      <span className="agent-notice-icon"><BellRing size={12} /></span>
+      <div>
+        <strong>{notice.title}</strong>
+        {notice.lines.map((line, index) => (
+          <p key={`${index}-${line}`}>{line.replace(/^-\s*/, '')}</p>
+        ))}
+      </div>
     </div>
   );
 }
@@ -379,6 +501,8 @@ function ReasoningBlock({ part }) {
 function UserMessage({ message }) {
   const { token } = useContext(ActionCardContext);
   const raw = message.parts.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
+  const notice = parseNotice(raw);
+  if (notice) return <NoticeMessage notice={notice} />;
   const parsed = splitAttachments(raw);
   const references = parsed.references.length ? parsed.references : (message.metadata?.references || []);
   return (
@@ -419,6 +543,7 @@ let attachmentSequence = 0;
 function ChatPane({
   conversationId,
   initialMessages,
+  initialUpdatedAt,
   token,
   canFillPrompt,
   onFillPrompt,
@@ -431,6 +556,8 @@ function ChatPane({
   const [attachments, setAttachments] = useState([]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
+  const [composerHeight, setComposerHeight] = useState(readComposerHeight);
+  const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
   const attachmentsRef = useRef(attachments);
   useEffect(() => {
@@ -450,22 +577,75 @@ function ChatPane({
     }),
   }), [token]);
 
-  const { messages, sendMessage, status, stop, error, clearError } = useChat({
+  // What the server had when these messages were loaded; a newer stamp means the
+  // AI 导演 wrote something on its own (following up on a plan) and we reload.
+  const serverStampRef = useRef(initialUpdatedAt ?? null);
+  const busyRef = useRef(false);
+  const [activity, setActivity] = useState(null);
+  const checkActivityRef = useRef(() => {});
+
+  const { messages, sendMessage, setMessages, status, stop, error, clearError } = useChat({
     id: conversationId,
     messages: initialMessages,
     transport,
-    onFinish: onFinished,
+    onFinish: () => {
+      onFinished?.();
+      // Our own reply is already on screen; only adopt the server's new stamp.
+      checkActivityRef.current({ adopt: true });
+    },
   });
+
+  const busy = status === 'submitted' || status === 'streaming';
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
+  const checkActivity = useCallback(async ({ adopt = false } = {}) => {
+    const path = `/studio-agent/conversations/${encodeURIComponent(conversationId)}`;
+    try {
+      const latest = await apiRequest(`${path}/activity`, { authToken: token });
+      setActivity(latest);
+      if (!latest.exists || latest.updatedAt === serverStampRef.current) return;
+      if (adopt) {
+        serverStampRef.current = latest.updatedAt;
+        return;
+      }
+      if (busyRef.current || latest.directorWorking) return;
+      const data = await apiRequest(path, { authToken: token });
+      if (busyRef.current) return;
+      serverStampRef.current = data.updatedAt;
+      setMessages(data.messages || []);
+    } catch {
+      // Keep what is on screen; the next check tries again.
+    }
+  }, [conversationId, token, setMessages]);
+  useEffect(() => {
+    checkActivityRef.current = checkActivity;
+  }, [checkActivity]);
+
+  // Look once when the conversation opens (a plan may have moved on meanwhile),
+  // then keep looking while a plan is being followed up.
+  useEffect(() => {
+    const timer = window.setTimeout(() => checkActivity(), 0);
+    return () => window.clearTimeout(timer);
+  }, [checkActivity]);
+  const following = Boolean(activity?.following || activity?.directorWorking);
+  useEffect(() => {
+    if (!following) return undefined;
+    const timer = window.setInterval(() => checkActivity(), ACTIVITY_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [following, checkActivity]);
+  const directorWorking = Boolean(activity?.directorWorking) && !busy;
 
   const promptFill = useMemo(
     () => ({ canFill: canFillPrompt, onFill: onFillPrompt }),
     [canFillPrompt, onFillPrompt],
   );
+  const onPlanChanged = useCallback(() => checkActivity({ adopt: true }), [checkActivity]);
   const actionCards = useMemo(
-    () => ({ token, canOpenShot: canFillPrompt, onOpenShot, onCreditsChanged }),
-    [token, canFillPrompt, onOpenShot, onCreditsChanged],
+    () => ({ token, canOpenShot: canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged }),
+    [token, canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged],
   );
-  const busy = status === 'submitted' || status === 'streaming';
   const lastMessage = messages.at(-1);
   const waitingForFirstToken = status === 'submitted' || (status === 'streaming' && lastMessage?.role !== 'assistant');
 
@@ -558,7 +738,7 @@ function ChatPane({
 
   function submit(text) {
     const trimmed = text.trim();
-    if (busy || uploading || trimmed.length > MAX_MESSAGE_CHARS) return;
+    if (busy || uploading || directorWorking || trimmed.length > MAX_MESSAGE_CHARS) return;
     if (!trimmed && !readyAttachments.length) return;
     clearError();
     stickToBottomRef.current = true;
@@ -610,7 +790,7 @@ function ChatPane({
           <div className="agent-welcome">
             <span className="agent-welcome-icon"><Bot size={22} /></span>
             <strong>你好，我是 AI 导演</strong>
-            <p>告诉我你想拍什么，我会拆好分镜、写好提示词、算好积分，出一份制作方案。你确认后我直接帮你生成，结果会出现在左侧历史记录里。也可以上传参考图、视频或音频。</p>
+            <p>告诉我你想拍什么，我会拆好分镜、写好提示词、算好积分，出一份制作方案。你确认后我直接帮你生成，失败的镜头我会调整后自动重试，全部完成后在这里交付，结果也会出现在左侧历史记录里。也可以上传参考图、视频或音频。</p>
             <div className="agent-suggestions">
               {SUGGESTIONS.map((suggestion) => (
                 <button key={suggestion} type="button" onClick={() => submit(suggestion)}>{suggestion}</button>
@@ -628,6 +808,12 @@ function ChatPane({
         {waitingForFirstToken ? (
           <div className="agent-message assistant">
             <span className="agent-typing" aria-label="正在回复"><i /><i /><i /></span>
+          </div>
+        ) : null}
+        {directorWorking ? (
+          <div className="agent-message assistant agent-director-working" role="status">
+            <span className="agent-typing" aria-hidden="true"><i /><i /><i /></span>
+            <small>AI 导演正在根据生成结果处理…</small>
           </div>
         ) : null}
         {error ? (
@@ -655,6 +841,7 @@ function ChatPane({
         }}
         onDrop={handleDrop}
       >
+        <ComposerResizeHandle textareaRef={textareaRef} height={composerHeight} onChange={setComposerHeight} />
         {attachments.length ? (
           <div className="agent-composer-attachments">
             {attachments.map((item) => (
@@ -669,6 +856,8 @@ function ChatPane({
         ) : null}
         {attachError ? <p className="agent-attach-error" role="alert">{attachError}</p> : null}
         <textarea
+          ref={textareaRef}
+          style={composerHeight ? { height: composerHeight, maxHeight: 'none' } : undefined}
           aria-label="给 AI 导演发消息"
           placeholder="描述你想做的视频，可拖入或粘贴参考图、视频、音频"
           rows={3}
@@ -702,7 +891,7 @@ function ChatPane({
           <small className={overLimit ? 'over' : ''}>
             {input.length > MAX_MESSAGE_CHARS * 0.8
               ? `${input.length} / ${MAX_MESSAGE_CHARS}`
-              : uploading ? '素材上传中…' : 'AI 生成内容仅供参考'}
+              : uploading ? '素材上传中…' : directorWorking ? 'AI 导演处理完后就可以发送' : 'AI 生成内容仅供参考'}
           </small>
           {busy ? (
             <button className="agent-send stop" type="button" title="停止回复" aria-label="停止回复" onClick={stop}>
@@ -714,7 +903,7 @@ function ChatPane({
               type="submit"
               title="发送"
               aria-label="发送"
-              disabled={(!input.trim() && !readyAttachments.length) || overLimit || uploading}
+              disabled={(!input.trim() && !readyAttachments.length) || overLimit || uploading || directorWorking}
             >
               <ArrowUp size={16} />
             </button>
@@ -788,7 +977,7 @@ export default function StudioAgentSidebar({
       authToken: tokenRef.current,
     });
     writeStored(CONVERSATION_STORAGE_KEY, id);
-    setConversation({ id: data.id, messages: data.messages || [] });
+    setConversation({ id: data.id, messages: data.messages || [], updatedAt: data.updatedAt });
     setView('chat');
   }, []);
 
@@ -936,6 +1125,7 @@ export default function StudioAgentSidebar({
             key={conversation.id}
             conversationId={conversation.id}
             initialMessages={conversation.messages}
+            initialUpdatedAt={conversation.updatedAt}
             token={auth?.token}
             canFillPrompt={canFillPrompt}
             onFillPrompt={onFillPrompt}

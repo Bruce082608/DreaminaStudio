@@ -20,6 +20,21 @@ export function mediaKindOfFile(file) {
   return null;
 }
 
+// Must match NOTICE_MARKER / NOTICE_DETAILS_MARKER in backend/studio_actions.py.
+// Messages starting with the marker are written by the system to wake the AI
+// 导演 on new results; the part after the details marker is meant for the model.
+export const NOTICE_MARKER = '〔生成进度〕';
+export const NOTICE_DETAILS_MARKER = '〔处理要求〕';
+
+/** The readable lines of a system progress notice, or null for a normal message. */
+export function parseNotice(text) {
+  const raw = (text || '').trimStart();
+  if (!raw.startsWith(NOTICE_MARKER)) return null;
+  const [summary] = raw.slice(NOTICE_MARKER.length).split(NOTICE_DETAILS_MARKER);
+  const lines = summary.split('\n').map((line) => line.trim()).filter(Boolean);
+  return { title: lines[0] || '生成进度', lines: lines.slice(1) };
+}
+
 /** Split a stored user message into the typed text and its attachment lines. */
 export function splitAttachments(text) {
   const references = [];

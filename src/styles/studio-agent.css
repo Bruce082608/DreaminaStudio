@@ -676,7 +676,8 @@
   font: inherit;
   font-size: 0.84rem;
   line-height: 1.6;
-  resize: vertical;
+  /* Height is changed with the strip on the composer's top edge. */
+  resize: none;
 }
 
 .studio-agent-panel .agent-composer textarea:focus,

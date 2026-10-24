@@ -128,8 +128,11 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.stop_actions()
 
-    def propose(self, shots, conversation="conv-plan-1", user=None):
-        return studio_actions.propose_plan(user or self.alice, conversation, "咖啡广告", "三个镜头", shots)
+    def propose(self, shots, conversation="conv-plan-1", user=None, autopilot=False):
+        # Follow-up by the assistant is covered in test_studio_followup.
+        return studio_actions.propose_plan(
+            user or self.alice, conversation, "咖啡广告", "三个镜头", shots, autopilot=autopilot
+        )
 
     async def test_invalid_shots_are_reported_and_nothing_is_stored(self):
         self.add_reference("ref-bob", self.bob)
@@ -457,9 +460,13 @@ class ReasoningLevelTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
                 settings = studio_agent.model_settings_for(level)
                 self.assertEqual(settings["extra_body"], {"thinking": {"type": "enabled"}, "reasoning_effort": level})
                 self.assertNotIn("temperature", settings)
+        # No cap on the total: every request re-sends the conversation, so it
+        # grows with the square of the reply length. Output is capped instead.
+        for level in ("off", "high"):
+            self.assertIsNone(studio_agent.usage_limits_for(level).total_tokens_limit)
         self.assertGreater(
-            studio_agent.usage_limits_for("high").total_tokens_limit,
-            studio_agent.usage_limits_for("off").total_tokens_limit,
+            studio_agent.usage_limits_for("high").output_tokens_limit,
+            studio_agent.usage_limits_for("off").output_tokens_limit,
         )
 
     async def test_thinking_request_sends_effort_and_returns_reasoning_with_tool_calls(self):

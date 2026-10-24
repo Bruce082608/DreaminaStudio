@@ -10,12 +10,21 @@ A generation plan submits its shots through ``video_service.create_run``, so
 quotas, pricing and charging are exactly the same as the workspace. Shots are
 submitted while the user is under the active-run limit; a background loop
 submits the rest as earlier shots finish and resumes plans after a restart.
+
+With auto-follow on (the default), the plan also queues events for the
+assistant: a shot whose run failed, and finally "all shots succeeded". The
+director (``studio_director``) wakes the assistant on those events; it can
+resubmit a failed shot with a new prompt through ``retry_shot``, at most
+MAX_AUTO_RETRIES times per shot and never above the price the user approved.
+Failed runs are refunded, so a retry spends no more than the approved plan.
 """
 
 import asyncio
 import logging
+import re
 import secrets
-from typing import Any, Dict, List, Optional, Sequence
+import time
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -70,11 +79,33 @@ STATUS_SUPERSEDED = "superseded"
 
 MAX_PLAN_SHOTS = 10
 MAX_RUNS_PER_ACTION = 20
+MAX_AUTO_RETRIES = 3
+MAX_SHOT_HISTORY = 8
 ACTIVE_RUN_STATUSES = set(video_service.ACTIVE_RUN_STATUSES)
 FINAL_RUN_STATUSES = {"completed", "failed", "cancelled"}
+RUN_OUTCOMES = {"completed": "succeeded", "failed": "failed", "cancelled": "cancelled"}
 DISPATCH_INTERVAL_SECONDS = 10.0
 
-_dispatch_locks: Dict[str, asyncio.Lock] = {}
+# Messages the system writes into the conversation for the assistant start
+# with this; the sidebar shows them as notices, up to the details marker.
+NOTICE_MARKER = "〔生成进度〕"  # 〔生成进度〕
+NOTICE_DETAILS_MARKER = "〔处理要求〕"  # 〔处理要求〕
+
+EVENT_SHOT_FAILED = "shot_failed"
+EVENT_ALL_SUCCEEDED = "all_succeeded"
+
+# One lock per plan guards every read-modify-write of its payload.
+_plan_locks: Dict[str, asyncio.Lock] = {}
+# Plans whose events the assistant is handling right now (single process).
+director_busy: set[str] = set()
+
+
+def plan_lock(action_id: str) -> asyncio.Lock:
+    return _plan_locks.setdefault(action_id, asyncio.Lock())
+
+
+def autopilot_enabled(payload: Dict[str, Any]) -> bool:
+    return bool((payload.get("autopilot") or {}).get("enabled"))
 
 
 class PlanShotInput(BaseModel):
@@ -154,6 +185,13 @@ def cross_shot_reference(prompt: str) -> Optional[str]:
         if phrase in compact:
             return phrase
     return None
+
+
+def cross_shot_error(phrase: str) -> str:
+    return (
+        f"提示词里有「{phrase}」，引用了其他镜头。每个镜头单独生成、看不到其他镜头，"
+        "请把人物外观、服装、场景、光线等完整写进这个镜头的提示词，不要依赖其他镜头"
+    )
 
 
 def _new_action_id() -> str:
@@ -239,6 +277,8 @@ def propose_plan(
     title: str,
     summary: str,
     shots: List[PlanShotInput],
+    *,
+    autopilot: bool = True,
 ) -> Dict[str, Any]:
     """Validate and price a plan; store it as pending. Errors come back per shot."""
     if not shots:
@@ -251,13 +291,7 @@ def propose_plan(
     for index, shot in enumerate(shots):
         phrase = cross_shot_reference(shot.prompt)
         if phrase:
-            shot_errors.append({
-                "shot": index + 1,
-                "error": (
-                    f"提示词里有「{phrase}」，引用了其他镜头。每个镜头单独生成、看不到其他镜头，"
-                    "请把人物外观、服装、场景、光线等完整写进这个镜头的提示词，不要依赖其他镜头"
-                ),
-            })
+            shot_errors.append({"shot": index + 1, "error": cross_shot_error(phrase)})
             continue
         try:
             payload = build_shot_payload(shot)
@@ -271,9 +305,13 @@ def propose_plan(
                 "title": shot.title.strip() or f"镜头 {index + 1}",
                 "request": jsonable_encoder(payload),
                 "credits": credits,
+                # The most a retry of this shot may cost without asking again.
+                "approvedCredits": credits,
                 "status": "waiting",
                 "runId": None,
                 "error": None,
+                "attempt": 0,
+                "autoRetries": 0,
             }
         )
     if shot_errors:
@@ -302,6 +340,8 @@ def propose_plan(
             "summary": summary.strip()[:2000],
             "shots": stored_shots,
             "totalCredits": sum(shot["credits"] for shot in stored_shots),
+            "autopilot": {"enabled": bool(autopilot)},
+            "events": [],
         },
     )
     return action_view(action, user)
@@ -372,27 +412,33 @@ async def approve(action_id: str, user: UserRecord) -> Dict[str, Any]:
         if action["status"] not in {STATUS_PENDING, STATUS_PARTIAL}:
             raise HTTPException(status_code=409, detail=_closed_message(action["status"]))
         assert_task_submission_allowed(user)
-        payload = action["payload"]
-        remaining = sum(
-            shot["credits"] for shot in payload["shots"] if not shot.get("runId")
-        )
-        balance = video_service.get_balance(user)
-        if balance < remaining:
-            raise HTTPException(
-                status_code=402,
-                detail=f"积分不足，这个方案还需要 {remaining} 积分，当前余额 {balance} 积分",
-            )
-        # Continuing a paused plan retries the shots that failed before they got a run.
-        for shot in payload["shots"]:
-            if not shot.get("runId") and shot["status"] == "failed":
-                shot.update(status="waiting", error=None)
-        if not store.update_studio_action(
-            action_id,
-            status=STATUS_RUNNING,
-            payload={**payload, "pauseReason": None},
-            expected_statuses=[action["status"]],
-        ):
-            raise HTTPException(status_code=409, detail="这个方案的状态刚刚变化了，请刷新后再试")
+        async with plan_lock(action_id):
+            action = get_owned_action(action_id, user)
+            if action["status"] not in {STATUS_PENDING, STATUS_PARTIAL}:
+                raise HTTPException(status_code=409, detail=_closed_message(action["status"]))
+            payload = action["payload"]
+            to_submit = [shot for shot in payload["shots"] if _needs_submission(shot)]
+            remaining = sum(shot["credits"] for shot in to_submit)
+            balance = video_service.get_balance(user)
+            if balance < remaining:
+                raise HTTPException(
+                    status_code=402,
+                    detail=f"积分不足，这个方案还需要 {remaining} 积分，当前余额 {balance} 积分",
+                )
+            # Continuing a paused plan resubmits every shot that has no result yet.
+            for shot in to_submit:
+                if shot.get("runId"):
+                    _start_new_attempt(shot, reason="用户点击「继续生成」")
+                else:
+                    shot.update(status="waiting", error=None)
+            payload["pauseReason"] = None
+            if not store.update_studio_action(
+                action_id,
+                status=STATUS_RUNNING,
+                payload=payload,
+                expected_statuses=[action["status"]],
+            ):
+                raise HTTPException(status_code=409, detail="这个方案的状态刚刚变化了，请刷新后再试")
         await dispatch_plan(action_id)
     elif action["kind"] in {KIND_CANCEL, KIND_DELETE}:
         if action["status"] != STATUS_PENDING:
@@ -473,10 +519,101 @@ def _is_retry_later(exc: HTTPException) -> bool:
     return exc.status_code == 429 and "同时处理中" in str(exc.detail)
 
 
+def _idempotency_key(action_id: str, shot: Dict[str, Any]) -> str:
+    # Same key for every submission of one attempt, so a restart never charges
+    # twice; a retry is a new attempt and gets its own key.
+    attempt = int(shot.get("attempt") or 0)
+    base = f"studio-plan:{action_id}:{shot['index']}"
+    return base if attempt == 0 else f"{base}:r{attempt}"
+
+
+def _needs_submission(shot: Dict[str, Any]) -> bool:
+    if shot.get("runId"):
+        return shot.get("outcome") in {"failed", "cancelled"}
+    return shot["status"] in {"waiting", "failed"}
+
+
+def _start_new_attempt(shot: Dict[str, Any], *, reason: str, request: Optional[Dict[str, Any]] = None) -> None:
+    """Archive the finished attempt and queue the shot again."""
+    history = shot.setdefault("history", [])
+    history.append({
+        "attempt": int(shot.get("attempt") or 0) + 1,
+        "prompt": shot["request"].get("idea", ""),
+        "runId": shot.get("runId"),
+        "outcome": shot.get("outcome"),
+        "error": shot.get("error"),
+        "reason": shot.get("retryReason"),
+    })
+    del history[:-MAX_SHOT_HISTORY]
+    if request is not None:
+        shot["request"] = request
+    shot["attempt"] = int(shot.get("attempt") or 0) + 1
+    shot.update(status="waiting", runId=None, outcome=None, error=None, settledRunId=None, retryReason=reason)
+
+
+def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
+    """Record each shot's run result once, queueing an event for the assistant on failure."""
+    follow_up = autopilot_enabled(payload)
+    events = payload.setdefault("events", [])
+    for shot in payload["shots"]:
+        run_id = shot.get("runId")
+        if not run_id:
+            continue
+        run = _owned_run(run_id, user)
+        if run is None:
+            outcome, error = "cancelled", "任务记录已被删除"
+        elif run.status in FINAL_RUN_STATUSES:
+            outcome = RUN_OUTCOMES[run.status]
+            error = (run.error or "生成失败") if outcome == "failed" else None
+        else:
+            continue
+        # A late result can still turn a failed run into a completed one.
+        shot["outcome"] = outcome
+        shot["error"] = error
+        if shot.get("settledRunId") == run_id:
+            continue
+        shot["settledRunId"] = run_id
+        if outcome == "failed" and follow_up:
+            events.append({
+                "id": secrets.token_hex(6),
+                "type": EVENT_SHOT_FAILED,
+                "shot": shot["index"],
+                "runId": run_id,
+                "attempt": int(shot.get("attempt") or 0),
+                "error": error,
+            })
+
+
+def _settle_status(action_id: str, payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
+    if pause_reason:
+        payload["pauseReason"] = pause_reason
+        return STATUS_PARTIAL
+    shots = payload["shots"]
+    if any(shot["status"] == "waiting" for shot in shots):
+        return STATUS_RUNNING
+    if any(shot.get("runId") and not shot.get("outcome") for shot in shots):
+        return STATUS_RUNNING
+    follow_up = autopilot_enabled(payload)
+    if follow_up and (payload.get("events") or action_id in director_busy):
+        # The assistant still has results to look at and may resubmit shots.
+        return STATUS_RUNNING
+    if all(shot.get("outcome") == "succeeded" for shot in shots):
+        if follow_up and not payload.get("delivered"):
+            if not payload.get("deliveryQueued"):
+                payload["deliveryQueued"] = True
+                payload.setdefault("events", []).append({"id": secrets.token_hex(6), "type": EVENT_ALL_SUCCEEDED})
+            return STATUS_RUNNING
+        return STATUS_COMPLETED
+    unfinished = [str(shot["index"] + 1) for shot in shots if shot.get("outcome") != "succeeded"]
+    payload["pauseReason"] = (
+        f"镜头 {'、'.join(unfinished)} 没有生成成功，可以点「继续生成」重新生成这些镜头"
+    )
+    return STATUS_PARTIAL
+
+
 async def dispatch_plan(action_id: str) -> None:
-    """Submit waiting shots while the user has room, then settle the plan status."""
-    lock = _dispatch_locks.setdefault(action_id, asyncio.Lock())
-    async with lock:
+    """Submit waiting shots while the user has room, note finished runs, settle the status."""
+    async with plan_lock(action_id):
         store = get_state_store()
         action = store.get_studio_action(action_id)
         if not action or action["kind"] != KIND_PLAN or action["status"] != STATUS_RUNNING:
@@ -499,8 +636,7 @@ async def dispatch_plan(action_id: str) -> None:
                 run = await video_service.create_run(
                     AgentCreatePayload(**shot["request"]),
                     user,
-                    # Same key on every attempt, so a retry or restart never charges twice.
-                    idempotency_key=f"studio-plan:{action_id}:{shot['index']}",
+                    idempotency_key=_idempotency_key(action_id, shot),
                 )
             except HTTPException as exc:
                 if _is_retry_later(exc):
@@ -521,17 +657,9 @@ async def dispatch_plan(action_id: str) -> None:
             # Save after every submission so a crash mid-loop never loses a run id.
             store.update_studio_action(action_id, payload=payload)
 
-        status = STATUS_RUNNING
-        if pause_reason:
-            status = STATUS_PARTIAL
-            payload["pauseReason"] = pause_reason
-        elif not any(shot["status"] == "waiting" for shot in shots):
-            runs = [_owned_run(shot["runId"], user) for shot in shots if shot.get("runId")]
-            if all(run is None or run.status in FINAL_RUN_STATUSES for run in runs):
-                status = STATUS_COMPLETED
+        _note_finished_runs(payload, user)
+        status = _settle_status(action_id, payload, pause_reason)
         store.update_studio_action(action_id, status=status, payload=payload)
-    if status != STATUS_RUNNING:
-        _dispatch_locks.pop(action_id, None)
 
 
 async def dispatch_running_plans() -> None:
@@ -547,6 +675,322 @@ async def plan_dispatch_worker() -> None:
     while True:
         await asyncio.sleep(DISPATCH_INTERVAL_SECONDS)
         await dispatch_running_plans()
+
+
+# ------------------------------------------------------------------
+# Follow-up: retries by the assistant, the user's auto-follow switch
+# ------------------------------------------------------------------
+
+def _shot_state(shot: Dict[str, Any]) -> str:
+    if shot.get("outcome"):
+        return shot["outcome"]
+    if shot.get("runId"):
+        return "generating"
+    return "submit_failed" if shot["status"] == "failed" else "waiting"
+
+
+async def retry_shot(
+    user: UserRecord,
+    conversation_id: str,
+    action_id: str,
+    shot_number: int,
+    *,
+    prompt: str,
+    reason: str,
+    model: str = "",
+    resolution: str = "",
+    duration: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Resubmit a failed shot of an approved plan with a new prompt (the assistant's tool)."""
+    store = get_state_store()
+    action = store.get_studio_action(action_id)
+    if not action or action["userId"] != user.id or action["kind"] != KIND_PLAN:
+        return {"error": "找不到这个方案"}
+    if conversation_id and action["conversationId"] != conversation_id:
+        return {"error": "这个方案不属于当前对话"}
+    prompt = (prompt or "").strip()
+    if not prompt:
+        return {"error": "提示词不能为空"}
+    phrase = cross_shot_reference(prompt)
+    if phrase:
+        return {"error": cross_shot_error(phrase)}
+
+    async with plan_lock(action_id):
+        action = store.get_studio_action(action_id)
+        if action["status"] not in {STATUS_RUNNING, STATUS_PARTIAL}:
+            return {"error": "这个方案当前不在生成中，不能重试"}
+        payload = action["payload"]
+        if not autopilot_enabled(payload):
+            return {"error": "用户关闭了自动跟进，不能自动重试；请告诉用户可以在方案卡片上点「继续生成」"}
+        shots = payload["shots"]
+        if not 1 <= int(shot_number) <= len(shots):
+            return {"error": f"镜头序号应在 1 到 {len(shots)} 之间"}
+        shot = shots[int(shot_number) - 1]
+        state = _shot_state(shot)
+        if state != "failed":
+            return {"error": {
+                "succeeded": "这个镜头已经生成成功，不需要重试",
+                "cancelled": "这个镜头的任务已被取消或删除，不能自动重试",
+            }.get(state, "这个镜头正在生成或等待提交，不需要重试")}
+        if int(shot.get("autoRetries") or 0) >= MAX_AUTO_RETRIES:
+            return {"error": (
+                f"这个镜头已经自动重试了 {MAX_AUTO_RETRIES} 次，不能再自动重试。"
+                "请告诉用户失败原因，用户可以在方案卡片上点「继续生成」手动重试"
+            )}
+        request = dict(shot["request"])
+        request["idea"] = prompt
+        if model.strip():
+            request["jimengModel"] = model.strip()
+        if resolution.strip():
+            request["resolution"] = resolution.strip()
+        if duration:
+            request["duration"] = int(duration)
+        try:
+            new_payload = AgentCreatePayload(**request)
+            credits = price_shot(new_payload, user)
+        except ValidationError as exc:
+            first = exc.errors()[0] if exc.errors() else {}
+            field = ".".join(str(part) for part in first.get("loc", ()))
+            return {"error": f"参数 {field} 无效：{first.get('msg', '')}"}
+        except HTTPException as exc:
+            return {"error": str(exc.detail)}
+        approved = int(shot.get("approvedCredits") or shot["credits"])
+        if credits > approved:
+            return {"error": (
+                f"新设置需要 {credits} 积分，超过用户确认的 {approved} 积分，不能自动重试；"
+                "请换回原来的模型、时长或分辨率"
+            )}
+        _start_new_attempt(shot, request=jsonable_encoder(new_payload), reason=(reason or "").strip()[:200] or "AI 导演调整后重试")
+        shot["approvedCredits"] = approved
+        shot["credits"] = credits
+        shot["autoRetries"] = int(shot.get("autoRetries") or 0) + 1
+        payload["pauseReason"] = None
+        store.update_studio_action(action_id, status=STATUS_RUNNING, payload=payload)
+        result = {
+            "ok": True,
+            "shot": int(shot_number),
+            "attempt": shot["attempt"] + 1,
+            "credits": credits,
+            "autoRetriesLeft": MAX_AUTO_RETRIES - shot["autoRetries"],
+            "message": "已重新提交，生成结果出来后系统会再通知你",
+        }
+    await dispatch_plan(action_id)
+    return result
+
+
+async def set_autopilot(action_id: str, user: UserRecord, enabled: bool) -> Dict[str, Any]:
+    """The user's switch for automatic follow-up on a plan."""
+    action = get_owned_action(action_id, user)
+    if action["kind"] != KIND_PLAN:
+        raise HTTPException(status_code=400, detail="只有制作方案可以设置自动跟进")
+    async with plan_lock(action_id):
+        action = get_owned_action(action_id, user)
+        if action["status"] not in {STATUS_PENDING, STATUS_RUNNING, STATUS_PARTIAL}:
+            raise HTTPException(status_code=409, detail=_closed_message(action["status"]))
+        payload = action["payload"]
+        payload["autopilot"] = {"enabled": bool(enabled)}
+        if not enabled:
+            payload["events"] = []
+        get_state_store().update_studio_action(action_id, payload=payload)
+    if action["status"] == STATUS_RUNNING:
+        await dispatch_plan(action_id)
+    return action_view(get_owned_action(action_id, user), user)
+
+
+def plans_waiting_for_director() -> List[Dict[str, Any]]:
+    return [
+        action
+        for action in get_state_store().list_studio_actions(kind=KIND_PLAN, statuses=[STATUS_RUNNING])
+        if action["payload"].get("events")
+    ]
+
+
+async def finish_events(action_id: str, event_ids: Sequence[str]) -> None:
+    """Remove events the assistant has handled (or that can no longer be handled)."""
+    handled = set(event_ids)
+    async with plan_lock(action_id):
+        store = get_state_store()
+        action = store.get_studio_action(action_id)
+        if not action:
+            return
+        payload = action["payload"]
+        events = payload.get("events") or []
+        if any(event["id"] in handled and event["type"] == EVENT_ALL_SUCCEEDED for event in events):
+            payload["delivered"] = True
+        payload["events"] = [event for event in events if event["id"] not in handled]
+        payload.pop("directorFailures", None)
+        payload.pop("directorRetryAt", None)
+        store.update_studio_action(action_id, payload=payload)
+
+
+async def drop_events(action_id: str, *, stop_following: bool = False) -> None:
+    """Give up on the queued events, e.g. when the assistant is switched off."""
+    async with plan_lock(action_id):
+        action = get_state_store().get_studio_action(action_id)
+        event_ids = [event["id"] for event in (action or {}).get("payload", {}).get("events") or []]
+    await finish_events(action_id, event_ids)
+    if stop_following:
+        async with plan_lock(action_id):
+            store = get_state_store()
+            action = store.get_studio_action(action_id)
+            if action:
+                payload = action["payload"]
+                payload["autopilot"] = {"enabled": False}
+                store.update_studio_action(action_id, payload=payload)
+
+
+async def record_director_failure(action_id: str) -> int:
+    """Count a failed follow-up attempt and back off before the next one."""
+    async with plan_lock(action_id):
+        store = get_state_store()
+        action = store.get_studio_action(action_id)
+        if not action:
+            return 0
+        payload = action["payload"]
+        failures = int(payload.get("directorFailures") or 0) + 1
+        payload["directorFailures"] = failures
+        payload["directorRetryAt"] = time.time() + 30 * failures
+        store.update_studio_action(action_id, payload=payload)
+        return failures
+
+
+_FAIL_REASON = re.compile(r'"fail_reason"\s*:\s*"([^"]+)"', re.IGNORECASE)
+
+
+def readable_error(error: Optional[str]) -> str:
+    message = (error or "").strip() or "生成失败，没有返回原因"
+    match = _FAIL_REASON.search(message)
+    if match:
+        message = f"{match.group(1)}（{message[:120]}）"
+    return message[:400]
+
+
+def classify_failure(error: Optional[str]) -> Tuple[str, str]:
+    """A short cause and what the assistant should do about it."""
+    message = error or ""
+    lowered = message.lower()
+    if "aigccomplianceconfirmationrequired" in lowered or "compliance confirmation" in lowered:
+        return (
+            "生成账号未完成合规确认",
+            "这不是提示词的问题，不要重试；告诉用户需要管理员用对应的即梦账号完成 AIGC 合规确认",
+        )
+    if any(word in lowered for word in ("post-tns", "tns check", "risk", "sensitive")) or any(
+        word in message for word in ("内容安全", "审核", "违规", "敏感", "不合规")
+    ):
+        return (
+            "内容安全审核未通过",
+            "改写提示词，去掉或弱化可能触发审核的内容，保留画面意图，仍要完整独立地描写人物和场景，然后调用 retry_shot",
+        )
+    if "积分" in message or "余额" in message:
+        return ("积分不足", "不要重试；提醒用户充值后在方案卡片上点「继续生成」")
+    if "上限" in message or "次数" in message:
+        return ("达到使用上限", "不要重试；告诉用户稍后在方案卡片上点「继续生成」")
+    if any(word in message for word in ("账号", "登录", "未配置", "凭证")) or any(
+        word in lowered for word in ("credential", "unauthorized", "login")
+    ):
+        return ("站点生成账号异常", "这不是提示词的问题，不要重试；告诉用户联系管理员")
+    if "超时" in message or "timeout" in lowered or "timed out" in lowered:
+        return ("生成超时", "可以用原提示词或略作简化后调用 retry_shot 重试")
+    return ("原因不明", "可以适当简化提示词后调用 retry_shot 重试；如果再次失败，向用户说明情况")
+
+
+def _progress_line(shots: List[Dict[str, Any]]) -> str:
+    counts: Dict[str, int] = {}
+    for shot in shots:
+        state = _shot_state(shot)
+        counts[state] = counts.get(state, 0) + 1
+    labels = (
+        ("succeeded", "成功"),
+        ("generating", "生成中"),
+        ("waiting", "等待提交"),
+        ("failed", "失败"),
+        ("submit_failed", "提交失败"),
+        ("cancelled", "已取消"),
+    )
+    parts = [f"{label} {counts[state]} 个" for state, label in labels if counts.get(state)]
+    return f"当前进度（共 {len(shots)} 个镜头）：" + "，".join(parts) + "。"
+
+
+def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
+    """The message that wakes the assistant: a readable part, then details for the model."""
+    payload = action["payload"]
+    shots = payload["shots"]
+    title = payload.get("title") or "制作方案"
+    summary_lines = [f"{NOTICE_MARKER}方案「{title}」有新的生成结果："]
+    details = [f"方案 id：{action['id']}"]
+    for event in events:
+        if event["type"] == EVENT_ALL_SUCCEEDED:
+            summary_lines.append(f"- 全部 {len(shots)} 个镜头都已生成成功。")
+            details.append(
+                "全部镜头已成功：请向用户交付，按顺序列出每个镜头的标题和内容要点，"
+                "告诉用户结果在左侧历史记录里，可以在方案卡片上点「打开结果」查看。"
+            )
+            continue
+        index = int(event.get("shot", -1))
+        if not 0 <= index < len(shots):
+            continue
+        shot = shots[index]
+        number = index + 1
+        error = readable_error(event.get("error"))
+        summary_lines.append(f"- 镜头 {number}「{shot['title']}」第 {int(event.get('attempt') or 0) + 1} 次生成失败：{error}")
+        if shot.get("runId") != event.get("runId") or _shot_state(shot) != "failed":
+            details.append(f"镜头 {number}：已经重新提交或已有新结果，不需要处理。")
+            continue
+        cause, advice = classify_failure(event.get("error"))
+        left = MAX_AUTO_RETRIES - int(shot.get("autoRetries") or 0)
+        request = shot["request"]
+        settings = "、".join(
+            str(item)
+            for item in (
+                TASK_TYPE_LABELS.get(request.get("taskType"), request.get("taskType")),
+                request.get("jimengModel"),
+                f"{request.get('duration')} 秒" if request.get("duration") else "",
+                request.get("resolution"),
+                request.get("ratio"),
+            )
+            if item
+        )
+        retry_note = (
+            f"还可以自动重试 {left} 次" if left > 0 else "已用完自动重试次数，不能再调用 retry_shot"
+        )
+        details.append(
+            f"镜头 {number}：原因类型「{cause}」。处理建议：{advice}。{retry_note}。"
+            f"当前设置：{settings}。当前提示词：{request.get('idea', '')}"
+        )
+    summary_lines.append(_progress_line(shots))
+    details.append("请按「生成后的跟进」规则处理，不要向用户提问。")
+    return "\n".join(summary_lines) + "\n" + NOTICE_DETAILS_MARKER + "\n" + "\n".join(details)
+
+
+def conversation_plans(user: UserRecord, conversation_id: str) -> List[Dict[str, Any]]:
+    """Compact state of the plans in one conversation (for the assistant)."""
+    actions = get_state_store().list_studio_actions(
+        user_id=user.id, kind=KIND_PLAN, conversation_id=conversation_id
+    )
+    plans = []
+    for action in actions[-10:]:
+        payload = action["payload"]
+        plans.append({
+            "actionId": action["id"],
+            "title": payload.get("title", ""),
+            "status": action["status"],
+            "autoFollow": autopilot_enabled(payload),
+            "totalCredits": payload.get("totalCredits", 0),
+            "pauseReason": payload.get("pauseReason"),
+            "shots": [
+                {
+                    "shot": shot["index"] + 1,
+                    "title": shot["title"],
+                    "state": _shot_state(shot),
+                    "attempt": int(shot.get("attempt") or 0) + 1,
+                    "autoRetriesLeft": MAX_AUTO_RETRIES - int(shot.get("autoRetries") or 0),
+                    "runId": shot.get("runId"),
+                    "error": readable_error(shot["error"]) if shot.get("error") else None,
+                }
+                for shot in payload.get("shots", [])
+            ],
+        })
+    return plans
 
 
 # ------------------------------------------------------------------
@@ -604,8 +1048,23 @@ def _shot_view(shot: Dict[str, Any], user: UserRecord) -> Dict[str, Any]:
         "draft": request,
         "credits": shot["credits"],
         "status": shot["status"],
+        "state": _shot_state(shot),
         "error": shot.get("error"),
         "run": _run_brief(_owned_run(shot["runId"], user)) if shot.get("runId") else None,
+        "attempt": int(shot.get("attempt") or 0) + 1,
+        "autoRetriesLeft": MAX_AUTO_RETRIES - int(shot.get("autoRetries") or 0),
+        "retryReason": shot.get("retryReason"),
+        "needsSubmission": _needs_submission(shot),
+        "history": [
+            {
+                "attempt": item.get("attempt"),
+                "prompt": item.get("prompt", ""),
+                "outcome": item.get("outcome"),
+                "error": readable_error(item.get("error")) if item.get("error") else None,
+                "reason": item.get("reason"),
+            }
+            for item in shot.get("history") or []
+        ],
     }
 
 
@@ -625,7 +1084,14 @@ def action_view(action: Dict[str, Any], user: UserRecord) -> Dict[str, Any]:
             totalCredits=payload.get("totalCredits", 0),
             pauseReason=payload.get("pauseReason"),
             replacedBy=payload.get("replacedBy"),
+            autoFollow=autopilot_enabled(payload),
+            maxAutoRetries=MAX_AUTO_RETRIES,
+            directorBusy=action["id"] in director_busy,
+            delivered=bool(payload.get("delivered")),
             shots=[_shot_view(shot, user) for shot in payload.get("shots", [])],
+        )
+        view["remainingCredits"] = sum(
+            shot["credits"] for shot in payload.get("shots", []) if _needs_submission(shot)
         )
         if action["status"] in {STATUS_PENDING, STATUS_PARTIAL}:
             view["creditBalance"] = video_service.get_balance(user)

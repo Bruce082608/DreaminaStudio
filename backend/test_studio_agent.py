@@ -336,6 +336,8 @@ class StudioAgentToolTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
 
     async def test_registered_tools(self):
         # Tools that change things only propose an action; see test_studio_actions.
+        # retry_shot is the exception: it reruns a failed shot of a plan the user
+        # already approved, within that approval (see test_studio_followup).
         self.assertEqual(
             set(studio_agent.studio_agent._function_toolset.tools),
             {
@@ -348,6 +350,8 @@ class StudioAgentToolTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
                 "get_billing_records",
                 "propose_production_plan",
                 "get_action_status",
+                "list_conversation_plans",
+                "retry_shot",
                 "propose_cancel_runs",
                 "propose_delete_runs",
             },

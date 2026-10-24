@@ -1246,6 +1246,7 @@ class StateStore:
         user_id: Optional[str] = None,
         kind: Optional[str] = None,
         statuses: Optional[Sequence[str]] = None,
+        conversation_id: Optional[str] = None,
         limit: int = 200,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
@@ -1253,6 +1254,9 @@ class StateStore:
         if user_id:
             clauses.append("user_id = ?")
             parameters.append(user_id)
+        if conversation_id is not None:
+            clauses.append("conversation_id = ?")
+            parameters.append(conversation_id)
         if kind:
             clauses.append("kind = ?")
             parameters.append(kind)
