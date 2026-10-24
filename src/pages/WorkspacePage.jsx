@@ -20,7 +20,6 @@ import {
   Loader2,
   LogOut,
   Music,
-  PencilLine,
   Plus,
   Ruler,
   Shield,
@@ -56,8 +55,9 @@ import {
 import { formatNumber } from '../utils/formatters';
 import { API_BASE_URL, apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
 import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, agentStageLabels, runStatusLabels } from '../utils/appConstants';
-import { createSubmissionIdempotencyKey, formatProjectDuration, formatProjectTime, formatQueueNumber, isOfficialQueueInfo } from '../utils/queueFormat';
+import { createSubmissionIdempotencyKey, formatProjectDuration, formatQueueNumber, isOfficialQueueInfo } from '../utils/queueFormat';
 import NotificationCenter from '../components/NotificationCenter';
+import WorkspaceHistory from '../components/WorkspaceHistory';
 import ReferenceMentionTextarea from '../components/ReferenceMentionTextarea';
 import BrandLogo from '../components/BrandLogo';
 
@@ -283,31 +283,6 @@ function WorkspaceAccountMenu({ auth, onShowIntro, onShowAdmin, onShowProfile, o
         </div>
       ) : null}
     </div>
-  );
-}
-
-function HistoryPreviewVideo({ src }) {
-  // 记录加载失败的地址；src 更新（如重新签名）后自动重试。
-  const [failedSrc, setFailedSrc] = useState('');
-
-  if (failedSrc === src) {
-    return <span className="single-history-placeholder"><Film size={26} /></span>;
-  }
-
-  return (
-    <video
-      muted
-      playsInline
-      preload="metadata"
-      src={src}
-      onError={() => setFailedSrc(src)}
-      onLoadedMetadata={(event) => {
-        // preload=metadata 时部分浏览器不解码首帧，缩略图会是纯黑；
-        // 主动 seek 一小段，强制浏览器绘制第一帧。
-        const media = event.currentTarget;
-        if (media.currentTime === 0) media.currentTime = 0.1;
-      }}
-    />
   );
 }
 
@@ -698,7 +673,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   const [projects, setProjects] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
-  const [visibleHistoryCount, setVisibleHistoryCount] = useState(HISTORY_PAGE_SIZE);
   const [activeRunId, setActiveRunId] = useState('');
   const [apiStatus, setApiStatus] = useState('正在连接创作服务...');
   const [apiError, setApiError] = useState('');
@@ -804,6 +778,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
 
   const runLocked = isGenerating;
   const [agentOpen, setAgentOpen] = useState(readInitialAgentOpen);
+  // Set when the history asks the sidebar to show one conversation.
+  const [agentConversationRequest, setAgentConversationRequest] = useState(null);
   const [agentMounted, setAgentMounted] = useState(agentOpen);
 
   function updateAgentOpen(nextOpen) {
@@ -835,6 +811,11 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       `已把 AI 导演方案的「${shot.title}」填入创作台，可调整后再生成`,
     );
     closeAgentIfDrawer();
+  }
+
+  function openConversationFromHistory(conversationId) {
+    setAgentConversationRequest({ id: conversationId, nonce: Date.now() });
+    updateAgentOpen(true);
   }
 
   async function openRunFromAgent(runId) {
@@ -971,7 +952,6 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
             .sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0))
           : [];
         setProjects(nextProjects);
-        setVisibleHistoryCount(HISTORY_PAGE_SIZE);
       })
       .catch((error) => {
         if (isMounted) setHistoryError(error.message);
@@ -2318,127 +2298,22 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
             </section>
           ) : null}
 
-          {historyLoading ? (
-            <section className="single-history-panel">
-              <div className="single-section-heading">
-                <div>
-                  <span>历史</span>
-                  <strong>最近的生成任务</strong>
-                </div>
-              </div>
-              <div className="single-history-grid">
-                {Array.from({ length: 4 }, (_, index) => (
-                  <div className="single-history-skeleton" key={`history-skeleton-${index}`} />
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {!historyLoading && singleProjects.length > 0 ? (
-            <section className="single-history-panel">
-              <div className="single-section-heading">
-                <div>
-                  <span>历史</span>
-                  <strong>历史生成任务 · 共 {singleProjects.length} 条</strong>
-                </div>
-              </div>
-              <div className="single-history-grid">
-                {singleProjects.slice(0, visibleHistoryCount).map((project) => {
-                  const projectTaskLabel = getTaskTypeOption(inferProjectTaskType(project)).label;
-                  const projectMediaKind = project.mediaType
-                    || taskMediaKind(inferProjectTaskType(project));
-                  const projectPreviewUrl = project.scenes?.[0]?.mediaUrls?.[0]
-                    || project.finalVideoUrl
-                    || '';
-                  const projectDeletable = !activeRunStatuses.has(project.status);
-                  const confirmingDelete = confirmDeleteId === project.id;
-                  return (
-                    <article
-                      className={`single-history-card ${activeRunId === project.id ? 'active' : ''}`}
-                      key={project.id}
-                    >
-                      <button
-                        className="single-history-preview"
-                        onClick={() => openProject(project)}
-                        type="button"
-                      >
-                        {projectMediaKind === 'image' ? (
-                          projectPreviewUrl ? (
-                            <img src={projectPreviewUrl} alt="" loading="lazy" />
-                          ) : (
-                            <span className="single-history-placeholder"><ImagePlus size={26} /></span>
-                          )
-                        ) : project.finalVideoUrl ? (
-                          <HistoryPreviewVideo src={project.finalVideoUrl} />
-                        ) : (
-                          <span className="single-history-placeholder"><Film size={26} /></span>
-                        )}
-                        <em className={`single-run-status ${project.status}`}>
-                          {runStatusLabels[project.status] || project.status}
-                        </em>
-                      </button>
-                      {projectDeletable ? (
-                        <button
-                          aria-label={confirmingDelete
-                            ? `确认删除${project.idea || projectTaskLabel}`
-                            : `删除${project.idea || projectTaskLabel}`}
-                          className={`history-delete-button ${confirmingDelete ? 'confirming' : ''}`}
-                          disabled={Boolean(deletingProjectId)}
-                          onClick={() => (confirmingDelete
-                            ? deleteProject(project)
-                            : requestDeleteConfirmation(project.id))}
-                          title={confirmingDelete ? '再次点击，确认删除该记录' : '删除该记录'}
-                          type="button"
-                        >
-                          {deletingProjectId === project.id
-                            ? <Loader2 className="spin" size={13} />
-                            : <Trash2 size={13} />}
-                          {confirmingDelete ? <span>确认删除</span> : null}
-                        </button>
-                      ) : null}
-                      <div className="single-history-body">
-                        <strong>{project.idea || projectTaskLabel}</strong>
-                        <small>
-                          {formatProjectTime(project.createdAt)}
-                          {' · '}
-                          {projectTaskLabel}
-                          {projectMediaKind === 'video' ? ` · ${formatProjectDuration(project.duration)}` : ''}
-                          {projectMediaKind === 'image' && Number(project.generateNum) > 1
-                            ? ` · ${project.generateNum} 张`
-                            : ''}
-                          {project.ratio ? ` · ${project.ratio}` : ''}
-                        </small>
-                        <button
-                          aria-label={`重新编辑${project.idea || projectTaskLabel}`}
-                          className="history-edit-button"
-                          disabled={Boolean(restoringProjectId)}
-                          onClick={() => restoreProjectForEditing(project)}
-                          type="button"
-                        >
-                          {restoringProjectId === project.id
-                            ? <Loader2 className="spin" size={14} />
-                            : <PencilLine size={14} />}
-                          <span>{restoringProjectId === project.id ? '恢复中' : '重新编辑'}</span>
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-              {singleProjects.length > visibleHistoryCount ? (
-                <button
-                  className="history-load-more-button"
-                  onClick={() => setVisibleHistoryCount((current) => current + HISTORY_PAGE_SIZE)}
-                  type="button"
-                >
-                  <span>加载更多（剩余 {singleProjects.length - visibleHistoryCount} 条）</span>
-                </button>
-              ) : null}
-            </section>
-          ) : null}
-          {!historyLoading && historyError ? (
-            <p className="project-list-state error">{historyError}</p>
-          ) : null}
+          <WorkspaceHistory
+            projects={singleProjects}
+            loading={historyLoading}
+            error={historyError}
+            token={auth?.token}
+            activeRunId={activeRunId}
+            openProject={openProject}
+            restoreProjectForEditing={restoreProjectForEditing}
+            restoringProjectId={restoringProjectId}
+            deleteProject={deleteProject}
+            deletingProjectId={deletingProjectId}
+            confirmDeleteId={confirmDeleteId}
+            requestDeleteConfirmation={requestDeleteConfirmation}
+            onOpenConversation={openConversationFromHistory}
+            pageSize={HISTORY_PAGE_SIZE}
+          />
         </main>
       </div>
       {agentOpen ? (
@@ -2458,6 +2333,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
             canFillPrompt={!runLocked}
             onFillPrompt={fillPromptFromAgent}
             onOpenRun={openRunFromAgent}
+            requestedConversation={agentConversationRequest}
             onOpenShot={openShotFromAgent}
             onCreditsChanged={() => refreshBilling().catch(() => {})}
           />

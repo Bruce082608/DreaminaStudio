@@ -950,6 +950,7 @@ export default function StudioAgentSidebar({
   onOpenRun,
   onOpenShot,
   onCreditsChanged,
+  requestedConversation,
 }) {
   const tokenRef = useRef(auth?.token);
   useEffect(() => {
@@ -997,6 +998,18 @@ export default function StudioAgentSidebar({
       setHistoryLoading(false);
     }
   }, []);
+
+  // The workspace history asked to show one conversation. Declared before the
+  // first-open effect below, so a first open reads this id from storage.
+  useEffect(() => {
+    if (!requestedConversation?.id) return;
+    writeStored(CONVERSATION_STORAGE_KEY, requestedConversation.id);
+    if (!initializedRef.current) return;
+    loadConversation(requestedConversation.id).catch((requestError) => {
+      setView('history');
+      setHistoryError(requestError.message);
+    });
+  }, [requestedConversation, loadConversation]);
 
   useEffect(() => {
     if (!open || initializedRef.current || !auth?.token) return;

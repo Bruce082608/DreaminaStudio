@@ -262,6 +262,16 @@ def get_conversation(conversation_id: str, current_user: UserRecord = Depends(ge
     }
 
 
+@router.get("/history")
+def get_history_index(current_user: UserRecord = Depends(get_current_user)) -> Dict[str, Any]:
+    """Which conversation each approved plan belongs to, for grouping the workspace history.
+
+    Not gated on the assistant being enabled: history keeps its grouping even
+    after an admin switches the AI 导演 off.
+    """
+    return {"plans": studio_actions.history_index(current_user)}
+
+
 @router.get("/conversations/{conversation_id}/activity")
 def get_conversation_activity(
     conversation_id: str,

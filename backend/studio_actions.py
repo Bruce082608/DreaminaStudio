@@ -962,6 +962,43 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
     return "\n".join(summary_lines) + "\n" + NOTICE_DETAILS_MARKER + "\n" + "\n".join(details)
 
 
+HISTORY_PLAN_STATUSES = [STATUS_RUNNING, STATUS_PARTIAL, STATUS_COMPLETED, STATUS_FAILED]
+
+
+def history_index(user: UserRecord) -> List[Dict[str, Any]]:
+    """Approved plans with their conversation, so the workspace history can group their runs.
+
+    Runs point at their plan through the idempotency key
+    (``studio-plan:{actionId}:{index}[:r{attempt}]``); this adds the titles
+    and the conversation each plan belongs to.
+    """
+    store = get_state_store()
+    titles = {
+        conversation["id"]: conversation["title"]
+        for conversation in store.list_studio_conversations(user_id=user.id, limit=5000)
+    }
+    plans = []
+    for action in store.list_studio_actions(
+        user_id=user.id, kind=KIND_PLAN, statuses=HISTORY_PLAN_STATUSES, limit=5000
+    ):
+        payload = action["payload"]
+        conversation_id = action["conversationId"]
+        plans.append({
+            "actionId": action["id"],
+            "conversationId": conversation_id,
+            # None once the conversation is deleted; the plan title is used instead.
+            "conversationTitle": titles.get(conversation_id),
+            "title": payload.get("title", ""),
+            "status": action["status"],
+            "createdAt": action["createdAt"],
+            "shots": [
+                {"index": shot["index"], "title": shot["title"]}
+                for shot in payload.get("shots", [])
+            ],
+        })
+    return plans
+
+
 def conversation_plans(user: UserRecord, conversation_id: str) -> List[Dict[str, Any]]:
     """Compact state of the plans in one conversation (for the assistant)."""
     actions = get_state_store().list_studio_actions(

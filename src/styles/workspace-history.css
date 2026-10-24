@@ -1,0 +1,416 @@
+/* Workspace history: toolbar, date sections, AI 导演 folders and the folder view.
+   Builds on the .single-history-* card styles in workspace.css. */
+
+.workspace-shell .history-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.workspace-shell .history-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.workspace-shell .history-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 999px;
+  background: var(--studio-surface);
+  color: var(--studio-muted);
+  font-size: 0.78125rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.workspace-shell .history-filters button small {
+  color: var(--studio-faint);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+.workspace-shell .history-filters button:hover {
+  border-color: var(--studio-line-hover);
+  color: var(--studio-ink);
+}
+
+.workspace-shell .history-filters button.active {
+  border-color: var(--studio-accent);
+  background: var(--studio-accent);
+  color: #fafaf8;
+}
+
+.workspace-shell .history-filters button.active small {
+  color: rgba(250, 250, 248, 0.7);
+}
+
+.workspace-shell .history-search {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 0 1 15rem;
+  min-width: 0;
+  min-height: 2rem;
+  padding: 0 0.6rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 999px;
+  background: var(--studio-surface);
+  color: var(--studio-faint);
+}
+
+.workspace-shell .history-search:focus-within {
+  border-color: var(--studio-line-hover);
+}
+
+.workspace-shell .history-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--studio-text);
+  font: inherit;
+  font-size: 0.8125rem;
+  outline: none;
+}
+
+.workspace-shell .history-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.workspace-shell .history-search button {
+  display: inline-flex;
+  padding: 0.15rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--studio-faint);
+  cursor: pointer;
+}
+
+.workspace-shell .history-search button:hover {
+  color: var(--studio-ink);
+}
+
+.workspace-shell .history-date-section + .history-date-section {
+  margin-top: 1.25rem;
+}
+
+.workspace-shell .history-date-section h3 {
+  margin: 0 0 0.6rem;
+  color: var(--studio-faint);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.workspace-shell .history-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 1.2rem;
+  border: 1px dashed var(--studio-line);
+  border-radius: 0.9rem;
+  color: var(--studio-muted);
+  font-size: 0.8125rem;
+}
+
+.workspace-shell .history-empty button {
+  padding: 0.25rem 0.7rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 999px;
+  background: var(--studio-surface);
+  color: var(--studio-ink);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+/* ---------- folder card ---------- */
+
+.workspace-shell .history-folder-card {
+  border-color: var(--studio-line-hover);
+}
+
+/* A second sheet behind the card hints that it holds several items. */
+.workspace-shell .history-folder-card::before {
+  content: "";
+  position: absolute;
+  inset: auto 0.6rem -1px 0.6rem;
+  height: 4px;
+  border: 1px solid var(--studio-line);
+  border-top: 0;
+  border-radius: 0 0 0.6rem 0.6rem;
+  background: var(--studio-surface-soft);
+}
+
+.workspace-shell .history-folder-cover {
+  cursor: pointer;
+}
+
+.workspace-shell .history-folder-tiles {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2px;
+  width: 100%;
+  height: 100%;
+}
+
+.workspace-shell .history-folder-tiles.count-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.workspace-shell .history-folder-tiles.count-3,
+.workspace-shell .history-folder-tiles.count-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.workspace-shell .history-folder-tiles.count-3 .history-folder-tile:first-child {
+  grid-row: span 2;
+}
+
+.workspace-shell .history-folder-tile {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #1d1d1b;
+}
+
+.workspace-shell .history-folder-tile video,
+.workspace-shell .history-folder-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.workspace-shell .history-folder-count {
+  position: absolute;
+  right: 0.6rem;
+  bottom: 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(14, 14, 13, 0.72);
+  color: #f5f5f2;
+  font-size: 0.6875rem;
+  font-weight: 650;
+}
+
+.workspace-shell .history-folder-kind,
+.workspace-shell .history-shot-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+  color: var(--studio-muted);
+  font-size: 0.6875rem;
+  font-weight: 650;
+}
+
+.workspace-shell .history-shot-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-shell .history-shot-label b {
+  color: var(--studio-faint);
+  font-weight: 700;
+}
+
+.workspace-shell .history-attempt-badge {
+  position: absolute;
+  right: 0.6rem;
+  bottom: 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(14, 14, 13, 0.72);
+  color: #f5f5f2;
+  font-size: 0.65625rem;
+  font-weight: 650;
+}
+
+/* ---------- folder view ---------- */
+
+.workspace-shell .history-folder-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.workspace-shell .history-back-button,
+.workspace-shell .history-conversation-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 999px;
+  background: var(--studio-surface);
+  color: var(--studio-ink);
+  font-size: 0.78125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.workspace-shell .history-back-button:hover,
+.workspace-shell .history-conversation-button:hover {
+  border-color: var(--studio-line-hover);
+}
+
+.workspace-shell .history-conversation-button {
+  margin-left: auto;
+  border-color: var(--studio-accent);
+  background: var(--studio-accent);
+  color: #fafaf8;
+}
+
+.workspace-shell .history-conversation-button:hover {
+  border-color: var(--studio-accent-strong);
+  background: var(--studio-accent-strong);
+}
+
+.workspace-shell .history-folder-title {
+  display: grid;
+  flex: 1 1 14rem;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.workspace-shell .history-folder-title > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--studio-faint);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.workspace-shell .history-folder-title strong {
+  overflow: hidden;
+  color: var(--studio-ink);
+  font-size: 1rem;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-shell .history-folder-title small {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--studio-faint);
+  font-size: 0.75rem;
+}
+
+.workspace-shell .history-folder-plan + .history-folder-plan {
+  margin-top: 1.25rem;
+}
+
+.workspace-shell .history-folder-plan h4 {
+  margin: 0 0 0.6rem;
+  color: var(--studio-muted);
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.workspace-shell .history-older-attempts {
+  margin-top: 0.25rem;
+  color: var(--studio-muted);
+  font-size: 0.71875rem;
+}
+
+.workspace-shell .history-older-attempts summary {
+  color: var(--studio-faint);
+  cursor: pointer;
+}
+
+.workspace-shell .history-older-attempts ul {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.45rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspace-shell .history-older-attempts li {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.5rem 0.55rem;
+  border-radius: 0.6rem;
+  background: var(--studio-surface-soft);
+}
+
+.workspace-shell .history-older-attempts li > span {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.workspace-shell .history-older-attempts li .single-run-status {
+  position: static;
+}
+
+.workspace-shell .history-older-attempts p {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.workspace-shell .history-older-attempts li > div {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.workspace-shell .history-older-attempts li > div > button:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 999px;
+  background: var(--studio-surface);
+  color: var(--studio-ink);
+  font-size: 0.6875rem;
+  cursor: pointer;
+}
+
+/* Inside the attempts list the delete button sits inline instead of on the preview. */
+.workspace-shell .history-older-attempts .history-delete-button {
+  position: static;
+  opacity: 1;
+}
+
+@media (max-width: 640px) {
+  .workspace-shell .history-search {
+    flex-basis: 100%;
+  }
+
+  .workspace-shell .history-conversation-button {
+    margin-left: 0;
+  }
+}

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test": "node --test src/utils/api.test.js src/config/creation.test.js",
+    "test": "node --test src/utils/api.test.js src/config/creation.test.js src/utils/historyGroups.test.js",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },

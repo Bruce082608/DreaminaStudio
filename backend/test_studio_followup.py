@@ -502,6 +502,32 @@ class FollowUpApiTest(FollowUpTestBase, unittest.TestCase):
         self.assertEqual(switched.status_code, 200, switched.text)
         self.assertFalse(switched.json()["autoFollow"])
 
+    def test_history_index_lists_approved_plans_with_their_conversation(self):
+        approved = self.plan(count=2)
+        self.client.post(f"/studio-agent/actions/{approved['actionId']}/approve", headers=self.auth())
+        pending = self.plan(count=1)  # replaces nothing: the first one is no longer pending
+        dismissed = studio_actions.propose_plan(self.alice, "conv-other-1", "别的", "", [shot()])
+        studio_actions.dismiss(dismissed["actionId"], self.alice)
+        bob = self.add_user("follow-bob", "follow-bob@example.com", balance=500)
+        bobs = studio_actions.propose_plan(bob, "conv-bob-1", "鲍勃", "", [shot()])
+        main.get_state_store().update_studio_action(bobs["actionId"], status="completed")
+
+        with patch.object(app_config, "STUDIO_AGENT_ENABLED", False):
+            response = self.client.get("/studio-agent/history", headers=self.auth())
+        self.assertEqual(response.status_code, 200, response.text)
+        plans = response.json()["plans"]
+        self.assertEqual([plan["actionId"] for plan in plans], [approved["actionId"]])
+        entry = plans[0]
+        self.assertEqual(entry["conversationId"], self.conversation_id)
+        self.assertEqual(entry["conversationTitle"], "橘猫广告")
+        self.assertEqual([item["title"] for item in entry["shots"]], ["镜头1", "镜头2"])
+        self.assertNotIn(pending["actionId"], [plan["actionId"] for plan in plans])
+
+        main.get_state_store().delete_studio_conversation(conversation_id=self.conversation_id, user_id=self.alice.id)
+        after = self.client.get("/studio-agent/history", headers=self.auth()).json()["plans"]
+        self.assertIsNone(after[0]["conversationTitle"])
+        self.assertEqual(self.client.get("/studio-agent/history").status_code, 401)
+
     def test_typed_notice_markers_are_stripped(self):
         from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 
