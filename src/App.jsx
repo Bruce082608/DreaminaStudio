@@ -1,5 +1,4 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
-import HomePage from './components/HomePage';
 import {
   ADMIN_ROUTE,
   CREDITS_ROUTE,
@@ -104,12 +103,8 @@ export default function App() {
     };
   }, []);
 
-  function enterWorkspace() {
-    goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE);
-  }
-
   function showIntroAgain() {
-    goTo(HOME_ROUTE);
+    goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE);
   }
 
   function handleAuthSuccess(nextAuth) {
@@ -239,7 +234,15 @@ export default function App() {
       );
     }
 
-    return <HomePage onStart={enterWorkspace} />;
+    return (
+      <AuthPage
+        key="fallback-login"
+        mode="login"
+        onAuthSuccess={handleAuthSuccess}
+        onSwitchMode={() => goTo(REGISTER_ROUTE)}
+        onShowHome={showIntroAgain}
+      />
+    );
   }
 
   return <Suspense fallback={<PageLoader />}>{renderPage()}</Suspense>;
