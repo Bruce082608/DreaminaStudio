@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
-  Coins,
-  CreditCard,
+  Clapperboard,
+  Eye,
+  EyeOff,
+  Image,
   Loader2,
   Lock,
   LogIn,
@@ -11,10 +14,16 @@ import {
   ShieldCheck,
   User,
   UserPlus,
+  WandSparkles,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { formatUserError } from '../utils/userErrors';
 import { REGISTRATION_CLOSED_MESSAGE } from '../utils/appConstants';
 import BrandLogo from '../components/BrandLogo';
+import authWallpaper from '../assets/auth-wallpaper.mp4';
+import authWallpaperPoster from '../assets/auth-wallpaper-poster.webp';
+import '../styles/studio-surfaces.css';
+import '../styles/auth.css';
 
 const AUTH_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -24,6 +33,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
   const [verificationChallengeId, setVerificationChallengeId] = useState('');
@@ -162,19 +172,28 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   }
 
   return (
-    <main className="auth-shell">
-      <div className="flow-field" aria-hidden="true">
-        <span className="flow-line flow-line-a" />
-        <span className="scan-grid" />
-      </div>
-
-      <nav className="intro-nav auth-nav">
-        <button className="brand-mark brand-button" onClick={onShowHome}>
+    <main className={`auth-shell${isRegister ? ' auth-register' : ''}`}>
+      <video
+        className="auth-wallpaper-video"
+        autoPlay
+        muted
+        loop
+        playsInline
+        preload="auto"
+        poster={authWallpaperPoster}
+        aria-hidden="true"
+        tabIndex={-1}
+      >
+        <source src={authWallpaper} type="video/mp4" />
+      </video>
+      <nav className="intro-nav auth-nav" aria-label="账号导航">
+        <button className="brand-mark brand-button" type="button" onClick={onShowHome} aria-label="Dreamina Studio 首页">
           <BrandLogo />
-          <span>Dreamina Studio</span>
+          <span className="studio-brand-copy"><strong>Dreamina Studio</strong><small>AI VIDEO WORKSPACE</small></span>
         </button>
         <button
           className="ghost-button"
+          type="button"
           disabled={!isRegister && !registrationEnabled}
           onClick={onSwitchMode}
         >
@@ -185,27 +204,24 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
 
       <section className="auth-layout">
         <div className="auth-copy">
-          <div className="eyebrow">
-            <ShieldCheck size={14} />
-            创作身份系统
-          </div>
-          <h1>{isRegister ? '加入 Dreamina Studio 创作台' : '欢迎回到创作中枢'}</h1>
+          <h1>让灵感，<br /><span>{isRegister ? '从此刻开始。' : '继续发生。'}</span></h1>
           <p>
-            登录后即可进入 AI 单片视频创作台。新用户注册赠送 15 积分，可用于提交真实视频生成任务。
+            从一句描述，到一段精彩。用 AI 生成图像与视频，
+            和 AI 导演一起，把脑海中的画面变成作品。
           </p>
-          <div className="auth-proof-grid">
-            <div>
-              <Coins size={18} />
-              <span>注册赠送积分</span>
+          <div className="auth-studio-preview" aria-hidden="true">
+            <div className="auth-preview-tabs"><span className="selected">文生视频</span><span>图生视频</span><span>文生图</span><span>AI 导演</span></div>
+            <div className="auth-preview-composer">
+              <WandSparkles size={19} />
+              <p>一个想法，就能开启新的故事。</p>
+              <div><span>Seedance 2.0</span><span>16:9</span><span>720p</span><i><ArrowRight size={17} /></i></div>
             </div>
-            <div>
-              <CreditCard size={18} />
-              <span>按需充值创作</span>
-            </div>
-            <div>
-              <Lock size={18} />
-              <span>密码哈希存储</span>
-            </div>
+            <div className="auth-preview-caption"><span /><span /><span /><small>你的下一部作品，从这里开始</small></div>
+          </div>
+          <div className="auth-capabilities">
+            <span><Clapperboard size={15} />视频创作</span>
+            <span><Image size={15} />图像生成</span>
+            <span><WandSparkles size={15} />AI 导演</span>
           </div>
         </div>
 
@@ -213,8 +229,8 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
           <div className="auth-card-head">
             <span>{isRegister ? <UserPlus size={20} /> : <LogIn size={20} />}</span>
             <div>
-              <h2>{isRegister ? '创建账号' : '登录账号'}</h2>
-              <p>{isRegister ? '用于保存后续创作记录与权益' : '进入创作台或管理员后台'}</p>
+              <h2>{isRegister ? '开启你的创作之旅' : '欢迎回来'}{!isRegister ? <span className="auth-welcome-dot">。</span> : null}</h2>
+              <p>{isRegister ? '创建账号，拥有自己的 AI 创作空间' : '登录 Dreamina Studio，继续你的创作'}</p>
             </div>
           </div>
 
@@ -305,15 +321,24 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
             <div>
               <Lock size={17} />
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                placeholder="至少 8 位"
+                placeholder={isRegister ? '设置至少 8 位密码' : '请输入密码'}
                 autoComplete={isRegister ? 'new-password' : 'current-password'}
                 minLength={isRegister ? 8 : undefined}
                 maxLength={128}
                 required
               />
+              <button
+                className="auth-password-toggle"
+                type="button"
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((visible) => !visible)}
+              >
+                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+              </button>
             </div>
           </label>
 
@@ -346,7 +371,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
           {error ? (
             <div className="api-error" role="alert" aria-live="polite">
               <AlertTriangle size={15} />
-              <span>{error}</span>
+              <span>{formatUserError(error)}</span>
             </div>
           ) : null}
 
@@ -370,8 +395,9 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
               )
             }
           >
-            {isSubmitting ? <Loader2 className="spin" size={18} /> : isRegister ? <UserPlus size={18} /> : <LogIn size={18} />}
-            {isSubmitting ? '处理中...' : isRegister ? '注册并进入创作台' : '登录'}
+            {isSubmitting ? <Loader2 className="spin" size={18} /> : null}
+            {isSubmitting ? '处理中...' : isRegister ? '注册并进入创作台' : '登录并开始创作'}
+            {!isSubmitting ? <ArrowRight size={17} /> : null}
           </button>
 
           <button
@@ -382,8 +408,10 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
           >
             {isRegister ? '已有账号？立即登录' : registrationEnabled ? '还没有账号？现在注册' : '新用户注册暂时关闭'}
           </button>
+          <p className="auth-security-note"><ShieldCheck size={14} />Dreamina Studio</p>
         </form>
       </section>
+      <footer className="auth-footer"><span>Dreamina Studio</span></footer>
     </main>
   );
 }

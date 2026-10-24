@@ -136,6 +136,86 @@
 
 /* ---------- folder card ---------- */
 
+.workspace-shell .single-history-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-shell .single-history-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.workspace-shell .single-history-preview {
+  flex-shrink: 0;
+}
+
+.workspace-shell .history-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  margin-top: auto;
+  padding-top: 0.2rem;
+}
+
+.workspace-shell .history-card-actions .history-edit-button {
+  margin-top: 0;
+}
+
+.workspace-shell .history-download-control {
+  display: contents;
+}
+
+.workspace-shell .history-download-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-width: 2rem;
+  min-height: 2rem;
+  margin-left: auto;
+  padding: 0.35rem;
+  border: 0;
+  border-radius: 999px;
+  background: #f2f2f0;
+  color: var(--studio-accent-strong);
+  cursor: pointer;
+}
+
+.workspace-shell .history-download-button:hover:not(:disabled) {
+  background: #e8e8e5;
+}
+
+.workspace-shell .history-download-button:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: 3px;
+}
+
+.workspace-shell .history-download-button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.workspace-shell .history-download-button span {
+  font-size: 0.6875rem;
+}
+
+.workspace-shell .history-download-error {
+  flex: 1 0 100%;
+  order: 1;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 0.4rem;
+  background: var(--studio-surface);
+  color: var(--studio-danger);
+  font-size: 0.6875rem;
+  overflow-wrap: anywhere;
+}
+
 .workspace-shell .history-folder-card {
   border-color: var(--studio-line-hover);
 }
@@ -382,6 +462,7 @@
 
 .workspace-shell .history-older-attempts li > div {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
 }

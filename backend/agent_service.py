@@ -1,5 +1,6 @@
 """Video generation domain: run persistence, scheduling, retries and reconciliation."""
 import asyncio
+import json
 import logging
 import re
 import secrets
@@ -45,6 +46,7 @@ try:
     from .jimeng_account_pool import JimengAccountPoolService
     from .dreamina_capabilities import task_media_kind
     from .jimeng_cli import (
+        JimengCliComplianceConfirmationRequired,
         JimengCliConcurrencyLimited,
         JimengCliError,
         JimengCliGenerationFailed,
@@ -111,6 +113,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from jimeng_account_pool import JimengAccountPoolService
     from dreamina_capabilities import task_media_kind
     from jimeng_cli import (
+        JimengCliComplianceConfirmationRequired,
         JimengCliConcurrencyLimited,
         JimengCliError,
         JimengCliGenerationFailed,
@@ -692,7 +695,22 @@ async def finalize_single_run(run: AgentRun) -> None:
     run.updatedAt = time.time()
     persist_runtime_state(run)
 
+def generation_error_detail(exc: Exception) -> str:
+    """Keep original upstream context for the admin task view and persisted audit."""
+    parts = [str(exc)]
+    for attribute in ("detail", "reason"):
+        value = getattr(exc, attribute, None)
+        if value and str(value) not in "\n".join(parts):
+            parts.append(str(value))
+    result = getattr(exc, "result", None)
+    if result is not None:
+        parts.append(json.dumps(result, ensure_ascii=False, default=str))
+    return "\n".join(parts)
+
+
 def is_retryable_generation_error(exc: Exception) -> bool:
+    if isinstance(exc, JimengCliComplianceConfirmationRequired):
+        return False
     if isinstance(exc, JimengCliConcurrencyLimited):
         return True
     if isinstance(exc, JimengCliTaskPending):
@@ -1384,7 +1402,7 @@ async def handle_generation_failure(
             shot.externalQueueTotal = exc.queue_info.total
             shot.externalEstimatedWaitSeconds = exc.queue_info.estimated_wait_seconds
         shot.externalQueueUpdatedAt = time.time()
-        shot.error = str(exc)
+        shot.error = generation_error_detail(exc)
         sync_run_from_shots(run)
         run.status = "generating"
         run.stage = "jimeng_waiting_external"
@@ -1403,11 +1421,11 @@ async def handle_generation_failure(
         shot.accountId = account.id
         shot.externalSubmissionUncertain = True
         shot.externalStatus = "submission_uncertain"
-        shot.error = str(exc)
+        shot.error = generation_error_detail(exc)
         sync_run_from_shots(run)
         run.status = "failed"
         run.stage = "manual_reconciliation"
-        run.error = str(exc)
+        run.error = generation_error_detail(exc)
         run.updatedAt = time.time()
         persist_runtime_state(run)
         logger.error(
@@ -1418,7 +1436,7 @@ async def handle_generation_failure(
     shot.progress = 0
     shot.attempts = task.attempt
     shot.accountId = account.id
-    shot.error = str(exc)
+    shot.error = generation_error_detail(exc)
     if will_retry:
         if isinstance(exc, JimengCliGenerationFailed):
             retry_with_replacement = exc.retry_with_new_submission or (

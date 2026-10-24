@@ -67,6 +67,22 @@ $env:DREAMINA_RETRY_BASE_SECONDS='2'
 
 ## CLI 与后台账号池
 
+### 生成失败：AigcComplianceConfirmationRequired（4010）
+
+这表示实际执行任务的即梦账号尚未完成部分模型要求的首次使用确认。管理员需要从失败任务的账号 ID（后端日志中的 `failed on account`）定位账号，使用同一账号登录即梦官网（Dreamina Web），进入对应模型的生成页面，按网页提示完成首次生成及合规确认后，再重新提交任务。站内用户账号、后台扫码登录和官方 CLI 登录均不能替代这项网页确认；多账号池应分别处理对应账号。
+
+此错误不自动重试，未交付任务沿用全额退款流程。请保留原始 `logid` 以便向即梦排查。项目本地的提示修复不能代替管理员在官方网页上的实际确认。
+
+依据：[官方 CLI 文档](https://lf3-static.bytednsdoc.com/obj/eden-cn/psj_hupthlyk/ljhwZthlaukjlkulzlp/dreamina_cli_beta/SKILL.md) 的 Important notes；2026-10-24 核对，文档明确要求此错误先完成 Dreamina Web 一次性授权后再重试。
+
+### 用户端失败原因映射
+
+2026-10-24 核查生产安装的官方 `dreamina version`：1.4.21，commit `89c725632a1b0eae7c75436a2690a4838f260261`，build time `2026-10-19T03:11:21Z`。核查所有生成子命令与 `query_result -h`，未提交收费生成任务。官方 skill 要求 `gen_status=fail` 时读取并说明 `fail_reason`；CLI 的 API 错误格式为 `api error: ret=..., message=..., logid=...`。上游原因是动态文本，官方没有在这些帮助/文档中提供穷尽的错误码表，不能据此宣称覆盖未来所有错误。
+
+共享目录 `backend/generation_error_catalog.json` 由前端提示和 AI 导演通知共同使用，回归样本在 `backend/generation_error_samples.json`。已核实历史实际返回：`InputTextIpBlock`（提示词不符合平台规则）、`pre-TNS`（输入审核）、`post-TNS`（结果审核）、`upload phase, no file upload`（未成功上传文件）、`saveResourceRef fail`（资源保存失败）、`final generation failed`（最终生成阶段失败，官方没有更细原因）；另处理合规确认、会员/授权/余额、并发、限流、参数、网络、查询及交付异常。只有看到具体原因文本才映射，不凭孤立数字推测 4010/4013 等含义；不把账号风控误判为内容审核，不猜测为必须绑定剪映账号。
+
+优先提取嵌套 `fail_reason`/`failure_reason`/`error_message`，忽略外层 `message=success`；新错误保留官方原因标识及错误码以供追踪，待有可靠释义后补充中文映射，不吞成笼统“生成失败”。官方没返回具体原因时明确显示“即梦未提供具体失败原因”。用户端不显示日志编号、内部路径和堆栈，后台仍保存完整原始输出和结果；退款提示仅反映真实已退金额。
+
 Docker 镜像同时内置官方 `dreamina` CLI（安装到 `/usr/local/bin`，构建参数 `INSTALL_DREAMINA_CLI=false` 可跳过，离线部署时可挂载二进制并设置 `DREAMINA_CLI` 环境变量指向它）、旧版 npm `jimeng-cli`（构建期由 `patch_jimeng_cli.py` 打补丁，仅作兼容回退）、Chromium 和扫码登录辅助程序。后端优先调用官方 `dreamina` 入口，全部生成 argv 按官方 flags 构建。管理员进入后台“即梦账号”页面后可以：
 
 - 创建一个账号栏位；每个栏位拥有独立的 `HOME`、Chrome profile 和 token pool。

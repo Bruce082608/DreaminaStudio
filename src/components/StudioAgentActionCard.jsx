@@ -16,6 +16,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { formatUserError } from '../utils/userErrors';
+import { formatGenerationError } from '../utils/generationErrors';
 import { ReferenceTile } from './StudioAgentMedia';
 
 const POLL_INTERVAL_MS = 4000;
@@ -61,10 +63,10 @@ function shotStatusText(shot) {
   if (shot.run) {
     const label = RUN_STATUS_LABELS[shot.run.status] || shot.run.status;
     if (shot.run.status === 'generating' && typeof shot.run.progress === 'number') return `${label} ${shot.run.progress}%`;
-    if (shot.run.status === 'failed' && shot.run.error) return `${label}：${shot.run.error}`;
+    if (shot.run.status === 'failed') return formatGenerationError(shot.run.error);
     return label;
   }
-  if (shot.status === 'failed') return shot.error ? `未提交：${shot.error}` : '未提交';
+  if (shot.status === 'failed') return shot.error ? formatGenerationError(shot.error) : '未提交';
   return shot.attempt > 1 ? '等待重新生成' : '待生成';
 }
 
@@ -77,7 +79,7 @@ function ShotHistory({ history }) {
         {history.map((item) => (
           <li key={item.attempt}>
             <strong>第 {item.attempt} 次 · {OUTCOME_LABELS[item.outcome] || '未完成'}</strong>
-            {item.error ? <small>{item.error}</small> : null}
+            {item.error ? <small>{formatGenerationError(item.error)}</small> : null}
             {item.reason ? <small>调整原因：{item.reason}</small> : null}
             <p>{item.prompt}</p>
           </li>
@@ -236,7 +238,7 @@ function PlanCard({ view, token, busy, error, onApprove, onDismiss, onToggleFoll
         ))}
       </ol>
       {view.status === 'partial' && view.pauseReason ? (
-        <p className="agent-action-note warn"><CirclePause size={13} />已暂停：{view.pauseReason}</p>
+        <p className="agent-action-note warn"><CirclePause size={13} />已暂停：{formatUserError(view.pauseReason)}</p>
       ) : null}
       {view.status === 'running' && submitted < shots.length ? (
         <p className="agent-action-note"><Loader2 className="spin" size={13} />已提交 {submitted} / {shots.length} 个镜头，其余会在前面的任务完成后自动提交。结果会出现在左侧历史记录里。</p>
@@ -248,7 +250,7 @@ function PlanCard({ view, token, busy, error, onApprove, onDismiss, onToggleFoll
         </p>
       ) : null}
       <FollowUpNote view={view} busy={busy} onToggleFollow={onToggleFollow} />
-      {error ? <p className="agent-action-note error" role="alert"><AlertTriangle size={13} />{error}</p> : null}
+      {error ? <p className="agent-action-note error" role="alert"><AlertTriangle size={13} />{formatUserError(error)}</p> : null}
       {decidable ? (
         <footer>
           <span className="agent-action-total">
@@ -298,7 +300,7 @@ function RunChangeCard({ view, busy, error, onApprove, onDismiss, onOpenRun }) {
               <strong>{run.idea || run.runId}</strong>
               <small>
                 {[run.taskLabel, run.result ? resultLabels[run.result] : RUN_STATUS_LABELS[run.status]].filter(Boolean).join(' · ')}
-                {run.error ? `：${run.error}` : ''}
+                {run.error ? `：${formatGenerationError(run.error)}` : ''}
               </small>
             </span>
             {run.result !== 'deleted' && run.status ? (
@@ -310,7 +312,7 @@ function RunChangeCard({ view, busy, error, onApprove, onDismiss, onOpenRun }) {
       {deleting && view.status === 'pending' ? (
         <p className="agent-action-note warn"><AlertTriangle size={13} />删除后记录和生成结果都无法恢复。</p>
       ) : null}
-      {error ? <p className="agent-action-note error" role="alert"><AlertTriangle size={13} />{error}</p> : null}
+      {error ? <p className="agent-action-note error" role="alert"><AlertTriangle size={13} />{formatUserError(error)}</p> : null}
       {view.status === 'pending' ? (
         <footer>
           <span className="agent-action-total" />

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Film, ImageIcon, Loader2, Music, X } from 'lucide-react';
 import { apiBlobRequest } from '../utils/api';
+import { formatUserError } from '../utils/userErrors';
 
 // Uploads are private, so thumbnails are fetched with the token and kept for the session.
 const objectUrlCache = new Map();
@@ -53,7 +54,7 @@ export function ReferenceTile({ reference, token, label, onRemove, compact = fal
   return (
     <div
       className={`agent-reference-tile ${compact ? 'compact' : ''} ${hasError ? 'error' : ''}`}
-      title={reference.error || reference.name}
+      title={reference.error ? formatUserError(reference.error) : reference.name}
     >
       <span className="agent-reference-visual">
         {url && !failed ? <img src={url} alt="" /> : <Icon size={compact ? 13 : 16} />}

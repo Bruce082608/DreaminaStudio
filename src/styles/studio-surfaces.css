@@ -1,0 +1,55 @@
+/* Shared light surfaces for account and administration routes.
+   Palette and controls intentionally match workspace.css. */
+html:has(.auth-shell, .admin-shell),
+body:has(.auth-shell, .admin-shell) { background: #f7f7f5; color-scheme: light; }
+
+:is(.auth-shell, .admin-shell) {
+  --app-ink: #1b1b19;
+  --app-paper: #f7f7f5;
+  --app-paper-strong: #fff;
+  --app-panel: #fff;
+  --app-panel-soft: #f2f2f0;
+  --app-line: #e6e6e3;
+  --app-line-dark: #e6e6e3;
+  --app-muted: #6b6b67;
+  --app-muted-dark: #8f8f8b;
+  --app-acid: #1d1d1b;
+  --app-cyan: #4f4f4b;
+  --app-warm: #9a671b;
+  --surface-shadow: 0 1px 2px rgb(22 22 20 / 4%), 0 14px 36px rgb(22 22 20 / 4%);
+  background: var(--app-paper);
+  color: var(--app-ink);
+}
+
+:is(.auth-shell, .admin-shell) ::selection { background: #deded9; color: #1b1b19; }
+:is(.auth-shell, .admin-shell) ::-webkit-scrollbar-track { background: #f7f7f5; }
+:is(.auth-shell, .admin-shell) ::-webkit-scrollbar-thumb { background: #d3d3cd; }
+:is(.auth-shell, .admin-shell) button { font-family: inherit; }
+:is(.auth-shell, .admin-shell) button:disabled { opacity: .48; transform: none; }
+:is(.auth-shell, .admin-shell) :is(button, a, input, select, textarea):focus-visible { outline: 2px solid #72726c; outline-offset: 3px; }
+:is(.auth-shell, .admin-shell) .studio-brand-copy { display: grid; gap: .12rem; text-align: left; }
+:is(.auth-shell, .admin-shell) .studio-brand-copy strong { color: #1b1b19; font-size: .9rem; font-weight: 700; line-height: 1.2; }
+:is(.auth-shell, .admin-shell) .studio-brand-copy small { color: #8f8f8b; font-size: .59rem; font-weight: 650; letter-spacing: .045em; line-height: 1.2; }
+:is(.auth-shell, .admin-shell) .brand-logo-image { width: 2rem; height: 2rem; border: 1px solid #dcdcd9; border-radius: .45rem; }
+
+:is(.auth-shell, .admin-shell) :is(.primary-button, .submit-button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: .55rem;
+  min-height: 2.7rem; padding: 0 1.15rem; border: 1px solid #1d1d1b;
+  border-radius: 999px; background: #1d1d1b; color: #fff; box-shadow: none;
+  font-size: .8rem; font-weight: 650; transition: background 160ms, border-color 160ms, transform 160ms;
+}
+:is(.auth-shell, .admin-shell) :is(.primary-button, .submit-button):hover:not(:disabled) { background: #3d3d3a; border-color: #3d3d3a; color: #fff; box-shadow: none; transform: translateY(-1px); }
+:is(.auth-shell, .admin-shell) :is(.ghost-button, .icon-text-button, .icon-button, .secondary-link-button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: .45rem;
+  min-height: 2.45rem; padding: 0 .85rem; border: 1px solid #e6e6e3;
+  border-radius: .7rem; background: #fff; color: #4f4f4b;
+  font-size: .76rem; font-weight: 600; box-shadow: 0 1px 2px rgb(22 22 20 / 3%);
+}
+:is(.auth-shell, .admin-shell) :is(.ghost-button, .icon-text-button, .icon-button, .secondary-link-button):hover:not(:disabled) { border-color: #c9c9c5; background: #f2f2f0; color: #1b1b19; transform: none; }
+:is(.auth-shell, .admin-shell) :is(.api-error, .api-success) { border-radius: .7rem; font-size: .78rem; line-height: 1.6; }
+:is(.auth-shell, .admin-shell) .api-error { border-color: #efd4cf; background: #fff4f1; color: #a43c2d; }
+:is(.auth-shell, .admin-shell) .api-success { border-color: #d5e6dc; background: #f0f7f2; color: #32634a; }
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.auth-shell, .admin-shell) *, :is(.auth-shell, .admin-shell) *::before, :is(.auth-shell, .admin-shell) *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}

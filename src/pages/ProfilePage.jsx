@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import BrandLogo from '../components/BrandLogo';
 import { apiRequest } from '../utils/api';
+import { formatUserError } from '../utils/userErrors';
 import { formatDate, formatNumber } from '../utils/formatters';
 import '../styles/profile.css';
 
@@ -202,7 +203,7 @@ export default function ProfilePage({
                   </label>
                 </div>
               </div>
-              {error ? <div className="profile-message error" role="alert">{error}</div> : null}
+              {error ? <div className="profile-message error" role="alert">{formatUserError(error)}</div> : null}
               {message ? <div className="profile-message success" role="status">{message}</div> : null}
               <div className="profile-form-actions">
                 <button disabled={savingProfile} type="submit">

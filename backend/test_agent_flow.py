@@ -7,9 +7,11 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from backend import agent_service, app_config, main, runtime_state
+from backend.jimeng_cli import JimengCliComplianceConfirmationRequired, JimengCliGenerationFailed
 from backend.generation_scheduler import (
     GenerationAccount,
     GenerationScheduler,
+    GenerationTask,
     QueueCapacityError,
 )
 
@@ -213,6 +215,51 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             transaction_type="refund",
         )
         self.assertEqual(len(refunds), 1)
+
+    async def test_compliance_failures_stop_retrying_and_refund_the_charge_once(self):
+        reason = "api error: ret=4010, message=AigcComplianceConfirmationRequired, logid=503123"
+        failures = [
+            JimengCliComplianceConfirmationRequired(reason),
+            JimengCliGenerationFailed(submit_id="compliance-submit", reason=reason, result={}),
+        ]
+        for index, failure in enumerate(failures):
+            with self.subTest(error_type=type(failure).__name__):
+                queued = []
+
+                async def accept(tasks, before_enqueue=None):
+                    if before_enqueue:
+                        before_enqueue()
+                    queued.extend(tasks)
+                    return len(queued)
+
+                with patch.object(self.scheduler, "submit_many", AsyncMock(side_effect=accept)):
+                    created = await main.create_agent_run(self.payload(), self.user, f"compliance-{index}")
+                run = main.agent_runs[created.id]
+                self.assertEqual(run.creditCost, 30)
+                self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 170)
+                self.assertFalse(agent_service.is_retryable_generation_error(failure))
+                task = GenerationTask(run_id=run.id, scene_id=run.scenes[0].id)
+                account = GenerationAccount(id="test-account", max_concurrency=1)
+                await main.handle_generation_failure(task, account, failure, will_retry=False)
+                main.maybe_refund_failed_run(run)
+
+                self.assertEqual(run.status, "failed")
+                self.assertEqual(run.creditRefund, 30)
+                self.assertIsNotNone(run.creditRefundedAt)
+                self.assertIn("合规确认", run.error)
+                self.assertIn(reason, run.error)
+                self.assertIn(reason, main.get_state_store().get_agent_run(run.id)["error"])
+                self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 200)
+                refunds = main.get_state_store().list_credit_transactions(run_id=run.id, transaction_type="refund")
+                self.assertEqual(len(refunds), 1)
+
+    def test_admin_error_detail_preserves_original_result_and_logid(self):
+        reason = "post-TNS check did not pass, logid=full-log"
+        result = {"fail_reason": reason, "ret": 4010, "diagnostic": "upstream response"}
+        error = JimengCliGenerationFailed(submit_id="failed-submit", reason=reason, result=result)
+        detail = agent_service.generation_error_detail(error)
+        self.assertIn(reason, detail)
+        self.assertIn('"diagnostic": "upstream response"', detail)
 
     def add_reference(self, reference_id, name, media_type="image"):
         reference = main.UploadedReference(

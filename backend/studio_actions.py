@@ -44,6 +44,7 @@ try:
     from .runtime_state import agent_runs, uploaded_references
     from .schemas import AgentCreatePayload, AgentRun, UserRecord
     from .settings_service import assert_task_submission_allowed
+    from .generation_errors import failure_kind, public_generation_error
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import app_config
@@ -60,6 +61,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from runtime_state import agent_runs, uploaded_references
     from schemas import AgentCreatePayload, AgentRun, UserRecord
     from settings_service import assert_task_submission_allowed
+    from generation_errors import failure_kind, public_generation_error
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -869,12 +871,15 @@ def classify_failure(error: Optional[str]) -> Tuple[str, str]:
     """A short cause and what the assistant should do about it."""
     message = error or ""
     lowered = message.lower()
-    if "aigccomplianceconfirmationrequired" in lowered or "compliance confirmation" in lowered:
+    kind = failure_kind(message)
+    if kind == "compliance":
         return (
             "生成账号未完成合规确认",
             "这不是提示词的问题，不要重试；告诉用户需要管理员用对应的即梦账号完成 AIGC 合规确认",
         )
-    if any(word in lowered for word in ("post-tns", "tns check", "risk", "sensitive")) or any(
+    if kind in {"risk", "membership", "official_login", "official_credit", "cli_missing"}:
+        return (public_generation_error(message), "这不是提示词的问题，不要重试；按实际失败原因提示用户联系管理员处理")
+    if any(word in lowered for word in ("post-tns", "tns check", "sensitive")) or any(
         word in message for word in ("内容安全", "审核", "违规", "敏感", "不合规")
     ):
         return (
@@ -891,7 +896,7 @@ def classify_failure(error: Optional[str]) -> Tuple[str, str]:
         return ("站点生成账号异常", "这不是提示词的问题，不要重试；告诉用户联系管理员")
     if "超时" in message or "timeout" in lowered or "timed out" in lowered:
         return ("生成超时", "可以用原提示词或略作简化后调用 retry_shot 重试")
-    return ("原因不明", "可以适当简化提示词后调用 retry_shot 重试；如果再次失败，向用户说明情况")
+    return (public_generation_error(message), "根据官方实际原因向用户说明；不要猜测为提示词或内容审核问题，不要盲目重试")
 
 
 def _progress_line(shots: List[Dict[str, Any]]) -> str:
@@ -931,12 +936,12 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
             continue
         shot = shots[index]
         number = index + 1
-        error = readable_error(event.get("error"))
+        cause, advice = classify_failure(event.get("error"))
+        error = public_generation_error(event.get("error"))
         summary_lines.append(f"- 镜头 {number}「{shot['title']}」第 {int(event.get('attempt') or 0) + 1} 次生成失败：{error}")
         if shot.get("runId") != event.get("runId") or _shot_state(shot) != "failed":
             details.append(f"镜头 {number}：已经重新提交或已有新结果，不需要处理。")
             continue
-        cause, advice = classify_failure(event.get("error"))
         left = MAX_AUTO_RETRIES - int(shot.get("autoRetries") or 0)
         request = shot["request"]
         settings = "、".join(
@@ -959,6 +964,7 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
         )
     summary_lines.append(_progress_line(shots))
     details.append("请按「生成后的跟进」规则处理，不要向用户提问。")
+    details.append("面向用户准确转述上方中文失败原因，不得改写成笼统的生成失败或服务不可用，不得猜测原因。新错误暂未有可靠中文释义时保留官方原因标识；不输出日志编号、内部路径或命令。")
     return "\n".join(summary_lines) + "\n" + NOTICE_DETAILS_MARKER + "\n" + "\n".join(details)
 
 

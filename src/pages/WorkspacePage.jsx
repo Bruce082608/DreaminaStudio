@@ -53,6 +53,8 @@ import {
   videoResolutionCreditMultipliers,
 } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
+import { formatGenerationError } from '../utils/generationErrors';
+import { formatUserError } from '../utils/userErrors';
 import { API_BASE_URL, apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
 import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, agentStageLabels, runStatusLabels } from '../utils/appConstants';
 import { createSubmissionIdempotencyKey, formatProjectDuration, formatQueueNumber, isOfficialQueueInfo } from '../utils/queueFormat';
@@ -131,21 +133,6 @@ function pickResolution(options, preferred, kind) {
   const fallback = kind === 'image' ? '2k' : '720p';
   if (options.includes(fallback)) return fallback;
   return options[0] || '';
-}
-
-function formatGenerationError(error, refunded = false) {
-  const message = String(error || '').trim();
-  const normalized = message.toLowerCase();
-  if (normalized.includes('post-tns check did not pass') || message.includes('内容安全后检未通过')) {
-    return refunded
-      ? '即梦内容安全后检未通过，本次未交付内容的积分已自动退回。'
-      : '即梦内容安全后检未通过，系统正在自动安全重试。';
-  }
-  if (message.includes('即梦 CLI 命令失败：未知错误')) {
-    return '即梦官方状态查询异常，CLI 未返回详细错误。';
-  }
-  const reason = message.match(/"fail_reason"\s*:\s*"([^"]+)"/i)?.[1];
-  return reason ? `即梦生成失败：${reason}` : message;
 }
 
 const PROMPT_TEMPLATES = [
@@ -1000,7 +987,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       const refundNotice = latestRun.creditRefundedAt && Number(latestRun.creditRefund) > 0
         ? ` 已自动退回 ${formatNumber(latestRun.creditRefund)} 积分。`
         : '';
-      setApiError(`${latestRun.error || '任务未能完成，请稍后重试。'}${refundNotice}`);
+      setApiError(`${formatGenerationError(latestRun.error || '任务未能完成，请稍后重试。', Boolean(latestRun.creditRefundedAt))}${refundNotice}`);
     } else if (latestRun.status === 'cancelled') {
       const refundNotice = latestRun.creditRefundedAt && Number(latestRun.creditRefund) > 0
         ? ` 已退回 ${formatNumber(latestRun.creditRefund)} 积分。`
@@ -2147,7 +2134,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                 >
                   <span className="single-submit-cost">{estimatedCreditCost} 积分</span>
                   <strong>{submitLabel}</strong>
-                  {isGenerating ? <Loader2 className="spin" size={16} /> : <ArrowUp size={16} />}
+                  <span className="single-submit-icon" aria-hidden="true">
+                    {isGenerating ? <Loader2 className="spin" size={16} /> : <ArrowUp size={16} />}
+                  </span>
                 </button>
               </div>
             </div>
@@ -2155,13 +2144,13 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
             {apiError ? (
               <div className="api-error single-api-message" role="alert">
                 <AlertTriangle size={15} />
-                <span>{apiError}</span>
+                <span>{formatUserError(apiError)}</span>
               </div>
             ) : null}
             {billingError ? (
               <div className="api-error single-api-message" role="alert">
                 <AlertTriangle size={15} />
-                <span>{billingError}</span>
+                <span>{formatUserError(billingError)}</span>
               </div>
             ) : null}
           </section>

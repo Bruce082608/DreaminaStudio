@@ -1,0 +1,166 @@
+import { apiRequest, apiRequestPolicies } from './api.js';
+
+function mediaKind(run) {
+  return run.mediaType || (/image/.test(run.taskType || '') ? 'image' : 'video');
+}
+
+function safeName(value, fallback) {
+  // Keep names portable across Windows, macOS and ZIP extractors.
+  // eslint-disable-next-line no-control-regex -- Strip control characters from user-provided filenames.
+  return String(value || '').replace(/[\x00-\x1f\x7f<>:"/\\|?*]/g, '_')
+    .replace(/^[. ]+|[. ]+$/g, '').slice(0, 64).trim() || fallback;
+}
+
+function extension(url, kind) {
+  try {
+    const path = new URL(url, 'https://local.invalid').pathname;
+    const suffix = /\.(mp4|webm|mov|m4v|png|jpe?g|webp|gif|avif)$/i.exec(path)?.[1];
+    if (suffix) return suffix.toLowerCase();
+  } catch { /* Use the media kind for legacy URLs without a file suffix. */ }
+  return kind === 'image' ? 'png' : 'mp4';
+}
+
+export function getRunDownloadFiles(run, title = run.idea || '生成结果') {
+  if (run.status !== 'completed') return [];
+  const kind = mediaKind(run);
+  const scenes = (run.scenes || []).filter((scene) => scene.status === 'completed');
+  const urls = kind === 'video' && run.finalVideoUrl
+    ? [run.finalVideoUrl]
+    : scenes.flatMap((scene) => scene.mediaUrls?.length ? scene.mediaUrls : [scene.videoUrl])
+      .concat(kind === 'image' ? [run.finalVideoUrl] : []);
+  const unique = [...new Set(urls.filter(Boolean))];
+  const name = safeName(title, '生成结果');
+  return unique.map((url, index) => ({
+    url,
+    runId: run.id,
+    filename: `${name}${unique.length > 1 ? `_${String(index + 1).padStart(2, '0')}` : ''}.${extension(url, kind)}`,
+  }));
+}
+
+export function getHistoryDownloadFiles(item) {
+  if (item.kind === 'run') return getRunDownloadFiles(item.run);
+  return item.plans.flatMap((plan, planIndex) => plan.shots.flatMap((shot) => {
+    // One delivered result per shot; retain a previous success if a later retry failed.
+    const run = [shot.run, ...(shot.olderRuns || [])].find(
+      (candidate) => mediaKind(candidate) === 'video' && getRunDownloadFiles(candidate).length,
+    );
+    if (!run) return [];
+    const prefix = item.plans.length > 1 ? `方案${String(planIndex + 1).padStart(2, '0')}_` : '';
+    return getRunDownloadFiles(run, `${prefix}镜头${String(shot.index + 1).padStart(2, '0')}_${shot.title}`);
+  }));
+}
+
+async function refreshItem(item, authToken, signal) {
+  if (!authToken) return item;
+  const runs = new Map();
+  for (const id of new Set(getHistoryDownloadFiles(item).map((file) => file.runId))) {
+    // History can stay open longer than a signed output URL is valid.
+    runs.set(id, await apiRequest(`/agent/runs/${encodeURIComponent(id)}`, {
+      authToken, signal, requestPolicy: apiRequestPolicies.agentRunStatus,
+    }));
+  }
+  const refreshed = (run) => runs.get(run.id) || run;
+  return item.kind === 'run'
+    ? { ...item, run: refreshed(item.run) }
+    : { ...item, plans: item.plans.map((plan) => ({
+      ...plan,
+      shots: plan.shots.map((shot) => ({
+        ...shot, run: refreshed(shot.run), olderRuns: (shot.olderRuns || []).map(refreshed),
+      })),
+    })) };
+}
+
+async function fetchMedia(url, signal) {
+  const response = await fetch(url, { signal });
+  if (!response.ok) {
+    throw new Error(response.status === 403
+      ? '下载链接已过期，请刷新历史记录后重试。'
+      : `视频或图片下载失败（HTTP ${response.status}），请稍后重试。`);
+  }
+  const type = response.headers.get('content-type') || '';
+  if (/text\/|application\/json/i.test(type)) {
+    throw new Error('下载地址未返回媒体文件，请刷新历史记录后重试。');
+  }
+  return response;
+}
+
+export async function createDownloadBlob(files, { archive = false, signal, onProgress = () => {} } = {}) {
+  if (!files.length) throw new Error('暂无可下载的文件，请等待生成完成。');
+  if (!archive && files.length === 1) {
+    const response = await fetchMedia(files[0].url, signal);
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('媒体文件为空，请稍后重试。');
+    onProgress(1, 1);
+    return blob;
+  }
+
+  const { Zip, ZipPassThrough } = await import('fflate');
+  const chunks = [];
+  let zipError;
+  // Video and image outputs are already compressed; store them without recompression.
+  const zip = new Zip((error, data) => {
+    if (error) zipError = error;
+    else chunks.push(new Blob([data]));
+  });
+  try {
+    for (const [index, file] of files.entries()) {
+      const response = await fetchMedia(file.url, signal);
+      const entry = new ZipPassThrough(file.filename);
+      zip.add(entry);
+      let size = 0;
+      if (response.body) {
+        const reader = response.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            entry.push(value);
+            if (zipError) throw zipError;
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+      } else {
+        const data = new Uint8Array(await response.arrayBuffer());
+        size = data.byteLength;
+        entry.push(data);
+      }
+      if (!size) throw new Error(`「${file.filename}」文件为空，请稍后重试。`);
+      entry.push(new Uint8Array(), true);
+      if (zipError) throw zipError;
+      onProgress(index + 1, files.length);
+    }
+    zip.end();
+    if (zipError) throw zipError;
+    return new Blob(chunks, { type: 'application/zip' });
+  } catch (error) {
+    zip.terminate();
+    throw error;
+  }
+}
+
+export function saveDownloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  // Give the browser time to take ownership of the download before releasing it.
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+export async function downloadHistoryItem(item, options = {}) {
+  const fresh = await refreshItem(item, options.authToken, options.signal);
+  const files = getHistoryDownloadFiles(fresh);
+  const archive = fresh.kind === 'director' || files.length > 1;
+  const blob = await createDownloadBlob(files, { ...options, archive });
+  if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
+  const filename = archive
+    ? `${safeName(fresh.title || fresh.run?.idea, '生成结果')}.zip`
+    : files[0].filename;
+  saveDownloadBlob(blob, filename);
+}

@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { formatUserError } from '../utils/userErrors';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
 import NotificationCenter from './NotificationCenter';
 import '../styles/credits.css';
@@ -279,7 +280,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
         {error ? (
           <div className="credits-message error" role="alert">
             <AlertTriangle size={16} />
-            {error}
+            {formatUserError(error)}
           </div>
         ) : null}
         {!rechargeEnabled ? (
@@ -456,7 +457,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
                   {error ? (
                     <div className="payment-modal-error" role="alert">
                       <AlertTriangle size={16} />
-                      {error}
+                      {formatUserError(error)}
                     </div>
                   ) : null}
                   <button className="payment-support-link" type="button" onClick={openContact}>
@@ -514,7 +515,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
                 </button>
               </div>
               <small>打开 QQ 搜索群号并申请加入。</small>
-              {contactError ? <div className="contact-modal-error" role="alert">{contactError}</div> : null}
+              {contactError ? <div className="contact-modal-error" role="alert">{formatUserError(contactError)}</div> : null}
               <button className="contact-modal-done" type="button" onClick={closeContact}>知道了</button>
             </div>
           </section>

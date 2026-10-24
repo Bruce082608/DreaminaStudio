@@ -15,6 +15,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Menu,
   Megaphone,
   Play,
   RefreshCw,
@@ -22,11 +23,11 @@ import {
   Settings2,
   Shield,
   ShieldCheck,
-  Sparkles,
   UserPlus,
   Users,
   WandSparkles,
   Workflow,
+  X,
 } from 'lucide-react';
 import { getJimengModelOption, jimengCliDocs, jimengModelOptions } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
@@ -41,9 +42,14 @@ import AdminUsersPanel from '../components/AdminUsersPanel';
 import JimengAccountsPanel from '../components/JimengAccountsPanel';
 import NotificationCenter from '../components/NotificationCenter';
 import BrandLogo from '../components/BrandLogo';
+import '../styles/studio-surfaces.css';
+import '../styles/admin.css';
 
 function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   const [activeAdminView, setActiveAdminView] = useState('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const menuTriggerRef = useRef(null);
+  const sidebarRef = useRef(null);
   const [users, setUsers] = useState([]);
   const [stats, setStats] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -96,6 +102,40 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   const adminGrantAttemptRef = useRef({ signature: '', key: '' });
   const userGrantAttemptRef = useRef({ signature: '', key: '' });
   const notificationSendAttemptRef = useRef({ signature: '', key: '' });
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const menuTrigger = menuTriggerRef.current;
+    document.body.style.overflow = 'hidden';
+    sidebarRef.current?.querySelector('.admin-menu-close')?.focus();
+    function handleMenuKeyDown(event) {
+      if (event.key === 'Escape') setMobileMenuOpen(false);
+      if (event.key !== 'Tab') return;
+      const buttons = sidebarRef.current?.querySelectorAll('button:not(:disabled)');
+      if (!buttons?.length) return;
+      const first = buttons[0];
+      const last = buttons[buttons.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    function handleMenuResize() {
+      if (window.innerWidth > 900) setMobileMenuOpen(false);
+    }
+    window.addEventListener('keydown', handleMenuKeyDown);
+    window.addEventListener('resize', handleMenuResize);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleMenuKeyDown);
+      window.removeEventListener('resize', handleMenuResize);
+      menuTrigger?.focus();
+    };
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     let isMounted = true;
@@ -767,14 +807,30 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     { id: 'system', label: '系统配置', icon: Settings2, description: '注册、充值与服务状态' },
   ];
   const activeAdminMeta = adminMenuItems.find((item) => item.id === activeAdminView) || adminMenuItems[0];
+  const pendingRechargeCount = rechargeRequests.filter((request) => request.status === 'pending').length;
+  const quickActions = [
+    { id: 'tasks', icon: Workflow, label: '查看创作任务', description: '跟进生成进度与任务队列', detail: `${agentStatus?.runningRuns ?? 0} 个运行中` },
+    { id: 'billing', icon: CreditCard, label: '处理充值申请', description: '审核充值与管理积分流水', detail: `${pendingRechargeCount} 条待审核` },
+    { id: 'jimeng', icon: Clapperboard, label: '管理即梦账号', description: '查看账号池与可用并发', detail: `${jimengPoolSummary.available ?? 0} 个可用` },
+  ];
 
   return (
-    <main className="admin-shell admin-dashboard-shell">
-      <aside className="admin-sidebar">
-        <button className="brand-mark brand-button" onClick={onShowIntro}>
-          <BrandLogo />
-          <span>Dreamina Studio</span>
-        </button>
+    <main className={`admin-shell admin-dashboard-shell${mobileMenuOpen ? ' admin-menu-open' : ''}`}>
+      {mobileMenuOpen ? <button className="admin-menu-backdrop" type="button" tabIndex={-1} aria-label="关闭后台导航" onClick={() => setMobileMenuOpen(false)} /> : null}
+      <aside className="admin-sidebar" id="admin-navigation" ref={sidebarRef} role={mobileMenuOpen ? 'dialog' : undefined} aria-modal={mobileMenuOpen || undefined} aria-label="管理员导航">
+        <div className="admin-sidebar-brand">
+          <button className="brand-mark brand-button" type="button" onClick={onShowIntro}>
+            <BrandLogo />
+            <span className="studio-brand-copy">
+              <strong>Dreamina Studio</strong>
+              <small>ADMIN WORKSPACE</small>
+            </span>
+          </button>
+          <button className="admin-menu-close" type="button" aria-label="关闭后台导航" onClick={() => setMobileMenuOpen(false)}>
+            <X size={19} />
+          </button>
+        </div>
+        <div className="admin-sidebar-label"><ShieldCheck size={13} />管理控制台<span>ADMIN</span></div>
         <nav className="admin-menu" aria-label="后台功能目录">
           {adminMenuItems.map((item) => {
             const Icon = item.icon;
@@ -783,34 +839,38 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                 className={activeAdminView === item.id ? 'active' : ''}
                 key={item.id}
                 type="button"
-                onClick={() => switchAdminView(item.id)}
+                aria-current={activeAdminView === item.id ? 'page' : undefined}
+                title={item.description}
+                onClick={() => { switchAdminView(item.id); setMobileMenuOpen(false); }}
               >
                 <Icon size={17} />
                 <span>
                   <strong>{item.label}</strong>
                   <small>{item.description}</small>
                 </span>
+                {item.id === 'billing' && pendingRechargeCount > 0 ? <em className="admin-nav-count">{pendingRechargeCount}</em> : activeAdminView === item.id ? <ChevronRight className="admin-nav-chevron" size={14} /> : null}
               </button>
             );
           })}
         </nav>
         <div className="header-actions">
+          <div className="admin-sidebar-account"><span>{auth.user.name.slice(0, 1).toUpperCase()}</span><div><strong>{auth.user.name}</strong><small>管理员</small></div><ShieldCheck size={15} /></div>
           <button className="icon-text-button" onClick={onShowCreate}>
             <WandSparkles size={16} />
             创作台
           </button>
           <button className="icon-text-button danger" onClick={onLogout}>
             <LogOut size={16} />
-            退出
+            退出登录
           </button>
         </div>
       </aside>
 
-      <section className="admin-main">
+      <section className="admin-main" inert={mobileMenuOpen || undefined}>
         <div className="admin-topbar">
-          <div>
-            <strong>{activeAdminMeta.label}</strong>
-            <span>{activeAdminMeta.description}</span>
+          <div className="admin-topbar-heading">
+            <button ref={menuTriggerRef} className="admin-menu-trigger" type="button" aria-label="打开后台导航" aria-expanded={mobileMenuOpen} aria-controls="admin-navigation" onClick={() => setMobileMenuOpen(true)}><Menu size={20} /></button>
+            <div className="admin-breadcrumb"><span>管理控制台</span><ChevronRight size={13} /><strong>{activeAdminMeta.label}</strong></div>
           </div>
           <div className="admin-topbar-actions">
             <NotificationCenter
@@ -833,24 +893,34 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               {isLoading ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
               同步数据
             </button>
-            <button className="ghost-button" onClick={onShowIntro}>
-              <Sparkles size={16} />
-              团队官网
+            <button className="ghost-button admin-create-link" onClick={onShowCreate}>
+              <WandSparkles size={16} />
+              创作台<ArrowRight size={14} />
             </button>
           </div>
         </div>
 
         <div className="admin-content">
+          {activeAdminView !== 'overview' ? (
+            <header className="admin-page-heading">
+              <div>
+                <p>管理控制台 / {activeAdminMeta.label}</p>
+                <h1>{activeAdminMeta.label}</h1>
+                <span>{activeAdminMeta.description}</span>
+              </div>
+              <span className="admin-page-tag"><ShieldCheck size={14} />管理员工作空间</span>
+            </header>
+          ) : null}
           {activeAdminView === 'overview' ? (
             <>
               <section className="admin-hero">
                 <div>
                   <div className="eyebrow">
                     <ShieldCheck size={14} />
-                    管理员后台
+                    你的工作空间，一目了然
                   </div>
-                  <h1>用户情况与运营概览</h1>
-                  <p>查看注册用户、最近登录、账号角色和当前创作任务情况，后续可继续扩展权限、订单和项目管理。</p>
+                  <h1>你好，{auth.user.name}。</h1>
+                  <p>欢迎回到管理控制台。关注创作动态，让每一份灵感顺利发生。</p>
                   <div className="admin-hero-actions">
                     <button className="primary-button" onClick={onShowCreate}>
                       <WandSparkles size={18} />
@@ -865,13 +935,14 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                 <div className="admin-user-chip">
                   <span>{auth.user.name.slice(0, 1).toUpperCase()}</span>
                   <div>
-                    <strong>{auth.user.name}</strong>
+                    <strong>管理员工作空间</strong>
                     <small>{auth.user.email}</small>
                   </div>
                 </div>
               </section>
 
-              <section className="admin-insight-grid">
+              <div className="admin-overview-heading"><h2>平台运行概况</h2><span>用户、服务与创作动态</span></div>
+              <section className="admin-insight-grid" aria-label="平台运行概况">
                 {adminInsights.map((item) => {
                   const Icon = item.icon;
                   return (
@@ -887,7 +958,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                 })}
               </section>
 
-              <section className="admin-stat-grid">
+              <section className="admin-stat-grid" aria-label="运营数据">
                 {statCards.map((card, index) => {
                   const Icon = card.icon;
                   return (
@@ -896,6 +967,23 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                       <strong>{card.value}</strong>
                       <span>{card.label}</span>
                     </article>
+                  );
+                })}
+              </section>
+              <div className="admin-overview-heading"><h2>常用管理</h2><span>快速处理日常事务</span></div>
+              <section className="admin-quick-grid" aria-label="常用管理入口">
+                {quickActions.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button className="admin-quick-card" type="button" key={item.id} onClick={() => switchAdminView(item.id)}>
+                      <span className="admin-quick-icon"><Icon size={20} /></span>
+                      <span>
+                        <strong>{item.label}</strong>
+                        <small>{item.description}</small>
+                        <em>{item.detail}</em>
+                      </span>
+                      <ArrowRight size={17} />
+                    </button>
                   );
                 })}
               </section>
@@ -1056,6 +1144,11 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                             </div>
                           ) : null}
                           {run.error ? <p className="admin-task-error">失败原因：{run.error}</p> : null}
+                          {(run.scenes || []).filter((scene) => scene.error && scene.error !== run.error).map((scene) => (
+                            <p className="admin-task-error" key={scene.id}>
+                              镜头 {scene.number} · 账号 {scene.accountId || '未分配'}：{scene.error}
+                            </p>
+                          ))}
                         </details>
                       </article>
                     );

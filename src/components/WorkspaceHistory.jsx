@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
+  Download,
   ExternalLink,
   Film,
   FolderOpen,
@@ -27,6 +28,8 @@ import {
   unknownPlanIds,
 } from '../utils/historyGroups';
 import { formatProjectDuration, formatProjectTime } from '../utils/queueFormat';
+import { downloadHistoryItem, getHistoryDownloadFiles } from '../utils/historyDownloads';
+import { formatUserError } from '../utils/userErrors';
 import '../styles/workspace-history.css';
 
 const DEFAULT_PAGE_SIZE = 12;
@@ -97,6 +100,58 @@ function DeleteRunButton({ run, label, actions }) {
   );
 }
 
+function HistoryDownloadButton({ item, token }) {
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+  const controllerRef = useRef(null);
+  useEffect(() => () => controllerRef.current?.abort(), []);
+  const count = getHistoryDownloadFiles(item).length;
+  if (!count) return null;
+  const folder = item.kind === 'director';
+  const label = folder ? `下载全部视频（${count} 个，ZIP）` : count > 1 ? `下载全部文件（${count} 个，ZIP）` : '下载文件';
+
+  async function handleDownload() {
+    if (controllerRef.current) return;
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setBusy(true);
+    setProgress('');
+    setError('');
+    try {
+      await downloadHistoryItem(item, {
+        authToken: token,
+        signal: controller.signal,
+        onProgress: (done, total) => setProgress(`${done}/${total}`),
+      });
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(cause instanceof TypeError ? '下载失败，请检查网络后重试。' : cause.message || '下载失败，请稍后重试。');
+      }
+    } finally {
+      controllerRef.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  return (
+    <div className="history-download-control">
+      <button
+        className="history-download-button"
+        type="button"
+        aria-label={busy ? `正在下载 ${progress}` : label}
+        title={busy ? `正在准备下载 ${progress}` : label}
+        disabled={busy}
+        onClick={handleDownload}
+      >
+        {busy ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
+        {busy && progress ? <span>{progress}</span> : null}
+      </button>
+      {error ? <span className="history-download-error" role="alert">{formatUserError(error)}</span> : null}
+    </div>
+  );
+}
+
 function RunCard({ run, shot, actions, children }) {
   const { activeRunId, openProject, restoreProjectForEditing, restoringProjectId } = actions;
   const taskLabel = getTaskTypeOption(inferProjectTaskType(run)).label;
@@ -128,16 +183,19 @@ function RunCard({ run, shot, actions, children }) {
           {mediaKind === 'image' && Number(run.generateNum) > 1 ? ` · ${run.generateNum} 张` : ''}
           {run.ratio ? ` · ${run.ratio}` : ''}
         </small>
-        <button
-          aria-label={`重新编辑${title}`}
-          className="history-edit-button"
-          disabled={Boolean(restoringProjectId)}
-          onClick={() => restoreProjectForEditing(run)}
-          type="button"
-        >
-          {restoringProjectId === run.id ? <Loader2 className="spin" size={14} /> : <PencilLine size={14} />}
-          <span>{restoringProjectId === run.id ? '恢复中' : '重新编辑'}</span>
-        </button>
+        <div className="history-card-actions">
+          <button
+            aria-label={`重新编辑${title}`}
+            className="history-edit-button"
+            disabled={Boolean(restoringProjectId)}
+            onClick={() => restoreProjectForEditing(run)}
+            type="button"
+          >
+            {restoringProjectId === run.id ? <Loader2 className="spin" size={14} /> : <PencilLine size={14} />}
+            <span>{restoringProjectId === run.id ? '恢复中' : '重新编辑'}</span>
+          </button>
+          <HistoryDownloadButton item={{ kind: 'run', run }} token={actions.token} />
+        </div>
         {children}
       </div>
     </article>
@@ -161,6 +219,7 @@ function OlderAttempts({ shot, actions }) {
               <button type="button" onClick={() => actions.openProject(run)}>
                 <ExternalLink size={12} />打开
               </button>
+              <HistoryDownloadButton item={{ kind: 'run', run }} token={actions.token} />
               <DeleteRunButton run={run} label={run.idea || '这次尝试'} actions={actions} />
             </div>
           </li>
@@ -183,7 +242,7 @@ function folderProgress(group) {
   return parts.join(' · ');
 }
 
-function FolderCard({ group, onOpen, active }) {
+function FolderCard({ group, onOpen, active, token }) {
   const covers = coverRuns(group);
   const status = folderStatus(group);
   return (
@@ -206,10 +265,13 @@ function FolderCard({ group, onOpen, active }) {
         <span className="history-folder-kind"><Bot size={12} />AI 导演</span>
         <strong title={group.title}>{group.title}</strong>
         <small>{formatProjectTime(group.time)} · {folderProgress(group)}</small>
-        <button className="history-edit-button" onClick={onOpen} type="button">
-          <FolderOpen size={14} />
-          <span>查看全部镜头</span>
-        </button>
+        <div className="history-card-actions">
+          <button className="history-edit-button" onClick={onOpen} type="button">
+            <FolderOpen size={14} />
+            <span>查看全部镜头</span>
+          </button>
+          <HistoryDownloadButton item={group} token={token} />
+        </div>
       </div>
     </article>
   );
@@ -322,6 +384,7 @@ export default function WorkspaceHistory({
   const openGroup = items.find((item) => item.kind === 'director' && item.id === openGroupId) || null;
 
   const actions = {
+    token,
     activeRunId,
     openProject,
     restoreProjectForEditing,
@@ -415,6 +478,7 @@ export default function WorkspaceHistory({
                       <FolderCard
                         key={item.id}
                         group={item}
+                        token={token}
                         active={item.runs.some((run) => run.id === activeRunId)}
                         onOpen={() => setOpenGroupId(item.id)}
                       />
@@ -443,7 +507,7 @@ export default function WorkspaceHistory({
           )}
         </section>
       ) : null}
-      {error ? <p className="project-list-state error">{error}</p> : null}
+      {error ? <p className="project-list-state error">{formatUserError(error)}</p> : null}
     </>
   );
 }

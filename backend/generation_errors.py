@@ -1,0 +1,99 @@
+"""User-facing reasons; the raw exception and CLI result remain in task storage."""
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+CATALOG = json.loads(Path(__file__).with_name('generation_error_catalog.json').read_text(encoding='utf-8'))
+RULES = [(rule['id'], re.compile(rule['pattern'], re.IGNORECASE), rule['message']) for rule in CATALOG]
+REASON_KEYS = ('fail_reason', 'failure_reason', 'error_message', 'reason', 'detail', 'message', 'error')
+GENERIC = re.compile(r'^(?:ok|success|error|failed?|generation failed|生成失败|未知错误|即梦官方未提供失败原因)[。.!]?$', re.I)
+
+
+def extract_reason(value: Any, depth: int = 0) -> str:
+    if depth > 8:
+        return ''
+    if isinstance(value, dict):
+        # Terminal reasons in nested data must win over outer "message=success".
+        for key in ('fail_reason', 'failure_reason', 'error_message'):
+            result = extract_reason(value.get(key), depth + 1)
+            if result and not GENERIC.fullmatch(result):
+                return result
+        for key in ('data', 'result'):
+            result = extract_reason(value.get(key), depth + 1)
+            if result and not GENERIC.fullmatch(result):
+                return result
+        for key in REASON_KEYS:
+            result = extract_reason(value.get(key), depth + 1)
+            if result and not GENERIC.fullmatch(result):
+                if key in ('message', 'error') and value.get('ret') not in (None, 0, '0'):
+                    return f"api error: ret={value['ret']}, message={result}"
+                return result
+        for key, nested in value.items():
+            if key not in REASON_KEYS and key not in ('data', 'result') and isinstance(nested, (dict, list)):
+                result = extract_reason(nested, depth + 1)
+                if result:
+                    return result
+        return ''
+    if isinstance(value, list):
+        return next((reason for item in value if (reason := extract_reason(item, depth + 1))), '')
+    if not isinstance(value, str):
+        return ''
+    value = value.strip()
+    try:
+        decoded = json.loads(value)
+    except (ValueError, TypeError):
+        decoded = None
+    if decoded is not None and decoded != value:
+        return extract_reason(decoded, depth + 1)
+    # Persisted exceptions may have a Chinese prefix before the result JSON.
+    for position, character in enumerate(value):
+        if character != '{':
+            continue
+        try:
+            payload, _ = json.JSONDecoder().raw_decode(value[position:])
+        except ValueError:
+            continue
+        reason = extract_reason(payload, depth + 1)
+        if reason:
+            return reason
+    return value
+
+
+def failure_kind(error: Any) -> str:
+    reason = extract_reason(error)
+    return next((kind for kind, pattern, _ in RULES if pattern.search(reason)), 'unknown')
+
+
+PARAMETERS = {'model_version': '模型', 'video_resolution': '视频分辨率', 'resolution_type': '图片分辨率', 'duration': '时长', 'ratio': '画幅比例', 'prompt': '提示词', 'generate_num': '生成数量', 'image': '参考图片', 'images': '参考图片', 'video': '参考视频', 'audio': '参考音频', 'width': '宽度', 'height': '高度', 'first': '首帧图片', 'last': '尾帧图片', 'submit_id': '任务编号'}
+
+
+def public_generation_error(error: Any) -> str:
+    reason = extract_reason(error)
+    for _, pattern, message in RULES:
+        if pattern.search(reason):
+            return message
+    parameter = re.search(r'(?:--)?(' + '|'.join(PARAMETERS) + r')\b[\s=:]*(.*)', reason, re.I)
+    if parameter:
+        label, detail = PARAMETERS[parameter[1].lower()], parameter[2]
+        if re.search(r'required|must (?:be provided|not be empty)|is empty', detail, re.I):
+            return f'缺少{label}，请补充后重试。'
+        if re.search(r'must be an? int(?:eger)?', detail, re.I):
+            return f'{label}必须为整数，请调整后重试。'
+        if re.search(r'not supported|unsupported|invalid|must be|must .*between', detail, re.I):
+            limit = re.search(r'(?:between|range[: ]|must be)\s*(\d+(?:\.\d+)?\s*(?:-|and|to)\s*\d+(?:\.\d+)?)', detail, re.I)
+            if limit:
+                bounds = re.sub(r'and|to', '至', limit[1])
+                return f'{label}超出允许范围（{bounds}），请调整后重试。'
+            return f'{label}不符合所选模型要求，请调整后重试。'
+    # Preserve precise Chinese messages and unknown upstream identifiers; never guess a cause.
+    reason = re.sub(r'(?:视频|图像|图片)?生成失败[：:]|即梦 CLI (?:命令|生成)失败[：:]|即梦生成失败[：:]|generation failed[：:]?', '', reason, flags=re.I).strip()
+    reason = re.sub(r'[,，;；]?\s*logid\s*[=:]\s*[A-Za-z0-9_-]+', '', reason, flags=re.I).strip()
+    reason = re.sub(r'https?://\S+|(?:/[\w.-]+){2,}|[A-Za-z]:[\\/][^\s"<>]+', '（内部路径已省略）', reason)
+    reason = reason.split('Traceback')[0].strip()
+    if not reason or GENERIC.fullmatch(reason) or reason in ('}', '{'):
+        return '即梦未提供具体失败原因，请联系管理员查询任务详情。'
+    api = re.search(r'(?:api error:\s*)?(?:ret|code)\s*[=:]\s*([\w-]+).*?(?:message|msg)\s*[=:]\s*([^\n]+)', reason, re.I)
+    if api:
+        return f'即梦返回错误 {api[1]}：{api[2][:180].strip()}'
+    return reason[:300] if re.search(r'[\u4e00-\u9fff]', reason) else f'即梦返回的失败原因：{reason[:240]}'

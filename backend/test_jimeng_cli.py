@@ -46,6 +46,73 @@ class FakeCliProcess:
 
 
 class JimengCliTest(unittest.IsolatedAsyncioTestCase):
+    def test_compliance_failure_has_account_specific_guidance_and_preserves_log_id(self):
+        reason = (
+            "api error: ret=4010, message=AigcComplianceConfirmationRequired, "
+            "aigc compliance confirmation required, logid=202610240455351720180000028694952"
+        )
+        failure = jimeng_cli.JimengCliGenerationFailed(
+            submit_id="compliance-submit", reason=reason, result={"fail_reason": reason},
+        )
+        self.assertIn("错误码 4010", str(failure))
+        self.assertIn("实际调用的即梦账号", str(failure))
+        self.assertIn("Dreamina Web", str(failure))
+        self.assertIn("202610240455351720180000028694952", str(failure))
+        self.assertEqual(failure.reason, reason)
+        self.assertFalse(failure.retry_with_new_submission)
+        self.assertFalse(failure.retry_with_same_submission)
+        self.assertIn("合规确认", jimeng_cli.friendly_generation_failure_detail(reason))
+        self.assertEqual(jimeng_cli.friendly_generation_failure_detail("task 4010"), "task 4010")
+
+    async def test_nonzero_cli_compliance_error_is_actionable_and_keeps_raw_detail(self):
+        reason = "api error: ret=4010, message=AigcComplianceConfirmationRequired, logid=503123"
+        process = FakeCliProcess(returncode=1, stderr=reason.encode())
+        with patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)):
+            with self.assertRaises(jimeng_cli.JimengCliComplianceConfirmationRequired) as raised:
+                await jimeng_cli.run_cli_json(["dreamina", "text2video"])
+        self.assertEqual(raised.exception.detail, reason)
+        self.assertIn("合规确认", str(raised.exception))
+
+    async def test_compliance_rejection_during_query_is_not_reported_as_pending(self):
+        failure = jimeng_cli.JimengCliComplianceConfirmationRequired(
+            "aigc compliance confirmation required"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(jimeng_cli, "run_cli_json", AsyncMock(side_effect=failure)) as runner,
+                patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+            ):
+                with self.assertRaises(jimeng_cli.JimengCliComplianceConfirmationRequired):
+                    await jimeng_cli.wait_for_dreamina_result(
+                        command=["dreamina"],
+                        initial_result={"submit_id": "compliance-query", "gen_status": "querying"},
+                        output_dir=Path(temp_dir),
+                        public_root=Path(temp_dir),
+                        public_url_prefix="/api/outputs",
+                        timeout_seconds=30,
+                    )
+                runner.assert_awaited_once()
+
+    async def test_terminal_compliance_failure_is_not_polled_again(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(jimeng_cli, "run_cli_json", AsyncMock()) as runner:
+                with self.assertRaises(jimeng_cli.JimengCliGenerationFailed) as raised:
+                    await jimeng_cli.wait_for_dreamina_result(
+                        command=["dreamina"],
+                        initial_result={
+                            "submit_id": "compliance-submit",
+                            "gen_status": "fail",
+                            "fail_reason": "api error: ret=4010, message=AigcComplianceConfirmationRequired",
+                        },
+                        output_dir=Path(temp_dir),
+                        public_root=Path(temp_dir),
+                        public_url_prefix="/api/outputs",
+                        timeout_seconds=30,
+                    )
+                runner.assert_not_awaited()
+        self.assertIn("合规确认", str(raised.exception))
+        self.assertFalse(raised.exception.retry_with_new_submission)
+
     def test_legacy_model_ids_are_explicit_and_never_fall_back(self):
         self.assertEqual(
             jimeng_cli.legacy_cli_model_id("seedance2.5"),
@@ -81,7 +148,9 @@ CLI output
 
         self.assertIn("即梦官方拒绝", detail)
         self.assertIn("错误码 4013", detail)
-        self.assertIn("绑定剪映账号", detail)
+        self.assertIn("疑似异常行为", detail)
+        self.assertNotIn("绑定剪映账号", detail)
+        self.assertEqual(jimeng_cli.friendly_generation_failure_detail("task 4013"), "task 4013")
 
     def test_seedance_mini_accepts_reference_images(self):
         jimeng_cli.validate_generation_request("seedance2.0mini", has_references=True)
@@ -347,7 +416,7 @@ CLI output
         self.assertEqual(spawn.await_count, 1)
         self.assertIn("即梦官方拒绝", str(raised.exception))
         self.assertIn("错误码 4013", str(raised.exception))
-        self.assertIn("绑定剪映账号", str(raised.exception))
+        self.assertNotIn("绑定剪映账号", str(raised.exception))
 
     async def test_legacy_model_cache_miss_refreshes_same_pool_and_retries_once(self):
         cache_miss = FakeCliProcess(
@@ -451,7 +520,7 @@ CLI output
             jimeng_cli.find_concurrency_limit_detail(
                 {"ret": 1310, "message": "ExceedConcurrencyLimit"}
             ),
-            "ExceedConcurrencyLimit",
+            "api error: ret=1310, message=ExceedConcurrencyLimit",
         )
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1716,6 +1785,7 @@ class DreaminaImageResultTest(unittest.IsolatedAsyncioTestCase):
     async def test_run_cli_json_maps_login_loss_to_actionable_error(self):
         command = [
             sys.executable,
+            "-X", "utf8",
             "-c",
             "import sys; sys.stderr.write('未检测到有效登录态，请先执行 dreamina login\\n'); sys.exit(1)",
         ]

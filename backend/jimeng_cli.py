@@ -32,7 +32,39 @@ logger = logging.getLogger(__name__)
 
 
 class JimengCliError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, detail: Optional[str] = None, result: Any = None) -> None:
+        super().__init__(message)
+        self.detail = detail
+        self.result = result
+
+
+def is_compliance_confirmation_required(message: str) -> bool:
+    normalized = message.lower()
+    return (
+        "aigccomplianceconfirmationrequired" in normalized
+        or "aigc compliance confirmation required" in normalized
+    )
+
+
+def compliance_confirmation_detail(message: str) -> str:
+    detail = (
+        "即梦生成账号尚未完成 AIGC 合规确认（错误码 4010）。请管理员使用"
+        "本次任务实际调用的即梦账号登录即梦官网（Dreamina Web），在对应模型的"
+        "生成页面按提示完成首次生成及一次性合规授权，再重新提交任务；站内登录或 CLI "
+        "登录不能替代此确认"
+    )
+    log_id = re.search(r"\blogid\s*[=:]\s*([A-Za-z0-9_-]+)", message, re.IGNORECASE)
+    if log_id:
+        detail += f"（logid={log_id.group(1)}）"
+    return detail
+
+
+class JimengCliComplianceConfirmationRequired(JimengCliError):
+    """The generation account needs an explicit confirmation on Dreamina Web."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(compliance_confirmation_detail(detail))
+        self.detail = detail
 
 
 class JimengCliConcurrencyLimited(JimengCliError):
@@ -63,7 +95,10 @@ class JimengCliGenerationFailed(JimengCliError):
                 "ret=10017",
             )
         )
-        if "post-tns check did not pass" in normalized_lower:
+        compliance_required = is_compliance_confirmation_required(normalized_reason)
+        if compliance_required:
+            message = compliance_confirmation_detail(normalized_reason)
+        elif "post-tns check did not pass" in normalized_lower:
             message = "即梦内容安全后检未通过"
         elif "upload phase, no file upload" in normalized_lower:
             message = "即梦参考图上传服务暂时异常"
@@ -75,7 +110,7 @@ class JimengCliGenerationFailed(JimengCliError):
         self.submit_id = submit_id
         self.reason = normalized_reason
         self.result = result
-        self.retry_with_new_submission = any(
+        self.retry_with_new_submission = not compliance_required and any(
             marker in normalized_lower
             for marker in (
                 "post-tns check did not pass",
@@ -85,7 +120,7 @@ class JimengCliGenerationFailed(JimengCliError):
         # Dreamina can briefly report saveResourceRef as failed and later
         # expose the same submit id as querying again. Verify the existing
         # submission once before creating a replacement to avoid duplicates.
-        self.retry_with_same_submission = resource_store_failure
+        self.retry_with_same_submission = resource_store_failure and not compliance_required
         if "upload phase, no file upload" in normalized_lower:
             self.retry_delay_seconds = 15.0
         elif resource_store_failure:
@@ -359,23 +394,18 @@ def cli_error_detail(stdout: str, stderr: str) -> str:
     except JimengCliError:
         value = None
 
-    if isinstance(value, dict):
-        candidates = [
-            value.get("data", {}).get("message") if isinstance(value.get("data"), dict) else None,
-            value.get("message"),
-            value.get("error"),
-            value.get("detail"),
-        ]
-        for candidate in candidates:
-            if isinstance(candidate, str) and candidate.strip():
-                return candidate.strip()
+    if isinstance(value, (dict, list)):
+        reason = find_generation_failure_reason(value)
+        if reason:
+            return reason
 
     meaningful_lines = [
         line.strip()
         for line in combined.splitlines()
         if line.strip() and line.strip() not in {"{", "}", "[", "]"}
     ]
-    return meaningful_lines[-1] if meaningful_lines else "未知错误"
+    # Keep all stderr context: the final line may only be a help hint.
+    return "\n".join(meaningful_lines) if meaningful_lines else "未知错误"
 
 
 def collect_files_recursive(value: Any) -> list[str]:
@@ -528,21 +558,12 @@ def find_generation_status(value: Any) -> Optional[str]:
 
 
 def find_generation_failure_reason(value: Any) -> Optional[str]:
-    if isinstance(value, dict):
-        for key in ("fail_reason", "failure_reason", "error_message", "message", "error"):
-            candidate = value.get(key)
-            if isinstance(candidate, str) and candidate.strip():
-                return candidate.strip()
-        for nested in value.values():
-            found = find_generation_failure_reason(nested)
-            if found:
-                return found
-    elif isinstance(value, list):
-        for nested in value:
-            found = find_generation_failure_reason(nested)
-            if found:
-                return found
-    return None
+    try:
+        from .generation_errors import extract_reason
+    except ImportError:  # pragma: no cover - flat container layout
+        from generation_errors import extract_reason
+    reason = extract_reason(value)
+    return reason or None
 
 
 def _normalized_key(value: Any) -> str:
@@ -785,12 +806,12 @@ def is_model_capability_cache_miss(message: str) -> bool:
 def friendly_generation_failure_detail(message: str) -> str:
     detail = (message or "").strip() or "未知错误"
     normalized = detail.lower()
+    if is_compliance_confirmation_required(detail):
+        return compliance_confirmation_detail(detail)
     if "4013" in normalized or "疑似存在异常行为" in detail:
-        return (
-            "即梦官方拒绝了本次生成（错误码 4013）。请管理员先登录即梦官网，"
-            "在视频生成页按提示完成“绑定剪映账号”；若已绑定，可能是短时间"
-            "连续提交触发风控，请稍后再试"
-        )
+        # A numeric code alone is not evidence of a particular account condition.
+        if "疑似存在异常行为" in detail:
+            return "即梦官方拒绝本次生成：检测到疑似异常行为（错误码 4013）：" + detail
     return detail
 
 
@@ -976,14 +997,21 @@ async def run_cli_json(
     stderr_text = stderr.decode("utf-8", errors="replace")
     if process.returncode != 0:
         detail = cli_error_detail(stdout_text, stderr_text)
+        raw_detail = "\n".join(part for part in (stdout_text, stderr_text) if part.strip())
+        if is_compliance_confirmation_required(detail):
+            raise JimengCliComplianceConfirmationRequired(raw_detail or detail)
         if is_concurrency_limit_message(detail):
-            raise JimengCliConcurrencyLimited(detail)
+            raise JimengCliConcurrencyLimited(raw_detail or detail)
         if OFFICIAL_LOGIN_REQUIRED_MARKER in detail:
             raise JimengCliOfficialLoginRequired(
                 "官方 dreamina CLI 登录已失效或未完成，请管理员在后台"
-                "【即梦账号】页对该账号重新完成官方 CLI 授权后重试"
+                "【即梦账号】页对该账号重新完成官方 CLI 授权后重试",
+                detail="\n".join(part for part in (stdout_text, stderr_text) if part.strip()),
             )
-        raise JimengCliError(f"即梦 CLI 命令失败：{detail[:400]}")
+        raise JimengCliError(
+            f"即梦 CLI 命令失败：{detail}",
+            detail="\n".join(part for part in (stdout_text, stderr_text) if part.strip()),
+        )
 
     return parse_json_value(stdout_text)
 
@@ -1356,6 +1384,13 @@ async def wait_for_dreamina_result(
     queried_result = False
     latest_update: Optional[JimengCliTaskUpdate] = None
     while True:
+        # Some versions return API rejections as JSON with exit code zero.
+        if isinstance(result, dict) and result.get("ret") not in (None, 0, "0"):
+            raise JimengCliGenerationFailed(
+                submit_id=find_submit_id(result),
+                reason=find_generation_failure_reason(result) or "",
+                result=result,
+            )
         latest_update = await notify_task_update(result, on_update) or latest_update
         submit_id = find_submit_id(result)
         status = find_generation_status(result)
@@ -1411,6 +1446,8 @@ async def wait_for_dreamina_result(
                 timeout_seconds=query_timeout,
                 env_overrides=env_overrides,
             )
+        except JimengCliComplianceConfirmationRequired:
+            raise
         except JimengCliError as exc:
             raise JimengCliTaskPending(
                 submit_id,
@@ -1802,6 +1839,8 @@ async def _generate_video_legacy(
                 break
 
             detail = cli_error_detail(stdout_text, stderr_text)
+            if is_compliance_confirmation_required(detail):
+                raise JimengCliComplianceConfirmationRequired(detail)
             if is_concurrency_limit_message(detail):
                 raise JimengCliConcurrencyLimited(detail)
             if not refreshed_model_cache and is_model_capability_cache_miss(detail):
@@ -1818,7 +1857,10 @@ async def _generate_video_legacy(
                     ) from exc
                 continue
             friendly_detail = friendly_generation_failure_detail(detail)
-            raise JimengCliError(f"即梦 CLI 生成失败：{friendly_detail[:400]}")
+            raise JimengCliError(
+                f"即梦 CLI 生成失败：{friendly_detail}",
+                detail="\n".join(part for part in (stdout_text, stderr_text) if part.strip()),
+            )
 
         result = parse_json_output(stdout_text)
         submit_id = find_submit_id(result)

@@ -26,6 +26,7 @@ class AdminAgentEndpointsTest(unittest.TestCase):
             patch.object(app_config, "DATA_DIR", self.data_dir),
             patch.object(app_config, "DATABASE_URL", ""),
             patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
+            patch.object(app_config, "SETTINGS_FILE", self.data_dir / "agent_settings.json"),
             patch.object(
                 app_config,
                 "TRANSACTIONS_FILE",

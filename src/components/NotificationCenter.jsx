@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Bell, CheckCheck, Coins, Megaphone, X } from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
+import { formatUserError } from '../utils/userErrors';
 import { formatDate } from '../utils/formatters';
 import { goTo } from '../config/routes';
 import '../styles/notifications.css';
@@ -222,7 +223,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
               </button>
             </div>
           </div>
-          {error ? <p className="notification-error">{error}</p> : null}
+          {error ? <p className="notification-error">{formatUserError(error)}</p> : null}
           <div className="notification-list">
             {visibleNotifications.length === 0 ? <p className="notification-empty">暂无通知</p> : null}
             {visibleNotifications.map((notification) => {

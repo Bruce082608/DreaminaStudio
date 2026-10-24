@@ -7,13 +7,14 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test": "node --test src/utils/api.test.js src/config/creation.test.js src/utils/historyGroups.test.js",
+    "test": "node --test src/utils/api.test.js src/utils/generationErrors.test.js src/config/creation.test.js src/utils/historyGroups.test.js src/utils/historyDownloads.test.js",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.135",
     "ai": "7.0.132",
+    "fflate": "0.8.3",
     "lucide-react": "^1.18.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",

@@ -1109,6 +1109,8 @@ body:has(.workspace-shell) {
 
 .workspace-shell .single-submit-button {
   display: inline-flex;
+  flex-shrink: 0;
+  white-space: nowrap;
   align-items: center;
   gap: 0.55rem;
   min-height: 2.55rem;
@@ -1132,13 +1134,23 @@ body:has(.workspace-shell) {
   font-weight: 650;
 }
 
-.workspace-shell .single-submit-button > svg {
+.workspace-shell .single-submit-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 1.85rem;
   width: 1.85rem;
   height: 1.85rem;
-  padding: 0.32rem;
+  aspect-ratio: 1;
   border-radius: 50%;
   background: #ffffff;
   color: #1d1d1b;
+}
+
+.workspace-shell .single-submit-icon > svg {
+  flex: 0 0 1.2rem;
+  width: 1.2rem;
+  height: 1.2rem;
 }
 
 .workspace-shell .single-submit-button:hover:not(:disabled) {
@@ -1155,7 +1167,7 @@ body:has(.workspace-shell) {
   color: #9c9c98;
 }
 
-.workspace-shell .single-submit-button:disabled > svg {
+.workspace-shell .single-submit-button:disabled .single-submit-icon {
   background: #d9d9d6;
   color: #f7f7f5;
 }
@@ -1164,7 +1176,7 @@ body:has(.workspace-shell) {
   background: #5a5a56;
 }
 
-.workspace-shell .single-submit-button.is-warning > svg {
+.workspace-shell .single-submit-button.is-warning .single-submit-icon {
   background: #e8e8e5;
   color: #5a5a56;
 }

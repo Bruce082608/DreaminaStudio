@@ -1599,6 +1599,8 @@
 }
 
 .admin-shell .admin-task-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: #8e271f !important;
 }
 

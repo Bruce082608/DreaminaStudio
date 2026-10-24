@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useChat } from '@ai-sdk/react';
+import { formatUserError } from '../utils/userErrors';
+import { formatGenerationError } from '../utils/generationErrors';
 import { DefaultChatTransport } from 'ai';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -268,16 +270,7 @@ function newConversationId() {
 }
 
 function describeError(error) {
-  if (!error) return '';
-  const raw = error.responseBody || error.message || '';
-  try {
-    const parsed = JSON.parse(raw);
-    if (typeof parsed?.detail === 'string') return parsed.detail;
-  } catch {
-    // Not JSON: fall through to the plain message.
-  }
-  if (/failed to fetch|networkerror/i.test(raw)) return '网络连接失败，请检查网络后重试';
-  return raw || 'AI 导演暂时不可用，请稍后再试';
+  return error ? formatUserError(error, '智能导演暂时不可用，请稍后再试。') : '';
 }
 
 function formatConversationTime(seconds) {
@@ -422,9 +415,7 @@ function ToolStep({ part, onOpenRun }) {
   }
   const showCard = ACTION_TOOLS.has(name) && output?.actionId;
   // A failed plan is usually fixed by the assistant in the same reply, so keep its note short.
-  const errorText = output?.shotErrors?.length
-    ? `${output.error}（${output.shotErrors.map((item) => `镜头 ${item.shot}：${item.error}`).join('；')}）`
-    : output?.error || part.errorText || '未完成';
+  const errorText = formatUserError(output?.shotErrors?.[0]?.error || output?.error || part.errorText);
 
   if (name === 'retry_shot') {
     const number = output?.shot || part.input?.shot_number;
@@ -477,7 +468,7 @@ function NoticeMessage({ notice }) {
       <div>
         <strong>{notice.title}</strong>
         {notice.lines.map((line, index) => (
-          <p key={`${index}-${line}`}>{line.replace(/^-\s*/, '')}</p>
+          <p key={`${index}-${line}`}>{line.replace(/^-\s*/, '').replace(/(生成失败[：:])(.+)$/, (_match, prefix, reason) => `${prefix}${formatGenerationError(reason)}`)}</p>
         ))}
       </div>
     </div>
@@ -854,7 +845,7 @@ function ChatPane({
             ))}
           </div>
         ) : null}
-        {attachError ? <p className="agent-attach-error" role="alert">{attachError}</p> : null}
+        {attachError ? <p className="agent-attach-error" role="alert">{formatUserError(attachError)}</p> : null}
         <textarea
           ref={textareaRef}
           style={composerHeight ? { height: composerHeight, maxHeight: 'none' } : undefined}
@@ -916,7 +907,7 @@ function ChatPane({
 
 function ConversationHistory({ conversations, loading, error, activeId, onSelect, onDelete }) {
   if (loading) return <p className="agent-history-state"><Loader2 className="spin" size={14} /> 正在读取对话...</p>;
-  if (error) return <p className="agent-history-state error">{error}</p>;
+  if (error) return <p className="agent-history-state error">{formatUserError(error)}</p>;
   if (!conversations.length) return <p className="agent-history-state">还没有历史对话</p>;
   return (
     <ul className="agent-history-list">
