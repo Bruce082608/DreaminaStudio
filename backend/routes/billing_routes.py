@@ -43,6 +43,27 @@ logger = logging.getLogger("dreamina_backend")
 
 router = APIRouter()
 
+try:
+    from ..model_availability import ModelAvailability, load_model_availability
+    from ..settings_service import configured_default_video_model
+except ImportError:  # pragma: no cover
+    from model_availability import ModelAvailability, load_model_availability
+    from settings_service import configured_default_video_model
+
+
+class WorkspaceModelSettings(ModelAvailability):
+    defaultVideoModel: str
+
+
+@router.get("/models/availability", response_model=WorkspaceModelSettings)
+def get_public_model_availability():
+    # Only publish the model preference, never the administrator's service
+    # settings, API URL, credentials, region or CLI/account status.
+    return WorkspaceModelSettings(
+        **load_model_availability().model_dump(),
+        defaultVideoModel=configured_default_video_model(),
+    )
+
 
 @router.get("/pricing", response_model=GenerationPricing)
 def get_public_generation_pricing():

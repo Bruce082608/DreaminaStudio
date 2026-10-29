@@ -36,6 +36,7 @@ class GenerationTask:
     # True when the task type can only run on the official dreamina CLI, so
     # accounts that merely hold a legacy npm-CLI login must not pick it up.
     requires_official: bool = False
+    bypass_queue: bool = False
 
 
 @dataclass
@@ -157,11 +158,15 @@ class GenerationScheduler:
         self.availability_predicate = availability_predicate or (lambda _: True)
         self.task_availability_predicate = task_availability_predicate or (lambda _task, _account: True)
 
-        self._queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue(maxsize=self.max_pending)
+        # Admission is bounded by logical pending work, not queue storage:
+        # cancelled entries can remain in a queue until a worker skips them.
+        self._queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue()
+        self._parallel_queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue()
         self._submit_lock = asyncio.Lock()
         self._idle = asyncio.Event()
         self._idle.set()
         self._workers: list[asyncio.Task] = []
+        self._execution_tasks: set[asyncio.Task] = set()
         self._retry_tasks: set[asyncio.Task] = set()
         self._started = False
         self._pending = 0
@@ -174,9 +179,13 @@ class GenerationScheduler:
         self._account_state = {
             account.id: {
                 "active": 0,
+                "serialActive": 0,
+                "parallelActive": 0,
                 "completed": 0,
                 "failed": 0,
                 "consecutiveFailures": 0,
+                "parallelConsecutiveFailures": 0,
+                "parallelCooldownUntil": 0.0,
                 "cooldownUntil": 0.0,
             }
             for account in self.accounts
@@ -184,12 +193,12 @@ class GenerationScheduler:
 
     @property
     def total_concurrency(self) -> int:
-        return sum(account.max_concurrency for account in self.accounts)
+        return len(self.accounts)
 
     @property
     def available_concurrency(self) -> int:
         return sum(
-            account.max_concurrency
+            1
             for account in self.accounts
             if self._is_account_available(account)
         )
@@ -213,10 +222,10 @@ class GenerationScheduler:
             return False
 
     def _spawn_account_workers(self, account: GenerationAccount) -> None:
-        for slot in range(account.max_concurrency):
+        for parallel in (False, True):
             worker = asyncio.create_task(
-                self._worker(account),
-                name=f"dreamina-{account.id}-{slot + 1}",
+                self._worker(account, parallel=parallel),
+                name=f"dreamina-{account.id}-{'parallel' if parallel else 'serial'}",
             )
             self._workers.append(worker)
 
@@ -226,9 +235,13 @@ class GenerationScheduler:
         self.accounts.append(account)
         self._account_state[account.id] = {
             "active": 0,
+            "serialActive": 0,
+            "parallelActive": 0,
             "completed": 0,
             "failed": 0,
             "consecutiveFailures": 0,
+            "parallelConsecutiveFailures": 0,
+            "parallelCooldownUntil": 0.0,
             "cooldownUntil": 0.0,
         }
         if self._started:
@@ -236,7 +249,7 @@ class GenerationScheduler:
         logger.info(
             "Generation account %s registered with %s slot(s).",
             account.id,
-            account.max_concurrency,
+            1,
         )
         return True
 
@@ -259,16 +272,27 @@ class GenerationScheduler:
             task.cancel()
         for worker in self._workers:
             worker.cancel()
-        await asyncio.gather(*self._retry_tasks, *self._workers, return_exceptions=True)
+        for task in list(self._execution_tasks):
+            task.cancel()
+        await asyncio.gather(
+            *self._retry_tasks, *self._workers, *self._execution_tasks,
+            return_exceptions=True,
+        )
         self._retry_tasks.clear()
         self._workers.clear()
-        while True:
-            try:
-                scheduled_task = self._queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
+        self._execution_tasks.clear()
+        for queue in (self._queue, self._parallel_queue):
+            while True:
+                try:
+                    scheduled_task = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                self._settle(scheduled_task, succeeded=False)
+                queue.task_done()
+        # A parallel execution may have been cancelled before its coroutine
+        # entered; it has no finally block to settle that claimed task.
+        for scheduled_task in list(self._scheduled_tasks.values()):
             self._settle(scheduled_task, succeeded=False)
-            self._queue.task_done()
 
     async def submit_many(
         self,
@@ -295,7 +319,7 @@ class GenerationScheduler:
                 scheduled_task = _ScheduledTask(task=task)
                 self._scheduled_tasks[id(scheduled_task)] = scheduled_task
                 self._mark_queued(scheduled_task)
-                self._queue.put_nowait(scheduled_task)
+                self._task_queue(task).put_nowait(scheduled_task)
             return self._pending
 
     async def wait_idle(self, timeout: Optional[float] = None) -> None:
@@ -350,6 +374,8 @@ class GenerationScheduler:
                 if not scheduled_task.settled and scheduled_task.state == "queued"
             ),
             "active": self._active,
+            "serialActive": sum(state["serialActive"] for state in self._account_state.values()),
+            "parallelActive": sum(state["parallelActive"] for state in self._account_state.values()),
             "retrying": len(self._retry_tasks),
             "availableCapacity": max(self.max_pending - self._pending, 0),
             "completed": self._completed,
@@ -360,9 +386,11 @@ class GenerationScheduler:
                 {
                     "id": account.id,
                     "backend": account.backend,
-                    "maxConcurrency": account.max_concurrency,
+                    "maxConcurrency": 1,
                     "available": self._is_account_available(account),
                     "active": self._account_state[account.id]["active"],
+                    "serialActive": self._account_state[account.id]["serialActive"],
+                    "parallelActive": self._account_state[account.id]["parallelActive"],
                     "completed": self._account_state[account.id]["completed"],
                     "failed": self._account_state[account.id]["failed"],
                     "consecutiveFailures": self._account_state[account.id]["consecutiveFailures"],
@@ -375,13 +403,14 @@ class GenerationScheduler:
             ],
         }
 
-    def active_run_ids(self) -> list[str]:
+    def active_run_ids(self, *, serial_only: bool = False) -> list[str]:
         """Return active run ids in scheduler order without exposing owners."""
         active_tasks = sorted(
             (
                 scheduled_task
                 for scheduled_task in self._scheduled_tasks.values()
                 if not scheduled_task.settled and scheduled_task.state == "active"
+                and (not serial_only or not scheduled_task.task.bypass_queue)
             ),
             key=lambda scheduled_task: scheduled_task.queue_order,
         )
@@ -398,11 +427,16 @@ class GenerationScheduler:
         ]
         if not tasks:
             return None
+        parallel = tasks[0].task.bypass_queue
+        lane_tasks = [
+            task for task in self._scheduled_tasks.values()
+            if not task.settled and task.task.bypass_queue == parallel
+        ]
 
         queued_tasks = sorted(
             (
                 scheduled_task
-                for scheduled_task in self._scheduled_tasks.values()
+                for scheduled_task in lane_tasks
                 if not scheduled_task.settled and scheduled_task.state == "queued"
             ),
             key=lambda scheduled_task: scheduled_task.queue_order,
@@ -424,7 +458,7 @@ class GenerationScheduler:
         }
         active_owners = {
             task.task.owner_id or task.task.run_id
-            for task in self._scheduled_tasks.values()
+            for task in lane_tasks
             if not task.settled and task.state == "active"
         }
         users_ahead = None
@@ -437,15 +471,16 @@ class GenerationScheduler:
         users_total = len(
             {
                 task.task.owner_id or task.task.run_id
-                for task in self._scheduled_tasks.values()
+                for task in lane_tasks
                 if not task.settled and task.state in {"active", "queued", "retrying"}
             }
         )
 
         estimated_wait_seconds = 0
-        if first_position is not None:
+        if first_position is not None and not parallel:
             effective_concurrency = self.available_concurrency
-            immediately_available = max(effective_concurrency - self._active, 0)
+            serial_active = sum(state["serialActive"] for state in self._account_state.values())
+            immediately_available = max(effective_concurrency - serial_active, 0)
             waiting_position = max(first_position - immediately_available, 0)
             if effective_concurrency > 0:
                 waves = math.ceil(waiting_position / effective_concurrency)
@@ -454,15 +489,15 @@ class GenerationScheduler:
                 estimated_wait_seconds = None
 
         return {
-            "position": first_position,
-            "total": len(queued_tasks),
-            "tasksAhead": max((first_position or 1) - 1, 0),
-            "usersAhead": users_ahead,
+            "position": None if parallel else first_position,
+            "total": None if parallel else len(queued_tasks),
+            "tasksAhead": 0 if parallel else max((first_position or 1) - 1, 0),
+            "usersAhead": 0 if parallel else users_ahead,
             "usersTotal": users_total,
             "runQueued": len(run_queued),
             "runActive": run_active,
             "runRetrying": run_retrying,
-            "concurrency": self.available_concurrency,
+            "concurrency": None if parallel else self.available_concurrency,
             "estimatedWaitSeconds": estimated_wait_seconds,
             "estimatedTaskSeconds": round(self._estimated_task_seconds),
             "updatedAt": time.time(),
@@ -477,6 +512,9 @@ class GenerationScheduler:
     def _record_task_duration(self, scheduled_task: _ScheduledTask) -> None:
         if scheduled_task.started_at is None:
             return
+        if scheduled_task.task.bypass_queue:
+            scheduled_task.started_at = None
+            return
         elapsed = max(time.monotonic() - scheduled_task.started_at, 1.0)
         self._estimated_task_seconds = (
             self._estimated_task_seconds * 0.8
@@ -484,134 +522,155 @@ class GenerationScheduler:
         )
         scheduled_task.started_at = None
 
-    async def _worker(self, account: GenerationAccount) -> None:
+    def _task_queue(self, task: GenerationTask) -> asyncio.Queue:
+        return self._parallel_queue if task.bypass_queue else self._queue
+
+    async def _worker(self, account: GenerationAccount, *, parallel: bool = False) -> None:
         state = self._account_state[account.id]
+        queue = self._parallel_queue if parallel else self._queue
+        cooldown_key = "parallelCooldownUntil" if parallel else "cooldownUntil"
         while True:
             try:
                 if not self._is_account_available(account):
                     await asyncio.sleep(0.5)
                     continue
-                cooldown = max(state["cooldownUntil"] - time.time(), 0)
+                cooldown = max(state[cooldown_key] - time.time(), 0)
                 if cooldown:
                     await asyncio.sleep(cooldown)
-                scheduled_task = await self._queue.get()
+                scheduled_task = await queue.get()
                 if scheduled_task.settled:
-                    self._queue.task_done()
+                    queue.task_done()
                     continue
                 if not self._is_account_available(account) or not self._can_account_run_task(
                     scheduled_task.task, account
                 ):
-                    if scheduled_task.settled:
-                        self._queue.task_done()
-                        continue
-                    # The account cannot serve this task (offline, or the task
-                    # needs the official CLI and this account only has a
-                    # legacy login); requeue it for a compatible account.
-                    self._mark_queued(scheduled_task)
-                    self._queue.put_nowait(scheduled_task)
-                    self._queue.task_done()
+                    # Preserve FIFO position while another compatible account
+                    # or a refreshed login becomes available.
+                    queue.put_nowait(scheduled_task)
+                    queue.task_done()
                     await asyncio.sleep(0.5)
                     continue
-                task = scheduled_task.task
                 scheduled_task.state = "active"
-                scheduled_task.started_at = time.monotonic()
-                self._active += 1
-                state["active"] += 1
-                try:
-                    try:
-                        await self.executor(task, account)
-                    except Exception as exc:
-                        state["consecutiveFailures"] += 1
-                        retryable = self.retry_predicate(exc)
-                        retry_without_attempt_limit = bool(
-                            getattr(exc, "retry_without_attempt_limit", False)
-                        )
-                        requeue_immediately = bool(
-                            getattr(exc, "requeue_immediately", False)
-                        )
-                        try:
-                            retry_delay_seconds = max(
-                                float(getattr(exc, "retry_delay_seconds", 0.0)),
-                                0.0,
-                            )
-                        except (TypeError, ValueError):
-                            retry_delay_seconds = 0.0
-                        will_retry = retryable and (
-                            retry_without_attempt_limit or task.attempt < self.max_attempts
-                        )
-                        if will_retry and retry_delay_seconds:
-                            state["cooldownUntil"] = max(
-                                state["cooldownUntil"],
-                                time.time() + retry_delay_seconds,
-                            )
-                        if state["consecutiveFailures"] >= self.circuit_breaker_failures:
-                            state["cooldownUntil"] = max(
-                                state["cooldownUntil"],
-                                time.time() + self.circuit_breaker_cooldown_seconds,
-                            )
-                        try:
-                            await _call_maybe_async(
-                                self.failure_handler,
-                                task,
-                                account,
-                                exc,
-                                will_retry,
-                            )
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            logger.exception(
-                                "Generation failure handler failed for scene %s.",
-                                task.scene_id,
-                            )
-                        if will_retry:
-                            self._record_task_duration(scheduled_task)
-                            scheduled_task.state = "retrying"
-                            next_task = replace(
-                                task,
-                                attempt=(
-                                    task.attempt
-                                    if retry_without_attempt_limit
-                                    else task.attempt + 1
-                                ),
-                            )
-                            scheduled_task.task = next_task
-                            if requeue_immediately:
-                                self._mark_queued(scheduled_task)
-                                self._queue.put_nowait(scheduled_task)
-                            else:
-                                retry_task = asyncio.create_task(
-                                    self._retry_later(scheduled_task),
-                                    name=f"dreamina-retry-{task.scene_id}-{next_task.attempt}",
-                                )
-                                retry_task.scheduled_task_id = id(scheduled_task)
-                                self._retry_tasks.add(retry_task)
-                                retry_task.add_done_callback(self._retry_tasks.discard)
-                            self._retried += 1
-                        else:
-                            self._settle(scheduled_task, succeeded=False, account=account)
-                    else:
-                        state["consecutiveFailures"] = 0
-                        state["cooldownUntil"] = 0.0
-                        self._settle(scheduled_task, succeeded=True, account=account)
-                except asyncio.CancelledError:
-                    self._settle(scheduled_task, succeeded=False, account=account)
-                    raise
-                except Exception:
-                    logger.exception(
-                        "Generation scheduler could not process scene %s.",
-                        task.scene_id,
+                if parallel:
+                    execution = asyncio.create_task(
+                        self._execute_scheduled(scheduled_task, account, queue),
+                        name=f"dreamina-parallel-{scheduled_task.task.scene_id}",
                     )
-                    self._settle(scheduled_task, succeeded=False, account=account)
-                finally:
-                    self._active -= 1
-                    state["active"] -= 1
-                    self._queue.task_done()
+                    self._execution_tasks.add(execution)
+                    execution.add_done_callback(self._execution_tasks.discard)
+                    # Let other accounts claim work and observe failures or
+                    # shutdown before dispatching another parallel task.
+                    await asyncio.sleep(0)
+                else:
+                    await self._execute_scheduled(scheduled_task, account, queue)
             except asyncio.CancelledError:
                 break
             except Exception:
                 logger.exception("Generation scheduler worker %s failed unexpectedly.", account.id)
                 await asyncio.sleep(0.2)
+
+    async def _execute_scheduled(
+        self, scheduled_task: _ScheduledTask, account: GenerationAccount, queue: asyncio.Queue
+    ) -> None:
+        task = scheduled_task.task
+        state = self._account_state[account.id]
+        failure_key = "parallelConsecutiveFailures" if task.bypass_queue else "consecutiveFailures"
+        cooldown_key = "parallelCooldownUntil" if task.bypass_queue else "cooldownUntil"
+        scheduled_task.started_at = time.monotonic()
+        self._active += 1
+        state["active"] += 1
+        state["parallelActive" if task.bypass_queue else "serialActive"] += 1
+        try:
+            try:
+                await self.executor(task, account)
+            except Exception as exc:
+                state[failure_key] += 1
+                retryable = self.retry_predicate(exc)
+                retry_without_attempt_limit = bool(
+                    getattr(exc, "retry_without_attempt_limit", False)
+                )
+                requeue_immediately = bool(
+                    getattr(exc, "requeue_immediately", False)
+                )
+                try:
+                    retry_delay_seconds = max(
+                        float(getattr(exc, "retry_delay_seconds", 0.0)),
+                        0.0,
+                    )
+                except (TypeError, ValueError):
+                    retry_delay_seconds = 0.0
+                will_retry = retryable and (
+                    retry_without_attempt_limit or task.attempt < self.max_attempts
+                )
+                if will_retry and retry_delay_seconds:
+                    state[cooldown_key] = max(
+                        state[cooldown_key],
+                        time.time() + retry_delay_seconds,
+                    )
+                if state[failure_key] >= self.circuit_breaker_failures:
+                    state[cooldown_key] = max(
+                        state[cooldown_key],
+                        time.time() + self.circuit_breaker_cooldown_seconds,
+                    )
+                try:
+                    await _call_maybe_async(
+                        self.failure_handler,
+                        task,
+                        account,
+                        exc,
+                        will_retry,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception(
+                        "Generation failure handler failed for scene %s.",
+                        task.scene_id,
+                    )
+                if will_retry:
+                    self._record_task_duration(scheduled_task)
+                    scheduled_task.state = "retrying"
+                    next_task = replace(
+                        task,
+                        attempt=(
+                            task.attempt
+                            if retry_without_attempt_limit
+                            else task.attempt + 1
+                        ),
+                    )
+                    scheduled_task.task = next_task
+                    if requeue_immediately:
+                        self._mark_queued(scheduled_task)
+                        self._task_queue(task).put_nowait(scheduled_task)
+                    else:
+                        retry_task = asyncio.create_task(
+                            self._retry_later(scheduled_task),
+                            name=f"dreamina-retry-{task.scene_id}-{next_task.attempt}",
+                        )
+                        retry_task.scheduled_task_id = id(scheduled_task)
+                        self._retry_tasks.add(retry_task)
+                        retry_task.add_done_callback(self._retry_tasks.discard)
+                    self._retried += 1
+                else:
+                    self._settle(scheduled_task, succeeded=False, account=account)
+            else:
+                state[failure_key] = 0
+                state[cooldown_key] = 0.0
+                self._settle(scheduled_task, succeeded=True, account=account)
+        except asyncio.CancelledError:
+            self._settle(scheduled_task, succeeded=False, account=account)
+            raise
+        except Exception:
+            logger.exception(
+                "Generation scheduler could not process scene %s.",
+                task.scene_id,
+            )
+            self._settle(scheduled_task, succeeded=False, account=account)
+        finally:
+            self._active -= 1
+            state["active"] -= 1
+            state["parallelActive" if task.bypass_queue else "serialActive"] -= 1
+            queue.task_done()
 
     async def _retry_later(self, scheduled_task: _ScheduledTask) -> None:
         task = scheduled_task.task
@@ -621,7 +680,7 @@ class GenerationScheduler:
             await asyncio.sleep(delay)
             if self._started:
                 self._mark_queued(scheduled_task)
-                await self._queue.put(scheduled_task)
+                await self._task_queue(task).put(scheduled_task)
             else:
                 self._settle(scheduled_task, succeeded=False)
         except asyncio.CancelledError:

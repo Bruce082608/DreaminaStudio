@@ -42,6 +42,7 @@ import AdminUsersPanel from '../components/AdminUsersPanel';
 import JimengAccountsPanel from '../components/JimengAccountsPanel';
 import NotificationCenter from '../components/NotificationCenter';
 import BrandLogo from '../components/BrandLogo';
+import useModelAvailability from '../hooks/useModelAvailability';
 import '../styles/studio-surfaces.css';
 import '../styles/admin.css';
 
@@ -79,6 +80,11 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   const [pricingAction, setPricingAction] = useState('');
   const [pricingMessage, setPricingMessage] = useState('');
   const [pricingError, setPricingError] = useState('');
+  const modelSettings = useModelAvailability(auth?.token, true);
+  const modelToggleRef = useRef(false);
+  const [modelAction, setModelAction] = useState('');
+  const [modelMessage, setModelMessage] = useState('');
+  const [modelError, setModelError] = useState('');
   const [userGrantMessage, setUserGrantMessage] = useState('');
   const [userGrantError, setUserGrantError] = useState('');
   const [notificationConfig, setNotificationConfig] = useState(null);
@@ -460,6 +466,26 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     setGenerationPricing(nextGenerationPricing);
   }
 
+  async function handleModelToggle(model, enabled) {
+    if (modelToggleRef.current) return;
+    modelToggleRef.current = true;
+    setModelAction(model);
+    setModelMessage('');
+    setModelError('');
+    try {
+      const saved = await apiRequest(`/admin/models/availability/${encodeURIComponent(model)}`, {
+        method: 'PATCH', authToken: auth?.token, body: JSON.stringify({ enabled }),
+      });
+      modelSettings.mergeSaved(model, saved);
+      setModelMessage(enabled ? '模型已重新上架，用户可提交新任务。' : '模型已下架，已创建的任务继续执行。');
+    } catch (requestError) {
+      setModelError(requestError.message);
+    } finally {
+      modelToggleRef.current = false;
+      setModelAction('');
+    }
+  }
+
   async function handlePricingSave(payload) {
     setPricingAction('save');
     setPricingMessage('');
@@ -784,7 +810,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     {
       label: '即梦账号',
       value: `${jimengPoolSummary.available ?? 0}/${jimengPoolSummary.total ?? 0}`,
-      text: `当前可用并发 ${jimengPoolSummary.availableConcurrency ?? 0}，执行中 ${jimengPoolSummary.active ?? 0} 个任务。`,
+      text: `普通模型可用并发 ${jimengPoolSummary.availableConcurrency ?? 0}，VIP / 图片执行中 ${jimengPoolSummary.parallelActive ?? 0}，总执行中 ${jimengPoolSummary.active ?? 0} 个任务。`,
       icon: Clapperboard,
     },
     {
@@ -1281,6 +1307,11 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               onGrant={handleAdminSelfGrant}
               onSaveNotificationConfig={handleNotificationConfigSave}
               onSavePricing={handlePricingSave}
+              availability={modelSettings.availability}
+              modelAction={modelAction}
+              modelError={modelError || modelSettings.error}
+              modelMessage={modelMessage}
+              onModelToggle={handleModelToggle}
               onTestNotificationConfig={handleNotificationConfigTest}
               pricing={generationPricing}
               pricingAction={pricingAction}

@@ -144,6 +144,36 @@ export function getTaskModels(taskType) {
   return videoTaskModels[taskType] || [];
 }
 
+export function isModelAvailable(taskType, model, availability) {
+  const key = ['multiframe2video', 'image_upscale'].includes(taskType) ? taskType : model;
+  return availability?.enabled?.[key] !== false;
+}
+
+export function getAvailableTaskModels(taskType, availability) {
+  return getTaskModels(taskType).filter((model) => isModelAvailable(taskType, model, availability));
+}
+
+export function getDefaultTaskModel(taskType, settings) {
+  const models = getAvailableTaskModels(taskType, settings);
+  const configured = videoTaskModels[taskType] ? settings?.defaultVideoModel : '';
+  return [configured, defaultTaskModels[taskType], ...models.sort()]
+    .find((model) => models.includes(model)) || '';
+}
+
+// null means the user is still following the administrator's default. Keep
+// explicit choices (including a restored, unlisted historical model) intact.
+export function getSelectedTaskModel(taskType, selectedModel, settings) {
+  return getTaskModels(taskType).includes(selectedModel)
+    ? selectedModel
+    : getDefaultTaskModel(taskType, settings);
+}
+
+export function isTaskAvailable(taskType, availability) {
+  return getTaskModels(taskType).length > 0
+    ? getAvailableTaskModels(taskType, availability).length > 0
+    : isModelAvailable(taskType, '', availability);
+}
+
 export function getTaskRatios(taskType) {
   if (['text2image', 'image2image'].includes(taskType)) return imageRatioOptions;
   if (['text2video', 'multimodal2video'].includes(taskType)) return videoRatioOptions;

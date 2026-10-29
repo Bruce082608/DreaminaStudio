@@ -1011,8 +1011,12 @@ class JimengAccountPoolService:
         }
         leases = self.store.list_jimeng_account_leases()
         lease_counts: dict[str, int] = {}
+        serial_lease_counts: dict[str, int] = {}
+        parallel_lease_counts: dict[str, int] = {}
         for lease in leases:
             lease_counts[lease["accountId"]] = lease_counts.get(lease["accountId"], 0) + 1
+            counts = parallel_lease_counts if lease.get("bypassQueue") else serial_lease_counts
+            counts[lease["accountId"]] = counts.get(lease["accountId"], 0) + 1
         accounts: list[dict[str, Any]] = []
         for record in self.store.list_jimeng_accounts():
             runtime = runtime_by_id.get(record["id"], {})
@@ -1040,6 +1044,13 @@ class JimengAccountPoolService:
                     else "offline"
                 ),
                 "active": active,
+                "maxConcurrency": 1,
+                "serialActive": max(
+                    int(runtime.get("serialActive") or 0), serial_lease_counts.get(record["id"], 0)
+                ),
+                "parallelActive": max(
+                    int(runtime.get("parallelActive") or 0), parallel_lease_counts.get(record["id"], 0)
+                ),
                 "completed": int(runtime.get("completed") or 0),
                 "failed": int(runtime.get("failed") or 0),
                 "consecutiveFailures": int(runtime.get("consecutiveFailures") or 0),
@@ -1079,6 +1090,8 @@ class JimengAccountPoolService:
             "totalConcurrency": sum(int(account["maxConcurrency"]) for account in accounts if account["enabled"]),
             "availableConcurrency": scheduler_snapshot.get("availableConcurrency", 0),
             "active": scheduler_snapshot.get("active", 0),
+            "serialActive": scheduler_snapshot.get("serialActive", 0),
+            "parallelActive": scheduler_snapshot.get("parallelActive", 0),
             "queued": scheduler_snapshot.get("queued", 0),
         }
         return {"summary": summary, "accounts": accounts, "events": self.store.list_jimeng_account_events(limit=30)}

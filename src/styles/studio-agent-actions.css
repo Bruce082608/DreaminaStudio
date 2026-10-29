@@ -186,11 +186,6 @@ body.agent-panel-resizing * {
   font-size: 0.6875rem;
 }
 
-.studio-agent-panel .agent-composer-footer small {
-  flex: 1;
-  min-width: 0;
-}
-
 .studio-agent-panel .agent-attach-button {
   display: grid;
   flex: none;

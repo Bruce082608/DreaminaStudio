@@ -35,9 +35,6 @@ logger = logging.getLogger("dreamina_backend")
 
 DIRECTOR_INTERVAL_SECONDS = 5.0
 MAX_PARALLEL_DIRECTOR_RUNS = 3
-# After this many failed follow-ups in a row (DeepSeek down, bad key), stop
-# following the plan; it then settles like a plan without follow-up.
-MAX_DIRECTOR_FAILURES = 3
 
 # Conversation id -> the background run handling it.
 director_tasks: Dict[str, asyncio.Task] = {}
@@ -60,10 +57,13 @@ async def schedule_director_runs() -> int:
         action_id = action["id"]
         conversation_id = action["conversationId"]
         payload = action["payload"]
-        if not available or not studio_actions.autopilot_enabled(payload):
+        if not studio_actions.autopilot_enabled(payload):
             # Nobody can follow up: let the plan settle on its own.
             await studio_actions.drop_events(action_id)
             await studio_actions.dispatch_plan(action_id)
+            continue
+        if not available:
+            # Keep the durable events until the assistant is available again.
             continue
         if float(payload.get("directorRetryAt") or 0) > time.time():
             continue
@@ -85,7 +85,13 @@ async def run_director(action_id: str, conversation_id: str) -> None:
     store = get_state_store()
     try:
         action = store.get_studio_action(action_id)
-        if not action or not action["payload"].get("events"):
+        if (
+            not action
+            or action["status"] != studio_actions.STATUS_RUNNING
+            or not studio_actions.autopilot_enabled(action["payload"])
+            or not action["payload"].get("events")
+            or studio_actions.batch_has_pending_results(action["payload"])
+        ):
             return
         events = list(action["payload"]["events"])
         try:
@@ -100,15 +106,18 @@ async def run_director(action_id: str, conversation_id: str) -> None:
             return
 
         notice = studio_actions.describe_events(action, events)
-        reasoning_effort = effective_studio_agent_config().reasoning_effort
+        reasoning_effort = conversation.get("reasoningEffort", "high")
+        model = studio_agent.prepare_model(studio_agent.build_model(), user)
         result = await studio_agent.studio_agent.run(
             notice,
             message_history=studio_agent.load_history(conversation),
             deps=studio_agent.StudioAgentDeps(user=user, conversation_id=conversation_id),
-            model=studio_agent.prepare_model(studio_agent.build_model(), user),
+            model=model,
+            model_settings=studio_agent.conversation_model_settings(reasoning_effort),
             usage_limits=studio_agent.usage_limits_for(reasoning_effort),
         )
         messages = result.all_messages()
+        studio_agent.record_request_estimates(messages[len(messages) - len(result.new_messages()):], model)
         store.save_studio_conversation_messages(
             conversation_id=conversation_id,
             user_id=user.id,
@@ -118,9 +127,9 @@ async def run_director(action_id: str, conversation_id: str) -> None:
         await studio_actions.finish_events(action_id, [event["id"] for event in events])
     except Exception:
         logger.exception("AI director follow-up for plan %s failed", action_id)
-        failures = await studio_actions.record_director_failure(action_id)
-        if failures >= MAX_DIRECTOR_FAILURES:
-            await studio_actions.drop_events(action_id, stop_following=True)
+        # Assistant outages do not consume a shot's generation retries
+        # or silently switch off follow-up. Back off and keep the events.
+        await studio_actions.record_director_failure(action_id)
     finally:
         studio_agent.active_conversations.discard(conversation_id)
         studio_actions.director_busy.discard(action_id)

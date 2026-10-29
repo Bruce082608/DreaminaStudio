@@ -5,14 +5,23 @@ and runs. Tools that would spend credits or delete data only create a pending
 action (see ``studio_actions``); it runs when the user approves its card.
 """
 
+import itertools
 import json
+import logging
+import math
 import os
 import re
+from functools import lru_cache
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Literal, Optional
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence
+
+try:
+    from .model_availability import generation_is_available, load_model_availability
+except ImportError:  # pragma: no cover
+    from model_availability import generation_is_available, load_model_availability
 
 # pydantic-ai prints a promotional banner on its first run unless told not to.
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
@@ -39,11 +48,10 @@ from pydantic_ai.providers.deepseek import DeepSeekProvider  # noqa: E402
 from pydantic_ai.usage import UsageLimits  # noqa: E402
 
 try:
-    from . import app_config, studio_actions, video_service
+    from . import app_config, studio_actions, video_service, studio_context
     from .app_config import get_state_store
     from .billing_service import get_user_transactions, load_generation_pricing
     from .dreamina_capabilities import (
-        DEFAULT_MODELS,
         GENERATE_NUM_RANGE,
         TASK_TYPE_LABELS,
         TASK_TYPES,
@@ -57,15 +65,15 @@ try:
     )
     from .runtime_state import uploaded_references
     from .schemas import AgentRun, UserRecord
-    from .settings_service import effective_studio_agent_config
+    from .settings_service import default_generation_model, effective_studio_agent_config
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import app_config
     import studio_actions
     import video_service
+    import studio_context
     from app_config import get_state_store
     from billing_service import get_user_transactions, load_generation_pricing
     from dreamina_capabilities import (
-        DEFAULT_MODELS,
         GENERATE_NUM_RANGE,
         TASK_TYPE_LABELS,
         TASK_TYPES,
@@ -79,7 +87,9 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     )
     from runtime_state import uploaded_references
     from schemas import AgentRun, UserRecord
-    from settings_service import effective_studio_agent_config
+    from settings_service import default_generation_model, effective_studio_agent_config
+
+logger = logging.getLogger("dreamina_backend")
 
 # Model requests in one reply. The last one is sent without tools, so the
 # assistant always ends with a summary instead of hitting the hard limit.
@@ -134,17 +144,19 @@ INSTRUCTIONS = """
    用户点确认之前，任何内容都还没有生成，不要说已经开始生成。
 6. 用户要求修改时，重新调用 propose_production_plan 提交完整的新方案，旧方案会自动作废。
 7. 用户问进度时，用 list_conversation_plans、get_action_status 或 get_run_status 查询。生成结果会出现在左侧创作台的历史记录里。
+   站内每日任务数量限制已取消。历史对话或旧 pauseReason 中的「过去 24 小时创建的生成任务已达上限」是已废弃的站内限制，不能说成当前官方账号限制或要求等 24 小时。
+   只有工具返回 submitted=true 或镜头已有新的 runId，才能说已提交/排队/生成中；retryPrepared=true 仅表示准备好，尚未提交。不能声称做过没有工具调用支持的重试；提交被拒不消耗生成重试次数。
 
 ## 生成后的跟进（方案确认后你要一直负责到交付）
-- 方案开始生成后，系统会在镜头生成失败、或全部镜头生成成功时，以「〔生成进度〕」开头的消息通知你。
+- 方案开始生成后，系统会等本轮所有镜头都返回结果，再以「〔生成进度〕」开头的消息通知你。
   这类消息来自系统，不是用户发的；处理时不要向用户提问，也不要等用户回复。
-- 有镜头失败时，按失败原因处理：
+- 有镜头失败时，在同一次跟进中逐一调用 retry_shot 处理所有可重试的失败镜头，系统会统一提交新一轮，等待该轮全部结果后继续跟进，直到交付或需要用户处理的阻塞；不能只回复稍后重试而不调用工具。按失败原因处理：
   - 内容安全审核未通过：改写这个镜头的提示词，去掉或弱化可能触发审核的内容（血腥暴力、色情暴露、政治敏感、
     真实名人、商标品牌、危险行为等），保留画面意图，仍然完整独立地描写人物和场景，然后调用 retry_shot 重新提交。
   - 超时或原因不明：可以用原提示词或略作简化后调用 retry_shot 重试。
-  - 账号、合规确认、积分不足、每日上限等不是提示词的问题：不要重试，简短告诉用户原因和需要谁做什么。
+  - 官方并发或限流、网络和服务暂时异常：可以用原提示词重试；账号、合规确认、积分不足等需要人工处理的问题不要重试，简短告诉用户原因和需要谁做什么。
 - 用户确认方案时已经同意了失败后自动重试：失败的任务会自动退回积分，重试只扣这一次，且不能超过确认时的价格。
-  每个镜头最多自动重试 3 次；用完后告诉用户失败原因，用户可以在方案卡片上点「继续生成」手动重试。
+  每个镜头最多自动重试 10 次；用完后告诉用户失败原因，用户可以在方案卡片上点「继续生成」手动重试。
 - 每次处理完，用一两句话告诉用户你改了什么、为什么。不要重复粘贴整段提示词。
 - 收到全部镜头生成成功的通知时，向用户交付：按顺序列出每个镜头的标题和内容要点，告诉用户结果在左侧历史记录里，
   可以在方案卡片上点「打开结果」查看。交付后这份方案的工作就结束了。
@@ -224,18 +236,23 @@ def run_summary(run: AgentRun) -> Dict[str, Any]:
     }
 
 
-def task_option(task_type: str) -> Dict[str, Any]:
-    models = task_models(task_type)
+def task_option(task_type: str, availability=None) -> Dict[str, Any]:
+    models = tuple(
+        model for model in task_models(task_type)
+        if generation_is_available(task_type, model, availability)
+    )
     image_min, image_max = image_input_range(task_type)
     option: Dict[str, Any] = {
         "taskType": task_type,
         "label": TASK_TYPE_LABELS[task_type],
         "media": task_media_kind(task_type),
+        "available": bool(models) if task_models(task_type) else generation_is_available(task_type, "", availability),
         "ratios": list(task_ratios(task_type)),
         "imageInputs": {"min": image_min, "max": image_max},
     }
     if models:
-        option["defaultModel"] = DEFAULT_MODELS.get(task_type) or models[0]
+        preferred = default_generation_model(task_type, availability)
+        option["defaultModel"] = preferred if preferred in models else models[0]
         option["models"] = [
             {
                 "model": model,
@@ -248,8 +265,10 @@ def task_option(task_type: str) -> Dict[str, Any]:
             }
             for model in models
         ]
-    else:
+    elif not task_models(task_type):
         option["resolutions"] = list(task_resolutions(task_type))
+    else:
+        option["models"] = []
     if task_type in {"text2image", "image2image"}:
         option["generateNumRange"] = list(GENERATE_NUM_RANGE)
     return option
@@ -259,8 +278,9 @@ def task_option(task_type: str) -> Dict[str, Any]:
 async def get_studio_options(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]:
     """查询站内所有任务类型及其可用模型、画幅、分辨率、时长、素材数量，以及当前积分定价和是否允许提交。"""
     pricing = load_generation_pricing()
+    availability = load_model_availability()
     return {
-        "taskTypes": [task_option(task_type) for task_type in TASK_TYPES],
+        "taskTypes": [task_option(task_type, availability) for task_type in TASK_TYPES],
         "pricing": {
             "videoCreditsPer5SecondsByModel": pricing.videoModels,
             "videoResolutionMultipliers": pricing.videoResolutionMultipliers,
@@ -306,7 +326,7 @@ async def estimate_cost(
         audio_count: 计划上传的参考音频数量。
     """
     media = task_media_kind(task_type)
-    chosen_model = model or DEFAULT_MODELS.get(task_type, "")
+    chosen_model = model or default_generation_model(task_type)
     chosen_resolution = resolution or ("720p" if media == "video" else "")
     if not chosen_resolution:
         resolutions = task_resolutions(task_type, chosen_model)
@@ -452,6 +472,9 @@ async def get_action_status(ctx: RunContext[StudioAgentDeps], action_id: str) ->
         action = studio_actions.get_owned_action(action_id, ctx.deps.user)
     except HTTPException as exc:
         return _error_result(exc)
+    if action["kind"] == studio_actions.KIND_PLAN:
+        await studio_actions.dispatch_plan(action_id)
+        action = studio_actions.get_owned_action(action_id, ctx.deps.user)
     view = studio_actions.action_view(action, ctx.deps.user)
     for shot in view.get("shots", []):
         shot.pop("draft", None)
@@ -475,7 +498,7 @@ async def retry_shot(
     resolution: str = "",
     duration: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """重新生成一个失败的镜头。只用于已确认方案里生成失败的镜头，每个镜头最多自动重试 3 次。
+    """重新生成一个失败的镜头。只用于已确认方案里生成失败的镜头，每个镜头最多自动重试 10 次。
 
     新提示词同样必须完整、独立地描写人物和场景；新设置的价格不能超过用户确认时的价格。
 
@@ -638,8 +661,8 @@ def attach_reference_images(messages: List[ModelMessage], user_id: str) -> List[
 RECENT_TURNS_IN_FULL = 3
 OLD_TOOL_RESULT_CHARS = 600
 OLD_TOOL_ARGS_CHARS = 1500
-# Rough cap on the text of one request (about 60-100k tokens).
-MAX_CONTEXT_CHARS = 120_000
+# The model's 1M window, minus output, instructions and tool-schema reserves.
+MAX_CONTEXT_TOKENS = studio_context.MAX_CONTEXT_TOKENS
 OMITTED_THINKING = "（较早的思考过程已省略）"
 EARLIER_TURNS_OMITTED = (
     "〔系统〕为节省上下文，较早的对话已省略。本对话里方案和镜头的最新进度以 "
@@ -700,38 +723,203 @@ def _shrink(message: ModelMessage, *, older_turn: bool, distant_turn: bool) -> M
     return replace(message, parts=parts) if changed else message
 
 
-def compact_history(messages: List[ModelMessage]) -> List[ModelMessage]:
+def _message_tokens(message: ModelMessage) -> int:
+    total = 12  # Message framing and identifiers.
+    for part in message.parts:
+        if isinstance(part, ToolCallPart):
+            text = f"{part.tool_name} {part.tool_call_id} {part.args_as_json_str()}"
+        elif isinstance(part, UserPromptPart) and not isinstance(part.content, str):
+            text = "\n".join(item for item in part.content if isinstance(item, str))
+            total += sum(studio_context.IMAGE_RESERVE_TOKENS for item in part.content if isinstance(item, BinaryContent))
+        else:
+            content = getattr(part, "content", None)
+            text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, default=str)
+        total += studio_context.estimate_text_tokens(text)
+    return total
+
+
+def _request_overhead_tokens(messages: Sequence[ModelMessage], parameters: ModelRequestParameters) -> int:
+    """Instructions and tool definitions, which every request carries besides the history."""
+    if parameters.instruction_parts is not None:
+        instructions = [part.content for part in parameters.instruction_parts]
+    else:
+        # Direct model.request() callers keep the instructions on the request itself.
+        latest = next(
+            (message.instructions for message in reversed(messages)
+             if isinstance(message, ModelRequest) and message.instructions),
+            None,
+        )
+        instructions = [latest] if latest else []
+    total = sum(studio_context.estimate_text_tokens(text) for text in instructions)
+    tools = [*parameters.function_tools, *parameters.output_tools]
+    if tools:
+        total += studio_context.estimate_text_tokens(json.dumps(
+            [
+                {"name": tool.name, "description": tool.description or "", "parameters": tool.parameters_json_schema}
+                for tool in tools
+            ],
+            ensure_ascii=False,
+            sort_keys=True,
+        ))
+    return total
+
+
+def request_tokens(messages: Sequence[ModelMessage], parameters: ModelRequestParameters) -> int:
+    """Local estimate of one whole model request: history, attached images, instructions and tools."""
+    return sum(_message_tokens(message) for message in messages) + _request_overhead_tokens(messages, parameters)
+
+
+# Saved on each model response (never sent to the model): the local estimate of
+# the request that produced it, so it can be compared with DeepSeek's count.
+CONTEXT_ESTIMATE_KEY = "dreaminaContextEstimate"
+
+
+@dataclass(frozen=True)
+class ContextCalibration:
+    # DeepSeek tokens per locally estimated token, including the safety margin.
+    scale: float = 1.0
+    samples: int = 0
+
+
+def context_calibration(messages: Sequence[ModelMessage]) -> ContextCalibration:
+    """Scale the local estimate by what DeepSeek reported for the newest saved requests.
+
+    Responses of the reply in progress carry no estimate until the reply is
+    saved, so the scale stays fixed within a reply and its cut does not move.
+    """
+    estimator = studio_context.estimator_id()
+    actual = estimated = samples = 0
+    for message in reversed(messages):
+        if samples >= studio_context.CALIBRATION_SAMPLES:
+            break
+        if not isinstance(message, ModelResponse) or not isinstance(message.metadata, dict):
+            continue
+        record = message.metadata.get(CONTEXT_ESTIMATE_KEY)
+        if not isinstance(record, dict) or record.get("estimator") != estimator:
+            continue
+        reported = int(getattr(message.usage, "input_tokens", 0) or 0)
+        guess = int(record.get("estimatedInputTokens") or 0)
+        if reported <= 0 or guess <= 0:
+            continue
+        actual += reported
+        estimated += guess
+        samples += 1
+    if not samples:
+        return ContextCalibration()
+    scale = actual / estimated * studio_context.CALIBRATION_MARGIN
+    return ContextCalibration(
+        scale=min(max(scale, studio_context.MIN_CALIBRATION_SCALE), studio_context.MAX_CALIBRATION_SCALE),
+        samples=samples,
+    )
+
+
+def record_request_estimates(new_messages: Sequence[ModelMessage], model: Model) -> None:
+    """Pair each new response with the estimate of the request that produced it."""
+    estimates = list(getattr(model, "request_estimates", None) or [])
+    responses = [message for message in new_messages if isinstance(message, ModelResponse)]
+    if not estimates or len(estimates) != len(responses):
+        # A mismatch would pair the wrong numbers; that reply just adds no sample.
+        if estimates:
+            logger.warning("Context estimates (%s) do not match model responses (%s)", len(estimates), len(responses))
+        return
+    estimator = studio_context.estimator_id()
+    for response, estimate in zip(responses, estimates):
+        response.metadata = {
+            **(response.metadata if isinstance(response.metadata, dict) else {}),
+            CONTEXT_ESTIMATE_KEY: {"estimatedInputTokens": int(estimate), "estimator": estimator},
+        }
+
+
+def history_budget() -> int:
+    """DeepSeek tokens the kept history may use: the window minus the reply,
+    the instructions and tools, and room for the images a request attaches."""
+    image_reserve = MAX_IMAGES_PER_REQUEST * studio_context.IMAGE_RESERVE_TOKENS if app_config.STUDIO_AGENT_IMAGE_INPUT else 0
+    return MAX_CONTEXT_TOKENS - image_reserve
+
+
+@dataclass(frozen=True)
+class HistoryPlan:
+    messages: List[ModelMessage]
+    # Calibrated DeepSeek tokens of the kept history, comparable with budget_tokens.
+    used_tokens: int
+    budget_tokens: int
+    # User turns dropped from the front to stay within the budget.
+    omitted_turns: int
+    calibration: ContextCalibration
+
+
+def plan_history(messages: List[ModelMessage]) -> HistoryPlan:
     """The history to send: older turns slimmed down, the oldest dropped past the budget.
 
     - Thinking from turns before the newest user message becomes a short stub.
     - Long tool calls and results older than the last few turns become a note
       telling the model which tool to call again.
-    - Past MAX_CONTEXT_CHARS, whole turns are dropped from the front, keeping
+    - Past history_budget(), whole turns are dropped from the front, keeping
       the first user message (the original brief) and a note saying so.
     """
+    calibration = context_calibration(messages)
+    budget = history_budget()
+
+    def plan(kept: List[ModelMessage], local_tokens: int, omitted: int = 0) -> HistoryPlan:
+        used = min(math.ceil(local_tokens * calibration.scale), budget)
+        return HistoryPlan(kept, used, budget, omitted, calibration)
+
     starts = [index for index, message in enumerate(messages) if _is_turn_start(message)]
     if not starts:
-        return list(messages)
+        kept = list(messages)
+        return plan(kept, sum(_message_tokens(message) for message in kept))
     current = starts[-1]
     full_from = starts[max(0, len(starts) - RECENT_TURNS_IN_FULL)]
     result = [
         _shrink(message, older_turn=index < current, distant_turn=index < full_from)
         for index, message in enumerate(messages)
     ]
-    sizes = [_message_size(message) for message in result]
-    if sum(sizes) <= MAX_CONTEXT_CHARS or len(starts) < 2:
-        return result
+    sizes = [_message_tokens(message) for message in result]
+    # tail[i] == sum(sizes[i:]); local estimates are compared with the budget
+    # converted into local units.
+    tail = list(itertools.accumulate(reversed(sizes)))[::-1] + [0]
+    limit = budget / calibration.scale
+    if tail[0] <= limit:
+        return plan(result, tail[0])
+    if len(starts) < 2:
+        raise HTTPException(status_code=400, detail="本轮内容超出上下文容量，请缩短内容或新建对话")
 
     head_end = starts[0] + 1
     head = result[:head_end]
     note = ModelRequest(parts=[UserPromptPart(content=EARLIER_TURNS_OMITTED)])
-    budget = MAX_CONTEXT_CHARS - sum(sizes[:head_end]) - len(EARLIER_TURNS_OMITTED)
-    cut = current
-    for start in starts[1:]:
-        if sum(sizes[start:]) <= budget:
-            cut = start
-            break
-    return head + [note] + result[cut:]
+    head_tokens = tail[0] - tail[head_end] + _message_tokens(note)
+    room = limit - head_tokens
+    if tail[current] > room:
+        raise HTTPException(status_code=400, detail="当前一轮内容超出上下文容量，请新建对话继续")
+    cut = next(start for start in starts[1:] if tail[start] <= room)
+    omitted = sum(1 for start in starts if head_end <= start < cut)
+    return plan(head + [note] + result[cut:], head_tokens + tail[cut], omitted)
+
+
+def compact_history(messages: List[ModelMessage]) -> List[ModelMessage]:
+    """The history to send; see plan_history."""
+    return plan_history(messages).messages
+
+
+@lru_cache(maxsize=8)
+def context_usage(messages_json: str) -> Dict[str, Any]:
+    """Calibrated size of the history the next user turn sends, without exposing text.
+
+    100% of maxTokens is where older turns start being dropped.
+    """
+    messages = list(ModelMessagesTypeAdapter.validate_json(messages_json))
+    plan = plan_history(messages + [ModelRequest(parts=[UserPromptPart(content="")])])
+    return {
+        "usedTokens": plan.used_tokens,
+        "maxTokens": plan.budget_tokens,
+        "windowTokens": studio_context.CONTEXT_WINDOW_TOKENS,
+        "reservedTokens": studio_context.CONTEXT_WINDOW_TOKENS - plan.budget_tokens,
+        "estimated": True,
+        "calibrated": plan.calibration.samples > 0,
+        "calibrationSamples": plan.calibration.samples,
+        "scale": round(plan.calibration.scale, 4),
+        "omittedTurns": plan.omitted_turns,
+    }
 
 
 def steps_in_current_reply(messages: List[ModelMessage]) -> int:
@@ -752,6 +940,9 @@ class DirectorModel(WrapperModel):
         super().__init__(wrapped)
         self.user_id = user_id
         self.images = images
+        # One entry per request, in order; record_request_estimates pairs them
+        # with the responses once the reply is saved.
+        self.request_estimates: List[int] = []
 
     def _prepare(
         self,
@@ -771,6 +962,7 @@ class DirectorModel(WrapperModel):
                 function_tools=[],
                 tool_visibility=None,
             )
+        self.request_estimates.append(request_tokens(prepared, model_request_parameters))
         return prepared, model_request_parameters
 
     async def request(
@@ -793,6 +985,14 @@ class DirectorModel(WrapperModel):
         prepared, parameters = self._prepare(messages, model_request_parameters)
         async with super().request_stream(prepared, model_settings, parameters, run_context) as response_stream:
             yield response_stream
+
+
+def conversation_model_settings(reasoning_effort: str) -> OpenAIChatModelSettings:
+    return {
+        **model_settings_for(reasoning_effort),
+        "timeout": 300.0,
+        "max_tokens": studio_context.OUTPUT_RESERVE_TOKENS,
+    }
 
 
 def prepare_model(model: Model, user: UserRecord) -> Model:

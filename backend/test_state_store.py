@@ -42,7 +42,7 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(info["synchronous"], 2)
         self.assertEqual(info["foreign_keys"], 1)
         self.assertEqual(info["busy_timeout"], 10000)
-        self.assertEqual(info["user_version"], 8)
+        self.assertEqual(info["user_version"], 9)
 
         with self.store.connection() as connection:
             tables = {
@@ -68,6 +68,23 @@ class StateStoreTest(unittest.TestCase):
                 "studio_agent_actions",
             }.issubset(tables)
         )
+
+    def test_existing_conversation_migrates_and_reasoning_survives_reopen(self):
+        self.add_user()
+        self.store.create_studio_conversation(conversation_id="conv-migration", user_id="user-1", title="原对话")
+        # Reproduce the v8 conversation table with real history in place.
+        with self.store.connection() as connection:
+            connection.execute("ALTER TABLE studio_agent_conversations DROP COLUMN reasoning_effort")
+            connection.execute("PRAGMA user_version = 8")
+        reopened = StateStore(self.database_path)
+        conversation = reopened.get_studio_conversation("conv-migration")
+        self.assertEqual(conversation["title"], "原对话")
+        self.assertEqual(conversation["reasoningEffort"], "high")
+        self.assertFalse(reopened.set_studio_conversation_reasoning(
+            conversation_id="conv-migration", user_id="another-user", reasoning_effort="max"))
+        self.assertTrue(reopened.set_studio_conversation_reasoning(
+            conversation_id="conv-migration", user_id="user-1", reasoning_effort="max"))
+        self.assertEqual(StateStore(self.database_path).get_studio_conversation("conv-migration")["reasoningEffort"], "max")
 
     def test_count_agent_runs_can_exclude_legacy_creation_modes(self):
         self.add_user()

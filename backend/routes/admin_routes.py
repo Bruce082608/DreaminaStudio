@@ -158,6 +158,26 @@ logger = logging.getLogger("dreamina_backend")
 
 router = APIRouter()
 
+try:
+    from ..model_availability import ModelAvailability, ModelAvailabilityUpdate, load_model_availability, set_model_availability
+except ImportError:  # pragma: no cover
+    from model_availability import ModelAvailability, ModelAvailabilityUpdate, load_model_availability, set_model_availability
+
+
+@router.get("/admin/models/availability", response_model=ModelAvailability)
+def get_admin_model_availability(_: UserRecord = Depends(require_admin)):
+    return load_model_availability()
+
+
+@router.patch("/admin/models/availability/{model}", response_model=ModelAvailability)
+async def update_model_availability(
+    model: str, payload: ModelAvailabilityUpdate, _: UserRecord = Depends(require_admin),
+):
+    # Serialize listing changes with new submissions; already accepted work
+    # keeps its original model and is allowed to finish.
+    async with agent_submission_lock:
+        return set_model_availability(model, payload.enabled)
+
 
 @router.get("/admin/recharge-requests", response_model=List[RechargeRequestRecord])
 def get_admin_recharge_requests(

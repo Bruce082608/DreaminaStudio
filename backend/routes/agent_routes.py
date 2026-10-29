@@ -33,6 +33,8 @@ try:
         AgentCreatePayload,
         AgentRun,
         AgentUploadResponse,
+        LibraryAsset,
+        LibraryAssetRenamePayload,
         UploadedReference,
         UserRecord,
     )
@@ -54,6 +56,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
         AgentCreatePayload,
         AgentRun,
         AgentUploadResponse,
+        LibraryAsset,
+        LibraryAssetRenamePayload,
         UploadedReference,
         UserRecord,
     )
@@ -90,61 +94,77 @@ def reference_upload_byte_limit(kind: str) -> int:
     return MAX_UPLOAD_BYTES
 
 
-@router.post("/agent/uploads", response_model=AgentUploadResponse)
-async def upload_agent_reference(
-    image: UploadFile = File(...),
-    current_user: UserRecord = Depends(get_current_user),
-):
-    def owned_reference_list() -> List[UploadedReference]:
-        return [
-            reference
-            for reference in uploaded_references.values()
-            if reference.userId == current_user.id
-        ]
+UPLOAD_QUOTA_HINT = (
+    "系统已自动清理未被任何任务引用的旧素材；"
+    "如仍超限，请手动删除不再需要的历史记录或资产库图片后重试。"
+)
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
-    def owned_total_bytes(references: List[UploadedReference]) -> int:
-        return sum(
-            Path(reference.path).stat().st_size
-            for reference in references
-            if Path(reference.path).is_file()
-        )
 
-    owned_references = owned_reference_list()
-    if (
-        len(owned_references) >= MAX_UPLOADS_PER_USER
-        or owned_total_bytes(owned_references) >= MAX_UPLOAD_TOTAL_BYTES_PER_USER
-    ):
+def _owned_references(user_id: str) -> List[UploadedReference]:
+    return [
+        reference
+        for reference in uploaded_references.values()
+        if reference.userId == user_id
+    ]
+
+
+def _total_bytes(references: List[UploadedReference]) -> int:
+    return sum(
+        Path(reference.path).stat().st_size
+        for reference in references
+        if Path(reference.path).is_file()
+    )
+
+
+def _check_upload_quota(user_id: str, *, in_library: bool) -> int:
+    """Raise when the user is out of room; returns bytes already stored.
+
+    Library assets have their own count cap and never use up the reference
+    count cap. Both kinds share the per-user byte cap.
+    """
+    def count_of_kind(references: List[UploadedReference]) -> int:
+        return sum(1 for item in references if item.inLibrary == in_library)
+
+    count_limit = app_config.MAX_LIBRARY_ASSETS_PER_USER if in_library else MAX_UPLOADS_PER_USER
+    owned = _owned_references(user_id)
+    if count_of_kind(owned) >= count_limit or _total_bytes(owned) >= MAX_UPLOAD_TOTAL_BYTES_PER_USER:
         # Quota exhausted: reclaim orphaned materials no task references, then
         # re-check before rejecting the upload.
-        agent_service.cleanup_orphaned_references(user_id=current_user.id)
-        owned_references = owned_reference_list()
-    if len(owned_references) >= MAX_UPLOADS_PER_USER:
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                f"参考素材数量已达账号上限（最多 {MAX_UPLOADS_PER_USER} 个）。"
-                "系统已自动清理未被任何任务引用的旧素材；"
-                "如仍超限，请手动删除不再需要的历史记录后重试。"
-            ),
-        )
-    current_total = owned_total_bytes(owned_references)
+        agent_service.cleanup_orphaned_references(user_id=user_id)
+        owned = _owned_references(user_id)
+    if count_of_kind(owned) >= count_limit:
+        if in_library:
+            detail = f"资产库最多保存 {count_limit} 张图片，请删除不再需要的图片后重试。"
+        else:
+            detail = f"参考素材数量已达账号上限（最多 {count_limit} 个）。{UPLOAD_QUOTA_HINT}"
+        raise HTTPException(status_code=429, detail=detail)
+    current_total = _total_bytes(owned)
     if current_total >= MAX_UPLOAD_TOTAL_BYTES_PER_USER:
         raise HTTPException(
             status_code=429,
-            detail=(
-                "参考素材存储空间已达账号上限。"
-                "系统已自动清理未被任何任务引用的旧素材；"
-                "如仍超限，请手动删除不再需要的历史记录后重试。"
-            ),
+            detail=f"参考素材存储空间已达账号上限。{UPLOAD_QUOTA_HINT}",
         )
+    return current_total
+
+
+async def _store_upload(
+    upload: UploadFile,
+    current_user: UserRecord,
+    *,
+    in_library: bool = False,
+) -> UploadedReference:
+    current_total = _check_upload_quota(current_user.id, in_library=in_library)
 
     max_media_bytes = max(MAX_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES, MAX_AUDIO_UPLOAD_BYTES)
-    content = await image.read(max_media_bytes + 1)
-    await image.close()
+    content = await upload.read(max_media_bytes + 1)
+    await upload.close()
     if not content:
         raise HTTPException(status_code=400, detail="参考素材为空")
     detected_type = detect_media_type(content)
     spec = REFERENCE_MEDIA_TYPES.get(detected_type or "")
+    if in_library and (not spec or spec["kind"] != "image"):
+        raise HTTPException(status_code=400, detail="资产库只支持 JPG、PNG、WebP 图片")
     if not spec:
         raise HTTPException(
             status_code=400,
@@ -154,7 +174,7 @@ async def upload_agent_reference(
     kind_label = REFERENCE_KIND_LABELS[media_kind]
     if len(content) > reference_upload_byte_limit(media_kind):
         raise HTTPException(status_code=413, detail=f"单个参考{kind_label}超过大小限制")
-    declared_type = (image.content_type or "").split(";", 1)[0].strip().lower()
+    declared_type = (upload.content_type or "").split(";", 1)[0].strip().lower()
     normalized_declared_type = {
         "image/jpg": "image/jpeg",
         "image/pjpeg": "image/jpeg",
@@ -175,11 +195,7 @@ async def upload_agent_reference(
     user_dir.mkdir(parents=True, exist_ok=True)
     file_path = user_dir / f"{image_id}{extension}"
     file_path.write_bytes(content)
-    safe_name = re.sub(
-        r"[\x00-\x1f\x7f]",
-        "",
-        Path(image.filename or f"reference{extension}").name,
-    )[:255]
+    safe_name = CONTROL_CHARS.sub("", Path(upload.filename or f"reference{extension}").name)[:255]
     if Path(safe_name).suffix.lower() not in spec["suffixes"]:
         safe_stem = Path(safe_name).stem.strip()[: 255 - len(extension)] or "reference"
         safe_name = f"{safe_stem}{extension}"
@@ -189,10 +205,99 @@ async def upload_agent_reference(
         name=safe_name or f"reference{extension}",
         path=str(file_path),
         mediaType=media_kind,
+        inLibrary=in_library,
     )
     uploaded_references[image_id] = reference
     persist_uploaded_reference(reference)
-    return AgentUploadResponse(id=image_id, name=reference.name, mediaType=media_kind)
+    return reference
+
+
+@router.post("/agent/uploads", response_model=AgentUploadResponse)
+async def upload_agent_reference(
+    image: UploadFile = File(...),
+    current_user: UserRecord = Depends(get_current_user),
+):
+    reference = await _store_upload(image, current_user)
+    return AgentUploadResponse(id=reference.id, name=reference.name, mediaType=reference.mediaType)
+
+
+# ---------- asset library ----------
+# Library assets are ordinary uploads flagged inLibrary, so the composer and
+# the AI director can reference them by id like any other upload.
+
+
+def _library_asset(record: dict) -> LibraryAsset:
+    path = Path(record.get("path") or "")
+    return LibraryAsset(
+        id=record["id"],
+        name=record.get("name") or record["id"],
+        mediaType=record.get("mediaType") or "image",
+        size=path.stat().st_size if path.is_file() else 0,
+        createdAt=float(record.get("createdAt") or 0.0),
+    )
+
+
+def _owned_library_reference(asset_id: str, user_id: str) -> UploadedReference:
+    reference = uploaded_references.get(asset_id)
+    if not reference or reference.userId != user_id or not reference.inLibrary:
+        raise HTTPException(status_code=404, detail="资产不存在或已删除")
+    return reference
+
+
+@router.get("/agent/assets", response_model=List[LibraryAsset])
+def list_library_assets(current_user: UserRecord = Depends(get_current_user)):
+    records = app_config.get_state_store().list_uploaded_references(user_id=current_user.id)
+    return [
+        _library_asset(record)
+        for record in records
+        if record.get("inLibrary") and record["id"] in uploaded_references
+    ]
+
+
+@router.post("/agent/assets", response_model=LibraryAsset)
+async def upload_library_asset(
+    image: UploadFile = File(...),
+    current_user: UserRecord = Depends(get_current_user),
+):
+    reference = await _store_upload(image, current_user, in_library=True)
+    return _library_asset(app_config.get_state_store().get_uploaded_reference(reference.id))
+
+
+@router.patch("/agent/assets/{asset_id}", response_model=LibraryAsset)
+def rename_library_asset(
+    asset_id: str,
+    payload: LibraryAssetRenamePayload,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    reference = _owned_library_reference(asset_id, current_user.id)
+    name = CONTROL_CHARS.sub("", payload.name).strip()[:80]
+    if not name:
+        raise HTTPException(status_code=400, detail="名称不能为空")
+    updated = reference.model_copy(update={"name": name})
+    uploaded_references[asset_id] = updated
+    persist_uploaded_reference(updated)
+    return _library_asset(app_config.get_state_store().get_uploaded_reference(asset_id))
+
+
+@router.delete("/agent/assets/{asset_id}", status_code=204)
+def delete_library_asset(
+    asset_id: str,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    reference = _owned_library_reference(asset_id, current_user.id)
+    updated = reference.model_copy(update={"inLibrary": False})
+    uploaded_references[asset_id] = updated
+    persist_uploaded_reference(updated)
+    # Tasks that used this image keep it so they can still be restored; an
+    # image nothing else references is removed right away.
+    store = app_config.get_state_store()
+    if asset_id not in store.list_referenced_upload_ids() and store.delete_uploaded_reference(asset_id):
+        uploaded_references.pop(asset_id, None)
+        try:
+            Path(updated.path).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Failed to remove library asset file %s", updated.path, exc_info=True)
+    return None
 
 
 @router.get("/agent/uploads/{image_id}")

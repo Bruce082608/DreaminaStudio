@@ -166,7 +166,7 @@ export default function JimengAccountsPanel({
         <SummaryCard icon={CircleOff} label="不可调度" tone="warning" value={summary.offline ?? 0} />
         <SummaryCard
           icon={ShieldCheck}
-          label="可用并发"
+          label="普通模型可用并发"
           tone="primary"
           value={`${summary.availableConcurrency ?? 0}/${summary.totalConcurrency ?? 0}`}
         />
@@ -247,7 +247,8 @@ export default function JimengAccountsPanel({
                   </em>
                 </div>
                 <div className="jimeng-account-metrics">
-                  <span><small>任务槽</small><strong>{account.active ?? 0}/{account.maxConcurrency ?? 1}</strong></span>
+                  <span><small>普通模型</small><strong>{account.serialActive ?? 0}/1</strong></span>
+                  <span><small>VIP / 图片并发</small><strong>{account.parallelActive ?? 0}</strong></span>
                   <span><small>旧版令牌</small><strong>{account.tokenCount ?? 0}</strong></span>
                   <span><small>官方积分</small><strong>{account.officialCredit ?? '待同步'}</strong></span>
                   <span><small>累计完成</small><strong>{account.completed ?? 0}</strong></span>

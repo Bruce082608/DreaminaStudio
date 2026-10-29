@@ -1,0 +1,190 @@
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from backend import agent_service, app_config, main
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\nasset-library-test"
+TEN_DAYS = 10 * 24 * 3600
+
+
+class AssetLibraryTest(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.temp_dir.name)
+        self.patches = [
+            patch.object(app_config, "DATA_DIR", self.data_dir),
+            patch.object(app_config, "DATABASE_URL", ""),
+            patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
+            patch.object(app_config, "TRANSACTIONS_FILE", self.data_dir / "credit_transactions.json"),
+            patch.object(app_config, "UPLOADS_DIR", self.data_dir / "uploads"),
+            patch.object(app_config, "OUTPUTS_DIR", self.data_dir / "outputs"),
+            patch.object(app_config, "_state_store_cache", None),
+            patch.object(app_config, "_migrated_store_paths", set()),
+        ]
+        for active_patch in self.patches:
+            active_patch.start()
+        main.uploaded_references.clear()
+        self.client = TestClient(main.app)
+        self.owner = self.add_user("asset-owner", "asset-owner@example.com")
+        self.other = self.add_user("asset-other", "asset-other@example.com")
+        self.store = main.get_state_store()
+
+    def tearDown(self):
+        main.uploaded_references.clear()
+        self.client.close()
+        for active_patch in reversed(self.patches):
+            active_patch.stop()
+        self.temp_dir.cleanup()
+
+    def add_user(self, user_id, email):
+        user = main.UserRecord(
+            id=user_id,
+            name="Asset User",
+            email=email,
+            passwordHash="not-used",
+            creditBalance=10,
+            createdAt=time.time(),
+        )
+        users = main.load_users() if (self.data_dir / "users.json").exists() else {}
+        users[user.email] = user
+        main.save_users(users)
+        return user
+
+    @staticmethod
+    def headers(user):
+        return {"Authorization": f"Bearer {main.create_auth_token(user.email)}"}
+
+    def upload(self, user=None, name="hero.png", content=PNG_BYTES):
+        return self.client.post(
+            "/agent/assets",
+            headers=self.headers(user or self.owner),
+            files={"image": (name, content, "image/png")},
+        )
+
+    def age_record(self, asset_id):
+        record = self.store.get_uploaded_reference(asset_id)
+        record["createdAt"] = time.time() - TEN_DAYS
+        with self.store.transaction() as connection:
+            connection.execute(
+                "UPDATE uploaded_references SET created_at = ? WHERE id = ?",
+                (record["createdAt"], asset_id),
+            )
+
+    def test_upload_list_and_owner_isolation(self):
+        uploaded = self.upload()
+        self.assertEqual(uploaded.status_code, 200, uploaded.text)
+        asset = uploaded.json()
+        self.assertEqual(asset["name"], "hero.png")
+        self.assertEqual(asset["size"], len(PNG_BYTES))
+
+        listed = self.client.get("/agent/assets", headers=self.headers(self.owner)).json()
+        self.assertEqual([item["id"] for item in listed], [asset["id"]])
+        self.assertEqual(self.client.get("/agent/assets", headers=self.headers(self.other)).json(), [])
+
+        # The asset is an ordinary upload, readable by its owner only.
+        self.assertEqual(
+            self.client.get(f"/agent/uploads/{asset['id']}", headers=self.headers(self.owner)).content,
+            PNG_BYTES,
+        )
+        self.assertEqual(
+            self.client.delete(f"/agent/assets/{asset['id']}", headers=self.headers(self.other)).status_code,
+            404,
+        )
+
+    def test_plain_reference_uploads_are_not_listed(self):
+        self.client.post(
+            "/agent/uploads",
+            headers=self.headers(self.owner),
+            files={"image": ("draft.png", PNG_BYTES, "image/png")},
+        )
+        self.assertEqual(self.client.get("/agent/assets", headers=self.headers(self.owner)).json(), [])
+
+    def test_library_rejects_non_images(self):
+        mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 16
+        response = self.upload(name="clip.mp4", content=mp4)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("资产库只支持", response.json()["detail"])
+
+    def test_library_assets_survive_orphan_cleanup(self):
+        asset_id = self.upload().json()["id"]
+        self.age_record(asset_id)
+
+        removed = agent_service.cleanup_orphaned_references(user_id=self.owner.id)
+
+        self.assertEqual(removed, 0)
+        self.assertIn(asset_id, main.uploaded_references)
+
+    def test_rename(self):
+        asset_id = self.upload().json()["id"]
+        renamed = self.client.patch(
+            f"/agent/assets/{asset_id}",
+            headers=self.headers(self.owner),
+            json={"name": "  主角\n设定  "},
+        )
+        self.assertEqual(renamed.status_code, 200, renamed.text)
+        self.assertEqual(renamed.json()["name"], "主角设定")
+        self.assertEqual(main.uploaded_references[asset_id].name, "主角设定")
+
+    def test_delete_removes_unused_file(self):
+        asset_id = self.upload().json()["id"]
+        path = Path(main.uploaded_references[asset_id].path)
+
+        response = self.client.delete(f"/agent/assets/{asset_id}", headers=self.headers(self.owner))
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(path.exists())
+        self.assertNotIn(asset_id, main.uploaded_references)
+        self.assertEqual(self.client.get("/agent/assets", headers=self.headers(self.owner)).json(), [])
+
+    def test_delete_keeps_file_used_by_a_task(self):
+        asset_id = self.upload().json()["id"]
+        path = Path(main.uploaded_references[asset_id].path)
+        now = time.time()
+        self.store.upsert_agent_run({
+            "id": "run-uses-asset",
+            "userId": self.owner.id,
+            "userEmail": self.owner.email,
+            "status": "completed",
+            "imageIds": [asset_id],
+            "createdAt": now,
+            "updatedAt": now,
+        })
+
+        self.client.delete(f"/agent/assets/{asset_id}", headers=self.headers(self.owner))
+
+        self.assertTrue(path.exists())
+        self.assertFalse(main.uploaded_references[asset_id].inLibrary)
+        self.assertEqual(self.client.get("/agent/assets", headers=self.headers(self.owner)).json(), [])
+
+    def test_library_has_its_own_count_cap(self):
+        with patch.object(app_config, "MAX_LIBRARY_ASSETS_PER_USER", 1):
+            self.assertEqual(self.upload().status_code, 200)
+            capped = self.upload(name="second.png")
+        self.assertEqual(capped.status_code, 429)
+        self.assertIn("资产库最多保存 1 张图片", capped.json()["detail"])
+        # Library images do not use up the ordinary reference cap.
+        with patch("backend.routes.agent_routes.MAX_UPLOADS_PER_USER", 1):
+            reference = self.client.post(
+                "/agent/uploads",
+                headers=self.headers(self.owner),
+                files={"image": ("draft.png", PNG_BYTES, "image/png")},
+            )
+        self.assertEqual(reference.status_code, 200, reference.text)
+
+    def test_ai_director_accepts_library_images(self):
+        from backend.routes.studio_agent_routes import attachment_lines
+
+        asset_id = self.upload(name="主角.png").json()["id"]
+        lines = attachment_lines([asset_id], self.owner)
+        self.assertEqual(len(lines), 1)
+        self.assertIn(asset_id, lines[0])
+        self.assertIn("主角.png", lines[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

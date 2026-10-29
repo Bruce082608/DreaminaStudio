@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, BellRing, Check, Coins, CreditCard, Gauge, Image, Loader2, Plus, Save, Send, Video, X } from 'lucide-react';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
-import { videoModelDisplayNames } from '../config/creation';
+import { modelDisplayName, videoModelDisplayNames } from '../config/creation';
 import '../styles/admin-billing.css';
 
 const transactionLabels = {
@@ -14,6 +14,29 @@ const requestLabels = {
   pending: '待审核',
   rejected: '已拒绝',
 };
+
+function ModelListingSwitch({ model, label, availability, action, onToggle }) {
+  const enabled = availability?.enabled?.[model] !== false;
+  return (
+    <div className="admin-model-listing">
+      <span className={`admin-model-status ${enabled ? 'is-listed' : 'is-unlisted'}`}>
+        <i aria-hidden="true" />{availability ? (enabled ? '已上架' : '已下架') : '读取中'}
+      </span>
+      <button
+        aria-label={`${label}上下架`}
+        aria-checked={enabled}
+        className="admin-model-switch"
+        disabled={!availability || Boolean(action)}
+        onClick={() => onToggle(model, !enabled)}
+        role="switch"
+        title={enabled ? '点击下架，停止接收新任务' : '点击重新上架'}
+        type="button"
+      >
+        {action === model ? <Loader2 className="spin" size={12} /> : <span />}
+      </button>
+    </div>
+  );
+}
 
 export default function AdminBillingPanel({
   actionKey,
@@ -35,6 +58,11 @@ export default function AdminBillingPanel({
   pricingMessage,
   rechargeRequests,
   transactions,
+  availability,
+  modelAction,
+  modelError,
+  modelMessage,
+  onModelToggle,
 }) {
   const [amount, setAmount] = useState('500');
   const [reason, setReason] = useState('管理员创作额度补充');
@@ -109,6 +137,13 @@ export default function AdminBillingPanel({
     await onSavePricing(pricingForm);
   }
 
+  const modelEntries = Object.entries(availability?.enabled || {});
+  const listedCount = modelEntries.filter(([, enabled]) => enabled).length;
+  const pricesChanged = JSON.stringify(pricingForm) !== JSON.stringify(pricing);
+  function listingSwitch(model, label) {
+    return <ModelListingSwitch model={model} label={label} availability={availability} action={modelAction} onToggle={onModelToggle} />;
+  }
+
   return (
     <section className="admin-panel billing-admin-panel">
       <div className="section-heading">
@@ -169,72 +204,96 @@ export default function AdminBillingPanel({
       <section className="admin-pricing-config">
         <div className="admin-billing-subhead">
           <div>
-            <span>生成计价</span>
-            <strong>模型积分定价</strong>
+            <span>模型管理</span>
+            <strong>模型上下架与积分定价</strong>
           </div>
           <Gauge size={18} />
         </div>
+        <div className="admin-model-overview">
+          <p>开关即时生效，定价修改后统一保存。下架仅停止接收新任务，已创建的任务继续执行。</p>
+          {availability ? <div><span><i className="listed-dot" />{listedCount} 款已上架</span><span>{modelEntries.length - listedCount} 款已下架</span></div> : null}
+        </div>
+        {modelError ? <div className="admin-billing-message error" role="alert"><AlertTriangle size={16} />{modelError}</div> : null}
+        {modelMessage ? <div className="admin-billing-message success" role="status"><Check size={16} />{modelMessage}</div> : null}
         {pricingForm ? (
           <form onSubmit={handlePricingSubmit}>
             <div className="admin-pricing-group">
-              <div className="admin-pricing-group-title"><Video size={16} /><strong>视频模型</strong><span>积分 / 5 秒</span></div>
-              <div className="admin-pricing-fields">
+              <div className="admin-pricing-group-title"><Video size={17} /><strong>视频模型</strong><span>基础价格 · 积分 / 5 秒</span></div>
+              <div className="admin-video-model-grid">
                 {Object.entries(pricingForm.videoModels).map(([model, value]) => (
-                  <label key={model}>
-                    <span>{videoModelDisplayNames[model] || model}</span>
-                    <input min="1" max="1000000" onChange={(event) => updatePricingMap('videoModels', model, event.target.value)} required step="1" type="number" value={value} />
-                  </label>
+                  <article className={`admin-video-model-card ${availability?.enabled?.[model] === false ? 'is-unlisted' : ''}`} key={model}>
+                    <div className="admin-model-card-heading"><strong>{videoModelDisplayNames[model] || model}</strong>{listingSwitch(model, videoModelDisplayNames[model] || model)}</div>
+                    <label className="admin-model-price-field">
+                      <span>基础积分</span>
+                      <div><input aria-label={`${videoModelDisplayNames[model] || model}基础积分`} min="1" max="1000000" onChange={(event) => updatePricingMap('videoModels', model, event.target.value)} required step="1" type="number" value={value} /><small>/ 5 秒</small></div>
+                    </label>
+                  </article>
                 ))}
               </div>
             </div>
 
             <div className="admin-pricing-group">
-              <div className="admin-pricing-group-title"><Image size={16} /><strong>图片模型</strong><span>积分 / 张</span></div>
+              <div className="admin-pricing-group-title"><Image size={17} /><strong>图片模型</strong><span>按输出分辨率计价 · 积分 / 张</span></div>
               <div className="admin-image-pricing-table">
+                <div className="admin-image-pricing-head" aria-hidden="true"><span>模型名称</span><span>1.5K</span><span>2K</span><span>4K</span><span>上架状态</span></div>
                 {Object.entries(pricingForm.imageModels).map(([model, resolutions]) => (
-                  <div className="admin-image-pricing-row" key={model}>
-                    <strong>Seedream {model}</strong>
-                    <div>
-                      {Object.entries(resolutions).map(([resolution, value]) => (
-                        <label key={resolution}>
-                          <span>{resolution}</span>
-                          <input min="1" max="1000000" onChange={(event) => updateImagePricing(model, resolution, event.target.value)} required step="1" type="number" value={value} />
+                  <div className={`admin-image-pricing-row ${availability?.enabled?.[model] === false ? 'is-unlisted' : ''}`} key={model}>
+                    <strong>{modelDisplayName('text2image', model)}</strong>
+                    {['1.5k', '2k', '4k'].map((resolution) => (
+                      resolution in resolutions ? (
+                        <label key={resolution} className="admin-image-resolution-field">
+                          <span>{resolution.toUpperCase()}</span>
+                          <input aria-label={`${modelDisplayName('text2image', model)} ${resolution.toUpperCase()}积分`} min="1" max="1000000" onChange={(event) => updateImagePricing(model, resolution, event.target.value)} required step="1" type="number" value={resolutions[resolution]} />
                         </label>
-                      ))}
-                    </div>
+                      ) : <span className="admin-price-unsupported" key={resolution} aria-label={`${resolution.toUpperCase()}不支持`}>—</span>
+                    ))}
+                    {listingSwitch(model, modelDisplayName('text2image', model))}
                   </div>
                 ))}
               </div>
             </div>
 
             <div className="admin-pricing-group compact">
-              <div className="admin-pricing-group-title"><Coins size={16} /><strong>其他生成项</strong><span>积分或倍率</span></div>
-              <div className="admin-pricing-fields">
+              <div className="admin-pricing-group-title"><Coins size={17} /><strong>其他生成项</strong><span>独立服务与分辨率倍率</span></div>
+              <div className="admin-extra-pricing-grid">
+                <div className="admin-extra-pricing-card">
+                  <div className="admin-model-card-heading"><strong>图片放大</strong>{listingSwitch('image_upscale', '图片放大')}</div>
+                  <div className="admin-pricing-fields">
                 {Object.entries(pricingForm.imageUpscale).map(([resolution, value]) => (
                   <label key={`upscale-${resolution}`}>
-                    <span>图片放大 {resolution}</span>
-                    <input min="1" max="1000000" onChange={(event) => updatePricingMap('imageUpscale', resolution, event.target.value)} required step="1" type="number" value={value} />
+                    <span>{resolution.toUpperCase()} · 积分 / 张</span>
+                    <input aria-label={`图片放大 ${resolution.toUpperCase()}积分`} min="1" max="1000000" onChange={(event) => updatePricingMap('imageUpscale', resolution, event.target.value)} required step="1" type="number" value={value} />
                   </label>
                 ))}
+                  </div>
+                </div>
+                <div className="admin-extra-pricing-card">
+                  <div className="admin-model-card-heading"><strong>智能多帧</strong>{listingSwitch('multiframe2video', '智能多帧')}</div>
+                  <label className="admin-model-price-field">
+                    <span>基础积分</span>
+                    <div><input aria-label="智能多帧基础积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, multiframePer5Seconds: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.multiframePer5Seconds} /><small>/ 5 秒</small></div>
+                  </label>
+                </div>
+              </div>
+              <div className="admin-resolution-pricing">
+                <div><strong>视频分辨率倍率</strong><small>基础积分 × 时长计费份数 × 分辨率倍率</small></div>
+                <div className="admin-pricing-fields">
                 {Object.entries(pricingForm.videoResolutionMultipliers).map(([resolution, value]) => (
                   <label key={`multiplier-${resolution}`}>
-                    <span>{resolution} 分辨率倍率</span>
-                    <input min="1" max="1000000" onChange={(event) => updatePricingMap('videoResolutionMultipliers', resolution, event.target.value)} required step="1" type="number" value={value} />
+                    <span>{resolution.toUpperCase()} 倍率</span>
+                    <input aria-label={`${resolution.toUpperCase()}分辨率倍率`} min="1" max="1000000" onChange={(event) => updatePricingMap('videoResolutionMultipliers', resolution, event.target.value)} required step="1" type="number" value={value} />
                   </label>
                 ))}
-                <label>
-                  <span>智能多帧 / 5 秒</span>
-                  <input min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, multiframePer5Seconds: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.multiframePer5Seconds} />
-                </label>
+                </div>
               </div>
             </div>
 
             <div className="admin-pricing-actions">
-              <button className="primary-button" disabled={pricingAction === 'save'} type="submit">
+              <div className="admin-pricing-save-status"><span className={pricesChanged ? 'is-dirty' : ''}>{pricesChanged ? '有未保存的定价修改' : '定价已同步'}</span><small>{pricingForm.updatedAt ? `最近保存 ${formatDate(pricingForm.updatedAt)}` : '当前使用系统默认价格'}</small></div>
+              <button className="primary-button" disabled={pricingAction === 'save' || !pricesChanged} type="submit">
                 {pricingAction === 'save' ? <Loader2 className="spin" size={16} /> : <Save size={16} />}
                 {pricingAction === 'save' ? '保存中' : '保存全部定价'}
               </button>
-              {pricingForm.updatedAt ? <small>当前配置已持久化</small> : <small>当前使用系统默认价格</small>}
             </div>
           </form>
         ) : <p className="admin-pricing-loading">正在读取价格配置...</p>}

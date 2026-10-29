@@ -29,7 +29,10 @@ import {
 import { API_BASE_URL, apiRequest, apiRequestPolicies } from '../utils/api';
 import StudioAgentActionCard from './StudioAgentActionCard';
 import { ReferenceTile } from './StudioAgentMedia';
+import { isAssetDrag, readDraggedAsset } from '../utils/assetLibrary';
+import { dockedSidebarWidth } from '../utils/panelWidth';
 import { ATTACHMENT_ACCEPT, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
+import { REASONING_LEVELS, normalizeReasoning, composerContext, contextTitle, formatContextTokens } from '../utils/studioContext';
 import '../styles/studio-agent.css';
 import '../styles/studio-agent-actions.css';
 
@@ -51,7 +54,10 @@ function maxPanelWidth() {
   // Phones: the drawer fills the screen and the handle is hidden (studio-agent-actions.css).
   if (viewport <= 640) return viewport;
   // Docked: leave the composer at least 560px. Drawer: leave a strip to tap outside.
-  const limit = window.matchMedia(DOCKED_QUERY).matches ? Math.min(960, viewport - 560) : viewport - 40;
+  // A docked asset library on the left takes its share too.
+  const limit = window.matchMedia(DOCKED_QUERY).matches
+    ? Math.min(960, viewport - 560 - dockedSidebarWidth('.workspace-body.assets-open .asset-library-panel'))
+    : viewport - 40;
   return Math.max(MIN_PANEL_WIDTH, limit);
 }
 
@@ -531,10 +537,29 @@ function MessageItem({ message, onOpenRun }) {
 
 let attachmentSequence = 0;
 
+/** Ready attachments for library images not already attached, within the per-message cap. */
+function libraryAttachments(assets, current) {
+  const fresh = (assets || []).filter((asset) => asset?.id && !current.some((item) => item.id === asset.id));
+  const room = Math.max(MAX_ATTACHMENTS - current.length, 0);
+  const accepted = fresh.slice(0, room).map((asset) => ({
+    localId: `lib-${asset.id}`,
+    file: null,
+    name: asset.name || asset.id,
+    mediaType: 'image',
+    previewUrl: '',
+    status: 'ready',
+    id: asset.id,
+    error: '',
+  }));
+  return { accepted, overflow: fresh.length > room };
+}
+
 function ChatPane({
   conversationId,
   initialMessages,
   initialUpdatedAt,
+  initialReasoningEffort,
+  initialContextUsage,
   token,
   canFillPrompt,
   onFillPrompt,
@@ -542,8 +567,11 @@ function ChatPane({
   onOpenShot,
   onCreditsChanged,
   onFinished,
+  pendingAssets,
+  onPendingAssetsTaken,
 }) {
   const [input, setInput] = useState('');
+  const [reasoningEffort, setReasoningEffort] = useState(() => normalizeReasoning(initialReasoningEffort));
   const [attachments, setAttachments] = useState([]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -563,8 +591,8 @@ function ChatPane({
     api: `${API_BASE_URL}/studio-agent/chat`,
     headers: { Authorization: `Bearer ${token}` },
     // The server keeps the history; sending only the newest message keeps requests small.
-    prepareSendMessagesRequest: ({ id, messages, trigger, messageId }) => ({
-      body: { id, trigger, messageId, messages: messages.slice(-1) },
+    prepareSendMessagesRequest: ({ id, messages, trigger, messageId, body }) => ({
+      body: { id, trigger, messageId, messages: messages.slice(-1), reasoningEffort: normalizeReasoning(body?.reasoningEffort) },
     }),
   }), [token]);
 
@@ -573,6 +601,7 @@ function ChatPane({
   const serverStampRef = useRef(initialUpdatedAt ?? null);
   const busyRef = useRef(false);
   const [activity, setActivity] = useState(null);
+  const contextUsage = activity?.contextUsage || initialContextUsage;
   const checkActivityRef = useRef(() => {});
 
   const { messages, sendMessage, setMessages, status, stop, error, clearError } = useChat({
@@ -724,6 +753,30 @@ function ChatPane({
     accepted.forEach(uploadAttachment);
   }
 
+  // Library images arrive from the workspace already uploaded. Adopt each
+  // queued batch while rendering, then tell the workspace it was taken.
+  const [adoptedAssets, setAdoptedAssets] = useState(null);
+  if (pendingAssets?.length && pendingAssets !== adoptedAssets) {
+    setAdoptedAssets(pendingAssets);
+    const { accepted, overflow } = libraryAttachments(pendingAssets, attachments);
+    setAttachError(overflow ? `每条消息最多附带 ${MAX_ATTACHMENTS} 个素材，多出的已忽略` : '');
+    if (accepted.length) setAttachments([...attachments, ...accepted]);
+  }
+  useEffect(() => {
+    if (!pendingAssets?.length) return;
+    onPendingAssetsTaken?.();
+    textareaRef.current?.focus();
+  }, [pendingAssets, onPendingAssetsTaken]);
+
+  function addLibraryAsset(asset) {
+    const current = attachmentsRef.current;
+    const { accepted, overflow } = libraryAttachments([asset], current);
+    setAttachError(overflow ? `每条消息最多附带 ${MAX_ATTACHMENTS} 个素材` : '');
+    if (!accepted.length) return;
+    attachmentsRef.current = [...current, ...accepted];
+    setAttachments((items) => [...items, ...accepted]);
+  }
+
   const uploading = attachments.some((item) => item.status === 'uploading');
   const readyAttachments = attachments.filter((item) => item.status === 'ready');
 
@@ -741,9 +794,9 @@ function ChatPane({
           // Only for showing thumbnails until the conversation is reloaded from the server.
           references: readyAttachments.map((item) => ({ id: item.id, name: item.name, mediaType: item.mediaType })),
         },
-      });
+      }, { body: { reasoningEffort } });
     } else {
-      sendMessage({ text: trimmed });
+      sendMessage({ text: trimmed }, { body: { reasoningEffort } });
     }
     setInput('');
     setAttachments((current) => current.filter((item) => item.status !== 'ready'));
@@ -753,6 +806,11 @@ function ChatPane({
   function handleDrop(event) {
     event.preventDefault();
     setDragging(false);
+    if (isAssetDrag(event.dataTransfer)) {
+      const asset = readDraggedAsset(event.dataTransfer);
+      if (asset) addLibraryAsset(asset);
+      return;
+    }
     if (event.dataTransfer?.files?.length) addFiles(event.dataTransfer.files);
   }
 
@@ -773,6 +831,10 @@ function ChatPane({
   }
 
   const overLimit = input.length > MAX_MESSAGE_CHARS;
+  const composerStatus = input.length > MAX_MESSAGE_CHARS * 0.8
+    ? `${input.length} / ${MAX_MESSAGE_CHARS}`
+    : uploading ? '素材上传中…' : directorWorking ? 'AI 导演处理完后就可以发送' : '';
+  const context = composerContext(contextUsage, input);
 
   return (
     <>
@@ -822,7 +884,7 @@ function ChatPane({
           submit(input);
         }}
         onDragOver={(event) => {
-          if (event.dataTransfer?.types?.includes('Files')) {
+          if (event.dataTransfer?.types?.includes('Files') || isAssetDrag(event.dataTransfer)) {
             event.preventDefault();
             setDragging(true);
           }
@@ -850,13 +912,14 @@ function ChatPane({
           ref={textareaRef}
           style={composerHeight ? { height: composerHeight, maxHeight: 'none' } : undefined}
           aria-label="给 AI 导演发消息"
-          placeholder="描述你想做的视频，可拖入或粘贴参考图、视频、音频"
+          placeholder="描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片"
           rows={3}
           value={input}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
         />
+        {composerStatus ? <p className={overLimit ? 'agent-composer-status over' : 'agent-composer-status'} role="status">{composerStatus}</p> : null}
         <div className="agent-composer-footer">
           <input
             ref={fileInputRef}
@@ -879,11 +942,47 @@ function ChatPane({
           >
             <Paperclip size={15} />
           </button>
-          <small className={overLimit ? 'over' : ''}>
-            {input.length > MAX_MESSAGE_CHARS * 0.8
-              ? `${input.length} / ${MAX_MESSAGE_CHARS}`
-              : uploading ? '素材上传中…' : directorWorking ? 'AI 导演处理完后就可以发送' : 'AI 生成内容仅供参考'}
-          </small>
+          <label className="agent-thinking-select">
+            <Brain size={13} aria-hidden="true" />
+            <span className="agent-thinking-label">思考</span>
+            <select
+              aria-label="思考强度"
+              value={reasoningEffort}
+              disabled={busy || directorWorking}
+              onChange={(event) => {
+                const level = normalizeReasoning(event.target.value);
+                setReasoningEffort(level);
+              }}
+            >
+              {REASONING_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
+            </select>
+          </label>
+          <div
+            className={context?.omittedTurns > 0
+              ? 'agent-context-usage trimmed'
+              : context?.percent >= 90 ? 'agent-context-usage near-limit' : 'agent-context-usage'}
+            title={contextTitle(context)}
+            aria-label={context
+              ? `上下文占用约 ${Math.round(context.used).toLocaleString()} / ${context.max.toLocaleString()} tokens`
+                + (context.omittedTurns > 0 ? `，已省略较早的 ${context.omittedTurns} 轮对话` : '')
+              : '正在读取上下文占用'}
+          >
+            <span className="agent-context-summary">{context ? (
+              <>
+                <span className="agent-context-label">上下文 ≈ </span>
+                {context.omittedTurns > 0 ? (
+                  // The bar is full while turns are being left out; say so before the numbers.
+                  <>
+                    <span className="agent-context-trimmed">已省略较早 {context.omittedTurns} 轮</span>
+                    {' · ' + formatContextTokens(context.used) + ' / ' + formatContextTokens(context.max)}
+                  </>
+                ) : formatContextTokens(context.used) + ' / ' + formatContextTokens(context.max) + ' · ' + context.percent.toFixed(1) + '%'}
+              </>
+            ) : '上下文读取中…'}</span>
+            {context ? <span className="agent-context-track" role="progressbar" aria-label="上下文占用" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(context.percent.toFixed(1))}>
+              <i style={{ width: context.percent + '%' }} />
+            </span> : null}
+          </div>
           {busy ? (
             <button className="agent-send stop" type="button" title="停止回复" aria-label="停止回复" onClick={stop}>
               <Square size={12} />
@@ -942,6 +1041,8 @@ export default function StudioAgentSidebar({
   onOpenShot,
   onCreditsChanged,
   requestedConversation,
+  pendingAssets,
+  onPendingAssetsTaken,
 }) {
   const tokenRef = useRef(auth?.token);
   useEffect(() => {
@@ -969,7 +1070,8 @@ export default function StudioAgentSidebar({
       authToken: tokenRef.current,
     });
     writeStored(CONVERSATION_STORAGE_KEY, id);
-    setConversation({ id: data.id, messages: data.messages || [], updatedAt: data.updatedAt });
+    setConversation({ id: data.id, messages: data.messages || [], updatedAt: data.updatedAt,
+      reasoningEffort: data.reasoningEffort, contextUsage: data.contextUsage });
     setView('chat');
   }, []);
 
@@ -1130,6 +1232,8 @@ export default function StudioAgentSidebar({
             conversationId={conversation.id}
             initialMessages={conversation.messages}
             initialUpdatedAt={conversation.updatedAt}
+            initialReasoningEffort={conversation.reasoningEffort}
+            initialContextUsage={conversation.contextUsage}
             token={auth?.token}
             canFillPrompt={canFillPrompt}
             onFillPrompt={onFillPrompt}
@@ -1137,6 +1241,8 @@ export default function StudioAgentSidebar({
             onOpenShot={onOpenShot}
             onCreditsChanged={onCreditsChanged}
             onFinished={() => writeStored(CONVERSATION_STORAGE_KEY, conversation.id)}
+            pendingAssets={pendingAssets}
+            onPendingAssetsTaken={onPendingAssetsTaken}
           />
         </div>
       ) : null}

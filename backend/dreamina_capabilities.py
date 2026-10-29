@@ -35,6 +35,23 @@ VIDEO_TASK_TYPES = (
 )
 TASK_TYPES = IMAGE_TASK_TYPES + VIDEO_TASK_TYPES
 
+# These models accept concurrent upstream submissions on the same account.
+# Keep unknown and model-less video tasks on the conservative serial lane.
+PARALLEL_VIDEO_MODELS = frozenset({
+    "seedance2.0_vip",
+    "seedance2.0fast_vip",
+    "seedance2.0mini",
+    "seedance2.5",
+})
+
+
+def generation_allows_parallel(task_type: str, model: str = "") -> bool:
+    return task_type in IMAGE_TASK_TYPES or (
+        task_type in VIDEO_TASK_TYPES
+        and task_type != "multiframe2video"
+        and model in PARALLEL_VIDEO_MODELS
+    )
+
 TASK_TYPE_LABELS = {
     "text2image": "文生图",
     "image2image": "图生图",

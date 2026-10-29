@@ -542,6 +542,20 @@ class AgentUploadResponse(BaseModel):
     name: str
     mediaType: str = "image"
 
+
+class LibraryAsset(BaseModel):
+    id: str
+    name: str
+    mediaType: str = "image"
+    size: int = 0
+    createdAt: float = 0.0
+
+
+class LibraryAssetRenamePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+
 class AgentRun(BaseModel):
     id: str
     userId: str
@@ -596,3 +610,5 @@ class UploadedReference(BaseModel):
     path: str
     # image / video / audio; historical records default to image.
     mediaType: str = "image"
+    # Saved in the user's asset library: kept until the user removes it.
+    inLibrary: bool = False

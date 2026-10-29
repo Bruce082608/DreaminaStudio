@@ -1,0 +1,212 @@
+"""Model-aware scheduling: ordinary FIFO work and independent parallel submissions."""
+import asyncio
+import time
+import unittest
+
+from backend.dreamina_capabilities import (
+    IMAGE_TASK_TYPES, PARALLEL_VIDEO_MODELS, VIDEO_TASK_TYPES, generation_allows_parallel,
+)
+from backend.generation_scheduler import (
+    GenerationAccount, GenerationScheduler, GenerationTask, QueueCapacityError,
+)
+
+
+class GenerationConcurrencyPolicyTest(unittest.TestCase):
+    def test_only_explicitly_supported_models_bypass_serial_lane(self):
+        for task_type in IMAGE_TASK_TYPES:
+            self.assertTrue(generation_allows_parallel(task_type, "5.0Pro"))
+        for task_type in VIDEO_TASK_TYPES:
+            for model in PARALLEL_VIDEO_MODELS:
+                self.assertEqual(
+                    generation_allows_parallel(task_type, model),
+                    task_type != "multiframe2video",
+                )
+            for model in ("seedance2.0", "seedance2.0fast", "", "unknown"):
+                self.assertFalse(generation_allows_parallel(task_type, model))
+        self.assertFalse(generation_allows_parallel("unknown", "seedance2.5"))
+
+
+class GenerationSchedulerConcurrencyTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.scheduler = None
+
+    async def asyncTearDown(self):
+        if self.scheduler:
+            await self.scheduler.stop()
+
+    def make_scheduler(self, executor, **kwargs):
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="account", max_concurrency=10)],
+            executor=executor,
+            **kwargs,
+        )
+        return self.scheduler
+
+    def task(self, name, *, parallel=False, owner="user"):
+        return GenerationTask(
+            run_id=name, scene_id=name, owner_id=owner, bypass_queue=parallel,
+        )
+
+    async def test_mixed_tasks_overlap_but_ordinary_models_stay_serial_and_fifo(self):
+        names = ["ordinary-1", "ordinary-2", "ordinary-3", "vip", "fast-vip", "mini", "2.5", "image"]
+        started = {name: asyncio.Event() for name in names}
+        release = {name: asyncio.Event() for name in names}
+
+        async def executor(task, account):
+            started[task.run_id].set()
+            await release[task.run_id].wait()
+
+        scheduler = self.make_scheduler(executor, estimated_task_seconds=20)
+        await scheduler.submit_many([
+            self.task(name, parallel=index >= 3, owner=name)
+            for index, name in enumerate(names)
+        ])
+        await asyncio.wait_for(asyncio.gather(
+            *(started[name].wait() for name in [names[0], *names[3:]])
+        ), timeout=2)
+        self.assertFalse(started["ordinary-2"].is_set())
+        self.assertFalse(started["ordinary-3"].is_set())
+        snapshot = scheduler.snapshot()
+        self.assertEqual((snapshot["serialActive"], snapshot["parallelActive"]), (1, 5))
+        self.assertEqual(snapshot["active"], 6)
+        self.assertEqual(snapshot["totalConcurrency"], 1)
+        self.assertEqual(scheduler.active_run_ids(serial_only=True), ["ordinary-1"])
+        waiting = scheduler.queue_details("ordinary-2")
+        self.assertEqual((waiting["position"], waiting["total"], waiting["usersAhead"]), (1, 2, 1))
+        self.assertEqual(waiting["estimatedWaitSeconds"], 20)
+        direct = scheduler.queue_details("vip")
+        self.assertIsNone(direct["position"])
+        self.assertIsNone(direct["concurrency"])
+        self.assertEqual(direct["estimatedWaitSeconds"], 0)
+
+        release["ordinary-1"].set()
+        await asyncio.wait_for(started["ordinary-2"].wait(), timeout=2)
+        self.assertFalse(started["ordinary-3"].is_set())
+        # The five parallel tasks are all still running.
+        self.assertEqual(scheduler.snapshot()["parallelActive"], 5)
+        release["ordinary-2"].set()
+        await asyncio.wait_for(started["ordinary-3"].wait(), timeout=2)
+        for event in release.values():
+            event.set()
+        await scheduler.wait_idle(timeout=2)
+        self.assertEqual(scheduler.snapshot()["completed"], len(names))
+
+    async def test_normal_work_starts_while_only_parallel_work_is_active(self):
+        parallel_started = asyncio.Event()
+        normal_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def executor(task, account):
+            (parallel_started if task.bypass_queue else normal_started).set()
+            await release.wait()
+
+        scheduler = self.make_scheduler(executor)
+        await scheduler.submit_many([self.task("vip", parallel=True)])
+        await asyncio.wait_for(parallel_started.wait(), timeout=2)
+        await scheduler.submit_many([self.task("ordinary")])
+        await asyncio.wait_for(normal_started.wait(), timeout=2)
+        release.set()
+        await scheduler.wait_idle(timeout=2)
+
+    async def test_retry_stays_in_its_lane_and_does_not_block_ordinary_work(self):
+        class RetryableError(RuntimeError):
+            pass
+
+        normal_started = asyncio.Event()
+        release = asyncio.Event()
+        attempts = []
+
+        async def executor(task, account):
+            attempts.append((task.run_id, task.attempt, task.bypass_queue))
+            if task.run_id == "vip" and task.attempt == 1:
+                raise RetryableError()
+            if not task.bypass_queue:
+                normal_started.set()
+            await release.wait()
+
+        scheduler = self.make_scheduler(
+            executor, retry_predicate=lambda exc: isinstance(exc, RetryableError),
+            retry_base_seconds=0.01,
+        )
+        await scheduler.submit_many([self.task("vip", parallel=True), self.task("ordinary")])
+        await asyncio.wait_for(normal_started.wait(), timeout=2)
+        release.set()
+        await scheduler.wait_idle(timeout=2)
+        self.assertIn(("vip", 2, True), attempts)
+        self.assertEqual(scheduler.snapshot()["completed"], 2)
+        self.assertEqual(scheduler.snapshot()["retried"], 1)
+
+    async def test_queued_cancellation_frees_capacity_in_both_lanes(self):
+        executed = []
+        available = False
+
+        async def executor(task, account):
+            executed.append(task.run_id)
+
+        scheduler = self.make_scheduler(
+            executor, max_pending=2, availability_predicate=lambda account: available,
+        )
+        await scheduler.submit_many([self.task("normal-old"), self.task("vip-old", parallel=True)])
+        with self.assertRaises(QueueCapacityError):
+            await scheduler.submit_many([self.task("full", parallel=True)])
+        self.assertTrue(scheduler.cancel_run("normal-old"))
+        self.assertTrue(scheduler.cancel_run("vip-old"))
+        await scheduler.submit_many([self.task("normal-new"), self.task("vip-new", parallel=True)])
+        available = True
+        await scheduler.wait_idle(timeout=2)
+        self.assertCountEqual(executed, ["normal-new", "vip-new"])
+        self.assertEqual(scheduler.snapshot()["pending"], 0)
+
+    async def test_stop_cleans_up_parallel_executions_and_queued_work(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def executor(task, account):
+            started.set()
+            await release.wait()
+
+        scheduler = self.make_scheduler(executor)
+        await scheduler.submit_many([self.task("vip", parallel=True), self.task("ordinary")])
+        await asyncio.wait_for(started.wait(), timeout=2)
+        await scheduler.stop()
+        self.assertEqual(scheduler.snapshot()["pending"], 0)
+        self.assertEqual(scheduler.snapshot()["active"], 0)
+        self.assertEqual(scheduler.snapshot()["parallelActive"], 0)
+        self.assertEqual(scheduler.active_run_ids(), [])
+
+    async def test_ordinary_cooldown_does_not_delay_parallel_dispatch(self):
+        parallel_started = asyncio.Event()
+
+        async def executor(task, account):
+            parallel_started.set()
+
+        scheduler = self.make_scheduler(executor)
+        scheduler._account_state["account"]["cooldownUntil"] = time.time() + 30
+        await scheduler.submit_many([self.task("vip", parallel=True)])
+        await asyncio.wait_for(parallel_started.wait(), timeout=2)
+        await scheduler.wait_idle(timeout=2)
+
+    async def test_parallel_tasks_still_require_a_compatible_authorized_account(self):
+        executed = []
+        official_ready = False
+
+        async def executor(task, account):
+            executed.append(task.run_id)
+
+        scheduler = self.make_scheduler(
+            executor, task_availability_predicate=lambda task, account: (
+                not task.requires_official or official_ready
+            ),
+        )
+        await scheduler.submit_many([GenerationTask(
+            run_id="image", scene_id="image", requires_official=True, bypass_queue=True,
+        )])
+        await asyncio.sleep(0.01)
+        self.assertEqual(executed, [])
+        official_ready = True
+        await scheduler.wait_idle(timeout=2)
+        self.assertEqual(executed, ["image"])
+
+
+if __name__ == "__main__":
+    unittest.main()

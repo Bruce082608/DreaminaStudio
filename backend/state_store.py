@@ -376,9 +376,12 @@ class StateStore:
                     updated_at REAL NOT NULL
                 );
 
-                PRAGMA user_version = 8;
+                PRAGMA user_version = 9;
                 """
             )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_agent_conversations)")}
+            if "reasoning_effort" not in columns:
+                connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'high'")
             self._mark_legacy_users_email_verified(connection)
 
     @staticmethod
@@ -1082,6 +1085,7 @@ class StateStore:
             "userId": row["user_id"],
             "title": row["title"],
             "messageCount": row["message_count"],
+            "reasoningEffort": row["reasoning_effort"],
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
@@ -1127,6 +1131,16 @@ class StateStore:
                     (user_id, max(1, int(limit))),
                 )
             ]
+
+    def set_studio_conversation_reasoning(self, *, conversation_id: str, user_id: str, reasoning_effort: str) -> bool:
+        if reasoning_effort not in ("low", "high", "max"):
+            raise ValueError("Invalid director reasoning level")
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                "UPDATE studio_agent_conversations SET reasoning_effort = ? WHERE id = ? AND user_id = ?",
+                (reasoning_effort, conversation_id, user_id),
+            )
+            return cursor.rowcount > 0
 
     def save_studio_conversation_messages(
         self,
@@ -2028,7 +2042,8 @@ class StateStore:
             ]
 
     def list_referenced_upload_ids(self) -> set[str]:
-        """Upload ids referenced by any agent run payload (image/video/audio slots).
+        """Upload ids still in use: referenced by any agent run payload
+        (image/video/audio slots) or saved in a user's asset library.
 
         Runs of every status count: a failed or cancelled task can still be
         restored as an editable draft, so its reference inputs stay protected.
@@ -2042,6 +2057,10 @@ class StateStore:
             UNION
             SELECT DISTINCT j.value AS ref_id
             FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.audioIds'), '[]')) AS j
+            UNION
+            SELECT id AS ref_id
+            FROM uploaded_references
+            WHERE json_extract(payload, '$.inLibrary') = 1
         """
         with self.connection() as connection:
             referenced = {row["ref_id"] for row in connection.execute(sql) if row["ref_id"]}
@@ -2383,6 +2402,7 @@ class StateStore:
         scene_id: str,
         max_concurrency: int,
         ttl_seconds: float,
+        bypass_queue: bool = False,
         now: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         acquired_at = time.time() if now is None else float(now)
@@ -2400,10 +2420,12 @@ class StateStore:
             if existing is not None:
                 return None
             active_count = connection.execute(
-                "SELECT COUNT(*) FROM jimeng_account_leases WHERE account_id = ? AND expires_at > ?",
+                "SELECT COUNT(*) FROM jimeng_account_leases "
+                "WHERE account_id = ? AND expires_at > ? "
+                "AND COALESCE(json_extract(payload, '$.bypassQueue'), 0) = 0",
                 (account_id, acquired_at),
             ).fetchone()[0]
-            if int(active_count) >= concurrency:
+            if not bypass_queue and int(active_count) >= concurrency:
                 return None
             payload = {
                 "id": lease_id,
@@ -2412,6 +2434,7 @@ class StateStore:
                 "sceneId": scene_id,
                 "acquiredAt": acquired_at,
                 "expiresAt": expires_at,
+                "bypassQueue": bool(bypass_queue),
             }
             connection.execute(
                 """

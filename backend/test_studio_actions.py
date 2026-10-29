@@ -228,6 +228,24 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored["payload"]["shots"][1]["runId"], lost_run)
         self.assertEqual(self.balance(self.alice), balance_after)
 
+    async def test_ordinary_backlog_does_not_block_later_parallel_plan_shots(self):
+        plan = self.propose([
+            shot(title="普通一"), shot(title="普通二"),
+            shot(title="VIP", model="seedance2.0_vip"),
+            shot(title="Mini", model="seedance2.0mini"),
+            shot(title="生图", task_type="text2image", model="5.0", resolution="2k"),
+        ])
+        with patch.object(app_config, "MAX_ACTIVE_RUNS_PER_USER", 1):
+            approved = await studio_actions.approve(plan["actionId"], self.alice)
+            self.assertEqual([item["status"] for item in approved["shots"]], [
+                "submitted", "waiting", "submitted", "submitted", "submitted",
+            ])
+            self.assertEqual([task.bypass_queue for task in self.scheduler.tasks], [False, True, True, True])
+            self.finish_run(approved["shots"][0]["run"]["id"])
+            await studio_actions.dispatch_running_plans()
+        self.assertEqual(len(self.scheduler.tasks), 5)
+        self.assertFalse(self.scheduler.tasks[-1].bypass_queue)
+
     async def test_insufficient_balance_is_checked_before_anything_is_charged(self):
         self.set_balance(self.alice, 1)
         plan = self.propose([shot()])

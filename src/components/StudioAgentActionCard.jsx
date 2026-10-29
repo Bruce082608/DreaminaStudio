@@ -170,7 +170,7 @@ function PlanShot({ shot, token, canOpenShot, onOpenShot, onOpenRun, editable })
 }
 
 function FollowUpNote({ view, busy, onToggleFollow }) {
-  const maxRetries = view.maxAutoRetries || 3;
+  const maxRetries = view.maxAutoRetries ?? 10;
   if (view.status === 'pending') {
     return (
       <label className="agent-follow-toggle">
@@ -181,7 +181,7 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
           onChange={(event) => onToggleFollow(event.target.checked)}
         />
         <span>
-          AI 导演全程跟进：镜头生成失败时自动调整提示词重试（每个镜头最多 {maxRetries} 次，失败的不扣积分），全部完成后在对话里交付
+          AI 导演全程跟进：等待本轮全部镜头返回后，统一调整失败镜头并重试（每个镜头最多 {maxRetries} 次，失败的不扣积分），持续跟进至交付
         </span>
       </label>
     );
@@ -192,8 +192,9 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
       <BotMessageSquare size={13} />
       <span>
         {!view.autoFollow ? '自动跟进已关闭，失败的镜头需要你点「继续生成」。'
-          : view.directorBusy ? 'AI 导演正在根据生成结果处理…'
-            : 'AI 导演正在跟进：失败的镜头会自动调整重试，全部完成后在对话里交付。'}
+          : view.status === 'partial' ? `自动跟进已暂停：${view.pauseReason || '请查看失败原因后继续生成。'}`
+            : view.directorBusy ? 'AI 导演正在根据生成结果处理…'
+            : `AI 导演正在持续跟进：等待本轮全部镜头返回后统一重试失败镜头，每个镜头最多 ${maxRetries} 次，全部完成后在对话里交付。`}
       </span>
       <button type="button" disabled={busy} onClick={() => onToggleFollow(!view.autoFollow)}>
         {view.autoFollow ? '停止自动跟进' : '开启自动跟进'}

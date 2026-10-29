@@ -12,7 +12,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/app/runtime-home \
     XDG_CONFIG_HOME=/app/runtime-home/.config \
     CHROME_PATH=/usr/bin/chromium \
-    DREAMINA_HEALTHCHECK_PATH=/health/ready
+    DREAMINA_HEALTHCHECK_PATH=/health/ready \
+    TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates chromium curl nodejs npm passwd \
@@ -45,6 +46,11 @@ WORKDIR /app
 
 COPY requirements.txt ./
 RUN python -m pip install -r requirements.txt
+
+# Runtime rootfs is read-only; install the estimation vocabulary at build time.
+RUN mkdir -p /opt/tiktoken-cache \
+    && python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')" \
+    && chmod -R a+rX /opt/tiktoken-cache
 
 COPY --chown=${APP_UID}:${APP_GID} . ./
 RUN mkdir -p /app/data /app/logs /app/outputs /app/runtime-home/.config /app/runtime-home/.jimeng \

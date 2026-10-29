@@ -77,9 +77,9 @@ const pricingComparisonSpecs = [
   { value: 'seedance2.0mini', officialPrice: 9 },
 ];
 
-function buildPricingComparisons(pricing) {
+function buildPricingComparisons(pricing, availability) {
   const activePrices = pricing?.videoModels || videoModelCreditPrices;
-  return pricingComparisonSpecs.map((item) => {
+  return pricingComparisonSpecs.filter((item) => availability?.enabled?.[item.value] !== false).map((item) => {
     const pricePer5 = Number(activePrices[item.value] ?? videoModelCreditPrices[item.value]);
     const creditsPer15Seconds = pricePer5 * 3;
     const studioPrice = creditsPer15Seconds * premiumCreditRate;
@@ -105,6 +105,7 @@ function ProductLogo() {
 
 export default function HomePage({ onStart }) {
   const [pricing, setPricing] = useState(null);
+  const [availability, setAvailability] = useState(null);
 
   useEffect(() => {
     const revealItems = document.querySelectorAll('.landing-reveal');
@@ -125,6 +126,7 @@ export default function HomePage({ onStart }) {
 
   useEffect(() => {
     let isMounted = true;
+    apiRequest('/models/availability').then((value) => { if (isMounted) setAvailability(value); }).catch(() => {});
     apiRequest('/pricing')
       .then((nextPricing) => {
         if (isMounted) setPricing(nextPricing);
@@ -137,7 +139,7 @@ export default function HomePage({ onStart }) {
     };
   }, []);
 
-  const pricingComparisons = buildPricingComparisons(pricing);
+  const pricingComparisons = buildPricingComparisons(pricing, availability);
   const maximumSavingsRate = Math.max(
     0,
     ...pricingComparisons.map((item) => item.savingsRate).filter(Number.isFinite),
@@ -259,7 +261,7 @@ export default function HomePage({ onStart }) {
       <section className="landing-pricing-band" id="pricing" aria-labelledby="pricing-title">
         <div className="landing-pricing-heading landing-reveal">
           <span>价格优势 / 03</span>
-          <div><h2 id="pricing-title">生成前确认积分，<br />每次创作最高省 {maximumSavingsRate}%。</h2><p>六款可用 Seedance 模型统一展示每 15 秒积分与本站低至价，提交前即可确认预算。</p></div>
+          <div><h2 id="pricing-title">生成前确认积分，<br />每次创作最高省 {maximumSavingsRate}%。</h2><p>已上架 Seedance 模型统一展示每 15 秒积分与本站低至价，提交前即可确认预算。</p></div>
           <div className="landing-pricing-stat"><TrendingDown size={22} /><strong>{maximumSavingsRate}%</strong><small>每次生成最高节省</small></div>
         </div>
         <div className="landing-membership-advantage landing-reveal">

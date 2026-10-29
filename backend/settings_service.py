@@ -17,6 +17,8 @@ from pydantic import ValidationError
 try:
     from . import app_config
     from .app_config import get_state_store
+    from .dreamina_capabilities import DEFAULT_MODELS, TEXT2VIDEO_MODELS, task_models
+    from .model_availability import generation_is_available, load_model_availability
     from .file_utils import atomic_write_json, quarantine_corrupt_json
     from .security_utils import parse_bool
     from .schemas import *  # noqa: F401,F403
@@ -29,6 +31,8 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
+    from dreamina_capabilities import DEFAULT_MODELS, TEXT2VIDEO_MODELS, task_models
+    from model_availability import generation_is_available, load_model_availability
     from file_utils import atomic_write_json, quarantine_corrupt_json
     from security_utils import parse_bool
     from schemas import *  # noqa: F401,F403
@@ -57,6 +61,25 @@ def load_agent_settings() -> AgentSettings:
 def save_agent_settings(settings: AgentSettings) -> None:
     payload = jsonable_encoder(settings)
     atomic_write_json(app_config.SETTINGS_FILE, payload)
+
+
+def configured_default_video_model() -> str:
+    configured = load_agent_settings().jimengModel.strip()
+    model = app_config.JIMENG_MODEL_ALIASES.get(configured, configured)
+    return model if model in TEXT2VIDEO_MODELS else DEFAULT_MODELS["text2video"]
+
+
+def default_generation_model(task_type: str, availability=None) -> str:
+    fallback = DEFAULT_MODELS.get(task_type, "")
+    if task_type not in {"text2video", "image2video", "frames2video", "multimodal2video"}:
+        return fallback
+    settings = availability if availability is not None else load_model_availability()
+    models = task_models(task_type)
+    preferred = configured_default_video_model()
+    return next((
+        model for model in (preferred, fallback, *sorted(models))
+        if model in models and generation_is_available(task_type, model, settings)
+    ), preferred)
 
 
 def load_notification_settings() -> NotificationSettings:

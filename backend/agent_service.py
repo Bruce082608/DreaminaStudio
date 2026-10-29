@@ -44,7 +44,7 @@ try:
         load_generation_accounts,
     )
     from .jimeng_account_pool import JimengAccountPoolService
-    from .dreamina_capabilities import task_media_kind
+    from .dreamina_capabilities import generation_allows_parallel, task_media_kind
     from .jimeng_cli import (
         JimengCliComplianceConfirmationRequired,
         JimengCliConcurrencyLimited,
@@ -111,7 +111,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         load_generation_accounts,
     )
     from jimeng_account_pool import JimengAccountPoolService
-    from dreamina_capabilities import task_media_kind
+    from dreamina_capabilities import generation_allows_parallel, task_media_kind
     from jimeng_cli import (
         JimengCliComplianceConfirmationRequired,
         JimengCliConcurrencyLimited,
@@ -432,6 +432,7 @@ async def resume_persistent_tasks() -> None:
                     scene_id=scene.id,
                     owner_id=run.userId,
                     requires_official=task_requires_official_cli(run_task_type(run)),
+                    bypass_queue=run_allows_parallel(run),
                 )
             )
         persist_runtime_state(run)
@@ -609,6 +610,11 @@ def backend_status_to_agent_status(status: str) -> str:
 def run_task_type(run: AgentRun) -> str:
     """Effective official task type; legacy records are inferred."""
     return run.taskType or ("multimodal2video" if run.imageIds else "text2video")
+
+
+def run_allows_parallel(run: AgentRun) -> bool:
+    model = JIMENG_MODEL_ALIASES.get(run.jimengModel, run.jimengModel)
+    return generation_allows_parallel(run_task_type(run), model)
 
 
 def task_requires_official_cli(task_type: str) -> bool:
@@ -1161,9 +1167,9 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     if remaining_run_seconds <= 0:
         expire_generation_run(run)
         return
-    # Keep the scheduler slot and account lease attached to the submitted
-    # official task for the full run deadline. This prevents a long Dreamina
-    # queue from making the account look idle and accepting another task.
+    # Track ownership for the full delivery deadline. Only ordinary video
+    # tasks occupy the serial account slot; parallel models keep independent
+    # leases while their official results are being queried.
     command_timeout_seconds = max(1, int(remaining_run_seconds))
 
     settings = load_agent_settings()
@@ -1302,9 +1308,9 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
 async def execute_generation_task(task: GenerationTask, account: GenerationAccount) -> None:
     """Execute one scene under a persistent per-account lease.
 
-    The in-process scheduler already dedicates slots to accounts.  The SQLite
-    lease additionally prevents a second backend process from using the same
-    account concurrently and expires automatically after a crashed worker.
+    Ordinary video tasks share one account slot across processes; parallel
+    models keep independent leases without consuming it. Both lanes retain
+    duplicate-scene protection and expire after a crashed worker.
     """
     run = agent_runs.get(task.run_id)
     shot = shots_db.get(task.scene_id)
@@ -1323,7 +1329,7 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
         return
 
     try:
-        account_record = get_state_store().get_jimeng_account(account.id)
+        get_state_store().get_jimeng_account(account.id)
     except RecordNotFoundError:
         await _execute_generation_task(task, account)
         return
@@ -1334,7 +1340,8 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
         account_id=account.id,
         run_id=task.run_id,
         scene_id=task.scene_id,
-        max_concurrency=int(account_record.get("maxConcurrency") or account.max_concurrency),
+        max_concurrency=1,
+        bypass_queue=run_allows_parallel(run),
         ttl_seconds=max(GENERATION_RUN_TIMEOUT_SECONDS + 300, 900),
     )
     if lease is None:
@@ -1588,14 +1595,14 @@ def agent_run_with_queue_info(run: AgentRun) -> AgentRun:
     )
 
     details = generation_scheduler.queue_details(synced_run.id)
-    phase = "video_generation"
+    phase = "direct_submission" if run_allows_parallel(synced_run) else "video_generation"
 
     queue_info = None
     if details is not None:
         if details["runActive"] > 0:
             queue_status = "processing"
         elif details["runQueued"] > 0:
-            queue_status = "queued"
+            queue_status = "submitting" if phase == "direct_submission" else "queued"
         else:
             queue_status = "retrying"
         queue_info = AgentQueueInfo(
@@ -1612,7 +1619,7 @@ def agent_run_with_queue_info(run: AgentRun) -> AgentRun:
         and official_queue_info is None
     ):
         upstream_queues: List[AgentOfficialQueueInfo] = []
-        for active_run_id in generation_scheduler.active_run_ids():
+        for active_run_id in generation_scheduler.active_run_ids(serial_only=True):
             if active_run_id == synced_run.id:
                 continue
             active_run = agent_runs.get(active_run_id)

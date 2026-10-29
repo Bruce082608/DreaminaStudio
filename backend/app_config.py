@@ -142,6 +142,9 @@ MAX_UPLOAD_TOTAL_BYTES_PER_USER = max(
     MAX_VIDEO_UPLOAD_BYTES,
     int(os.getenv("DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER", str(500 * 1024 * 1024))),
 )
+# Asset library images are kept until the user removes them. They have their own
+# count cap and do not use up MAX_UPLOADS_PER_USER; bytes share the total cap.
+MAX_LIBRARY_ASSETS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_LIBRARY_ASSETS_PER_USER", "200")))
 # Orphaned reference sweep: uploads younger than the grace period are kept so
 # in-progress composer drafts are never deleted out from under a user.
 REFERENCE_CLEANUP_GRACE_SECONDS = max(
@@ -151,7 +154,6 @@ REFERENCE_CLEANUP_INTERVAL_SECONDS = max(
     300, int(os.getenv("DREAMINA_REFERENCE_CLEANUP_INTERVAL_SECONDS", str(12 * 3600)))
 )
 MAX_ACTIVE_RUNS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_ACTIVE_RUNS_PER_USER", "3")))
-MAX_RUNS_PER_USER_PER_DAY = max(1, int(os.getenv("DREAMINA_MAX_RUNS_PER_USER_PER_DAY", "20")))
 # Studio agent (the AI assistant sidebar). It talks to DeepSeek's OpenAI-compatible
 # API; the key is only read from the environment and never stored or returned.
 STUDIO_AGENT_ENABLED = parse_bool(
@@ -185,7 +187,7 @@ STUDIO_AGENT_MAX_MESSAGES_PER_HOUR = max(
     1, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_MESSAGES_PER_HOUR", "60"))
 )
 STUDIO_AGENT_MAX_STORED_MESSAGES = max(
-    20, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_STORED_MESSAGES", "1000"))
+    20, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_STORED_MESSAGES", "10000"))
 )
 QQ_BOT_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 QQ_BOT_API_BASE = "https://api.sgroup.qq.com"

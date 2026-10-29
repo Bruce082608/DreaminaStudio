@@ -37,6 +37,7 @@ try:
         CapabilityError,
         GenerationRequest,
         TASK_TYPE_LABELS,
+        generation_allows_parallel,
         multiframe_total_duration,
         task_media_kind,
         validate_generation_request_params,
@@ -51,7 +52,7 @@ try:
         uploaded_references,
     )
     from .schemas import AgentCreatePayload, AgentRun, AgentRunScene, Shot, UserRecord
-    from .settings_service import assert_task_submission_allowed
+    from .settings_service import assert_task_submission_allowed, default_generation_model
     from .state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
@@ -74,6 +75,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         CapabilityError,
         GenerationRequest,
         TASK_TYPE_LABELS,
+        generation_allows_parallel,
         multiframe_total_duration,
         task_media_kind,
         validate_generation_request_params,
@@ -88,13 +90,29 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         uploaded_references,
     )
     from schemas import AgentCreatePayload, AgentRun, AgentRunScene, Shot, UserRecord
-    from settings_service import assert_task_submission_allowed
+    from settings_service import assert_task_submission_allowed, default_generation_model
     from state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
 
+try:
+    from .model_availability import assert_model_available
+except ImportError:  # pragma: no cover
+    from model_availability import assert_model_available
+
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
 REFERENCE_KIND_LABELS = {"image": "图片", "video": "视频", "audio": "音频"}
+
+
+def serial_active_run_count(user_id: str) -> int:
+    return sum(
+        not generation_allows_parallel(
+            run.get("taskType") or ("multimodal2video" if run.get("imageIds") else "text2video"),
+            JIMENG_MODEL_ALIASES.get(run.get("jimengModel"), run.get("jimengModel", "")),
+        )
+        for run in get_state_store().list_agent_runs(user_id=user_id, statuses=ACTIVE_RUN_STATUSES)
+        if run.get("creationMode") == "single"
+    )
 
 
 def assert_owned_references(reference_ids: List[str], expected_kind: str, user_id: str) -> None:
@@ -127,7 +145,7 @@ def build_generation_request(payload: AgentCreatePayload) -> GenerationRequest:
     )
     media_kind = task_media_kind(task_type)
     raw_model = (payload.jimengModel or "").strip()
-    model = JIMENG_MODEL_ALIASES.get(raw_model, raw_model)
+    model = JIMENG_MODEL_ALIASES.get(raw_model, raw_model) if raw_model else default_generation_model(task_type)
     resolution = (payload.resolution or "").strip()
     if not resolution and media_kind == "video":
         # Legacy clients never sent a resolution; keep the historical 720p.
@@ -226,28 +244,18 @@ async def create_run(
                 return agent_run_with_queue_info(existing_run)
 
         assert_task_submission_allowed(user)
+        assert_model_available(task_type, validated_request.model)
 
-        if store.count_agent_runs(
-            user_id=user.id,
-            statuses=ACTIVE_RUN_STATUSES,
-            creation_mode="single",
-        ) >= app_config.MAX_ACTIVE_RUNS_PER_USER:
+        bypass_queue = generation_allows_parallel(task_type, validated_request.model)
+        if (
+            not bypass_queue
+            and serial_active_run_count(user.id) >= app_config.MAX_ACTIVE_RUNS_PER_USER
+        ):
             raise HTTPException(
                 status_code=429,
-                detail="同时处理中的生成任务已达上限，请等待现有任务完成",
+                detail="同时处理中的普通模型任务已达上限，请等待现有普通任务完成；VIP 和图片仍可提交",
                 headers={"Retry-After": "30"},
             )
-        if store.count_agent_runs(
-            user_id=user.id,
-            created_after=time.time() - 86400,
-            creation_mode="single",
-        ) >= app_config.MAX_RUNS_PER_USER_PER_DAY:
-            raise HTTPException(
-                status_code=429,
-                detail="过去 24 小时创建的生成任务已达上限",
-                headers={"Retry-After": "3600"},
-            )
-
         if task_type == "multiframe2video":
             display_duration = max(int(round(multiframe_total_duration(validated_request))), 1)
         elif media_kind == "image":
@@ -377,6 +385,7 @@ async def create_run(
                         scene_id=scene.id,
                         owner_id=user.id,
                         requires_official=agent_service.task_requires_official_cli(task_type),
+                        bypass_queue=bypass_queue,
                     )
                 ],
                 before_enqueue=commit_single_run,
@@ -511,6 +520,7 @@ def get_submission_status(user: UserRecord) -> Dict[str, Any]:
 def estimate_credit_cost(request: GenerationRequest) -> Dict[str, Any]:
     """Validate a hypothetical request and price it with the admin-configured pricing."""
     validated = validate_generation_request(request)
+    assert_model_available(validated.task_type, validated.model)
     return {
         "taskType": validated.task_type,
         "model": validated.model,

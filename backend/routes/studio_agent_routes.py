@@ -7,7 +7,7 @@ so a client cannot rewrite what the model saw earlier.
 
 import re
 from functools import cached_property
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
@@ -129,6 +129,10 @@ class StudioChatAdapter(VercelAIAdapter[studio_agent.StudioAgentDeps, str]):
         return [ModelRequest(parts=[UserPromptPart(content=self.prompt_text)])]
 
 
+class ChatOptions(BaseModel):
+    reasoningEffort: Optional[Literal["low", "high", "max"]] = None
+
+
 def ensure_enabled() -> None:
     if not effective_studio_agent_config().enabled:
         raise HTTPException(status_code=503, detail="AI 导演暂未开放")
@@ -145,13 +149,14 @@ def get_owned_conversation(conversation_id: str, user: UserRecord) -> Dict[str, 
 async def chat(request: Request, current_user: UserRecord = Depends(get_current_user)) -> Response:
     ensure_enabled()
     try:
+        options = ChatOptions.model_validate(await request.json())
         adapter = await StudioChatAdapter.from_request(
             request,
             agent=studio_agent.studio_agent,
             sdk_version=SDK_VERSION,
             allowed_file_url_schemes=frozenset(),
         )
-    except ValidationError as exc:
+    except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=422, detail="请求格式无效") from exc
 
     run_input = adapter.run_input
@@ -184,7 +189,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             headers={"Retry-After": str(retry_after)},
         )
     model = studio_agent.prepare_model(studio_agent.build_model(), current_user)
-    reasoning_effort = effective_studio_agent_config().reasoning_effort
+    reasoning_effort = options.reasoningEffort or (conversation or {}).get("reasoningEffort", "high")
     if conversation_id in active_conversations:
         if studio_director.is_working(conversation_id):
             raise HTTPException(status_code=409, detail="AI 导演正在根据生成结果处理方案，请稍候再发消息")
@@ -200,6 +205,12 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             # Another user created this id between the read and the insert.
             raise HTTPException(status_code=404, detail="对话不存在")
     history = load_history(conversation)
+    # Validate the new turn before opening the stream; never accept a request
+    # that cannot fit even after dropping older turns.
+    studio_agent.compact_history(history + adapter.messages)
+    store.set_studio_conversation_reasoning(
+        conversation_id=conversation_id, user_id=current_user.id, reasoning_effort=reasoning_effort,
+    )
     active_conversations.add(conversation_id)
     message_limiter.record_failure(current_user.id)
 
@@ -209,6 +220,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
 
     def save_result(result: Any) -> None:
         messages = result.all_messages()
+        studio_agent.record_request_estimates(messages[len(messages) - len(result.new_messages()):], model)
         store.save_studio_conversation_messages(
             conversation_id=conversation_id,
             user_id=current_user.id,
@@ -223,6 +235,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             conversation_id=conversation_id,
             deps=studio_agent.StudioAgentDeps(user=current_user, conversation_id=conversation_id),
             model=model,
+            model_settings=studio_agent.conversation_model_settings(reasoning_effort),
             usage_limits=studio_agent.usage_limits_for(reasoning_effort),
             on_complete=save_result,
         )
@@ -259,6 +272,8 @@ def get_conversation(conversation_id: str, current_user: UserRecord = Depends(ge
         "title": conversation["title"],
         "updatedAt": conversation["updatedAt"],
         "messages": _ui_messages_adapter.dump_python(ui_messages, mode="json", by_alias=True),
+        "reasoningEffort": conversation["reasoningEffort"],
+        "contextUsage": studio_agent.context_usage(conversation["messages"]),
     }
 
 
@@ -283,7 +298,8 @@ def get_conversation_activity(
     conversation = store.get_studio_conversation(conversation_id)
     if not conversation or conversation["userId"] != current_user.id:
         # Not sent yet (a new conversation) or not this user's: nothing to follow.
-        return {"exists": False, "messageCount": 0, "updatedAt": None, "directorWorking": False, "following": False}
+        return {"exists": False, "messageCount": 0, "updatedAt": None, "directorWorking": False, "following": False,
+                "contextUsage": studio_agent.context_usage("[]")}
     following = any(
         studio_actions.autopilot_enabled(action["payload"])
         for action in store.list_studio_actions(
@@ -299,6 +315,7 @@ def get_conversation_activity(
         "updatedAt": conversation["updatedAt"],
         "directorWorking": studio_director.is_working(conversation_id),
         "following": following,
+        "contextUsage": studio_agent.context_usage(conversation["messages"]),
     }
 
 

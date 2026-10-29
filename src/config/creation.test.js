@@ -7,6 +7,11 @@ import {
   getReferenceLimits,
   getTaskDurationRange,
   getTaskModels,
+  getAvailableTaskModels,
+  getDefaultTaskModel,
+  getSelectedTaskModel,
+  isModelAvailable,
+  isTaskAvailable,
   getTaskRatios,
   getTaskResolutions,
   jimengModelOptions,
@@ -16,6 +21,66 @@ import {
   taskTypeOptions,
   validateGenerationDraft,
 } from './creation.js';
+
+test('administrator default applies to every model-based video task', () => {
+  for (const defaultVideoModel of getTaskModels('text2video')) {
+    for (const task of ['text2video', 'image2video', 'frames2video', 'multimodal2video']) {
+      assert.equal(getDefaultTaskModel(task, { defaultVideoModel }), defaultVideoModel);
+      assert.equal(getSelectedTaskModel(task, null, { defaultVideoModel }), defaultVideoModel);
+    }
+  }
+  assert.equal(getDefaultTaskModel('text2image', { defaultVideoModel: 'seedance2.5' }), '5.0');
+  assert.equal(getDefaultTaskModel('image2image', { defaultVideoModel: 'seedance2.5' }), '5.0');
+  assert.equal(getDefaultTaskModel('multiframe2video', { defaultVideoModel: 'seedance2.5' }), '');
+  assert.equal(getDefaultTaskModel('image_upscale', { defaultVideoModel: 'seedance2.5' }), '');
+});
+
+test('default refresh respects explicit choices, restored models and task compatibility', () => {
+  assert.equal(getSelectedTaskModel('text2video', null, null), 'seedance2.0fast');
+  const first = { defaultVideoModel: 'seedance2.5' };
+  const changed = { defaultVideoModel: 'seedance2.0mini' };
+  assert.equal(getSelectedTaskModel('text2video', null, first), 'seedance2.5');
+  assert.equal(getSelectedTaskModel('text2video', null, changed), 'seedance2.0mini');
+  assert.equal(getSelectedTaskModel('text2video', 'seedance2.0_vip', changed), 'seedance2.0_vip');
+  assert.equal(getSelectedTaskModel('text2video', '5.0', changed), 'seedance2.0mini');
+  changed.enabled = { 'seedance2.0_vip': false };
+  assert.equal(getSelectedTaskModel('text2video', 'seedance2.0_vip', changed), 'seedance2.0_vip');
+  // A new project clears the explicit choice and follows the current setting.
+  assert.equal(getSelectedTaskModel('text2video', null, changed), 'seedance2.0mini');
+});
+
+test('unlisted or invalid defaults fall back to a listed compatible model', () => {
+  assert.equal(getDefaultTaskModel('text2video', { defaultVideoModel: 'unknown' }), 'seedance2.0fast');
+  const settings = { defaultVideoModel: 'seedance2.5', enabled: { 'seedance2.5': false } };
+  assert.equal(getDefaultTaskModel('text2video', settings), 'seedance2.0fast');
+  settings.enabled['seedance2.0fast'] = false;
+  assert.equal(getDefaultTaskModel('text2video', settings), 'seedance2.0');
+  settings.enabled = Object.fromEntries(getTaskModels('text2video').map((model) => [model, false]));
+  assert.equal(getDefaultTaskModel('text2video', settings), '');
+});
+
+test('model listing controls are shared by every compatible task type', () => {
+  const availability = { enabled: { 'seedance2.0_vip': false, '5.0': false, image_upscale: false } };
+  for (const type of ['text2video', 'image2video', 'frames2video', 'multimodal2video']) {
+    assert.equal(getAvailableTaskModels(type, availability).includes('seedance2.0_vip'), false);
+    assert.equal(isTaskAvailable(type, availability), true);
+  }
+  assert.equal(getAvailableTaskModels('text2image', availability).includes('5.0'), false);
+  assert.equal(getAvailableTaskModels('image2image', availability).includes('5.0'), false);
+  assert.equal(isTaskAvailable('image_upscale', availability), false);
+  assert.equal(isTaskAvailable('multiframe2video', availability), true);
+  assert.equal(isModelAvailable('text2video', 'seedance2.0', availability), true);
+});
+
+test('listing defaults remain compatible and completely disabled model groups are unavailable', () => {
+  assert.deepEqual(getAvailableTaskModels('text2video', null), getTaskModels('text2video'));
+  const availability = { enabled: Object.fromEntries(getTaskModels('text2image').map((model) => [model, false])) };
+  assert.equal(isTaskAvailable('text2image', availability), false);
+  assert.equal(isTaskAvailable('image2image', availability), false);
+  availability.enabled['5.0'] = true;
+  assert.deepEqual(getAvailableTaskModels('text2image', availability), ['5.0']);
+  assert.equal(isTaskAvailable('text2image', availability), true);
+});
 
 test('Seedance 2.5 is selectable and costs 130 credits per five seconds', () => {
   const model = getJimengModelOption('seedance2.5');

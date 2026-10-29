@@ -2280,3 +2280,5 @@ body:has(.workspace-shell) {
     display: none;
   }
 }
+.single-dropdown-option[aria-disabled='true'] { opacity: .45; cursor: not-allowed; }
+.single-dropdown-option[aria-disabled='true']:hover { background: transparent; }

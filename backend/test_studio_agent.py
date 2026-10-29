@@ -8,9 +8,12 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
-from backend import agent_service, app_config, billing_service, main, settings_service, studio_agent, video_service
+from backend import (
+    agent_service, app_config, billing_service, main, settings_service, studio_agent, studio_context, video_service,
+)
 from backend.dreamina_capabilities import TASK_TYPE_LABELS
 from backend.routes import studio_agent_routes
 
@@ -37,9 +40,11 @@ class ScriptedModel:
     def __init__(self, steps):
         self.steps = list(steps)
         self.seen_messages = []
+        self.seen_settings = []
 
     async def stream(self, messages, info: AgentInfo):
         self.seen_messages.append(list(messages))
+        self.seen_settings.append(info.model_settings)
         step = self.steps.pop(0)
         if isinstance(step, str):
             yield step
@@ -137,6 +142,73 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         )
         with model_patch:
             return self.client.post("/studio-agent/chat", json=body, headers=self.auth(user))
+
+    def test_user_reasoning_is_applied_persisted_and_isolated(self):
+        for level in ("low", "high", "max"):
+            with self.subTest(level=level):
+                conversation_id = f"conv-effort-{level}"
+                body = {**chat_body(conversation_id, [user_message("做个广告")]), "reasoningEffort": level}
+                scripted = ScriptedModel(["好的"])
+                response = self.post_chat(self.alice, body, scripted)
+                self.assertEqual(response.status_code, 200, response.text)
+                settings = scripted.seen_settings[0]
+                self.assertEqual(settings["extra_body"], {"thinking": {"type": "enabled"}, "reasoning_effort": level})
+                self.assertEqual(settings["max_tokens"], studio_agent.studio_context.OUTPUT_RESERVE_TOKENS)
+                path = f"/studio-agent/conversations/{conversation_id}"
+                saved = self.client.get(path, headers=self.auth(self.alice)).json()
+                self.assertEqual(saved["reasoningEffort"], level)
+                usage = saved["contextUsage"]
+                self.assertGreater(usage["usedTokens"], 0)
+                self.assertEqual(usage["maxTokens"], studio_agent.history_budget())
+                self.assertTrue(usage["estimated"])
+                activity = self.client.get(path + "/activity", headers=self.auth(self.alice)).json()
+                self.assertEqual(activity["contextUsage"], usage)
+                next_model = ScriptedModel(["继续"])
+                response = self.post_chat(self.alice, chat_body(conversation_id, [user_message("继续")]), next_model)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(next_model.seen_settings[0]["extra_body"]["reasoning_effort"], level)
+                self.assertEqual(self.client.get(path, headers=self.auth(self.bob)).status_code, 404)
+
+    def test_saved_replies_record_request_estimates_and_calibrate_the_meter(self):
+        conversation_id = "conv-calibrate"
+        scripted = ScriptedModel([("get_my_balance", {}), "你的余额充足"])
+        response = self.post_chat(self.alice, chat_body(conversation_id, [user_message("查一下余额")]), scripted)
+        self.assertEqual(response.status_code, 200, response.text)
+
+        conversation = main.get_state_store().get_studio_conversation(conversation_id)
+        replies = [message for message in studio_agent.load_history(conversation) if isinstance(message, ModelResponse)]
+        self.assertEqual(len(replies), 2)
+        records = [reply.metadata[studio_agent.CONTEXT_ESTIMATE_KEY] for reply in replies]
+        self.assertEqual({record["estimator"] for record in records}, {studio_context.estimator_id()})
+        estimates = [record["estimatedInputTokens"] for record in records]
+        instructions = studio_context.estimate_text_tokens(studio_agent.INSTRUCTIONS)
+        self.assertGreater(estimates[0], instructions, "instructions and tools are part of every request")
+        self.assertGreater(estimates[1], estimates[0], "the second request also carries the tool call and result")
+        self.assertTrue(all(reply.usage.input_tokens > 0 for reply in replies))
+
+        path = f"/studio-agent/conversations/{conversation_id}"
+        usage = self.client.get(path, headers=self.auth(self.alice)).json()["contextUsage"]
+        self.assertTrue(usage["calibrated"])
+        self.assertEqual(usage["calibrationSamples"], 2)
+        # The test model reports far fewer tokens than estimated, so the scale sits at its lower bound.
+        self.assertEqual(usage["scale"], studio_context.MIN_CALIBRATION_SCALE)
+
+        # The same history without the saved estimates is shown at the raw local estimate.
+        stripped = studio_agent.load_history(conversation)
+        for message in stripped:
+            if isinstance(message, ModelResponse):
+                message.metadata = None
+        uncalibrated = studio_agent.context_usage(ModelMessagesTypeAdapter.dump_json(stripped).decode("utf-8"))
+        self.assertFalse(uncalibrated["calibrated"])
+        self.assertAlmostEqual(
+            usage["usedTokens"], uncalibrated["usedTokens"] * studio_context.MIN_CALIBRATION_SCALE, delta=1,
+        )
+
+    def test_bad_reasoning_is_rejected_before_creating_a_conversation(self):
+        for level in ("off", "medium", "", 3):
+            response = self.post_chat(self.alice, {**chat_body("conv-bad-effort", [user_message("你好")]), "reasoningEffort": level})
+            self.assertEqual(response.status_code, 422)
+        self.assertIsNone(main.get_state_store().get_studio_conversation("conv-bad-effort"))
 
     def test_chat_requires_login(self):
         response = self.client.post("/studio-agent/chat", json=chat_body("conv-0001", [user_message("你好")]))

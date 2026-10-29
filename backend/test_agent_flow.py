@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -147,6 +148,110 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.status_code, 503)
         self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 200)
         self.assertEqual(main.get_state_store().list_agent_runs(user_id=self.user.id), [])
+
+    async def test_more_than_twenty_generations_in_one_day_have_no_site_daily_cap(self):
+        self.user.creditBalance = 1000
+        main.save_users({self.user.email: self.user})
+
+        async def accept(tasks, before_enqueue=None):
+            if before_enqueue:
+                before_enqueue()
+            return 1
+
+        with patch.object(self.scheduler, "submit_many", AsyncMock(side_effect=accept)):
+            for index in range(25):
+                await main.create_agent_run(self.payload(), self.user, f"no-daily-cap-{index}")
+        self.assertEqual(len(main.get_state_store().list_agent_runs(user_id=self.user.id)), 25)
+        self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 250)
+
+    async def test_parallel_models_do_not_share_the_ordinary_user_active_limit(self):
+        queued = []
+
+        async def accept(tasks, before_enqueue=None):
+            if before_enqueue:
+                before_enqueue()
+            queued.extend(tasks)
+            return len(queued)
+
+        # Enough credits for every model, with the ordinary quota deliberately full.
+        self.user.creditBalance = 1000
+        main.save_users({self.user.email: self.user})
+        with patch.object(app_config, "MAX_ACTIVE_RUNS_PER_USER", 1), patch.object(
+            self.scheduler, "submit_many", AsyncMock(side_effect=accept)
+        ):
+            for index, model in enumerate((
+                "seedance2.0mini", "seedance2.0_vip",
+                "jimeng-video-seedance-2.0-fast-vip", "seedance2.5",
+            )):
+                await main.create_agent_run(self.payload(jimengModel=model), self.user, f"parallel-{index}")
+            # Four active parallel tasks cannot prevent ordinary work from entering.
+            await main.create_agent_run(self.payload(jimengModel="seedance2.0fast"), self.user, "ordinary")
+            # Nor can the active ordinary task prevent image/parallel work.
+            await main.create_agent_run(self.payload(
+                taskType="text2image", jimengModel="5.0Pro", resolution="2k",
+            ), self.user, "image")
+            await main.create_agent_run(self.payload(), self.user, "mini-after-ordinary")
+            balance = main.get_state_store().get_user(user_id=self.user.id)["creditBalance"]
+            with self.assertRaises(HTTPException) as caught:
+                await main.create_agent_run(self.payload(jimengModel="seedance2.0"), self.user, "ordinary-full")
+            self.assertEqual(caught.exception.status_code, 429)
+            self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], balance)
+
+        self.assertEqual([task.bypass_queue for task in queued], [True] * 4 + [False, True, True])
+        # Recovery should be inspected without dispatching actual CLI commands.
+        with patch.object(self.scheduler, "availability_predicate", lambda account: False):
+            await agent_service.resume_persistent_tasks()
+            resumed = [scheduled.task for scheduled in self.scheduler._scheduled_tasks.values()]
+            self.assertEqual({task.run_id: task.bypass_queue for task in resumed}, {
+                task.run_id: task.bypass_queue for task in queued
+            })
+            await self.scheduler.stop()
+
+    async def test_full_submission_path_runs_vip_and_images_beside_serial_account_lease(self):
+        self.user.creditBalance = 1000
+        main.save_users({self.user.email: self.user})
+        store = main.get_state_store()
+        store.create_jimeng_account({
+            "id": "test-account", "displayName": "Test account",
+            "tokenPoolFile": str(self.data_dir / "tokens.json"),
+            "homeDir": str(self.data_dir),
+        })
+        started = []
+        ready = asyncio.Event()
+        release = asyncio.Event()
+
+        async def generate(task, account):
+            started.append(task.run_id)
+            if len(started) == 6:
+                ready.set()
+            await release.wait()
+
+        with patch.object(agent_service, "_execute_generation_task", side_effect=generate):
+            normal_first = await main.create_agent_run(self.payload(jimengModel="seedance2.0"), self.user, "normal-first")
+            normal_second = await main.create_agent_run(self.payload(jimengModel="seedance2.0fast"), self.user, "normal-second")
+            parallel_runs = []
+            for model in ("seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini", "seedance2.5"):
+                parallel_runs.append(await main.create_agent_run(
+                    self.payload(jimengModel=model), self.user, model,
+                ))
+            parallel_runs.append(await main.create_agent_run(self.payload(
+                taskType="text2image", jimengModel="5.0", resolution="2k",
+            ), self.user, "image"))
+            await asyncio.wait_for(ready.wait(), timeout=3)
+            self.assertCountEqual(started, [normal_first.id, *(run.id for run in parallel_runs)])
+            self.assertNotIn(normal_second.id, started)
+            leases = store.list_jimeng_account_leases()
+            self.assertEqual(len(leases), 6)
+            self.assertEqual(sum(lease.get("bypassQueue", False) for lease in leases), 5)
+            for run in parallel_runs:
+                info = agent_service.agent_run_with_queue_info(main.agent_runs[run.id])
+                self.assertEqual(info.queue.phase, "direct_submission")
+                self.assertIsNone(info.queue.position)
+                self.assertIsNone(info.upstreamOfficialQueue)
+            release.set()
+            await self.scheduler.wait_idle(timeout=3)
+            self.assertEqual(len(started), 7)
+            self.assertEqual(store.list_jimeng_account_leases(), [])
 
     async def test_single_completed_scene_is_delivered_without_compilation(self):
         scene = main.AgentRunScene(

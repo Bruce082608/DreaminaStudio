@@ -1,0 +1,655 @@
+/* 资产库 sidebar. Docked left of the composer on wide screens, a drawer elsewhere.
+   Uses the workspace's light studio tokens defined on .workspace-shell. */
+
+.workspace-shell {
+  --asset-width: 16.5rem;
+}
+
+/* ---------- header toggle ---------- */
+
+.workspace-shell .asset-header-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.35rem;
+  padding: 0 0.8rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 0.7rem;
+  background: var(--studio-surface);
+  color: #4f4f4b;
+  box-shadow: var(--studio-shadow-soft);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.workspace-shell .asset-header-button:hover {
+  border-color: var(--studio-line-hover);
+  background: #f4f4f2;
+  color: #1f1f1d;
+}
+
+.workspace-shell .asset-header-button.active {
+  border-color: var(--studio-line-strong);
+  background: var(--studio-ink);
+  color: #ffffff;
+}
+
+.workspace-shell .asset-header-button:focus-visible {
+  outline: 2px solid var(--studio-ink);
+  outline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .workspace-shell .asset-header-button {
+    width: 2.35rem;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .workspace-shell .asset-header-button span {
+    display: none;
+  }
+}
+
+/* ---------- workspace sidebars: layout and open/close motion ----------
+   Shared by 资产库 (left) and AI 导演 (right). This file always loads with the
+   workspace, so the docked layout lives here rather than in the lazily loaded
+   studio-agent.css. Below 1180px both are drawers that slide over the page.
+   From 1180px they dock as grid columns: --asset-col / --agent-col animate
+   between 0 and the panel width, and each panel keeps its full width and
+   slides with its column, so its contents never squash mid-animation. */
+
+@property --asset-col {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --agent-col {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+.workspace-shell {
+  --sidebar-duration: 280ms;
+  --sidebar-ease: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.workspace-shell .asset-library-panel {
+  position: fixed;
+  top: var(--studio-header-height);
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--asset-width), 86vw);
+  min-height: 0;
+  border-right: 1px solid var(--studio-line);
+  background: var(--studio-surface);
+  color: var(--studio-text);
+  box-shadow: 18px 0 40px rgba(22, 22, 20, 0.12);
+  transform: translateX(-100%);
+  visibility: hidden;
+  transition: transform var(--sidebar-duration) var(--sidebar-ease), visibility 0s linear var(--sidebar-duration);
+}
+
+.workspace-shell .asset-library-panel.open {
+  transform: none;
+  visibility: visible;
+  transition: transform var(--sidebar-duration) var(--sidebar-ease);
+}
+
+/* Backdrops stay mounted and fade, so closing animates too. */
+.workspace-shell .asset-library-backdrop,
+.workspace-shell .studio-agent-backdrop {
+  position: fixed;
+  inset: var(--studio-header-height) 0 0 0;
+  z-index: 55;
+  padding: 0;
+  border: 0;
+  background: rgba(20, 20, 19, 0.28);
+  cursor: default;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--sidebar-duration) ease;
+}
+
+.workspace-shell .asset-library-backdrop.open,
+.workspace-shell .studio-agent-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (min-width: 1180px) {
+  .workspace-shell .workspace-body {
+    --asset-col: 0px;
+    --agent-col: 0px;
+    display: grid;
+    grid-template-columns: var(--asset-col) minmax(0, 1fr) var(--agent-col);
+    /* Panels slide past their column edges mid-animation; clip keeps sticky working. */
+    overflow-x: clip;
+    transition: --asset-col var(--sidebar-duration) var(--sidebar-ease), --agent-col var(--sidebar-duration) var(--sidebar-ease);
+  }
+
+  .workspace-shell .workspace-body.assets-open {
+    --asset-col: var(--asset-width);
+  }
+
+  .workspace-shell .workspace-body.agent-open {
+    --agent-col: var(--agent-width);
+  }
+
+  .workspace-shell .workspace-body > .workspace-main-area {
+    grid-row: 1;
+    grid-column: 2;
+  }
+
+  /* Specificity beats studio-agent.css, which loads later. */
+  .workspace-shell .workspace-body .asset-library-panel,
+  .workspace-shell .workspace-body .studio-agent-panel {
+    position: sticky;
+    top: var(--studio-header-height);
+    /* A horizontal inset on a sticky panel would pin it to the window edge
+       instead of letting it ride its column. */
+    right: auto;
+    left: auto;
+    z-index: 30;
+    grid-row: 1;
+    align-self: start;
+    height: calc(100svh - var(--studio-header-height));
+    box-shadow: none;
+    visibility: hidden;
+    transition: visibility 0s linear var(--sidebar-duration);
+  }
+
+  .workspace-shell .workspace-body .asset-library-panel {
+    grid-column: 1;
+    width: var(--asset-width);
+    /* Right edge rides on the column edge, so the panel slides in from the left. */
+    transform: translateX(calc(var(--asset-col) - var(--asset-width)));
+  }
+
+  .workspace-shell .workspace-body .studio-agent-panel {
+    grid-column: 3;
+    width: var(--agent-width);
+    /* Left edge rides on the column edge; the rest is clipped off the right. */
+    transform: none;
+  }
+
+  .workspace-shell .workspace-body .asset-library-panel.open,
+  .workspace-shell .workspace-body .studio-agent-panel.open {
+    visibility: visible;
+    transition: none;
+  }
+
+  .workspace-shell .workspace-body .asset-library-backdrop,
+  .workspace-shell .workspace-body .studio-agent-backdrop {
+    display: none;
+  }
+
+  /* Move the support button off the docked AI 导演. */
+  .workspace-shell .workspace-support-fab {
+    transition: right var(--sidebar-duration) var(--sidebar-ease);
+  }
+
+  .workspace-shell .workspace-body.agent-open ~ .workspace-support-fab {
+    right: calc(var(--agent-width) + 1.2rem);
+  }
+
+  /* Dragging a width should track the pointer, not ease after it. */
+  body.asset-panel-resizing .workspace-shell .workspace-body,
+  body.agent-panel-resizing .workspace-shell .workspace-body,
+  body.asset-panel-resizing .workspace-shell .workspace-support-fab,
+  body.agent-panel-resizing .workspace-shell .workspace-support-fab {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-shell {
+    --sidebar-duration: 0ms;
+  }
+}
+
+/* ---------- resize handle (right edge) ---------- */
+
+.asset-library-panel .asset-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -5px;
+  bottom: 0;
+  z-index: 5;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.asset-library-panel .asset-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.asset-library-panel .asset-resize-handle:hover::after,
+.asset-library-panel .asset-resize-handle:focus-visible::after,
+body.asset-panel-resizing .asset-library-panel .asset-resize-handle::after {
+  background: var(--studio-line-strong);
+}
+
+.asset-library-panel .asset-resize-handle:focus-visible {
+  outline: none;
+}
+
+body.asset-panel-resizing,
+body.asset-panel-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+@media (max-width: 640px) {
+  .asset-library-panel .asset-resize-handle {
+    display: none;
+  }
+}
+
+/* ---------- header ---------- */
+
+.asset-library-panel .asset-library-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 3.4rem;
+  padding: 0.55rem 0.6rem 0.55rem 0.9rem;
+  border-bottom: 1px solid var(--studio-line);
+}
+
+.asset-library-panel .asset-library-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: 0.55rem;
+  background: var(--studio-ink);
+  color: #ffffff;
+}
+
+.asset-library-panel .asset-library-title {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 0.1rem;
+}
+
+.asset-library-panel .asset-library-title strong {
+  color: var(--studio-ink);
+  font-size: 0.875rem;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.asset-library-panel .asset-library-title small {
+  overflow: hidden;
+  color: var(--studio-faint);
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-library-panel .asset-library-actions {
+  display: flex;
+  gap: 0.15rem;
+}
+
+.asset-library-panel .asset-icon-button {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: var(--studio-muted);
+  cursor: pointer;
+}
+
+.asset-library-panel .asset-icon-button:hover {
+  border-color: var(--studio-line);
+  background: var(--studio-surface-soft);
+  color: var(--studio-ink);
+}
+
+.asset-library-panel button:focus-visible,
+.asset-library-panel input:focus-visible {
+  outline: 2px solid var(--studio-ink);
+  outline-offset: 1px;
+}
+
+/* ---------- search + notices ---------- */
+
+.asset-library-panel .asset-library-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.7rem 0.75rem 0;
+  padding: 0 0.6rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface-soft);
+  color: var(--studio-faint);
+}
+
+.asset-library-panel .asset-library-search:focus-within {
+  border-color: var(--studio-line-hover);
+  background: var(--studio-surface);
+}
+
+.asset-library-panel .asset-library-search input {
+  flex: 1;
+  min-width: 0;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--studio-text);
+  font: inherit;
+  font-size: 0.75rem;
+  outline: none;
+}
+
+.asset-library-panel .asset-library-notice {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 0.4rem;
+  margin: 0.6rem 0.75rem 0;
+  padding: 0.45rem 0.55rem;
+  border-radius: 0.5rem;
+  background: #fbf4e8;
+  color: var(--studio-warm);
+  font-size: 0.6875rem;
+  line-height: 1.45;
+}
+
+.asset-library-panel .asset-library-notice span {
+  flex: 1;
+}
+
+.asset-library-panel .asset-library-notice button {
+  display: grid;
+  place-items: center;
+  padding: 0.1rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* ---------- body ---------- */
+
+.asset-library-panel .asset-library-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.75rem;
+  overscroll-behavior: contain;
+}
+
+.asset-library-panel .asset-library-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  margin: 2rem 0 0;
+  color: var(--studio-faint);
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.asset-library-panel .asset-library-state.error {
+  color: var(--studio-danger);
+}
+
+.asset-library-panel .asset-library-state button {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 0.45rem;
+  background: var(--studio-surface);
+  color: var(--studio-text);
+  font-size: 0.6875rem;
+  cursor: pointer;
+}
+
+.asset-library-panel .asset-library-empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  padding: 1.8rem 1rem;
+  border: 1.5px dashed var(--studio-line-hover);
+  border-radius: var(--studio-radius-card);
+  background: var(--studio-surface-soft);
+  color: var(--studio-muted);
+  text-align: center;
+  cursor: pointer;
+}
+
+.asset-library-panel .asset-library-empty:hover {
+  border-color: var(--studio-line-strong);
+  color: var(--studio-ink);
+}
+
+.asset-library-panel .asset-library-empty strong {
+  color: var(--studio-ink);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.asset-library-panel .asset-library-empty small {
+  color: var(--studio-faint);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+}
+
+.asset-library-panel .asset-library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(6.75rem, 1fr));
+  gap: 0.6rem 0.55rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.asset-library-panel .asset-library-footer {
+  flex: none;
+  margin: 0;
+  padding: 0.55rem 0.9rem;
+  border-top: 1px solid var(--studio-line-soft);
+  color: var(--studio-faint);
+  font-size: 0.6875rem;
+  line-height: 1.4;
+}
+
+/* ---------- tiles ---------- */
+
+.asset-library-panel .asset-tile {
+  position: relative;
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.asset-library-panel .asset-tile[draggable='true'] {
+  cursor: grab;
+}
+
+.asset-library-panel .asset-tile-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--studio-line);
+  border-radius: 0.65rem;
+  background: var(--studio-surface-soft);
+  color: var(--studio-faint);
+  cursor: pointer;
+}
+
+.asset-library-panel .asset-tile-thumb:disabled {
+  cursor: inherit;
+}
+
+.asset-library-panel .asset-tile-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 160ms ease;
+}
+
+.asset-library-panel .asset-tile:hover .asset-tile-thumb:not(:disabled) img {
+  transform: scale(1.04);
+}
+
+.asset-library-panel .asset-tile-thumb:not(:disabled):hover {
+  border-color: var(--studio-line-strong);
+}
+
+.asset-library-panel .asset-tile.error .asset-tile-thumb {
+  border-color: var(--studio-danger);
+}
+
+.asset-library-panel .asset-tile-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.62);
+  color: var(--studio-ink);
+}
+
+.asset-library-panel .asset-tile.error .asset-tile-overlay {
+  color: var(--studio-danger);
+}
+
+.asset-library-panel .asset-tile-actions {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.3rem;
+  display: flex;
+  gap: 0.15rem;
+  padding: 0.15rem;
+  border-radius: 0.5rem;
+  background: rgba(27, 27, 25, 0.78);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.asset-library-panel .asset-tile:hover .asset-tile-actions,
+.asset-library-panel .asset-tile:focus-within .asset-tile-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .asset-library-panel .asset-tile-actions {
+    opacity: 1;
+  }
+}
+
+.asset-library-panel .asset-tile-actions button,
+.asset-library-panel .asset-tile-dismiss {
+  display: grid;
+  place-items: center;
+  width: 1.45rem;
+  height: 1.45rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.35rem;
+  background: transparent;
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.asset-library-panel .asset-tile-actions button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.asset-library-panel .asset-tile-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+.asset-library-panel .asset-tile-actions button.danger.confirm {
+  background: var(--studio-danger);
+}
+
+.asset-library-panel .asset-tile-dismiss {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.3rem;
+  background: rgba(27, 27, 25, 0.78);
+}
+
+.asset-library-panel .asset-tile-name {
+  overflow: hidden;
+  color: var(--studio-muted);
+  font-size: 0.6875rem;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-library-panel .asset-tile-rename {
+  width: 100%;
+  min-width: 0;
+  height: 1.5rem;
+  padding: 0 0.35rem;
+  border: 1px solid var(--studio-line-strong);
+  border-radius: 0.35rem;
+  background: var(--studio-surface);
+  color: var(--studio-text);
+  font: inherit;
+  font-size: 0.6875rem;
+}
+
+/* ---------- file drop overlay ---------- */
+
+.asset-library-panel .asset-library-dropzone {
+  position: absolute;
+  inset: 0.5rem;
+  z-index: 2;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.5rem;
+  border: 2px dashed var(--studio-line-strong);
+  border-radius: var(--studio-radius-card);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--studio-ink);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* ---------- drop targets that accept library images ---------- */
+
+.workspace-shell .single-composer.asset-drop-active,
+.studio-agent-panel .agent-composer.asset-drop-active {
+  border-color: var(--studio-ink);
+  box-shadow: 0 0 0 3px rgba(27, 27, 25, 0.12), var(--studio-shadow);
+}
