@@ -27,6 +27,8 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
   const [error, setError] = useState('');
   const [streamReadyToken, setStreamReadyToken] = useState('');
   const cursorRef = useRef(0);
+  const centerRef = useRef(null);
+  const bellRef = useRef(null);
   const onNotificationRef = useRef(onNotification);
   const onOpenNotificationRef = useRef(onOpenNotification);
 
@@ -39,6 +41,25 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
     () => visibleNotifications.filter((item) => !item.readAt).length,
     [visibleNotifications],
   );
+
+  // Close on a tap/click outside or Escape, like the account menu.
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (!centerRef.current?.contains(event.target)) setIsOpen(false);
+    };
+    const handleEscape = (event) => {
+      if (event.key !== 'Escape') return;
+      setIsOpen(false);
+      bellRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     onNotificationRef.current = onNotification;
@@ -194,8 +215,9 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
   }
 
   return (
-    <div className="notification-center">
+    <div className="notification-center" ref={centerRef}>
       <button
+        ref={bellRef}
         aria-expanded={isOpen}
         aria-label={`通知${unreadCount ? `，${unreadCount}条未读` : ''}`}
         className={`notification-bell ${unreadCount ? 'has-unread' : ''}`}

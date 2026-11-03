@@ -68,3 +68,13 @@ textarea {
 ::-webkit-scrollbar-thumb:hover {
   background: #4a5565;
 }
+
+/* iOS Safari zooms the whole page when a focused field's text is under 16px,
+   and stays zoomed after blur. Touch screens get 16px fields everywhere. */
+@media (hover: none) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}

@@ -259,6 +259,12 @@ body.asset-panel-resizing * {
   .asset-library-panel .asset-resize-handle {
     display: none;
   }
+
+  /* No resize handle here, so ignore the saved desktop width and size the
+     drawer to the phone: room for two tiles per row. */
+  .workspace-shell .asset-library-panel {
+    width: min(22rem, 88vw);
+  }
 }
 
 /* ---------- header ---------- */
@@ -741,4 +747,22 @@ body.asset-panel-resizing * {
   margin: 0;
   color: #d1d1ca;
   font-size: 0.875rem;
+}
+
+/* Fingers need bigger targets than the 23px hover toolbar: stretch it across
+   the tile so four ~30px buttons fit side by side. */
+@media (hover: none) and (pointer: coarse) {
+  .asset-library-panel .asset-library-grid {
+    grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  }
+
+  .asset-library-panel .asset-tile-actions {
+    left: 0.3rem;
+    justify-content: space-between;
+  }
+
+  .asset-library-panel .asset-tile-actions button {
+    width: 1.9rem;
+    height: 1.9rem;
+  }
 }

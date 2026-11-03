@@ -364,6 +364,7 @@
 .payment-modal {
   width: min(100%, 52rem);
   max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
   overflow-y: auto;
   border: 1px solid #8f948b;
   border-radius: 0.45rem;
@@ -810,8 +811,30 @@
     border-left: 0;
   }
 
+  /* Two compact packages per row keeps all five within about two screens. */
   .credit-package-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+
+  .credit-package-grid article {
+    gap: 0.7rem;
+    padding: 0.9rem 0.85rem;
+  }
+
+  .credit-package-grid article > div {
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+  }
+
+  .credit-package-grid article > strong {
+    font-size: 1.75rem;
+  }
+
+  .credit-package-grid article button {
+    gap: 0.35rem;
+    padding-inline: 0.4rem;
+    font-size: 0.8125rem;
   }
 
   .credits-page-toolbar {
@@ -850,6 +873,7 @@
 
   .payment-modal {
     max-height: calc(100vh - 1rem);
+    max-height: calc(100dvh - 1rem);
   }
 
   .payment-modal-grid {
@@ -891,5 +915,11 @@
 
   .contact-modal-body {
     padding: 1.25rem 1rem;
+  }
+}
+
+@media (max-width: 340px) {
+  .credit-package-grid {
+    grid-template-columns: 1fr;
   }
 }

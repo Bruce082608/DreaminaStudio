@@ -70,6 +70,9 @@ import AssetLibraryPanel from '../components/AssetLibraryPanel';
 import { loadAssetBlob } from '../utils/assetBlobs';
 import { isAssetDrag, readDraggedAsset, uniqueAssetRoleName } from '../utils/assetLibrary';
 import '../styles/asset-library.css';
+// The header toggle and drawer shell are styled here; load it with the page so
+// the button is styled before the lazy sidebar chunk arrives (no hover on touch).
+import '../styles/studio-agent.css';
 import useModelAvailability from '../hooks/useModelAvailability';
 
 // Loaded on first open: the chat SDK and markdown renderer are large and many visits never use them.
@@ -81,24 +84,32 @@ const AGENT_DOCKED_QUERY = '(min-width: 1180px)';
 
 const ASSETS_OPEN_STORAGE_KEY = 'dreamina_asset_library_open';
 
+function isDockedLayout() {
+  return window.matchMedia(AGENT_DOCKED_QUERY).matches;
+}
+
 function readInitialAssetsOpen() {
+  // Below the docked breakpoint the library is a full-height drawer; never
+  // open the page already covered by it.
+  if (!isDockedLayout()) return false;
   try {
     const stored = window.localStorage.getItem(ASSETS_OPEN_STORAGE_KEY);
     if (stored !== null) return stored === '1';
   } catch {
     // Fall through to the screen-size default.
   }
-  return window.matchMedia(AGENT_DOCKED_QUERY).matches;
+  return true;
 }
 
 function readInitialAgentOpen() {
+  if (!isDockedLayout()) return false;
   try {
     const stored = window.localStorage.getItem(AGENT_OPEN_STORAGE_KEY);
     if (stored !== null) return stored === '1';
   } catch {
     // Fall through to the screen-size default.
   }
-  return window.matchMedia(AGENT_DOCKED_QUERY).matches;
+  return true;
 }
 
 const REFERENCE_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/x-png', 'image/webp']);
@@ -442,7 +453,9 @@ function SingleDropdownControl({
     if (disabled) return;
     setActiveIndex(index);
     setIsOpen(true);
-    requestAnimationFrame(() => optionRefs.current[index]?.focus());
+    // preventScroll: on phones the menu is a sheet still sliding in from below
+    // the viewport, and a plain focus() would scroll the page behind it.
+    requestAnimationFrame(() => optionRefs.current[index]?.focus({ preventScroll: true }));
   }
 
   function selectOption(option) {
@@ -492,7 +505,7 @@ function SingleDropdownControl({
 
   return (
     <div
-      className={`single-toolbar-control single-dropdown-control ${isOpen ? 'is-open' : ''}`}
+      className={`single-toolbar-control single-dropdown-control is-${type} ${isOpen ? 'is-open' : ''}`}
       ref={controlRef}
     >
       <button
@@ -514,6 +527,11 @@ function SingleDropdownControl({
       </button>
 
       {isOpen ? (
+        // Shown only when the menu is a bottom sheet on phones. It lives inside
+        // the control, so a tap on it closes the menu without reaching the page.
+        <div aria-hidden="true" className="single-dropdown-sheet-backdrop" onClick={() => setIsOpen(false)} />
+      ) : null}
+      {isOpen ? (
         <div
           aria-label={`选择${label}`}
           className={`single-dropdown-menu ${type} align-${align}`}
@@ -521,6 +539,7 @@ function SingleDropdownControl({
           onKeyDown={handleMenuKeyDown}
           role="listbox"
         >
+          <div className="single-dropdown-sheet-title" aria-hidden="true">选择{label}</div>
           <div className="single-dropdown-option-list">
             {options.map((option, index) => {
               const isSelected = option.value === value;
@@ -582,7 +601,7 @@ function SingleDurationSliderControl({ creditCost, disabled, max = 15, min = 5, 
   function openSlider() {
     if (disabled) return;
     setIsOpen(true);
-    requestAnimationFrame(() => sliderRef.current?.focus());
+    requestAnimationFrame(() => sliderRef.current?.focus({ preventScroll: true }));
   }
 
   function handleTriggerKeyDown(event) {
@@ -629,6 +648,9 @@ function SingleDurationSliderControl({ creditCost, disabled, max = 15, min = 5, 
         <ChevronDown className="single-dropdown-chevron" size={14} />
       </button>
 
+      {isOpen ? (
+        <div aria-hidden="true" className="single-dropdown-sheet-backdrop" onClick={() => setIsOpen(false)} />
+      ) : null}
       {isOpen ? (
         <div
           aria-label="调整时长"
@@ -833,11 +855,22 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   const [agentOpen, setAgentOpen] = useState(readInitialAgentOpen);
   // Set when the history asks the sidebar to show one conversation.
   const [agentConversationRequest, setAgentConversationRequest] = useState(null);
+  // Bumped per request so reopening the same conversation still notifies the sidebar.
+  const conversationRequestCountRef = useRef(0);
   const [agentMounted, setAgentMounted] = useState(agentOpen);
+  const agentOpenRef = useRef(agentOpen);
+  useEffect(() => {
+    agentOpenRef.current = agentOpen;
+  }, [agentOpen]);
 
   function updateAgentOpen(nextOpen) {
     setAgentOpen(nextOpen);
     if (nextOpen) setAgentMounted(true);
+    const docked = isDockedLayout();
+    // Drawers overlap below the docked breakpoint, so only one may be open.
+    if (nextOpen && !docked) setAssetsOpen(false);
+    // The remembered choice is for the docked layout only.
+    if (!docked) return;
     try {
       window.localStorage.setItem(AGENT_OPEN_STORAGE_KEY, nextOpen ? '1' : '0');
     } catch {
@@ -846,11 +879,22 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   }
 
   function closeAgentIfDrawer() {
-    if (!window.matchMedia(AGENT_DOCKED_QUERY).matches) updateAgentOpen(false);
+    if (!isDockedLayout()) updateAgentOpen(false);
   }
 
   // ---------- asset library ----------
   const [assetsOpen, setAssetsOpen] = useState(readInitialAssetsOpen);
+
+  // Leaving the docked layout (window resize, tablet rotation) turns both
+  // panels into overlapping drawers; keep the AI director and close the library.
+  useEffect(() => {
+    const query = window.matchMedia(AGENT_DOCKED_QUERY);
+    const handleChange = (event) => {
+      if (!event.matches) setAssetsOpen((open) => (open && agentOpenRef.current ? false : open));
+    };
+    query.addEventListener('change', handleChange);
+    return () => query.removeEventListener('change', handleChange);
+  }, []);
   // Library images waiting to be attached to the AI director's next message.
   const [agentAssetQueue, setAgentAssetQueue] = useState([]);
   const [assetDropActive, setAssetDropActive] = useState(false);
@@ -863,6 +907,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
 
   function updateAssetsOpen(nextOpen) {
     setAssetsOpen(nextOpen);
+    const docked = isDockedLayout();
+    if (nextOpen && !docked) setAgentOpen(false);
+    if (!docked) return;
     try {
       window.localStorage.setItem(ASSETS_OPEN_STORAGE_KEY, nextOpen ? '1' : '0');
     } catch {
@@ -964,7 +1011,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   }
 
   function openConversationFromHistory(conversationId) {
-    setAgentConversationRequest({ id: conversationId, nonce: Date.now() });
+    conversationRequestCountRef.current += 1;
+    setAgentConversationRequest({ id: conversationId, nonce: conversationRequestCountRef.current });
     updateAgentOpen(true);
   }
 
@@ -1553,8 +1601,25 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     }
   }
 
+  // History cards sit below the result panel; on a phone the opened run would
+  // render off-screen above the tap, so bring it into view once it mounts.
+  const resultPanelRef = useRef(null);
+  const revealResultRef = useRef(false);
+  useEffect(() => {
+    if (!revealResultRef.current) return;
+    const panel = resultPanelRef.current;
+    if (!panel) return;
+    revealResultRef.current = false;
+    const { top } = panel.getBoundingClientRect();
+    const headerHeight = document.querySelector('.workspace-shell .app-header')?.offsetHeight || 0;
+    if (top >= headerHeight && top < window.innerHeight * 0.6) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    panel.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+  }, [activeRunId, runStatus]);
+
   function openProject(project) {
     if (submissionInFlightRef.current) return;
+    revealResultRef.current = true;
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
@@ -2472,7 +2537,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
           ) : null}
 
           {activeRunId && runStatus !== 'idle' ? (
-            <section className="single-result-panel" aria-live="polite">
+            <section className="single-result-panel" aria-live="polite" ref={resultPanelRef}>
               <div className="single-section-heading">
                 <div>
                   <span>当前任务 · {activeTaskOption.label}</span>

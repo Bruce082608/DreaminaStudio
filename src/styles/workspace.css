@@ -2274,11 +2274,194 @@ body:has(.workspace-shell) {
   }
 }
 
-@media (max-width: 360px) {
-  /* On very narrow screens keep just the logo so nothing gets clipped. */
+@media (max-width: 420px) {
+  /* Phones can't fit the name beside five actions; show the logo alone
+     rather than a clipped "Dreamina S…". */
   .workspace-shell .workspace-brand-copy {
     display: none;
   }
 }
 .single-dropdown-option[aria-disabled='true'] { opacity: .45; cursor: not-allowed; }
 .single-dropdown-option[aria-disabled='true']:hover { background: transparent; }
+
+/* ---------- phones ---------- */
+
+/* The drawers cover the support button's corner below the docked layout. */
+@media (max-width: 1179px) {
+  .workspace-shell .workspace-body.assets-open ~ .workspace-support-fab {
+    display: none;
+  }
+}
+
+/* Sheet-only parts of the toolbar popovers stay hidden on larger screens. */
+.workspace-shell .single-dropdown-sheet-backdrop,
+.workspace-shell .single-dropdown-sheet-title {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .workspace-shell .single-workspace {
+    width: calc(100% - 2rem);
+  }
+
+  .workspace-shell .single-clip-stage {
+    padding-top: 1.5rem;
+  }
+
+  /* Eight task types: an even 4 × 2 grid instead of ragged centred rows. */
+  .workspace-shell .single-task-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.35rem;
+  }
+
+  .workspace-shell .single-task-tab {
+    min-width: 0;
+    height: 2.4rem;
+    padding: 0 0.25rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Two compact history cards per row; one full-width card is mostly black preview. */
+  .workspace-shell .single-history-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+
+  /* Parameter chips line up two per row; the long model name gets a full row. */
+  .workspace-shell .single-toolbar-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workspace-shell .single-toolbar-options > .single-toolbar-control {
+    min-width: 0;
+  }
+
+  .workspace-shell .single-toolbar-options > .is-model {
+    grid-column: 1 / -1;
+  }
+
+  .workspace-shell .single-dropdown-trigger > strong,
+  .workspace-shell .single-reference-trigger > strong {
+    flex: 1 1 auto;
+    max-width: none;
+    text-align: left;
+  }
+
+  .workspace-shell .single-submit-button {
+    min-height: 2.9rem;
+  }
+
+  /* Toolbar popovers become bottom sheets: always reachable by thumb and
+     never cut off below the fold. */
+  .workspace-shell .single-dropdown-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 69;
+    display: block;
+    background: rgba(20, 20, 19, 0.32);
+    animation: workspace-sheet-fade 160ms ease-out both;
+  }
+
+  .workspace-shell .single-toolbar-options .single-dropdown-menu,
+  .workspace-shell .single-dropdown-menu,
+  .workspace-shell .single-dropdown-menu.align-end {
+    position: fixed;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 70;
+    grid-template-rows: auto minmax(0, 1fr);
+    width: auto;
+    max-height: min(32rem, 72svh);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    border-width: 1px 0 0;
+    border-radius: 1.1rem 1.1rem 0 0;
+    box-shadow: 0 -12px 40px rgba(22, 22, 20, 0.16);
+    animation: workspace-sheet-enter 220ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+
+  .workspace-shell .single-dropdown-sheet-title {
+    display: block;
+    padding: 0.95rem 1.1rem 0.35rem;
+    color: var(--studio-ink);
+    font-size: 0.9375rem;
+    font-weight: 650;
+  }
+
+  .workspace-shell .single-dropdown-sheet-title::before {
+    content: "";
+    display: block;
+    width: 2.25rem;
+    height: 0.25rem;
+    margin: -0.35rem auto 0.75rem;
+    border-radius: 999px;
+    background: #d9d9d5;
+  }
+
+  .workspace-shell .single-dropdown-option-list {
+    padding: 0.35rem 0.6rem 0.8rem;
+    overscroll-behavior: contain;
+  }
+
+  .workspace-shell .single-dropdown-option {
+    min-height: 3rem;
+  }
+
+  .workspace-shell .single-duration-slider-popover {
+    gap: 1rem;
+    padding: 1.25rem 1.25rem calc(1.4rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .workspace-shell .single-duration-slider-popover input[type="range"] {
+    height: 0.45rem;
+  }
+
+  .workspace-shell .single-duration-slider-popover input[type="range"]::-webkit-slider-thumb {
+    width: 1.6rem;
+    height: 1.6rem;
+  }
+
+  .workspace-shell:has(.single-dropdown-sheet-backdrop) .workspace-support-fab {
+    display: none;
+  }
+
+}
+
+.workspace-shell .single-result-panel {
+  scroll-margin-top: calc(var(--studio-header-height) + 1rem);
+}
+
+/* notifications.css pins the panel and toast to the viewport below 520px;
+   tuck them under the workspace's compact header instead of a fixed offset. */
+@media (max-width: 520px) {
+  .workspace-shell .notification-panel {
+    top: calc(var(--studio-header-height) + 0.4rem);
+  }
+
+  .workspace-shell .notification-toast {
+    top: calc(var(--studio-header-height) + 0.6rem);
+  }
+}
+
+@keyframes workspace-sheet-enter {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+
+@keyframes workspace-sheet-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
