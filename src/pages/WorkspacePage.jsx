@@ -663,8 +663,24 @@ function SingleDurationSliderControl({ creditCost, disabled, max = 15, min = 5, 
 }
 
 
+// How often in-flight cards are re-read when the event stream may have missed
+// an update: often while the stream is down, rarely as a safety net otherwise.
+const IN_FLIGHT_RECONCILE_INTERVAL = 15000;
+const IN_FLIGHT_RECONCILE_HEALTHY_INTERVAL = 45000;
+
+// Merge one run snapshot into the history list, ignoring older snapshots.
+function mergeRunSnapshot(current, run) {
+  const existing = current.find((project) => project.id === run.id);
+  if (existing && Number(existing.updatedAt) > Number(run.updatedAt)) return current;
+  return [
+    run,
+    ...current.filter((project) => project.id !== run.id),
+  ].sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0));
+}
+
 function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfile, onLogout }) {
   const timers = useRef([]);
+  const projectsRef = useRef([]);
   const pollFailureRef = useRef({ runId: '', attempts: 0 });
   const activeRunIdRef = useRef('');
   const sseHealthyRef = useRef(false);
@@ -1220,20 +1236,55 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         pollAgentRunRef.current?.(payload.id);
         return;
       }
-      setProjects((current) => {
-        const known = current.some((project) => project.id === payload.id);
-        if (known && current.some((project) => (
-          project.id === payload.id && Number(project.updatedAt) > Number(payload.updatedAt)
-        ))) return current;
-        return [
-          payload,
-          ...current.filter((project) => project.id !== payload.id),
-        ].sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0));
-      });
+      setProjects((current) => mergeRunSnapshot(current, payload));
       if (['completed', 'failed', 'cancelled'].includes(payload.status)) {
         refreshBilling().catch((error) => setBillingError(error.message));
       }
     }
+
+    // Events published while the stream was reconnecting (or while the tab
+    // was asleep) are lost, and the reconnect snapshot only lists runs that
+    // are still running. Re-read every card that still looks in flight so a
+    // finished task shows up without a page refresh.
+    let reconciling = false;
+    let lastReconcileAt = 0;
+    async function reconcileInFlightRuns() {
+      if (cancelled || reconciling) return;
+      const inFlight = projectsRef.current.filter((project) => (
+        activeRunStatuses.has(project.status) && project.id !== activeRunIdRef.current
+      ));
+      lastReconcileAt = Date.now();
+      if (inFlight.length === 0) return;
+      reconciling = true;
+      try {
+        await Promise.all(inFlight.slice(0, 20).map(async (project) => {
+          try {
+            const latest = await apiRequest(`/agent/runs/${encodeURIComponent(project.id)}`, {
+              authToken: auth.token,
+              requestPolicy: apiRequestPolicies.agentRunStatus,
+            });
+            if (!cancelled && latest?.id) handleRunEvent(latest);
+          } catch {
+            // Keep the card as is; the next pass or event will retry.
+          }
+        }));
+      } finally {
+        reconciling = false;
+      }
+    }
+
+    const reconcileTimer = window.setInterval(() => {
+      if (document.hidden) return;
+      const interval = sseHealthyRef.current
+        ? IN_FLIGHT_RECONCILE_HEALTHY_INTERVAL
+        : IN_FLIGHT_RECONCILE_INTERVAL;
+      if (Date.now() - lastReconcileAt >= interval) reconcileInFlightRuns();
+    }, IN_FLIGHT_RECONCILE_INTERVAL);
+
+    function handleVisibilityChange() {
+      if (!document.hidden) reconcileInFlightRuns();
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     async function connect() {
       while (!cancelled) {
@@ -1248,6 +1299,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
             throw new Error(`事件流连接失败：${response.status}`);
           }
           sseHealthyRef.current = true;
+          reconcileInFlightRuns();
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
@@ -1293,6 +1345,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     return () => {
       cancelled = true;
       sseHealthyRef.current = false;
+      window.clearInterval(reconcileTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       if (activeController) activeController.abort();
     };
@@ -1303,6 +1357,10 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     // active record without capturing stale state.
     activeRunIdRef.current = activeRunId;
   }, [activeRunId]);
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
 
   function releaseReference(item) {
     URL.revokeObjectURL(item.url);

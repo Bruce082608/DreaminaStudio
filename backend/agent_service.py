@@ -157,13 +157,45 @@ def agent_run_storage_payload(run: AgentRun) -> dict[str, Any]:
     )
 
 
+def sign_run_payload_urls(run_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of a run payload whose output links can be opened.
+
+    Output files need a signed link. The stored payload can hold raw paths
+    (finalize_single_run copies the shot's raw videoUrl), so realtime events
+    sign them the same way the REST reads do.
+    """
+    payload = dict(run_payload)
+    if "finalVideoUrl" in payload:
+        payload["finalVideoUrl"] = sign_output_url(payload.get("finalVideoUrl"))
+    scenes = payload.get("scenes")
+    if isinstance(scenes, list):
+        signed_scenes = []
+        for scene in scenes:
+            if isinstance(scene, dict):
+                scene = dict(scene)
+                if "videoUrl" in scene:
+                    scene["videoUrl"] = sign_output_url(scene.get("videoUrl"))
+                if isinstance(scene.get("mediaUrls"), list):
+                    scene["mediaUrls"] = [
+                        signed_url
+                        for url in scene["mediaUrls"]
+                        if (signed_url := sign_output_url(url))
+                    ]
+            signed_scenes.append(scene)
+        payload["scenes"] = signed_scenes
+    return payload
+
+
 def publish_run_event(run_payload: Dict[str, Any]) -> None:
     """Push a run snapshot to the owner's realtime stream (best effort)."""
     try:
         user_id = str(run_payload.get("userId") or "")
         if not user_id:
             return
-        event_bus.publish(user_topic(user_id), {"type": "agent_run", "run": dict(run_payload)})
+        event_bus.publish(
+            user_topic(user_id),
+            {"type": "agent_run", "run": sign_run_payload_urls(run_payload)},
+        )
     except Exception:
         logger.warning("Failed to publish agent run event", exc_info=True)
 

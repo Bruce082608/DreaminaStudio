@@ -45,6 +45,45 @@ class EventBusUnitTest(unittest.TestCase):
         self.assertEqual(fast.qsize(), 256)
 
 
+    def test_publish_from_worker_thread_wakes_waiting_subscriber(self):
+        import threading
+
+        bus = EventBus()
+
+        async def scenario():
+            queue = bus.subscribe(user_topic("u1"))
+            worker = threading.Thread(
+                target=bus.publish, args=(user_topic("u1"), {"type": "ping"})
+            )
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.05, worker.start)
+            return await asyncio.wait_for(queue.get(), timeout=2)
+
+        self.assertEqual(asyncio.run(scenario()), {"type": "ping"})
+
+
+class RunEventSigningTest(unittest.TestCase):
+    def test_published_run_links_are_signed(self):
+        bus_queue = event_bus.subscribe(user_topic("sign-user"))
+        try:
+            agent_service.publish_run_event({
+                "id": "run-sign",
+                "userId": "sign-user",
+                "finalVideoUrl": "/api/outputs/run-sign/scene/final.mp4",
+                "scenes": [{
+                    "id": "scene",
+                    "videoUrl": "/api/outputs/run-sign/scene/final.mp4",
+                    "mediaUrls": ["/api/outputs/run-sign/scene/final.mp4"],
+                }],
+            })
+            run = bus_queue.get_nowait()["run"]
+        finally:
+            event_bus.unsubscribe(user_topic("sign-user"), bus_queue)
+        self.assertIn("signature=", run["finalVideoUrl"])
+        self.assertIn("signature=", run["scenes"][0]["videoUrl"])
+        self.assertIn("signature=", run["scenes"][0]["mediaUrls"][0])
+
+
 class RealtimeStreamTest(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()

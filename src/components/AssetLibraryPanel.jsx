@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Bot,
@@ -68,6 +69,7 @@ function AssetTile({
   canUseInComposer,
   composerHint,
   onUseInComposer,
+  onPreview,
   onSendToAgent,
   onRename,
   onDelete,
@@ -112,10 +114,11 @@ function AssetTile({
         type="button"
         className="asset-tile-thumb"
         ref={ref}
-        disabled={pending || errored || !canUseInComposer}
-        onClick={() => onUseInComposer(asset)}
-        aria-label={`将 ${asset.name} 用作创作台参考图`}
-        title={canUseInComposer ? '点击用作创作台参考图，也可拖到输入框' : composerHint}
+        disabled={pending || errored}
+        onClick={() => onPreview(asset.id)}
+        aria-label={`查看 ${asset.name} 全图`}
+        aria-haspopup="dialog"
+        title="点击查看全图"
       >
         {url && !failed ? <img src={url} alt="" draggable={false} /> : <Images size={18} aria-hidden="true" />}
         {pending ? <span className="asset-tile-overlay"><Loader2 className="spin" size={16} /></span> : null}
@@ -191,6 +194,58 @@ function AssetTile({
         <span className="asset-tile-name">{asset.name}</span>
       )}
     </li>
+  );
+}
+
+function AssetImagePreview({ asset, token, onClose }) {
+  // The cached URL contains the original upload, not a resized thumbnail.
+  const { ref, url, failed } = useAssetThumb(asset.id, token, asset.previewUrl);
+  const [imageFailed, setImageFailed] = useState(false);
+  const titleId = useId();
+
+  useEffect(() => {
+    const dialog = ref.current;
+    const previousFocus = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    dialog.showModal();
+    document.body.style.overflow = 'hidden';
+    return () => {
+      dialog.close();
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+    };
+  }, [ref]);
+
+  return createPortal(
+    <dialog
+      ref={ref}
+      className="asset-image-preview"
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <header className="asset-image-preview-header">
+        <h2 id={titleId} title={asset.name}>{asset.name}</h2>
+        <button type="button" onClick={onClose} aria-label="关闭图片预览" title="关闭（Esc）" autoFocus>
+          <X size={20} />
+        </button>
+      </header>
+      <div className="asset-image-preview-stage">
+        {failed || imageFailed ? (
+          <p role="alert"><AlertTriangle size={20} />图片加载失败，请关闭后重试。</p>
+        ) : url ? (
+          <img src={url} alt={asset.name} onError={() => setImageFailed(true)} />
+        ) : (
+          <p role="status"><Loader2 className="spin" size={20} />正在加载原图…</p>
+        )}
+      </div>
+    </dialog>,
+    document.body,
   );
 }
 
@@ -315,6 +370,7 @@ export default function AssetLibraryPanel({
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
   const [dragging, setDragging] = useState(false);
+  const [previewAssetId, setPreviewAssetId] = useState(null);
   const fileInputRef = useRef(null);
   const panelRef = useRef(null);
   const panelWidth = usePanelWidth(panelRef);
@@ -438,6 +494,7 @@ export default function AssetLibraryPanel({
     : assets;
   const readyCount = assets.filter((item) => item.status === 'ready').length;
   const totalBytes = assets.reduce((sum, item) => sum + (item.status === 'ready' ? Number(item.size) || 0 : 0), 0);
+  const previewAsset = assets.find((item) => item.id === previewAssetId);
 
   return (
     <aside
@@ -473,7 +530,7 @@ export default function AssetLibraryPanel({
           <button type="button" className="asset-icon-button" onClick={() => fileInputRef.current?.click()} title="添加图片" aria-label="添加图片">
             <Plus size={16} />
           </button>
-          <button type="button" className="asset-icon-button" onClick={onClose} title="收起资产库" aria-label="收起资产库">
+          <button type="button" className="asset-icon-button" onClick={() => { setPreviewAssetId(null); onClose(); }} title="收起资产库" aria-label="收起资产库">
             <X size={16} />
           </button>
         </span>
@@ -537,6 +594,7 @@ export default function AssetLibraryPanel({
                 canUseInComposer={canUseInComposer}
                 composerHint={composerHint}
                 onUseInComposer={onUseInComposer}
+                onPreview={setPreviewAssetId}
                 onSendToAgent={onSendToAgent}
                 onRename={renameAsset}
                 onDelete={deleteAsset}
@@ -547,7 +605,7 @@ export default function AssetLibraryPanel({
       </div>
 
       {assets.length > 0 ? (
-        <p className="asset-library-footer">点击图片用作参考，或拖到创作台 / AI 导演输入框</p>
+        <p className="asset-library-footer">点击图片查看全图；使用图片上的按钮，或拖到创作台 / AI 导演输入框添加参考</p>
       ) : null}
 
       {dragging ? (
@@ -557,6 +615,9 @@ export default function AssetLibraryPanel({
         </div>
       ) : null}
       <PanelResizeHandle panelRef={panelRef} {...panelWidth} />
+      {open && previewAsset ? (
+        <AssetImagePreview key={previewAsset.id} asset={previewAsset} token={token} onClose={() => setPreviewAssetId(null)} />
+      ) : null}
     </aside>
   );
 }

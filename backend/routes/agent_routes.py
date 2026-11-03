@@ -413,8 +413,9 @@ async def stream_agent_events(
             ]
             snapshot.sort(key=lambda run: float(getattr(run, "createdAt", 0) or 0))
             for run in snapshot[-20:]:
+                # Same shape as GET /agent/runs/{id}: signed links and queue info.
                 payload = json.dumps(
-                    jsonable_encoder(run),
+                    jsonable_encoder(agent_service.agent_run_with_queue_info(run)),
                     ensure_ascii=False,
                     separators=(",", ":"),
                 )
