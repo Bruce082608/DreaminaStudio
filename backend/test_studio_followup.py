@@ -405,7 +405,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         plan = self.plan()
         approved = await studio_actions.approve(plan["actionId"], self.alice)
         self.assertTrue(approved["autoFollow"])
-        self.assertEqual(approved["maxAutoRetries"], 10)
+        self.assertEqual(approved["maxAutoRetries"], 50)
         first_run, second_run = (item["run"]["id"] for item in approved["shots"])
 
         self.fail_run(first_run)
@@ -436,7 +436,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         notice = scripted.seen[0][-1].parts[0].content
         self.assertTrue(notice.startswith(studio_actions.NOTICE_MARKER))
         self.assertIn("内容安全审核未通过", notice)
-        self.assertIn("还可以自动重试 10 次", notice)
+        self.assertIn(f"还可以自动重试 {studio_actions.MAX_AUTO_RETRIES} 次", notice)
         self.assertIn(f"{CAT}，第 1 个动作", notice, "the current prompt is included")
 
         action = self.action(plan["actionId"])
@@ -472,6 +472,8 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
 
     async def test_retry_rules(self):
+        # fail_run does not refund, so every retry stays charged in this test.
+        self.set_balance(self.alice, 10_000)
         plan = self.plan(count=2)
         approved = await studio_actions.approve(plan["actionId"], self.alice)
         first_run, second_run = (item["run"]["id"] for item in approved["shots"])
@@ -494,14 +496,26 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
 
         for attempt in range(studio_actions.MAX_AUTO_RETRIES):
             result = await retry()
-            self.assertTrue(result["ok"], result)
+            self.assertTrue(result.get("ok"), result)
             self.assertEqual(result["autoRetriesLeft"], studio_actions.MAX_AUTO_RETRIES - attempt - 1)
             self.fail_run(self.action(plan["actionId"])["payload"]["shots"][0]["runId"], "生成超时")
             await studio_actions.dispatch_running_plans()
-        self.assertIn("已经自动重试了 10 次", (await retry())["error"])
+        self.assertIn(f"已经自动重试了 {studio_actions.MAX_AUTO_RETRIES} 次", (await retry())["error"])
         shot_state = self.action(plan["actionId"])["payload"]["shots"][0]
         run_ids = [item["runId"] for item in shot_state["history"]] + [shot_state["runId"]]
         self.assertEqual(len(set(run_ids)), studio_actions.MAX_AUTO_RETRIES + 1, "each attempt is its own run")
+
+        # The card keeps every attempt; the model only sees the latest ones.
+        card = studio_actions.action_view(self.action(plan["actionId"]), self.alice)["shots"][0]
+        self.assertEqual(len(card["history"]), studio_actions.MAX_AUTO_RETRIES)
+        self.assertNotIn("earlierAttemptsOmitted", card)
+        ctx = SimpleNamespace(deps=studio_agent.StudioAgentDeps(user=self.alice, conversation_id=self.conversation_id))
+        status = (await studio_agent.get_action_status(ctx, plan["actionId"]))["shots"]
+        kept = studio_agent.TOOL_SHOT_HISTORY
+        self.assertEqual(status[0]["history"], card["history"][-kept:])
+        self.assertEqual(status[0]["earlierAttemptsOmitted"], studio_actions.MAX_AUTO_RETRIES - kept)
+        self.assertEqual(status[1]["history"], [], "a shot with few attempts is unchanged")
+        self.assertNotIn("earlierAttemptsOmitted", status[1])
 
     async def test_without_follow_up_a_failure_pauses_and_continue_resubmits(self):
         plan = self.plan(count=1, autopilot=False)
@@ -798,7 +812,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(result["error"], "积分不足")
         self.assertFalse(result["submitted"])
-        self.assertEqual(result["autoRetriesLeft"], 10)
+        self.assertEqual(result["autoRetriesLeft"], studio_actions.MAX_AUTO_RETRIES)
         self.assertEqual(self.action(action_id)["payload"]["shots"][0]["autoRetries"], 0)
         await studio_actions.approve(action_id, self.alice)
         self.assertEqual(self.action(action_id)["payload"]["shots"][0]["autoRetries"], 1)
@@ -904,11 +918,30 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(studio_actions._recover_increased_retry_limit(payload))
         self.assertIsNotNone(payload["pauseReason"])
 
-    async def test_ten_generation_retries_stop_without_an_eleventh(self):
+    async def test_old_ten_retry_cap_resumes_with_the_new_allowance(self):
+        payload = {
+            "autopilot": {"enabled": True},
+            "shots": [{"index": 0, "runId": "run-10", "outcome": "failed",
+                       "autoRetries": 10, "error": "生成超时"}],
+            "pauseReason": "镜头 1 已用完 10 次自动重试；未成功的镜头 1 可以点「继续生成」手动重试",
+        }
+        self.assertTrue(studio_actions._recover_increased_retry_limit(payload))
+        self.assertIsNone(payload["pauseReason"])
+        self.assertEqual(payload["shots"][0]["autoRetries"], 10, "used attempts are kept")
+
+    async def test_director_instructions_state_the_current_retry_cap(self):
+        phrase = f"每个镜头最多自动重试 {studio_actions.MAX_AUTO_RETRIES} 次"
+        self.assertIn(phrase, studio_agent.INSTRUCTIONS)
+        self.assertIn(phrase, studio_agent.retry_shot.__doc__)
+
+    async def test_retry_cap_stops_without_an_extra_generation(self):
+        cap = studio_actions.MAX_AUTO_RETRIES
+        # fail_run does not refund, so every retry stays charged in this test.
+        self.set_balance(self.alice, 10_000)
         plan = self.plan(count=1)
         action_id = plan["actionId"]
         await studio_actions.approve(action_id, self.alice)
-        for _ in range(10):
+        for _ in range(cap):
             self.fail_run(self.action(action_id)["payload"]["shots"][0]["runId"], "生成超时")
             await studio_actions.dispatch_running_plans()
             await self.run_director(ScriptedFunctionModel([
@@ -918,10 +951,10 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
             ]))
         self.fail_run(self.action(action_id)["payload"]["shots"][0]["runId"], "生成超时")
         await studio_actions.dispatch_running_plans()
-        await self.run_director(ScriptedFunctionModel(["已自动重试 10 次，仍然超时，请稍后继续生成。"]))
+        await self.run_director(ScriptedFunctionModel([f"已自动重试 {cap} 次，仍然超时，请稍后继续生成。"]))
         self.assertEqual(self.action(action_id)["status"], "partial")
-        self.assertIn("已用完 10 次自动重试", self.action(action_id)["payload"]["pauseReason"])
-        self.assertEqual(len(self.scheduler.tasks), 11)
+        self.assertIn(f"已用完 {cap} 次自动重试", self.action(action_id)["payload"]["pauseReason"])
+        self.assertEqual(len(self.scheduler.tasks), cap + 1)
         self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
 
 

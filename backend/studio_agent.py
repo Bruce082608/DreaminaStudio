@@ -156,7 +156,7 @@ INSTRUCTIONS = """
   - 超时或原因不明：可以用原提示词或略作简化后调用 retry_shot 重试。
   - 官方并发或限流、网络和服务暂时异常：可以用原提示词重试；账号、合规确认、积分不足等需要人工处理的问题不要重试，简短告诉用户原因和需要谁做什么。
 - 用户确认方案时已经同意了失败后自动重试：失败的任务会自动退回积分，重试只扣这一次，且不能超过确认时的价格。
-  每个镜头最多自动重试 10 次；用完后告诉用户失败原因，用户可以在方案卡片上点「继续生成」手动重试。
+  每个镜头最多自动重试 50 次；用完后告诉用户失败原因，用户可以在方案卡片上点「继续生成」手动重试。
 - 每次处理完，用一两句话告诉用户你改了什么、为什么。不要重复粘贴整段提示词。
 - 收到全部镜头生成成功的通知时，向用户交付：按顺序列出每个镜头的标题和内容要点，告诉用户结果在左侧历史记录里，
   可以在方案卡片上点「打开结果」查看。交付后这份方案的工作就结束了。
@@ -461,6 +461,11 @@ async def propose_production_plan(
     return studio_actions.propose_plan(ctx.deps.user, ctx.deps.conversation_id, title, summary, shots)
 
 
+# The plan card shows every attempt. The model only gets the latest ones, so a
+# shot retried many times does not fill the context with old prompts.
+TOOL_SHOT_HISTORY = 5
+
+
 @studio_agent.tool
 async def get_action_status(ctx: RunContext[StudioAgentDeps], action_id: str) -> Dict[str, Any]:
     """查询一份制作方案（或取消、删除请求）的状态，以及每个镜头的生成进度。
@@ -478,6 +483,10 @@ async def get_action_status(ctx: RunContext[StudioAgentDeps], action_id: str) ->
     view = studio_actions.action_view(action, ctx.deps.user)
     for shot in view.get("shots", []):
         shot.pop("draft", None)
+        history = shot.get("history") or []
+        if len(history) > TOOL_SHOT_HISTORY:
+            shot["history"] = history[-TOOL_SHOT_HISTORY:]
+            shot["earlierAttemptsOmitted"] = len(history) - TOOL_SHOT_HISTORY
     return view
 
 
@@ -498,7 +507,7 @@ async def retry_shot(
     resolution: str = "",
     duration: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """重新生成一个失败的镜头。只用于已确认方案里生成失败的镜头，每个镜头最多自动重试 10 次。
+    """重新生成一个失败的镜头。只用于已确认方案里生成失败的镜头，每个镜头最多自动重试 50 次。
 
     新提示词同样必须完整、独立地描写人物和场景；新设置的价格不能超过用户确认时的价格。
 

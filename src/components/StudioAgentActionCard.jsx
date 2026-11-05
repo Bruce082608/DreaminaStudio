@@ -170,7 +170,7 @@ function PlanShot({ shot, token, canOpenShot, onOpenShot, onOpenRun, editable })
 }
 
 function FollowUpNote({ view, busy, onToggleFollow }) {
-  const maxRetries = view.maxAutoRetries ?? 10;
+  const maxRetries = view.maxAutoRetries ?? 50;
   if (view.status === 'pending') {
     return (
       <label className="agent-follow-toggle">
