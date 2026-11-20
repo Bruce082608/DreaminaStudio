@@ -53,3 +53,63 @@ export function formatAssetSize(bytes) {
   if (value >= 1024) return `${Math.round(value / 1024)} KB`;
   return `${value} B`;
 }
+
+export const ASSET_IMAGE_ACCEPT = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.jpe,.jfif,.png,.webp';
+const ASSET_IMAGE_PATTERN = /\.(?:jpe?g|jpe|jfif|png|webp)$/i;
+const ASSET_IMAGE_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/x-png', 'image/webp']);
+
+export function isAssetImageFile(file) {
+  return ASSET_IMAGE_TYPES.has(String(file?.type || '').toLowerCase()) || ASSET_IMAGE_PATTERN.test(String(file?.name || ''));
+}
+
+// ---------- categories and order ----------
+
+export const ASSET_CATEGORIES = [
+  { value: 'character', label: '角色' },
+  { value: 'scene', label: '场景' },
+];
+
+// Assets saved before categories existed come back as characters.
+export const DEFAULT_ASSET_CATEGORY = 'character';
+
+export function assetCategory(asset) {
+  const value = asset?.category;
+  return ASSET_CATEGORIES.some((item) => item.value === value) ? value : DEFAULT_ASSET_CATEGORY;
+}
+
+export function assetCategoryLabel(category) {
+  return ASSET_CATEGORIES.find((item) => item.value === category)?.label || ASSET_CATEGORIES[0].label;
+}
+
+export function otherAssetCategory(category) {
+  return category === 'scene' ? 'character' : 'scene';
+}
+
+/**
+ * Move one asset into `category`, placed just before `beforeId` (an asset of
+ * that category) or after the category's last asset when `beforeId` is empty.
+ * The list mixes both categories; each category keeps its own relative order.
+ * Returns the same array when nothing changes.
+ */
+export function moveAsset(assets, id, category, beforeId = '') {
+  const from = assets.findIndex((item) => item.id === id);
+  if (from < 0 || beforeId === id) return assets;
+  const moved = { ...assets[from], category };
+  const rest = assets.filter((item) => item.id !== id);
+  let to = beforeId ? rest.findIndex((item) => item.id === beforeId) : -1;
+  if (to < 0) {
+    const last = rest.reduce((found, item, index) => (assetCategory(item) === category ? index : found), -1);
+    to = last < 0 ? rest.length : last + 1;
+  }
+  const next = [...rest.slice(0, to), moved, ...rest.slice(to)];
+  const order = (list) => list.filter((item) => assetCategory(item) === category).map((item) => item.id).join('\n');
+  const unchanged = assetCategory(assets[from]) === category && order(next) === order(assets);
+  return unchanged ? assets : next;
+}
+
+/** Saved asset ids of one category, in display order (pending uploads left out). */
+export function categoryAssetIds(assets, category) {
+  return assets
+    .filter((item) => item.status === 'ready' && assetCategory(item) === category)
+    .map((item) => item.id);
+}

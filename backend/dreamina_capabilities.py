@@ -34,6 +34,126 @@ VIDEO_TASK_TYPES = (
     "multiframe2video",
 )
 TASK_TYPES = IMAGE_TASK_TYPES + VIDEO_TASK_TYPES
+# Follow-up services on an existing video result (jimeng-novel only). They are
+# created from a finished run, never from the creation form, so they stay out
+# of TASK_TYPES and of the capability matrix exported to the front end.
+FOLLOW_UP_TASK_TYPES = ("video_finalize", "video_upscale")
+
+# Generation providers. Every model belongs to exactly one provider; models
+# that are not listed below run on the Jimeng / Dreamina CLI account pool.
+JIMENG_PROVIDER = "jimeng"
+MINIMAX_PROVIDER = "minimax"
+ARK_PROVIDER = "ark"
+COMFYUI_PROVIDER = "comfyui"
+# The official ``jimeng-novel`` CLI (即梦短剧 CLI). It runs on the same Jimeng
+# account pool as ``dreamina`` but keeps its own login, canvas and task ids,
+# and it is the only official CLI that still receives new models.
+NOVEL_PROVIDER = "novel"
+
+# Volcengine Ark Seedance 2.0 series, priced per video from the official
+# token formula (see billing.ARK_TOKEN_PRICES_YUAN_PER_MILLION).
+ARK_VIDEO_MODELS = (
+    "ark_seedance2.0",
+    "ark_seedance2.0_fast",
+    "ark_seedance2.0_mini",
+)
+# MiniMax H3 series (official v2 video API), priced per video.
+MINIMAX_VIDEO_MODELS = (
+    "minimax_h3",
+    "minimax_h3_highspeed",
+    "minimax_h3_lite",
+    "minimax_h3_max",
+)
+# The administrator's home-PC ComfyUI Wan2.2 workflow (admin-only).
+LOCAL_VIDEO_MODELS = ("local_wan2.2",)
+
+# jimeng-novel models: site model id -> CLI model key. Keys, parameters and
+# limits below were read from ``jimeng-novel model list`` / ``model describe``
+# of v1.0.6 on 2026-11-14 with a logged-in account.
+NOVEL_VIDEO_MODEL_KEYS = {
+    "novel_seedance2.5": "Seedance_2.5",
+    "novel_seedance2.5_flash": "Seedance_2.5_flash",
+    "novel_seedance2.5_draft": "Seedance_2.5_draft",
+    "novel_seedance2.0_vip": "seedance2.0_vision",
+    "novel_seedance2.0fast_vip": "seedance2.0_fast_vision",
+    "novel_seedance2.0mini": "Seedance_2.0_mini",
+    "novel_wan3.0": "wan3.0",
+    "novel_happyhorse1.1": "happyhorse-1.1",
+}
+NOVEL_IMAGE_MODEL_KEYS = {
+    # Seedream 5.5 only exists on jimeng-novel: the dreamina CLI is frozen.
+    "5.5": "seedream_5.5",
+}
+NOVEL_VIDEO_MODELS = tuple(NOVEL_VIDEO_MODEL_KEYS)
+NOVEL_IMAGE_MODELS = tuple(NOVEL_IMAGE_MODEL_KEYS)
+# The 480p sample ("样片") model; a finished sample can be turned into the
+# 1080p final video within seven days (``node finalize``).
+NOVEL_DRAFT_MODEL = "novel_seedance2.5_draft"
+# Pseudo models of the two follow-up services. They are never offered in the
+# creation form: a finalize / upscale run is created from an existing result.
+NOVEL_FINALIZE_MODEL = "novel_seedance2.5_final"
+NOVEL_UPSCALE_MODEL = "novel_video_upscale"
+NOVEL_SERVICE_MODELS = (NOVEL_FINALIZE_MODEL, NOVEL_UPSCALE_MODEL)
+
+MODEL_PROVIDERS = {
+    **{model: MINIMAX_PROVIDER for model in MINIMAX_VIDEO_MODELS},
+    **{model: ARK_PROVIDER for model in ARK_VIDEO_MODELS},
+    **{model: COMFYUI_PROVIDER for model in LOCAL_VIDEO_MODELS},
+    **{model: NOVEL_PROVIDER for model in NOVEL_VIDEO_MODELS},
+    **{model: NOVEL_PROVIDER for model in NOVEL_IMAGE_MODELS},
+    **{model: NOVEL_PROVIDER for model in NOVEL_SERVICE_MODELS},
+}
+EXTERNAL_PROVIDERS = (MINIMAX_PROVIDER, ARK_PROVIDER, COMFYUI_PROVIDER, NOVEL_PROVIDER)
+# Providers quoted per video from the upstream price. jimeng-novel is not one
+# of them: like the dreamina lane it is billed from the site's credit tables.
+PER_VIDEO_PRICED_PROVIDERS = (MINIMAX_PROVIDER, ARK_PROVIDER, COMFYUI_PROVIDER)
+# Task types each external provider can execute.
+PROVIDER_TASK_TYPES = {
+    MINIMAX_PROVIDER: ("text2video", "image2video", "frames2video", "multimodal2video"),
+    ARK_PROVIDER: ("text2video", "image2video", "frames2video", "multimodal2video"),
+    COMFYUI_PROVIDER: ("text2video", "image2video"),
+    NOVEL_PROVIDER: (
+        "text2image", "image2image",
+        "text2video", "image2video", "frames2video", "multimodal2video",
+        "video_finalize", "video_upscale",
+    ),
+}
+# Models that support fewer task types than their provider. These two accept
+# reference material only (``model describe``: no first / last frame usage).
+MODEL_TASK_TYPES = {
+    "novel_seedance2.0mini": ("text2video", "multimodal2video"),
+    "novel_happyhorse1.1": ("text2video", "multimodal2video"),
+}
+
+
+def provider_for_model(model: Optional[str]) -> str:
+    return MODEL_PROVIDERS.get((model or "").strip(), JIMENG_PROVIDER)
+
+
+def is_external_provider_model(model: Optional[str]) -> bool:
+    return provider_for_model(model) != JIMENG_PROVIDER
+
+
+def is_admin_only_model(model: Optional[str]) -> bool:
+    return provider_for_model(model) == COMFYUI_PROVIDER
+
+
+def is_per_video_priced_model(model: Optional[str]) -> bool:
+    """Models quoted per video (MiniMax / Ark / local), not from credit tables."""
+    return provider_for_model(model) in PER_VIDEO_PRICED_PROVIDERS
+
+
+def is_novel_model(model: Optional[str]) -> bool:
+    return provider_for_model(model) == NOVEL_PROVIDER
+
+
+def novel_model_key(model: str) -> str:
+    """CLI model key (``--model``) of a jimeng-novel site model."""
+    key = NOVEL_VIDEO_MODEL_KEYS.get(model) or NOVEL_IMAGE_MODEL_KEYS.get(model)
+    if not key:
+        raise CapabilityError(f"不支持的即梦短剧 CLI 模型：{model or '未指定'}")
+    return key
+
 
 # These models accept concurrent upstream submissions on the same account.
 # Keep unknown and model-less video tasks on the conservative serial lane.
@@ -46,6 +166,10 @@ PARALLEL_VIDEO_MODELS = frozenset({
 
 
 def generation_allows_parallel(task_type: str, model: str = "") -> bool:
+    # External providers run on their own queues and never occupy the Jimeng
+    # serial account slot or the per-user serial quota.
+    if is_external_provider_model(model):
+        return True
     return task_type in IMAGE_TASK_TYPES or (
         task_type in VIDEO_TASK_TYPES
         and task_type != "multiframe2video"
@@ -62,9 +186,18 @@ TASK_TYPE_LABELS = {
     "multimodal2video": "全能参考",
     "multiframe2video": "智能多帧",
 }
+FOLLOW_UP_TASK_TYPE_LABELS = {
+    "video_finalize": "样片转正片",
+    "video_upscale": "视频超分",
+}
 
 IMAGE_RATIOS = ("21:9", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16")
 VIDEO_RATIOS = ("1:1", "3:4", "16:9", "4:3", "9:16", "21:9")
+# Per-model image ratio overrides; models not listed use IMAGE_RATIOS.
+# Seedream 5.5 on jimeng-novel has no 3:2 / 2:3.
+MODEL_IMAGE_RATIOS = {
+    "5.5": ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16"),
+}
 
 # resolution_type support per image model (official help, v1.4.17).
 TEXT2IMAGE_RESOLUTIONS = {
@@ -72,6 +205,10 @@ TEXT2IMAGE_RESOLUTIONS = {
     "4.7": ("2k", "4k"),
     "5.0": ("2k", "4k"),
     "5.0Pro": ("1.5k", "2k", "4k"),
+    # Seedream 5.5 (on Jimeng since 2026-11-09) runs on the jimeng-novel
+    # provider: the dreamina CLI is no longer iterated and will not get it.
+    # Tiers follow the official jimeng-novel model table (1.5K / 2K).
+    "5.5": ("1.5k", "2k"),
 }
 IMAGE2IMAGE_RESOLUTIONS = dict(TEXT2IMAGE_RESOLUTIONS)
 IMAGE_UPSCALE_RESOLUTIONS = ("2k", "4k", "8k")
@@ -114,12 +251,70 @@ TEXT2VIDEO_MODELS["seedance2.5"] = {
     "resolutions": _SEEDANCE_25_RESOLUTIONS,
     "duration": (4, 30),
 }
+# Ark Seedance 2.0 series (official API doc, 2026-11-11): 2.0 supports
+# 480p-4K, Fast / Mini only 480p and 720p; all accept 4-15 second outputs.
+TEXT2VIDEO_MODELS["ark_seedance2.0"] = {
+    "resolutions": ("480p", "720p", "1080p", "4k"),
+    "duration": (4, 15),
+}
+TEXT2VIDEO_MODELS["ark_seedance2.0_fast"] = {
+    "resolutions": ("480p", "720p"),
+    "duration": (4, 15),
+}
+TEXT2VIDEO_MODELS["ark_seedance2.0_mini"] = {
+    "resolutions": ("480p", "720p"),
+    "duration": (4, 15),
+}
+# MiniMax H3 series (official API doc): H3 768P / 2K, the others 480P / 768P;
+# 4-15 seconds except H3-Max (5-15 seconds).
+TEXT2VIDEO_MODELS["minimax_h3"] = {"resolutions": ("768p", "2k"), "duration": (4, 15)}
+TEXT2VIDEO_MODELS["minimax_h3_highspeed"] = {"resolutions": ("480p", "768p"), "duration": (4, 15)}
+TEXT2VIDEO_MODELS["minimax_h3_lite"] = {"resolutions": ("480p", "768p"), "duration": (4, 15)}
+TEXT2VIDEO_MODELS["minimax_h3_max"] = {"resolutions": ("480p", "768p"), "duration": (5, 15)}
+# jimeng-novel (``model describe``, v1.0.6, 2026-11-14). The CLI does not
+# validate parameters locally, so this table is the only guard before a node
+# is created. The sample model has one fixed 480p output and no resolution
+# parameter; the site still records it as 480p.
+TEXT2VIDEO_MODELS["novel_seedance2.5"] = {"resolutions": ("480p", "720p", "1080p", "4k"), "duration": (4, 30)}
+TEXT2VIDEO_MODELS["novel_seedance2.5_flash"] = {"resolutions": ("480p", "720p"), "duration": (4, 30)}
+TEXT2VIDEO_MODELS["novel_seedance2.5_draft"] = {"resolutions": ("480p",), "duration": (4, 30)}
+TEXT2VIDEO_MODELS["novel_seedance2.0_vip"] = {"resolutions": ("480p", "720p", "1080p", "4k"), "duration": (4, 15)}
+TEXT2VIDEO_MODELS["novel_seedance2.0fast_vip"] = {"resolutions": ("480p", "720p"), "duration": (4, 15)}
+TEXT2VIDEO_MODELS["novel_seedance2.0mini"] = {"resolutions": ("480p", "720p"), "duration": (4, 15)}
+TEXT2VIDEO_MODELS["novel_wan3.0"] = {"resolutions": ("480p", "720p", "1080p"), "duration": (4, 30)}
+TEXT2VIDEO_MODELS["novel_happyhorse1.1"] = {"resolutions": ("720p", "1080p"), "duration": (3, 15)}
+# Home-PC Wan2.2 workflow: 81 frames at 16 fps, 480p only.
+TEXT2VIDEO_MODELS["local_wan2.2"] = {
+    "resolutions": ("480p",),
+    "duration": (5, 5),
+}
 
-IMAGE2VIDEO_MODELS = dict(TEXT2VIDEO_MODELS)
 
-FRAMES2VIDEO_MODELS = dict(TEXT2VIDEO_MODELS)
+def _models_for_task(task_type: str) -> dict:
+    return {
+        model: spec
+        for model, spec in TEXT2VIDEO_MODELS.items()
+        if task_type in MODEL_TASK_TYPES.get(
+            model,
+            PROVIDER_TASK_TYPES.get(provider_for_model(model), VIDEO_TASK_TYPES),
+        )
+    }
 
-MULTIMODAL2VIDEO_MODELS = dict(TEXT2VIDEO_MODELS)
+
+IMAGE2VIDEO_MODELS = _models_for_task("image2video")
+
+FRAMES2VIDEO_MODELS = _models_for_task("frames2video")
+
+MULTIMODAL2VIDEO_MODELS = _models_for_task("multimodal2video")
+
+# Per-model ratio overrides; models not listed use the task's ratio list.
+MODEL_VIDEO_RATIOS = {
+    "local_wan2.2": ("9:16", "16:9", "1:1"),
+    "novel_wan3.0": ("1:1", "3:4", "16:9", "4:3", "9:16"),
+}
+# Models whose ratio is mandatory for text / reference video (the others let
+# the server pick one when the form leaves it empty).
+RATIO_REQUIRED_MODELS = frozenset({"novel_happyhorse1.1"})
 
 # Reference input limits for multimodal2video (official help, v1.4.17).
 MULTIMODAL_REFERENCE_LIMITS = {
@@ -139,6 +334,25 @@ MULTIMODAL_REFERENCE_LIMITS = {
         "requires_visual": True,
         "media_duration": (2, 15),
     },
+}
+# jimeng-novel reference limits (``model describe`` -> referenceLimits). The
+# Seedance 2.0 family keeps the default 9 / 3 / 3 limits.
+MULTIMODAL_REFERENCE_LIMITS["novel_seedance2.5"] = dict(MULTIMODAL_REFERENCE_LIMITS["seedance2.5"])
+MULTIMODAL_REFERENCE_LIMITS["novel_seedance2.5_flash"] = {
+    "image": 10, "video": 5, "audio": 5, "total": 20,
+    "requires_visual": False, "media_duration": (2, 30),
+}
+MULTIMODAL_REFERENCE_LIMITS["novel_seedance2.5_draft"] = {
+    "image": 30, "video": 10, "audio": 0, "total": 40,
+    "requires_visual": True, "media_duration": (2, 30),
+}
+MULTIMODAL_REFERENCE_LIMITS["novel_wan3.0"] = {
+    "image": 10, "video": 5, "audio": 0, "total": 15,
+    "requires_visual": True, "media_duration": (2, 30),
+}
+MULTIMODAL_REFERENCE_LIMITS["novel_happyhorse1.1"] = {
+    "image": 9, "video": 0, "audio": 0, "total": 9,
+    "requires_visual": True, "media_duration": (2, 15),
 }
 
 MULTIFRAME_RESOLUTIONS = ("720p", "1080p")
@@ -164,6 +378,12 @@ RATIO_INFERRED_TASKS = {"image2video", "frames2video", "multiframe2video"}
 
 IMAGE2IMAGE_INPUT_RANGE = (1, 10)
 GENERATE_NUM_RANGE = (1, 10)
+# jimeng-novel image nodes: ``count`` 1-4, ratio only (no custom width/height).
+NOVEL_GENERATE_NUM_RANGE = (1, 4)
+# ``jimeng-novel upscale``: target (short side) x version, as on the web UI.
+VIDEO_UPSCALE_RESOLUTIONS = ("720p", "1080p", "2k", "4k")
+VIDEO_UPSCALE_MODES = ("fast", "standard", "cinema")
+VIDEO_FINALIZE_RESOLUTION = "1080p"
 
 
 @dataclass(frozen=True)
@@ -184,6 +404,13 @@ class GenerationRequest:
     audio_count: int = 0
     transition_prompts: tuple[str, ...] = ()
     transition_durations: tuple[float, ...] = ()
+    # Probed durations (seconds) of the reference videos, in upload order.
+    # Required for per-video pricing on external providers.
+    reference_video_durations: tuple[float, ...] = ()
+
+
+def reference_video_total_seconds(request: "GenerationRequest") -> float:
+    return float(sum(float(value) for value in request.reference_video_durations))
 
 
 def task_media_kind(task_type: str) -> str:
@@ -206,11 +433,11 @@ def task_models(task_type: str) -> tuple[str, ...]:
     return ()
 
 
-def task_ratios(task_type: str) -> tuple[str, ...]:
+def task_ratios(task_type: str, model: str = "") -> tuple[str, ...]:
     if task_type in {"text2image", "image2image"}:
-        return IMAGE_RATIOS
+        return MODEL_IMAGE_RATIOS.get(model, IMAGE_RATIOS)
     if task_type in {"text2video", "multimodal2video"}:
-        return VIDEO_RATIOS
+        return MODEL_VIDEO_RATIOS.get(model, VIDEO_RATIOS)
     return ()
 
 
@@ -279,6 +506,8 @@ def _validate_custom_size(request: GenerationRequest) -> None:
         return
     if request.task_type not in {"text2image", "image2image"}:
         raise CapabilityError("仅文生图 / 图生图支持自定义宽高")
+    if is_novel_model(request.model):
+        raise CapabilityError(f"模型 {request.model} 不支持自定义宽高，请选择画幅比例")
     if request.width is None or request.height is None:
         raise CapabilityError("自定义宽高必须同时提供 width 与 height")
     if request.ratio:
@@ -333,6 +562,28 @@ def _validate_media_counts(request: GenerationRequest) -> None:
         if maximum == 0:
             raise CapabilityError("该任务类型不支持上传图片素材")
         raise CapabilityError(f"该任务最多上传 {maximum} 张图片")
+
+
+ARK_REFERENCE_VIDEO_DURATION = (2.0, 15.0)
+ARK_REFERENCE_VIDEO_TOTAL_SECONDS = 15.0
+
+
+PER_SECOND_VIDEO_INPUT_PROVIDERS = {ARK_PROVIDER: "方舟", MINIMAX_PROVIDER: "MiniMax"}
+
+
+def _validate_external_provider_media(request: GenerationRequest) -> None:
+    provider = provider_for_model(request.model)
+    label = PER_SECOND_VIDEO_INPUT_PROVIDERS.get(provider)
+    if not label or not request.video_count:
+        return
+    durations = [float(value) for value in request.reference_video_durations]
+    if len(durations) != request.video_count or any(value <= 0 for value in durations):
+        raise CapabilityError(f"无法识别参考视频时长，{label}通道仅支持可解析时长的 mp4 / mov 视频")
+    minimum, maximum = ARK_REFERENCE_VIDEO_DURATION
+    if any(not minimum <= value <= maximum for value in durations):
+        raise CapabilityError(f"{label}通道的每个参考视频时长必须在 2-15 秒之间")
+    if sum(durations) > ARK_REFERENCE_VIDEO_TOTAL_SECONDS:
+        raise CapabilityError(f"{label}通道的参考视频总时长不能超过 15 秒")
 
 
 def _validate_multiframe(request: GenerationRequest) -> GenerationRequest:
@@ -394,9 +645,11 @@ def validate_generation_request_params(request: GenerationRequest) -> Generation
         # Official CLI infers ratio from the input image; never pass --ratio.
         ratio = ""
     else:
-        allowed_ratios = task_ratios(task_type)
+        allowed_ratios = task_ratios(task_type, model)
         if ratio and ratio not in allowed_ratios:
             raise CapabilityError(f"{TASK_TYPE_LABELS[task_type]}不支持画幅 {ratio}")
+        if not ratio and model in RATIO_REQUIRED_MODELS:
+            raise CapabilityError(f"模型 {model} 必须选择画幅比例")
 
     resolution = (request.resolution or "").strip()
     if not resolution:
@@ -413,9 +666,9 @@ def validate_generation_request_params(request: GenerationRequest) -> Generation
 
     generate_num = int(request.generate_num or 1)
     if task_type in {"text2image", "image2image"}:
-        low, high = GENERATE_NUM_RANGE
+        low, high = NOVEL_GENERATE_NUM_RANGE if is_novel_model(model) else GENERATE_NUM_RANGE
         if not low <= generate_num <= high:
-            raise CapabilityError("生成张数必须在 1-10 之间")
+            raise CapabilityError(f"生成张数必须在 {low}-{high} 之间")
     elif generate_num != 1:
         raise CapabilityError("该任务类型不支持一次生成多个结果")
 
@@ -428,6 +681,7 @@ def validate_generation_request_params(request: GenerationRequest) -> Generation
     )
     _validate_custom_size(normalized)
     _validate_media_counts(normalized)
+    _validate_external_provider_media(normalized)
 
     duration = normalized.duration
     if task_type == "multiframe2video":

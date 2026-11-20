@@ -7,12 +7,15 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test": "node --test src/utils/api.test.js src/utils/generationErrors.test.js src/config/creation.test.js src/utils/historyGroups.test.js src/utils/historyDownloads.test.js src/utils/studioContext.test.js src/utils/assetLibrary.test.js",
+    "test": "node --import tsx --test src/utils/*.test.js src/utils/*.test.ts src/config/*.test.js",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:browser": "playwright test",
+    "contract:check": "python scripts/export_creation_contract.py --check"
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.135",
+    "@fontsource-variable/inter": "^5.3.0",
     "ai": "7.0.132",
     "fflate": "0.8.3",
     "lucide-react": "^1.18.0",
@@ -24,14 +27,18 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.65.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
     "eslint": "^10.3.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
+    "fake-indexeddb": "6.2.7",
     "globals": "^17.6.0",
+    "tsx": "4.23.15",
     "typescript": "^5.9.3",
+    "typescript-eslint": "8.72.1",
     "vite": "^8.0.12"
   }
 }

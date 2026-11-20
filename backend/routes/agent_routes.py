@@ -6,19 +6,22 @@ resolving exactly as before. Patchable singletons and constants are referenced
 through their owning modules at call time.
 """
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import secrets
 from pathlib import Path
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, StreamingResponse
 
 try:
-    from .. import agent_service, app_config, runtime_state, video_service
+    from .. import agent_service, app_config, runtime_state, video_service, upload_service, history_service
+    from .. import follow_up_service, run_retries
+    from ..state_store import IdempotencyConflictError, UploadQuotaError
     from ..event_bus import user_topic
     from ..agent_service import persist_uploaded_reference
     from ..app_config import (
@@ -32,16 +35,28 @@ try:
     from ..schemas import (
         AgentCreatePayload,
         AgentRun,
+        AgentRunAutoRetryUpdate,
+        FollowUpCreatePayload,
         AgentUploadResponse,
+        HistoryFolderCreatePayload,
+        HistoryGroupRenamePayload,
+        HistoryDeletePayload,
+        HistoryMovePayload,
         LibraryAsset,
+        LibraryAssetOrderPayload,
         LibraryAssetRenamePayload,
+        normalize_library_category,
         UploadedReference,
         UserRecord,
     )
     from ..security_utils import detect_media_type
+    from ..media_probe import probe_iso_media_duration
     from ..runtime_state import event_bus, uploaded_references
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, app_config, runtime_state, video_service
+    import agent_service, app_config, runtime_state, video_service, upload_service, history_service
+    import follow_up_service
+    import run_retries
+    from state_store import IdempotencyConflictError, UploadQuotaError
     from event_bus import user_topic
     from agent_service import persist_uploaded_reference
     from app_config import (
@@ -55,18 +70,27 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from schemas import (
         AgentCreatePayload,
         AgentRun,
+        AgentRunAutoRetryUpdate,
+        FollowUpCreatePayload,
         AgentUploadResponse,
+        HistoryFolderCreatePayload,
+        HistoryGroupRenamePayload,
+        HistoryDeletePayload,
+        HistoryMovePayload,
         LibraryAsset,
+        LibraryAssetOrderPayload,
         LibraryAssetRenamePayload,
+        normalize_library_category,
         UploadedReference,
         UserRecord,
     )
     from security_utils import detect_media_type
+    from media_probe import probe_iso_media_duration
     from runtime_state import event_bus, uploaded_references
 
 logger = logging.getLogger("dreamina_backend")
 
-router = APIRouter()
+router = APIRouter(route_class=upload_service.MaterialUploadRoute)
 
 
 REFERENCE_MEDIA_TYPES = {
@@ -101,51 +125,15 @@ UPLOAD_QUOTA_HINT = (
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
-def _owned_references(user_id: str) -> List[UploadedReference]:
-    return [
-        reference
-        for reference in uploaded_references.values()
-        if reference.userId == user_id
-    ]
-
-
-def _total_bytes(references: List[UploadedReference]) -> int:
-    return sum(
-        Path(reference.path).stat().st_size
-        for reference in references
-        if Path(reference.path).is_file()
-    )
-
-
-def _check_upload_quota(user_id: str, *, in_library: bool) -> int:
-    """Raise when the user is out of room; returns bytes already stored.
-
-    Library assets have their own count cap and never use up the reference
-    count cap. Both kinds share the per-user byte cap.
-    """
-    def count_of_kind(references: List[UploadedReference]) -> int:
-        return sum(1 for item in references if item.inLibrary == in_library)
-
-    count_limit = app_config.MAX_LIBRARY_ASSETS_PER_USER if in_library else MAX_UPLOADS_PER_USER
-    owned = _owned_references(user_id)
-    if count_of_kind(owned) >= count_limit or _total_bytes(owned) >= MAX_UPLOAD_TOTAL_BYTES_PER_USER:
-        # Quota exhausted: reclaim orphaned materials no task references, then
-        # re-check before rejecting the upload.
-        agent_service.cleanup_orphaned_references(user_id=user_id)
-        owned = _owned_references(user_id)
-    if count_of_kind(owned) >= count_limit:
-        if in_library:
-            detail = f"资产库最多保存 {count_limit} 张图片，请删除不再需要的图片后重试。"
-        else:
-            detail = f"参考素材数量已达账号上限（最多 {count_limit} 个）。{UPLOAD_QUOTA_HINT}"
-        raise HTTPException(status_code=429, detail=detail)
-    current_total = _total_bytes(owned)
-    if current_total >= MAX_UPLOAD_TOTAL_BYTES_PER_USER:
-        raise HTTPException(
-            status_code=429,
-            detail=f"参考素材存储空间已达账号上限。{UPLOAD_QUOTA_HINT}",
-        )
-    return current_total
+@router.get("/agent/upload-policy")
+def get_upload_policy(current_user: UserRecord = Depends(get_current_user)):
+    return {
+        "maxFileBytes": {"image": MAX_UPLOAD_BYTES, "video": MAX_VIDEO_UPLOAD_BYTES, "audio": MAX_AUDIO_UPLOAD_BYTES},
+        "maxTotalBytes": MAX_UPLOAD_TOTAL_BYTES_PER_USER,
+        "maxReferences": MAX_UPLOADS_PER_USER,
+        "maxLibraryAssets": app_config.MAX_LIBRARY_ASSETS_PER_USER,
+        "maxLibraryBytes": app_config.MAX_LIBRARY_BYTES_PER_USER,
+    }
 
 
 async def _store_upload(
@@ -153,72 +141,113 @@ async def _store_upload(
     current_user: UserRecord,
     *,
     in_library: bool = False,
+    library_category: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
 ) -> UploadedReference:
-    current_total = _check_upload_quota(current_user.id, in_library=in_library)
-
-    max_media_bytes = max(MAX_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES, MAX_AUDIO_UPLOAD_BYTES)
-    content = await upload.read(max_media_bytes + 1)
-    await upload.close()
-    if not content:
-        raise HTTPException(status_code=400, detail="参考素材为空")
-    detected_type = detect_media_type(content)
-    spec = REFERENCE_MEDIA_TYPES.get(detected_type or "")
-    if in_library and (not spec or spec["kind"] != "image"):
-        raise HTTPException(status_code=400, detail="资产库只支持 JPG、PNG、WebP 图片")
-    if not spec:
-        raise HTTPException(
-            status_code=400,
-            detail="参考素材必须是有效的图片（JPG/PNG/WebP）、视频（MP4/MOV/WebM）或音频（MP3/M4A/WAV/OGG/FLAC）文件",
-        )
-    media_kind = spec["kind"]
-    kind_label = REFERENCE_KIND_LABELS[media_kind]
-    if len(content) > reference_upload_byte_limit(media_kind):
-        raise HTTPException(status_code=413, detail=f"单个参考{kind_label}超过大小限制")
-    declared_type = (upload.content_type or "").split(";", 1)[0].strip().lower()
-    normalized_declared_type = {
-        "image/jpg": "image/jpeg",
-        "image/pjpeg": "image/jpeg",
-        "image/x-png": "image/png",
-    }.get(declared_type, declared_type)
-    if normalized_declared_type != detected_type:
-        logger.info(
-            "Normalized reference upload content type from %s to %s.",
-            declared_type or "unspecified",
-            detected_type,
-        )
-    if current_total + len(content) > MAX_UPLOAD_TOTAL_BYTES_PER_USER:
-        raise HTTPException(status_code=429, detail="参考素材存储空间已达到账号上限")
-
-    extension = spec["extension"]
-    image_id = f"ref-{secrets.token_hex(12)}"
-    user_dir = app_config.UPLOADS_DIR / current_user.id
-    user_dir.mkdir(parents=True, exist_ok=True)
-    file_path = user_dir / f"{image_id}{extension}"
-    file_path.write_bytes(content)
-    safe_name = CONTROL_CHARS.sub("", Path(upload.filename or f"reference{extension}").name)[:255]
-    if Path(safe_name).suffix.lower() not in spec["suffixes"]:
-        safe_stem = Path(safe_name).stem.strip()[: 255 - len(extension)] or "reference"
-        safe_name = f"{safe_stem}{extension}"
-    reference = UploadedReference(
-        id=image_id,
-        userId=current_user.id,
-        name=safe_name or f"reference{extension}",
-        path=str(file_path),
-        mediaType=media_kind,
-        inLibrary=in_library,
-    )
-    uploaded_references[image_id] = reference
-    persist_uploaded_reference(reference)
-    return reference
+    staging = []
+    def create_staging():
+        staging.extend(upload_service.create_staging_file())
+    try:
+        key = (idempotency_key or "").strip() or None
+        if key and (len(key) > 128 or CONTROL_CHARS.search(key)):
+            raise HTTPException(status_code=400, detail="上传重试标识无效")
+        # Only the header is needed for signature detection. All remaining reads are bounded.
+        header = b''
+        while len(header) < 64:
+            part = await upload.read(64 - len(header))
+            if not part:
+                break
+            header += part
+        if not header:
+            raise HTTPException(status_code=400, detail="参考素材为空")
+        spec = REFERENCE_MEDIA_TYPES.get(detect_media_type(header) or "")
+        if in_library and (not spec or spec["kind"] != "image"):
+            raise HTTPException(status_code=400, detail="资产库只支持 JPG、PNG、WebP 图片")
+        if not spec:
+            raise HTTPException(status_code=400, detail="参考素材必须是有效的图片（JPG/PNG/WebP）、视频（MP4/MOV/WebM）或音频（MP3/M4A/WAV/OGG/FLAC）文件")
+        media_kind = spec["kind"]
+        limit = reference_upload_byte_limit(media_kind)
+        digest = hashlib.sha256()
+        size = 0
+        await upload_service.disk_operation(create_staging)
+        staged_path, file = staging
+        chunk = header
+        while chunk:
+            size += len(chunk)
+            if size > limit:
+                raise HTTPException(status_code=413, detail=f"单个参考{REFERENCE_KIND_LABELS[media_kind]}超过大小限制（{limit / 1048576:g} MiB）")
+            digest.update(chunk)
+            await upload_service.disk_operation(file.write, chunk)
+            chunk = await upload.read(min(upload_service.CHUNK_BYTES, limit - size + 1))
+        await upload_service.disk_operation(file.close)
+        extension = spec["extension"]
+        image_id = f"ref-{secrets.token_hex(12)}"
+        safe_name = CONTROL_CHARS.sub("", Path(upload.filename or f"reference{extension}").name)[:255]
+        if Path(safe_name).suffix.lower() not in spec["suffixes"]:
+            safe_stem = Path(safe_name).stem.strip()[:255 - len(extension)] or "reference"
+            safe_name = f"{safe_stem}{extension}"
+        duration_seconds = None
+        if media_kind == "video":
+            duration_seconds = await upload_service.disk_operation(probe_iso_media_duration, staged_path)
+        payload = {
+            "id": image_id, "userId": current_user.id, "name": safe_name,
+            "path": str(app_config.UPLOADS_DIR / current_user.id / f"{image_id}{extension}"),
+            "mediaType": media_kind, "inLibrary": in_library, "sizeBytes": size,
+            "contentSha256": digest.hexdigest(), "uploadKey": key,
+            "uploadScope": "library" if in_library else "reference",
+            "durationSeconds": duration_seconds,
+        }
+        if in_library:
+            payload["libraryCategory"] = normalize_library_category(library_category)
+        store = app_config.get_state_store()
+        def accept_sync():
+            record = store.accept_uploaded_reference(
+                payload, staged_path=staged_path,
+                count_limit=app_config.MAX_LIBRARY_ASSETS_PER_USER if in_library else MAX_UPLOADS_PER_USER,
+                total_limit=MAX_UPLOAD_TOTAL_BYTES_PER_USER,
+                library_bytes_limit=app_config.MAX_LIBRARY_BYTES_PER_USER,
+            )
+            reference = UploadedReference(**record)
+            uploaded_references[reference.id] = reference
+            return reference
+        async def accept():
+            return await upload_service.disk_operation(accept_sync)
+        try:
+            try:
+                reference = await accept()
+            except UploadQuotaError:
+                await upload_service.disk_operation(agent_service.cleanup_orphaned_references, user_id=current_user.id)
+                reference = await accept()
+        except UploadQuotaError as exc:
+            raise HTTPException(status_code=429, detail=f"{exc}。{UPLOAD_QUOTA_HINT}") from exc
+        except IdempotencyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return reference
+    finally:
+        try:
+            await upload.close()
+        finally:
+            if staging:
+                path, file = staging
+                try:
+                    await upload_service.disk_operation(file.close)
+                finally:
+                    await upload_service.disk_operation(upload_service.release_staging_file, path)
 
 
 @router.post("/agent/uploads", response_model=AgentUploadResponse)
 async def upload_agent_reference(
     image: UploadFile = File(...),
     current_user: UserRecord = Depends(get_current_user),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
 ):
-    reference = await _store_upload(image, current_user)
-    return AgentUploadResponse(id=reference.id, name=reference.name, mediaType=reference.mediaType)
+    reference = await _store_upload(image, current_user, idempotency_key=idempotency_key)
+    return AgentUploadResponse(
+        id=reference.id,
+        name=reference.name,
+        mediaType=reference.mediaType,
+        durationSeconds=reference.durationSeconds,
+    )
 
 
 # ---------- asset library ----------
@@ -234,7 +263,15 @@ def _library_asset(record: dict) -> LibraryAsset:
         mediaType=record.get("mediaType") or "image",
         size=path.stat().st_size if path.is_file() else 0,
         createdAt=float(record.get("createdAt") or 0.0),
+        category=normalize_library_category(record.get("libraryCategory")),
     )
+
+
+def _library_sort_key(record: dict):
+    # Assets never placed by the user (new uploads and assets saved before
+    # ordering existed) come first; the stable sort keeps them newest first.
+    order = record.get("libraryOrder")
+    return (0, 0) if not isinstance(order, int) else (1, order)
 
 
 def _owned_library_reference(asset_id: str, user_id: str) -> UploadedReference:
@@ -246,21 +283,53 @@ def _owned_library_reference(asset_id: str, user_id: str) -> UploadedReference:
 
 @router.get("/agent/assets", response_model=List[LibraryAsset])
 def list_library_assets(current_user: UserRecord = Depends(get_current_user)):
+    # Newest first from the store, then by the user's saved order.
     records = app_config.get_state_store().list_uploaded_references(user_id=current_user.id)
-    return [
-        _library_asset(record)
-        for record in records
-        if record.get("inLibrary") and record["id"] in uploaded_references
-    ]
+    records = [record for record in records if record.get("inLibrary") and record["id"] in uploaded_references]
+    return [_library_asset(record) for record in sorted(records, key=_library_sort_key)]
 
 
 @router.post("/agent/assets", response_model=LibraryAsset)
 async def upload_library_asset(
     image: UploadFile = File(...),
+    category: Optional[str] = Form(default=None),
+    current_user: UserRecord = Depends(get_current_user),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+):
+    if category is not None and normalize_library_category(category) != category:
+        raise HTTPException(status_code=400, detail="资产分类只能是角色或场景")
+    reference = await _store_upload(
+        image, current_user, in_library=True, library_category=category, idempotency_key=idempotency_key,
+    )
+    return _library_asset(app_config.get_state_store().get_uploaded_reference(reference.id))
+
+
+@router.put("/agent/assets/order", response_model=List[LibraryAsset])
+def reorder_library_assets(
+    payload: LibraryAssetOrderPayload,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    reference = await _store_upload(image, current_user, in_library=True)
-    return _library_asset(app_config.get_state_store().get_uploaded_reference(reference.id))
+    """Save the order of one category. Listed assets from the other category
+    are moved into this one; assets left out keep their saved position."""
+    references = [_owned_library_reference(asset_id, current_user.id) for asset_id in dict.fromkeys(payload.ids)]
+    _save_library_order(references, payload.category)
+    return list_library_assets(current_user)
+
+
+def _save_library_order(references: List[UploadedReference], category: str, changes: Optional[dict] = None) -> None:
+    """Put `references` into `category` at positions 0..n-1 in one transaction."""
+    updated = [
+        reference.model_copy(update={
+            **(changes or {}).get(reference.id, {}), "libraryCategory": category, "libraryOrder": index,
+        })
+        for index, reference in enumerate(references)
+    ]
+    store = app_config.get_state_store()
+    with store.transaction() as connection:
+        for reference in updated:
+            store.upsert_uploaded_reference(jsonable_encoder(reference), connection=connection)
+    for reference in updated:
+        uploaded_references[reference.id] = reference
 
 
 @router.patch("/agent/assets/{asset_id}", response_model=LibraryAsset)
@@ -270,10 +339,25 @@ def rename_library_asset(
     current_user: UserRecord = Depends(get_current_user),
 ):
     reference = _owned_library_reference(asset_id, current_user.id)
-    name = CONTROL_CHARS.sub("", payload.name).strip()[:80]
-    if not name:
-        raise HTTPException(status_code=400, detail="名称不能为空")
-    updated = reference.model_copy(update={"name": name})
+    changes = {}
+    if payload.name is not None:
+        name = CONTROL_CHARS.sub("", payload.name).strip()[:80]
+        if not name:
+            raise HTTPException(status_code=400, detail="名称不能为空")
+        changes["name"] = name
+    if payload.category is not None and payload.category != normalize_library_category(reference.libraryCategory):
+        # A moved asset goes to the top of its new category; the rest of that
+        # category keeps the order it is shown in.
+        others = [
+            uploaded_references[record["id"]]
+            for record in app_config.get_state_store().list_uploaded_references(user_id=current_user.id)
+            if record.get("inLibrary") and record["id"] in uploaded_references
+            and normalize_library_category(record.get("libraryCategory")) == payload.category
+        ]
+        others.sort(key=lambda item: _library_sort_key({"libraryOrder": item.libraryOrder}))
+        _save_library_order([reference, *others], payload.category, {asset_id: changes})
+        return _library_asset(app_config.get_state_store().get_uploaded_reference(asset_id))
+    updated = reference.model_copy(update=changes)
     uploaded_references[asset_id] = updated
     persist_uploaded_reference(updated)
     return _library_asset(app_config.get_state_store().get_uploaded_reference(asset_id))
@@ -301,6 +385,7 @@ def delete_library_asset(
 
 
 @router.get("/agent/uploads/{image_id}")
+@router.head("/agent/uploads/{image_id}")
 def get_agent_reference(
     image_id: str,
     current_user: UserRecord = Depends(get_current_user),
@@ -357,13 +442,87 @@ async def create_agent_run(
     return await video_service.create_run(payload, current_user, idempotency_key)
 
 
+@router.get("/agent/runs/{run_id}/follow-ups/quote")
+def quote_agent_run_follow_up(
+    run_id: str,
+    kind: str = Query(max_length=16),
+    resolution: str = Query(default="", max_length=16),
+    mode: str = Query(default="", max_length=16),
+    current_user: UserRecord = Depends(get_current_user),
+):
+    """Price of turning a sample into its final video, or of a video upscale."""
+    source, _ = follow_up_service._source_run_and_shot(run_id, current_user)
+    return follow_up_service.quote_follow_up(source, kind, resolution=resolution, mode=mode)
+
+
+@router.post("/agent/runs/{run_id}/follow-ups", response_model=AgentRun)
+async def create_agent_run_follow_up(
+    run_id: str,
+    payload: FollowUpCreatePayload,
+    current_user: UserRecord = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+):
+    """Create a 样片转正片 / 视频超分 run from a finished video."""
+    return await follow_up_service.create_follow_up_run(
+        run_id,
+        payload.kind,
+        current_user,
+        resolution=payload.resolution,
+        mode=payload.mode,
+        idempotency_key=idempotency_key,
+    )
+
+
 @router.get("/agent/runs", response_model=List[AgentRun])
 def get_my_agent_runs(
     limit: int = 50,
     current_user: UserRecord = Depends(get_current_user),
+    active: bool = False,
 ):
-    return video_service.list_runs(current_user, limit)
+    return video_service.list_runs(current_user, limit, active_only=active)
 
+
+
+@router.get('/agent/history')
+def get_history_page(current_user: UserRecord = Depends(get_current_user), limit: int = Query(12, ge=1, le=50),
+                     cursor: Optional[str] = None, category: str = 'all', q: str = Query('', max_length=200)):
+    return history_service.list_history(current_user, limit=limit, cursor=cursor, category=category, query=q)
+
+
+@router.get('/agent/history/group')
+def get_history_group(key: str, current_user: UserRecord = Depends(get_current_user),
+                      limit: int = Query(48, ge=1, le=200), offset: int = Query(0, ge=0)):
+    return history_service.get_group(current_user, key, limit=limit, offset=offset)
+
+
+@router.patch('/agent/history/group')
+def rename_history_group(payload: HistoryGroupRenamePayload, current_user: UserRecord = Depends(get_current_user)):
+    return history_service.rename_group(current_user, payload.key, payload.name)
+
+
+@router.post('/agent/history/move')
+def move_history_runs(payload: HistoryMovePayload, current_user: UserRecord = Depends(get_current_user)):
+    return history_service.move_runs(current_user, payload.runIds, payload.folderKey)
+
+
+@router.post('/agent/history/delete')
+async def delete_history_runs(payload: HistoryDeletePayload, current_user: UserRecord = Depends(get_current_user)):
+    return await history_service.delete_group_runs(current_user, payload.groupKey, payload.runIds)
+
+
+@router.get('/agent/folders')
+def get_output_folders(current_user: UserRecord = Depends(get_current_user)):
+    return history_service.list_folders(current_user)
+
+
+@router.post('/agent/folders', status_code=201)
+def create_output_folder(payload: HistoryFolderCreatePayload, current_user: UserRecord = Depends(get_current_user)):
+    return history_service.create_folder(current_user, payload.name)
+
+
+@router.delete('/agent/folders')
+def delete_output_folder(key: str = Query(max_length=80), current_user: UserRecord = Depends(get_current_user)):
+    return history_service.delete_folder(current_user, key)
 
 
 @router.post("/agent/runs/{run_id}/cancel", response_model=AgentRun)
@@ -385,8 +544,18 @@ def delete_agent_run_record(
 
 
 @router.get("/agent/runs/{run_id}", response_model=AgentRun)
-def get_agent_run(run_id: str, current_user: UserRecord = Depends(get_current_user)):
+def get_agent_run(run_id: str, current_user: UserRecord = Depends(get_current_user), follow_retry: bool = False):
+    if follow_retry:
+        return run_retries.get_run(run_id, current_user)
     return video_service.get_run(run_id, current_user)
+
+
+@router.patch("/agent/runs/{run_id}/auto-retry", response_model=AgentRun)
+def set_agent_run_auto_retry(
+    run_id: str, payload: AgentRunAutoRetryUpdate, current_user: UserRecord = Depends(get_current_user),
+):
+    return run_retries.set_enabled(run_id, current_user, payload.enabled)
+
 
 @router.get("/agent/events")
 async def stream_agent_events(

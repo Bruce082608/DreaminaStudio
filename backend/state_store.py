@@ -2,15 +2,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
+try:
+    from .performance import observe
+except ImportError:  # pragma: no cover
+    from performance import observe
 
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
+PLAN_RUN_KEY = re.compile(r'^studio-plan:([A-Za-z0-9_-]+):(\d+)(?::r(\d+))?$')
+HISTORY_FOLDER_KEY = re.compile(r'^folder:[A-Za-z0-9_-]{1,64}$')
+UNFILED_FOLDER_KEY = 'folder:unfiled'
 
 
 class StateStoreError(RuntimeError):
@@ -26,6 +34,14 @@ class IdempotencyConflictError(StateStoreError):
 
 
 class InsufficientBalanceError(StateStoreError):
+    pass
+
+
+class UserUpdateConflictError(StateStoreError):
+    pass
+
+
+class UploadQuotaError(StateStoreError):
     pass
 
 
@@ -100,7 +116,12 @@ class StateStore:
     @contextmanager
     def transaction(self, *, immediate: bool = True) -> Iterator[sqlite3.Connection]:
         with self.connection() as connection:
-            connection.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            started = time.perf_counter()
+            try:
+                connection.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            finally:
+                observe('sqlite_write_lock' if immediate else 'sqlite_read_begin', time.perf_counter() - started)
+            started = time.perf_counter()
             try:
                 yield connection
             except BaseException:
@@ -108,6 +129,8 @@ class StateStore:
                 raise
             else:
                 connection.commit()
+            finally:
+                observe('sqlite_write_transaction' if immediate else 'sqlite_read_transaction', time.perf_counter() - started)
 
     @contextmanager
     def _write_scope(
@@ -198,6 +221,18 @@ class StateStore:
                     ON agent_runs(user_id, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS ix_agent_runs_user_created
                     ON agent_runs(user_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS agent_run_auto_retries (
+                    root_run_id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL UNIQUE REFERENCES agent_runs(id) ON DELETE CASCADE,
+                    enabled INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    max_credit_cost INTEGER,
+                    retry_after REAL NOT NULL DEFAULT 0,
+                    error TEXT
+                );
+                CREATE INDEX IF NOT EXISTS ix_agent_run_auto_retries_ready
+                    ON agent_run_auto_retries(retry_after) WHERE enabled = 1;
 
                 CREATE TABLE IF NOT EXISTS shots (
                     id TEXT PRIMARY KEY,
@@ -370,19 +405,188 @@ class StateStore:
                 CREATE INDEX IF NOT EXISTS ix_studio_agent_actions_status
                     ON studio_agent_actions(status, kind);
 
+                CREATE TABLE IF NOT EXISTS studio_inspiration_reports (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    reference_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    stage TEXT NOT NULL DEFAULT '',
+                    payload TEXT NOT NULL,
+                    result TEXT,
+                    error TEXT NOT NULL DEFAULT '',
+                    lease_until REAL NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS ix_inspiration_user_created
+                    ON studio_inspiration_reports(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS ix_inspiration_queue
+                    ON studio_inspiration_reports(status, lease_until, created_at);
+                CREATE INDEX IF NOT EXISTS ix_inspiration_active_reference
+                    ON studio_inspiration_reports(reference_id) WHERE status IN ('queued', 'running');
+
                 CREATE TABLE IF NOT EXISTS schema_metadata (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
                     updated_at REAL NOT NULL
                 );
 
-                PRAGMA user_version = 9;
+                -- Recent sign-ins shown in the personal centre (newest kept per user).
+                CREATE TABLE IF NOT EXISTS user_login_events (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    method TEXT NOT NULL,
+                    ip TEXT NOT NULL,
+                    user_agent TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_user_login_events_user_created
+                    ON user_login_events(user_id, created_at DESC);
+
                 """
             )
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_agent_conversations)")}
             if "reasoning_effort" not in columns:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'high'")
             self._mark_legacy_users_email_verified(connection)
+        self._migrate_upload_metadata()
+        self._migrate_history_index()
+        with self.transaction() as connection:
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_inspiration_reports)")}
+            if "stage" not in columns:
+                connection.execute("ALTER TABLE studio_inspiration_reports ADD COLUMN stage TEXT NOT NULL DEFAULT ''")
+            connection.execute('''CREATE TABLE IF NOT EXISTS studio_conversation_views (
+                conversation_id TEXT PRIMARY KEY REFERENCES studio_agent_conversations(id) ON DELETE CASCADE,
+                source_updated_at REAL NOT NULL, message_count INTEGER NOT NULL, context_usage TEXT NOT NULL
+            )''')
+            connection.execute('''CREATE TABLE IF NOT EXISTS studio_conversation_ui_messages (
+                conversation_id TEXT NOT NULL REFERENCES studio_agent_conversations(id) ON DELETE CASCADE,
+                sequence INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(conversation_id,sequence)
+            )''')
+            if connection.execute('PRAGMA user_version').fetchone()[0] < 12:
+                connection.execute('PRAGMA user_version=12')
+        with self.transaction() as connection:
+            # Jobs handed to external pull-based workers (home-PC ComfyUI).
+            connection.execute('''CREATE TABLE IF NOT EXISTS worker_jobs (
+                id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                scene_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                template TEXT NOT NULL,
+                status TEXT NOT NULL,
+                worker_id TEXT,
+                progress INTEGER NOT NULL DEFAULT 0,
+                stage TEXT,
+                params TEXT NOT NULL,
+                inputs TEXT NOT NULL,
+                result_path TEXT,
+                error TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                claimed_at REAL,
+                progress_at REAL
+            )''')
+            connection.execute(
+                'CREATE INDEX IF NOT EXISTS ix_worker_jobs_provider_status ON worker_jobs(provider, status, created_at)'
+            )
+            connection.execute('CREATE INDEX IF NOT EXISTS ix_worker_jobs_scene ON worker_jobs(run_id, scene_id)')
+            if connection.execute('PRAGMA user_version').fetchone()[0] < 13:
+                connection.execute('PRAGMA user_version=13')
+
+    def _migrate_history_index(self) -> None:
+        with self.transaction() as connection:
+            # Names for history groups: output folders the user created
+            # (``folder:<id>``) and renamed AI 导演 groups.
+            connection.execute('''CREATE TABLE IF NOT EXISTS history_folders (
+                user_id TEXT NOT NULL, group_key TEXT NOT NULL, name TEXT NOT NULL,
+                created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                PRIMARY KEY (user_id, group_key)
+            )''')
+            index_existed = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_run_history'"
+            ).fetchone() is not None
+            connection.execute('''CREATE TABLE IF NOT EXISTS agent_run_history (
+                run_id TEXT PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE,
+                user_id TEXT NOT NULL, group_key TEXT NOT NULL, action_id TEXT,
+                shot_index INTEGER NOT NULL DEFAULT 0, attempt INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL, status TEXT NOT NULL, idea TEXT NOT NULL,
+                media_type TEXT NOT NULL DEFAULT 'video', retry_root_id TEXT
+            )''')
+            connection.execute('CREATE INDEX IF NOT EXISTS ix_history_user_group ON agent_run_history(user_id, group_key, created_at DESC, run_id DESC)')
+            connection.execute('CREATE INDEX IF NOT EXISTS ix_history_user_created ON agent_run_history(user_id, created_at DESC, run_id DESC)')
+            columns = {row['name'] for row in connection.execute('PRAGMA table_info(agent_run_history)')}
+            if 'media_type' not in columns:
+                connection.execute("ALTER TABLE agent_run_history ADD COLUMN media_type TEXT NOT NULL DEFAULT 'video'")
+                connection.execute("DELETE FROM schema_metadata WHERE key='history-index-v2'")
+            if 'retry_root_id' not in columns:
+                connection.execute("ALTER TABLE agent_run_history ADD COLUMN retry_root_id TEXT")
+            # v2: runs made directly in the workspace are grouped by output folder.
+            if not index_existed or connection.execute("SELECT 1 FROM schema_metadata WHERE key='history-index-v2'").fetchone() is None:
+                connection.execute('DELETE FROM agent_run_history')
+                cursor = connection.execute('SELECT * FROM agent_runs')
+                while True:
+                    batch = cursor.fetchmany(500)
+                    if not batch:
+                        break
+                    for row in batch:
+                        self._index_history_run(connection, self._decode_agent_run(row))
+                connection.execute("INSERT OR REPLACE INTO schema_metadata(key,value,updated_at) VALUES('history-index-v2','true',?)", (time.time(),))
+            elif 'retry_root_id' not in columns:
+                connection.execute("""UPDATE agent_run_history SET retry_root_id = (
+                    SELECT json_extract(payload, '$.autoRetryRootId') FROM agent_runs
+                    WHERE agent_runs.id = agent_run_history.run_id
+                ) WHERE action_id IS NULL""")
+            if connection.execute('PRAGMA user_version').fetchone()[0] < 11:
+                connection.execute('PRAGMA user_version = 11')
+
+    @staticmethod
+    def _index_history_run(connection, payload) -> None:
+        if payload.get('creationMode', 'single') != 'single':
+            connection.execute('DELETE FROM agent_run_history WHERE run_id=?', (payload['id'],))
+            return
+        match = PLAN_RUN_KEY.fullmatch(payload.get('idempotencyKey') or '')
+        action_id, shot_index, attempt = (match[1], int(match[2]), int(match[3] or 0)) if match else (None, 0, 0)
+        # Direct runs live in the output folder chosen at submission.
+        folder_key = payload.get('folderKey') or ''
+        group_key = folder_key if HISTORY_FOLDER_KEY.fullmatch(folder_key) else UNFILED_FOLDER_KEY
+        if action_id:
+            action = connection.execute('SELECT conversation_id FROM studio_agent_actions WHERE id=? AND user_id=?', (action_id, payload['userId'])).fetchone()
+            group_key = 'conversation:' + action['conversation_id'] if action else 'plan:' + action_id
+        connection.execute('''INSERT INTO agent_run_history(
+            run_id,user_id,group_key,action_id,shot_index,attempt,created_at,status,idea,media_type,retry_root_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET
+            group_key=excluded.group_key,action_id=excluded.action_id,shot_index=excluded.shot_index,
+            attempt=excluded.attempt,status=excluded.status,idea=excluded.idea,media_type=excluded.media_type,
+            retry_root_id=excluded.retry_root_id''',
+            (payload['id'], payload['userId'], group_key, action_id, shot_index, attempt,
+             payload['createdAt'], payload['status'], payload.get('idea') or '',
+             payload.get('mediaType') or ('image' if 'image' in (payload.get('taskType') or '') and 'video' not in payload.get('taskType', '') else 'video'),
+             payload.get('autoRetryRootId') if not action_id else None))
+
+    def _migrate_upload_metadata(self) -> None:
+        with self.transaction() as connection:
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(uploaded_references)")}
+            for name, spec in {
+                "size_bytes": "INTEGER NOT NULL DEFAULT 0",
+                "content_sha256": "TEXT", "upload_key": "TEXT", "upload_scope": "TEXT",
+            }.items():
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE uploaded_references ADD COLUMN {name} {spec}")
+            marker = connection.execute("SELECT value FROM schema_metadata WHERE key = 'upload-size-backfill-v1'").fetchone()
+            if marker is None:
+                for row in connection.execute("SELECT id, path, payload FROM uploaded_references").fetchall():
+                    path = Path(row["path"])
+                    size = path.stat().st_size if path.is_file() else 0
+                    payload = _json_load(row["payload"])
+                    payload["sizeBytes"] = size
+                    connection.execute("UPDATE uploaded_references SET size_bytes = ?, payload = ? WHERE id = ?",
+                                       (size, _json_dump(payload), row["id"]))
+                connection.execute("INSERT INTO schema_metadata(key,value,updated_at) VALUES('upload-size-backfill-v1','true',?)", (time.time(),))
+            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_upload_idempotency ON uploaded_references(user_id, upload_scope, upload_key) WHERE upload_key IS NOT NULL")
+            if connection.execute("PRAGMA user_version").fetchone()[0] < 10:
+                connection.execute("PRAGMA user_version = 10")
 
     @staticmethod
     def _mark_legacy_users_email_verified(connection: sqlite3.Connection) -> None:
@@ -536,6 +740,162 @@ class StateStore:
             return self._get_user_from_connection(connection, user_id=user_id, email=email)
         with self.connection() as owned_connection:
             return self._get_user_from_connection(owned_connection, user_id=user_id, email=email)
+
+    def update_user_metadata(
+        self, user_id: str, *, changes: Optional[Mapping[str, Any]] = None,
+        increments: Sequence[str] = (), expected_password_hash: Optional[str] = None,
+        require_active: bool = False,
+    ) -> Dict[str, Any]:
+        """Patch non-financial fields against the latest row under one write lock."""
+        changes = dict(changes or {})
+        allowed = {"name", "passwordHash", "lastLoginAt", "avatarUrl", "avatarUpdatedAt", "settings"}
+        if set(changes) - allowed or set(increments) - {"loginCount", "tokenVersion"}:
+            raise ValueError("User metadata updates cannot modify protected fields")
+        with self.transaction() as connection:
+            user = self._get_user_from_connection(connection, user_id=user_id)
+            if require_active and user.get("status") != "active":
+                raise UserUpdateConflictError("账号状态已变更，请重新登录")
+            if expected_password_hash is not None and user.get("passwordHash") != expected_password_hash:
+                raise UserUpdateConflictError("密码已被其他请求更新，请重新验证后重试")
+            user.update(changes)
+            for field in set(increments):
+                user[field] = int(user.get(field) or 0) + 1
+            user["updatedAt"] = time.time()
+            connection.execute(
+                "UPDATE users SET payload = ?, updated_at = ? WHERE id = ?",
+                (_json_dump(user), user["updatedAt"], user_id),
+            )
+            return self._get_user_from_connection(connection, user_id=user_id)
+
+    def record_login_event(
+        self, user_id: str, *, method: str, ip: str, user_agent: str, keep: int = 30,
+    ) -> Dict[str, Any]:
+        """Store one sign-in and keep only the newest ``keep`` for the user."""
+        event = {
+            "id": f"login-{uuid.uuid4().hex}", "userId": user_id, "method": method[:16],
+            "ip": ip[:64], "userAgent": user_agent[:300], "createdAt": time.time(),
+        }
+        with self.transaction() as connection:
+            connection.execute(
+                "INSERT INTO user_login_events(id, user_id, method, ip, user_agent, created_at) VALUES (?,?,?,?,?,?)",
+                (event["id"], user_id, event["method"], event["ip"], event["userAgent"], event["createdAt"]),
+            )
+            connection.execute(
+                """DELETE FROM user_login_events WHERE user_id = ? AND id NOT IN (
+                       SELECT id FROM user_login_events WHERE user_id = ? ORDER BY created_at DESC LIMIT ?)""",
+                (user_id, user_id, keep),
+            )
+        return event
+
+    def list_login_events(self, user_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+        with self.connection() as connection:
+            return [
+                {"id": row["id"], "method": row["method"], "ip": row["ip"],
+                 "userAgent": row["user_agent"], "createdAt": row["created_at"]}
+                for row in connection.execute(
+                    "SELECT * FROM user_login_events WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (user_id, limit),
+                )
+            ]
+
+    def get_creation_usage(self, user_id: str, since: float) -> Dict[str, Dict[str, int]]:
+        """Finished outputs and net credits spent, all time and since ``since``.
+
+        Videos count finished runs; images count delivered pictures (a run can
+        return several). Credits are generation debits minus their refunds.
+        """
+        usage = {"month": {"videos": 0, "images": 0, "creditsSpent": 0},
+                 "total": {"videos": 0, "images": 0, "creditsSpent": 0}}
+        with self.connection() as connection:
+            rows = connection.execute(
+                """SELECT created_at,
+                          COALESCE(json_extract(payload, '$.mediaType'), 'video') AS media,
+                          COALESCE(json_array_length(json_extract(payload, '$.scenes[0].mediaUrls')), 0) AS outputs
+                   FROM agent_runs WHERE user_id = ? AND status = 'completed'""",
+                (user_id,),
+            )
+            for row in rows:
+                key, amount = ("images", max(int(row["outputs"]), 1)) if row["media"] == "image" else ("videos", 1)
+                usage["total"][key] += amount
+                if row["created_at"] >= since:
+                    usage["month"][key] += amount
+            spent = connection.execute(
+                """SELECT COALESCE(SUM(amount), 0) AS total,
+                          COALESCE(SUM(CASE WHEN created_at >= ? THEN amount ELSE 0 END), 0) AS month
+                   FROM credit_transactions WHERE user_id = ? AND type IN ('debit', 'refund')""",
+                (since, user_id),
+            ).fetchone()
+        usage["total"]["creditsSpent"] = max(0, -int(spent["total"]))
+        usage["month"]["creditsSpent"] = max(0, -int(spent["month"]))
+        return usage
+
+    def get_upload_usage(self, user_id: str) -> Dict[str, int]:
+        with self.connection() as connection:
+            row = connection.execute(
+                """SELECT
+                       COALESCE(SUM(CASE WHEN COALESCE(json_extract(payload, '$.inLibrary'),0) = 1 THEN size_bytes END), 0) AS library_bytes,
+                       COALESCE(SUM(CASE WHEN COALESCE(json_extract(payload, '$.inLibrary'),0) = 1 THEN 1 ELSE 0 END), 0) AS library_count,
+                       COALESCE(SUM(size_bytes), 0) AS total_bytes
+                   FROM uploaded_references WHERE user_id = ?""",
+                (user_id,),
+            ).fetchone()
+        return {"libraryBytes": int(row["library_bytes"]), "libraryCount": int(row["library_count"]),
+                "totalBytes": int(row["total_bytes"])}
+
+    def update_user_role(
+        self,
+        user_id: str,
+        role: str,
+        *,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        """Atomically update a user's role column and JSON payload without touching balances."""
+        normalized_role = str(role or "").strip()
+        if normalized_role not in {"user", "admin", "super_admin"}:
+            raise ValueError(f"Unsupported user role: {role}")
+        with self._write_scope(connection) as active_connection:
+            user = self._get_user_from_connection(active_connection, user_id=user_id)
+            updated_at = time.time()
+            user["role"] = normalized_role
+            user["updatedAt"] = updated_at
+            active_connection.execute(
+                "UPDATE users SET role = ?, payload = ?, updated_at = ? WHERE id = ?",
+                (normalized_role, _json_dump(user), updated_at, user_id),
+            )
+            return self._get_user_from_connection(active_connection, user_id=user_id)
+
+    def ensure_sole_super_admin(self, email: str) -> Optional[Dict[str, Any]]:
+        """Promote ``email`` to ``super_admin`` and demote any other ``super_admin`` to ``admin``."""
+        normalized_email = str(email or "").strip().lower()
+        if not normalized_email:
+            return None
+        with self.transaction() as connection:
+            now = time.time()
+            stray_rows = connection.execute(
+                "SELECT * FROM users WHERE role = 'super_admin' AND email != ? COLLATE NOCASE",
+                (normalized_email,),
+            ).fetchall()
+            for row in stray_rows:
+                stray_user = self._decode_user(row)
+                stray_user["role"] = "admin"
+                stray_user["updatedAt"] = now
+                connection.execute(
+                    "UPDATE users SET role = 'admin', payload = ?, updated_at = ? WHERE id = ?",
+                    (_json_dump(stray_user), now, stray_user["id"]),
+                )
+            try:
+                target = self._get_user_from_connection(connection, email=normalized_email)
+            except RecordNotFoundError:
+                return None
+            if target.get("role") != "super_admin":
+                target["role"] = "super_admin"
+                target["updatedAt"] = now
+                connection.execute(
+                    "UPDATE users SET role = 'super_admin', payload = ?, updated_at = ? WHERE id = ?",
+                    (_json_dump(target), now, target["id"]),
+                )
+                return self._get_user_from_connection(connection, user_id=target["id"])
+            return target
 
     def list_users(
         self,
@@ -1021,24 +1381,95 @@ class StateStore:
             )
             row = active_connection.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
             assert row is not None
-            return self._decode_agent_run(row)
+            decoded = self._decode_agent_run(row)
+            self._index_history_run(active_connection, decoded)
+            return decoded
 
-    def get_agent_run(self, run_id: str) -> Dict[str, Any]:
+    def history_folder_exists(self, user_id: str, group_key: str) -> bool:
+        if not HISTORY_FOLDER_KEY.fullmatch(group_key or ''):
+            return False
+        if group_key == UNFILED_FOLDER_KEY:
+            return True
         with self.connection() as connection:
-            row = connection.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
-            if row is None:
-                raise RecordNotFoundError("Agent run not found")
-            return self._decode_agent_run(row)
+            return connection.execute(
+                'SELECT 1 FROM history_folders WHERE user_id=? AND group_key=?', (user_id, group_key),
+            ).fetchone() is not None
 
-    def delete_agent_run(self, run_id: str) -> bool:
+    def get_agent_run(self, run_id: str, *, connection: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+        if connection is None:
+            with self.connection() as connection:
+                return self.get_agent_run(run_id, connection=connection)
+        row = connection.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise RecordNotFoundError("Agent run not found")
+        return self._decode_agent_run(row)
+
+    def get_agent_run_retry(self, root_id: str, *, connection: Optional[sqlite3.Connection] = None) -> Optional[dict]:
+        if connection is None:
+            with self.connection() as connection:
+                return self.get_agent_run_retry(root_id, connection=connection)
+        row = connection.execute(
+            "SELECT * FROM agent_run_auto_retries WHERE root_run_id = ?", (root_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def set_agent_run_retry(self, root_id: str, run_id: str, enabled: bool, max_credit_cost: Optional[int], *,
+                            connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """INSERT INTO agent_run_auto_retries(root_run_id, run_id, enabled, max_credit_cost)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(root_run_id) DO UPDATE SET enabled = excluded.enabled, error = NULL, retry_after = 0""",
+            (root_id, run_id, enabled, max_credit_cost),
+        )
+
+    def advance_agent_run_retry(self, previous_id: str, next_id: str, *, connection: sqlite3.Connection) -> bool:
+        cursor = connection.execute(
+            """UPDATE agent_run_auto_retries SET run_id = ?, attempts = attempts + 1, retry_after = 0
+               WHERE run_id = ? AND enabled = 1
+                 AND EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND status = 'failed')""",
+            (next_id, previous_id, previous_id),
+        )
+        return cursor.rowcount > 0
+
+    def finish_agent_run_retry(self, run_id: str, error: Optional[str] = None) -> None:
+        with self.transaction() as connection:
+            connection.execute(
+                "UPDATE agent_run_auto_retries SET enabled = 0, error = ? WHERE run_id = ? AND enabled = 1",
+                (error, run_id),
+            )
+
+    def defer_agent_run_retry(self, run_id: str, retry_after: float) -> None:
+        with self.transaction() as connection:
+            connection.execute(
+                "UPDATE agent_run_auto_retries SET retry_after = ? WHERE run_id = ? AND enabled = 1",
+                (retry_after, run_id),
+            )
+
+    def list_ready_agent_run_retries(self, now: float) -> List[tuple[Dict[str, Any], Optional[int]]]:
+        with self.connection() as connection:
+            return [
+                (self._decode_agent_run(row), row["max_credit_cost"])
+                for row in connection.execute(
+                    """SELECT run.*, retry.max_credit_cost
+                       FROM agent_run_auto_retries retry JOIN agent_runs run ON run.id = retry.run_id
+                       WHERE retry.enabled = 1 AND retry.retry_after <= ?
+                         AND run.status IN ('failed', 'completed', 'cancelled')
+                       ORDER BY retry.retry_after, run.updated_at""",
+                    (now,),
+                )
+            ]
+
+    def delete_agent_run(self, run_id: str, *, connection: Optional[sqlite3.Connection] = None) -> bool:
         """Delete an agent run; child shots are removed via ON DELETE CASCADE.
 
         Credit transactions intentionally keep their dangling ``run_id`` so the
         billing audit trail survives record deletion.
         """
-        with self.transaction() as connection:
-            cursor = connection.execute("DELETE FROM agent_runs WHERE id = ?", (run_id,))
-            return cursor.rowcount > 0
+        if connection is None:
+            with self.transaction() as owned_connection:
+                return self.delete_agent_run(run_id, connection=owned_connection)
+        cursor = connection.execute("DELETE FROM agent_runs WHERE id = ?", (run_id,))
+        return cursor.rowcount > 0
 
     def find_agent_run_by_idempotency(self, user_id: str, idempotency_key: str) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
@@ -1119,13 +1550,19 @@ class StateStore:
             ).fetchone()
             return self._decode_studio_conversation(row, include_messages=True) if row else None
 
+    def get_studio_conversation_metadata(self, conversation_id: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as connection:
+            row = connection.execute('''SELECT id,user_id,title,message_count,reasoning_effort,created_at,updated_at
+                FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
+            return self._decode_studio_conversation(row, include_messages=False) if row else None
+
     def list_studio_conversations(self, *, user_id: str, limit: int = 30) -> List[Dict[str, Any]]:
         with self.connection() as connection:
             return [
                 self._decode_studio_conversation(row, include_messages=False)
                 for row in connection.execute(
                     """
-                    SELECT * FROM studio_agent_conversations
+                    SELECT id, user_id, title, message_count, reasoning_effort, created_at, updated_at FROM studio_agent_conversations
                     WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?
                     """,
                     (user_id, max(1, int(limit))),
@@ -1162,6 +1599,30 @@ class StateStore:
                 (messages_json, int(message_count), time.time(), title, conversation_id, user_id),
             )
             return cursor.rowcount > 0
+
+    def append_studio_conversation_messages(
+        self, *, conversation_id: str, user_id: str, messages: List[Dict[str, Any]],
+        title: Optional[str] = None,
+    ) -> None:
+        """Append a completed turn without overwriting a concurrent stop message."""
+        with self.transaction() as connection:
+            row = connection.execute(
+                "SELECT messages FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
+                (conversation_id, user_id),
+            ).fetchone()
+            if row is None:
+                return
+            history = json.loads(row["messages"])
+            history.extend(messages)
+            connection.execute(
+                """
+                UPDATE studio_agent_conversations
+                SET messages = ?, message_count = ?, updated_at = ?, title = COALESCE(?, title)
+                WHERE id = ? AND user_id = ?
+                """,
+                (json.dumps(history, ensure_ascii=False, separators=(",", ":")), len(history),
+                 time.time(), title, conversation_id, user_id),
+            )
 
     def delete_studio_conversation(self, *, conversation_id: str, user_id: str) -> bool:
         with self.transaction() as connection:
@@ -1261,7 +1722,7 @@ class StateStore:
         kind: Optional[str] = None,
         statuses: Optional[Sequence[str]] = None,
         conversation_id: Optional[str] = None,
-        limit: int = 200,
+        limit: Optional[int] = 200,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         parameters: List[Any] = []
@@ -1280,8 +1741,10 @@ class StateStore:
         sql = "SELECT * FROM studio_agent_actions"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at ASC LIMIT ?"
-        parameters.append(max(1, int(limit)))
+        sql += " ORDER BY created_at ASC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            parameters.append(max(1, int(limit)))
         with self.connection() as connection:
             return [self._decode_studio_action(row) for row in connection.execute(sql, parameters)]
 
@@ -1496,6 +1959,19 @@ class StateStore:
             return [self._decode_shot(row) for row in connection.execute(sql, parameters)]
 
 
+    def list_shots_for_runs(self, run_ids: Sequence[str]) -> List[Dict[str, Any]]:
+        """Batch hydration, kept below SQLite's portable parameter limit."""
+        ids = list(dict.fromkeys(run_ids))
+        results = []
+        with self.connection() as connection:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                marks = ','.join('?' for _ in chunk)
+                results.extend(self._decode_shot(row) for row in connection.execute(
+                    f'SELECT * FROM shots WHERE run_id IN ({marks}) ORDER BY created_at, id', chunk,
+                ))
+        return results
+
     # Recharge requests
 
     @staticmethod
@@ -1578,15 +2054,10 @@ class StateStore:
                     ),
                 )
             except sqlite3.IntegrityError as exc:
-                pending = active_connection.execute(
-                    """
-                    SELECT * FROM recharge_requests
-                    WHERE user_id = ? AND package_id = ? AND status = 'pending'
-                    """,
-                    (user_id, package_id),
-                ).fetchone()
-                if status == "pending" and pending is not None:
-                    return self._decode_recharge_request(pending)
+                if status == "pending":
+                    pending = self.get_pending_recharge_request(user_id, package_id, connection=active_connection)
+                    if pending is not None:
+                        return pending
                 raise IdempotencyConflictError("Recharge request conflicts with existing data") from exc
             row = active_connection.execute(
                 "SELECT * FROM recharge_requests WHERE id = ?",
@@ -1594,6 +2065,15 @@ class StateStore:
             ).fetchone()
             assert row is not None
             return self._decode_recharge_request(row)
+
+    def get_pending_recharge_request(
+        self, user_id: str, package_id: str, *, connection: sqlite3.Connection,
+    ) -> Optional[Dict[str, Any]]:
+        row = connection.execute(
+            "SELECT * FROM recharge_requests WHERE user_id = ? AND package_id = ? AND status = 'pending'",
+            (user_id, package_id),
+        ).fetchone()
+        return self._decode_recharge_request(row) if row is not None else None
 
     def get_recharge_request(
         self,
@@ -1978,6 +2458,10 @@ class StateStore:
                 "name": row["name"],
                 "path": row["path"],
                 "createdAt": row["created_at"],
+                "sizeBytes": row["size_bytes"],
+                "contentSha256": row["content_sha256"],
+                "uploadKey": row["upload_key"],
+                "uploadScope": row["upload_scope"],
             }
         )
         return payload
@@ -2004,19 +2488,80 @@ class StateStore:
             }
         )
         with self._write_scope(connection) as active_connection:
+            existing = active_connection.execute("SELECT * FROM uploaded_references WHERE id = ?", (reference_id,)).fetchone()
+            if existing is not None:
+                for field in ("sizeBytes", "contentSha256", "uploadKey", "uploadScope"):
+                    normalized[field] = self._decode_uploaded_reference(existing).get(field)
+            else:
+                normalized["sizeBytes"] = Path(path).stat().st_size if Path(path).is_file() else int(normalized.get("sizeBytes") or 0)
             active_connection.execute(
                 """
-                INSERT INTO uploaded_references (id, user_id, name, path, created_at, payload)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO uploaded_references (id, user_id, name, path, created_at, payload, size_bytes, content_sha256, upload_key, upload_scope)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     user_id = excluded.user_id,
                     name = excluded.name,
                     path = excluded.path,
-                    payload = excluded.payload
+                    payload = excluded.payload,
+                    size_bytes = excluded.size_bytes,
+                    content_sha256 = excluded.content_sha256,
+                    upload_key = excluded.upload_key,
+                    upload_scope = excluded.upload_scope
                 """,
-                (reference_id, user_id, name, path, created_at, _json_dump(normalized)),
+                (reference_id, user_id, name, path, created_at, _json_dump(normalized),
+                 normalized["sizeBytes"], normalized.get("contentSha256"), normalized.get("uploadKey"), normalized.get("uploadScope")),
             )
             return normalized
+
+    def accept_uploaded_reference(
+        self, payload: Mapping[str, Any], *, staged_path: Path, count_limit: int, total_limit: int,
+        library_bytes_limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Atomically admit an upload; file move is compensated if commit fails."""
+        destination = Path(str(payload["path"]))
+        moved = False
+        try:
+            with self.transaction() as connection:
+                if payload.get("uploadKey"):
+                    row = connection.execute(
+                        "SELECT * FROM uploaded_references WHERE user_id = ? AND upload_scope = ? AND upload_key = ?",
+                        (payload["userId"], payload["uploadScope"], payload["uploadKey"]),
+                    ).fetchone()
+                    if row is not None:
+                        existing = self._decode_uploaded_reference(row)
+                        if existing.get("contentSha256") != payload["contentSha256"] or existing["sizeBytes"] != payload["sizeBytes"]:
+                            raise IdempotencyConflictError("上传重试标识对应的文件内容不同，请重新选择文件")
+                        if not Path(existing["path"]).is_file():
+                            raise IdempotencyConflictError("此前上传的文件已不可用，请重新选择文件")
+                        return existing
+                counts = connection.execute(
+                    "SELECT COALESCE(SUM(size_bytes),0), COALESCE(SUM(CASE WHEN COALESCE(json_extract(payload, '$.inLibrary'),0) = ? THEN 1 ELSE 0 END),0) FROM uploaded_references WHERE user_id = ?",
+                    (int(bool(payload.get("inLibrary"))), payload["userId"]),
+                ).fetchone()
+                if counts[1] >= count_limit:
+                    detail = (f"资产库最多保存 {count_limit} 张图片" if payload.get("inLibrary")
+                              else f"参考素材数量已达账号上限（最多 {count_limit} 个）")
+                    raise UploadQuotaError(detail)
+                if counts[0] + int(payload["sizeBytes"]) > total_limit:
+                    raise UploadQuotaError("参考素材存储空间已达到账号上限，请删除不再需要的历史记录或资产库图片后重试")
+                if payload.get("inLibrary") and library_bytes_limit is not None:
+                    library_bytes = connection.execute(
+                        "SELECT COALESCE(SUM(size_bytes),0) FROM uploaded_references "
+                        "WHERE user_id = ? AND COALESCE(json_extract(payload, '$.inLibrary'),0) = 1",
+                        (payload["userId"],),
+                    ).fetchone()[0]
+                    if library_bytes + int(payload["sizeBytes"]) > library_bytes_limit:
+                        raise UploadQuotaError(
+                            f"资产库空间已满（上限 {library_bytes_limit / 1048576:g} MB），请删除不再需要的图片后重试"
+                        )
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                staged_path.replace(destination)
+                moved = True
+                return self.upsert_uploaded_reference(payload, connection=connection)
+        except BaseException:
+            if moved:
+                destination.unlink(missing_ok=True)
+            raise
 
     def get_uploaded_reference(self, reference_id: str) -> Dict[str, Any]:
         with self.connection() as connection:
@@ -2061,6 +2606,9 @@ class StateStore:
             SELECT id AS ref_id
             FROM uploaded_references
             WHERE json_extract(payload, '$.inLibrary') = 1
+            UNION
+            SELECT reference_id AS ref_id FROM studio_inspiration_reports
+            WHERE status IN ('queued', 'running') AND reference_id <> ''
         """
         with self.connection() as connection:
             referenced = {row["ref_id"] for row in connection.execute(sql) if row["ref_id"]}
@@ -2085,7 +2633,10 @@ class StateStore:
     def delete_uploaded_reference(self, reference_id: str) -> bool:
         with self.transaction() as connection:
             cursor = connection.execute(
-                "DELETE FROM uploaded_references WHERE id = ?",
+                """DELETE FROM uploaded_references WHERE id = ? AND NOT EXISTS (
+                    SELECT 1 FROM studio_inspiration_reports WHERE reference_id=uploaded_references.id
+                    AND status IN ('queued', 'running')
+                )""",
                 (reference_id,),
             )
             return cursor.rowcount > 0
@@ -2277,6 +2828,16 @@ class StateStore:
             "officialCredit",
             "officialCheckedAt",
             "officialLastLoginAt",
+            # jimeng-novel (即梦短剧 CLI) login and canvas of the account, also
+            # kept in the JSON payload column.
+            "novelLoginState",
+            "novelCredit",
+            "novelCheckedAt",
+            "novelLastLoginAt",
+            "novelExpiresAt",
+            "novelLastError",
+            "novelProjectId",
+            "novelProjectMonth",
         }
         with self._write_scope(connection) as active_connection:
             current = self.get_jimeng_account(account_id, connection=active_connection)
@@ -2469,16 +3030,17 @@ class StateStore:
             )
             return cursor.rowcount > 0
 
-    def release_jimeng_account_leases_for_run(self, run_id: str) -> int:
+    def release_jimeng_account_leases_for_run(
+        self, run_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> int:
         normalized_run_id = str(run_id or "").strip()
         if not normalized_run_id:
             raise ValueError("run_id is required")
-        with self.transaction() as connection:
-            cursor = connection.execute(
-                "DELETE FROM jimeng_account_leases WHERE run_id = ?",
-                (normalized_run_id,),
-            )
-            return max(0, int(cursor.rowcount))
+        if connection is None:
+            with self.transaction() as owned_connection:
+                return self.release_jimeng_account_leases_for_run(normalized_run_id, connection=owned_connection)
+        cursor = connection.execute("DELETE FROM jimeng_account_leases WHERE run_id = ?", (normalized_run_id,))
+        return max(0, int(cursor.rowcount))
 
     def release_stale_jimeng_account_leases(
         self,
@@ -2861,3 +3423,140 @@ class StateStore:
     def _legacy_transaction_id(payload: Mapping[str, Any]) -> str:
         digest = hashlib.sha256(_json_dump(payload).encode("utf-8")).hexdigest()[:32]
         return f"credit-legacy-{digest}"
+
+    # ------------------------------------------------------------------
+    # External worker jobs (home-PC ComfyUI lane)
+    # ------------------------------------------------------------------
+
+    def _decode_worker_job(self, row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "provider": row["provider"],
+            "runId": row["run_id"],
+            "sceneId": row["scene_id"],
+            "userId": row["user_id"],
+            "template": row["template"],
+            "status": row["status"],
+            "workerId": row["worker_id"],
+            "progress": int(row["progress"] or 0),
+            "stage": row["stage"],
+            "params": json.loads(row["params"] or "{}"),
+            "inputs": json.loads(row["inputs"] or "[]"),
+            "resultPath": row["result_path"],
+            "error": row["error"],
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+            "claimedAt": row["claimed_at"],
+            "progressAt": row["progress_at"],
+        }
+
+    def create_worker_job(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        job_id = _required_text(payload, "id")
+        now = float(payload.get("createdAt") or time.time())
+        with self.transaction() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO worker_jobs ("
+                "id, provider, run_id, scene_id, user_id, template, status, progress, "
+                "params, inputs, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
+                (
+                    job_id,
+                    _required_text(payload, "provider"),
+                    _required_text(payload, "runId"),
+                    _required_text(payload, "sceneId"),
+                    _required_text(payload, "userId"),
+                    _required_text(payload, "template"),
+                    json.dumps(payload.get("params") or {}, ensure_ascii=False),
+                    json.dumps(payload.get("inputs") or [], ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            row = connection.execute("SELECT * FROM worker_jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._decode_worker_job(row)
+
+    def get_worker_job(self, job_id: str) -> Dict[str, Any]:
+        with self.transaction(immediate=False) as connection:
+            row = connection.execute("SELECT * FROM worker_jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise RecordNotFoundError(f"Worker job not found: {job_id}")
+        return self._decode_worker_job(row)
+
+    def claim_worker_job(self, *, provider: str, worker_id: str, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        claimed_at = time.time() if now is None else now
+        with self.transaction() as connection:
+            row = connection.execute(
+                "SELECT id FROM worker_jobs WHERE provider = ? AND status = 'pending' ORDER BY created_at, id LIMIT 1",
+                (provider,),
+            ).fetchone()
+            if row is None:
+                return None
+            connection.execute(
+                "UPDATE worker_jobs SET status = 'claimed', worker_id = ?, claimed_at = ?, progress_at = ?, "
+                "updated_at = ?, stage = 'claimed' WHERE id = ? AND status = 'pending'",
+                (worker_id, claimed_at, claimed_at, claimed_at, row["id"]),
+            )
+            claimed = connection.execute("SELECT * FROM worker_jobs WHERE id = ?", (row["id"],)).fetchone()
+        return self._decode_worker_job(claimed)
+
+    def update_worker_job(
+        self,
+        job_id: str,
+        *,
+        expected_statuses: Optional[Sequence[str]] = None,
+        worker_id: Optional[str] = None,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update a job only while its status (and owning worker) still match."""
+        columns = {
+            "status": "status",
+            "progress": "progress",
+            "stage": "stage",
+            "resultPath": "result_path",
+            "error": "error",
+            "progressAt": "progress_at",
+        }
+        assignments = []
+        values: List[Any] = []
+        for key, value in fields.items():
+            if key not in columns:
+                raise ValueError(f"Unsupported worker job field: {key}")
+            assignments.append(f"{columns[key]} = ?")
+            values.append(value)
+        assignments.append("updated_at = ?")
+        values.append(time.time())
+        conditions = ["id = ?"]
+        values.append(job_id)
+        if expected_statuses:
+            conditions.append(f"status IN ({', '.join('?' for _ in expected_statuses)})")
+            values.extend(expected_statuses)
+        if worker_id is not None:
+            conditions.append("worker_id = ?")
+            values.append(worker_id)
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                f"UPDATE worker_jobs SET {', '.join(assignments)} WHERE {' AND '.join(conditions)}",
+                values,
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute("SELECT * FROM worker_jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._decode_worker_job(row)
+
+    def list_worker_jobs(
+        self,
+        *,
+        provider: str,
+        statuses: Optional[Sequence[str]] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM worker_jobs WHERE provider = ?"
+        values: List[Any] = [provider]
+        if statuses:
+            query += f" AND status IN ({', '.join('?' for _ in statuses)})"
+            values.extend(statuses)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        values.append(max(1, min(int(limit), 500)))
+        with self.transaction(immediate=False) as connection:
+            rows = connection.execute(query, values).fetchall()
+        return [self._decode_worker_job(row) for row in rows]

@@ -1,0 +1,131 @@
+"""Dependency-free media duration probing for MP4 / MOV reference videos.
+
+Per-video pricing on external providers counts reference-video seconds, so
+the backend must know the duration itself instead of trusting the client.
+MP4 and QuickTime files share the ISO base media box layout; the movie
+header box (``moov/mvhd``) carries the timescale and total duration.
+"""
+from __future__ import annotations
+
+import struct
+from pathlib import Path
+from typing import BinaryIO, Optional
+
+_MAX_BOXES = 4096
+
+
+def _read_box_header(stream: BinaryIO, end: int) -> Optional[tuple[str, int, int]]:
+    """Return (type, payload_start, box_end) for the box at the cursor."""
+    start = stream.tell()
+    if start + 8 > end:
+        return None
+    header = stream.read(8)
+    if len(header) < 8:
+        return None
+    size, box_type = struct.unpack(">I4s", header)
+    payload_start = start + 8
+    if size == 1:
+        large = stream.read(8)
+        if len(large) < 8:
+            return None
+        size = struct.unpack(">Q", large)[0]
+        payload_start += 8
+    elif size == 0:
+        size = end - start
+    if size < payload_start - start or start + size > end:
+        return None
+    return box_type.decode("latin-1"), payload_start, start + size
+
+
+def _find_child(stream: BinaryIO, start: int, end: int, wanted: str) -> Optional[tuple[int, int]]:
+    stream.seek(start)
+    for _ in range(_MAX_BOXES):
+        box = _read_box_header(stream, end)
+        if box is None:
+            return None
+        box_type, payload_start, box_end = box
+        if box_type == wanted:
+            return payload_start, box_end
+        stream.seek(box_end)
+    return None
+
+
+def probe_iso_media_duration(path: Path) -> Optional[float]:
+    """Duration in seconds of an MP4 / MOV file, or ``None`` if unknown."""
+    try:
+        with Path(path).open("rb") as stream:
+            stream.seek(0, 2)
+            file_end = stream.tell()
+            moov = _find_child(stream, 0, file_end, "moov")
+            if moov is None:
+                return None
+            mvhd = _find_child(stream, moov[0], moov[1], "mvhd")
+            if mvhd is None:
+                return None
+            stream.seek(mvhd[0])
+            version_flags = stream.read(4)
+            if len(version_flags) < 4:
+                return None
+            if version_flags[0] == 1:
+                body = stream.read(28)
+                if len(body) < 28:
+                    return None
+                timescale, duration = struct.unpack(">IQ", body[16:28])
+            else:
+                body = stream.read(16)
+                if len(body) < 16:
+                    return None
+                timescale, duration = struct.unpack(">II", body[8:16])
+            if not timescale or not duration or duration in {0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF}:
+                return None
+            seconds = duration / timescale
+            return round(seconds, 3) if seconds > 0 else None
+    except (OSError, struct.error, ValueError):
+        return None
+
+
+def probe_image_size(path: Path) -> Optional[tuple[int, int]]:
+    """(width, height) of a PNG / JPEG / WebP image from its header, or None."""
+    try:
+        with Path(path).open("rb") as stream:
+            head = stream.read(32)
+            if head.startswith(b"\x89PNG\r\n\x1a\n") and head[12:16] == b"IHDR":
+                return struct.unpack(">II", head[16:24])
+            if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+                chunk = head[12:16]
+                stream.seek(12)
+                data = stream.read(30)
+                if chunk == b"VP8 " and len(data) >= 18:
+                    width, height = struct.unpack("<HH", data[14:18])
+                    return width & 0x3FFF, height & 0x3FFF
+                if chunk == b"VP8L" and len(data) >= 13:
+                    bits = int.from_bytes(data[9:13], "little")
+                    return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+                if chunk == b"VP8X" and len(data) >= 18:
+                    width = int.from_bytes(data[12:15], "little") + 1
+                    height = int.from_bytes(data[15:18], "little") + 1
+                    return width, height
+                return None
+            if head[:2] == b"\xff\xd8":
+                stream.seek(2)
+                for _ in range(_MAX_BOXES):
+                    marker = stream.read(2)
+                    if len(marker) < 2 or marker[0] != 0xFF:
+                        return None
+                    code = marker[1]
+                    if code in (0xD8, 0x01) or 0xD0 <= code <= 0xD7:
+                        continue
+                    length_bytes = stream.read(2)
+                    if len(length_bytes) < 2:
+                        return None
+                    length = struct.unpack(">H", length_bytes)[0]
+                    if code in {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}:
+                        data = stream.read(5)
+                        if len(data) < 5:
+                            return None
+                        height, width = struct.unpack(">HH", data[1:5])
+                        return width, height
+                    stream.seek(length - 2, 1)
+    except (OSError, struct.error, ValueError):
+        return None
+    return None

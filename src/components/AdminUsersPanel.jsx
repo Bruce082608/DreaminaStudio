@@ -1,15 +1,20 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { AlertTriangle, Check, Coins, Loader2, Plus, Users, X } from 'lucide-react';
+import { AlertTriangle, Check, Coins, Loader2, Plus, Shield, Users, X } from 'lucide-react';
 import { formatDate, formatNumber } from '../utils/formatters';
+import { isAdminRole, isSuperAdminRole, roleDisplayLabel } from '../utils/roles';
 import '../styles/admin-users.css';
 
 export default function AdminUsersPanel({
   actionKey,
+  canManageRoles = false,
+  canSelfGrant = false,
+  currentUserId = '',
   error,
   grantError,
   grantMessage,
   isLoading,
   onGrant,
+  onRoleChange,
   users,
 }) {
   const [selectedUser, setSelectedUser] = useState(null);
@@ -96,39 +101,71 @@ export default function AdminUsersPanel({
           <span>最近登录</span>
           <span>操作</span>
         </div>
-        {users.map((userItem) => (
-          <div className="user-row" key={userItem.id}>
-            <span className="user-identity">
-              <span className="user-avatar">{(userItem.name || userItem.email).slice(0, 1).toUpperCase()}</span>
-              <span>
-                <strong>{userItem.name}</strong>
-                <small>{userItem.email}</small>
+        {users.map((userItem) => {
+          const isSelf = Boolean(currentUserId && userItem.id === currentUserId);
+          const isTargetSuperAdmin = isSuperAdminRole(userItem.role);
+          const canGrantUser = canSelfGrant || !isSelf;
+          const canToggleRole = Boolean(canManageRoles && onRoleChange && !isTargetSuperAdmin && !isSelf);
+          const nextRole = userItem.role === 'admin' ? 'user' : 'admin';
+          const isRoleUpdating = actionKey === `user-role:${userItem.id}`;
+          const roleClassName = isTargetSuperAdmin
+            ? 'super-admin'
+            : isAdminRole(userItem.role)
+              ? 'admin'
+              : '';
+          return (
+            <div className="user-row" key={userItem.id}>
+              <span className="user-identity">
+                <span className="user-avatar">{(userItem.name || userItem.email).slice(0, 1).toUpperCase()}</span>
+                <span>
+                  <strong>{userItem.name}</strong>
+                  <small>{userItem.email}</small>
+                </span>
               </span>
-            </span>
-            <em className={`role-badge ${userItem.role === 'admin' ? 'admin' : ''}`}>
-              {userItem.role === 'admin' ? '管理员' : '用户'}
-            </em>
-            <em className={`status-badge ${userItem.status === 'active' ? 'active' : 'locked'}`}>
-              {userItem.status === 'active' ? '正常' : '停用'}
-            </em>
-            <em className="user-credit-balance">{formatNumber(userItem.creditBalance ?? 0)}</em>
-            <em>
-              {formatNumber(userItem.rechargeCount ?? 0)} 次
-              <small>{formatNumber(userItem.lifetimeRechargeCny ?? 0)} 元</small>
-            </em>
-            <em>{userItem.loginCount}</em>
-            <em>{formatDate(userItem.lastLoginAt)}</em>
-            <button
-              className="user-credit-grant-button"
-              disabled={Boolean(actionKey)}
-              type="button"
-              onClick={() => openGrant(userItem)}
-            >
-              <Plus size={15} />
-              加积分
-            </button>
-          </div>
-        ))}
+              <em className={`role-badge ${roleClassName}`}>
+                {roleDisplayLabel(userItem.role)}
+              </em>
+              <em className={`status-badge ${userItem.status === 'active' ? 'active' : 'locked'}`}>
+                {userItem.status === 'active' ? '正常' : '停用'}
+              </em>
+              <em className="user-credit-balance">{formatNumber(userItem.creditBalance ?? 0)}</em>
+              <em>
+                {formatNumber(userItem.rechargeCount ?? 0)} 次
+                <small>{formatNumber(userItem.lifetimeRechargeCny ?? 0)} 元</small>
+              </em>
+              <em>{userItem.loginCount}</em>
+              <em>{formatDate(userItem.lastLoginAt)}</em>
+              <div className="user-row-actions">
+                {canGrantUser ? (
+                  <button
+                    className="user-credit-grant-button"
+                    disabled={Boolean(actionKey)}
+                    type="button"
+                    onClick={() => openGrant(userItem)}
+                  >
+                    <Plus size={15} />
+                    加积分
+                  </button>
+                ) : (
+                  <span className="user-action-muted" title="只有超级管理员才能给自己增加积分">
+                    不可自充
+                  </span>
+                )}
+                {canToggleRole ? (
+                  <button
+                    className={`user-role-toggle-button ${userItem.role === 'admin' ? 'demote' : 'promote'}`}
+                    disabled={Boolean(actionKey)}
+                    type="button"
+                    onClick={() => onRoleChange({ userId: userItem.id, role: nextRole })}
+                  >
+                    {isRoleUpdating ? <Loader2 className="spin" size={14} /> : <Shield size={14} />}
+                    {userItem.role === 'admin' ? '取消管理员' : '设为管理员'}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {selectedUser ? (

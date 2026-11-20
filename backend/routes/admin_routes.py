@@ -20,12 +20,13 @@ try:
         agent_settings_to_public,
         jimeng_account_pool,
         load_agent_run_from_store,
+        normalize_default_video_model,
         normalize_jimeng_model,
         sync_run_from_shots,
     )
     from ..app_config import get_state_store
     from ..auth import user_to_public
-    from ..billing import CreditTransaction, GenerationPricing
+    from ..billing import CreditTransaction, GenerationPricing, RechargePackage, RechargePackagePricing
     from ..billing_service import (
         decide_recharge_request,
         grant_admin_self_credits,
@@ -35,8 +36,10 @@ try:
         load_users,
         revoke_user_sessions,
         save_generation_pricing,
+        save_recharge_package_pricing,
+        update_user_role,
     )
-    from ..deps import require_admin
+    from ..deps import require_admin, require_super_admin
     from ..jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
     from ..jimeng_cli import get_account_snapshot
     from ..notification_service import (
@@ -45,12 +48,15 @@ try:
         send_qq_group_message,
         validate_qq_notification_settings,
     )
+    from ..roles import is_admin_role, is_super_admin_role
     from ..schemas import (
         AdminNotificationSendPayload,
         AdminNotificationSendResult,
         AdminSelfGrantPayload,
         AdminSelfGrantResult,
         AdminUserGrantResult,
+        AdminUserRoleUpdatePayload,
+        AdminUserRoleUpdateResult,
         AgentRun,
         AgentSettings,
         AgentSettingsPublic,
@@ -90,12 +96,13 @@ except ImportError:  # pragma: no cover - flat layout fallback
         agent_settings_to_public,
         jimeng_account_pool,
         load_agent_run_from_store,
+        normalize_default_video_model,
         normalize_jimeng_model,
         sync_run_from_shots,
     )
     from app_config import get_state_store
     from auth import user_to_public
-    from billing import CreditTransaction, GenerationPricing
+    from billing import CreditTransaction, GenerationPricing, RechargePackage, RechargePackagePricing
     from billing_service import (
         decide_recharge_request,
         grant_admin_self_credits,
@@ -105,8 +112,10 @@ except ImportError:  # pragma: no cover - flat layout fallback
         load_users,
         revoke_user_sessions,
         save_generation_pricing,
+        save_recharge_package_pricing,
+        update_user_role,
     )
-    from deps import require_admin
+    from deps import require_admin, require_super_admin
     from jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
     from jimeng_cli import get_account_snapshot
     from notification_service import (
@@ -115,12 +124,15 @@ except ImportError:  # pragma: no cover - flat layout fallback
         send_qq_group_message,
         validate_qq_notification_settings,
     )
+    from roles import is_admin_role, is_super_admin_role
     from schemas import (
         AdminNotificationSendPayload,
         AdminNotificationSendResult,
         AdminSelfGrantPayload,
         AdminSelfGrantResult,
         AdminUserGrantResult,
+        AdminUserRoleUpdatePayload,
+        AdminUserRoleUpdateResult,
         AgentRun,
         AgentSettings,
         AgentSettingsPublic,
@@ -192,6 +204,13 @@ def get_admin_recharge_requests(
     ]
 
 
+@router.put("/admin/recharge-packages/{package_id}", response_model=RechargePackage)
+def update_recharge_package_pricing(
+    package_id: str, payload: RechargePackagePricing, _: UserRecord = Depends(require_admin),
+):
+    return save_recharge_package_pricing(package_id, payload)
+
+
 @router.post("/admin/recharge-requests/{request_id}/decision", response_model=RechargeRequestRecord)
 def handle_recharge_request(
     request_id: str,
@@ -236,7 +255,7 @@ def update_generation_pricing(
 @router.post("/admin/billing/self-grant", response_model=AdminSelfGrantResult)
 def create_admin_self_grant(
     payload: AdminSelfGrantPayload,
-    admin: UserRecord = Depends(require_admin),
+    admin: UserRecord = Depends(require_super_admin),
 ):
     return grant_admin_self_credits(admin, payload)
 
@@ -319,12 +338,28 @@ def create_admin_user_grant(
     return grant_user_credits(admin, user_id, payload)
 
 
+@router.put("/admin/users/{user_id}/role", response_model=AdminUserRoleUpdateResult)
+def update_admin_user_role(
+    user_id: str,
+    payload: AdminUserRoleUpdatePayload,
+    super_admin: UserRecord = Depends(require_super_admin),
+):
+    updated = update_user_role(super_admin, user_id, payload.role)
+    return AdminUserRoleUpdateResult(user=user_to_public(updated))
+
+
 @router.post("/admin/users/{user_id}/revoke-sessions")
 def admin_revoke_user_sessions(
     user_id: str,
-    _: UserRecord = Depends(require_admin),
+    admin: UserRecord = Depends(require_admin),
 ):
     """Bumps the target user's token version, invalidating every device."""
+    try:
+        target = get_state_store().get_user(user_id=user_id)
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="用户不存在") from exc
+    if is_super_admin_role(target.get("role")) and not is_super_admin_role(admin.role):
+        raise HTTPException(status_code=403, detail="只有超级管理员可以操作超级管理员账号")
     try:
         updated = revoke_user_sessions(user_id)
     except RecordNotFoundError as exc:
@@ -436,7 +471,7 @@ async def update_submission_control(
                 recipients = [
                     user
                     for user in store.list_users(status="active", connection=connection)
-                    if user.get("role") != "admin"
+                    if not is_admin_role(user.get("role"))
                 ]
                 for user in recipients:
                     event_key = f"submission-control:paused:{pause_event}:{user['id']}"
@@ -480,7 +515,7 @@ def get_admin_stats(_: UserRecord = Depends(require_admin)):
         "totalUsers": len(users),
         "activeUsers": len(active_users),
         "recentLogins": len(recent_logins),
-        "adminUsers": len([user for user in users if user.role == "admin"]),
+        "adminUsers": len([user for user in users if is_admin_role(user.role)]),
         "generatedShots": len(shots_db),
         "queueSize": scheduler_status["pending"],
         "generationQueueSize": scheduler_status["pending"],
@@ -554,7 +589,7 @@ def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(re
     settings = AgentSettings(
         jimengMode=jimeng_mode,
         jimengApiUrl=payload.jimengApiUrl,
-        jimengModel=normalize_jimeng_model(payload.jimengModel),
+        jimengModel=normalize_default_video_model(payload.jimengModel),
         jimengRegion=jimeng_region,
         updatedAt=time.time(),
     )
@@ -565,7 +600,10 @@ def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(re
 def get_agent_status(_: UserRecord = Depends(require_admin)):
     settings = load_agent_settings()
     scheduler_status = agent_service.generation_scheduler.snapshot()
-    active_runs = [sync_run_from_shots(run) for run in agent_runs.values()]
+    active_runs = [
+        sync_run_from_shots(run.model_copy(deep=True), persist=False)
+        for run in list(agent_runs.values())
+    ]
     active_runs = sorted(active_runs, key=lambda item: item.updatedAt, reverse=True)
     return {
         "config": agent_settings_to_public(settings),
@@ -587,20 +625,20 @@ def get_agent_status(_: UserRecord = Depends(require_admin)):
     }
 
 @router.get("/admin/jimeng/account")
-async def get_jimeng_account(_: UserRecord = Depends(require_admin), limit: int = 10):
+async def get_jimeng_account(_: UserRecord = Depends(require_super_admin), limit: int = 10):
     task_limit = max(1, min(limit, 30))
     return await get_account_snapshot(task_limit=task_limit)
 
 
 @router.get("/admin/jimeng/accounts")
-def get_jimeng_accounts(_: UserRecord = Depends(require_admin)):
+def get_jimeng_accounts(_: UserRecord = Depends(require_super_admin)):
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
 
 
 @router.post("/admin/jimeng/accounts", status_code=201)
 def create_jimeng_account(
     payload: JimengAccountCreatePayload,
-    current_user: UserRecord = Depends(require_admin),
+    current_user: UserRecord = Depends(require_super_admin),
 ):
     try:
         record = jimeng_account_pool.create_account(
@@ -609,6 +647,7 @@ def create_jimeng_account(
             actor=current_user.email,
         )
         agent_service.generation_scheduler.register_account(jimeng_account_pool.runtime_account(record))
+        agent_service.generation_scheduler.register_account(agent_service.novel_lane_account(record["id"]))
     except IdempotencyConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
@@ -617,7 +656,7 @@ def create_jimeng_account(
 @router.post("/admin/jimeng/accounts/{account_id}/login", status_code=202)
 async def login_jimeng_account(
     account_id: str,
-    current_user: UserRecord = Depends(require_admin),
+    current_user: UserRecord = Depends(require_super_admin),
 ):
     try:
         await jimeng_account_pool.start_login(account_id, actor=current_user.email)
@@ -633,7 +672,7 @@ async def login_jimeng_account(
 @router.post("/admin/jimeng/accounts/{account_id}/login/restart", status_code=202)
 async def restart_jimeng_account_login(
     account_id: str,
-    current_user: UserRecord = Depends(require_admin),
+    current_user: UserRecord = Depends(require_super_admin),
 ):
     try:
         await jimeng_account_pool.start_login(
@@ -651,7 +690,7 @@ async def restart_jimeng_account_login(
 @router.post("/admin/jimeng/accounts/{account_id}/official-login", status_code=202)
 async def official_login_jimeng_account(
     account_id: str,
-    current_user: UserRecord = Depends(require_admin),
+    current_user: UserRecord = Depends(require_super_admin),
 ):
     """Start the official dreamina OAuth Device Flow for one pool account."""
     try:
@@ -668,7 +707,7 @@ async def official_login_jimeng_account(
 @router.post("/admin/jimeng/accounts/{account_id}/official-login/restart", status_code=202)
 async def restart_official_login_jimeng_account(
     account_id: str,
-    current_user: UserRecord = Depends(require_admin),
+    current_user: UserRecord = Depends(require_super_admin),
 ):
     """Force a fresh official OAuth authorization (clears stale local state)."""
     try:
@@ -684,10 +723,46 @@ async def restart_official_login_jimeng_account(
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
 
 
+@router.post("/admin/jimeng/accounts/{account_id}/novel-login", status_code=202)
+async def novel_login_jimeng_account(
+    account_id: str,
+    current_user: UserRecord = Depends(require_super_admin),
+):
+    """Start the jimeng-novel (即梦短剧 CLI) web authorization for one account."""
+    try:
+        await jimeng_account_pool.start_novel_login(account_id, actor=current_user.email)
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except JimengLoginAlreadyRunning as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except JimengAccountPoolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
+
+
+@router.post("/admin/jimeng/accounts/{account_id}/novel-login/restart", status_code=202)
+async def restart_novel_login_jimeng_account(
+    account_id: str,
+    current_user: UserRecord = Depends(require_super_admin),
+):
+    """Sign the account out of jimeng-novel and start a fresh authorization."""
+    try:
+        await jimeng_account_pool.start_novel_login(
+            account_id,
+            actor=current_user.email,
+            restart=True,
+        )
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except JimengAccountPoolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
+
+
 @router.post("/admin/jimeng/accounts/{account_id}/health")
 async def check_jimeng_account_health(
     account_id: str,
-    current_user: UserRecord = Depends(require_admin),
+    current_user: UserRecord = Depends(require_super_admin),
 ):
     try:
         await jimeng_account_pool.refresh_account(account_id, actor=current_user.email)
@@ -700,7 +775,7 @@ async def check_jimeng_account_health(
 def update_jimeng_account_enabled(
     account_id: str,
     payload: JimengAccountEnabledUpdate,
-    current_user: UserRecord = Depends(require_admin),
+    current_user: UserRecord = Depends(require_super_admin),
 ):
     try:
         jimeng_account_pool.set_enabled(
@@ -716,7 +791,7 @@ def update_jimeng_account_enabled(
 @router.get("/admin/jimeng/accounts/{account_id}/login-qr", response_class=FileResponse)
 def get_jimeng_account_login_qr(
     account_id: str,
-    _: UserRecord = Depends(require_admin),
+    _: UserRecord = Depends(require_super_admin),
 ):
     try:
         qr_path = jimeng_account_pool.login_qr_path(account_id)
@@ -730,3 +805,84 @@ def get_jimeng_account_login_qr(
         headers={"Cache-Control": "no-store, max-age=0"},
     )
 
+
+
+# ---------------------------------------------------------------------------
+# External generation providers (Volcengine Ark, home-PC ComfyUI)
+# ---------------------------------------------------------------------------
+
+try:
+    from .. import ark_provider as _ark_provider
+    from .. import minimax_provider as _minimax_provider
+    from ..generation_providers import provider_status_summary as _provider_status_summary
+except ImportError:  # pragma: no cover
+    import ark_provider as _ark_provider
+    import minimax_provider as _minimax_provider
+    from generation_providers import provider_status_summary as _provider_status_summary
+
+from pydantic import BaseModel as _BaseModel, ConfigDict as _ConfigDict, Field as _Field
+
+
+class ArkSettingsUpdate(_BaseModel):
+    model_config = _ConfigDict(extra="forbid")
+
+    # Empty keeps the stored key; the key is write-only and never returned.
+    arkApiKey: Optional[str] = _Field(default=None, max_length=512)
+    clearApiKey: bool = False
+
+
+@router.get("/admin/providers/status")
+def get_provider_status(_: UserRecord = Depends(require_admin)):
+    return _provider_status_summary()
+
+
+@router.get("/admin/ark/config")
+def get_ark_config(_: UserRecord = Depends(require_admin)):
+    return _ark_provider.ark_lane_status()
+
+
+@router.put("/admin/ark/config")
+def update_ark_config(payload: ArkSettingsUpdate, _: UserRecord = Depends(require_admin)):
+    try:
+        _ark_provider.save_ark_settings(
+            (payload.arkApiKey or "").strip() or None,
+            clear_api_key=payload.clearApiKey,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _ark_provider.ark_lane_status()
+
+
+@router.post("/admin/ark/config/test")
+async def test_ark_config(_: UserRecord = Depends(require_admin)):
+    return await _ark_provider.check_ark_connection()
+
+
+class MinimaxSettingsUpdate(_BaseModel):
+    model_config = _ConfigDict(extra="forbid")
+
+    # Empty keeps the stored key; the key is write-only and never returned.
+    minimaxApiKey: Optional[str] = _Field(default=None, max_length=1024)
+    clearApiKey: bool = False
+
+
+@router.get("/admin/minimax/config")
+def get_minimax_config(_: UserRecord = Depends(require_admin)):
+    return _minimax_provider.minimax_lane_status()
+
+
+@router.put("/admin/minimax/config")
+def update_minimax_config(payload: MinimaxSettingsUpdate, _: UserRecord = Depends(require_admin)):
+    try:
+        _minimax_provider.save_minimax_settings(
+            (payload.minimaxApiKey or "").strip() or None,
+            clear_api_key=payload.clearApiKey,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _minimax_provider.minimax_lane_status()
+
+
+@router.post("/admin/minimax/config/test")
+async def test_minimax_config(_: UserRecord = Depends(require_admin)):
+    return await _minimax_provider.check_minimax_connection()

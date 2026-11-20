@@ -100,7 +100,7 @@ function shotMeta(shot) {
   ].filter(Boolean).join(' · ');
 }
 
-function PlanShot({ shot, token, canOpenShot, onOpenShot, onOpenRun, editable }) {
+function PlanShot({ shot, number, token, canOpenShot, onOpenShot, onOpenRun, editable }) {
   const [expanded, setExpanded] = useState(false);
   const runState = shot.run?.status || (shot.status === 'failed' ? 'failed' : 'waiting');
   const ShotIcon = shot.mediaType === 'image' ? ImageIcon : Clapperboard;
@@ -108,7 +108,7 @@ function PlanShot({ shot, token, canOpenShot, onOpenShot, onOpenRun, editable })
   return (
     <li className={`agent-plan-shot ${runState}`}>
       <div className="agent-plan-shot-head">
-        <span className="agent-plan-shot-index">{String(shot.index + 1).padStart(2, '0')}</span>
+        <span className="agent-plan-shot-index">{String(number).padStart(2, '0')}</span>
         <span className="agent-plan-shot-title">
           <strong>
             {shot.title}
@@ -171,6 +171,8 @@ function PlanShot({ shot, token, canOpenShot, onOpenShot, onOpenRun, editable })
 
 function FollowUpNote({ view, busy, onToggleFollow }) {
   const maxRetries = view.maxAutoRetries ?? 50;
+  const item = view.phase === 'references' ? '参考图' : '镜头';
+  const nextStep = view.phase === 'references' ? '出图后将素材挂到分镜' : '持续跟进至交付';
   if (view.status === 'pending') {
     return (
       <label className="agent-follow-toggle">
@@ -181,7 +183,7 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
           onChange={(event) => onToggleFollow(event.target.checked)}
         />
         <span>
-          AI 导演全程跟进：等待本轮全部镜头返回后，统一调整失败镜头并重试（每个镜头最多 {maxRetries} 次，失败的不扣积分），持续跟进至交付
+          失败的{item}按原提示词重试，每项最多 {maxRetries} 次。失败任务退回积分。{nextStep}。
         </span>
       </label>
     );
@@ -191,13 +193,13 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
     <div className={`agent-follow-state ${view.autoFollow ? 'on' : ''}`}>
       <BotMessageSquare size={13} />
       <span>
-        {!view.autoFollow ? '自动跟进已关闭，失败的镜头需要你点「继续生成」。'
+        {!view.autoFollow ? '自动重试已关闭。已提交的任务会继续处理。'
           : view.status === 'partial' ? `自动跟进已暂停：${view.pauseReason || '请查看失败原因后继续生成。'}`
             : view.directorBusy ? 'AI 导演正在根据生成结果处理…'
-            : `AI 导演正在持续跟进：等待本轮全部镜头返回后统一重试失败镜头，每个镜头最多 ${maxRetries} 次，全部完成后在对话里交付。`}
+            : `本轮${item}全部返回后会统一按原提示词重试失败任务，${nextStep}。`}
       </span>
       <button type="button" disabled={busy} onClick={() => onToggleFollow(!view.autoFollow)}>
-        {view.autoFollow ? '停止自动跟进' : '开启自动跟进'}
+        {view.autoFollow ? '停止自动重试' : '开启自动重试'}
       </button>
     </div>
   );
@@ -206,6 +208,9 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
 function PlanCard({ view, token, busy, error, onApprove, onDismiss, onToggleFollow, canOpenShot, onOpenShot, onOpenRun }) {
   const status = PLAN_STATUS[view.status] || PLAN_STATUS.pending;
   const shots = view.shots || [];
+  const referencePhase = view.phase === 'references';
+  const videoPhase = view.phase === 'video';
+  const item = referencePhase ? '张参考图' : '个镜头';
   const submitted = shots.filter((shot) => shot.run).length;
   const remainingCredits = typeof view.remainingCredits === 'number'
     ? view.remainingCredits
@@ -213,36 +218,51 @@ function PlanCard({ view, token, busy, error, onApprove, onDismiss, onToggleFoll
   const balanceKnown = typeof view.creditBalance === 'number';
   const shortOfCredits = balanceKnown && view.creditBalance < remainingCredits;
   const decidable = view.status === 'pending' || view.status === 'partial';
+  const continueLabel = referencePhase && shots.every((shot) => shot.state === 'succeeded') ? '重试导入' : '继续生成';
+  const approveLabel = referencePhase ? '确认生图' : videoPhase ? '确认生成视频' : '确认并生成';
+  const shotList = (items, editable) => (
+    <ol className="agent-plan-shots">
+      {items.map((shot, index) => (
+        <PlanShot
+          key={shot.index}
+          shot={shot}
+          number={index + 1}
+          token={token}
+          canOpenShot={canOpenShot}
+          onOpenShot={onOpenShot}
+          onOpenRun={onOpenRun}
+          editable={editable}
+        />
+      ))}
+    </ol>
+  );
 
   return (
     <div className={`agent-action-card plan ${status.tone}`}>
       <header>
-        <span className="agent-action-icon"><ListChecks size={14} /></span>
+        <span className="agent-action-icon">{referencePhase ? <ImageIcon size={14} /> : <ListChecks size={14} />}</span>
         <span className="agent-action-title">
-          <small>制作方案 · {shots.length} 个镜头</small>
+          <small>{referencePhase ? '生成参考图' : '制作方案'} · {shots.length} {item}</small>
           <strong>{view.title}</strong>
         </span>
         <em className={`agent-action-badge ${status.tone}`}>{status.label}</em>
       </header>
       {view.summary ? <p className="agent-plan-summary">{view.summary}</p> : null}
-      <ol className="agent-plan-shots">
-        {shots.map((shot) => (
-          <PlanShot
-            key={shot.index}
-            shot={shot}
-            token={token}
-            canOpenShot={canOpenShot}
-            onOpenShot={onOpenShot}
-            onOpenRun={onOpenRun}
-            editable={view.status !== 'superseded'}
-          />
-        ))}
-      </ol>
+      {referencePhase && decidable ? (
+        <p className="agent-action-note">出图后会自动挂到对应分镜。{view.videoShotCount} 个视频镜头将单独确认。</p>
+      ) : null}
+      {view.referenceShots?.length ? (
+        <details className="agent-plan-assets">
+          <summary>已生成并挂载 {view.referenceShots.length} 张参考图</summary>
+          {shotList(view.referenceShots, false)}
+        </details>
+      ) : null}
+      {shotList(shots, view.status !== 'superseded')}
       {view.status === 'partial' && view.pauseReason ? (
         <p className="agent-action-note warn"><CirclePause size={13} />已暂停：{formatUserError(view.pauseReason)}</p>
       ) : null}
       {view.status === 'running' && submitted < shots.length ? (
-        <p className="agent-action-note"><Loader2 className="spin" size={13} />已提交 {submitted} / {shots.length} 个镜头，其余会在前面的任务完成后自动提交。结果会出现在左侧历史记录里。</p>
+        <p className="agent-action-note"><Loader2 className="spin" size={13} />已提交 {submitted} / {shots.length} {item}，其余将自动排队提交。结果会出现在左侧历史记录里。</p>
       ) : null}
       {view.status === 'completed' ? (
         <p className="agent-action-note done">
@@ -269,7 +289,7 @@ function PlanCard({ view, token, busy, error, onApprove, onDismiss, onToggleFoll
             onClick={onApprove}
           >
             {busy ? <Loader2 className="spin" size={13} /> : <Sparkles size={13} />}
-            {view.status === 'partial' ? '继续生成' : `确认并生成（${remainingCredits} 积分）`}
+            {view.status === 'partial' ? continueLabel : `${approveLabel}（${remainingCredits} 积分）`}
           </button>
         </footer>
       ) : null}
@@ -351,15 +371,18 @@ export default function StudioAgentActionCard({
   const [error, setError] = useState('');
   const actionId = initial.actionId;
   const mountedRef = useRef(true);
+  const applyView = useCallback((latest) => {
+    if (mountedRef.current) {
+      setView((current) => latest.updatedAt < current.updatedAt ? current : latest);
+    }
+  }, []);
 
   const refresh = useCallback(() => (
     apiRequest(`/studio-agent/actions/${encodeURIComponent(actionId)}`, { authToken: token })
-      .then((latest) => {
-        if (mountedRef.current) setView(latest);
-      })
+      .then(applyView)
       // Keep showing the last known state; the next poll or click tries again.
       .catch(() => {})
-  ), [actionId, token]);
+  ), [actionId, token, applyView]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -374,7 +397,7 @@ export default function StudioAgentActionCard({
   // Shots are charged when the background dispatcher submits them (retries
   // included) and refunded when they fail, so refresh the workspace balance
   // whenever either count changes.
-  const shots = view.shots || [];
+  const shots = [...(view.referenceShots || []), ...(view.shots || [])];
   const chargeSignature = [
     shots.reduce((sum, shot) => sum + (shot.attempt || 1) - 1 + (shot.run ? 1 : 0), 0),
     shots.filter((shot) => shot.state === 'failed').length,
@@ -401,7 +424,7 @@ export default function StudioAgentActionCard({
         authToken: token,
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
-      if (mountedRef.current) setView(updated);
+      applyView(updated);
       // Plans refresh the balance through the charge effect; cancelling refunds credits.
       if (verb === 'approve' && updated.kind !== 'generation_plan') onCreditsChanged?.();
       // Lets the chat start watching for the AI 导演's follow-up messages.
@@ -418,7 +441,7 @@ export default function StudioAgentActionCard({
     view,
     busy,
     error,
-    onApprove: () => decide('approve'),
+    onApprove: () => decide('approve', view.phase ? { phase: view.phase } : undefined),
     onDismiss: () => decide('dismiss'),
     onOpenRun,
   };

@@ -26,5 +26,13 @@ agent_submission_lock = asyncio.Lock()
 uploaded_references: Dict[str, UploadedReference] = {}
 _data_lock = threading.RLock()
 
+# Bounded striped locks coordinate short persistence/deletion operations across
+# the event-loop writer threads and synchronous HTTP handlers.
+_run_state_locks = [threading.RLock() for _ in range(64)]
+
+
+def run_state_lock(run_id: str):
+    return _run_state_locks[hash(run_id) % len(_run_state_locks)]
+
 # Realtime fan-out: SSE streams subscribe per-user instead of polling the DB.
 event_bus = EventBus()

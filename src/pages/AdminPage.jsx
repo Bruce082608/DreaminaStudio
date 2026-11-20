@@ -2,10 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  BadgeCheck,
   BarChart3,
   Bot,
-  CalendarClock,
   ChevronRight,
   Clapperboard,
   Clock3,
@@ -20,6 +18,7 @@ import {
   Play,
   RefreshCw,
   Route,
+  Search,
   Settings2,
   Shield,
   ShieldCheck,
@@ -29,15 +28,19 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
-import { getJimengModelOption, jimengCliDocs, jimengModelOptions } from '../config/creation';
+import { jimengCliDocs, jimengModelOptions, modelDisplayName } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
 import { LOGIN_ROUTE, goTo } from '../config/routes';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import { RECHARGE_CLOSED_MESSAGE, REGISTRATION_CLOSED_MESSAGE, runStatusLabels } from '../utils/appConstants';
 import { formatProjectDuration, formatQueueEta, formatQueueNumber, formatQueuePosition, formatTaskSubmitTime, isOfficialQueueInfo } from '../utils/queueFormat';
+import { isAdminRole, isSuperAdminRole, roleDisplayLabel } from '../utils/roles';
 import AdminBillingPanel from '../components/AdminBillingPanel';
 import AdminNotificationsPanel from '../components/AdminNotificationsPanel';
 import AdminStudioAgentPanel from '../components/AdminStudioAgentPanel';
+import AdminStudioAgentPromptPanel from '../components/AdminStudioAgentPromptPanel';
+import AdminProvidersPanel from '../components/AdminProvidersPanel';
+import AdminSubTabs, { AdminTabPanel } from '../components/AdminSubTabs';
 import AdminUsersPanel from '../components/AdminUsersPanel';
 import JimengAccountsPanel from '../components/JimengAccountsPanel';
 import NotificationCenter from '../components/NotificationCenter';
@@ -46,8 +49,19 @@ import useModelAvailability from '../hooks/useModelAvailability';
 import '../styles/studio-surfaces.css';
 import '../styles/admin.css';
 
-function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
+function runStatusTone(status) {
+  if (status === 'failed') return 'failed';
+  if (status === 'completed') return 'done';
+  if (status === 'cancelled') return 'cancelled';
+  return 'active';
+}
+
+function AdminPage({ auth, onShowCreate, onLogout }) {
+  const isAdmin = isAdminRole(auth?.user?.role);
+  const isSuperAdmin = isSuperAdminRole(auth?.user?.role);
   const [activeAdminView, setActiveAdminView] = useState('overview');
+  const currentAdminView = !isSuperAdmin && activeAdminView === 'jimeng' ? 'overview' : activeAdminView;
+  const [agentSection, setAgentSection] = useState('agent-jimeng');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const menuTriggerRef = useRef(null);
   const sidebarRef = useRef(null);
@@ -144,6 +158,10 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
   }, [mobileMenuOpen]);
 
   useEffect(() => {
+    if (!isAdmin || !auth?.token) {
+      setIsLoading(false);
+      return undefined;
+    }
     let isMounted = true;
 
     async function loadAdminData() {
@@ -167,7 +185,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
           apiRequest('/admin/agent/config', { authToken: auth?.token }),
           apiRequest('/admin/notification-config', { authToken: auth?.token }),
           apiRequest('/admin/agent/status', { authToken: auth?.token }),
-          apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }),
+          isSuperAdmin ? apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }) : Promise.resolve(null),
           apiRequest('/billing/me', { authToken: auth?.token }),
           apiRequest('/admin/recharge-requests', { authToken: auth?.token }),
           apiRequest('/admin/credit-transactions?limit=200', { authToken: auth?.token }),
@@ -208,10 +226,10 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     return () => {
       isMounted = false;
     };
-  }, [auth?.token]);
+  }, [auth?.token, isAdmin, isSuperAdmin]);
 
   useEffect(() => {
-    if (activeAdminView !== 'jimeng' || !auth?.token) return undefined;
+    if (!isSuperAdmin || currentAdminView !== 'jimeng' || !auth?.token) return undefined;
     let cancelled = false;
     let loading = false;
 
@@ -234,10 +252,10 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeAdminView, auth?.token]);
+  }, [auth?.token, currentAdminView, isSuperAdmin]);
 
   useEffect(() => {
-    if (activeAdminView !== 'tasks' || !auth?.token) return undefined;
+    if (!isAdmin || currentAdminView !== 'tasks' || !auth?.token) return undefined;
     let cancelled = false;
     let loading = false;
 
@@ -262,7 +280,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeAdminView, auth?.token]);
+  }, [auth?.token, currentAdminView, isAdmin]);
 
   async function runJimengPoolAction(key, request, successMessage) {
     if (jimengPoolAction) return false;
@@ -328,6 +346,19 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     );
   }
 
+  function handleJimengNovelLogin(accountId, restart = false) {
+    return runJimengPoolAction(
+      `${accountId}:novel-login`,
+      () => apiRequest(`/admin/jimeng/accounts/${encodeURIComponent(accountId)}/novel-login${restart ? '/restart' : ''}`, {
+        method: 'POST',
+        authToken: auth?.token,
+      }),
+      restart
+        ? '短剧 CLI 授权已重新发起，请打开新的授权链接完成授权。'
+        : '短剧 CLI 授权已发起，请打开授权链接完成授权。',
+    );
+  }
+
   function handleJimengAccountHealth(accountId) {
     return runJimengPoolAction(
       `${accountId}:health`,
@@ -367,7 +398,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
       });
       const [nextAgentStatus, nextJimengPool] = await Promise.all([
         apiRequest('/admin/agent/status', { authToken: auth?.token }),
-        apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }),
+        isSuperAdmin ? apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }) : Promise.resolve(null),
       ]);
       setAgentConfig(savedConfig);
       setAgentStatus(nextAgentStatus);
@@ -414,7 +445,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
         apiRequest('/admin/agent/config', { authToken: auth?.token }),
         apiRequest('/admin/notification-config', { authToken: auth?.token }),
         apiRequest('/admin/agent/status', { authToken: auth?.token }),
-        apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }),
+        isSuperAdmin ? apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }) : Promise.resolve(null),
         apiRequest('/billing/me', { authToken: auth?.token }),
         apiRequest('/admin/recharge-requests', { authToken: auth?.token }),
         apiRequest('/admin/credit-transactions?limit=200', { authToken: auth?.token }),
@@ -597,6 +628,36 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     }
   }
 
+  async function handleAdminUserRoleChange({ userId, role }) {
+    setBillingActionKey(`user-role:${userId}`);
+    setUserGrantMessage('');
+    setUserGrantError('');
+
+    try {
+      const result = await apiRequest(`/admin/users/${encodeURIComponent(userId)}/role`, {
+        method: 'PUT',
+        authToken: auth?.token,
+        body: JSON.stringify({ role }),
+      });
+      setUsers((current) => current.map((item) => (
+        item.id === result.user.id ? result.user : item
+      )));
+      const nextStats = await apiRequest('/admin/stats', { authToken: auth?.token });
+      setStats(nextStats);
+      setUserGrantMessage(
+        role === 'admin'
+          ? `已将 ${result.user.email} 设为管理员。`
+          : `已取消 ${result.user.email} 的管理员权限。`,
+      );
+      return result;
+    } catch (requestError) {
+      setUserGrantError(requestError.message);
+      return null;
+    } finally {
+      setBillingActionKey('');
+    }
+  }
+
   async function handleAdminNotificationSend(payload) {
     const signature = JSON.stringify(payload);
     if (notificationSendAttemptRef.current.signature !== signature) {
@@ -747,7 +808,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     }
   }
 
-  if (!auth?.user || auth.user.role !== 'admin') {
+  if (!auth?.user || !isAdmin) {
     return (
       <main className="admin-shell">
         <div className="empty-admin-state">
@@ -781,122 +842,188 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
     return matchesUser && matchesStatus && (!normalizedTaskSearch || searchText.includes(normalizedTaskSearch));
   });
 
-  const statCards = [
-    { label: '注册用户', value: stats?.totalUsers ?? '-', icon: Users },
-    { label: '活跃账号', value: stats?.activeUsers ?? '-', icon: BadgeCheck },
-    { label: '7 日登录', value: stats?.recentLogins ?? '-', icon: CalendarClock },
-    { label: '视频任务', value: stats?.generatedShots ?? '-', icon: Clapperboard },
-    { label: '创作任务', value: stats?.agentRuns ?? '-', icon: Bot },
-    { label: '用户积分', value: formatNumber(stats?.userCreditBalance ?? 0), icon: Coins },
-    { label: '充值收入', value: `${formatNumber(stats?.rechargeRevenueCny ?? 0)}元`, icon: CreditCard },
-    { label: '运行中', value: stats?.activeAgentRuns ?? '-', icon: Loader2 },
-    { label: '失败任务', value: stats?.failedAgentRuns ?? '-', icon: AlertTriangle },
-    { label: '队列长度', value: stats?.queueSize ?? '-', icon: Workflow },
+  const pendingRechargeCount = rechargeRequests.filter((request) => request.status === 'pending').length;
+  const runningRunCount = agentStatus?.runningRuns ?? stats?.activeAgentRuns ?? 0;
+  const failedRunCount = agentStatus?.failedRuns ?? stats?.failedAgentRuns ?? 0;
+  const queueSize = agentStatus?.queueSize ?? stats?.queueSize ?? 0;
+  const jimengAvailable = Number(jimengPoolSummary.available ?? 0);
+  const jimengTotal = Number(jimengPoolSummary.total ?? 0);
+
+  const kpiCards = [
+    {
+      label: '注册用户',
+      value: formatNumber(stats?.totalUsers, '-'),
+      icon: Users,
+      detail: `活跃 ${formatNumber(stats?.activeUsers ?? 0)} · 7 日登录 ${formatNumber(stats?.recentLogins ?? 0)}`,
+    },
+    {
+      label: '创作任务',
+      value: formatNumber(stats?.agentRuns, '-'),
+      icon: Bot,
+      detail: `视频任务 ${formatNumber(stats?.generatedShots ?? 0)} · 失败 ${formatNumber(stats?.failedAgentRuns ?? 0)}`,
+    },
+    {
+      label: '充值收入',
+      value: `¥${formatNumber(stats?.rechargeRevenueCny ?? 0)}`,
+      icon: CreditCard,
+      detail: pendingRechargeCount ? `${pendingRechargeCount} 条充值待审核` : '没有待审核的充值',
+    },
+    {
+      label: '用户积分余额',
+      value: formatNumber(stats?.userCreditBalance ?? 0),
+      icon: Coins,
+      detail: '全站用户可用积分合计',
+    },
   ];
 
-  const adminInsights = [
+  const healthItems = [
     {
-      label: '生成服务状态',
+      label: '生成服务',
       value: agentConfig?.jimengCliAvailable ? '已接入' : '不可用',
-      text: agentConfig?.jimengCliAvailable ? '即梦 CLI 已内置，可处理单片创作任务。' : '请检查后端镜像中的即梦 CLI。',
-      icon: ShieldCheck,
+      detail: agentConfig?.jimengCliAvailable ? '即梦 CLI 已内置' : '请检查后端镜像中的即梦 CLI',
+      tone: agentConfig ? (agentConfig.jimengCliAvailable ? 'good' : 'bad') : 'idle',
+      view: 'agent',
     },
-    {
-      label: '当前队列',
-      value: `${agentStatus?.queueSize ?? 0}`,
-      text: `${agentStatus?.runningRuns ?? 0} 个任务运行中，${agentStatus?.failedRuns ?? 0} 个任务失败。`,
-      icon: Workflow,
-    },
-    {
+    ...(isSuperAdmin ? [{
       label: '即梦账号',
-      value: `${jimengPoolSummary.available ?? 0}/${jimengPoolSummary.total ?? 0}`,
-      text: `普通模型可用并发 ${jimengPoolSummary.availableConcurrency ?? 0}，VIP / 图片执行中 ${jimengPoolSummary.parallelActive ?? 0}，总执行中 ${jimengPoolSummary.active ?? 0} 个任务。`,
-      icon: Clapperboard,
+      value: `${jimengAvailable}/${jimengTotal} 可用`,
+      detail: `普通并发 ${jimengPoolSummary.availableConcurrency ?? 0} · VIP / 图片执行中 ${jimengPoolSummary.parallelActive ?? 0}`,
+      tone: jimengPool ? (jimengAvailable > 0 ? 'good' : 'bad') : 'idle',
+      view: 'jimeng',
+    }] : []),
+    {
+      label: '任务队列',
+      value: `${queueSize} 排队`,
+      detail: `${runningRunCount} 个运行中 · ${failedRunCount} 个失败`,
+      tone: failedRunCount > 0 ? 'warn' : 'good',
+      view: 'tasks',
     },
     {
-      label: '用户规模',
-      value: `${stats?.activeUsers ?? 0}/${stats?.totalUsers ?? 0}`,
-      text: `站内积分余额 ${formatNumber(stats?.userCreditBalance ?? 0)}，累计充值 ${formatNumber(stats?.rechargeRevenueCny ?? 0)} 元。`,
-      icon: Users,
+      label: '任务提交',
+      value: submissionControl?.paused ? '已暂停' : '开放',
+      detail: submissionControl?.paused ? '普通用户暂时不能提交' : '普通用户可以正常提交',
+      tone: submissionControl ? (submissionControl.paused ? 'warn' : 'good') : 'idle',
+      view: 'tasks',
+    },
+    {
+      label: '注册与充值',
+      value: `${submissionControl?.registrationEnabled === false ? '注册关闭' : '注册开放'} · ${submissionControl?.rechargeEnabled === false ? '充值关闭' : '充值开放'}`,
+      detail: '在系统配置中调整站点开关',
+      tone: submissionControl
+        ? (submissionControl.registrationEnabled === false || submissionControl.rechargeEnabled === false ? 'warn' : 'good')
+        : 'idle',
+      view: 'system',
     },
   ];
+
+  const todoItems = [
+    { id: 'billing', icon: CreditCard, label: '充值待审核', count: pendingRechargeCount, tone: pendingRechargeCount ? 'warn' : '' },
+    { id: 'tasks', icon: Loader2, label: '运行中任务', count: runningRunCount, tone: runningRunCount ? 'active' : '' },
+    { id: 'tasks', status: 'failed', icon: AlertTriangle, label: '失败任务', count: failedRunCount, tone: failedRunCount ? 'bad' : '' },
+    ...(isSuperAdmin ? [
+      { id: 'jimeng', icon: Clapperboard, label: '不可调度账号', count: Number(jimengPoolSummary.offline ?? 0), tone: Number(jimengPoolSummary.offline ?? 0) ? 'bad' : '' },
+    ] : []),
+  ];
+  const recentRuns = agentRuns.slice(0, 6);
 
   const adminMenuItems = [
-    { id: 'overview', label: '运营概览', icon: BarChart3, description: '用户、创作任务与服务状态' },
-    { id: 'billing', label: '积分与充值', icon: CreditCard, description: '充值审核、流水与管理员加分' },
-    { id: 'tasks', label: '任务管理', icon: Workflow, description: '提交记录、内容与全站提交权限' },
-    { id: 'agent', label: '服务配置', icon: Bot, description: '即梦模式、AI 导演（DeepSeek）与最近运行' },
-    { id: 'jimeng', label: '即梦账号', icon: Clapperboard, description: '会员、积分与调用明细' },
-    { id: 'jimengDocs', label: 'CLI 文档', icon: FileText, description: '官方 CLI 完整命令与说明' },
-    { id: 'users', label: '用户管理', icon: Users, description: '账号、角色与登录状态' },
-    { id: 'notifications', label: '通知发送', icon: Megaphone, description: '定向通知与全站公告' },
-    { id: 'system', label: '系统配置', icon: Settings2, description: '注册、充值与服务状态' },
+    { id: 'overview', label: '运营概览', icon: BarChart3, description: '平台运行状态、关键指标与待处理事项' },
+    { id: 'tasks', label: '任务管理', icon: Workflow, description: '用户提交记录、生成进度与全站提交开关' },
+    { id: 'users', label: '用户管理', icon: Users, description: '账号、角色、积分与登录状态' },
+    { id: 'billing', label: '积分与充值', icon: CreditCard, description: '充值审核、套餐与模型定价、充值通知' },
+    { id: 'notifications', label: '通知发送', icon: Megaphone, description: '向指定用户或全站发送站内通知' },
+    { id: 'agent', label: '服务配置', icon: Bot, description: '即梦生成服务、AI 导演与第三方模型通道' },
+    { id: 'jimeng', label: '即梦账号', icon: Clapperboard, description: '账号池、授权状态与调度并发' },
+    { id: 'jimengDocs', label: 'CLI 文档', icon: FileText, description: '即梦官方 CLI 的命令、参数与示例' },
+    { id: 'system', label: '系统配置', icon: Settings2, description: '注册、充值开关与运行环境信息' },
   ];
-  const activeAdminMeta = adminMenuItems.find((item) => item.id === activeAdminView) || adminMenuItems[0];
-  const pendingRechargeCount = rechargeRequests.filter((request) => request.status === 'pending').length;
-  const quickActions = [
-    { id: 'tasks', icon: Workflow, label: '查看创作任务', description: '跟进生成进度与任务队列', detail: `${agentStatus?.runningRuns ?? 0} 个运行中` },
-    { id: 'billing', icon: CreditCard, label: '处理充值申请', description: '审核充值与管理积分流水', detail: `${pendingRechargeCount} 条待审核` },
-    { id: 'jimeng', icon: Clapperboard, label: '管理即梦账号', description: '查看账号池与可用并发', detail: `${jimengPoolSummary.available ?? 0} 个可用` },
+  const adminMenuGroups = [
+    { label: '运营', items: ['overview', 'tasks', 'users', 'billing', 'notifications'] },
+    { label: '服务', items: isSuperAdmin ? ['agent', 'jimeng', 'jimengDocs'] : ['agent', 'jimengDocs'] },
+    { label: '系统', items: ['system'] },
   ];
+  const adminMenuById = new Map(adminMenuItems.map((item) => [item.id, item]));
+  const activeAdminMeta = adminMenuById.get(currentAdminView) || adminMenuItems[0];
+  const pageDescription = currentAdminView === 'overview'
+    ? `你好，${auth.user.name}（${roleDisplayLabel(auth.user.role)}）。这里是平台当前的运行情况。`
+    : activeAdminMeta.description;
+  const agentTabs = [
+    { id: 'agent-jimeng', label: '即梦生成服务', icon: Clapperboard },
+    { id: 'agent-director', label: 'AI 导演', icon: WandSparkles },
+    { id: 'agent-providers', label: '第三方通道', icon: Route },
+  ];
+
+  function openTasks(status = 'all') {
+    setTaskStatusFilter(status);
+    switchAdminView('tasks');
+  }
 
   return (
     <main className={`admin-shell admin-dashboard-shell${mobileMenuOpen ? ' admin-menu-open' : ''}`}>
       {mobileMenuOpen ? <button className="admin-menu-backdrop" type="button" tabIndex={-1} aria-label="关闭后台导航" onClick={() => setMobileMenuOpen(false)} /> : null}
       <aside className="admin-sidebar" id="admin-navigation" ref={sidebarRef} role={mobileMenuOpen ? 'dialog' : undefined} aria-modal={mobileMenuOpen || undefined} aria-label="管理员导航">
         <div className="admin-sidebar-brand">
-          <button className="brand-mark brand-button" type="button" onClick={onShowIntro}>
+          <button className="brand-mark brand-button" type="button" onClick={onShowCreate}>
             <BrandLogo />
             <span className="studio-brand-copy">
               <strong>Dreamina Studio</strong>
-              <small>ADMIN WORKSPACE</small>
+              <small>管理控制台</small>
             </span>
           </button>
           <button className="admin-menu-close" type="button" aria-label="关闭后台导航" onClick={() => setMobileMenuOpen(false)}>
-            <X size={19} />
+            <X size={18} />
           </button>
         </div>
-        <div className="admin-sidebar-label"><ShieldCheck size={13} />管理控制台<span>ADMIN</span></div>
         <nav className="admin-menu" aria-label="后台功能目录">
-          {adminMenuItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                className={activeAdminView === item.id ? 'active' : ''}
-                key={item.id}
-                type="button"
-                aria-current={activeAdminView === item.id ? 'page' : undefined}
-                title={item.description}
-                onClick={() => { switchAdminView(item.id); setMobileMenuOpen(false); }}
-              >
-                <Icon size={17} />
-                <span>
-                  <strong>{item.label}</strong>
-                  <small>{item.description}</small>
-                </span>
-                {item.id === 'billing' && pendingRechargeCount > 0 ? <em className="admin-nav-count">{pendingRechargeCount}</em> : activeAdminView === item.id ? <ChevronRight className="admin-nav-chevron" size={14} /> : null}
-              </button>
-            );
-          })}
+          {adminMenuGroups.map((group) => (
+            <div className="admin-menu-group" key={group.label}>
+              <p className="admin-menu-group-label">{group.label}</p>
+              {group.items.map((id) => {
+                const item = adminMenuById.get(id);
+                const Icon = item.icon;
+                const isActive = currentAdminView === item.id;
+                return (
+                  <button
+                    className={isActive ? 'active' : ''}
+                    key={item.id}
+                    type="button"
+                    aria-current={isActive ? 'page' : undefined}
+                    title={item.description}
+                    onClick={() => { switchAdminView(item.id); setMobileMenuOpen(false); }}
+                  >
+                    <Icon size={16} />
+                    <span><strong>{item.label}</strong></span>
+                    {item.id === 'billing' && pendingRechargeCount > 0 ? <em className="admin-nav-count" aria-label={`${pendingRechargeCount} 条待审核`}>{pendingRechargeCount}</em> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
         <div className="header-actions">
-          <div className="admin-sidebar-account"><span>{auth.user.name.slice(0, 1).toUpperCase()}</span><div><strong>{auth.user.name}</strong><small>管理员</small></div><ShieldCheck size={15} /></div>
-          <button className="icon-text-button" onClick={onShowCreate}>
+          <button className="icon-text-button admin-sidebar-create" type="button" onClick={onShowCreate}>
             <WandSparkles size={16} />
-            创作台
+            进入创作台
+            <ArrowRight size={14} />
           </button>
-          <button className="icon-text-button danger" onClick={onLogout}>
-            <LogOut size={16} />
-            退出登录
-          </button>
+          <div className="admin-sidebar-account">
+            <span aria-hidden="true">{auth.user.name.slice(0, 1).toUpperCase()}</span>
+            <div><strong>{auth.user.name}</strong><small>{auth.user.email}</small></div>
+            <button className="admin-sidebar-logout" type="button" onClick={onLogout} aria-label="退出登录" title="退出登录">
+              <LogOut size={15} />
+            </button>
+          </div>
         </div>
       </aside>
 
       <section className="admin-main" inert={mobileMenuOpen || undefined}>
-        <div className="admin-topbar">
+        <header className="admin-topbar">
           <div className="admin-topbar-heading">
-            <button ref={menuTriggerRef} className="admin-menu-trigger" type="button" aria-label="打开后台导航" aria-expanded={mobileMenuOpen} aria-controls="admin-navigation" onClick={() => setMobileMenuOpen(true)}><Menu size={20} /></button>
-            <div className="admin-breadcrumb"><span>管理控制台</span><ChevronRight size={13} /><strong>{activeAdminMeta.label}</strong></div>
+            <button ref={menuTriggerRef} className="admin-menu-trigger" type="button" aria-label="打开后台导航" aria-expanded={mobileMenuOpen} aria-controls="admin-navigation" onClick={() => setMobileMenuOpen(true)}><Menu size={19} /></button>
+            <div className="admin-topbar-title">
+              <h1>{activeAdminMeta.label}</h1>
+              <p>{pageDescription}</p>
+            </div>
           </div>
           <div className="admin-topbar-actions">
             <NotificationCenter
@@ -915,121 +1042,128 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                 return false;
               }}
             />
-            <button className="ghost-button" onClick={refreshAdminData} disabled={isLoading}>
-              {isLoading ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
-              同步数据
-            </button>
-            <button className="ghost-button admin-create-link" onClick={onShowCreate}>
-              <WandSparkles size={16} />
-              创作台<ArrowRight size={14} />
+            <button className="ghost-button admin-sync-button" onClick={refreshAdminData} disabled={isLoading} title="重新加载后台数据">
+              {isLoading ? <Loader2 className="spin" size={15} /> : <RefreshCw size={15} />}
+              <span>同步数据</span>
             </button>
           </div>
-        </div>
+        </header>
 
         <div className="admin-content">
-          {activeAdminView !== 'overview' ? (
-            <header className="admin-page-heading">
-              <div>
-                <p>管理控制台 / {activeAdminMeta.label}</p>
-                <h1>{activeAdminMeta.label}</h1>
-                <span>{activeAdminMeta.description}</span>
-              </div>
-              <span className="admin-page-tag"><ShieldCheck size={14} />管理员工作空间</span>
-            </header>
+          {error && currentAdminView !== 'users' ? (
+            <p className="agent-message error admin-page-error" role="alert"><AlertTriangle size={15} />{error}</p>
           ) : null}
-          {activeAdminView === 'overview' ? (
-            <>
-              <section className="admin-hero">
-                <div>
-                  <div className="eyebrow">
-                    <ShieldCheck size={14} />
-                    你的工作空间，一目了然
-                  </div>
-                  <h1>你好，{auth.user.name}。</h1>
-                  <p>欢迎回到管理控制台。关注创作动态，让每一份灵感顺利发生。</p>
-                  <div className="admin-hero-actions">
-                    <button className="primary-button" onClick={onShowCreate}>
-                      <WandSparkles size={18} />
-                      进入创作台
-                    </button>
-                    <button className="secondary-link-button" type="button" onClick={() => switchAdminView('agent')}>
-                      服务配置
-                      <ChevronRight size={16} />
-                    </button>
-                  </div>
-                </div>
-                <div className="admin-user-chip">
-                  <span>{auth.user.name.slice(0, 1).toUpperCase()}</span>
-                  <div>
-                    <strong>管理员工作空间</strong>
-                    <small>{auth.user.email}</small>
-                  </div>
-                </div>
-              </section>
 
-              <div className="admin-overview-heading"><h2>平台运行概况</h2><span>用户、服务与创作动态</span></div>
-              <section className="admin-insight-grid" aria-label="平台运行概况">
-                {adminInsights.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <article className="admin-insight-card" key={item.label}>
-                      <span>
-                        <Icon size={17} />
-                        {item.label}
-                      </span>
-                      <strong>{item.value}</strong>
-                      <p>{item.text}</p>
-                    </article>
-                  );
-                })}
-              </section>
-
-              <section className="admin-stat-grid" aria-label="运营数据">
-                {statCards.map((card, index) => {
+          {currentAdminView === 'overview' ? (
+            <div className="admin-page-stack admin-overview">
+              <section className="admin-kpi-grid" aria-label="关键指标">
+                {kpiCards.map((card) => {
                   const Icon = card.icon;
                   return (
-                    <article className={`admin-stat-card admin-stat-card-${index + 1}`} key={card.label}>
-                      <Icon size={20} />
+                    <article className="admin-kpi-card" key={card.label}>
+                      <div className="admin-kpi-label"><span>{card.label}</span><Icon size={16} /></div>
                       <strong>{card.value}</strong>
-                      <span>{card.label}</span>
+                      <small>{card.detail}</small>
                     </article>
                   );
                 })}
               </section>
-              <div className="admin-overview-heading"><h2>常用管理</h2><span>快速处理日常事务</span></div>
-              <section className="admin-quick-grid" aria-label="常用管理入口">
-                {quickActions.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <button className="admin-quick-card" type="button" key={item.id} onClick={() => switchAdminView(item.id)}>
-                      <span className="admin-quick-icon"><Icon size={20} /></span>
-                      <span>
-                        <strong>{item.label}</strong>
-                        <small>{item.description}</small>
-                        <em>{item.detail}</em>
-                      </span>
-                      <ArrowRight size={17} />
+
+              <div className="admin-overview-grid">
+                <section className="admin-card admin-recent-runs" aria-labelledby="admin-recent-runs-title">
+                  <div className="admin-card-head">
+                    <div>
+                      <h2 id="admin-recent-runs-title">最近任务</h2>
+                      <p>最新提交的 {recentRuns.length} 条创作任务</p>
+                    </div>
+                    <button className="admin-link-button" type="button" onClick={() => openTasks()}>
+                      查看全部<ChevronRight size={14} />
                     </button>
-                  );
-                })}
-              </section>
-            </>
+                  </div>
+                  {recentRuns.length === 0 ? (
+                    <div className="admin-empty"><FileText size={20} /><span>还没有用户提交任务。</span></div>
+                  ) : (
+                    <ul className="admin-run-list">
+                      {recentRuns.map((run) => {
+                        const runUser = usersById.get(run.userId);
+                        return (
+                          <li key={run.id}>
+                            <span className="admin-avatar" aria-hidden="true">{(runUser?.name || run.userEmail || '?').slice(0, 1).toUpperCase()}</span>
+                            <div>
+                              <strong title={run.idea}>{run.idea || '（无提交内容）'}</strong>
+                              <small>{runUser?.name || run.userEmail || '未知用户'} · {modelDisplayName(run.taskType || 'text2video', run.jimengModel)}</small>
+                            </div>
+                            <time>{formatTaskSubmitTime(run.createdAt)}</time>
+                            <em className={`status-pill ${runStatusTone(run.status)}`}>{runStatusLabels[run.status] || run.status}</em>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </section>
+
+                <div className="admin-overview-side">
+                  <section className="admin-card" aria-labelledby="admin-todo-title">
+                    <div className="admin-card-head">
+                      <div><h2 id="admin-todo-title">待处理</h2><p>需要关注的事项</p></div>
+                    </div>
+                    <div className="admin-todo-list">
+                      {todoItems.map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <button
+                            className={`admin-todo-item ${item.tone}`}
+                            key={item.label}
+                            type="button"
+                            onClick={() => (item.id === 'tasks' ? openTasks(item.status) : switchAdminView(item.id))}
+                          >
+                            <span className="admin-todo-icon"><Icon size={15} /></span>
+                            <span>{item.label}</span>
+                            <strong>{item.count}</strong>
+                            <ChevronRight size={14} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  <section className="admin-card" aria-labelledby="admin-health-title">
+                    <div className="admin-card-head">
+                      <div><h2 id="admin-health-title">服务状态</h2><p>生成服务与站点开关</p></div>
+                    </div>
+                    <ul className="admin-health-list">
+                      {healthItems.map((item) => (
+                        <li key={item.label}>
+                          <button type="button" onClick={() => switchAdminView(item.view)}>
+                            <i className={`admin-status-dot ${item.tone}`} aria-hidden="true" />
+                            <span>
+                              <strong>{item.label}</strong>
+                              <small>{item.detail}</small>
+                            </span>
+                            <em>{item.value}</em>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                </div>
+              </div>
+            </div>
           ) : null}
 
-          {activeAdminView === 'tasks' ? (
-            <section className="admin-panel admin-task-panel">
+          {currentAdminView === 'tasks' ? (
+            <div className="admin-page-stack">
               <div className={`submission-control-card ${submissionControl?.paused ? 'paused' : 'open'}`}>
                 <div className="submission-control-copy">
                   <span className="submission-control-icon">
-                    {submissionControl?.paused ? <Lock size={20} /> : <ShieldCheck size={20} />}
+                    {submissionControl?.paused ? <Lock size={17} /> : <ShieldCheck size={17} />}
                   </span>
                   <div>
-                    <small>全站任务提交权限</small>
                     <strong>{submissionControl?.paused ? '普通用户提交已暂停' : '普通用户可以正常提交'}</strong>
                     <p>
                       {submissionControl?.paused
                         ? submissionControl.message
-                        : '关闭后，普通用户的新任务提交将暂停，管理员仍可继续测试。'}
+                        : '暂停后，普通用户的新任务提交将被拒绝，管理员仍可继续测试。'}
                     </p>
                   </div>
                 </div>
@@ -1039,7 +1173,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                   onClick={handleSubmissionControlToggle}
                   type="button"
                 >
-                  {submissionControlAction ? <Loader2 className="spin" size={17} /> : submissionControl?.paused ? <Play size={17} /> : <Lock size={17} />}
+                  {submissionControlAction ? <Loader2 className="spin" size={15} /> : submissionControl?.paused ? <Play size={15} /> : <Lock size={15} />}
                   {submissionControlAction
                     ? '正在更新...'
                     : submissionControl?.paused ? '恢复用户提交' : '暂停所有用户提交'}
@@ -1049,27 +1183,26 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               {submissionControlMessage ? <p className="agent-message" role="status">{submissionControlMessage}</p> : null}
               {submissionControlError ? <p className="agent-message error" role="alert">{submissionControlError}</p> : null}
 
-              <div className="admin-task-heading">
-                <div>
-                  <span><Workflow size={18} /> 用户任务记录</span>
-                  <small>显示最近 {agentRuns.length} 条持久化任务，按提交时间倒序排列</small>
+              <section className="admin-card admin-task-panel" aria-labelledby="admin-task-title">
+                <div className="admin-card-head">
+                  <div>
+                    <h2 id="admin-task-title">用户任务记录</h2>
+                    <p>最近 {agentRuns.length} 条持久化任务，按提交时间倒序排列</p>
+                  </div>
+                  <span className="admin-count">{filteredAgentRuns.length} 条</span>
                 </div>
-                <strong>{filteredAgentRuns.length} 条</strong>
-              </div>
 
-              <div className="admin-task-filters">
-                <label>
-                  <span>搜索提交内容</span>
-                  <input
-                    aria-label="搜索提交内容"
-                    onChange={(event) => setTaskSearch(event.target.value)}
-                    placeholder="创意、邮箱、任务 ID、参考图角色"
-                    type="search"
-                    value={taskSearch}
-                  />
-                </label>
-                <label>
-                  <span>提交用户</span>
+                <div className="admin-task-filters">
+                  <label className="admin-search-field">
+                    <Search size={15} aria-hidden="true" />
+                    <input
+                      aria-label="搜索提交内容"
+                      onChange={(event) => setTaskSearch(event.target.value)}
+                      placeholder="搜索创意、邮箱、任务 ID、参考图角色"
+                      type="search"
+                      value={taskSearch}
+                    />
+                  </label>
                   <select
                     aria-label="筛选提交用户"
                     onChange={(event) => setTaskUserFilter(event.target.value)}
@@ -1080,9 +1213,6 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                       <option key={userItem.id} value={userItem.id}>{userItem.name} · {userItem.email}</option>
                     ))}
                   </select>
-                </label>
-                <label>
-                  <span>任务状态</span>
                   <select
                     aria-label="筛选任务状态"
                     onChange={(event) => setTaskStatusFilter(event.target.value)}
@@ -1093,210 +1223,206 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                       <option key={status} value={status}>{label}</option>
                     ))}
                   </select>
-                </label>
-              </div>
-
-              {filteredAgentRuns.length === 0 ? (
-                <div className="admin-task-empty">
-                  <FileText size={22} />
-                  <span>{agentRuns.length ? '没有符合当前筛选条件的任务。' : '还没有用户提交任务。'}</span>
                 </div>
-              ) : (
-                <div className="admin-task-list">
-                  {filteredAgentRuns.map((run) => {
-                    const runUser = usersById.get(run.userId);
-                    const statusTone = run.status === 'failed'
-                      ? 'failed'
-                      : run.status === 'completed' ? 'done' : 'active';
-                    return (
-                      <article className="admin-task-card" key={run.id}>
-                        <div className="admin-task-card-head">
-                          <div className="admin-task-user">
-                            <span>{(runUser?.name || run.userEmail || '?').slice(0, 1).toUpperCase()}</span>
-                            <div>
-                              <strong>{runUser?.name || '未知用户'}</strong>
-                              <small>{run.userEmail}</small>
-                            </div>
-                          </div>
-                          <div className="admin-task-submit-time">
-                            <small>提交时间</small>
-                            <strong>{formatTaskSubmitTime(run.createdAt)}</strong>
-                          </div>
-                          <em className={`status-pill ${statusTone}`}>{runStatusLabels[run.status] || run.status}</em>
-                        </div>
 
-                        <div className="admin-task-meta">
-                          <span>单片创作</span>
-                          <span>{formatProjectDuration(run.duration)}</span>
-                          <span>{getJimengModelOption(run.jimengModel).shortLabel}</span>
-                          <span>{run.imageIds?.length || 0} 张参考图</span>
-                          <span title={run.id}>ID {run.id}</span>
-                        </div>
-
-                        <AdminTaskQueueSummary run={run} />
-
-                        <div className="admin-task-idea">
-                          <small>用户提交内容</small>
-                          <p>{run.idea}</p>
-                        </div>
-
-                        <details className="admin-task-details">
-                          <summary>查看完整提交内容</summary>
-                          <div className="admin-task-detail-grid">
-                            <div>
-                              <strong>创作参数</strong>
-                              <p>画幅：{run.ratio} · 时长：{run.duration} 秒</p>
-                            </div>
-                            <div>
-                              <strong>参考图片与名称</strong>
-                              {(run.imageNames || []).length ? (
-                                <ul>
-                                  {run.imageNames.map((name, index) => (
-                                    <li key={`${run.id}-${name}-${index}`}>{name}：{run.imageRoles?.[index] || '未填写名称'}</li>
-                                  ))}
-                                </ul>
-                              ) : <p>未提交参考图片。</p>}
-                            </div>
-                          </div>
-                          {(run.scenes || []).length ? (
-                            <div className="admin-task-scenes">
-                              <strong>生成提示词</strong>
-                              {run.scenes.map((scene) => (
-                                <div key={scene.id}>
-                                  <span>{scene.number} · {scene.title} · {scene.duration} 秒</span>
-                                  <p>{scene.prompt}</p>
+                {filteredAgentRuns.length === 0 ? (
+                  <div className="admin-empty">
+                    <FileText size={20} />
+                    <span>{agentRuns.length ? '没有符合当前筛选条件的任务。' : '还没有用户提交任务。'}</span>
+                  </div>
+                ) : (
+                  <div className="admin-task-list">
+                    {filteredAgentRuns.map((run) => {
+                      const runUser = usersById.get(run.userId);
+                      return (
+                        <article className="admin-task-row" key={run.id}>
+                          <div className="admin-task-row-main">
+                            <span className="admin-avatar" aria-hidden="true">{(runUser?.name || run.userEmail || '?').slice(0, 1).toUpperCase()}</span>
+                            <div className="admin-task-body">
+                              <p className="admin-task-idea">{run.idea || '（无提交内容）'}</p>
+                              <div className="admin-task-meta">
+                                <span className="admin-task-author" title={run.userEmail}>{runUser?.name || '未知用户'}</span>
+                                <span>{run.userEmail}</span>
+                                <span>{modelDisplayName(run.taskType || 'text2video', run.jimengModel)}</span>
+                                <span>{formatProjectDuration(run.duration)}</span>
+                                <span>{run.imageIds?.length || 0} 张参考图</span>
+                                <span className="admin-task-id" title={run.id}>{run.id}</span>
+                              </div>
+                              <AdminTaskQueueSummary run={run} />
+                              <details className="admin-task-details">
+                                <summary>查看完整提交内容</summary>
+                                <div className="admin-task-detail-grid">
+                                  <div>
+                                    <strong>创作参数</strong>
+                                    <p>画幅：{run.ratio} · 时长：{run.duration} 秒</p>
+                                  </div>
+                                  <div>
+                                    <strong>参考图片与名称</strong>
+                                    {(run.imageNames || []).length ? (
+                                      <ul>
+                                        {run.imageNames.map((name, index) => (
+                                          <li key={`${run.id}-${name}-${index}`}>{name}：{run.imageRoles?.[index] || '未填写名称'}</li>
+                                        ))}
+                                      </ul>
+                                    ) : <p>未提交参考图片。</p>}
+                                  </div>
                                 </div>
-                              ))}
+                                {(run.scenes || []).length ? (
+                                  <div className="admin-task-scenes">
+                                    <strong>生成提示词</strong>
+                                    {run.scenes.map((scene) => (
+                                      <div key={scene.id}>
+                                        <span>{scene.number} · {scene.title} · {scene.duration} 秒</span>
+                                        <p>{scene.prompt}</p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : null}
+                                {run.error ? <p className="admin-task-error">失败原因：{run.error}</p> : null}
+                                {(run.scenes || []).filter((scene) => scene.error && scene.error !== run.error).map((scene) => (
+                                  <p className="admin-task-error" key={scene.id}>
+                                    镜头 {scene.number} · 账号 {scene.accountId || '未分配'}：{scene.error}
+                                  </p>
+                                ))}
+                              </details>
                             </div>
-                          ) : null}
-                          {run.error ? <p className="admin-task-error">失败原因：{run.error}</p> : null}
-                          {(run.scenes || []).filter((scene) => scene.error && scene.error !== run.error).map((scene) => (
-                            <p className="admin-task-error" key={scene.id}>
-                              镜头 {scene.number} · 账号 {scene.accountId || '未分配'}：{scene.error}
-                            </p>
-                          ))}
-                        </details>
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+                            <div className="admin-task-side">
+                              <em className={`status-pill ${runStatusTone(run.status)}`}>{runStatusLabels[run.status] || run.status}</em>
+                              <time>{formatTaskSubmitTime(run.createdAt)}</time>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
           ) : null}
 
-          {activeAdminView === 'agent' ? (
-            <section className="admin-panel agent-admin-panel">
-              <div className="section-heading">
-                <span>
-                  <Bot size={18} />
-                  服务配置
-                </span>
-                <small>即梦视频生成服务</small>
-              </div>
+          {currentAdminView === 'agent' ? (
+            <div className="admin-page-stack agent-admin-panel">
+              <AdminSubTabs label="服务配置分区" tabs={agentTabs} active={agentSection} onChange={setAgentSection} />
 
-              <div className="agent-console-grid">
-                <form className="agent-config-form" onSubmit={handleAgentConfigSubmit}>
-                <label className="auth-field">
-                  <span>即梦接入模式</span>
-                  <div>
-                    <Clapperboard size={17} />
-                    <select
-                      value={agentForm.jimengMode}
-                      onChange={(event) => updateAgentForm('jimengMode', event.target.value)}
-                    >
-                      <option value="cli">内置 CLI</option>
-                      <option value="mock">本地测试</option>
-                    </select>
-                  </div>
-                </label>
-
-                <label className="auth-field">
-                  <span>默认视频模型</span>
-                  <div>
-                    <Route size={17} />
-                    <select
-                      value={agentForm.jimengModel}
-                      onChange={(event) => updateAgentForm('jimengModel', event.target.value)}
-                    >
-                      {jimengModelOptions.map((option) => (
-                        <option value={option.value} key={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                </label>
-
-                <label className="auth-field">
-                  <span>即梦区域</span>
-                  <div>
-                    <Route size={17} />
-                    <select
-                      value={agentForm.jimengRegion}
-                      onChange={(event) => updateAgentForm('jimengRegion', event.target.value)}
-                    >
-                      <option value="cn">中国大陆</option>
-                      <option value="sg">新加坡</option>
-                      <option value="hk">中国香港</option>
-                      <option value="us">美国</option>
-                      <option value="jp">日本</option>
-                    </select>
-                  </div>
-                </label>
-
-                <button className="submit-button" disabled={isSavingAgentConfig} type="submit">
-                  {isSavingAgentConfig ? <Loader2 className="spin" size={18} /> : <ShieldCheck size={18} />}
-                  {isSavingAgentConfig ? '正在验证并保存...' : '保存服务配置'}
-                </button>
-                {agentMessage ? <p className="agent-message" role="status">{agentMessage}</p> : null}
-                {agentConfigError ? <p className="agent-message error" role="alert">{agentConfigError}</p> : null}
-              </form>
-
-              <div className="agent-status-panel">
-                <div className="agent-status-grid">
-                  <div className="agent-status-card">
-                    <span>即梦 CLI</span>
-                    <strong>{agentStatus?.config?.jimengCliAvailable ? '已内置' : '不可用'}</strong>
-                    <small>默认模型：{getJimengModelOption(agentStatus?.config?.jimengModel).shortLabel}</small>
-                  </div>
-                  <div className="agent-status-card">
-                    <span>运行中任务</span>
-                    <strong>{agentStatus?.runningRuns ?? 0}</strong>
-                    <small>{agentStatus?.failedRuns ?? 0} 个失败任务</small>
-                  </div>
-                </div>
-
-                <div className="agent-run-list">
-                  <div className="agent-run-list-head">
-                    <strong>最近运行</strong>
-                    <small>{(agentStatus?.recentRuns || []).length} 条记录</small>
-                  </div>
-                  {(agentStatus?.recentRuns || []).length === 0 ? (
-                    <p>还没有创作运行记录。</p>
-                  ) : (
-                    agentStatus.recentRuns.map((run) => (
-                      <article className="agent-run-item" key={run.id}>
+              <AdminTabPanel id="agent-jimeng" active={agentSection}>
+                <div className="agent-console-grid">
+                  <section className="admin-card" aria-labelledby="admin-jimeng-config-title">
+                    <div className="admin-card-head">
+                      <div><h2 id="admin-jimeng-config-title">即梦接入</h2><p>保存时会先验证配置，再应用到新任务</p></div>
+                    </div>
+                    <form className="agent-config-form" onSubmit={handleAgentConfigSubmit}>
+                      <label className="auth-field">
+                        <span>即梦接入模式</span>
                         <div>
-                          <strong>{run.idea}</strong>
-                          <small>{run.userEmail} / {getJimengModelOption(run.jimengModel).shortLabel}</small>
+                          <Clapperboard size={16} />
+                          <select
+                            value={agentForm.jimengMode}
+                            onChange={(event) => updateAgentForm('jimengMode', event.target.value)}
+                          >
+                            <option value="cli">内置 CLI</option>
+                            <option value="mock">本地测试</option>
+                          </select>
                         </div>
-                        <span className={`status-pill ${run.status === 'failed' ? 'failed' : run.status === 'completed' ? 'done' : 'active'}`}>
-                          {run.status}
-                        </span>
-                      </article>
-                    ))
-                  )}
-                </div>
-              </div>
-              </div>
+                      </label>
 
-              <AdminStudioAgentPanel auth={auth} />
-            </section>
+                      <label className="auth-field">
+                        <span>默认视频模型</span>
+                        <div>
+                          <Route size={16} />
+                          <select
+                            value={agentForm.jimengModel}
+                            onChange={(event) => updateAgentForm('jimengModel', event.target.value)}
+                          >
+                            {jimengModelOptions.map((option) => (
+                              <option value={option.value} key={option.value}>{option.label}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </label>
+
+                      <label className="auth-field">
+                        <span>即梦区域</span>
+                        <div>
+                          <Route size={16} />
+                          <select
+                            value={agentForm.jimengRegion}
+                            onChange={(event) => updateAgentForm('jimengRegion', event.target.value)}
+                          >
+                            <option value="cn">中国大陆</option>
+                            <option value="sg">新加坡</option>
+                            <option value="hk">中国香港</option>
+                            <option value="us">美国</option>
+                            <option value="jp">日本</option>
+                          </select>
+                        </div>
+                      </label>
+
+                      <button className="submit-button" disabled={isSavingAgentConfig} type="submit">
+                        {isSavingAgentConfig ? <Loader2 className="spin" size={16} /> : <ShieldCheck size={16} />}
+                        {isSavingAgentConfig ? '正在验证并保存...' : '保存服务配置'}
+                      </button>
+                      {agentMessage ? <p className="agent-message" role="status">{agentMessage}</p> : null}
+                      {agentConfigError ? <p className="agent-message error" role="alert">{agentConfigError}</p> : null}
+                    </form>
+                  </section>
+
+                  <div className="agent-status-panel">
+                    <div className="agent-status-grid">
+                      <div className="agent-status-card">
+                        <span>即梦 CLI</span>
+                        <strong>{agentStatus?.config?.jimengCliAvailable ? '已内置' : '不可用'}</strong>
+                        <small>默认模型：{modelDisplayName('text2video', agentStatus?.config?.jimengModel)}</small>
+                      </div>
+                      <div className="agent-status-card">
+                        <span>运行中任务</span>
+                        <strong>{agentStatus?.runningRuns ?? 0}</strong>
+                        <small>{agentStatus?.failedRuns ?? 0} 个失败任务</small>
+                      </div>
+                    </div>
+
+                    <section className="admin-card agent-run-list" aria-labelledby="admin-agent-runs-title">
+                      <div className="admin-card-head">
+                        <div><h2 id="admin-agent-runs-title">最近运行</h2></div>
+                        <span className="admin-count">{(agentStatus?.recentRuns || []).length} 条</span>
+                      </div>
+                      {(agentStatus?.recentRuns || []).length === 0 ? (
+                        <div className="admin-empty"><FileText size={20} /><span>还没有创作运行记录。</span></div>
+                      ) : (
+                        <ul className="admin-run-list compact">
+                          {agentStatus.recentRuns.map((run) => (
+                            <li key={run.id}>
+                              <div>
+                                <strong title={run.idea}>{run.idea}</strong>
+                                <small>{run.userEmail} · {modelDisplayName(run.taskType || 'text2video', run.jimengModel)}</small>
+                              </div>
+                              <em className={`status-pill ${runStatusTone(run.status)}`}>{runStatusLabels[run.status] || run.status}</em>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+                  </div>
+                </div>
+              </AdminTabPanel>
+
+              <AdminTabPanel id="agent-director" active={agentSection} className="admin-page-stack">
+                <AdminStudioAgentPanel auth={auth} />
+                <AdminStudioAgentPromptPanel auth={auth} />
+              </AdminTabPanel>
+
+              <AdminTabPanel id="agent-providers" active={agentSection}>
+                <AdminProvidersPanel auth={auth} />
+              </AdminTabPanel>
+            </div>
           ) : null}
 
-          {activeAdminView === 'billing' ? (
+          {currentAdminView === 'billing' ? (
             <AdminBillingPanel
               key={`billing-${notificationConfig?.updatedAt || 'loading'}-${generationPricing ? generationPricing.updatedAt || 'defaults' : 'pricing-loading'}`}
               actionKey={billingActionKey}
               billing={adminBilling}
+              canSelfGrant={isSuperAdmin}
+              currentUserId={auth?.user?.id || ''}
               error={billingError}
               message={billingMessage}
               notificationAction={notificationConfigAction}
@@ -1307,6 +1433,11 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               onGrant={handleAdminSelfGrant}
               onSaveNotificationConfig={handleNotificationConfigSave}
               onSavePricing={handlePricingSave}
+              authToken={auth?.token}
+              onRechargePackageSaved={(saved) => setAdminBilling((current) => ({
+                ...current,
+                packages: current.packages.map((item) => item.id === saved.id ? saved : item),
+              }))}
               availability={modelSettings.availability}
               modelAction={modelAction}
               modelError={modelError || modelSettings.error}
@@ -1322,7 +1453,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
             />
           ) : null}
 
-          {activeAdminView === 'jimeng' ? (
+          {isSuperAdmin && currentAdminView === 'jimeng' ? (
             <JimengAccountsPanel
               actionKey={jimengPoolAction}
               authToken={auth?.token}
@@ -1331,6 +1462,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               onCreate={handleJimengAccountCreate}
               onHealth={handleJimengAccountHealth}
               onLogin={handleJimengAccountLogin}
+              onNovelLogin={handleJimengNovelLogin}
               onOfficialLogin={handleJimengOfficialLogin}
               onRefresh={handleJimengPoolRefresh}
               onToggle={handleJimengAccountToggle}
@@ -1338,7 +1470,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
             />
           ) : null}
 
-          {activeAdminView === 'jimengDocs' ? (
+          {currentAdminView === 'jimengDocs' ? (
             <section className="admin-panel jimeng-docs-panel">
               <div className="section-heading">
                 <span>
@@ -1437,19 +1569,23 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
             </section>
           ) : null}
 
-          {activeAdminView === 'users' ? (
+          {currentAdminView === 'users' ? (
             <AdminUsersPanel
               actionKey={billingActionKey}
+              canManageRoles={isSuperAdmin}
+              canSelfGrant={isSuperAdmin}
+              currentUserId={auth?.user?.id || ''}
               error={error}
               grantError={userGrantError}
               grantMessage={userGrantMessage}
               isLoading={isLoading}
               onGrant={handleAdminUserGrant}
+              onRoleChange={handleAdminUserRoleChange}
               users={users}
             />
           ) : null}
 
-          {activeAdminView === 'notifications' ? (
+          {currentAdminView === 'notifications' ? (
             <AdminNotificationsPanel
               error={notificationSendError}
               isSending={notificationSendAction === 'send'}
@@ -1459,15 +1595,9 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
             />
           ) : null}
 
-          {activeAdminView === 'system' ? (
-            <section className="admin-panel admin-system-panel">
-              <div className="section-heading">
-                <span>
-                  <Settings2 size={18} />
-                  系统配置
-                </span>
-                <small>站点访问开关与运行参数</small>
-              </div>
+          {currentAdminView === 'system' ? (
+            <div className="admin-page-stack admin-system-panel">
+              <div className="admin-section-title"><h2>站点开关</h2><p>即时生效，不影响已登录用户与已提交的申请</p></div>
               <div className="admin-site-control-grid">
                 <article className={`admin-site-control-card ${submissionControl?.registrationEnabled === false ? 'paused' : 'open'}`}>
                   <div>
@@ -1531,14 +1661,15 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
               </div>
               {siteControlMessage ? <p className="agent-message" role="status">{siteControlMessage}</p> : null}
               {siteControlError ? <p className="agent-message error" role="alert">{siteControlError}</p> : null}
+              <div className="admin-section-title"><h2>运行环境</h2><p>当前后台的访问与接入信息</p></div>
               <div className="admin-system-grid">
                 <article className="admin-system-card">
                   <span>
                     <ShieldCheck size={17} />
                     登录权限
                   </span>
-                  <strong>管理员专用</strong>
-                  <p>当前后台仅允许 admin 角色访问，未授权用户会被引导到登录页。</p>
+                  <strong>{roleDisplayLabel(auth.user.role)}专用</strong>
+                  <p>当前后台仅允许超级管理员与管理员访问，未授权用户会被引导到登录页。</p>
                 </article>
                 <article className="admin-system-card">
                   <span>
@@ -1567,7 +1698,7 @@ function AdminPage({ auth, onShowIntro, onShowCreate, onLogout }) {
                   同步系统状态
                 </button>
               </div>
-            </section>
+            </div>
           ) : null}
         </div>
       </section>

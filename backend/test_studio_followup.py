@@ -1,5 +1,6 @@
 """AI 导演 follow-up: context limits, retries of failed shots, delivery."""
 
+import asyncio
 import json
 import unittest
 from dataclasses import replace
@@ -21,7 +22,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
-from backend import app_config, main, studio_actions, studio_agent, studio_context, studio_director
+from backend import agent_service, app_config, main, studio_actions, studio_agent, studio_context, studio_director
 from backend.routes import studio_agent_routes
 from backend.test_studio_actions import StudioActionTestBase, shot
 
@@ -398,7 +399,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.stop_followup()
 
-    async def test_failed_shot_is_rewritten_retried_and_the_plan_delivered(self):
+    async def test_moderation_failure_retries_the_exact_approved_request_and_delivers(self):
         main.get_state_store().set_studio_conversation_reasoning(
             conversation_id=self.conversation_id, user_id=self.alice.id, reasoning_effort="max",
         )
@@ -407,6 +408,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(approved["autoFollow"])
         self.assertEqual(approved["maxAutoRetries"], 50)
         first_run, second_run = (item["run"]["id"] for item in approved["shots"])
+        original_request = approved["shots"][0]["draft"]
 
         self.fail_run(first_run)
         self.finish_run(second_run)
@@ -421,9 +423,12 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
                 "action_id": plan["actionId"],
                 "shot_number": 1,
                 "prompt": new_prompt,
-                "reason": "去掉了可能触发审核的打斗描写",
+                "reason": "调整了提示词",
+                "model": "seedance2.0",
+                "duration": 10,
+                "resolution": "1080p",
             }),
-            "镜头 1 没通过内容审核，我去掉了打斗描写后重新提交了。",
+            "镜头 1 没通过内容审核，系统按原提示词重新提交。",
         ])
         self.assertEqual(await self.run_director(scripted), 1)
         self.assertEqual(scripted.settings[0]["extra_body"]["reasoning_effort"], "max")
@@ -444,7 +449,9 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(action["payload"]["events"], [])
         self.assertEqual(retried["attempt"], 1)
         self.assertEqual(retried["autoRetries"], 1)
-        self.assertEqual(retried["request"]["idea"], new_prompt)
+        self.assertEqual(retried["request"], original_request)
+        self.assertEqual(main.agent_runs[retried["runId"]].idea, main.agent_runs[first_run].idea)
+        self.assertEqual(retried["retryReason"], "按原提示词重试")
         self.assertEqual(retried["history"][0]["runId"], first_run)
         self.assertNotIn(retried["runId"], {first_run, second_run}, "a retry is a new run")
         self.assertEqual(len(self.scheduler.tasks), 3)
@@ -471,6 +478,24 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         # Nothing left to do: later ticks neither wake the assistant nor change the plan.
         self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
 
+    async def test_followup_cannot_create_an_unrequested_rewritten_plan(self):
+        plan = self.plan(count=1)
+        approved = await studio_actions.approve(plan["actionId"], self.alice)
+        self.fail_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        await self.run_director(ScriptedFunctionModel([
+            ("propose_production_plan", {
+                "title": "后台改写",
+                "summary": "",
+                "shots": [shot(prompt="换一种提示词").model_dump()],
+            }),
+            "系统会按原提示词继续重试。",
+        ]))
+        actions = main.get_state_store().list_studio_actions(conversation_id=self.conversation_id)
+        self.assertEqual([action["id"] for action in actions], [plan["actionId"]])
+        self.assertEqual(actions[0]["payload"]["shots"][0]["request"], approved["shots"][0]["draft"])
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
     async def test_retry_rules(self):
         # fail_run does not refund, so every retry stays charged in this test.
         self.set_balance(self.alice, 10_000)
@@ -490,14 +515,13 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         await studio_actions.dispatch_running_plans()
 
         self.assertIn("已经生成成功", (await retry(2))["error"])
-        self.assertIn("引用了其他镜头", (await retry(prompt="与上一镜头相同的屋顶，橘猫跳下"))["error"])
         self.assertIn("不属于当前对话", (await retry(conversation="conv-other"))["error"])
-        self.assertIn("超过用户确认", (await retry(duration=15))["error"])
 
         for attempt in range(studio_actions.MAX_AUTO_RETRIES):
-            result = await retry()
+            result = await retry(prompt="与上一镜头相同的屋顶，橘猫跳下", duration=15)
             self.assertTrue(result.get("ok"), result)
             self.assertEqual(result["autoRetriesLeft"], studio_actions.MAX_AUTO_RETRIES - attempt - 1)
+            self.assertEqual(self.action(plan["actionId"])["payload"]["shots"][0]["request"], approved["shots"][0]["draft"])
             self.fail_run(self.action(plan["actionId"])["payload"]["shots"][0]["runId"], "生成超时")
             await studio_actions.dispatch_running_plans()
         self.assertIn(f"已经自动重试了 {studio_actions.MAX_AUTO_RETRIES} 次", (await retry())["error"])
@@ -551,6 +575,79 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view["status"], "partial")
         self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
 
+    async def test_stop_withdraws_staged_retries_even_during_admission(self):
+        plan = self.plan()
+        action_id = plan["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        originals = [shot["run"]["id"] for shot in approved["shots"]]
+        for run_id in originals:
+            self.fail_run(run_id)
+        await studio_actions.dispatch_plan(action_id)
+        self.assertTrue(await studio_actions.prepare_original_retries(action_id))
+        reached_validation = asyncio.Event()
+        continue_validation = asyncio.Event()
+        run_blocking = studio_actions.video_service.run_blocking
+
+        async def pause_validation(name, function, *args, **kwargs):
+            if name == "generation_validate":
+                reached_validation.set()
+                await continue_validation.wait()
+            return await run_blocking(name, function, *args, **kwargs)
+
+        async def wait_for_stop_request():
+            while action_id not in studio_actions._stopping_plans:
+                await asyncio.sleep(0)
+
+        with patch.object(studio_actions.video_service, "run_blocking", pause_validation):
+            dispatch = asyncio.create_task(studio_actions.dispatch_plan(action_id))
+            await asyncio.wait_for(reached_validation.wait(), 5)
+            disable = asyncio.create_task(studio_actions.set_autopilot(action_id, self.alice, False))
+            try:
+                await asyncio.wait_for(wait_for_stop_request(), 5)
+            finally:
+                continue_validation.set()
+            view, _ = await asyncio.gather(disable, dispatch)
+
+        self.assertEqual(view["status"], "partial")
+        self.assertEqual([shot["run"]["id"] for shot in view["shots"]], originals)
+        self.assertEqual([shot["attempt"] for shot in view["shots"]], [1, 1])
+        self.assertTrue(all(not shot["retryPrepared"] for shot in view["shots"]))
+        self.assertEqual(len(self.scheduler.tasks), 2)
+        self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
+
+        manual = await studio_actions.approve(action_id, self.alice)
+        self.assertFalse(manual["autoFollow"])
+        self.assertEqual([shot["draft"] for shot in manual["shots"]], [shot["draft"] for shot in approved["shots"]])
+        self.assertEqual(len(self.scheduler.tasks), 4)
+        self.assertEqual([shot["autoRetries"] for shot in self.action(action_id)["payload"]["shots"]], [0, 0])
+
+    async def test_legacy_disabled_plan_recovers_an_accepted_retry_without_submitting_another(self):
+        plan = self.plan(count=1)
+        action_id = plan["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.fail_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_plan(action_id)
+        self.assertTrue(await studio_actions.prepare_original_retries(action_id))
+        payload = self.action(action_id)["payload"]
+        staged = payload["shots"][0]
+        accepted = await studio_actions.video_service.create_run(
+            studio_actions.AgentCreatePayload(**staged["request"]), self.alice,
+            idempotency_key=studio_actions._idempotency_key(action_id, staged),
+        )
+        payload.update(autopilot={"enabled": False}, events=[])
+        main.get_state_store().update_studio_action(action_id, payload=payload)
+
+        await studio_actions.dispatch_running_plans()
+        shot_state = self.action(action_id)["payload"]["shots"][0]
+        self.assertEqual(shot_state["runId"], accepted.id)
+        self.assertEqual(shot_state["autoRetries"], 1)
+        self.assertNotIn("autoRetryPending", shot_state)
+        self.fail_run(accepted.id)
+        await studio_actions.dispatch_running_plans()
+        self.assertEqual(self.action(action_id)["status"], "partial")
+        self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
     async def test_assistant_temporarily_unavailable_keeps_delivery_pending(self):
         plan = self.plan(count=1)
         approved = await studio_actions.approve(plan["actionId"], self.alice)
@@ -591,7 +688,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         studio_agent.active_conversations.discard(self.conversation_id)
         self.assertTrue(self.action(plan["actionId"])["payload"]["events"])
 
-    async def test_model_errors_back_off_and_resume_without_consuming_shot_retries(self):
+    async def test_model_error_retries_the_shot_and_defers_the_report(self):
         plan = self.plan(count=1)
         approved = await studio_actions.approve(plan["actionId"], self.alice)
         self.fail_run(approved["shots"][0]["run"]["id"])
@@ -601,33 +698,24 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
             raise RuntimeError("DeepSeek is down")
 
         failing = FunctionModel(function=broken, model_name="broken")
-        for _ in range(4):
-            payload = self.action(plan["actionId"])["payload"]
-            payload["directorRetryAt"] = 0
-            main.get_state_store().update_studio_action(plan["actionId"], payload=payload)
-            with patch.object(studio_agent, "build_model", lambda: failing):
-                await studio_director.schedule_director_runs()
-                for task in list(studio_director.director_tasks.values()):
-                    await task
+        with patch.object(studio_agent, "build_model", lambda: failing):
+            await studio_director.schedule_director_runs()
+            for task in list(studio_director.director_tasks.values()):
+                await task
         action = self.action(plan["actionId"])
         self.assertTrue(action["payload"]["autopilot"]["enabled"])
         self.assertEqual(action["status"], "running")
         self.assertTrue(action["payload"]["events"])
-        self.assertEqual(action["payload"]["shots"][0]["autoRetries"], 0)
-        self.assertNotIn(self.conversation_id, studio_agent.active_conversations)
-        self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0, "backoff prevents tight retries")
-        payload = action["payload"]
-        payload["directorRetryAt"] = 0
-        main.get_state_store().update_studio_action(plan["actionId"], payload=payload)
-        await self.run_director(ScriptedFunctionModel([
-            ("retry_shot", {"action_id": plan["actionId"], "shot_number": 1,
-                            "prompt": CAT, "reason": "服务恢复后重试"}),
-            "已重试。",
-        ]))
-        shot_state = self.action(plan["actionId"])["payload"]["shots"][0]
+        shot_state = action["payload"]["shots"][0]
         self.assertEqual(shot_state["autoRetries"], 1)
+        self.assertEqual(shot_state["request"], approved["shots"][0]["draft"])
+        self.assertNotIn(self.conversation_id, studio_agent.active_conversations)
         self.finish_run(shot_state["runId"])
         await studio_actions.dispatch_running_plans()
+        self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0, "backoff prevents tight retries")
+        payload = self.action(plan["actionId"])["payload"]
+        payload["directorRetryAt"] = 0
+        main.get_state_store().update_studio_action(plan["actionId"], payload=payload)
         await self.run_director(ScriptedFunctionModel(["镜头成功，已交付。"]))
         self.assertEqual(self.action(plan["actionId"])["status"], "completed")
 
@@ -690,7 +778,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
             await studio_actions.dispatch_running_plans()
             self.assertEqual(len(studio_actions.plans_waiting_for_director()), 1)
 
-    async def test_partial_retry_preparation_waits_for_every_failed_shot_across_followups(self):
+    async def test_server_fills_in_missed_retries_before_batch_dispatch(self):
         plan = self.plan(count=2)
         action_id = plan["actionId"]
         approved = await studio_actions.approve(action_id, self.alice)
@@ -702,20 +790,10 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
                             "prompt": CAT, "reason": "超时重试"}),
             "已准备第一个镜头。",
         ]))
-        pending = self.action(action_id)
-        self.assertEqual(len(self.scheduler.tasks), 2)
-        self.assertTrue(pending["payload"]["shots"][0]["retryStaged"])
-        self.assertEqual(len(pending["payload"]["events"]), 1)
-        # The dispatcher resumes from persisted state and must still hold the batch.
+        current = self.action(action_id)["payload"]
+        self.assertEqual([item["autoRetries"] for item in current["shots"]], [1, 1])
+        self.assertEqual([item["request"] for item in current["shots"]], [item["draft"] for item in approved["shots"]])
         await studio_actions.dispatch_running_plans()
-        self.assertEqual(len(self.scheduler.tasks), 2)
-        pending["payload"]["directorRetryAt"] = 0
-        main.get_state_store().update_studio_action(action_id, payload=pending["payload"])
-        await self.run_director(ScriptedFunctionModel([
-            ("retry_shot", {"action_id": action_id, "shot_number": 2,
-                            "prompt": CAT, "reason": "超时重试"}),
-            "两个镜头统一提交。",
-        ]))
         self.assertEqual(len(self.scheduler.tasks), 4)
         self.assertEqual(self.action(action_id)["payload"]["events"], [])
 
@@ -733,6 +811,11 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(result["ok"])
         self.assertEqual(len(self.scheduler.tasks), 2)
+        state = self.action(action_id)["payload"]
+        # An older deployment could have already staged a rewritten retry.
+        state["shots"][0].pop("approvedPrompt")
+        state["shots"][0]["request"]["idea"] = "旧导演改写后的提示词"
+        main.get_state_store().update_studio_action(action_id, payload=state)
         studio_actions.director_busy.clear()
         main.agent_runs.clear()
         await studio_actions.dispatch_running_plans()
@@ -740,17 +823,49 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         await studio_actions.dispatch_running_plans()
         self.assertEqual(len(self.scheduler.tasks), 4)
         self.assertEqual(self.balance(self.alice), balance)
-        self.assertTrue(all(item["runId"] for item in self.action(action_id)["payload"]["shots"]))
+        restored = self.action(action_id)["payload"]["shots"]
+        self.assertTrue(all(item["runId"] for item in restored))
+        self.assertEqual(restored[0]["request"], approved["shots"][0]["draft"])
+        self.assertEqual(main.agent_runs[restored[0]["runId"]].idea, approved["shots"][0]["prompt"])
 
-    async def test_non_retryable_account_failure_reports_and_pauses(self):
+    async def test_reference_retry_unblocks_video_approval_when_the_director_is_offline(self):
+        plan = studio_actions.propose_plan(
+            self.alice, self.conversation_id, "补参考图", "",
+            [shot(task_type="multimodal2video", image_ids=["asset:roof"])],
+            reference_images=[
+                studio_actions.ReferenceImageInput(key="roof", title="屋顶", prompt="暖橙色逆光下的老宅屋顶"),
+            ],
+        )
+        action_id = plan["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice, phase="references")
+        self.fail_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        with patch.object(app_config, "STUDIO_AGENT_ENABLED", False):
+            self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
+            retried = self.action(action_id)["payload"]["shots"][0]
+            self.assertEqual(retried["autoRetries"], 1)
+            self.assertEqual(retried["request"], approved["shots"][0]["draft"])
+            run_id = retried["runId"]
+            image_path = app_config.OUTPUTS_DIR / run_id / "roof.png"
+            image_path.parent.mkdir(parents=True, exist_ok=True)
+            image_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+            main.agent_runs[run_id].finalVideoUrl = agent_service.local_path_to_output_url(image_path)
+            self.finish_run(run_id)
+            await studio_actions.dispatch_running_plans()
+        video = self.action(action_id)
+        self.assertEqual((video["status"], video["payload"]["phase"]), ("pending", "video"))
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
+    async def test_terminal_account_failure_retries_from_the_approved_request(self):
         plan = self.plan(count=1)
         action_id = plan["actionId"]
         approved = await studio_actions.approve(action_id, self.alice)
         self.fail_run(approved["shots"][0]["run"]["id"], "AigcComplianceConfirmationRequired")
         await studio_actions.dispatch_running_plans()
         await self.run_director(ScriptedFunctionModel(["需要管理员到即梦官网完成合规确认。"]))
-        self.assertEqual(self.action(action_id)["status"], "partial")
-        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.action(action_id)["status"], "running")
+        self.assertEqual(self.action(action_id)["payload"]["shots"][0]["request"], approved["shots"][0]["draft"])
+        self.assertEqual(len(self.scheduler.tasks), 2)
         self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
 
     async def test_legacy_daily_quota_plan_recovers_actual_results_and_retry_allowance(self):
@@ -836,7 +951,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(action["payload"]["pauseReason"], "积分不足")
         self.assertEqual(action["payload"]["shots"][0]["outcome"], "succeeded")
 
-    async def test_text_only_followup_keeps_unresolved_failures_until_actual_retry_and_delivery(self):
+    async def test_text_only_followup_retries_and_delivers_without_tool_calls(self):
         plan = self.plan(count=1)
         action_id = plan["actionId"]
         approved = await studio_actions.approve(action_id, self.alice)
@@ -845,15 +960,9 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         await self.run_director(ScriptedFunctionModel(["我会继续重试。"]))
         pending = self.action(action_id)
         self.assertEqual(pending["status"], "running")
-        self.assertEqual(len(pending["payload"]["events"]), 1)
+        self.assertEqual(pending["payload"]["events"], [])
+        self.assertEqual(pending["payload"]["shots"][0]["autoRetries"], 1)
         self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
-        pending["payload"]["directorRetryAt"] = 0
-        main.get_state_store().update_studio_action(action_id, payload=pending["payload"])
-        await self.run_director(ScriptedFunctionModel([
-            ("retry_shot", {"action_id": action_id, "shot_number": 1,
-                            "prompt": CAT, "reason": "超时重试"}),
-            "已提交。",
-        ]))
         self.finish_run(self.action(action_id)["payload"]["shots"][0]["runId"])
         await studio_actions.dispatch_running_plans()
         await self.run_director(ScriptedFunctionModel(["镜头成功，已交付。"]))
@@ -934,23 +1043,25 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertIn(phrase, studio_agent.INSTRUCTIONS)
         self.assertIn(phrase, studio_agent.retry_shot.__doc__)
 
-    async def test_retry_cap_stops_without_an_extra_generation(self):
+    async def test_retry_cap_stops_without_an_extra_generation_when_the_director_is_offline(self):
         cap = studio_actions.MAX_AUTO_RETRIES
         # fail_run does not refund, so every retry stays charged in this test.
         self.set_balance(self.alice, 10_000)
         plan = self.plan(count=1)
         action_id = plan["actionId"]
-        await studio_actions.approve(action_id, self.alice)
-        for _ in range(cap):
+        approved = await studio_actions.approve(action_id, self.alice)
+        with patch.object(app_config, "STUDIO_AGENT_ENABLED", False):
+            for attempt in range(cap):
+                self.fail_run(self.action(action_id)["payload"]["shots"][0]["runId"], "post-tns check did not pass")
+                await studio_actions.dispatch_running_plans()
+                self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
+                current = self.action(action_id)["payload"]["shots"][0]
+                self.assertEqual(current["autoRetries"], attempt + 1)
+                self.assertEqual(current["request"], approved["shots"][0]["draft"])
             self.fail_run(self.action(action_id)["payload"]["shots"][0]["runId"], "生成超时")
             await studio_actions.dispatch_running_plans()
-            await self.run_director(ScriptedFunctionModel([
-                ("retry_shot", {"action_id": action_id, "shot_number": 1,
-                                "prompt": CAT, "reason": "超时重试"}),
-                "重试中。",
-            ]))
-        self.fail_run(self.action(action_id)["payload"]["shots"][0]["runId"], "生成超时")
-        await studio_actions.dispatch_running_plans()
+            self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
+            self.assertEqual(self.action(action_id)["status"], "partial")
         await self.run_director(ScriptedFunctionModel([f"已自动重试 {cap} 次，仍然超时，请稍后继续生成。"]))
         self.assertEqual(self.action(action_id)["status"], "partial")
         self.assertIn(f"已用完 {cap} 次自动重试", self.action(action_id)["payload"]["pauseReason"])
@@ -1003,6 +1114,53 @@ class FollowUpApiTest(FollowUpTestBase, unittest.TestCase):
         )
         self.assertEqual(switched.status_code, 200, switched.text)
         self.assertFalse(switched.json()["autoFollow"])
+
+    def test_chat_stop_works_while_director_is_busy_and_only_stops_this_conversation(self):
+        plan = self.plan(count=1)
+        other = studio_actions.propose_plan(self.alice, "conv-other-1", "别的", "", [shot()])
+        for item in (plan, other):
+            self.assertEqual(self.client.post(
+                f"/studio-agent/actions/{item['actionId']}/approve", headers=self.auth(),
+            ).status_code, 200)
+        body = {
+            "trigger": "submit-message",
+            "id": self.conversation_id,
+            "messages": [{"id": "m1", "role": "user", "parts": [
+                {"type": "text", "text": "AI 导演，请停止尝试重新提交任务。"},
+            ]}],
+        }
+        studio_agent.active_conversations.add(self.conversation_id)
+        studio_director.director_tasks[self.conversation_id] = object()
+        try:
+            with patch.object(studio_agent, "build_model", side_effect=AssertionError("must bypass DeepSeek")):
+                stopped = self.client.post("/studio-agent/chat", json=body, headers=self.auth())
+            self.assertEqual(stopped.status_code, 200, stopped.text)
+            self.assertEqual(stopped.headers["x-vercel-ai-ui-message-stream"], "v1")
+            self.assertIn("已停止当前对话中 1 个方案的自动重试", stopped.text)
+        finally:
+            studio_director.director_tasks.pop(self.conversation_id, None)
+            studio_agent.active_conversations.discard(self.conversation_id)
+        self.assertFalse(studio_actions.autopilot_enabled(self.action(plan["actionId"])["payload"]))
+        self.assertTrue(studio_actions.autopilot_enabled(self.action(other["actionId"])["payload"]))
+        self.assertIn("已停止当前对话", self.stored_messages()[-1].parts[0].content)
+
+    def test_conversation_stop_endpoint_requires_ownership_and_works_when_director_disabled(self):
+        plan = self.plan(count=1)
+        self.assertEqual(self.client.post(
+            f"/studio-agent/actions/{plan['actionId']}/approve", headers=self.auth(),
+        ).status_code, 200)
+        bob = self.add_user("follow-bob", "follow-bob@example.com", balance=500)
+        path = f"/studio-agent/conversations/{self.conversation_id}/stop-retries"
+        self.assertEqual(self.client.post(path).status_code, 401)
+        self.assertEqual(self.client.post(
+            path, headers={"Authorization": f"Bearer {main.create_auth_token(bob.email)}"},
+        ).status_code, 404)
+        self.assertTrue(studio_actions.autopilot_enabled(self.action(plan["actionId"])["payload"]))
+        with patch.object(app_config, "STUDIO_AGENT_ENABLED", False):
+            stopped = self.client.post(path, headers=self.auth())
+            self.assertEqual(stopped.status_code, 200, stopped.text)
+            self.assertEqual(stopped.json()["stoppedPlans"], 1)
+            self.assertEqual(self.client.post(path, headers=self.auth()).json()["stoppedPlans"], 0)
 
     def test_history_index_lists_approved_plans_with_their_conversation(self):
         approved = self.plan(count=2)

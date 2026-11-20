@@ -55,6 +55,16 @@ function isOfficialQueueInfo(queue) {
   );
 }
 
+const PROVIDER_QUEUE_LABELS = {
+  minimax: { name: 'MiniMax', upstream: 'MiniMax 已受理', processing: 'MiniMax 生成中', queued: 'MiniMax 排队中' },
+  ark: { name: '火山方舟', upstream: '方舟已受理', processing: '方舟生成中', queued: '方舟排队中' },
+  comfyui: { name: '本地 ComfyUI', upstream: 'Worker 已领取', processing: '本地生成中', queued: '等待 Worker 领取' },
+};
+
+function providerQueueLabels(queue) {
+  return PROVIDER_QUEUE_LABELS[queue?.source] || null;
+}
+
 function formatQueuePosition(queue) {
   if (Number.isInteger(queue?.position) && queue.position > 0 && Number.isInteger(queue?.total)) {
     return `${formatQueueNumber(queue.position)}/${formatQueueNumber(queue.total)}`;
@@ -66,6 +76,7 @@ function formatQueuePosition(queue) {
 }
 
 export {
+  providerQueueLabels,
   createSubmissionIdempotencyKey,
   formatProjectDuration,
   formatProjectTime,

@@ -1,0 +1,97 @@
+"""Shared reference-media and download helpers for external video providers.
+
+Images are sent inline as base64 data URLs when small; reference videos and
+audio (and oversized images) are exposed through short-lived signed URLs under
+``/api/provider-media/...`` so providers can fetch private uploads.
+"""
+import base64
+import re
+import time
+from pathlib import Path
+from typing import Iterable, List, Optional
+from urllib.parse import quote
+
+import httpx
+
+try:
+    from . import app_config
+    from .app_config import AUTH_SECRET
+    from .provider_errors import ExternalProviderError
+    from .security_utils import sign_download_path
+except ImportError:  # pragma: no cover - flat layout fallback
+    import app_config
+    from app_config import AUTH_SECRET
+    from provider_errors import ExternalProviderError
+    from security_utils import sign_download_path
+
+PROVIDER_MEDIA_TTL_SECONDS = 2 * 3600
+INLINE_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+INLINE_TOTAL_MAX_BYTES = 40 * 1024 * 1024
+DOWNLOAD_TIMEOUT = httpx.Timeout(180.0, connect=15.0)
+IMAGE_DATA_TYPES = {
+    ".jpg": "jpeg", ".jpeg": "jpeg", ".jfif": "jpeg", ".png": "png", ".webp": "webp",
+    ".bmp": "bmp", ".tif": "tiff", ".tiff": "tiff", ".gif": "gif", ".heic": "heic", ".heif": "heif",
+}
+
+
+def provider_media_relative_path(path: Path) -> str:
+    uploads_root = app_config.UPLOADS_DIR.resolve()
+    target = Path(path).resolve()
+    return target.relative_to(uploads_root).as_posix()
+
+
+def signed_provider_media_url(path: Path, *, now: Optional[float] = None) -> str:
+    """Short-lived public URL a provider can download a private reference file from."""
+    base_url = app_config.PUBLIC_BASE_URL
+    if not base_url:
+        raise ExternalProviderError(
+            "服务器未配置公网地址（DREAMINA_PUBLIC_BASE_URL），无法向生成服务提供参考素材",
+            code="PublicBaseUrlMissing",
+        )
+    relative_path = provider_media_relative_path(path)
+    expires_at = int((now if now is not None else time.time()) + PROVIDER_MEDIA_TTL_SECONDS)
+    signature = sign_download_path(f"provider-media/{relative_path}", expires_at, AUTH_SECRET)
+    encoded = "/".join(quote(part) for part in relative_path.split("/"))
+    return f"{base_url}/api/provider-media/{encoded}?expires={expires_at}&signature={signature}"
+
+
+def image_url_for(path: Path, inline_budget: List[int]) -> str:
+    suffix = Path(path).suffix.lower()
+    data_type = IMAGE_DATA_TYPES.get(suffix)
+    size = Path(path).stat().st_size
+    if data_type and size <= INLINE_IMAGE_MAX_BYTES and inline_budget[0] + size <= INLINE_TOTAL_MAX_BYTES:
+        inline_budget[0] += size
+        encoded = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+        return f"data:image/{data_type};base64,{encoded}"
+    return signed_provider_media_url(Path(path))
+
+
+async def download_to(url: str, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(destination.suffix + ".part")
+    async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
+        async with client.stream("GET", url) as response:
+            response.raise_for_status()
+            with temporary.open("wb") as handle:
+                async for chunk in response.aiter_bytes(1024 * 1024):
+                    handle.write(chunk)
+    temporary.replace(destination)
+
+
+def is_mp4(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(12)
+    except OSError:
+        return False
+    return len(header) >= 8 and header[4:8] == b"ftyp"
+
+
+def reference_prompt(prompt: str, task_type: str, image_labels: Iterable[str] = ()) -> str:
+    """Convert the site's ``@image_file_N`` slots into 图片N wording for providers."""
+    text = re.sub(r"@image_file_(\d+)", lambda match: f"（图片{match.group(1)}）", prompt or "").strip()
+    labels = [label for label in image_labels if label]
+    if task_type == "multimodal2video" and labels:
+        mapping = "、".join(f"{label}=图片{index}" for index, label in enumerate(labels, start=1))
+        text = f"参考素材对应关系：{mapping}。{text}"
+    return text

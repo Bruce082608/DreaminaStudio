@@ -1,0 +1,143 @@
+import type { CreationDraft, DraftReference } from '../types/studio';
+import { createUploadKey } from './uploads.js';
+
+export const DRAFT_VERSION = 1;
+const DATABASE = 'dreamina-creation-drafts';
+const STORE = 'drafts';
+const FILES = 'files';
+const fileKey = (userId: string, referenceId: string) => userId + ':' + referenceId;
+const textKey = (userId: string) => 'dreamina-draft-v1:' + userId;
+export interface SavedDraft { version: number; updatedAt: number; draft: CreationDraft; incompleteFiles?: boolean }
+
+export function defaultDraft(): CreationDraft {
+  return { taskType: 'text2video', idea: '', draftDuration: 5, ratio: '16:9', selectedModel: null,
+    draftResolution: '720p', generateNum: 1, useCustomSize: false, customWidth: '', customHeight: '', references: [], transitions: [] };
+}
+
+export function normalizeDraft(value: unknown): CreationDraft | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Partial<CreationDraft>;
+  const base = defaultDraft();
+  if (!['text2video','image2video','multimodal2video','frames2video','multiframe2video','text2image','image2image','image_upscale'].includes(String(raw.taskType))) return null;
+  const draft = { ...base, ...raw };
+  for (const key of ['idea','ratio','draftResolution','customWidth','customHeight'] as const) if (typeof draft[key] !== 'string') return null;
+  if (![draft.draftDuration, draft.generateNum].every(Number.isFinite)) return null;
+  draft.selectedModel = typeof raw.selectedModel === 'string' ? raw.selectedModel : null;
+  draft.useCustomSize = raw.useCustomSize === true;
+  draft.transitions = Array.isArray(raw.transitions) ? raw.transitions.filter((item) => typeof item?.prompt === 'string' && typeof item.duration === 'string').slice(0, 19) : [];
+  draft.references = Array.isArray(raw.references) ? raw.references.filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string' && ['image','video','audio'].includes(item.mediaKind)).slice(0, 50).map((item) => ({
+    ...item, roleName: typeof item.roleName === 'string' ? item.roleName : '', url: '',
+    file: typeof Blob !== 'undefined' && item.file instanceof Blob ? item.file : null,
+    uploadId: typeof item.uploadId === 'string' ? item.uploadId : '',
+    uploadKey: typeof item.uploadKey === 'string' && item.uploadKey ? item.uploadKey : createUploadKey(),
+    uploadStatus: item.uploadId ? 'ready' : 'queued', uploadError: '',
+  })) : [];
+  return draft;
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    let rejected = false;
+    const request = indexedDB.open(DATABASE, 2);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE);
+      if (!request.result.objectStoreNames.contains(FILES)) request.result.createObjectStore(FILES);
+    };
+    request.onsuccess = () => {
+      if (rejected) { request.result.close(); return; }
+      request.result.onversionchange = () => request.result.close();
+      resolve(request.result);
+    };
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => { rejected = true; reject(new Error('草稿存储被其他页面占用')); };
+  });
+}
+
+async function transaction<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const db = await openDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, mode);
+      const request = operation(tx.objectStore(STORE));
+      tx.oncomplete = () => resolve(request.result);
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('草稿保存失败'));
+    });
+  } finally { db.close(); }
+}
+
+export function persistTextFallback(userId: string, draft: CreationDraft, updatedAt = Date.now()): void {
+  try {
+    const previous = JSON.parse(localStorage.getItem(textKey(userId)) || 'null');
+    if (previous?.updatedAt > updatedAt) return;
+  } catch { /* Replace corrupt fallback metadata. */ }
+  const references = draft.references.map((item) => ({ ...item, file: null, url: '' }));
+  localStorage.setItem(textKey(userId), JSON.stringify({ version: DRAFT_VERSION, updatedAt,
+    draft: { ...draft, references }, incompleteFiles: draft.references.some((item) => item.file && !item.uploadId) }));
+}
+
+export async function saveDraft(userId: string, draft: CreationDraft, updatedAt = Date.now()): Promise<void> {
+  // Text gets a synchronous fallback before the asynchronous binary transaction.
+  try { persistTextFallback(userId, draft, updatedAt); } catch { /* IndexedDB may still work. */ }
+  const references: DraftReference[] = draft.references.map((item) => ({ ...item, url: '', uploadError: '', uploadStatus: item.uploadId ? 'ready' : 'queued' }));
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE, FILES], 'readwrite');
+      const store = tx.objectStore(STORE);
+      const files = tx.objectStore(FILES);
+      const previous = store.get(userId);
+      previous.onsuccess = () => {
+        if (previous.result && previous.result.updatedAt > updatedAt) return;
+        const retained = new Set(references.map((item) => item.id));
+        for (const item of previous.result?.draft?.references || []) {
+          if (!retained.has(item.id)) files.delete(fileKey(userId, item.id));
+        }
+        for (const item of references) {
+          if (!item.file) continue;
+          const key = fileKey(userId, item.id);
+          const exists = files.getKey(key);
+          exists.onsuccess = () => { if (!exists.result) files.put(item.file, key); };
+        }
+        // Files have stable reference IDs; text/parameter edits only rewrite metadata.
+        store.put({ version: DRAFT_VERSION, updatedAt, draft: { ...draft, references: references.map((item) => ({ ...item, file: null })) } }, userId);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('草稿保存失败'));
+    });
+  } finally { db.close(); }
+}
+
+export async function readDraft(userId: string): Promise<SavedDraft | null> {
+  let fallback: SavedDraft | null = null;
+  try { fallback = JSON.parse(localStorage.getItem(textKey(userId)) || 'null'); } catch { /* Invalid or unavailable storage. */ }
+  let stored: SavedDraft | null = null;
+  try { stored = await transaction('readonly', (store) => store.get(userId)); } catch { /* Use text fallback. */ }
+  const candidates = [stored, fallback].filter((item): item is SavedDraft => !!item && item.version === DRAFT_VERSION && Number.isFinite(item.updatedAt));
+  candidates.sort((a, b) => b.updatedAt - a.updatedAt);
+  for (const candidate of candidates) {
+    const draft = normalizeDraft(candidate.draft);
+    if (!draft) continue;
+    // A newer text save can recover unchanged binary files from the last IDB save.
+    draft.references = draft.references.map((reference) => ({ ...reference,
+      file: reference.file || stored?.draft?.references?.find((item) => item.id === reference.id)?.file || null }));
+    try {
+      const db = await openDatabase();
+      try {
+        await new Promise<void>((resolve,reject) => {
+          const tx = db.transaction(FILES,'readonly');
+          for (const reference of draft.references) {
+            if (reference.file) continue;
+            const request = tx.objectStore(FILES).get(fileKey(userId,reference.id));
+            request.onsuccess = () => {
+              const blob = request.result;
+              if (blob instanceof Blob) reference.file = blob instanceof File ? blob : new File([blob], reference.name, { type: blob.type });
+            };
+          }
+          tx.oncomplete=()=>resolve(); tx.onerror=()=>reject(tx.error);
+        });
+      } finally { db.close(); }
+    } catch { /* Text and remote reference IDs remain recoverable. */ }
+    return { ...candidate, draft };
+  }
+  return null;
+}

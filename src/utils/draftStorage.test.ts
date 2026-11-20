@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import 'fake-indexeddb/auto';
+import { defaultDraft, normalizeDraft, persistTextFallback, readDraft, saveDraft } from './draftStorage';
+const storage = new Map<string,string>();
+Object.defineProperty(globalThis,'localStorage',{value:{getItem:(key:string)=>storage.get(key) || null,setItem:(key:string,value:string)=>storage.set(key,value)},configurable:true});
+
+test('draft stores parameters and local media per user with owned URLs removed', async () => {
+  const draft=defaultDraft();
+  draft.idea='中文创意'; draft.selectedModel='seedance2.5'; draft.customWidth='1024';
+  draft.references=[{id:'local-1',name:'image.png',roleName:'角色',mediaKind:'image',file:new File(['original bytes'],'image.png',{type:'image/png'}),url:'blob:transient',uploadId:'',uploadKey:'stable-key'}];
+  await saveDraft('draft-a',draft,1);
+  await saveDraft('draft-b',{...defaultDraft(),idea:'另一个用户'},2);
+  const restored=await readDraft('draft-a');
+  assert.equal(restored?.draft.idea,'中文创意');
+  assert.equal(restored?.draft.references[0].url,'');
+  assert.equal(await restored?.draft.references[0].file?.text(),'original bytes');
+  assert.equal(restored?.draft.references[0].uploadKey,'stable-key');
+  assert.equal((await readDraft('draft-b'))?.draft.idea,'另一个用户');
+});
+test('newer emergency text save reuses previously persisted binary material',async()=>{
+  const initial=defaultDraft();
+  initial.references=[{id:'retained',name:'a.png',roleName:'',mediaKind:'image',file:new File(['file'],'a.png'),url:'',uploadId:''}];
+  await saveDraft('fallback',initial,10);
+  persistTextFallback('fallback',{...initial,idea:'new text'},20);
+  const result=await readDraft('fallback');
+  assert.equal(result?.draft.idea,'new text');
+  assert.equal(await result?.draft.references[0].file?.text(),'file');
+  await saveDraft('fallback',initial,15);
+  assert.equal((await readDraft('fallback'))?.draft.idea,'new text');
+});
+test('reset replaces old materials, malformed records do not break composer',async()=>{
+  await saveDraft('reset',{...defaultDraft(),idea:'old'},1);
+  await saveDraft('reset',defaultDraft(),2);
+  assert.equal((await readDraft('reset'))?.draft.idea,'');
+  assert.equal(normalizeDraft({taskType:'bad',idea:'wrong'}),null);
+  assert.equal(normalizeDraft({...defaultDraft(),draftDuration:'bad'}),null);
+  storage.set('dreamina-draft-v1:broken','{broken');
+  assert.equal(await readDraft('broken'),null);
+});
+
+test('older asynchronous saves cannot overwrite a newer binary draft',async()=>{
+  await saveDraft('ordered',{...defaultDraft(),idea:'newest'},100);
+  await saveDraft('ordered',{...defaultDraft(),idea:'stale'},90);
+  assert.equal((await readDraft('ordered'))?.draft.idea,'newest');
+});

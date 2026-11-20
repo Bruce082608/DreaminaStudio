@@ -4,8 +4,8 @@ The plan dispatcher (``studio_actions``) queues events on a plan: a shot whose
 run failed, and "all shots succeeded". This worker turns them into one system
 message in the plan's conversation, runs the assistant on it in the
 background (no browser needed), and stores the reply with the conversation.
-The assistant may resubmit failed shots through its ``retry_shot`` tool; once
-everything has succeeded it writes the delivery message and the plan ends.
+The server retries from the approved request even if the assistant is
+unavailable. The assistant reports progress and delivers completed plans.
 
 A conversation is only written by one thing at a time: while the user's chat
 stream is open the director waits, and while the director works the chat
@@ -16,6 +16,10 @@ import asyncio
 import logging
 import time
 from typing import Dict
+try:
+    from .performance import run_blocking
+except ImportError:  # pragma: no cover
+    from performance import run_blocking
 
 from pydantic_ai.messages import ModelMessagesTypeAdapter
 
@@ -62,16 +66,20 @@ async def schedule_director_runs() -> int:
             await studio_actions.drop_events(action_id)
             await studio_actions.dispatch_plan(action_id)
             continue
-        if not available:
-            # Keep the durable events until the assistant is available again.
+        if (
+            not available
+            or float(payload.get("directorRetryAt") or 0) > time.time()
+            or conversation_id in studio_agent.active_conversations
+            or conversation_id in director_tasks
+            or len(director_tasks) >= MAX_PARALLEL_DIRECTOR_RUNS
+        ):
+            # Keep the notices, but do not make generation wait for DeepSeek.
+            if await studio_actions.prepare_original_retries(action_id):
+                await studio_actions.dispatch_plan(action_id)
             continue
-        if float(payload.get("directorRetryAt") or 0) > time.time():
+        # Claimed before the task starts so ordinary chat replies wait.
+        if not studio_actions.can_follow_up(action_id, payload):
             continue
-        if conversation_id in studio_agent.active_conversations or conversation_id in director_tasks:
-            continue
-        if len(director_tasks) >= MAX_PARALLEL_DIRECTOR_RUNS:
-            break
-        # Claimed before the task starts, so a chat message arriving now waits.
         studio_agent.active_conversations.add(conversation_id)
         studio_actions.director_busy.add(action_id)
         task = asyncio.create_task(run_director(action_id, conversation_id))
@@ -87,8 +95,8 @@ async def run_director(action_id: str, conversation_id: str) -> None:
         action = store.get_studio_action(action_id)
         if (
             not action
-            or action["status"] != studio_actions.STATUS_RUNNING
-            or not studio_actions.autopilot_enabled(action["payload"])
+            or action["status"] not in {studio_actions.STATUS_RUNNING, studio_actions.STATUS_PARTIAL}
+            or not studio_actions.can_follow_up(action_id, action["payload"])
             or not action["payload"].get("events")
             or studio_actions.batch_has_pending_results(action["payload"])
         ):
@@ -99,7 +107,7 @@ async def run_director(action_id: str, conversation_id: str) -> None:
         except Exception:
             await studio_actions.drop_events(action_id, stop_following=True)
             return
-        conversation = store.get_studio_conversation(conversation_id)
+        conversation = await run_blocking('director_conversation_read', store.get_studio_conversation, conversation_id)
         if not conversation or conversation["userId"] != user.id:
             # The conversation was deleted: there is nowhere to report to.
             await studio_actions.drop_events(action_id, stop_following=True)
@@ -110,20 +118,25 @@ async def run_director(action_id: str, conversation_id: str) -> None:
         model = studio_agent.prepare_model(studio_agent.build_model(), user)
         result = await studio_agent.studio_agent.run(
             notice,
-            message_history=studio_agent.load_history(conversation),
-            deps=studio_agent.StudioAgentDeps(user=user, conversation_id=conversation_id),
+            message_history=await run_blocking('director_history_load', studio_agent.load_history, conversation),
+            deps=studio_agent.StudioAgentDeps(
+                user=user, conversation_id=conversation_id, automatic_followup=True,
+            ),
             model=model,
             model_settings=studio_agent.conversation_model_settings(reasoning_effort),
             usage_limits=studio_agent.usage_limits_for(reasoning_effort),
         )
-        messages = result.all_messages()
-        studio_agent.record_request_estimates(messages[len(messages) - len(result.new_messages()):], model)
-        store.save_studio_conversation_messages(
-            conversation_id=conversation_id,
-            user_id=user.id,
-            messages_json=ModelMessagesTypeAdapter.dump_json(messages).decode("utf-8"),
-            message_count=len(messages),
-        )
+        messages = result.new_messages()
+        studio_agent.record_request_estimates(messages, model)
+        async with studio_actions.plan_lock(action_id):
+            current = store.get_studio_action(action_id)
+            if not current or not studio_actions.can_follow_up(action_id, current["payload"]):
+                return
+            await run_blocking(
+                "director_history_save", store.append_studio_conversation_messages,
+                conversation_id=conversation_id, user_id=user.id,
+                messages=ModelMessagesTypeAdapter.dump_python(messages, mode="json"),
+            )
         await studio_actions.finish_events(action_id, [event["id"] for event in events])
     except Exception:
         logger.exception("AI director follow-up for plan %s failed", action_id)

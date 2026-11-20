@@ -24,6 +24,7 @@ try:
         run_cli_json,
     )
     from .state_store import IdempotencyConflictError, RecordNotFoundError, StateStore
+    from . import novel_provider
 except ImportError:
     from generation_scheduler import GenerationAccount
     from jimeng_cli import (
@@ -36,6 +37,7 @@ except ImportError:
         run_cli_json,
     )
     from state_store import IdempotencyConflictError, RecordNotFoundError, StateStore
+    import novel_provider
 
 
 class JimengAccountPoolError(RuntimeError):
@@ -91,6 +93,7 @@ class JimengAccountPoolService:
         configured_accounts: Iterable[GenerationAccount],
         login_headless: bool = False,
         login_timeout_seconds: int = 300,
+        novel_login_timeout_seconds: int = 600,
     ) -> None:
         self.store_factory = store_factory
         self.accounts_dir = accounts_dir.expanduser().resolve()
@@ -107,6 +110,11 @@ class JimengAccountPoolService:
         # Public device-flow material only (verification_uri / user_code);
         # the device_code secret never leaves the polling coroutine.
         self._official_login_sessions: dict[str, dict[str, Any]] = {}
+        # jimeng-novel web authorization: background task per account plus the
+        # public link / user code shown on the admin page.
+        self.novel_login_timeout_seconds = max(120, int(novel_login_timeout_seconds))
+        self._novel_login_tasks: dict[str, asyncio.Task] = {}
+        self._novel_login_sessions: dict[str, dict[str, Any]] = {}
 
     @property
     def store(self) -> StateStore:
@@ -845,6 +853,285 @@ class JimengAccountPoolService:
             except RecordNotFoundError:
                 pass
 
+    # ------------------------------------------------------------------
+    # jimeng-novel (即梦短剧 CLI) login
+    # ------------------------------------------------------------------
+
+    def novel_login_running(self, account_id: str) -> bool:
+        task = self._novel_login_tasks.get(account_id)
+        return bool(task and not task.done())
+
+    def novel_login_session(self, account_id: str) -> Optional[dict[str, Any]]:
+        session = self._novel_login_sessions.get(account_id)
+        if not session or not self.novel_login_running(account_id):
+            return None
+        return dict(session)
+
+    def _novel_command(self) -> list[str]:
+        command = novel_provider.resolve_novel_command()
+        if not command:
+            raise JimengAccountPoolError(
+                "未找到即梦短剧 CLI（jimeng-novel 命令），请先在服务器安装"
+            )
+        return command
+
+    def _forget_novel_login_task(self, account_id: str, task: asyncio.Task) -> None:
+        if self._novel_login_tasks.get(account_id) is task:
+            self._novel_login_tasks.pop(account_id, None)
+
+    async def start_novel_login(
+        self,
+        account_id: str,
+        *,
+        actor: str,
+        restart: bool = False,
+    ) -> dict[str, Any]:
+        """Begin the jimeng-novel web authorization for one account.
+
+        ``jimeng-novel login`` prints an authorization link and a user code,
+        then blocks until the link is confirmed in a browser that is signed in
+        to Jimeng. The process runs inside the account's isolated HOME; only
+        the public link and code are kept (in memory) for the admin page.
+        """
+        lock = self._account_locks.setdefault(account_id, asyncio.Lock())
+        async with lock:
+            record = self.store.get_jimeng_account(account_id)
+            if self.novel_login_running(account_id):
+                if not restart:
+                    raise JimengLoginAlreadyRunning("该账号的短剧 CLI 授权已经在进行中")
+                running_task = self._novel_login_tasks.get(account_id)
+                if running_task:
+                    running_task.cancel()
+                    await asyncio.gather(running_task, return_exceptions=True)
+            command = self._novel_command()
+            home_dir = Path(record["homeDir"]).expanduser().resolve()
+            home_dir.mkdir(parents=True, exist_ok=True)
+            configured = self.configured_accounts.get(account_id)
+            env = novel_provider.novel_account_env(home_dir, configured.env if configured else None)
+            cwd = str(novel_provider.novel_work_directory(home_dir))
+
+            if restart or record.get("novelLoginState") in {"logged_in", "expired"}:
+                # Drop the stale local login first so the CLI starts a new
+                # authorization instead of reusing it.
+                try:
+                    await self._run_cli_process(
+                        [*command, "logout"], env=env, cwd=cwd, timeout_seconds=60,
+                    )
+                except JimengAccountPoolError:
+                    pass
+
+            creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            timeout_seconds = self.novel_login_timeout_seconds
+            process = await asyncio.create_subprocess_exec(
+                *command, "login", "--timeout", f"{timeout_seconds}s",
+                cwd=cwd,
+                env=build_process_env(env),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                creationflags=creation_flags,
+            )
+            material_ready = asyncio.Event()
+            session: dict[str, Any] = {
+                "verificationUri": "",
+                "userCode": "",
+                "startedAt": time.time(),
+                "expiresAt": time.time() + timeout_seconds,
+            }
+            self._novel_login_sessions[account_id] = session
+            self.store.update_jimeng_account(
+                account_id,
+                {"novelLoginState": "authorizing", "novelLastError": None},
+            )
+            task = asyncio.create_task(
+                self._run_novel_login(
+                    account_id,
+                    process=process,
+                    session=session,
+                    material_ready=material_ready,
+                    timeout_seconds=timeout_seconds,
+                    actor=actor,
+                ),
+                name=f"jimeng-novel-login-{account_id}",
+            )
+            self._novel_login_tasks[account_id] = task
+            task.add_done_callback(
+                lambda finished, current_id=account_id: self._forget_novel_login_task(
+                    current_id, finished
+                )
+            )
+            # Wait for the link (or for the process to finish on its own, as
+            # when a still-valid login is reused) before answering the admin.
+            waiter = asyncio.create_task(material_ready.wait())
+            try:
+                await asyncio.wait({waiter, task}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                waiter.cancel()
+            refreshed = self.store.get_jimeng_account(account_id)
+            if task.done() and refreshed.get("novelLoginState") != "logged_in":
+                raise JimengAccountPoolError(
+                    f"短剧 CLI 授权启动失败：{refreshed.get('novelLastError') or '未知错误'}"
+                )
+            if not task.done() and not session["verificationUri"]:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise JimengAccountPoolError("短剧 CLI 未返回授权链接，请稍后重试或检查服务器网络")
+            if not task.done():
+                self._append_event(
+                    account_id,
+                    "novel_login_started",
+                    "已生成短剧 CLI 授权链接，请在已登录即梦的浏览器中打开完成授权",
+                    actor=actor,
+                )
+            return refreshed
+
+    async def _run_novel_login(
+        self,
+        account_id: str,
+        *,
+        process: asyncio.subprocess.Process,
+        session: dict[str, Any],
+        material_ready: asyncio.Event,
+        timeout_seconds: int,
+        actor: str,
+    ) -> None:
+        output = ""
+        user_code = ""
+        reader: Optional[asyncio.Task] = None
+        try:
+            async def read_output() -> None:
+                nonlocal output, user_code
+                assert process.stdout is not None
+                while True:
+                    chunk = await process.stdout.read(4096)
+                    if not chunk:
+                        return
+                    output += chunk.decode("utf-8", errors="replace")
+                    material = novel_provider.parse_login_material(output)
+                    if material.get("verificationUri") and material.get("userCode"):
+                        user_code = material["userCode"]
+                        session.update(material)
+                        material_ready.set()
+
+            reader = asyncio.create_task(read_output())
+            await asyncio.wait_for(process.wait(), timeout=timeout_seconds + 60)
+            await reader
+            record = self.store.get_jimeng_account(account_id)
+            home_dir = Path(record["homeDir"]).expanduser().resolve()
+            configured = self.configured_accounts.get(account_id)
+            base_env = configured.env if configured else None
+            state, expires_at = await novel_provider.probe_login(home_dir, base_env)
+            if process.returncode != 0 or state != "logged_in":
+                detail = self._redact_novel_login_output(output, user_code)[-300:]
+                raise JimengAccountPoolError(
+                    "授权已超时，请重新发起" if "超时" in detail else (detail or "授权程序已结束，但没有检测到有效登录态")
+                )
+            credit = record.get("novelCredit")
+            try:
+                refreshed_credit = await novel_provider.fetch_credit_balance(home_dir, base_env)
+                if refreshed_credit is not None:
+                    credit = refreshed_credit
+            except Exception:
+                # The login itself succeeded; the balance is refreshed later.
+                pass
+            self.store.update_jimeng_account(
+                account_id,
+                {
+                    "novelLoginState": "logged_in",
+                    "novelLastLoginAt": time.time(),
+                    "novelCheckedAt": time.time(),
+                    "novelExpiresAt": expires_at,
+                    "novelCredit": credit,
+                    "novelLastError": None,
+                },
+            )
+            novel_provider.resume_account(account_id)
+            self._append_event(
+                account_id,
+                "novel_login_succeeded",
+                "短剧 CLI 授权成功，该账号现在可以执行即梦短剧 CLI 通道的任务",
+                actor=actor,
+            )
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            try:
+                self.store.update_jimeng_account(account_id, {"novelLoginState": "not_logged_in"})
+            except RecordNotFoundError:
+                pass
+            raise
+        except Exception as exc:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            message = (
+                "授权已超时，请重新发起"
+                if isinstance(exc, asyncio.TimeoutError)
+                else self._redact_novel_login_output(str(exc), user_code)[:300]
+            )
+            try:
+                self.store.update_jimeng_account(
+                    account_id,
+                    {"novelLoginState": "not_logged_in", "novelLastError": message or "授权未完成"},
+                )
+                self._append_event(
+                    account_id,
+                    "novel_login_failed",
+                    f"短剧 CLI 授权未完成：{message}",
+                    actor=actor,
+                )
+            except RecordNotFoundError:
+                pass
+        finally:
+            if reader is not None and not reader.done():
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+            self._novel_login_sessions.pop(account_id, None)
+            material_ready.set()
+
+    @staticmethod
+    def _redact_novel_login_output(text: str, user_code: str) -> str:
+        """Login output without the authorization link or user code."""
+        message = re.sub(r"https?://\S+", "[link]", text or "")
+        if user_code:
+            message = message.replace(user_code, "[code]")
+        return message.strip()
+
+    async def _refresh_novel_state(
+        self,
+        account_id: str,
+        record: dict[str, Any],
+        *,
+        fetch_credit: bool,
+    ) -> dict[str, Any]:
+        """jimeng-novel login state (and balance) of one account, as updates."""
+        if not novel_provider.novel_cli_available():
+            return {}
+        if self.novel_login_running(account_id):
+            return {"novelLoginState": "authorizing"}
+        home_dir = Path(record["homeDir"]).expanduser().resolve()
+        configured = self.configured_accounts.get(account_id)
+        base_env = configured.env if configured else None
+        updates: dict[str, Any] = {"novelCheckedAt": time.time()}
+        try:
+            state, expires_at = await novel_provider.probe_login(home_dir, base_env)
+            updates["novelLoginState"] = state
+            updates["novelExpiresAt"] = expires_at
+            if state == "logged_in":
+                updates["novelLastError"] = None
+                if fetch_credit:
+                    credit = await novel_provider.fetch_credit_balance(home_dir, base_env)
+                    if credit is not None:
+                        updates["novelCredit"] = credit
+        except novel_provider.NovelLoginExpired:
+            updates["novelLoginState"] = "expired"
+            updates["novelLastError"] = "短剧 CLI 登录已失效，请重新授权"
+        except Exception as exc:
+            # A transient probe failure must not flip a valid login.
+            updates = {"novelCheckedAt": time.time(), "novelLastError": f"短剧 CLI 检查失败：{str(exc)[:200]}"}
+        return updates
+
     async def refresh_account(
         self,
         account_id: str,
@@ -956,9 +1243,17 @@ class JimengAccountPoolService:
                     # A transient credit outage must not flip a valid login.
                     probe_errors.append(f"官方 CLI：{str(exc)[:200]}")
 
+            # --- jimeng-novel (即梦短剧 CLI) login --------------------------
+            novel_updates = await self._refresh_novel_state(
+                account_id, record, fetch_credit=fetch_credit,
+            )
+            novel_ready = novel_updates.get(
+                "novelLoginState", record.get("novelLoginState")
+            ) == "logged_in"
+
             official_ready = official_state == "logged_in"
             logged_in_any = legacy_logged_in or official_ready
-            if logged_in_any:
+            if logged_in_any or novel_ready:
                 last_error = None
             elif official_state == "expired":
                 last_error = "官方 CLI 授权已过期，请重新完成官方授权"
@@ -971,7 +1266,7 @@ class JimengAccountPoolService:
                 "officialLoginState": official_state,
                 "healthState": (
                     "healthy"
-                    if (legacy_healthy or official_ready)
+                    if (legacy_healthy or official_ready or novel_ready)
                     else "unhealthy"
                     if (token_count or official_state in {"expired", "authorizing"} or probe_errors)
                     else "offline"
@@ -982,6 +1277,7 @@ class JimengAccountPoolService:
                 "officialCheckedAt": time.time(),
                 "lastError": last_error,
                 "lastHealthAt": time.time(),
+                **novel_updates,
             }
             refreshed = self.store.update_jimeng_account(account_id, updates)
             if record_event and actor:
@@ -1024,6 +1320,12 @@ class JimengAccountPoolService:
             available = self.is_available(record["id"])
             official_ready = self.is_available(record["id"], require_official=True)
             official_session = self.official_login_session(record["id"])
+            novel_session = self.novel_login_session(record["id"])
+            novel_runtime = runtime_by_id.get(novel_provider.lane_account_id(record["id"]), {})
+            novel_ready = (
+                not self.novel_login_running(record["id"])
+                and novel_provider.record_available(record)
+            )
             any_login_running = self.login_running(record["id"]) or self.official_login_running(
                 record["id"]
             )
@@ -1067,6 +1369,19 @@ class JimengAccountPoolService:
                     "startedAt": (official_session or {}).get("startedAt"),
                     "expiresAt": (official_session or {}).get("expiresAt"),
                 },
+                "novelLoginState": record.get("novelLoginState") or "not_logged_in",
+                "novelReady": novel_ready,
+                "novelActive": int(novel_runtime.get("active") or 0),
+                "novelMaxConcurrency": int(novel_runtime.get("maxConcurrency") or 0),
+                "novelCompleted": int(novel_runtime.get("completed") or 0),
+                "novelFailed": int(novel_runtime.get("failed") or 0),
+                "novelLogin": {
+                    "running": self.novel_login_running(record["id"]),
+                    "verificationUri": (novel_session or {}).get("verificationUri"),
+                    "userCode": (novel_session or {}).get("userCode"),
+                    "startedAt": (novel_session or {}).get("startedAt"),
+                    "expiresAt": (novel_session or {}).get("expiresAt"),
+                },
             }
             accounts.append(account)
         summary = {
@@ -1075,6 +1390,9 @@ class JimengAccountPoolService:
             "available": len([account for account in accounts if account["available"]]),
             "officialReady": len([account for account in accounts if account["officialReady"]]),
             "officialCliAvailable": bool(resolve_dreamina_command()),
+            "novelReady": len([account for account in accounts if account["novelReady"]]),
+            "novelCliAvailable": novel_provider.novel_cli_available(),
+            "novelActive": sum(int(account["novelActive"]) for account in accounts),
             "busy": len([account for account in accounts if account["active"] > 0]),
             "loggingIn": len([
                 account for account in accounts
@@ -1101,9 +1419,17 @@ class JimengAccountPoolService:
             task.cancel()
         for task in list(self._official_login_tasks.values()):
             task.cancel()
-        pending_tasks = list(self._login_tasks.values()) + list(self._official_login_tasks.values())
+        for task in list(self._novel_login_tasks.values()):
+            task.cancel()
+        pending_tasks = (
+            list(self._login_tasks.values())
+            + list(self._official_login_tasks.values())
+            + list(self._novel_login_tasks.values())
+        )
         if pending_tasks:
             await asyncio.gather(*pending_tasks, return_exceptions=True)
+        self._novel_login_tasks.clear()
+        self._novel_login_sessions.clear()
         self._login_tasks.clear()
         self._login_processes.clear()
         self._login_started_at.clear()

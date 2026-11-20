@@ -1,6 +1,9 @@
 """AI 导演 actions: plans, approval, dispatch, cancel/delete, chat uploads, thinking level."""
 
+import asyncio
+import base64
 import json
+import inspect
 import time
 import unittest
 from types import SimpleNamespace
@@ -41,7 +44,9 @@ class AcceptingScheduler:
 
     async def submit_many(self, tasks, before_enqueue=None):
         if before_enqueue:
-            before_enqueue()
+            result = before_enqueue()
+            if inspect.isawaitable(result):
+                await result
         self.tasks.extend(tasks)
         return len(self.tasks)
 
@@ -173,6 +178,26 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("error", result)
         self.assertEqual(result["shots"][0]["references"][0]["role"], "图1")
         self.assertEqual(result["shots"][0]["references"][0]["name"], "hero.png")
+
+    async def test_reference_stage_rejects_an_output_from_another_run(self):
+        plan = studio_actions.propose_plan(
+            self.alice, "conv-plan-reference", "咖啡广告", "",
+            [shot(task_type="multimodal2video", image_ids=["asset:cafe"])],
+            reference_images=[studio_actions.ReferenceImageInput(key="cafe", title="咖啡馆", prompt="清晨的咖啡馆")],
+        )
+        action_id = plan["actionId"]
+        running = await studio_actions.approve(action_id, self.alice, phase="references")
+        run_id = running["shots"][0]["run"]["id"]
+        foreign_source = app_config.OUTPUTS_DIR / "another-run" / "background.png"
+        foreign_source.parent.mkdir(parents=True)
+        foreign_source.write_bytes(b"\x89PNG\r\n\x1a\n")
+        main.agent_runs[run_id].finalVideoUrl = agent_service.local_path_to_output_url(foreign_source)
+        self.finish_run(run_id)
+        await studio_actions.dispatch_running_plans()
+        blocked = studio_actions.get_owned_action(action_id, self.alice)
+        self.assertEqual((blocked["payload"]["phase"], blocked["status"]), ("references", "partial"))
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(main.get_state_store().list_uploaded_references(user_id=self.alice.id), [])
 
     async def test_approve_submits_within_the_active_limit_and_continues_as_runs_finish(self):
         plan = self.propose([shot(title=f"镜头{index}") for index in range(4)])
@@ -418,6 +443,80 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         stored = main.get_state_store().get_studio_action(outputs[0]["actionId"])
         self.assertEqual(stored["conversationId"], "conv-plan-chat")
         self.assertEqual(self.balance(self.alice), 500)
+
+    def test_generated_reference_is_shared_by_shots_after_two_separate_approvals(self):
+        uploaded = self.add_reference("ref-product", self.alice, name="产品.png")
+        first = shot(
+            task_type="multimodal2video", prompt="@店景 的窗边摆着 @产品，镜头缓缓推近",
+            image_ids=["asset:cafe", uploaded.id], image_roles=["店景", "产品"],
+        )
+        second = shot(
+            task_type="multimodal2video", prompt="@店景 的窗户透进暖光，镜头沿吧台移动",
+            image_ids=["asset:cafe"], image_roles=["店景"],
+        )
+        scripted = ScriptedModel([
+            ("propose_production_plan", {
+                "title": "咖啡馆广告", "summary": "两段镜头共用店景",
+                "reference_images": [{"key": "cafe", "title": "咖啡馆背景", "prompt": "晨光中的木质咖啡馆，玻璃窗和黄铜吧台"}],
+                "shots": [first.model_dump(), second.model_dump()],
+            }),
+            "请先确认生成咖啡馆背景。",
+        ])
+        response = self.post_chat(self.alice, chat_body("conv-reference-chat", [user_message("拍一支咖啡馆广告")]), scripted)
+        self.assertEqual(response.status_code, 200, response.text)
+        plan = next(event["output"] for event in stream_events(response.text) if event["type"] == "tool-output-available")
+        self.assertNotIn("error", plan, plan)
+        self.assertEqual(plan["phase"], "references")
+        self.assertEqual(plan["videoShotCount"], 2)
+        self.assertEqual([item["taskType"] for item in plan["shots"]], ["text2image"])
+        self.assertEqual(self.scheduler.tasks, [])
+        self.assertEqual(self.balance(self.alice), 500)
+
+        path = f"/studio-agent/actions/{plan['actionId']}"
+        headers = self.auth(self.alice)
+        response = self.client.post(path + "/approve", headers=headers, json={"phase": "references"})
+        self.assertEqual(response.status_code, 200, response.text)
+        image_run_id = response.json()["shots"][0]["run"]["id"]
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), 500 - plan["totalCredits"])
+
+        run = main.agent_runs[image_run_id]
+        image_bytes = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKhQAAAAASUVORK5CYII=")
+        image_path = app_config.OUTPUTS_DIR / image_run_id / "background.png"
+        image_path.parent.mkdir(parents=True)
+        image_path.write_bytes(image_bytes)
+        run.finalVideoUrl = agent_service.local_path_to_output_url(image_path)
+        self.finish_run(image_run_id)
+        main.agent_runs.pop(image_run_id)
+        asyncio.run(studio_actions.dispatch_running_plans())
+        asyncio.run(studio_actions.dispatch_running_plans())
+        video = self.client.get(path, headers=headers).json()
+        self.assertEqual((video["phase"], video["status"]), ("video", "pending"))
+        self.assertEqual(video["referenceShots"][0]["run"]["id"], image_run_id)
+        generated_id, uploaded_id = [item["id"] for item in video["shots"][0]["references"]]
+        self.assertEqual(uploaded_id, uploaded.id)
+        self.assertEqual(video["shots"][1]["references"][0]["id"], generated_id)
+        self.assertEqual(video["shots"][0]["references"][0]["role"], "店景")
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), 500 - plan["totalCredits"])
+
+        agent_service.cleanup_orphaned_references(user_id=self.alice.id, grace_seconds=0)
+        image_path.unlink()
+        ref_path = f"/agent/uploads/{generated_id}"
+        self.assertEqual(self.client.get(ref_path, headers=headers).content, image_bytes)
+        self.assertEqual(self.client.get(ref_path, headers=self.auth(self.bob)).status_code, 404)
+        self.assertEqual(self.client.post(path + "/approve", headers=headers).status_code, 409)
+        self.assertEqual(self.client.post(path + "/approve", headers=headers, json={"phase": "references"}).status_code, 409)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+
+        response = self.client.post(path + "/approve", headers=headers, json={"phase": "video"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(self.scheduler.tasks), 3)
+        self.assertEqual(self.balance(self.alice), 500 - plan["totalCredits"] - video["totalCredits"])
+        run_ids = [item["run"]["id"] for item in response.json()["shots"]]
+        self.assertEqual(main.agent_runs[run_ids[0]].imageIds, [generated_id, uploaded.id])
+        self.assertEqual(main.agent_runs[run_ids[1]].imageIds, [generated_id])
+        self.assertEqual(main.agent_runs[run_ids[0]].imageRoles, ["店景", "产品"])
 
     def test_chat_attachments_are_checked_and_shown_to_the_model(self):
         self.add_reference("ref-mine-1", self.alice, name="产品|图\n.png")

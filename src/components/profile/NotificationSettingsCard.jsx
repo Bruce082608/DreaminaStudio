@@ -1,0 +1,105 @@
+import { useId, useState } from 'react';
+import { ProfileSection, SaveFooter, Switch } from './ProfileParts';
+
+const DEFAULT_PREFERENCES = { taskCompleted: true, taskFailed: true, recharge: true, lowBalance: true };
+const MAX_THRESHOLD = 1000000;
+
+const OPTIONS = [
+  { key: 'taskCompleted', label: '任务完成', hint: '视频或图片生成完成时提醒' },
+  { key: 'taskFailed', label: '任务失败', hint: '生成失败、且不再自动重试时提醒' },
+  { key: 'recharge', label: '充值结果', hint: '充值到账或申请未通过时提醒' },
+];
+
+/** Which optional notices arrive in the bell, and the low-balance line. */
+export default function NotificationSettingsCard({ id, onSave, settings }) {
+  const fieldId = useId();
+  const saved = {
+    notifications: { ...DEFAULT_PREFERENCES, ...(settings?.notifications || {}) },
+    threshold: String(settings?.lowBalanceThreshold ?? 100),
+  };
+  const [draft, setDraft] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState(null);
+  const form = draft || saved;
+  const threshold = Number(form.threshold);
+  const thresholdValid = /^\d+$/.test(form.threshold) && threshold <= MAX_THRESHOLD;
+  const changed = form.threshold !== saved.threshold
+    || Object.keys(DEFAULT_PREFERENCES).some((key) => form.notifications[key] !== saved.notifications[key]);
+
+  function toggle(key, value) {
+    setStatus(null);
+    setDraft({ ...form, notifications: { ...form.notifications, [key]: value } });
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    if (!thresholdValid) {
+      setStatus({ tone: 'error', text: '提醒线请填写 0 到 1,000,000 之间的整数。' });
+      return;
+    }
+    setBusy(true);
+    setStatus(null);
+    try {
+      await onSave({ notifications: form.notifications, lowBalanceThreshold: threshold });
+      setDraft(null);
+      setStatus({ tone: 'success', text: '通知设置已保存' });
+    } catch (requestError) {
+      setStatus({ tone: 'error', text: requestError.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ProfileSection
+      description="选择要在通知中心收到的提醒。系统公告和服务通知始终会发送。"
+      id={id}
+      onSubmit={handleSubmit}
+      title="通知设置"
+    >
+      {OPTIONS.map((option) => (
+        <div className="profile-row profile-toggle-row" key={option.key}>
+          <div className="profile-row-label">
+            <span id={`${fieldId}-${option.key}`}>{option.label}</span>
+            <small>{option.hint}</small>
+          </div>
+          <div className="profile-row-control">
+            <Switch
+              checked={form.notifications[option.key]}
+              label={option.label}
+              onChange={(value) => toggle(option.key, value)}
+            />
+          </div>
+        </div>
+      ))}
+      <div className="profile-row profile-toggle-row">
+        <div className="profile-row-label">
+          <span>积分不足</span>
+          <small className="profile-threshold">
+            余额低于
+            <input
+              aria-label="积分不足提醒线"
+              disabled={!form.notifications.lowBalance}
+              inputMode="numeric"
+              maxLength={7}
+              onChange={(event) => {
+                setStatus(null);
+                setDraft({ ...form, threshold: event.target.value.replace(/[^\d]/g, '') });
+              }}
+              value={form.threshold}
+            />
+            积分时提醒
+          </small>
+        </div>
+        <div className="profile-row-control">
+          <Switch
+            checked={form.notifications.lowBalance}
+            label="积分不足"
+            onChange={(value) => toggle('lowBalance', value)}
+          />
+        </div>
+      </div>
+      <SaveFooter busy={busy} disabled={!changed} status={status} />
+    </ProfileSection>
+  );
+}

@@ -6,6 +6,7 @@ import {
   Clock3,
   Loader2,
   LogIn,
+  Clapperboard,
   Plus,
   RefreshCw,
   ServerCog,
@@ -29,6 +30,14 @@ const officialLoginLabels = {
   authorizing: '官方 CLI 授权中',
   logged_in: '官方 CLI 已授权',
   expired: '官方 CLI 授权过期',
+};
+
+// 即梦短剧 CLI（jimeng-novel）：新模型、样片转正片、视频超分都走这条通道。
+const novelLoginLabels = {
+  not_logged_in: '短剧 CLI 未授权',
+  authorizing: '短剧 CLI 授权中',
+  logged_in: '短剧 CLI 已授权',
+  expired: '短剧 CLI 授权过期',
 };
 
 const dispatchLabels = {
@@ -68,6 +77,7 @@ export default function JimengAccountsPanel({
   onCreate,
   onHealth,
   onLogin,
+  onNovelLogin,
   onOfficialLogin,
   onRefresh,
   onToggle,
@@ -161,6 +171,12 @@ export default function JimengAccountsPanel({
           tone={Number(summary.officialReady) > 0 ? 'good' : 'warning'}
           value={summary.officialReady ?? 0}
         />
+        <SummaryCard
+          icon={Clapperboard}
+          label="短剧 CLI 已授权"
+          tone={Number(summary.novelReady) > 0 ? 'good' : ''}
+          value={summary.novelCliAvailable === false ? '未安装' : summary.novelReady ?? 0}
+        />
         <SummaryCard icon={Workflow} label="执行中" tone="active" value={summary.busy ?? 0} />
         <SummaryCard icon={Clock3} label="登录/授权中" value={summary.loggingIn ?? 0} />
         <SummaryCard icon={CircleOff} label="不可调度" tone="warning" value={summary.offline ?? 0} />
@@ -219,6 +235,8 @@ export default function JimengAccountsPanel({
         ) : accounts.map((account) => {
           const loginAction = actionKey === `${account.id}:login`;
           const officialAction = actionKey === `${account.id}:official-login`;
+          const novelAction = actionKey === `${account.id}:novel-login`;
+          const novelState = account.novelLoginState || 'not_logged_in';
           const healthAction = actionKey === `${account.id}:health`;
           const toggleAction = actionKey === `${account.id}:toggle`;
           const qrEntry = qrUrls[account.id];
@@ -245,12 +263,20 @@ export default function JimengAccountsPanel({
                   <em className={`jimeng-state-pill official-${account.officialLoginState || 'not_logged_in'}`}>
                     {officialLoginLabels[account.officialLoginState] || `官方 CLI ${account.officialLoginState || '未授权'}`}
                   </em>
+                  <em className={`jimeng-state-pill official-${novelState}`}>
+                    {novelLoginLabels[novelState] || `短剧 CLI ${novelState}`}
+                  </em>
                 </div>
                 <div className="jimeng-account-metrics">
                   <span><small>普通模型</small><strong>{account.serialActive ?? 0}/1</strong></span>
                   <span><small>VIP / 图片并发</small><strong>{account.parallelActive ?? 0}</strong></span>
                   <span><small>旧版令牌</small><strong>{account.tokenCount ?? 0}</strong></span>
                   <span><small>官方积分</small><strong>{account.officialCredit ?? '待同步'}</strong></span>
+                  <span>
+                    <small>短剧 CLI 并发</small>
+                    <strong>{account.novelActive ?? 0}{account.novelMaxConcurrency ? `/${account.novelMaxConcurrency}` : ''}</strong>
+                  </span>
+                  <span><small>短剧 CLI 积分</small><strong>{account.novelCredit ?? '待同步'}</strong></span>
                   <span><small>累计完成</small><strong>{account.completed ?? 0}</strong></span>
                   <span><small>最近使用</small><strong>{formatPoolTime(account.lastUsedAt)}</strong></span>
                 </div>
@@ -276,6 +302,24 @@ export default function JimengAccountsPanel({
                       : account.officialLoginState === 'logged_in'
                         ? '重新授权官方 CLI'
                         : '官方授权'}
+                  </button>
+                  <button
+                    disabled={novelAction || summary.novelCliAvailable === false}
+                    onClick={() => onNovelLogin(
+                      account.id,
+                      Boolean(account.novelLogin?.running) || novelState === 'logged_in' || novelState === 'expired',
+                    )}
+                    title={summary.novelCliAvailable === false ? '服务器未安装 jimeng-novel' : '新模型、样片转正片与视频超分使用该授权'}
+                    type="button"
+                  >
+                    {novelAction
+                      ? <Loader2 className="spin" size={15} />
+                      : account.novelLogin?.running
+                        ? <RefreshCw size={15} />
+                        : <Clapperboard size={15} />}
+                    {account.novelLogin?.running
+                      ? '重新获取短剧授权链接'
+                      : novelState === 'logged_in' ? '重新授权短剧 CLI' : '短剧 CLI 授权'}
                   </button>
                   <button
                     disabled={loginAction || account.officialLogin?.running}
@@ -320,6 +364,38 @@ export default function JimengAccountsPanel({
 
               {account.lastError ? (
                 <div className="jimeng-account-error"><AlertTriangle size={14} />{account.lastError}</div>
+              ) : null}
+
+              {account.novelLastError && !account.novelLogin?.running ? (
+                <div className="jimeng-account-error"><AlertTriangle size={14} />短剧 CLI：{account.novelLastError}</div>
+              ) : null}
+
+              {account.novelLogin?.running ? (
+                <div className="jimeng-login-session" role="status">
+                  <div>
+                    <Loader2 className="spin" size={18} />
+                    <span>
+                      <strong>即梦短剧 CLI 授权进行中</strong>
+                      <small>
+                        请在已登录该即梦账号的浏览器中打开右侧授权链接并确认。
+                        授权完成后此处会自动更新为“短剧 CLI 已授权”。
+                      </small>
+                    </span>
+                  </div>
+                  {account.novelLogin?.verificationUri ? (
+                    <div className="jimeng-official-auth">
+                      <a href={account.novelLogin.verificationUri} rel="noreferrer" target="_blank">
+                        打开即梦授权页面
+                      </a>
+                      {account.novelLogin?.userCode ? <code>验证码：{account.novelLogin.userCode}</code> : null}
+                      {Number.isFinite(Number(account.novelLogin?.expiresAt)) ? (
+                        <small>链接有效期至 {formatPoolTime(account.novelLogin.expiresAt)}</small>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="jimeng-qr-wait"><Loader2 className="spin" size={20} />正在生成授权链接</div>
+                  )}
+                </div>
               ) : null}
 
               {account.loginState === 'logged_in' && account.officialLoginState !== 'logged_in' && !account.officialLogin?.running ? (

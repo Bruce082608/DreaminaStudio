@@ -7,6 +7,8 @@ pydantic==2.13.3
 python-multipart==0.0.32
 tencentcloud-sdk-python-ses==3.1.130
 uvicorn==0.49.0
+yt-dlp==2026.10.21; python_version < "3.11"
+yt-dlp==2026.10.26; python_version >= "3.11"
 
 # Fully pin transitive runtime dependencies for reproducible container builds.
 annotated-doc==0.0.4

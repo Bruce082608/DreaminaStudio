@@ -176,6 +176,108 @@ class AssetLibraryTest(unittest.TestCase):
             )
         self.assertEqual(reference.status_code, 200, reference.text)
 
+    def listed(self, user=None):
+        response = self.client.get("/agent/assets", headers=self.headers(user or self.owner))
+        self.assertEqual(response.status_code, 200, response.text)
+        return [(item["id"], item["category"]) for item in response.json()]
+
+    def upload_in(self, category, name):
+        response = self.client.post(
+            "/agent/assets",
+            headers=self.headers(self.owner),
+            files={"image": (name, PNG_BYTES, "image/png")},
+            data={"category": category},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_assets_without_a_category_read_as_characters(self):
+        asset_id = self.upload().json()["id"]
+        # A record saved before categories existed has neither field.
+        record = self.store.get_uploaded_reference(asset_id)
+        record.pop("libraryCategory", None)
+        record.pop("libraryOrder", None)
+        self.store.upsert_uploaded_reference(record)
+        main.uploaded_references.clear()
+        agent_service.restore_persistent_state()
+
+        self.assertEqual(self.listed(), [(asset_id, "character")])
+        renamed = self.client.patch(f"/agent/assets/{asset_id}", headers=self.headers(self.owner), json={"name": "旧图"})
+        self.assertEqual(renamed.json()["category"], "character")
+
+    def test_upload_into_a_category_and_reject_unknown_ones(self):
+        scene = self.upload_in("scene", "street.png")
+        self.assertEqual(scene["category"], "scene")
+        self.assertEqual(self.upload().json()["category"], "character")
+        bad = self.client.post(
+            "/agent/assets",
+            headers=self.headers(self.owner),
+            files={"image": ("x.png", PNG_BYTES, "image/png")},
+            data={"category": "prop"},
+        )
+        self.assertEqual(bad.status_code, 400)
+
+    def test_change_category(self):
+        asset_id = self.upload().json()["id"]
+        moved = self.client.patch(f"/agent/assets/{asset_id}", headers=self.headers(self.owner), json={"category": "scene"})
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()["category"], "scene")
+        self.assertEqual(moved.json()["name"], "hero.png")
+        self.assertEqual(self.listed(), [(asset_id, "scene")])
+        for body in ({}, {"category": "prop"}, {"name": "x", "extra": 1}):
+            response = self.client.patch(f"/agent/assets/{asset_id}", headers=self.headers(self.owner), json=body)
+            self.assertEqual(response.status_code, 422, body)
+
+    def test_reorder_persists_and_moves_between_categories(self):
+        first = self.upload_in("character", "a.png")["id"]
+        second = self.upload_in("character", "b.png")["id"]
+        street = self.upload_in("scene", "street.png")["id"]
+        # Newest first before the user orders anything.
+        self.assertEqual([item for item, _ in self.listed()], [street, second, first])
+
+        response = self.client.put(
+            "/agent/assets/order",
+            headers=self.headers(self.owner),
+            json={"category": "character", "ids": [first, street, second]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        expected = [(first, "character"), (street, "character"), (second, "character")]
+        self.assertEqual([(item["id"], item["category"]) for item in response.json()], expected)
+
+        # Saved on the server: a restart (or another device) sees the same order.
+        main.uploaded_references.clear()
+        agent_service.restore_persistent_state()
+        self.assertEqual(self.listed(), expected)
+
+        # A new upload goes to the top of its category.
+        newest = self.upload_in("character", "c.png")["id"]
+        self.assertEqual(self.listed()[0], (newest, "character"))
+
+    def test_moved_asset_goes_to_the_top_of_its_new_category(self):
+        hero = self.upload_in("character", "hero.png")["id"]
+        old_scene = self.upload_in("scene", "old.png")["id"]
+        new_scene = self.upload_in("scene", "new.png")["id"]
+        moved = self.client.patch(
+            f"/agent/assets/{hero}", headers=self.headers(self.owner), json={"category": "scene", "name": "主角"},
+        )
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()["name"], "主角")
+        # Above the newer, never-ordered scenes too; they keep their order.
+        self.assertEqual(self.listed(), [(hero, "scene"), (new_scene, "scene"), (old_scene, "scene")])
+
+    def test_reorder_rejects_assets_of_other_users(self):
+        mine = self.upload().json()["id"]
+        theirs = self.upload(user=self.other).json()["id"]
+        response = self.client.put(
+            "/agent/assets/order",
+            headers=self.headers(self.owner),
+            json={"category": "scene", "ids": [mine, theirs]},
+        )
+        self.assertEqual(response.status_code, 404)
+        # Nothing changed.
+        self.assertEqual(self.listed(), [(mine, "character")])
+        self.assertEqual(self.listed(self.other), [(theirs, "character")])
+
     def test_ai_director_accepts_library_images(self):
         from backend.routes.studio_agent_routes import attachment_lines
 

@@ -49,9 +49,8 @@ def is_compliance_confirmation_required(message: str) -> bool:
 def compliance_confirmation_detail(message: str) -> str:
     detail = (
         "即梦生成账号尚未完成 AIGC 合规确认（错误码 4010）。请管理员使用"
-        "本次任务实际调用的即梦账号登录即梦官网（Dreamina Web），在对应模型的"
-        "生成页面按提示完成首次生成及一次性合规授权，再重新提交任务；站内登录或 CLI "
-        "登录不能替代此确认"
+        "本次任务实际调用的即梦账号，在对应模型的生成页面按提示完成首次生成及"
+        "一次性合规授权，再重新提交任务"
     )
     log_id = re.search(r"\blogid\s*[=:]\s*([A-Za-z0-9_-]+)", message, re.IGNORECASE)
     if log_id:
@@ -60,7 +59,7 @@ def compliance_confirmation_detail(message: str) -> str:
 
 
 class JimengCliComplianceConfirmationRequired(JimengCliError):
-    """The generation account needs an explicit confirmation on Dreamina Web."""
+    """The generation account needs an explicit first-use confirmation."""
 
     def __init__(self, detail: str) -> None:
         super().__init__(compliance_confirmation_detail(detail))

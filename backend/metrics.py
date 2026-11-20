@@ -5,6 +5,10 @@ scraped with a bearer token without exposing operational data publicly.
 """
 import time
 from typing import List
+try:
+    from .performance import metric_lines
+except ImportError:  # pragma: no cover
+    from performance import metric_lines
 
 try:
     from . import agent_service, app_config
@@ -27,6 +31,7 @@ def _gauge(name: str, help_text: str, value) -> List[str]:
 
 def render_metrics() -> str:
     lines: List[str] = []
+    lines.extend(metric_lines())
 
     scheduler = agent_service.generation_scheduler.snapshot()
     for key, help_text in (

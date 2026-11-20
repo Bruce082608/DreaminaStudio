@@ -12,13 +12,20 @@ import logging
 import secrets
 import shutil
 import time
-from typing import Any, Dict, List, Optional
+from contextlib import ExitStack
+from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
+try:
+    from .performance import run_blocking, finish_before_cancel
+    from .runtime_state import run_state_lock
+except ImportError:  # pragma: no cover
+    from performance import run_blocking, finish_before_cancel
+    from runtime_state import run_state_lock
 
 try:
-    from . import agent_service, app_config
+    from . import account_service, agent_service, app_config
     from .event_bus import user_topic
     from .agent_service import (
         agent_run_storage_payload,
@@ -34,15 +41,26 @@ try:
     from .app_config import JIMENG_MODEL_ALIASES, get_state_store
     from .billing_service import calculate_generation_credit_cost, create_credit_transaction
     from .dreamina_capabilities import (
+        COMFYUI_PROVIDER,
+        JIMENG_PROVIDER,
         CapabilityError,
         GenerationRequest,
         TASK_TYPE_LABELS,
         generation_allows_parallel,
         multiframe_total_duration,
+        provider_for_model,
+        reference_video_total_seconds,
         task_media_kind,
         validate_generation_request_params,
     )
+    from .generation_providers import (
+        PROVIDER_LABELS,
+        PROVIDER_QUEUED_STAGES,
+        assert_model_allowed_for_user,
+        assert_provider_ready,
+    )
     from .generation_scheduler import GenerationTask, QueueCapacityError
+    from .roles import is_admin_role
     from .runtime_state import (
         agent_run_idempotency,
         agent_runs,
@@ -53,8 +71,9 @@ try:
     )
     from .schemas import AgentCreatePayload, AgentRun, AgentRunScene, Shot, UserRecord
     from .settings_service import assert_task_submission_allowed, default_generation_model
-    from .state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError
+    from .state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError, UNFILED_FOLDER_KEY
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
+    import account_service
     import agent_service
     import app_config
     from event_bus import user_topic
@@ -72,15 +91,26 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from app_config import JIMENG_MODEL_ALIASES, get_state_store
     from billing_service import calculate_generation_credit_cost, create_credit_transaction
     from dreamina_capabilities import (
+        COMFYUI_PROVIDER,
+        JIMENG_PROVIDER,
         CapabilityError,
         GenerationRequest,
         TASK_TYPE_LABELS,
         generation_allows_parallel,
         multiframe_total_duration,
+        provider_for_model,
+        reference_video_total_seconds,
         task_media_kind,
         validate_generation_request_params,
     )
+    from generation_providers import (
+        PROVIDER_LABELS,
+        PROVIDER_QUEUED_STAGES,
+        assert_model_allowed_for_user,
+        assert_provider_ready,
+    )
     from generation_scheduler import GenerationTask, QueueCapacityError
+    from roles import is_admin_role
     from runtime_state import (
         agent_run_idempotency,
         agent_runs,
@@ -91,7 +121,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     )
     from schemas import AgentCreatePayload, AgentRun, AgentRunScene, Shot, UserRecord
     from settings_service import assert_task_submission_allowed, default_generation_model
-    from state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError
+    from state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError, UNFILED_FOLDER_KEY
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -102,6 +132,10 @@ except ImportError:  # pragma: no cover
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
 REFERENCE_KIND_LABELS = {"image": "图片", "video": "视频", "audio": "音频"}
+
+
+class AutoRetryChangedError(Exception):
+    """The preceding attempt is no longer eligible for automatic resubmission."""
 
 
 def serial_active_run_count(user_id: str) -> int:
@@ -166,12 +200,38 @@ def build_generation_request(payload: AgentCreatePayload) -> GenerationRequest:
             audio_count=len(payload.audioIds),
             transition_prompts=tuple(payload.transitionPrompts),
             transition_durations=tuple(payload.transitionDurations),
+            reference_video_durations=reference_video_durations(payload.videoIds),
         )
     )
 
 
+def reference_video_durations(video_ids: List[str]) -> tuple:
+    durations = []
+    for reference_id in video_ids:
+        reference = uploaded_references.get(reference_id)
+        durations.append(float(getattr(reference, "durationSeconds", None) or 0.0))
+    return tuple(durations)
+
+
+def assert_provider_account_ready(task_type: str, model: str) -> None:
+    """Jimeng models need a capable CLI account; external providers do not."""
+    if provider_for_model(model) == JIMENG_PROVIDER:
+        agent_service.assert_account_pool_supports_task_type(task_type)
+
+
 def generation_charge_description(request: GenerationRequest) -> str:
     label = TASK_TYPE_LABELS[request.task_type]
+    provider = provider_for_model(request.model)
+    # jimeng-novel is charged from the site's credit tables like the dreamina
+    # lane, so it uses the same wording as Jimeng below.
+    if provider not in (JIMENG_PROVIDER, "novel"):
+        details = [request.model, request.resolution]
+        if request.ratio:
+            details.append(request.ratio)
+        details.append(f"{request.duration} 秒")
+        video_seconds = reference_video_total_seconds(request)
+        suffix = f"（参考视频 {video_seconds:g} 秒）" if video_seconds else ""
+        return f"{PROVIDER_LABELS[provider]}按条计费：{label} / {' / '.join(details)}{suffix}"
     if request.task_type in {"text2image", "image2image"}:
         return f"{label}生成扣费：{request.generate_num} 张 / {request.model} / {request.resolution}"
     if request.task_type == "image_upscale":
@@ -193,20 +253,148 @@ def _restore_run_from_store(store: Any, run_payload: Dict[str, Any], scoped_key:
     return run
 
 
+async def charge_and_enqueue_run(
+    *,
+    run: AgentRun,
+    scene: AgentRunScene,
+    shot: Shot,
+    user: UserRecord,
+    store: Any,
+    estimated_credit_cost: int,
+    charge_description: str,
+    provider: str,
+    requires_official: bool,
+    bypass_queue: bool,
+    bypass_concurrency: bool = False,
+    scoped_idempotency_key: Optional[str],
+    normalized_idempotency_key: str,
+    before_charge: Optional[Callable[[], None]] = None,
+    auto_retry_from: Optional[AgentRun] = None,
+) -> AgentRun:
+    """Debit the user, persist the run and hand it to the scheduler.
+
+    Must be called while holding ``agent_submission_lock``.
+    """
+    def commit_single_run_sync() -> None:
+        try:
+            user_data = store.get_user(user_id=user.id)
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="生成任务所属用户不存在") from exc
+        billing_user = UserRecord(**user_data)
+        transaction = create_credit_transaction(
+            billing_user,
+            "debit",
+            -estimated_credit_cost,
+            billing_user.creditBalance - estimated_credit_cost,
+            charge_description,
+            run_id=run.id,
+        )
+        try:
+            with store.transaction() as connection:
+                result = store.apply_credit_change(
+                    user_id=user.id,
+                    amount=-estimated_credit_cost,
+                    transaction=jsonable_encoder(transaction),
+                    run=agent_run_storage_payload(run),
+                    shots=[{**jsonable_encoder(shot), "runId": run.id}],
+                    connection=connection,
+                )
+                persisted_run = result.get("run")
+                if persisted_run and persisted_run["id"] != run.id:
+                    raise IdempotencyConflictError("单片任务幂等键已由其他任务使用")
+                # If the user stopped while admission was pending, roll back the debit
+                # and the queued run in the same transaction.
+                if auto_retry_from and not store.advance_agent_run_retry(
+                    auto_retry_from.id, run.id, connection=connection,
+                ):
+                    raise AutoRetryChangedError
+        except InsufficientBalanceError as exc:
+            raise HTTPException(
+                status_code=402,
+                detail=(
+                    f"积分不足，本次需要 {estimated_credit_cost} 积分，"
+                    f"当前余额 {billing_user.creditBalance} 积分"
+                ),
+            ) from exc
+        if result.get("applied"):
+            account_service.notify_low_balance(
+                user.id,
+                balance_before=int(result["balance"]) + estimated_credit_cost,
+                balance_after=int(result["balance"]),
+                transaction_id=transaction.id,
+            )
+
+    async def commit_single_run():
+        if before_charge is not None:
+            before_charge()
+        await run_blocking('generation_commit', commit_single_run_sync)
+        # Keep process-local state publication on the scheduler's event loop.
+        agent_runs[run.id] = run
+        shots_db[shot.id] = shot
+        if scoped_idempotency_key:
+            agent_run_idempotency[scoped_idempotency_key] = run.id
+        publish_run_event(agent_run_storage_payload(run))
+        if auto_retry_from:
+            publish_run_event(agent_run_storage_payload(auto_retry_from))
+
+    try:
+        # Complete admission even if the HTTP caller disconnects after debit.
+        await finish_before_cancel(agent_service.generation_scheduler.submit_many(
+            [
+                GenerationTask(
+                    run_id=run.id,
+                    scene_id=scene.id,
+                    owner_id=user.id,
+                    requires_official=requires_official,
+                    bypass_queue=bypass_queue,
+                    bypass_concurrency=bypass_concurrency,
+                    provider=provider,
+                )
+            ],
+            before_enqueue=commit_single_run,
+        ))
+    except IdempotencyConflictError as exc:
+        existing_payload = await run_blocking('generation_idempotency', store.find_agent_run_by_idempotency,
+            user.id,
+            normalized_idempotency_key,
+        ) if normalized_idempotency_key else None
+        if not existing_payload:
+            raise HTTPException(status_code=409, detail="重复的单片任务提交冲突") from exc
+        existing_run = await run_blocking('generation_restore', _restore_run_from_store, store, existing_payload, scoped_idempotency_key)
+        return agent_run_with_queue_info(existing_run)
+    except QueueCapacityError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="生成队列已满，请稍后重试",
+            headers={"Retry-After": "10"},
+        ) from exc
+    return agent_run_with_queue_info(run)
+
+
 async def create_run(
     payload: AgentCreatePayload,
     user: UserRecord,
     idempotency_key: Optional[str] = None,
+    *,
+    max_credit_cost: Optional[int] = None,
+    before_charge: Optional[Callable[[], None]] = None,
+    auto_retry_from: Optional[AgentRun] = None,
 ) -> AgentRun:
     """Validate, charge and queue one generation run."""
     assert_owned_references(payload.imageIds, "image", user.id)
     assert_owned_references(payload.videoIds, "video", user.id)
     assert_owned_references(payload.audioIds, "audio", user.id)
 
-    validated_request = build_generation_request(payload)
+    folder_key = payload.folderKey if payload.folderKey not in ("", UNFILED_FOLDER_KEY) else None
+    if folder_key and not await run_blocking('generation_folder', get_state_store().history_folder_exists, user.id, folder_key):
+        raise HTTPException(status_code=400, detail="输出文件夹不存在或已删除，请重新选择")
+
+    validated_request = await run_blocking('generation_validate', build_generation_request, payload)
     task_type = validated_request.task_type
     media_kind = task_media_kind(task_type)
-    agent_service.assert_account_pool_supports_task_type(task_type)
+    provider = provider_for_model(validated_request.model)
+    assert_model_allowed_for_user(validated_request.model, user)
+    await run_blocking('generation_account_check', assert_provider_account_ready, task_type, validated_request.model)
 
     if task_type == "multimodal2video" and payload.imageIds:
         if len(payload.imageRoles) != len(payload.imageIds):
@@ -224,7 +412,7 @@ async def create_run(
             normalize_jimeng_model(validated_request.model),
             bool(payload.imageIds),
         )
-    estimated_credit_cost = calculate_generation_credit_cost(validated_request)
+    estimated_credit_cost = await run_blocking('generation_price', calculate_generation_credit_cost, validated_request)
     normalized_idempotency_key = (idempotency_key or "").strip()
     if len(normalized_idempotency_key) > 128:
         raise HTTPException(status_code=400, detail="Idempotency-Key cannot exceed 128 characters")
@@ -238,18 +426,23 @@ async def create_run(
             existing_run = agent_runs.get(existing_run_id) if existing_run_id else None
             if existing_run:
                 return agent_run_with_queue_info(existing_run)
-            persisted_run = store.find_agent_run_by_idempotency(user.id, normalized_idempotency_key)
+            persisted_run = await run_blocking('generation_idempotency', store.find_agent_run_by_idempotency, user.id, normalized_idempotency_key)
             if persisted_run:
-                existing_run = _restore_run_from_store(store, persisted_run, scoped_idempotency_key)
+                existing_run = await run_blocking('generation_restore', _restore_run_from_store, store, persisted_run, scoped_idempotency_key)
                 return agent_run_with_queue_info(existing_run)
 
-        assert_task_submission_allowed(user)
-        assert_model_available(task_type, validated_request.model)
+        if max_credit_cost is not None and estimated_credit_cost > max_credit_cost:
+            raise HTTPException(status_code=409, detail="生成所需积分已上涨，请重新确认费用")
+        await run_blocking('generation_submission_gate', assert_task_submission_allowed, user)
+        await run_blocking('generation_availability', assert_model_available, task_type, validated_request.model)
+        await run_blocking('generation_provider_ready', assert_provider_ready, validated_request.model)
 
-        bypass_queue = generation_allows_parallel(task_type, validated_request.model)
+        user_is_admin = is_admin_role(user.role)
+        bypass_queue = generation_allows_parallel(task_type, validated_request.model) or user_is_admin
+        bypass_concurrency = user_is_admin and provider != COMFYUI_PROVIDER
         if (
             not bypass_queue
-            and serial_active_run_count(user.id) >= app_config.MAX_ACTIVE_RUNS_PER_USER
+            and await run_blocking('generation_active_count', serial_active_run_count, user.id) >= app_config.MAX_ACTIVE_RUNS_PER_USER
         ):
             raise HTTPException(
                 status_code=429,
@@ -294,12 +487,16 @@ async def create_run(
             transitionPrompts=list(validated_request.transition_prompts),
             transitionDurations=list(validated_request.transition_durations),
             idempotencyKey=normalized_idempotency_key or None,
+            folderKey=folder_key,
             createdAt=time.time(),
             updatedAt=time.time(),
         )
 
-        scene_prompt = payload.idea.strip()
-        if task_type == "multimodal2video":
+        scene_prompt = run.idea
+        if auto_retry_from:
+            run.autoRetryRootId = auto_retry_from.autoRetryRootId or auto_retry_from.id
+            scene_prompt = auto_retry_from.scenes[0].prompt
+        elif task_type == "multimodal2video":
             reference_slots = build_reference_slots(
                 payload.imageIds,
                 payload.imageNames,
@@ -325,109 +522,74 @@ async def create_run(
         run.creditCost = estimated_credit_cost
         run.creditChargedAt = time.time()
         run.status = "queued"
-        run.stage = "jimeng_queued"
+        run.stage = PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued")
         run.progress = 20
         shot = Shot(
             id=scene.id,
             prompt=scene.prompt,
             duration=max(display_duration, 1),
-            engine="jimeng",
+            engine=provider,
             status="waiting",
             progress=0,
             mediaType=media_kind,
             caption=f"{scene.title} / {validated_request.resolution}",
         )
 
-        def commit_single_run() -> None:
-            try:
-                user_data = store.get_user(user_id=user.id)
-            except RecordNotFoundError as exc:
-                raise HTTPException(status_code=404, detail="生成任务所属用户不存在") from exc
-            billing_user = UserRecord(**user_data)
-            transaction = create_credit_transaction(
-                billing_user,
-                "debit",
-                -estimated_credit_cost,
-                billing_user.creditBalance - estimated_credit_cost,
-                generation_charge_description(validated_request),
-                run_id=run.id,
-            )
-            try:
-                result = store.apply_credit_change(
-                    user_id=user.id,
-                    amount=-estimated_credit_cost,
-                    transaction=jsonable_encoder(transaction),
-                    run=agent_run_storage_payload(run),
-                    shots=[{**jsonable_encoder(shot), "runId": run.id}],
-                )
-            except InsufficientBalanceError as exc:
-                raise HTTPException(
-                    status_code=402,
-                    detail=(
-                        f"积分不足，本次需要 {estimated_credit_cost} 积分，"
-                        f"当前余额 {billing_user.creditBalance} 积分"
-                    ),
-                ) from exc
-            persisted_run = result.get("run")
-            if persisted_run and persisted_run["id"] != run.id:
-                raise IdempotencyConflictError("单片任务幂等键已由其他任务使用")
-            agent_runs[run.id] = run
-            shots_db[shot.id] = shot
-            if scoped_idempotency_key:
-                agent_run_idempotency[scoped_idempotency_key] = run.id
-            publish_run_event(agent_run_storage_payload(run))
-
-        try:
-            await agent_service.generation_scheduler.submit_many(
-                [
-                    GenerationTask(
-                        run_id=run.id,
-                        scene_id=scene.id,
-                        owner_id=user.id,
-                        requires_official=agent_service.task_requires_official_cli(task_type),
-                        bypass_queue=bypass_queue,
-                    )
-                ],
-                before_enqueue=commit_single_run,
-            )
-        except IdempotencyConflictError as exc:
-            existing_payload = store.find_agent_run_by_idempotency(
-                user.id,
-                normalized_idempotency_key,
-            ) if normalized_idempotency_key else None
-            if not existing_payload:
-                raise HTTPException(status_code=409, detail="重复的单片任务提交冲突") from exc
-            existing_run = _restore_run_from_store(store, existing_payload, scoped_idempotency_key)
-            return agent_run_with_queue_info(existing_run)
-        except QueueCapacityError as exc:
-            raise HTTPException(
-                status_code=503,
-                detail="生成队列已满，请稍后重试",
-                headers={"Retry-After": "10"},
-            ) from exc
-        return agent_run_with_queue_info(run)
+        return await charge_and_enqueue_run(
+            run=run,
+            scene=scene,
+            shot=shot,
+            user=user,
+            store=store,
+            estimated_credit_cost=estimated_credit_cost,
+            charge_description=generation_charge_description(validated_request),
+            provider=provider,
+            requires_official=(
+                provider == JIMENG_PROVIDER
+                and agent_service.task_requires_official_cli(task_type)
+            ),
+            bypass_queue=bypass_queue,
+            bypass_concurrency=bypass_concurrency,
+            scoped_idempotency_key=scoped_idempotency_key,
+            normalized_idempotency_key=normalized_idempotency_key,
+            before_charge=before_charge,
+            auto_retry_from=auto_retry_from,
+        )
 
 
-def list_runs(user: UserRecord, limit: int = 50) -> List[AgentRun]:
+def hydrate_runs(payloads: List[dict]) -> List[AgentRun]:
+    """Reuse run rows and one shot batch; historical reads do not grow caches."""
+    if not payloads:
+        return []
+    persisted_shots = get_state_store().list_shots_for_runs([row['id'] for row in payloads])
+    lookup = {row['id']: shots_db.get(row['id']) or Shot(**row) for row in persisted_shots}
+    results = []
+    for payload in payloads:
+        run = agent_runs.get(payload['id']) or AgentRun(**payload)
+        if run.creationMode == 'single':
+            for scene in run.scenes:
+                if scene.id in shots_db:
+                    lookup[scene.id] = shots_db[scene.id]
+            results.append(agent_run_with_queue_info(run, shot_lookup=lookup))
+    return results
+
+
+def list_runs(user: UserRecord, limit: int = 50, *, active_only: bool = False) -> List[AgentRun]:
     bounded_limit = min(max(int(limit), 1), 500)
     persisted_runs = get_state_store().list_agent_runs(
         user_id=user.id,
-        limit=bounded_limit,
+        limit=None if active_only else bounded_limit,
+        statuses=ACTIVE_RUN_STATUSES if active_only else None,
         order_by_created=True,
     )
-    results: List[AgentRun] = []
-    for payload in persisted_runs:
-        run = agent_runs.get(payload["id"]) or load_agent_run_from_store(payload["id"])
-        if run:
-            results.append(agent_run_with_queue_info(run))
-    return results
+    return hydrate_runs(persisted_runs)
 
 
 def get_run(run_id: str, user: UserRecord) -> AgentRun:
     run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Agent run not found")
-    if user.role != "admin" and run.userId != user.id:
+    if not is_admin_role(user.role) and run.userId != user.id:
         raise HTTPException(status_code=403, detail="You cannot view this Agent run")
     return agent_run_with_queue_info(run)
 
@@ -436,7 +598,7 @@ def _load_run_for_change(run_id: str, user: UserRecord, own_only: bool, verb: st
     run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Agent run not found")
-    if run.userId != user.id and (own_only or user.role != "admin"):
+    if run.userId != user.id and (own_only or not is_admin_role(user.role)):
         raise HTTPException(status_code=403, detail=f"You cannot {verb} this Agent run")
     return run
 
@@ -454,21 +616,52 @@ def cancel_run(run_id: str, user: UserRecord, *, own_only: bool = False) -> Agen
 
 
 def delete_run(run_id: str, user: UserRecord, *, own_only: bool = False) -> None:
-    """Delete a finished generation record, its shots and output files.
+    with run_state_lock(run_id):
+        run = _load_run_for_change(run_id, user, own_only, "delete")
+        _assert_run_deletable(run, agent_service.generation_scheduler.active_run_ids())
+        store = get_state_store()
+        store.release_jimeng_account_leases_for_run(run_id)
+        store.delete_agent_run(run_id)
+        _remove_run_outputs(run)
+        _cleanup_deleted_references(run.userId)
 
-    Active runs must be cancelled first so a live account lease or an
-    in-flight upstream task is never orphaned by the deletion.
-    """
-    run = _load_run_for_change(run_id, user, own_only, "delete")
+
+def delete_history_runs(run_ids, user: UserRecord, validate_selection: Callable[[Any], None]) -> None:
+    """Validate and delete the whole selection before evicting its files and caches."""
+    store = get_state_store()
+    with ExitStack() as locks:
+        for lock in sorted({run_state_lock(run_id) for run_id in run_ids}, key=id):
+            locks.enter_context(lock)
+        with store.transaction() as connection:
+            validate_selection(connection)
+            active = set(agent_service.generation_scheduler.active_run_ids())
+            runs = []
+            for run_id in run_ids:
+                payload = store.get_agent_run(run_id, connection=connection)
+                if payload["userId"] != user.id:
+                    raise HTTPException(status_code=404, detail="生成任务不存在")
+                run = agent_runs.get(run_id) or AgentRun(**payload)
+                _assert_run_deletable(run, active)
+                if payload["status"] in ACTIVE_RUN_STATUSES:
+                    raise HTTPException(status_code=409, detail="进行中的任务不能直接删除，请先取消生成")
+                runs.append(run)
+            for run_id in run_ids:
+                store.release_jimeng_account_leases_for_run(run_id, connection=connection)
+                store.delete_agent_run(run_id, connection=connection)
+        for run in runs:
+            _remove_run_outputs(run)
+    _cleanup_deleted_references(user.id)
+
+
+def _assert_run_deletable(run: AgentRun, active_ids) -> None:
     if run.status in ACTIVE_RUN_STATUSES:
         raise HTTPException(status_code=409, detail="进行中的任务不能直接删除，请先取消生成")
+    if run.id in active_ids:
+        raise HTTPException(status_code=409, detail='任务正在保存结果或退款，请稍后再删除')
 
-    store = get_state_store()
-    store.release_jimeng_account_leases_for_run(run_id)
-    # Best effort: the record may only live in memory, in which case the
-    # eviction and file cleanup below still apply.
-    store.delete_agent_run(run_id)
 
+def _remove_run_outputs(run: AgentRun) -> None:
+    run_id = run.id
     agent_runs.pop(run_id, None)
     for scene in run.scenes:
         shots_db.pop(scene.id, None)
@@ -479,17 +672,17 @@ def delete_run(run_id: str, user: UserRecord, *, own_only: bool = False) -> None
     except Exception:
         logger.warning("Failed to remove output directory for run %s", run_id, exc_info=True)
 
-    # Deleting this record may orphan its reference inputs; reclaim them so
-    # the user immediately regains upload quota. Best effort only.
-    try:
-        agent_service.cleanup_orphaned_references(user_id=run.userId)
-    except Exception:
-        logger.warning("Reference cleanup after run %s deletion failed", run_id, exc_info=True)
-
     event_bus.publish(
         user_topic(run.userId),
         {"type": "agent_run_deleted", "userId": run.userId, "runId": run_id},
     )
+
+
+def _cleanup_deleted_references(user_id: str) -> None:
+    try:
+        agent_service.cleanup_orphaned_references(user_id=user_id)
+    except Exception:
+        logger.warning("Reference cleanup after run deletion failed for user %s", user_id, exc_info=True)
 
 
 # ------------------------------------------------------------------
@@ -517,9 +710,11 @@ def get_submission_status(user: UserRecord) -> Dict[str, Any]:
     return {"open": True}
 
 
-def estimate_credit_cost(request: GenerationRequest) -> Dict[str, Any]:
+def estimate_credit_cost(request: GenerationRequest, user: Optional[UserRecord] = None) -> Dict[str, Any]:
     """Validate a hypothetical request and price it with the admin-configured pricing."""
     validated = validate_generation_request(request)
+    if user is not None:
+        assert_model_allowed_for_user(validated.model, user)
     assert_model_available(validated.task_type, validated.model)
     return {
         "taskType": validated.task_type,

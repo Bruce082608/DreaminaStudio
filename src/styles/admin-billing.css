@@ -18,6 +18,30 @@
   margin-top: 0.9rem;
 }
 
+.admin-shell .admin-recharge-price-form {
+  grid-template-columns: minmax(5.5rem, 1fr) repeat(3, minmax(5rem, 1fr)) auto;
+  align-items: end;
+}
+
+.admin-recharge-price-form > .admin-billing-message,
+.admin-recharge-price-form > small {
+  grid-column: 1 / -1;
+}
+
+.admin-recharge-price-form > strong {
+  align-self: center;
+}
+
+@media (max-width: 720px) {
+  .admin-shell .admin-recharge-price-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .admin-recharge-price-form > strong {
+    grid-column: 1 / -1;
+  }
+}
+
 .admin-pricing-group {
   padding: 0.9rem;
   border: 1px solid #e3e3df;
@@ -530,4 +554,51 @@
   .admin-video-model-grid { grid-template-columns: 1fr; }
   .admin-pricing-save-status small { max-width: 10rem; line-height: 1.5; }
   .admin-shell .admin-pricing-actions .primary-button { min-width: 0; padding: .65rem .9rem; }
+}
+
+.admin-per-video-hint {
+  color: #6f7a86;
+  font-size: 0.75rem;
+}
+
+.admin-per-video-fields {
+  margin-top: 0.85rem;
+}
+
+.admin-per-video-preview {
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.85rem;
+  font-size: 0.8125rem;
+}
+
+.admin-per-video-preview-head,
+.admin-per-video-preview-row {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1.4fr) 1fr 1.6fr 0.7fr;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.35rem 0.5rem;
+}
+
+.admin-per-video-preview-head {
+  color: #6f7a86;
+  font-size: 0.75rem;
+}
+
+.admin-per-video-preview-row {
+  border-radius: 0.5rem;
+  background: rgba(127, 140, 160, 0.08);
+}
+
+.admin-per-video-preview-row .is-negative {
+  color: #b3412f;
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .admin-per-video-preview-head,
+  .admin-per-video-preview-row {
+    grid-template-columns: 1fr 1fr;
+  }
 }

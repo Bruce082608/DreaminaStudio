@@ -1,4 +1,5 @@
 import { apiRequest, apiRequestPolicies } from './api.js';
+import { buildFolderItem, buildHistoryItems } from './historyGroups.js';
 
 function mediaKind(run) {
   return run.mediaType || (/image/.test(run.taskType || '') ? 'image' : 'video');
@@ -39,6 +40,12 @@ export function getRunDownloadFiles(run, title = run.idea || '生成结果') {
 
 export function getHistoryDownloadFiles(item) {
   if (item.kind === 'run') return getRunDownloadFiles(item.run);
+  if (item.kind === 'folder') {
+    // Number the files so two records with the same prompt never collide in the ZIP.
+    return (item.runs || []).flatMap((run, index) => (
+      getRunDownloadFiles(run, `${String(index + 1).padStart(2, '0')}_${run.idea || '生成结果'}`)
+    ));
+  }
   return item.plans.flatMap((plan, planIndex) => plan.shots.flatMap((shot) => {
     // One delivered result per shot; retain a previous success if a later retry failed.
     const run = [shot.run, ...(shot.olderRuns || [])].find(
@@ -52,6 +59,25 @@ export function getHistoryDownloadFiles(item) {
 
 async function refreshItem(item, authToken, signal) {
   if (!authToken) return item;
+  if (item.kind === 'folder') {
+    // A folder downloads everything in it, not only the records loaded on screen.
+    const runs = [];
+    for (;;) {
+      const page = await apiRequest('/agent/history/group?' + new URLSearchParams({
+        key: item.id, limit: '200', offset: String(runs.length),
+      }), { authToken, signal });
+      runs.push(...(page.runs || []));
+      if (!page.runs?.length || runs.length >= Number(page.total || 0)) break;
+    }
+    return { ...item, ...buildFolderItem(item.id, { ...item, runs }), summaryOnly: false };
+  }
+  if (item.kind === 'director' && item.summaryOnly) {
+    const group = await apiRequest('/agent/history/group?' + new URLSearchParams({ key: item.id }), { authToken, signal });
+    item = buildHistoryItems(group.runs, group.plans)[0];
+    if (!item) throw new Error('历史记录已删除');
+    // The group response already hydrates every shot and signs its media URLs.
+    return item;
+  }
   const runs = new Map();
   for (const id of new Set(getHistoryDownloadFiles(item).map((file) => file.runId))) {
     // History can stay open longer than a signed output URL is valid.
@@ -84,7 +110,7 @@ async function fetchMedia(url, signal) {
   return response;
 }
 
-export async function createDownloadBlob(files, { archive = false, signal, onProgress = () => {} } = {}) {
+export async function createDownloadBlob(files, { archive = false, signal, onProgress = () => {}, sink = null } = {}) {
   if (!files.length) throw new Error('暂无可下载的文件，请等待生成完成。');
   if (!archive && files.length === 1) {
     const response = await fetchMedia(files[0].url, signal);
@@ -96,10 +122,19 @@ export async function createDownloadBlob(files, { archive = false, signal, onPro
 
   const { Zip, ZipPassThrough } = await import('fflate');
   const chunks = [];
+  const pending = [];
+  async function flush() {
+    if (!sink) return;
+    while (pending.length) {
+      if (signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
+      await sink.write(pending.shift());
+    }
+  }
   let zipError;
   // Video and image outputs are already compressed; store them without recompression.
   const zip = new Zip((error, data) => {
     if (error) zipError = error;
+    else if (sink) pending.push(data);
     else chunks.push(new Blob([data]));
   });
   try {
@@ -117,6 +152,7 @@ export async function createDownloadBlob(files, { archive = false, signal, onPro
             size += value.byteLength;
             entry.push(value);
             if (zipError) throw zipError;
+            await flush();
           }
         } finally {
           await reader.cancel().catch(() => {});
@@ -126,14 +162,18 @@ export async function createDownloadBlob(files, { archive = false, signal, onPro
         const data = new Uint8Array(await response.arrayBuffer());
         size = data.byteLength;
         entry.push(data);
+        await flush();
       }
       if (!size) throw new Error(`「${file.filename}」文件为空，请稍后重试。`);
       entry.push(new Uint8Array(), true);
       if (zipError) throw zipError;
+      await flush();
       onProgress(index + 1, files.length);
     }
     zip.end();
     if (zipError) throw zipError;
+    await flush();
+    if (sink) return null;
     return new Blob(chunks, { type: 'application/zip' });
   } catch (error) {
     zip.terminate();
@@ -154,13 +194,30 @@ export function saveDownloadBlob(blob, filename) {
 }
 
 export async function downloadHistoryItem(item, options = {}) {
-  const fresh = await refreshItem(item, options.authToken, options.signal);
-  const files = getHistoryDownloadFiles(fresh);
-  const archive = fresh.kind === 'director' || files.length > 1;
-  const blob = await createDownloadBlob(files, { ...options, archive });
-  if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
-  const filename = archive
-    ? `${safeName(fresh.title || fresh.run?.idea, '生成结果')}.zip`
-    : files[0].filename;
-  saveDownloadBlob(blob, filename);
+  const singleFile = Number.isInteger(options.fileIndex);
+  const archiveRequested = !singleFile && (item.kind !== 'run' || getHistoryDownloadFiles(item).length > 1);
+  // Invoke the picker while the click still has user activation. Buffered ZIP
+  // remains the compatible fallback for browsers without a writable file API.
+  let handle = null;
+  if (archiveRequested && typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+    try {
+      handle = await window.showSaveFilePicker({ suggestedName: safeName(item.title || item.run?.idea, '生成结果') + '.zip',
+        types: [{ description: 'ZIP 归档', accept: { 'application/zip': ['.zip'] } }] });
+    } catch (error) { if (error.name === 'AbortError') return; throw error; }
+  }
+  let sink = null;
+  try {
+    const fresh = await refreshItem(item, options.authToken, options.signal);
+    const available = getHistoryDownloadFiles(fresh);
+    const files = singleFile ? available.slice(options.fileIndex, options.fileIndex + 1) : available;
+    const archive = Boolean(handle) || fresh.kind !== 'run' || files.length > 1;
+    if (handle) sink = await handle.createWritable();
+    const blob = await createDownloadBlob(files, { ...options, archive, sink });
+    if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
+    if (sink) { await sink.close(); return; }
+    const filename = archive
+      ? `${safeName(fresh.title || fresh.run?.idea, '生成结果')}.zip`
+      : files[0].filename;
+    saveDownloadBlob(blob, filename);
+  } catch (error) { if (sink) await sink.abort().catch(() => {}); throw error; }
 }

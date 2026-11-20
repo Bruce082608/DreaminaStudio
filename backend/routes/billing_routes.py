@@ -8,7 +8,7 @@ through their owning modules at call time.
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, HTTPException
 
 try:
     from .. import app_config
@@ -23,6 +23,7 @@ try:
         submit_recharge_request,
     )
     from ..deps import get_current_user
+    from ..roles import is_admin_role
     from ..schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -37,6 +38,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         submit_recharge_request,
     )
     from deps import get_current_user
+    from roles import is_admin_role
     from schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
 
 logger = logging.getLogger("dreamina_backend")
@@ -44,9 +46,13 @@ logger = logging.getLogger("dreamina_backend")
 router = APIRouter()
 
 try:
+    from ..dreamina_capabilities import is_admin_only_model
+    from ..generation_providers import provider_configured
     from ..model_availability import ModelAvailability, load_model_availability
     from ..settings_service import configured_default_video_model
 except ImportError:  # pragma: no cover
+    from dreamina_capabilities import is_admin_only_model
+    from generation_providers import provider_configured
     from model_availability import ModelAvailability, load_model_availability
     from settings_service import configured_default_video_model
 
@@ -55,12 +61,34 @@ class WorkspaceModelSettings(ModelAvailability):
     defaultVideoModel: str
 
 
+def _optional_user(authorization: Optional[str]) -> Optional[UserRecord]:
+    if not authorization:
+        return None
+    try:
+        return get_current_user(authorization)
+    except HTTPException:
+        return None
+
+
 @router.get("/models/availability", response_model=WorkspaceModelSettings)
-def get_public_model_availability():
+def get_public_model_availability(authorization: Optional[str] = Header(default=None)):
     # Only publish the model preference, never the administrator's service
     # settings, API URL, credentials, region or CLI/account status.
+    settings = load_model_availability().model_dump()
+    # The local ComfyUI lane is admin-only: other visitors always see it off.
+    # Per-video API models stay hidden until their provider has an API key.
+    viewer = _optional_user(authorization)
+    is_admin = bool(viewer and is_admin_role(viewer.role))
+    settings["enabled"] = {
+        model: (
+            enabled
+            and (is_admin or not is_admin_only_model(model))
+            and provider_configured(model)
+        )
+        for model, enabled in settings["enabled"].items()
+    }
     return WorkspaceModelSettings(
-        **load_model_availability().model_dump(),
+        **settings,
         defaultVideoModel=configured_default_video_model(),
     )
 
@@ -80,9 +108,9 @@ def create_recharge(payload: RechargePayload, current_user: UserRecord = Depends
     assert_recharge_enabled()
     request_record: Optional[RechargeRequestRecord] = None
     if app_config.ENABLE_SELF_SERVICE_RECHARGE:
-        recharge_user_credits(current_user.email, payload.packageId)
+        recharge_user_credits(current_user.email, payload.packageId, quote=payload.quote)
     else:
-        request_record = submit_recharge_request(current_user, payload.packageId)
+        request_record = submit_recharge_request(current_user, payload.packageId, quote=payload.quote)
     refreshed_user = load_users()[current_user.email.lower()]
     return RechargeSubmission(
         billing=build_billing_overview(refreshed_user),

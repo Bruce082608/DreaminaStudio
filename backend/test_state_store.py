@@ -42,7 +42,7 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(info["synchronous"], 2)
         self.assertEqual(info["foreign_keys"], 1)
         self.assertEqual(info["busy_timeout"], 10000)
-        self.assertEqual(info["user_version"], 9)
+        self.assertEqual(info["user_version"], 13)
 
         with self.store.connection() as connection:
             tables = {

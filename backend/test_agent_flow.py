@@ -1,3 +1,4 @@
+import inspect
 import asyncio
 import tempfile
 import unittest
@@ -5,10 +6,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
-from backend import agent_service, app_config, main, runtime_state
-from backend.jimeng_cli import JimengCliComplianceConfirmationRequired, JimengCliGenerationFailed
+from backend import agent_service, app_config, main, run_retries, runtime_state
+from backend.jimeng_cli import JimengCliComplianceConfirmationRequired, JimengCliGenerationFailed, JimengCliResult
+from backend.schemas import AgentSettings
 from backend.generation_scheduler import (
     GenerationAccount,
     GenerationScheduler,
@@ -118,7 +121,9 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
 
         async def accept(tasks, before_enqueue=None):
             if before_enqueue:
-                before_enqueue()
+                result = before_enqueue()
+                if inspect.isawaitable(result):
+                    await result
             queued.extend(tasks)
             return len(queued)
 
@@ -155,7 +160,9 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
 
         async def accept(tasks, before_enqueue=None):
             if before_enqueue:
-                before_enqueue()
+                result = before_enqueue()
+                if inspect.isawaitable(result):
+                    await result
             return 1
 
         with patch.object(self.scheduler, "submit_many", AsyncMock(side_effect=accept)):
@@ -169,7 +176,9 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
 
         async def accept(tasks, before_enqueue=None):
             if before_enqueue:
-                before_enqueue()
+                result = before_enqueue()
+                if inspect.isawaitable(result):
+                    await result
             queued.extend(tasks)
             return len(queued)
 
@@ -206,6 +215,61 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
                 task.run_id: task.bypass_queue for task in queued
             })
             await self.scheduler.stop()
+
+    async def test_admins_bypass_per_user_active_limit_and_provider_concurrency_queues(self):
+        queued = []
+
+        async def accept(tasks, before_enqueue=None):
+            if before_enqueue:
+                result = before_enqueue()
+                if inspect.isawaitable(result):
+                    await result
+            queued.extend(tasks)
+            return len(queued)
+
+        for idx, role in enumerate(("admin", "super_admin"), start=1):
+            admin_user = main.UserRecord(
+                id=f"admin-unlimited-{idx}",
+                name=f"Admin {idx}",
+                email=f"admin-unlimited-{idx}@example.com",
+                passwordHash=main.hash_password("CorrectPassword123"),
+                role=role,
+                creditBalance=5000,
+                createdAt=main.time.time(),
+            )
+            main.save_users({admin_user.email: admin_user})
+            queued.clear()
+            with (
+                patch.object(app_config, "MAX_ACTIVE_RUNS_PER_USER", 1),
+                patch.object(self.scheduler, "submit_many", AsyncMock(side_effect=accept)),
+                patch("backend.video_service.assert_model_available"),
+                patch("backend.video_service.assert_provider_ready"),
+            ):
+                # 4 ordinary serial tasks on MAX_ACTIVE_RUNS_PER_USER=1 must all succeed for admins.
+                for n in range(4):
+                    await main.create_agent_run(
+                        self.payload(jimengModel="seedance2.0"),
+                        admin_user,
+                        f"{role}-ordinary-{n}",
+                    )
+                # Novel and MiniMax tasks also get bypass_concurrency=True for admins.
+                await main.create_agent_run(
+                    self.payload(taskType="text2video", jimengModel="novel_seedance2.0fast_vip", resolution="720p"),
+                    admin_user,
+                    f"{role}-novel",
+                )
+                await main.create_agent_run(
+                    self.payload(taskType="text2video", jimengModel="minimax_h3_lite", resolution="480p"),
+                    admin_user,
+                    f"{role}-minimax",
+                )
+
+            self.assertEqual(len(queued), 6)
+            self.assertTrue(all(task.bypass_queue for task in queued))
+            self.assertEqual(
+                [task.bypass_concurrency for task in queued],
+                [True, True, True, True, True, True],
+            )
 
     async def test_full_submission_path_runs_vip_and_images_beside_serial_account_lease(self):
         self.user.creditBalance = 1000
@@ -333,7 +397,9 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
 
                 async def accept(tasks, before_enqueue=None):
                     if before_enqueue:
-                        before_enqueue()
+                        result = before_enqueue()
+                        if inspect.isawaitable(result):
+                            await result
                     queued.extend(tasks)
                     return len(queued)
 
@@ -366,6 +432,98 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(reason, detail)
         self.assertIn('"diagnostic": "upstream response"', detail)
 
+    async def test_workspace_auto_retry_reuses_original_inputs_until_a_video_is_delivered(self):
+        image = self.add_reference("retry-image", "person.png")
+        audio = self.add_reference("retry-audio", "sound.wav", "audio")
+        for reference in (image, audio):
+            agent_service.persist_uploaded_reference(reference)
+        payload = self.payload(
+            taskType="multimodal2video", idea="让 @人物 向左转身", resolution="720p",
+            imageIds=[image.id], imageNames=[image.name], imageRoles=["人物"],
+            audioIds=[audio.id], audioNames=[audio.name],
+        )
+        video_url = "https://example.test/delivered.mp4"
+        outcomes = [
+            JimengCliGenerationFailed(submit_id="first", reason="测试生成失败", result={}),
+            JimengCliGenerationFailed(submit_id="second", reason="测试生成失败", result={}),
+            JimengCliResult(video_url=video_url, files=[], submit_id="third"),
+        ]
+        with (
+            patch.object(agent_service, "load_agent_settings", return_value=AgentSettings(jimengMode="cli")),
+            patch.object(agent_service, "generate_media", new=AsyncMock(side_effect=outcomes)) as generate,
+        ):
+            original = await main.create_agent_run(payload, self.user, "workspace-video")
+            await self.scheduler.wait_idle(timeout=5)
+            await run_retries.dispatch_ready_retries()
+            self.assertEqual(generate.await_count, 1)
+
+            async with AsyncClient(
+                transport=ASGITransport(app=main.app), base_url="http://testserver",
+                headers={"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"},
+            ) as client:
+                detail_path = f"/agent/runs/{original.id}"
+                for _ in range(2):
+                    response = await client.patch(f"{detail_path}/auto-retry", json={"enabled": True})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertTrue(response.json()["autoRetry"]["enabled"])
+                # The scheduler is idle. Restoring the persisted state should preserve the retry.
+                await asyncio.to_thread(agent_service.restore_persistent_state)
+                for _ in range(2):
+                    await run_retries.dispatch_ready_retries()
+                    await self.scheduler.wait_idle(timeout=5)
+                await run_retries.dispatch_ready_retries()
+                response = await client.get(detail_path, params={"follow_retry": "true"})
+                self.assertEqual(response.status_code, 200)
+                latest = response.json()
+                self.assertNotEqual(latest["id"], original.id)
+                self.assertEqual(latest["status"], "completed")
+                self.assertEqual(latest["finalVideoUrl"], video_url)
+                self.assertEqual(latest["autoRetry"], {
+                    "enabled": False, "canStart": False, "attempts": 2, "error": None,
+                })
+                self.assertEqual((await client.get(detail_path)).json()["status"], "failed")
+
+        self.assertEqual(generate.await_count, 3)
+        original_args = generate.await_args_list[0].kwargs
+        for call in generate.await_args_list[1:]:
+            for field in ("prompt", "image_paths", "audio_paths", "model", "ratio", "resolution", "duration"):
+                self.assertEqual(call.kwargs[field], original_args[field])
+        store = main.get_state_store()
+        self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 170)
+        self.assertEqual(len(store.list_credit_transactions(user_id=self.user.id, transaction_type="refund")), 2)
+
+    async def test_stopping_workspace_retry_during_admission_discards_the_queued_attempt(self):
+        run = await self.create_run(self.payload(), "stop-workspace-retry")
+        task = GenerationTask(run_id=run.id, scene_id=run.scenes[0].id)
+        account = GenerationAccount(id="test-account", max_concurrency=1)
+        failure = JimengCliGenerationFailed(submit_id="failed", reason="测试生成失败", result={})
+        await main.handle_generation_failure(task, account, failure, will_retry=False)
+        run_retries.set_enabled(run.id, self.user, True)
+
+        admission_started = asyncio.Event()
+        release_admission = asyncio.Event()
+        submit = self.scheduler.submit_many
+
+        async def hold_admission(tasks, before_enqueue):
+            admission_started.set()
+            await release_admission.wait()
+            return await submit(tasks, before_enqueue)
+
+        with patch.object(self.scheduler, "submit_many", side_effect=hold_admission):
+            dispatch = asyncio.create_task(run_retries.dispatch_ready_retries())
+            try:
+                await asyncio.wait_for(admission_started.wait(), timeout=5)
+                stopped = run_retries.set_enabled(run.id, self.user, False)
+                self.assertFalse(stopped.autoRetry.enabled)
+            finally:
+                release_admission.set()
+                await dispatch
+
+        await run_retries.dispatch_ready_retries()
+        store = main.get_state_store()
+        self.assertEqual([row["id"] for row in store.list_agent_runs(user_id=self.user.id)], [run.id])
+        self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 200)
+
     def add_reference(self, reference_id, name, media_type="image"):
         reference = main.UploadedReference(
             id=reference_id,
@@ -381,7 +539,9 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
     async def create_run(self, payload, key):
         async def accept(tasks, before_enqueue=None):
             if before_enqueue:
-                before_enqueue()
+                result = before_enqueue()
+                if inspect.isawaitable(result):
+                    await result
             return len(tasks)
 
         with patch.object(self.scheduler, "submit_many", AsyncMock(side_effect=accept)):
@@ -488,6 +648,30 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             main.get_state_store().get_user(user_id=self.user.id)["creditBalance"],
             192,
         )
+
+    async def test_run_is_filed_in_the_chosen_output_folder(self):
+        store = main.get_state_store()
+        with store.transaction() as connection:
+            connection.execute(
+                "INSERT INTO history_folders(user_id,group_key,name,created_at,updated_at) VALUES(?,?,?,?,?)",
+                (self.user.id, "folder:abc123", "广告", 1, 1),
+            )
+        image = dict(taskType="text2image", idea="星空下的城市", jimengModel="5.0", ratio="1:1", resolution="2k")
+
+        filed = await self.create_run(self.payload(**image, folderKey="folder:abc123"), "folder-run-1")
+        unfiled = await self.create_run(self.payload(**image, folderKey="folder:unfiled"), "folder-run-2")
+
+        self.assertEqual(filed.folderKey, "folder:abc123")
+        self.assertIsNone(unfiled.folderKey)
+        with store.connection() as connection:
+            groups = dict(connection.execute(
+                "SELECT run_id, group_key FROM agent_run_history WHERE run_id IN (?, ?)", (filed.id, unfiled.id),
+            ).fetchall())
+        self.assertEqual(groups, {filed.id: "folder:abc123", unfiled.id: "folder:unfiled"})
+        # A folder that does not exist (or belongs to someone else) is refused before any charge.
+        balance = store.get_user(user_id=self.user.id)["creditBalance"]
+        await self.assert_creation_rejected(self.payload(**image, folderKey="folder:missing"), "输出文件夹不存在")
+        self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], balance)
 
     async def test_image_upscale_run_needs_no_prompt_and_charges(self):
         reference = self.add_reference("ref-upscale-1", "photo.png")

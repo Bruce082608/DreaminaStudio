@@ -5,27 +5,42 @@ message list (the AI SDK default), but only its newest user message is used,
 so a client cannot rewrite what the model saw earlier.
 """
 
+import logging
 import re
+try:
+    from ..performance import run_blocking
+except ImportError:  # pragma: no cover
+    from performance import run_blocking
 from functools import cached_property
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
+from pydantic_ai.ui.vercel_ai.response_types import DoneChunk, FinishChunk, StartChunk, TextDeltaChunk, TextEndChunk, TextStartChunk
 
 try:
-    from .. import app_config, studio_actions, studio_agent, studio_director
+    from .. import app_config, studio_actions, studio_agent, studio_director, conversation_view
     from ..app_config import get_state_store
     from ..runtime_state import uploaded_references
     from ..deps import get_current_user, require_admin
-    from ..schemas import StudioAgentSettingsPublic, StudioAgentSettingsUpdate, UserRecord
+    from ..schemas import (
+        StudioAgentInstructionsPublic,
+        StudioAgentInstructionsUpdate,
+        StudioAgentSettingsPublic,
+        StudioAgentSettingsUpdate,
+        UserRecord,
+    )
     from ..security_utils import BoundedFailureLimiter
     from ..settings_service import (
+        clear_custom_studio_agent_instructions,
         effective_studio_agent_config,
         fetch_deepseek_models,
+        save_custom_studio_agent_instructions,
+        studio_agent_instructions_public,
         studio_agent_settings_public,
         update_studio_agent_settings,
     )
@@ -34,17 +49,29 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_actions
     import studio_agent
     import studio_director
+    import conversation_view
     from app_config import get_state_store
     from runtime_state import uploaded_references
     from deps import get_current_user, require_admin
-    from schemas import StudioAgentSettingsPublic, StudioAgentSettingsUpdate, UserRecord
+    from schemas import (
+        StudioAgentInstructionsPublic,
+        StudioAgentInstructionsUpdate,
+        StudioAgentSettingsPublic,
+        StudioAgentSettingsUpdate,
+        UserRecord,
+    )
     from security_utils import BoundedFailureLimiter
     from settings_service import (
+        clear_custom_studio_agent_instructions,
         effective_studio_agent_config,
         fetch_deepseek_models,
+        save_custom_studio_agent_instructions,
+        studio_agent_instructions_public,
         studio_agent_settings_public,
         update_studio_agent_settings,
     )
+
+logger = logging.getLogger("dreamina_backend")
 
 router = APIRouter(prefix="/studio-agent", tags=["studio-agent"])
 admin_router = APIRouter(prefix="/admin/studio-agent", tags=["studio-agent"])
@@ -57,6 +84,15 @@ MAX_ATTACHMENTS_PER_MESSAGE = 9
 # Attached uploads are written into the prompt as lines with this prefix, so the
 # model sees their ids and the stored history keeps them for the sidebar.
 ATTACHMENT_MARKER = studio_agent.ATTACHMENT_MARKER
+STOP_RETRIES_COMMAND = re.compile(
+    r"(?:AI\s*导演[\s，,：:]*)?(?:请|麻烦)?\s*(?:你|帮我)?\s*(?:先|马上|立即|立刻)?\s*"
+    r"(?:停止|暂停|停掉|关闭|取消|不要|不用|别)\s*(?:(?:继续|尝试|再|所有|全部|这批|当前的?)\s*)*"
+    r"(?:自动\s*跟进|(?:自动\s*)?(?:重试|(?:重新|再次|再)\s*提交)"
+    r"(?:\s*(?:所有|失败的?|这批|这些|当前的?))?\s*(?:任务|镜头|参考图)?)"
+    r"\s*(?:了|吧)?[\s。！!.]*",
+    re.IGNORECASE,
+)
+STOP_RETRIES_REPLY = "已停止当前对话中 {count} 个方案的自动重试。已提交的任务会继续处理。"
 
 message_limiter = BoundedFailureLimiter(
     window_seconds=3600,
@@ -147,7 +183,6 @@ def get_owned_conversation(conversation_id: str, user: UserRecord) -> Dict[str, 
 
 @router.post("/chat")
 async def chat(request: Request, current_user: UserRecord = Depends(get_current_user)) -> Response:
-    ensure_enabled()
     try:
         options = ChatOptions.model_validate(await request.json())
         adapter = await StudioChatAdapter.from_request(
@@ -166,11 +201,16 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
     if not CONVERSATION_ID_PATTERN.fullmatch(conversation_id):
         raise HTTPException(status_code=400, detail="对话 id 无效")
     user_text = latest_user_text(run_input.messages)
-    attachments = attachment_lines(latest_attachment_ids(run_input.messages), current_user)
-    if not user_text and not attachments:
-        raise HTTPException(status_code=400, detail="请输入消息内容")
     if len(user_text) > MAX_USER_MESSAGE_CHARS:
         raise HTTPException(status_code=400, detail=f"单条消息不能超过 {MAX_USER_MESSAGE_CHARS} 字")
+    reference_ids = latest_attachment_ids(run_input.messages)
+    if not reference_ids and STOP_RETRIES_COMMAND.fullmatch(user_text):
+        return await stop_retries_from_chat(adapter, conversation_id, current_user, user_text)
+
+    ensure_enabled()
+    attachments = attachment_lines(reference_ids, current_user)
+    if not user_text and not attachments:
+        raise HTTPException(status_code=400, detail="请输入消息内容")
     adapter.prompt_text = compose_user_prompt(user_text, attachments)
 
     store = get_state_store()
@@ -188,12 +228,12 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             detail="发送太频繁，请稍后再试",
             headers={"Retry-After": str(retry_after)},
         )
-    model = studio_agent.prepare_model(studio_agent.build_model(), current_user)
-    reasoning_effort = options.reasoningEffort or (conversation or {}).get("reasoningEffort", "high")
     if conversation_id in active_conversations:
         if studio_director.is_working(conversation_id):
             raise HTTPException(status_code=409, detail="AI 导演正在根据生成结果处理方案，请稍候再发消息")
         raise HTTPException(status_code=409, detail="上一条消息还在回复中，请稍候")
+    model = studio_agent.prepare_model(studio_agent.build_model(), current_user)
+    reasoning_effort = options.reasoningEffort or (conversation or {}).get("reasoningEffort", "high")
 
     if conversation is None:
         conversation = store.create_studio_conversation(
@@ -204,29 +244,27 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         if conversation["userId"] != current_user.id:
             # Another user created this id between the read and the insert.
             raise HTTPException(status_code=404, detail="对话不存在")
-    history = load_history(conversation)
-    # Validate the new turn before opening the stream; never accept a request
-    # that cannot fit even after dropping older turns.
-    studio_agent.compact_history(history + adapter.messages)
-    store.set_studio_conversation_reasoning(
-        conversation_id=conversation_id, user_id=current_user.id, reasoning_effort=reasoning_effort,
-    )
     active_conversations.add(conversation_id)
+    try:
+        history = await run_blocking('director_history_load', load_history, conversation)
+        await run_blocking('director_compact', studio_agent.compact_history, history + adapter.messages)
+        await run_blocking('director_reasoning_save', store.set_studio_conversation_reasoning,
+            conversation_id=conversation_id, user_id=current_user.id, reasoning_effort=reasoning_effort)
+    except BaseException:
+        active_conversations.discard(conversation_id)
+        raise
     message_limiter.record_failure(current_user.id)
 
     title = None
     if conversation["title"] == DEFAULT_CONVERSATION_TITLE:
         title = (user_text.splitlines() or ["参考素材"])[0][:40] or DEFAULT_CONVERSATION_TITLE
 
-    def save_result(result: Any) -> None:
-        messages = result.all_messages()
-        studio_agent.record_request_estimates(messages[len(messages) - len(result.new_messages()):], model)
-        store.save_studio_conversation_messages(
-            conversation_id=conversation_id,
-            user_id=current_user.id,
-            messages_json=ModelMessagesTypeAdapter.dump_json(messages).decode("utf-8"),
-            message_count=len(messages),
-            title=title,
+    async def save_result(result: Any) -> None:
+        studio_agent.record_request_estimates(result.new_messages(), model)
+        await run_blocking(
+            "director_history_save", store.append_studio_conversation_messages,
+            conversation_id=conversation_id, user_id=current_user.id, title=title,
+            messages=ModelMessagesTypeAdapter.dump_python(result.all_messages()[len(history):], mode="json"),
         )
 
     try:
@@ -253,6 +291,37 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
     return adapter.streaming_response(release_when_done())
 
 
+async def stop_retries_from_chat(
+    adapter: StudioChatAdapter, conversation_id: str, user: UserRecord, user_text: str,
+) -> Response:
+    store = get_state_store()
+    conversation = store.get_studio_conversation_metadata(conversation_id)
+    if conversation and conversation["userId"] != user.id:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    count = await studio_actions.stop_conversation_retries(conversation_id, user) if conversation else 0
+    reply = STOP_RETRIES_REPLY.format(count=count) if count else "当前对话没有需要停止的自动重试。"
+    if count:
+        messages = [
+            ModelRequest(parts=[UserPromptPart(content=user_text)]),
+            ModelResponse(parts=[TextPart(content=reply)]),
+        ]
+        await run_blocking(
+            "director_history_save", store.append_studio_conversation_messages,
+            conversation_id=conversation_id, user_id=user.id,
+            messages=ModelMessagesTypeAdapter.dump_python(messages, mode="json"),
+        )
+
+    async def stream():
+        yield StartChunk()
+        yield TextStartChunk(id="stop-retries")
+        yield TextDeltaChunk(id="stop-retries", delta=reply)
+        yield TextEndChunk(id="stop-retries")
+        yield FinishChunk(finish_reason="stop")
+        yield DoneChunk()
+
+    return adapter.streaming_response(stream())
+
+
 @router.get("/conversations")
 def list_conversations(current_user: UserRecord = Depends(get_current_user)) -> List[Dict[str, Any]]:
     ensure_enabled()
@@ -263,8 +332,12 @@ def list_conversations(current_user: UserRecord = Depends(get_current_user)) -> 
 
 
 @router.get("/conversations/{conversation_id}")
-def get_conversation(conversation_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, Any]:
+def get_conversation(conversation_id: str, current_user: UserRecord = Depends(get_current_user),
+                     limit: Optional[int] = Query(None,ge=1,le=100), before: Optional[int] = Query(None,ge=0),
+                     version: Optional[float] = None) -> Dict[str, Any]:
     ensure_enabled()
+    if isinstance(limit,int):
+        return conversation_view.page(conversation_id,current_user.id,limit=limit,before=before,version=version)
     conversation = get_owned_conversation(conversation_id, current_user)
     ui_messages = VercelAIAdapter.dump_messages(load_history(conversation), sdk_version=SDK_VERSION)
     return {
@@ -295,27 +368,45 @@ def get_conversation_activity(
     """Cheap check the sidebar polls while a plan is being followed up."""
     ensure_enabled()
     store = get_state_store()
-    conversation = store.get_studio_conversation(conversation_id)
+    conversation = store.get_studio_conversation_metadata(conversation_id)
     if not conversation or conversation["userId"] != current_user.id:
         # Not sent yet (a new conversation) or not this user's: nothing to follow.
         return {"exists": False, "messageCount": 0, "updatedAt": None, "directorWorking": False, "following": False,
                 "contextUsage": studio_agent.context_usage("[]")}
     following = any(
         studio_actions.autopilot_enabled(action["payload"])
+        and (action["status"] == studio_actions.STATUS_RUNNING or bool(action["payload"].get("events")))
         for action in store.list_studio_actions(
             user_id=current_user.id,
             kind=studio_actions.KIND_PLAN,
-            statuses=[studio_actions.STATUS_RUNNING],
+            statuses=[studio_actions.STATUS_RUNNING, studio_actions.STATUS_PARTIAL],
             conversation_id=conversation_id,
         )
     )
+    conversation, ui_count, context_usage = conversation_view.ensure_view(conversation_id,current_user.id)
     return {
         "exists": True,
+        "uiMessageCount": ui_count,
         "messageCount": conversation["messageCount"],
         "updatedAt": conversation["updatedAt"],
         "directorWorking": studio_director.is_working(conversation_id),
         "following": following,
-        "contextUsage": studio_agent.context_usage(conversation["messages"]),
+        "contextUsage": context_usage,
+    }
+
+
+@router.post("/conversations/{conversation_id}/stop-retries")
+async def stop_conversation_retries(
+    conversation_id: str,
+    current_user: UserRecord = Depends(get_current_user),
+) -> Dict[str, Any]:
+    conversation = get_state_store().get_studio_conversation_metadata(conversation_id)
+    if not conversation or conversation["userId"] != current_user.id:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    count = await studio_actions.stop_conversation_retries(conversation_id, current_user)
+    return {
+        "stoppedPlans": count,
+        "message": STOP_RETRIES_REPLY.format(count=count) if count else "当前对话没有需要停止的自动重试。",
     }
 
 
@@ -349,11 +440,19 @@ def get_action(action_id: str, current_user: UserRecord = Depends(get_current_us
     return studio_actions.action_view(action, current_user)
 
 
+class ActionApproval(BaseModel):
+    phase: Literal["references", "video"]
+
+
 @router.post("/actions/{action_id}/approve")
-async def approve_action(action_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, Any]:
+async def approve_action(
+    action_id: str,
+    approval: Optional[ActionApproval] = None,
+    current_user: UserRecord = Depends(get_current_user),
+) -> Dict[str, Any]:
     ensure_enabled()
     check_action_rate(current_user)
-    return await studio_actions.approve(action_id, current_user)
+    return await studio_actions.approve(action_id, current_user, phase=approval.phase if approval else None)
 
 
 class AutopilotUpdate(BaseModel):
@@ -366,8 +465,9 @@ async def update_action_autopilot(
     payload: AutopilotUpdate,
     current_user: UserRecord = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    ensure_enabled()
-    check_action_rate(current_user)
+    if payload.enabled:
+        ensure_enabled()
+        check_action_rate(current_user)
     return await studio_actions.set_autopilot(action_id, current_user, payload.enabled)
 
 
@@ -402,3 +502,33 @@ async def test_studio_agent_config(_: UserRecord = Depends(require_admin)) -> Di
         raise HTTPException(status_code=400, detail="还没有配置 DeepSeek API Key")
     models = await fetch_deepseek_models(config.base_url, config.api_key)
     return {"ok": config.model in models, "model": config.model, "models": models}
+
+# ------------------------------------------------------------------
+# Admin: the AI 导演's system prompt
+# ------------------------------------------------------------------
+
+@admin_router.get("/instructions", response_model=StudioAgentInstructionsPublic)
+def get_studio_agent_instructions(_: UserRecord = Depends(require_admin)):
+    return studio_agent_instructions_public(studio_agent.DEFAULT_INSTRUCTIONS)
+
+
+@admin_router.put("/instructions", response_model=StudioAgentInstructionsPublic)
+def put_studio_agent_instructions(
+    payload: StudioAgentInstructionsUpdate,
+    admin: UserRecord = Depends(require_admin),
+):
+    default = studio_agent.DEFAULT_INSTRUCTIONS
+    if payload.instructions == default:
+        # Saving the default unchanged is the same as using it, and follows later updates.
+        clear_custom_studio_agent_instructions()
+    else:
+        save_custom_studio_agent_instructions(payload.instructions, default)
+    logger.info("Admin %s updated the studio agent instructions (%d chars)", admin.id, len(payload.instructions))
+    return studio_agent_instructions_public(default)
+
+
+@admin_router.delete("/instructions", response_model=StudioAgentInstructionsPublic)
+def reset_studio_agent_instructions(admin: UserRecord = Depends(require_admin)):
+    clear_custom_studio_agent_instructions()
+    logger.info("Admin %s restored the built-in studio agent instructions", admin.id)
+    return studio_agent_instructions_public(studio_agent.DEFAULT_INSTRUCTIONS)

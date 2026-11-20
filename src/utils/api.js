@@ -107,17 +107,50 @@ function createConnectionError(requestLabel, timedOut, maxRetries, cause) {
   return error;
 }
 
-async function waitBeforeRetry(baseDelayMs, retryIndex, callerSignal, requestLabel) {
-  const delayMs = baseDelayMs * (2 ** retryIndex);
+async function waitBeforeRetry(baseDelayMs, retryIndex, callerSignal, requestLabel, retryAfterMs = 0) {
+  if (callerSignal?.aborted) throw createClientAbortError(requestLabel, callerSignal.reason);
+  const delayMs = Math.max(baseDelayMs * (2 ** retryIndex), retryAfterMs);
   if (delayMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    await new Promise((resolve, reject) => {
+      const abort = () => {
+        clearTimeout(timer);
+        reject(createClientAbortError(requestLabel, callerSignal.reason));
+      };
+      const timer = setTimeout(() => {
+        callerSignal?.removeEventListener('abort', abort);
+        resolve();
+      }, delayMs);
+      callerSignal?.addEventListener('abort', abort, { once: true });
+    });
   }
   if (callerSignal?.aborted) {
     throw createClientAbortError(requestLabel, callerSignal.reason);
   }
 }
 
-async function fetchApiResponse(path, options = {}) {
+export function retryAfterMilliseconds(value, now = Date.now()) {
+  if (!value) return 0;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - now) : 0;
+}
+
+async function readResponseBody(response, kind, signal) {
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    return await Promise.race([response[kind](), cancelled]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+async function fetchApiResponse(path, options = {}, bodyKind = 'json') {
   const {
     authToken,
     requestPolicy,
@@ -137,62 +170,57 @@ async function fetchApiResponse(path, options = {}) {
 
   for (let attempt = 0; attempt <= policy.maxRetries; attempt += 1) {
     const attemptSignal = createAttemptSignal(callerSignal, policy.timeoutMs);
-    let response;
-
     try {
-      response = await fetch(`${API_BASE_URL}${path}`, {
+      const response = await fetch(`${API_BASE_URL}${path}`, {
         ...fetchOptions,
         headers,
         signal: attemptSignal.signal,
       });
+      if (!response.ok) {
+        const errorBody = await readResponseBody(response, 'json', attemptSignal.signal).catch((cause) => {
+          if (attemptSignal.signal.aborted) throw cause;
+          return null;
+        });
+        const error = new Error(formatApiErrorDetail(errorBody?.detail, response.status));
+        error.status = response.status;
+        error.attempts = attempt + 1;
+        error.retryAfterMs = retryAfterMilliseconds(response.headers.get('Retry-After'));
+        error.hasRetryAfter = response.headers.has('Retry-After');
+        throw error;
+      }
+      return response.status === 204 || String(fetchOptions.method || '').toUpperCase() === 'HEAD'
+        ? null : await readResponseBody(response, bodyKind, attemptSignal.signal);
     } catch (cause) {
       const timedOut = attemptSignal.didTimeOut();
       attemptSignal.cleanup();
-
       if (callerSignal?.aborted) {
         throw createClientAbortError(policy.requestLabel, cause);
       }
-      if (attempt < policy.maxRetries) {
-        await waitBeforeRetry(policy.retryDelayMs, attempt, callerSignal, policy.requestLabel);
+      const retryable = !cause.status || RETRYABLE_RESPONSE_STATUSES.has(cause.status)
+        || (cause.status === 429 && cause.hasRetryAfter);
+      if (attempt < policy.maxRetries && retryable) {
+        await waitBeforeRetry(policy.retryDelayMs, attempt, callerSignal, policy.requestLabel, cause.retryAfterMs);
         continue;
       }
+      if (cause.status) throw cause;
       throw createConnectionError(
         policy.requestLabel,
         timedOut,
         policy.maxRetries,
         cause,
       );
+    } finally {
+      attemptSignal.cleanup();
     }
-
-    attemptSignal.cleanup();
-
-    if (!response.ok) {
-      const errorBody = await response.json().catch(() => null);
-      const error = new Error(formatApiErrorDetail(errorBody?.detail, response.status));
-      error.status = response.status;
-      error.attempts = attempt + 1;
-
-      if (attempt < policy.maxRetries && RETRYABLE_RESPONSE_STATUSES.has(response.status)) {
-        await waitBeforeRetry(policy.retryDelayMs, attempt, callerSignal, policy.requestLabel);
-        continue;
-      }
-      throw error;
-    }
-
-    return response;
   }
 
   throw new Error('请求未完成。');
 }
 
 export async function apiRequest(path, options = {}) {
-  const response = await fetchApiResponse(path, options);
-
-  if (response.status === 204) return null;
-  return response.json();
+  return fetchApiResponse(path, options, 'json');
 }
 
 export async function apiBlobRequest(path, options = {}) {
-  const response = await fetchApiResponse(path, options);
-  return response.blob();
+  return fetchApiResponse(path, options, 'blob');
 }

@@ -1,17 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
+  Check,
   Download,
+  Ellipsis,
   ExternalLink,
   Film,
+  Folder,
+  FolderInput,
   FolderOpen,
+  FolderPlus,
   ImagePlus,
+  Inbox,
+  ListChecks,
   Loader2,
   MessageSquareText,
   PencilLine,
   RotateCcw,
   Search,
+  Target,
   Trash2,
   X,
 } from 'lucide-react';
@@ -20,19 +28,22 @@ import { apiRequest } from '../utils/api';
 import { activeRunStatuses, runStatusLabels } from '../utils/appConstants';
 import {
   HISTORY_CATEGORIES,
+  UNFILED_FOLDER_KEY,
+  buildFolderItem,
   buildHistoryItems,
-  countByCategory,
   coverRuns,
-  filterHistoryItems,
-  groupByDate,
-  unknownPlanIds,
 } from '../utils/historyGroups';
 import { formatProjectDuration, formatProjectTime } from '../utils/queueFormat';
 import { downloadHistoryItem, getHistoryDownloadFiles } from '../utils/historyDownloads';
 import { formatUserError } from '../utils/userErrors';
+import useHistory from '../hooks/useHistory';
+import RunMedia from './RunMedia';
+import FolderPicker from './workspace/FolderPicker';
 import '../styles/workspace-history.css';
 
 const DEFAULT_PAGE_SIZE = 12;
+const FOLDER_PAGE_SIZE = 48;
+const FOLDER_REQUEST_LIMIT = 200;
 
 // Same rule as WorkspacePage: older runs have no taskType stored.
 function inferProjectTaskType(project) {
@@ -40,48 +51,36 @@ function inferProjectTaskType(project) {
   return (project?.imageIds || []).length > 0 ? 'multimodal2video' : 'text2video';
 }
 
-function HistoryPreviewVideo({ src }) {
-  // 记录加载失败的地址；src 更新（如重新签名）后自动重试。
-  const [failedSrc, setFailedSrc] = useState('');
-
-  if (failedSrc === src) {
-    return <span className="single-history-placeholder"><Film size={26} /></span>;
-  }
-
-  return (
-    <video
-      muted
-      playsInline
-      preload="metadata"
-      src={src}
-      onError={() => setFailedSrc(src)}
-      onLoadedMetadata={(event) => {
-        // preload=metadata 时部分浏览器不解码首帧，缩略图会是纯黑；
-        // 主动 seek 一小段，强制浏览器绘制第一帧。
-        const media = event.currentTarget;
-        if (media.currentTime === 0) media.currentTime = 0.1;
-      }}
-    />
-  );
-}
-
 function runMediaKind(run) {
   return run.mediaType || taskMediaKind(inferProjectTaskType(run));
 }
 
-function RunPreview({ run, iconSize = 26 }) {
-  const previewUrl = run.scenes?.[0]?.mediaUrls?.[0] || run.finalVideoUrl || '';
+function isFolderKey(key) {
+  return String(key || '').startsWith('folder:');
+}
+
+function RunPreview({ run, iconSize = 26, token }) {
+  const scene = run.scenes?.[0];
   if (runMediaKind(run) === 'image') {
+    const previewUrl = scene?.mediaUrls?.[0] || run.finalVideoUrl || scene?.videoUrl;
     return previewUrl
-      ? <img src={previewUrl} alt="" loading="lazy" />
+      ? <RunMedia runId={run.id} token={token} src={previewUrl} kind="image" preview />
       : <span className="single-history-placeholder"><ImagePlus size={iconSize} /></span>;
   }
-  return run.finalVideoUrl
-    ? <HistoryPreviewVideo src={run.finalVideoUrl} />
+  const previewUrl = run.finalVideoUrl || scene?.videoUrl || scene?.mediaUrls?.[0];
+  return previewUrl
+    ? <RunMedia runId={run.id} token={token} src={previewUrl} iconSize={iconSize} preview />
     : <span className="single-history-placeholder"><Film size={iconSize} /></span>;
 }
 
-function DeleteRunButton({ run, label, actions }) {
+// A finished result needs no badge; only states that want attention get one.
+function RunStatusBadge({ status, retryPending }) {
+  if (status === 'completed') return null;
+  if (retryPending) return <em className="single-run-status queued">等待重试</em>;
+  return <em className={`single-run-status ${status}`}>{runStatusLabels[status] || status}</em>;
+}
+
+function DeleteRunButton({ run, label, actions, deletesAttempts = false }) {
   const { confirmDeleteId, deletingProjectId, deleteProject, requestDeleteConfirmation } = actions;
   if (activeRunStatuses.has(run.status)) return null;
   const confirming = confirmDeleteId === run.id;
@@ -91,7 +90,7 @@ function DeleteRunButton({ run, label, actions }) {
       className={`history-delete-button ${confirming ? 'confirming' : ''}`}
       disabled={Boolean(deletingProjectId)}
       onClick={() => (confirming ? deleteProject(run) : requestDeleteConfirmation(run.id))}
-      title={confirming ? '再次点击，确认删除该记录' : '删除该记录'}
+      title={confirming ? (deletesAttempts ? '再次点击，确认删除该镜头及其重试记录' : '再次点击，确认删除该记录') : '删除该记录'}
       type="button"
     >
       {deletingProjectId === run.id ? <Loader2 className="spin" size={13} /> : <Trash2 size={13} />}
@@ -106,10 +105,15 @@ function HistoryDownloadButton({ item, token }) {
   const [error, setError] = useState('');
   const controllerRef = useRef(null);
   useEffect(() => () => controllerRef.current?.abort(), []);
-  const count = getHistoryDownloadFiles(item).length;
+  const count = item.kind === 'folder'
+    ? item.counts.completed
+    : item.summaryOnly ? item.downloadCount : getHistoryDownloadFiles(item).length;
   if (!count) return null;
-  const folder = item.kind === 'director';
-  const label = folder ? `下载全部视频（${count} 个，ZIP）` : count > 1 ? `下载全部文件（${count} 个，ZIP）` : '下载文件';
+  const label = item.kind === 'director'
+    ? `下载全部视频（${count} 个，ZIP）`
+    : item.kind === 'folder'
+      ? `下载文件夹内全部结果（${count} 条，ZIP）`
+      : count > 1 ? `下载全部文件（${count} 个，ZIP）` : '下载文件';
 
   async function handleDownload() {
     if (controllerRef.current) return;
@@ -137,14 +141,14 @@ function HistoryDownloadButton({ item, token }) {
   return (
     <div className="history-download-control">
       <button
-        className="history-download-button"
+        className="history-icon-button history-download-button"
         type="button"
         aria-label={busy ? `正在下载 ${progress}` : label}
         title={busy ? `正在准备下载 ${progress}` : label}
         disabled={busy}
         onClick={handleDownload}
       >
-        {busy ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
+        {busy ? <Loader2 className="spin" size={15} /> : <Download size={15} />}
         {busy && progress ? <span>{progress}</span> : null}
       </button>
       {error ? <span className="history-download-error" role="alert">{formatUserError(error)}</span> : null}
@@ -152,21 +156,138 @@ function HistoryDownloadButton({ item, token }) {
   );
 }
 
-function RunCard({ run, shot, actions, children }) {
+/** Edits a name in place: Enter saves, Escape or leaving the field cancels. */
+function InlineRename({ label, onCancel, onSubmit, value }) {
+  const [name, setName] = useState(value);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const inputRef = useRef(null);
+  useEffect(() => {
+    inputRef.current?.focus({ preventScroll: true });
+    inputRef.current?.select();
+  }, []);
+
+  async function submit(event) {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (busy) return;
+    if (!trimmed || trimmed === value) {
+      onCancel();
+      return;
+    }
+    setBusy(true);
+    try {
+      await onSubmit(trimmed);
+    } catch (cause) {
+      setError(cause.message);
+      setBusy(false);
+      inputRef.current?.focus();
+    }
+  }
+
+  return (
+    <form className="history-rename" onSubmit={submit}>
+      <input
+        aria-label={label}
+        disabled={busy}
+        maxLength={60}
+        onBlur={() => { if (!busy && !error) onCancel(); }}
+        onChange={(event) => { setName(event.target.value); setError(''); }}
+        onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onCancel(); } }}
+        ref={inputRef}
+        type="text"
+        value={name}
+      />
+      <button aria-label="保存名称" disabled={busy} onMouseDown={(event) => event.preventDefault()} type="submit">
+        {busy ? <Loader2 className="spin" size={13} /> : <Check size={13} />}
+      </button>
+      {error ? <small role="alert">{formatUserError(error)}</small> : null}
+    </form>
+  );
+}
+
+/** The ⋯ menu on a folder card. */
+function CardMenu({ items, label }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const rootRef = useRef(null);
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (!rootRef.current?.contains(event.target)) setIsOpen(false);
+    };
+    const handleEscape = (event) => { if (event.key === 'Escape') setIsOpen(false); };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isOpen]);
+  const visible = items.filter(Boolean);
+  if (!visible.length) return null;
+  return (
+    <div className={`history-card-menu ${isOpen ? 'is-open' : ''}`} ref={rootRef}>
+      <button
+        aria-expanded={isOpen}
+        aria-haspopup="menu"
+        aria-label={label}
+        className="history-icon-button"
+        onClick={() => setIsOpen((open) => !open)}
+        title="更多操作"
+        type="button"
+      >
+        <Ellipsis size={15} />
+      </button>
+      {isOpen ? (
+        <div className="history-card-menu-list" role="menu">
+          {visible.map((item) => (
+            <button
+              className={item.danger ? 'danger' : ''}
+              key={item.label}
+              onClick={() => {
+                // A destructive item asks once more in place before it runs.
+                if (!item.keepOpen) setIsOpen(false);
+                item.onSelect();
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <item.icon size={14} />
+              <span>{item.label}</span>
+              {item.hint ? <small>{item.hint}</small> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RunCard({ run, shot, actions, selection, children }) {
   const { activeRunId, openProject, restoreProjectForEditing, restoringProjectId } = actions;
   const taskLabel = getTaskTypeOption(inferProjectTaskType(run)).label;
   const mediaKind = runMediaKind(run);
   const title = run.idea || taskLabel;
+  const selecting = Boolean(selection?.active);
+  const selected = selecting && selection.ids.has(run.id);
   return (
-    <article className={`single-history-card ${activeRunId === run.id ? 'active' : ''} ${shot ? 'shot' : ''}`}>
-      <button className="single-history-preview" onClick={() => openProject(run)} type="button">
-        <RunPreview run={run} />
-        <em className={`single-run-status ${run.status}`}>{runStatusLabels[run.status] || run.status}</em>
+    <article className={`single-history-card ${activeRunId === run.id ? 'active' : ''} ${shot ? 'shot' : ''} ${selected ? 'selected' : ''}`}>
+      <button
+        aria-label={selecting ? `${selected ? '取消选择' : '选择'}${title}` : `查看${title}`}
+        aria-pressed={selecting ? selected : undefined}
+        className="single-history-preview"
+        disabled={selection?.busy}
+        onClick={() => (selecting ? selection.toggle(run.id) : openProject(run))}
+        type="button"
+      >
+        <RunPreview run={run} token={actions.token} />
+        <RunStatusBadge status={run.status} retryPending={run.retryPending} />
+        {selecting ? <span className="history-select-mark" aria-hidden="true">{selected ? <Check size={13} /> : null}</span> : null}
         {shot?.attempt > 1 ? (
           <span className="history-attempt-badge"><RotateCcw size={10} />第 {shot.attempt} 次</span>
         ) : null}
       </button>
-      <DeleteRunButton run={run} label={title} actions={actions} />
+      {selecting ? null : <DeleteRunButton run={run} label={title} actions={actions} deletesAttempts={Boolean(shot)} />}
       <div className="single-history-body">
         {shot ? (
           <span className="history-shot-label">
@@ -187,7 +308,7 @@ function RunCard({ run, shot, actions, children }) {
           <button
             aria-label={`重新编辑${title}`}
             className="history-edit-button"
-            disabled={Boolean(restoringProjectId)}
+            disabled={Boolean(restoringProjectId) || selecting}
             onClick={() => restoreProjectForEditing(run)}
             type="button"
           >
@@ -229,87 +350,308 @@ function OlderAttempts({ shot, actions }) {
   );
 }
 
-function folderStatus(group) {
-  if (group.counts.active) return { key: 'generating', label: '生成中' };
-  if (group.counts.failed) return { key: 'failed', label: '有失败' };
-  return { key: 'completed', label: '已完成' };
+function groupStatus(group) {
+  if (group.counts.active) return { key: 'generating', label: `${group.counts.active} 个生成中` };
+  if (group.counts.failed) return { key: 'failed', label: `${group.counts.failed} 个失败` };
+  return null;
 }
 
-function folderProgress(group) {
+function groupUnit(group) {
+  return group.kind === 'director' ? '个镜头' : '条';
+}
+
+function groupProgress(group) {
+  if (!group.shotCount) return '还没有内容';
   const parts = [`${group.counts.completed}/${group.shotCount} 已完成`];
   if (group.counts.active) parts.push(`${group.counts.active} 个生成中`);
   if (group.counts.failed) parts.push(`${group.counts.failed} 个失败`);
   return parts.join(' · ');
 }
 
-function FolderCard({ group, onOpen, active, token }) {
+function GroupKind({ group }) {
+  if (group.kind === 'director') return <span className="history-folder-kind"><Bot size={12} />AI 导演</span>;
+  if (group.system) return <span className="history-folder-kind"><Inbox size={12} />默认文件夹</span>;
+  return <span className="history-folder-kind"><Folder size={12} />文件夹</span>;
+}
+
+function FolderCard({ group, active, isOutput, token, renaming, confirmingDelete, handlers }) {
   const covers = coverRuns(group);
-  const status = folderStatus(group);
+  const status = groupStatus(group);
+  const isUserFolder = group.kind === 'folder' && !group.system;
   return (
-    <article className={`single-history-card history-folder-card ${active ? 'active' : ''}`}>
+    <article className={`single-history-card history-folder-card ${active ? 'active' : ''} ${isOutput ? 'is-output' : ''}`}>
       <button
         className="single-history-preview history-folder-cover"
-        onClick={onOpen}
+        onClick={handlers.onOpen}
         type="button"
-        aria-label={`打开「${group.title}」，${group.shotCount} 个镜头`}
+        aria-label={`打开「${group.title}」，${group.shotCount} ${groupUnit(group)}`}
       >
-        <span className={`history-folder-tiles count-${Math.min(covers.length, 4)}`}>
-          {covers.map((run) => (
-            <span className="history-folder-tile" key={run.id}><RunPreview run={run} iconSize={18} /></span>
-          ))}
-        </span>
-        <em className={`single-run-status ${status.key}`}>{status.label}</em>
-        <span className="history-folder-count"><FolderOpen size={12} />{group.shotCount} 个镜头</span>
+        {covers.length ? (
+          <span className={`history-folder-tiles count-${Math.min(covers.length, 4)}`}>
+            {covers.map((run) => (
+              <span className="history-folder-tile" key={run.id}><RunPreview run={run} token={token} iconSize={18} /></span>
+            ))}
+          </span>
+        ) : (
+          <span className="history-folder-blank"><FolderOpen size={24} /><small>空文件夹</small></span>
+        )}
+        {status ? <em className={`single-run-status ${status.key}`}>{status.label}</em> : null}
+        {group.shotCount ? (
+          <span className="history-folder-count">{group.shotCount} {groupUnit(group)}</span>
+        ) : null}
       </button>
       <div className="single-history-body">
-        <span className="history-folder-kind"><Bot size={12} />AI 导演</span>
-        <strong title={group.title}>{group.title}</strong>
-        <small>{formatProjectTime(group.time)} · {folderProgress(group)}</small>
+        <div className="history-folder-tags">
+          <GroupKind group={group} />
+          {isOutput ? <span className="history-output-tag"><Target size={11} />当前输出</span> : null}
+        </div>
+        {renaming ? (
+          <InlineRename
+            label={`重命名「${group.title}」`}
+            onCancel={handlers.onRenameCancel}
+            onSubmit={handlers.onRename}
+            value={group.title}
+          />
+        ) : (
+          <strong onDoubleClick={handlers.onRenameStart} title={`${group.title}（双击重命名）`}>{group.title}</strong>
+        )}
+        <small>{group.time ? `${formatProjectTime(group.time)} · ` : ''}{groupProgress(group)}</small>
         <div className="history-card-actions">
-          <button className="history-edit-button" onClick={onOpen} type="button">
+          <button className="history-edit-button" onClick={handlers.onOpen} type="button">
             <FolderOpen size={14} />
-            <span>查看全部镜头</span>
+            <span>打开</span>
           </button>
           <HistoryDownloadButton item={group} token={token} />
+          <CardMenu
+            label={`「${group.title}」的更多操作`}
+            items={[
+              { label: '重命名', icon: PencilLine, onSelect: handlers.onRenameStart },
+              group.kind === 'folder' && !isOutput
+                ? { label: '设为输出文件夹', icon: Target, onSelect: handlers.onUse }
+                : null,
+              group.kind === 'director' && group.conversationId && handlers.onOpenConversation
+                ? { label: '打开对话', icon: MessageSquareText, onSelect: handlers.onOpenConversation }
+                : null,
+              isUserFolder ? {
+                label: confirmingDelete ? '再点一次确认删除' : '删除文件夹',
+                hint: '记录移到未归档',
+                icon: Trash2,
+                danger: true,
+                keepOpen: !confirmingDelete,
+                onSelect: handlers.onDelete,
+              } : null,
+            ]}
+          />
         </div>
       </div>
     </article>
   );
 }
 
-function FolderView({ group, actions, onBack, onOpenConversation }) {
-  const status = folderStatus(group);
+function FolderView({ group, actions, folders, handlers, renaming, isOutput, loadingMore, confirmingDelete }) {
+  const status = groupStatus(group);
+  const isFolder = group.kind === 'folder';
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [selectionError, setSelectionError] = useState('');
+  const [deleteConfirmation, setDeleteConfirmation] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deletingShotId, setDeletingShotId] = useState('');
+  const cardActions = { ...actions, deletingProjectId: deletingShotId || actions.deletingProjectId };
+  const selection = {
+    active: selecting,
+    busy: deleting,
+    ids: selectedIds,
+    toggle: (id) => {
+      setDeleteConfirmation(null);
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        return next;
+      });
+    },
+  };
+  // Records that left the folder are no longer selectable.
+  const displayedRuns = isFolder ? group.runs : group.plans.flatMap((plan) => plan.shots.map((shot) => shot.run));
+  const selectedRuns = displayedRuns.filter((run) => selectedIds.has(run.id));
+  const selectedHere = selectedRuns.map((run) => run.id);
+  const confirming = deleteConfirmation === JSON.stringify(selectedHere);
+  const selectedActive = selectedRuns.some((run) => activeRunStatuses.has(run.status));
+  const allSelected = selectedHere.length === displayedRuns.length;
+
+  function stopSelecting() {
+    setSelecting(false);
+    setSelectedIds(new Set());
+    setSelectionError('');
+    setDeleteConfirmation(null);
+  }
+
+  async function moveSelected(key) {
+    await handlers.onMove(selectedHere, key);
+    stopSelecting();
+  }
+
+  async function deleteSelected() {
+    setSelectionError('');
+    if (!confirming) {
+      setDeleteConfirmation(JSON.stringify(selectedHere));
+      return;
+    }
+    setDeleting(true);
+    try {
+      await handlers.onDeleteRuns(selectedHere);
+      stopSelecting();
+    } catch (cause) {
+      setSelectionError(cause.message);
+    } finally {
+      setDeleting(false);
+      setDeleteConfirmation(null);
+    }
+  }
+
+  async function deleteDirectorShot(run) {
+    if (cardActions.deletingProjectId) return;
+    actions.requestDeleteConfirmation('');
+    setSelectionError('');
+    setDeletingShotId(run.id);
+    try {
+      await handlers.onDeleteRuns([run.id]);
+    } catch (cause) {
+      setSelectionError(cause.message);
+    } finally {
+      setDeletingShotId('');
+    }
+  }
+
   return (
     <div className="history-folder-view">
       <div className="history-folder-header">
-        <button className="history-back-button" type="button" onClick={onBack}>
-          <ArrowLeft size={14} />全部历史
+        <button className="history-back-button" type="button" onClick={handlers.onBack}>
+          <ArrowLeft size={14} />全部文件夹
         </button>
         <div className="history-folder-title">
-          <span><Bot size={12} />AI 导演 · {group.shotCount} 个镜头</span>
-          <strong title={group.title}>{group.title}</strong>
+          <GroupKind group={group} />
+          {renaming ? (
+            <InlineRename
+              label={`重命名「${group.title}」`}
+              onCancel={handlers.onRenameCancel}
+              onSubmit={handlers.onRename}
+              value={group.title}
+            />
+          ) : (
+            <h3>
+              <span title={group.title}>{group.title}</span>
+              <button aria-label={`重命名「${group.title}」`} onClick={handlers.onRenameStart} title="重命名" type="button">
+                <PencilLine size={13} />
+              </button>
+            </h3>
+          )}
           <small>
-            <em className={`single-run-status ${status.key}`}>{status.label}</em>
-            {folderProgress(group)} · 最近 {formatProjectTime(group.time)}
+            {status ? <em className={`single-run-status ${status.key}`}>{status.label}</em> : null}
+            {groupProgress(group)}{group.time ? ` · 最近 ${formatProjectTime(group.time)}` : ''}
           </small>
         </div>
-        {group.conversationId && onOpenConversation ? (
-          <button
-            className="history-conversation-button"
-            type="button"
-            onClick={() => onOpenConversation(group.conversationId)}
-          >
-            <MessageSquareText size={14} />在 AI 导演中打开对话
-          </button>
-        ) : null}
+        <div className="history-folder-actions">
+          {displayedRuns.length > 0 ? (
+            <button
+              aria-pressed={selecting}
+              className={`history-ghost-button ${selecting ? 'active' : ''}`}
+              disabled={deleting || Boolean(cardActions.deletingProjectId)}
+              onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+              type="button"
+            >
+              <ListChecks size={14} />{selecting ? '取消选择' : '批量整理'}
+            </button>
+          ) : null}
+          <HistoryDownloadButton item={group} token={actions.token} />
+          {isFolder ? (
+            <button className="history-primary-button" disabled={isOutput} onClick={handlers.onUse} type="button">
+              <Target size={14} />{isOutput ? '当前输出文件夹' : '在此文件夹创作'}
+            </button>
+          ) : null}
+          {isFolder && !group.system ? (
+            <button className="history-ghost-button danger" disabled={deleting} onClick={handlers.onDelete} type="button">
+              <Trash2 size={14} />{confirmingDelete ? '确认删除文件夹' : '删除文件夹'}
+            </button>
+          ) : null}
+          {group.kind === 'director' && group.conversationId && handlers.onOpenConversation ? (
+            <button className="history-primary-button" type="button" onClick={handlers.onOpenConversation}>
+              <MessageSquareText size={14} />在 AI 导演中打开对话
+            </button>
+          ) : null}
+        </div>
       </div>
-      {group.plans.map((plan) => (
+      {confirmingDelete ? <p className="history-notice" role="status">文件夹内的记录将移到「未归档」。</p> : null}
+      {!selecting && selectionError ? <p className="history-notice" role="alert">{formatUserError(selectionError)}</p> : null}
+
+      {selecting ? (
+        <div className="history-selection-bar" role="status">
+          <span>已选 {selectedHere.length} 条</span>
+          <button
+            className="history-ghost-button"
+            disabled={deleting}
+            onClick={() => {
+              setDeleteConfirmation(null);
+              setSelectedIds(new Set(allSelected ? [] : displayedRuns.map((run) => run.id)));
+            }}
+            type="button"
+          >
+            {allSelected ? '取消全选' : '全选已加载'}
+          </button>
+          <button
+            className="history-ghost-button danger"
+            disabled={!selectedHere.length || deleting || selectedActive}
+            onClick={deleteSelected}
+            type="button"
+          >
+            {deleting ? <Loader2 className="spin" size={14} /> : <Trash2 size={14} />}
+            {deleting ? '正在删除…' : confirming ? `确认删除 ${selectedHere.length} 条` : '删除所选'}
+          </button>
+          {isFolder ? <FolderPicker
+            align="end"
+            disabled={!selectedHere.length || deleting}
+            disabledKey={group.id}
+            folders={folders.folders}
+            menuTitle="移动到文件夹"
+            onCreate={folders.create}
+            onSelect={(key) => moveSelected(key).catch((cause) => { setSelectionError(cause.message); throw cause; })}
+            selectedKey={group.id}
+            triggerClassName="history-primary-button"
+            triggerLabel={`把选中的 ${selectedHere.length} 条移动到其他文件夹`}
+          >
+            <FolderInput size={14} />移动到…
+          </FolderPicker> : null}
+          {confirming ? <small>所选卡片及其重试记录和生成文件将永久删除。</small> : null}
+          {selectedActive ? <small>请先取消所选卡片中正在处理的任务。</small> : null}
+          {selectionError ? <small role="alert">{formatUserError(selectionError)}</small> : null}
+        </div>
+      ) : null}
+
+      {isFolder ? (
+        group.runs.length ? (
+          <>
+            <div className="single-history-grid">
+              {group.runs.map((run) => <RunCard key={run.id} run={run} actions={actions} selection={selection} />)}
+            </div>
+            {group.runs.length < group.total ? (
+              <button className="history-load-more-button" disabled={loadingMore} onClick={handlers.onLoadMore} type="button">
+                <span>{loadingMore ? '加载中…' : `加载更多（还有 ${group.total - group.runs.length} 条）`}</span>
+              </button>
+            ) : null}
+          </>
+        ) : (
+          <div className="history-empty">
+            <span>这个文件夹还没有内容。把它设为输出文件夹后，新的生成结果会保存到这里。</span>
+            {isOutput ? null : <button type="button" onClick={handlers.onUse}>在此文件夹创作</button>}
+          </div>
+        )
+      ) : group.plans.map((plan) => (
         <section className="history-folder-plan" key={plan.actionId}>
           {group.plans.length > 1 ? <h4>{plan.title}</h4> : null}
           <div className="single-history-grid">
             {plan.shots.map((shot) => (
-              <RunCard key={shot.run.id} run={shot.run} shot={shot} actions={actions}>
-                <OlderAttempts shot={shot} actions={actions} />
+              <RunCard key={shot.run.id} run={shot.run} shot={shot} actions={{ ...cardActions, deleteProject: deleteDirectorShot }} selection={selection}>
+                {selecting ? null : <OlderAttempts shot={shot} actions={cardActions} />}
               </RunCard>
             ))}
           </div>
@@ -319,39 +661,23 @@ function FolderView({ group, actions, onBack, onOpenConversation }) {
   );
 }
 
-/** Index of approved AI 导演 plans (plan -> conversation and titles), refreshed for new plans. */
-function usePlanIndex(token, runs) {
-  const [plans, setPlans] = useState([]);
-  const [revision, setRevision] = useState(0);
-  const requestedRef = useRef(new Set());
-
-  useEffect(() => {
-    if (!token) return undefined;
-    let cancelled = false;
-    apiRequest('/studio-agent/history', { authToken: token })
-      .then((data) => {
-        if (!cancelled) setPlans(data.plans || []);
-      })
-      // Without the index, plan runs still group by plan under a generic title.
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [token, revision]);
-
-  const missing = useMemo(() => unknownPlanIds(runs, plans), [runs, plans]);
-  useEffect(() => {
-    const fresh = missing.filter((id) => !requestedRef.current.has(id));
-    if (!fresh.length) return undefined;
-    // A plan was just approved: load its title and conversation once.
-    const timer = window.setTimeout(() => {
-      fresh.forEach((id) => requestedRef.current.add(id));
-      setRevision((value) => value + 1);
-    }, 1500);
-    return () => window.clearTimeout(timer);
-  }, [missing]);
-
-  return plans;
+function NewFolderButton({ onCreate }) {
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <button className="history-ghost-button" onClick={() => setOpen(true)} type="button">
+        <FolderPlus size={14} />新建文件夹
+      </button>
+    );
+  }
+  return (
+    <InlineRename
+      label="新文件夹名称"
+      onCancel={() => setOpen(false)}
+      onSubmit={async (name) => { await onCreate(name); setOpen(false); }}
+      value=""
+    />
+  );
 }
 
 export default function WorkspaceHistory({
@@ -367,21 +693,97 @@ export default function WorkspaceHistory({
   deletingProjectId,
   confirmDeleteId,
   requestDeleteConfirmation,
+  onRunsDeleted,
   onOpenConversation,
+  onTotalChanged,
+  onUseFolder,
+  folders,
   pageSize = DEFAULT_PAGE_SIZE,
 }) {
-  const plans = usePlanIndex(token, projects);
-  const [category, setCategory] = useState('all');
-  const [query, setQuery] = useState('');
-  const [visibleCount, setVisibleCount] = useState(pageSize);
-  const [openGroupId, setOpenGroupId] = useState('');
+  const history = useHistory(token, projects, pageSize);
+  const { items, counts, category, query, changeFilter, refresh } = history;
+  useEffect(() => {
+    if (!query && counts.all !== undefined) onTotalChanged?.(counts.all);
+  }, [query, counts.all, onTotalChanged]);
 
-  const items = useMemo(() => buildHistoryItems(projects, plans), [projects, plans]);
-  const counts = useMemo(() => countByCategory(items), [items]);
-  const filtered = useMemo(() => filterHistoryItems(items, { category, query }), [items, category, query]);
-  const sections = useMemo(() => groupByDate(filtered.slice(0, visibleCount)), [filtered, visibleCount]);
-  // Falls back to the list once every run in the folder is deleted.
-  const openGroup = items.find((item) => item.kind === 'director' && item.id === openGroupId) || null;
+  // Folder changes made anywhere (composer picker, this list) reload the list.
+  const folderRevision = folders.revision;
+  const seenFolderRevision = useRef(folderRevision);
+  useEffect(() => {
+    if (seenFolderRevision.current === folderRevision) return;
+    seenFolderRevision.current = folderRevision;
+    refresh();
+  }, [folderRevision, refresh]);
+
+  const [openGroupId, setOpenGroupId] = useState('');
+  const [groupState, setGroupState] = useState(null);
+  const [groupError, setGroupError] = useState('');
+  const [folderLimit, setFolderLimit] = useState(FOLDER_PAGE_SIZE);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [renamingId, setRenamingId] = useState('');
+  const [deleteFolderId, setDeleteFolderId] = useState('');
+  const [notice, setNotice] = useState('');
+  const openGroup = groupState?.id === openGroupId ? groupState : null;
+
+  useEffect(() => {
+    if (!openGroupId) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        let item = null;
+        if (isFolderKey(openGroupId)) {
+          // Reload everything already on screen, a page at a time.
+          for (let offset = 0; offset < folderLimit; offset += FOLDER_REQUEST_LIMIT) {
+            const data = await apiRequest('/agent/history/group?' + new URLSearchParams({
+              key: openGroupId,
+              limit: String(Math.min(FOLDER_REQUEST_LIMIT, folderLimit - offset)),
+              offset: String(offset),
+            }), { authToken: token, signal: controller.signal });
+            item = buildFolderItem(openGroupId, data, item);
+            if (!data.runs?.length || item.runs.length >= item.total) break;
+          }
+        } else {
+          const data = await apiRequest('/agent/history/group?' + new URLSearchParams({ key: openGroupId }), {
+            authToken: token, signal: controller.signal,
+          });
+          item = buildHistoryItems(data.runs, data.plans)[0] || null;
+          if (item && data.title) item = { ...item, title: data.title };
+        }
+        setGroupState(item);
+        setGroupError('');
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        if (cause.status === 404) { setOpenGroupId(''); setGroupState(null); }
+        else setGroupError(cause.message);
+      } finally {
+        if (!controller.signal.aborted) setLoadingMore(false);
+      }
+    }, 150);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [openGroupId, token, folderLimit, history.revision, history.items]);
+
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = setTimeout(() => setNotice(''), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!deleteFolderId) return undefined;
+    const timer = setTimeout(() => setDeleteFolderId(''), 3200);
+    return () => clearTimeout(timer);
+  }, [deleteFolderId]);
+
+  function openFolder(id) {
+    setFolderLimit(FOLDER_PAGE_SIZE);
+    setRenamingId('');
+    setOpenGroupId(id);
+  }
+
+  function closeFolder() {
+    setOpenGroupId('');
+    setRenamingId('');
+  }
 
   const actions = {
     token,
@@ -389,25 +791,81 @@ export default function WorkspaceHistory({
     openProject,
     restoreProjectForEditing,
     restoringProjectId,
-    deleteProject,
+    deleteProject: async (project) => { await deleteProject(project); await refresh(); },
     deletingProjectId,
     confirmDeleteId,
     requestDeleteConfirmation,
   };
 
-  function changeFilter(nextCategory, nextQuery) {
-    setCategory(nextCategory);
-    setQuery(nextQuery);
-    setVisibleCount(pageSize);
+  function folderName(key) {
+    return folders.folders.find((folder) => folder.key === key)?.name || '未归档';
   }
 
-  if (loading) {
+  function groupHandlers(group) {
+    return {
+      onOpen: () => openFolder(group.id),
+      onBack: closeFolder,
+      onRenameStart: () => setRenamingId(group.id),
+      onRenameCancel: () => setRenamingId(''),
+      onRename: async (name) => {
+        await folders.rename(group.id, name);
+        setRenamingId('');
+        setGroupState((current) => (current?.id === group.id ? { ...current, title: name } : current));
+      },
+      onUse: () => {
+        onUseFolder?.(group.id);
+        setNotice(`已将「${group.title}」设为输出文件夹，新的生成结果会保存到这里`);
+      },
+      onOpenConversation: group.conversationId && onOpenConversation
+        ? () => onOpenConversation(group.conversationId)
+        : null,
+      onDelete: async () => {
+        if (deleteFolderId !== group.id) {
+          setDeleteFolderId(group.id);
+          return;
+        }
+        setDeleteFolderId('');
+        try {
+          const result = await folders.remove(group.id);
+          if (openGroupId === group.id) closeFolder();
+          setNotice(result.moved
+            ? `已删除「${group.title}」，其中 ${result.moved} 条记录移到了「${folderName(UNFILED_FOLDER_KEY)}」`
+            : `已删除「${group.title}」`);
+        } catch (cause) {
+          setNotice(`删除文件夹失败：${cause.message}`);
+        }
+      },
+      onMove: async (runIds, key) => {
+        await folders.move(runIds, key);
+        setNotice(`已把 ${runIds.length} 条记录移动到「${folderName(key)}」`);
+      },
+      onDeleteRuns: async (runIds) => {
+        try {
+          const result = await apiRequest('/agent/history/delete', {
+            method: 'POST',
+            authToken: token,
+            body: JSON.stringify({ groupKey: group.id, runIds }),
+          });
+          onRunsDeleted?.(result.runIds);
+          setNotice(`已删除 ${result.deleted} 条记录`);
+          await folders.refresh();
+        } finally {
+          await refresh();
+        }
+      },
+      onLoadMore: () => {
+        setLoadingMore(true);
+        setFolderLimit((current) => current + FOLDER_PAGE_SIZE);
+      },
+    };
+  }
+
+  if (loading && history.loading) {
     return (
       <section className="single-history-panel">
         <div className="single-section-heading">
           <div>
-            <span>历史</span>
-            <strong>最近的生成任务</strong>
+            <strong>历史记录</strong>
           </div>
         </div>
         <div className="single-history-grid">
@@ -419,95 +877,107 @@ export default function WorkspaceHistory({
     );
   }
 
+  const hasContent = items.length > 0 || history.loading || history.error || query || category !== 'all' || openGroupId;
+
   return (
     <>
-      {items.length > 0 ? (
+      {hasContent ? (
         <section className="single-history-panel workspace-history">
           {openGroup ? (
             <FolderView
-              group={openGroup}
               actions={actions}
-              onBack={() => setOpenGroupId('')}
-              onOpenConversation={onOpenConversation}
+              confirmingDelete={deleteFolderId === openGroup.id}
+              folders={folders}
+              group={openGroup}
+              handlers={groupHandlers(openGroup)}
+              isOutput={openGroup.id === folders.selectedKey}
+              key={openGroup.id}
+              loadingMore={loadingMore}
+              renaming={renamingId === openGroup.id}
             />
-          ) : (
-            <>
-              <div className="single-section-heading">
-                <div>
-                  <span>历史</span>
-                  <strong>历史记录 · 共 {items.length} 条</strong>
-                </div>
+          ) : openGroupId ? (
+            <div className="history-empty">
+              <span>{groupError ? formatUserError(groupError) : '正在打开文件夹…'}</span>
+              <button type="button" onClick={closeFolder}>返回全部文件夹</button>
+            </div>
+          ) : null}
+          <div hidden={Boolean(openGroupId)}>
+            <div className="single-section-heading">
+              <div>
+                <strong>历史记录</strong>
+                <span>{history.total} 个文件夹 · 每次生成都会保存到所选的输出文件夹</span>
               </div>
-              <div className="history-toolbar">
-                <div className="history-filters" role="tablist" aria-label="历史记录分类">
-                  {HISTORY_CATEGORIES.map(({ key, label }) => (
-                    <button
-                      key={key}
-                      type="button"
-                      role="tab"
-                      aria-selected={category === key}
-                      className={category === key ? 'active' : ''}
-                      onClick={() => changeFilter(key, query)}
-                    >
-                      {label}
-                      <small>{counts[key]}</small>
-                    </button>
-                  ))}
-                </div>
-                <label className="history-search">
-                  <Search size={14} />
-                  <input
-                    type="search"
-                    value={query}
-                    placeholder="搜索提示词或标题"
-                    aria-label="搜索历史记录"
-                    onChange={(event) => changeFilter(category, event.target.value)}
-                  />
-                  {query ? (
-                    <button type="button" aria-label="清除搜索" onClick={() => changeFilter(category, '')}>
-                      <X size={13} />
-                    </button>
-                  ) : null}
-                </label>
+              <NewFolderButton onCreate={folders.create} />
+            </div>
+            <div className="history-toolbar">
+              <div className="history-filters" role="tablist" aria-label="历史记录分类">
+                {HISTORY_CATEGORIES.map(({ key, label }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={category === key}
+                    className={category === key ? 'active' : ''}
+                    onClick={() => changeFilter(key, query)}
+                  >
+                    {label}
+                    <small>{counts[key] || 0}</small>
+                  </button>
+                ))}
               </div>
-              {sections.map((section) => (
-                <div className="history-date-section" key={section.key}>
-                  <h3>{section.label}</h3>
-                  <div className="single-history-grid">
-                    {section.items.map((item) => (item.kind === 'director' ? (
-                      <FolderCard
-                        key={item.id}
-                        group={item}
-                        token={token}
-                        active={item.runs.some((run) => run.id === activeRunId)}
-                        onOpen={() => setOpenGroupId(item.id)}
-                      />
-                    ) : (
-                      <RunCard key={item.id} run={item.run} actions={actions} />
-                    )))}
-                  </div>
-                </div>
+              <label className="history-search">
+                <Search size={14} />
+                <input
+                  type="search"
+                  value={query}
+                  placeholder="搜索文件夹名或提示词"
+                  aria-label="搜索历史记录"
+                  onChange={(event) => changeFilter(category, event.target.value)}
+                />
+                {query ? (
+                  <button type="button" aria-label="清除搜索" onClick={() => changeFilter(category, '')}>
+                    <X size={13} />
+                  </button>
+                ) : null}
+              </label>
+            </div>
+            <div className="single-history-grid history-folder-grid" aria-busy={history.loading}>
+              {items.map((item) => (
+                <FolderCard
+                  active={item.runs.some((run) => run.id === activeRunId)}
+                  confirmingDelete={deleteFolderId === item.id}
+                  group={item}
+                  handlers={groupHandlers(item)}
+                  isOutput={item.id === folders.selectedKey}
+                  key={item.id}
+                  renaming={renamingId === item.id}
+                  token={token}
+                />
               ))}
-              {!filtered.length ? (
-                <div className="history-empty">
-                  <span>没有符合条件的记录</span>
-                  <button type="button" onClick={() => changeFilter('all', '')}>清除筛选</button>
-                </div>
-              ) : null}
-              {filtered.length > visibleCount ? (
-                <button
-                  className="history-load-more-button"
-                  onClick={() => setVisibleCount((current) => current + pageSize)}
-                  type="button"
-                >
-                  <span>加载更多（剩余 {filtered.length - visibleCount} 条）</span>
-                </button>
-              ) : null}
-            </>
-          )}
+            </div>
+            {!items.length ? (
+              <div className="history-empty">
+                <span>{history.loading ? '正在加载历史…' : '没有符合条件的文件夹'}</span>
+                {history.loading ? null : <button type="button" onClick={() => changeFilter('all', '')}>清除筛选</button>}
+              </div>
+            ) : null}
+            {history.nextCursor ? (
+              <button
+                className="history-load-more-button"
+                onClick={history.loadMore}
+                disabled={history.loadingMore}
+                type="button"
+              >
+                <span>{history.loadingMore ? '加载中…' : '加载更多文件夹'}</span>
+              </button>
+            ) : null}
+          </div>
+          {notice ? <p className="history-notice" role="status">{notice}</p> : null}
         </section>
       ) : null}
       {error ? <p className="project-list-state error">{formatUserError(error)}</p> : null}
+      {history.error ? <p className="project-list-state error">{formatUserError(history.error)} <button type="button" onClick={history.refresh}>重试</button></p> : null}
+      {openGroup && groupError ? <p className="project-list-state error" role="alert">{formatUserError(groupError)}</p> : null}
     </>
   );
 }

@@ -1,6 +1,206 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
+} from 'react';
 
 const MENTION_TERMINATOR = /[\s@，,。；;：:"'“”‘’、（）()]/;
+
+function cssPixels(value, fallback) {
+  const number = Number.parseFloat(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function heightBounds(element) {
+  const style = getComputedStyle(element);
+  return {
+    min: cssPixels(style.minHeight, 0),
+    max: cssPixels(style.maxHeight, Number.POSITIVE_INFINITY),
+    border: cssPixels(style.borderTopWidth, 0) + cssPixels(style.borderBottomWidth, 0),
+  };
+}
+
+// Collapses the box to read how tall its text is, then lets `apply` set the
+// final height. Keeps the box's own scroll position and the page's.
+function remeasure(element, border, apply) {
+  const { scrollTop } = element;
+  const pageX = window.scrollX;
+  const pageY = window.scrollY;
+  element.style.height = '0px';
+  apply(element.scrollHeight + border);
+  element.scrollTop = scrollTop;
+  if (window.scrollY !== pageY) window.scrollTo(pageX, pageY);
+}
+
+// Sizes the prompt box between its CSS min-height and max-height.
+// - Without a manual size it follows the text, then scrolls at the cap.
+// - PromptResizeHandle sets a manual size. Dragged taller than the text, that
+//   size is a floor the text can still grow past. Dragged shorter than the
+//   text, the box keeps that size and scrolls until the text fits again.
+// Returns the controller PromptResizeHandle drives.
+function useAutoHeight(textareaRef, value, enabled) {
+  const sizing = useRef({ manual: null, compact: false, width: 0 });
+
+  const fit = useCallback(() => {
+    const element = textareaRef.current;
+    if (!enabled || !element || !element.clientWidth) return;
+    const state = sizing.current;
+    const { min, max, border } = heightBounds(element);
+    remeasure(element, border, (content) => {
+      let target = content;
+      if (state.manual !== null) {
+        if (state.compact && content > state.manual + 1) {
+          target = state.manual;
+        } else {
+          state.compact = false;
+          target = Math.max(state.manual, content);
+        }
+      }
+      element.style.height = `${Math.ceil(Math.min(Math.max(target, min), max))}px`;
+    });
+  }, [enabled, textareaRef]);
+
+  const resize = useCallback((height) => {
+    const element = textareaRef.current;
+    if (!enabled || !element) return;
+    const state = sizing.current;
+    const { min, max, border } = heightBounds(element);
+    const next = Math.round(Math.min(Math.max(height, min), max));
+    remeasure(element, border, (content) => {
+      state.manual = next;
+      state.compact = content > next + 1;
+      element.style.height = `${next}px`;
+    });
+  }, [enabled, textareaRef]);
+
+  const reset = useCallback(() => {
+    sizing.current.manual = null;
+    sizing.current.compact = false;
+    fit();
+  }, [fit]);
+
+  useLayoutEffect(() => {
+    fit();
+  }, [fit, value]);
+
+  useEffect(() => {
+    const element = textareaRef.current;
+    if (!enabled || !element) return undefined;
+    // A new width wraps the text differently, and a new window height can move
+    // the cap (it depends on svh). Height changes are our own writes; skip them.
+    const observer = new ResizeObserver(() => {
+      const state = sizing.current;
+      if (element.clientWidth && element.clientWidth !== state.width) {
+        state.width = element.clientWidth;
+        fit();
+      }
+    });
+    observer.observe(element);
+    window.addEventListener('resize', fit);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', fit);
+    };
+  }, [enabled, fit, textareaRef]);
+
+  return useMemo(() => ({
+    bounds() {
+      const element = textareaRef.current;
+      if (!enabled || !element) return null;
+      const { min, max } = heightBounds(element);
+      return { min: Math.round(min), max: Math.round(Number.isFinite(max) ? max : min * 4) };
+    },
+    height: () => textareaRef.current?.offsetHeight ?? 0,
+    reset,
+    resize,
+  }), [enabled, reset, resize, textareaRef]);
+}
+
+// Drag bar for a ReferenceMentionTextarea with `autoHeight`, connected through
+// the textarea's `sizeRef`. Drag it (or use the arrow keys) to set the height;
+// double-click it to go back to following the text.
+export function PromptResizeHandle({ className = '', label = '调整提示词输入框高度', sizeRef }) {
+  const drag = useRef(null);
+  const [dragging, setDragging] = useState(false);
+  const [aria, setAria] = useState(null);
+
+  function sync() {
+    const sizer = sizeRef.current;
+    const bounds = sizer?.bounds();
+    if (bounds) setAria({ ...bounds, now: sizer.height() });
+  }
+
+  useEffect(() => {
+    if (!dragging) return undefined;
+    document.body.classList.add('is-resizing-prompt');
+    return () => document.body.classList.remove('is-resizing-prompt');
+  }, [dragging]);
+
+  function handlePointerDown(event) {
+    const sizer = sizeRef.current;
+    if (!sizer?.bounds() || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    drag.current = { pointerId: event.pointerId, startY: event.clientY, startHeight: sizer.height() };
+    setDragging(true);
+  }
+
+  function handlePointerMove(event) {
+    const current = drag.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    sizeRef.current?.resize(current.startHeight + event.clientY - current.startY);
+    sync();
+  }
+
+  function handlePointerEnd(event) {
+    if (!drag.current || drag.current.pointerId !== event.pointerId) return;
+    drag.current = null;
+    setDragging(false);
+  }
+
+  function handleKeyDown(event) {
+    const sizer = sizeRef.current;
+    const bounds = sizer?.bounds();
+    if (!bounds) return;
+    const step = event.shiftKey ? 96 : 24;
+    const next = {
+      ArrowUp: sizer.height() - step,
+      ArrowDown: sizer.height() + step,
+      Home: bounds.min,
+      End: bounds.max,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    sizer.resize(next);
+    sync();
+  }
+
+  return (
+    <div
+      aria-label={label}
+      aria-orientation="horizontal"
+      aria-valuemax={aria?.max}
+      aria-valuemin={aria?.min}
+      aria-valuenow={aria?.now}
+      className={`prompt-resize-handle${dragging ? ' is-dragging' : ''}${className ? ` ${className}` : ''}`}
+      onDoubleClick={() => {
+        sizeRef.current?.reset();
+        sync();
+      }}
+      onFocus={sync}
+      onKeyDown={handleKeyDown}
+      onLostPointerCapture={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerEnd}
+      role="separator"
+      tabIndex={0}
+      title="上下拖动调整输入框高度，双击恢复自动高度"
+    >
+      <span aria-hidden="true" />
+    </div>
+  );
+}
 
 function findActiveMention(value, caret) {
   const beforeCaret = value.slice(0, caret);
@@ -14,18 +214,22 @@ function findActiveMention(value, caret) {
 
 export default function ReferenceMentionTextarea({
   ariaLabel,
+  autoHeight = false,
   className = '',
   disabled = false,
   images = [],
   mentionEnabled = true,
   onChange,
   placeholder = '',
+  sizeRef,
   value = '',
 }) {
   const listboxId = useId();
   const textareaRef = useRef(null);
   const [mention, setMention] = useState(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const sizer = useAutoHeight(textareaRef, value, autoHeight);
+  useImperativeHandle(sizeRef, () => sizer, [sizer]);
 
   const namedImages = useMemo(() => images
     .map((image, index) => ({

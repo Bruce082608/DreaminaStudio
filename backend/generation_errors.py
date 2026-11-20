@@ -65,6 +65,11 @@ def failure_kind(error: Any) -> str:
     return next((kind for kind, pattern, _ in RULES if pattern.search(reason)), 'unknown')
 
 
+def failure_allows_auto_retry(error: str | None) -> bool:
+    # An uncertain submission may already have been accepted and charged upstream.
+    return failure_kind(error or "") != "submission_uncertain"
+
+
 PARAMETERS = {'model_version': '模型', 'video_resolution': '视频分辨率', 'resolution_type': '图片分辨率', 'duration': '时长', 'ratio': '画幅比例', 'prompt': '提示词', 'generate_num': '生成数量', 'image': '参考图片', 'images': '参考图片', 'video': '参考视频', 'audio': '参考音频', 'width': '宽度', 'height': '高度', 'first': '首帧图片', 'last': '尾帧图片', 'submit_id': '任务编号'}
 
 

@@ -7,7 +7,7 @@ import secrets
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -15,6 +15,9 @@ from fastapi.encoders import jsonable_encoder
 
 try:
     from . import app_config
+    from . import generation_timing
+    from .runtime_state import run_state_lock
+    from .performance import run_blocking
     from .app_config import (
         GENERATION_ESTIMATED_TASK_SECONDS,
         LATE_RECONCILIATION_BATCH_SIZE,
@@ -41,10 +44,24 @@ try:
         GenerationAccount,
         GenerationScheduler,
         GenerationTask,
+        account_provider,
         load_generation_accounts,
     )
     from .jimeng_account_pool import JimengAccountPoolService
-    from .dreamina_capabilities import generation_allows_parallel, task_media_kind
+    from .dreamina_capabilities import (
+        ARK_PROVIDER,
+        COMFYUI_PROVIDER,
+        JIMENG_PROVIDER,
+        MINIMAX_PROVIDER,
+        NOVEL_PROVIDER,
+        NOVEL_VIDEO_MODELS,
+        generation_allows_parallel,
+        provider_for_model,
+        task_media_kind,
+    )
+    from .generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
+    from .provider_errors import ExternalProviderError
+    from . import ark_provider, comfy_provider, minimax_provider, novel_provider
     from .jimeng_cli import (
         JimengCliComplianceConfirmationRequired,
         JimengCliConcurrencyLimited,
@@ -63,6 +80,7 @@ try:
     )
     from .event_bus import user_topic
     from .legacy_mock_worker import simulate_mock_video_generation
+    from .roles import is_admin_role
     from .runtime_state import (
         agent_run_idempotency,
         agent_runs,
@@ -80,8 +98,12 @@ try:
     )
     from .settings_service import load_agent_settings
     from .state_store import RecordNotFoundError
+    from . import account_service
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
+    import generation_timing
+    from runtime_state import run_state_lock
+    from performance import run_blocking
     from app_config import (
         GENERATION_ESTIMATED_TASK_SECONDS,
         LATE_RECONCILIATION_BATCH_SIZE,
@@ -108,10 +130,27 @@ except ImportError:  # pragma: no cover - flat layout fallback
         GenerationAccount,
         GenerationScheduler,
         GenerationTask,
+        account_provider,
         load_generation_accounts,
     )
     from jimeng_account_pool import JimengAccountPoolService
-    from dreamina_capabilities import generation_allows_parallel, task_media_kind
+    from dreamina_capabilities import (
+        ARK_PROVIDER,
+        COMFYUI_PROVIDER,
+        JIMENG_PROVIDER,
+        MINIMAX_PROVIDER,
+        NOVEL_PROVIDER,
+        NOVEL_VIDEO_MODELS,
+        generation_allows_parallel,
+        provider_for_model,
+        task_media_kind,
+    )
+    from generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
+    from provider_errors import ExternalProviderError
+    import ark_provider
+    import comfy_provider
+    import minimax_provider
+    import novel_provider
     from jimeng_cli import (
         JimengCliComplianceConfirmationRequired,
         JimengCliConcurrencyLimited,
@@ -130,6 +169,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from event_bus import user_topic
     from legacy_mock_worker import simulate_mock_video_generation
+    from roles import is_admin_role
     from runtime_state import (
         agent_run_idempotency,
         agent_runs,
@@ -147,13 +187,14 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from settings_service import load_agent_settings
     from state_store import RecordNotFoundError
+    import account_service
 
 logger = logging.getLogger("dreamina_backend")
 
 def agent_run_storage_payload(run: AgentRun) -> dict[str, Any]:
     return jsonable_encoder(
         run,
-        exclude={"queue", "officialQueue", "upstreamOfficialQueue"},
+        exclude={"queue", "officialQueue", "upstreamOfficialQueue", "autoRetry"},
     )
 
 
@@ -208,8 +249,12 @@ def persist_agent_run(run: AgentRun) -> bool:
         logger.warning("Skipping persistence for run %s because user %s is missing", run.id, run.userId)
         return False
     payload = agent_run_storage_payload(run)
-    store.upsert_agent_run(payload)
+    with store.transaction() as connection:
+        previous_status = account_service.stored_run_status(connection, payload["id"])
+        store.upsert_agent_run(payload, connection=connection)
+        notice = account_service.run_transition_notification(store, connection, payload, previous_status)
     publish_run_event(payload)
+    account_service.publish_created(notice)
     return True
 
 
@@ -221,13 +266,50 @@ def persist_shot(shot: Shot, run_id: Optional[str] = None) -> None:
 
 
 def persist_runtime_state(run: AgentRun) -> None:
-    if not persist_agent_run(run):
-        return
-    scene_ids = {scene.id for scene in run.scenes}
-    for shot_id in scene_ids:
-        shot = shots_db.get(shot_id)
-        if shot:
-            persist_shot(shot, run.id)
+    _persist_snapshot(*_runtime_snapshot(run))
+
+
+def _runtime_snapshot(run):
+    return agent_run_storage_payload(run), [
+        {**jsonable_encoder(shots_db[scene.id]), 'runId': run.id}
+        for scene in run.scenes if scene.id in shots_db
+    ]
+
+
+def _persist_snapshot(payload, shots, *, expected_run=None):
+    with run_state_lock(payload['id']):
+        if expected_run is not None and agent_runs.get(payload['id']) is not expected_run:
+            return
+        _write_runtime_snapshot(payload, shots)
+
+
+def _write_runtime_snapshot(payload, shots):
+    store = get_state_store()
+    with store.transaction() as connection:
+        try:
+            store.get_user(user_id=payload['userId'], connection=connection)
+        except RecordNotFoundError:
+            logger.warning('Skipping persistence for run %s: user missing', payload['id'])
+            return
+        previous_status = account_service.stored_run_status(connection, payload['id'])
+        store.upsert_agent_run(payload, connection=connection)
+        for shot in shots:
+            store.upsert_shot(shot, connection=connection)
+        notice = account_service.run_transition_notification(store, connection, payload, previous_status)
+    publish_run_event(payload)
+    account_service.publish_created(notice)
+
+
+async def sync_run_from_shots_async(run):
+    sync_run_from_shots(run, persist=False)
+    run.updatedAt = time.time()
+    agent_runs[run.id] = run
+    await persist_runtime_state_async(run)
+
+
+async def persist_runtime_state_async(run):
+    # Snapshot on the owning loop, then pass independent payloads to the writer.
+    await run_blocking('generation_persist', _persist_snapshot, *_runtime_snapshot(run), expected_run=run)
 
 
 def persist_uploaded_reference(reference: UploadedReference) -> None:
@@ -290,6 +372,11 @@ async def reference_cleanup_worker() -> None:
         await asyncio.sleep(interval)
         try:
             await asyncio.to_thread(cleanup_orphaned_references)
+            try:
+                from .upload_service import cleanup_staging_files
+            except ImportError:
+                from upload_service import cleanup_staging_files
+            await asyncio.to_thread(cleanup_staging_files)
         except Exception:
             logger.warning("Orphaned reference cleanup sweep failed", exc_info=True)
 
@@ -320,7 +407,7 @@ def restore_persistent_state() -> None:
     for payload in store.list_agent_runs_for_recovery():
         persisted_runs_by_id[payload["id"]] = payload
     persisted_runs = list(persisted_runs_by_id.values())
-    persisted_shots = store.list_shots()
+    persisted_shots = store.list_shots_for_runs(list(persisted_runs_by_id))
     persisted_references = store.list_uploaded_references()
 
     agent_runs.clear()
@@ -367,7 +454,7 @@ def release_stale_generation_leases() -> int:
 
 def recover_late_downloaded_runs() -> int:
     recovered = 0
-    for run in agent_runs.values():
+    for run in list(agent_runs.values()):
         if run.status not in {"failed", "reconciling"} or not run.scenes:
             continue
         media_kind = run_media_kind(run)
@@ -425,7 +512,18 @@ def recover_late_downloaded_runs() -> int:
 async def resume_persistent_tasks() -> None:
     generation_tasks: List[GenerationTask] = []
     finalization_runs: List[AgentRun] = []
-    for run in agent_runs.values():
+    owner_admin_cache: Dict[str, bool] = {}
+
+    def _is_owner_admin(user_id: str) -> bool:
+        if user_id not in owner_admin_cache:
+            try:
+                owner = get_state_store().get_user(user_id=user_id)
+                owner_admin_cache[user_id] = is_admin_role(owner.get("role"))
+            except RecordNotFoundError:
+                owner_admin_cache[user_id] = False
+        return owner_admin_cache[user_id]
+
+    for run in list(agent_runs.values()):
         if run.creationMode != "single" or len(run.scenes) != 1:
             continue
         if (
@@ -433,15 +531,15 @@ async def resume_persistent_tasks() -> None:
             and run.scenes
             and generation_run_remaining_seconds(run) <= 0
         ):
-            expire_generation_run(run)
+            await run_blocking('generation_expire', expire_generation_run, run)
             continue
         if run.status == "failed":
-            maybe_refund_failed_run(run)
+            await run_blocking('generation_refund', maybe_refund_failed_run, run)
             continue
         if run.scenes:
-            sync_run_from_shots(run)
+            await sync_run_from_shots_async(run)
             if run.status == "failed":
-                maybe_refund_failed_run(run)
+                await run_blocking('generation_refund', maybe_refund_failed_run, run)
                 continue
             if run.status != "completed" and all(
                 scene.status == "completed" for scene in run.scenes
@@ -450,8 +548,10 @@ async def resume_persistent_tasks() -> None:
                 continue
         if run.status not in {"queued", "generating"} or not run.scenes:
             continue
+        provider = run_provider(run)
+        owner_is_admin = await run_blocking('generation_owner_role', _is_owner_admin, run.userId)
         run.status = "queued"
-        run.stage = "jimeng_queued"
+        run.stage = PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued")
         for scene in run.scenes:
             shot = shots_db.get(scene.id)
             if not shot or shot.status in {"completed", "failed"}:
@@ -463,11 +563,20 @@ async def resume_persistent_tasks() -> None:
                     run_id=run.id,
                     scene_id=scene.id,
                     owner_id=run.userId,
-                    requires_official=task_requires_official_cli(run_task_type(run)),
-                    bypass_queue=run_allows_parallel(run),
+                    attempt=(
+                        max(1, shot.attempts + int(shot.externalStatus == "retrying" and not shot.externalTaskId))
+                        if provider == NOVEL_PROVIDER else 1
+                    ),
+                    requires_official=(
+                        provider == JIMENG_PROVIDER
+                        and task_requires_official_cli(run_task_type(run))
+                    ),
+                    bypass_queue=run_allows_parallel(run) or owner_is_admin,
+                    bypass_concurrency=owner_is_admin and provider != COMFYUI_PROVIDER,
+                    provider=provider,
                 )
             )
-        persist_runtime_state(run)
+        await persist_runtime_state_async(run)
 
     if generation_tasks:
         await generation_scheduler.submit_many(generation_tasks)
@@ -479,6 +588,84 @@ async def resume_persistent_tasks() -> None:
             len(generation_tasks),
             len(finalization_runs),
         )
+
+def run_provider(run: AgentRun) -> str:
+    return provider_for_model(run.jimengModel)
+
+
+# Stages an external provider may report while a shot is generating.
+PROVIDER_ACTIVE_STAGES = {
+    MINIMAX_PROVIDER: ("minimax_generating", "minimax_waiting_external"),
+    ARK_PROVIDER: ("ark_generating", "ark_waiting_external"),
+    COMFYUI_PROVIDER: ("local_generating", "local_waiting_worker"),
+    NOVEL_PROVIDER: ("jimeng_generating", "jimeng_waiting_external"),
+}
+
+
+def novel_lane_account(pool_account_id: str) -> GenerationAccount:
+    """Scheduler account of one pool account on the jimeng-novel lane.
+
+    The jimeng-novel CLI keeps its own login inside the account's HOME, so
+    every pool account is a second, independent account on the "novel" lane
+    with its own concurrency; it never occupies the dreamina serial slot.
+    """
+    return GenerationAccount(
+        id=novel_provider.lane_account_id(pool_account_id),
+        backend=NOVEL_PROVIDER,
+        max_concurrency=app_config.NOVEL_ACCOUNT_CONCURRENCY,
+    )
+
+
+def external_provider_accounts() -> List[GenerationAccount]:
+    """Virtual accounts serving the provider queues (MiniMax, Ark, ComfyUI, jimeng-novel)."""
+    accounts = [
+        GenerationAccount(id="minimax", backend=MINIMAX_PROVIDER, max_concurrency=app_config.MINIMAX_MAX_CONCURRENCY),
+        GenerationAccount(id="ark", backend=ARK_PROVIDER, max_concurrency=app_config.ARK_MAX_CONCURRENCY),
+        GenerationAccount(id="comfy-local", backend=COMFYUI_PROVIDER, max_concurrency=1),
+    ]
+    accounts.extend(
+        novel_lane_account(record["id"])
+        for record in get_state_store().list_jimeng_accounts()
+    )
+    return accounts
+
+
+def follow_up_source_shot(run: AgentRun) -> Optional[Shot]:
+    """The finished shot a finalize / upscale run was created from."""
+    source_id = getattr(run, "sourceRunId", None) or ""
+    if not source_id:
+        return None
+    # Finished runs are not kept in memory after a restart: load on demand.
+    source = agent_runs.get(source_id) or load_agent_run_from_store(source_id)
+    if not source or source.userId != run.userId or not source.scenes:
+        return None
+    return shots_db.get(source.scenes[0].id)
+
+
+def output_url_to_local_path(url: Optional[str]) -> Optional[Path]:
+    """Local file of a stored ``/api/outputs/...`` URL (None when not local)."""
+    path = urlsplit(url or "").path
+    prefix = next((item for item in ("/api/outputs/", "/outputs/") if path.startswith(item)), None)
+    if not prefix:
+        return None
+    root = app_config.OUTPUTS_DIR.resolve()
+    candidate = (root / unquote(path[len(prefix):])).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def normalize_default_video_model(model: str) -> str:
+    """Admin default video model: a Jimeng model or a per-video MiniMax / Ark model."""
+    normalized = JIMENG_MODEL_ALIASES.get((model or "").strip(), (model or "").strip())
+    if provider_for_model(normalized) in {ARK_PROVIDER, MINIMAX_PROVIDER} or normalized in NOVEL_VIDEO_MODELS:
+        return normalized
+    if provider_for_model(normalized) == COMFYUI_PROVIDER:
+        raise HTTPException(status_code=400, detail="本地 Wan2.2 仅管理员可用，不能设为默认视频模型")
+    return normalize_jimeng_model(normalized)
+
 
 def normalize_jimeng_model(model: str) -> str:
     normalized = (model or "").strip()
@@ -497,7 +684,11 @@ def assert_generation_request_supported(model: str, has_references: bool) -> Non
 def agent_settings_to_public(settings: AgentSettings) -> AgentSettingsPublic:
     cli_status = cli_public_status()
     jimeng_model = JIMENG_MODEL_ALIASES.get(settings.jimengModel, settings.jimengModel)
-    if jimeng_model not in SUPPORTED_JIMENG_MODELS:
+    if (
+        jimeng_model not in SUPPORTED_JIMENG_MODELS
+        and jimeng_model not in NOVEL_VIDEO_MODELS
+        and provider_for_model(jimeng_model) not in {ARK_PROVIDER, MINIMAX_PROVIDER}
+    ):
         jimeng_model = "seedance2.0fast"
     return AgentSettingsPublic(
         jimengMode=settings.jimengMode,
@@ -556,13 +747,13 @@ def resolve_reference_mentions(prompt: str, slots: List[Dict[str, Any]]) -> str:
     return updated
 
 
-def sync_run_from_shots(run: AgentRun, *, persist: bool = True) -> AgentRun:
+def sync_run_from_shots(run: AgentRun, *, persist: bool = True, shot_lookup=None) -> AgentRun:
     if not run.scenes:
         return run
 
     synced_scenes = []
     for scene in run.scenes:
-        shot = shots_db.get(scene.id)
+        shot = (shots_db if shot_lookup is None else shot_lookup).get(scene.id)
         if shot:
             scene.status = backend_status_to_agent_status(shot.status)
             scene.progress = shot.progress
@@ -593,11 +784,26 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True) -> AgentRun:
 
     run.scenes = synced_scenes
     if run.status in {"queued", "generating", "reconciling", "completed", "failed"}:
-        total_progress = sum(scene.progress for scene in run.scenes)
-        scene_progress = round(total_progress / max(len(run.scenes), 1))
-        run.progress = min(95, 20 + round(scene_progress * 0.75))
+        if (
+            run.expectedGenerationSeconds is None
+            and run.status in {"queued", "generating"}
+            and generation_timing.uses_simulated_progress(run)
+        ):
+            run.expectedGenerationSeconds = generation_timing.expected_seconds_for_run(run)
+        simulated_progress = generation_timing.run_progress(run)
+        if simulated_progress is not None:
+            # No provider reports a percentage; advance along the measured time.
+            run.progress = simulated_progress
+        else:
+            total_progress = sum(scene.progress for scene in run.scenes)
+            scene_progress = round(total_progress / max(len(run.scenes), 1))
+            run.progress = min(95, 20 + round(scene_progress * 0.75))
         if any(scene.status == "generating" for scene in run.scenes):
-            run.stage = "jimeng_generating"
+            provider = run_provider(run)
+            if provider == JIMENG_PROVIDER:
+                run.stage = "jimeng_generating"
+            elif run.stage not in PROVIDER_ACTIVE_STAGES.get(provider, ()):
+                run.stage = PROVIDER_GENERATING_STAGES.get(provider, "jimeng_generating")
         if all(scene.status in {"completed", "failed"} for scene in run.scenes):
             failed_scenes = [scene for scene in run.scenes if scene.status == "failed"]
             if failed_scenes:
@@ -731,7 +937,7 @@ async def finalize_single_run(run: AgentRun) -> None:
     run.progress = 100
     run.error = None
     run.updatedAt = time.time()
-    persist_runtime_state(run)
+    await persist_runtime_state_async(run)
 
 def generation_error_detail(exc: Exception) -> str:
     """Keep original upstream context for the admin task view and persisted audit."""
@@ -755,6 +961,8 @@ def is_retryable_generation_error(exc: Exception) -> bool:
         return True
     if isinstance(exc, JimengCliSubmissionUncertain):
         return False
+    if isinstance(exc, ExternalProviderError):
+        return bool(exc.retryable)
     if isinstance(exc, JimengCliGenerationFailed):
         return (
             exc.retry_with_new_submission
@@ -813,6 +1021,8 @@ def cancel_queued_generation_run(run: AgentRun) -> bool:
         return False
     if not generation_scheduler.cancel_run(run.id):
         return False
+    if run.autoRetryRootId:
+        get_state_store().finish_agent_run_retry(run.id)
     for scene in run.scenes:
         shot = shots_db.get(scene.id)
         if not shot or shot.status in {"completed", "failed"}:
@@ -864,10 +1074,19 @@ def is_timeout_failure(run: AgentRun, shot: Shot) -> bool:
 def should_reconcile_late_shot(run: AgentRun, shot: Shot) -> bool:
     if not shot.externalTaskId or shot.status == "completed":
         return False
+    if not can_reconcile_image_batch(run, shot):
+        return False
     state = (shot.externalReconciliationState or "").strip().lower()
     if state in LATE_RECONCILIATION_TERMINAL_STATES:
         return False
     return state == "pending" or (not state and is_timeout_failure(run, shot))
+
+
+def can_reconcile_image_batch(run: AgentRun, shot: Shot) -> bool:
+    # Late reconciliation can retrieve a submitted last image. Earlier parts
+    # would still require new submissions after the job expired and was refunded.
+    number = novel_provider.image_part_number(shot.externalTaskId)
+    return number is None or number == run.generateNum == len(shot.novelImageParts) + 1
 
 
 def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool:
@@ -885,7 +1104,7 @@ def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool
     if not incomplete_shots:
         return False
     can_reconcile = bool(incomplete_shots) and all(
-        shot.externalTaskId and not shot.externalSubmissionUncertain
+        shot.externalTaskId and not shot.externalSubmissionUncertain and can_reconcile_image_batch(run, shot)
         for shot in incomplete_shots
     )
     changed = bool(incomplete_shots)
@@ -1005,7 +1224,7 @@ def apply_dreamina_result_to_shot(
 def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple[AgentRun, Shot]]:
     checked_at = time.time() if now is None else now
     candidates: List[tuple[AgentRun, Shot]] = []
-    for run in agent_runs.values():
+    for run in list(agent_runs.values()):
         if run.status not in {"failed", "reconciling"} or not run.scenes:
             continue
         run_candidates: List[Shot] = []
@@ -1087,8 +1306,15 @@ def fail_late_reconciliation_run(
 async def reconcile_late_official_results() -> int:
     recovered = 0
     for run, shot in late_reconciliation_candidates():
-        account = late_reconciliation_account(shot)
-        if not account:
+        provider = run_provider(run)
+        if provider == NOVEL_PROVIDER and not (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
+            # Without the account that owns the canvas the node cannot be read.
+            fail_late_reconciliation_run(
+                run, shot, "找不到提交该任务的即梦账号，无法回收结果", reconciliation_state="failed",
+            )
+            continue
+        account = late_reconciliation_account(shot) if provider == JIMENG_PROVIDER else None
+        if provider == JIMENG_PROVIDER and not account:
             logger.warning(
                 "Late reconciliation for scene %s is waiting for its original account %s.",
                 shot.id,
@@ -1100,11 +1326,11 @@ async def reconcile_late_official_results() -> int:
         shot.externalReconciliationState = "pending"
         run.status = "reconciling"
         run.stage = "late_reconciliation"
-        run.error = "积分已退回；正在后台回收即梦官方生成结果"
+        run.error = f"积分已退回；正在后台回收{PROVIDER_LABELS.get(provider, '即梦')}生成结果"
         run.updatedAt = time.time()
-        persist_runtime_state(run)
+        await persist_runtime_state_async(run)
 
-        def record_late_update(update: JimengCliTaskUpdate) -> None:
+        async def record_late_update(update: JimengCliTaskUpdate) -> None:
             updated_at = time.time()
             shot.externalTaskId = update.submit_id
             shot.externalStatus = update.status
@@ -1114,27 +1340,64 @@ async def reconcile_late_official_results() -> int:
                 shot.externalQueueTotal = update.queue_info.total
                 shot.externalEstimatedWaitSeconds = update.queue_info.estimated_wait_seconds
             shot.externalQueueUpdatedAt = updated_at
-            persist_shot(shot, run.id)
             run.updatedAt = updated_at
-            persist_agent_run(run)
+            await persist_runtime_state_async(run)
 
         scene_output_dir = app_config.OUTPUTS_DIR / run.id / shot.id
         try:
-            result = await resume_dreamina_video(
-                submit_id=shot.externalTaskId or "",
-                output_dir=scene_output_dir,
-                public_root=app_config.OUTPUTS_DIR,
-                public_url_prefix="/api/outputs",
-                command_override=account.command,
-                env_overrides=account.env,
-                on_update=record_late_update,
-                timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
-                media_kind=run_media_kind(run),
-            )
+            if provider == MINIMAX_PROVIDER:
+                result = await minimax_provider.wait_for_minimax_task(
+                    shot.externalTaskId or "",
+                    model=run.jimengModel,
+                    resolution=run.resolution or "768p",
+                    output_dir=scene_output_dir,
+                    shot=shot,
+                    on_update=record_late_update,
+                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+                )
+            elif provider == ARK_PROVIDER:
+                result = await ark_provider.wait_for_ark_task(
+                    shot.externalTaskId or "",
+                    model=run.jimengModel,
+                    resolution=run.resolution or "720p",
+                    has_input_video=bool(run.videoIds),
+                    output_dir=scene_output_dir,
+                    shot=shot,
+                    on_update=record_late_update,
+                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+                )
+            elif provider == COMFYUI_PROVIDER:
+                result = await comfy_provider.collect_finished_job(shot.externalTaskId or "")
+            elif provider == NOVEL_PROVIDER:
+                result = await novel_provider.resume_novel_task(
+                    account=novel_lane_account(novel_provider.pool_account_id(shot.accountId)),
+                    task_ref=shot.externalTaskId or "",
+                    media_kind=run_media_kind(run),
+                    output_dir=scene_output_dir,
+                    shot=shot,
+                    on_update=record_late_update,
+                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+                )
+            else:
+                result = await resume_dreamina_video(
+                    submit_id=shot.externalTaskId or "",
+                    output_dir=scene_output_dir,
+                    public_root=app_config.OUTPUTS_DIR,
+                    public_url_prefix="/api/outputs",
+                    command_override=account.command,
+                    env_overrides=account.env,
+                    on_update=record_late_update,
+                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+                    media_kind=run_media_kind(run),
+                )
         except JimengCliTaskPending:
-            persist_runtime_state(run)
+            await persist_runtime_state_async(run)
             continue
-        except JimengCliGenerationFailed as exc:
+        except (JimengCliGenerationFailed, ExternalProviderError) as exc:
+            if isinstance(exc, ExternalProviderError) and exc.retryable:
+                logger.warning("Late reconciliation query failed for scene %s; will retry: %s", shot.id, exc)
+                await persist_runtime_state_async(run)
+                continue
             fail_late_reconciliation_run(
                 run,
                 shot,
@@ -1147,7 +1410,7 @@ async def reconcile_late_official_results() -> int:
             raise
         except Exception as exc:
             logger.warning("Late reconciliation query failed for scene %s; will retry: %s", shot.id, exc)
-            persist_runtime_state(run)
+            await persist_runtime_state_async(run)
             continue
 
         apply_dreamina_result_to_shot(shot, result, scene_output_dir, run_media_kind(run))
@@ -1161,7 +1424,7 @@ async def reconcile_late_official_results() -> int:
             run.stage = "result_ready"
             run.error = None
             run.updatedAt = time.time()
-        sync_run_from_shots(run)
+        await sync_run_from_shots_async(run)
         await finalize_single_run(run)
         recovered += 1
         logger.warning(
@@ -1197,31 +1460,187 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
 
     remaining_run_seconds = generation_run_remaining_seconds(run)
     if remaining_run_seconds <= 0:
-        expire_generation_run(run)
+        await run_blocking('generation_expire', expire_generation_run, run)
         return
     # Track ownership for the full delivery deadline. Only ordinary video
     # tasks occupy the serial account slot; parallel models keep independent
     # leases while their official results are being queried.
     command_timeout_seconds = max(1, int(remaining_run_seconds))
 
-    settings = load_agent_settings()
+    settings = await run_blocking('generation_settings', load_agent_settings)
     task_type = run_task_type(run)
     media_kind = task_media_kind(task_type)
+    provider = task.provider or run_provider(run)
     image_paths, video_paths, audio_paths = get_run_reference_media(run)
     shot.status = "generating"
-    shot.progress = 5
+    shot.progress = max(int(shot.progress or 0), 5)
     shot.error = None
     shot.attempts = task.attempt
     shot.accountId = account.id
     run.status = "generating"
-    run.stage = "jimeng_generating"
+    run.stage = PROVIDER_GENERATING_STAGES.get(provider, "jimeng_generating")
     if not run.generationStartedAt:
         run.generationStartedAt = time.time()
     run.error = None
     run.updatedAt = time.time()
-    sync_run_from_shots(run)
+    await sync_run_from_shots_async(run)
 
-    if settings.jimengMode == "mock":
+    scene_output_dir = app_config.OUTPUTS_DIR / run.id / scene.id
+
+    async def record_external_update(update: JimengCliTaskUpdate) -> None:
+        queue_updated_at = time.time()
+        shot.externalTaskId = update.submit_id
+        shot.externalStatus = update.status
+        shot.externalSubmissionUncertain = False
+        if update.queue_info:
+            observed_estimate = estimate_official_queue_wait_seconds(
+                previous_position=shot.externalQueuePosition,
+                previous_updated_at=shot.externalQueueUpdatedAt,
+                current_position=update.queue_info.position,
+                current_updated_at=queue_updated_at,
+            )
+            shot.externalQueueAhead = update.queue_info.tasks_ahead
+            shot.externalQueuePosition = update.queue_info.position
+            shot.externalQueueTotal = update.queue_info.total
+            shot.externalEstimatedWaitSeconds = (
+                update.queue_info.estimated_wait_seconds
+                if update.queue_info.estimated_wait_seconds is not None
+                else observed_estimate
+                if observed_estimate is not None
+                else shot.externalEstimatedWaitSeconds
+            )
+        shot.externalQueueUpdatedAt = queue_updated_at
+        if update.status in {"pending", "processing", "querying", "running", "queued", "queueing", "claimed"}:
+            run.status = "generating"
+            if provider == JIMENG_PROVIDER:
+                run.stage = "jimeng_waiting_external"
+            elif provider == MINIMAX_PROVIDER:
+                run.stage = "minimax_waiting_external" if update.status == "queued" else "minimax_generating"
+            elif provider == ARK_PROVIDER:
+                run.stage = "ark_waiting_external" if update.status == "queued" else "ark_generating"
+            elif provider == NOVEL_PROVIDER:
+                run.stage = "jimeng_waiting_external" if update.status in {"queued", "queueing"} else "jimeng_generating"
+            else:
+                run.stage = "local_waiting_worker" if update.status == "pending" else "local_generating"
+            run.updatedAt = time.time()
+        await persist_runtime_state_async(run)
+
+    async def record_external_task(submit_id: str) -> None:
+        shot.externalTaskId = submit_id
+        shot.externalStatus = "querying"
+        shot.externalSubmissionUncertain = False
+        await persist_runtime_state_async(run)
+
+    if provider == MINIMAX_PROVIDER:
+        image_labels = []
+        if task_type == "multimodal2video" and image_paths:
+            image_labels = [
+                slot["label"]
+                for slot in build_reference_slots(run.imageIds[: len(image_paths)], run.imageNames, run.imageRoles)
+            ]
+        result = await minimax_provider.generate_minimax_media(
+            run=run,
+            scene=scene,
+            shot=shot,
+            task_type=task_type,
+            image_paths=image_paths,
+            video_paths=video_paths,
+            audio_paths=audio_paths,
+            image_labels=image_labels,
+            output_dir=scene_output_dir,
+            on_submit=record_external_task,
+            on_update=record_external_update,
+            timeout_seconds=command_timeout_seconds,
+        )
+        apply_dreamina_result_to_shot(shot, result, scene_output_dir, media_kind)
+    elif provider == ARK_PROVIDER:
+        image_labels = []
+        if task_type == "multimodal2video" and image_paths:
+            image_labels = [
+                slot["label"]
+                for slot in build_reference_slots(run.imageIds[: len(image_paths)], run.imageNames, run.imageRoles)
+            ]
+        result = await ark_provider.generate_ark_media(
+            run=run,
+            scene=scene,
+            shot=shot,
+            task_type=task_type,
+            image_paths=image_paths,
+            video_paths=video_paths,
+            audio_paths=audio_paths,
+            image_labels=image_labels,
+            output_dir=scene_output_dir,
+            on_submit=record_external_task,
+            on_update=record_external_update,
+            timeout_seconds=command_timeout_seconds,
+        )
+        apply_dreamina_result_to_shot(shot, result, scene_output_dir, media_kind)
+    elif provider == COMFYUI_PROVIDER:
+        result = await comfy_provider.generate_local_media(
+            run=run,
+            scene=scene,
+            shot=shot,
+            task_type=task_type,
+            image_paths=image_paths,
+            output_dir=scene_output_dir,
+            on_submit=record_external_task,
+            on_update=record_external_update,
+            timeout_seconds=command_timeout_seconds,
+        )
+        apply_dreamina_result_to_shot(shot, result, scene_output_dir, media_kind)
+    elif provider == NOVEL_PROVIDER:
+        if task_type == "video_finalize":
+            source_shot = follow_up_source_shot(run)
+            result = await novel_provider.finalize_novel_draft(
+                shot=shot,
+                account=account,
+                source_task_ref=(source_shot.externalTaskId if source_shot else "") or "",
+                output_dir=scene_output_dir,
+                on_submit=record_external_task,
+                on_update=record_external_update,
+                timeout_seconds=command_timeout_seconds,
+            )
+        elif task_type == "video_upscale":
+            source_shot = follow_up_source_shot(run)
+            source_path = output_url_to_local_path(source_shot.videoUrl if source_shot else None)
+            if not source_path:
+                raise ExternalProviderError("要超分的原视频不存在或已被清理", code="SourceMissing")
+            result = await novel_provider.upscale_novel_video(
+                shot=shot,
+                account=account,
+                source_path=source_path,
+                target=run.resolution,
+                mode=getattr(run, "upscaleMode", "") or "fast",
+                output_dir=scene_output_dir,
+                on_submit=record_external_task,
+                on_update=record_external_update,
+                timeout_seconds=command_timeout_seconds,
+            )
+        else:
+            image_labels = []
+            if task_type == "multimodal2video" and image_paths:
+                image_labels = [
+                    slot["label"]
+                    for slot in build_reference_slots(run.imageIds[: len(image_paths)], run.imageNames, run.imageRoles)
+                ]
+            result = await novel_provider.generate_novel_media(
+                run=run,
+                scene=scene,
+                shot=shot,
+                task_type=task_type,
+                account=account,
+                attempt=task.attempt,
+                image_paths=image_paths,
+                video_paths=video_paths,
+                audio_paths=audio_paths,
+                image_labels=image_labels,
+                output_dir=scene_output_dir,
+                on_submit=record_external_task,
+                on_update=record_external_update,
+                timeout_seconds=command_timeout_seconds,
+            )
+        apply_dreamina_result_to_shot(shot, result, scene_output_dir, media_kind)
+    elif settings.jimengMode == "mock":
         await simulate_mock_video_generation(
             shot.id,
             shots_db=shots_db,
@@ -1245,37 +1664,6 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 f"使用参考图片 {slot_pairs} 保持角色与场景一致。"
                 "每次出现人物姓名或角色称呼时，后面必须立刻紧接对应 @image_file_N。"
             )
-        scene_output_dir = app_config.OUTPUTS_DIR / run.id / scene.id
-
-        def record_external_update(update: JimengCliTaskUpdate) -> None:
-            queue_updated_at = time.time()
-            shot.externalTaskId = update.submit_id
-            shot.externalStatus = update.status
-            shot.externalSubmissionUncertain = False
-            if update.queue_info:
-                observed_estimate = estimate_official_queue_wait_seconds(
-                    previous_position=shot.externalQueuePosition,
-                    previous_updated_at=shot.externalQueueUpdatedAt,
-                    current_position=update.queue_info.position,
-                    current_updated_at=queue_updated_at,
-                )
-                shot.externalQueueAhead = update.queue_info.tasks_ahead
-                shot.externalQueuePosition = update.queue_info.position
-                shot.externalQueueTotal = update.queue_info.total
-                shot.externalEstimatedWaitSeconds = (
-                    update.queue_info.estimated_wait_seconds
-                    if update.queue_info.estimated_wait_seconds is not None
-                    else observed_estimate
-                    if observed_estimate is not None
-                    else shot.externalEstimatedWaitSeconds
-                )
-            shot.externalQueueUpdatedAt = queue_updated_at
-            persist_shot(shot, run.id)
-            if update.status in {"pending", "processing", "querying", "running", "queued", "queueing"}:
-                run.status = "generating"
-                run.stage = "jimeng_waiting_external"
-                run.updatedAt = time.time()
-                persist_agent_run(run)
 
         if shot.externalTaskId:
             result = await resume_dreamina_video(
@@ -1290,12 +1678,6 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 media_kind=media_kind,
             )
         else:
-            def record_external_task(submit_id: str) -> None:
-                shot.externalTaskId = submit_id
-                shot.externalStatus = "querying"
-                shot.externalSubmissionUncertain = False
-                persist_shot(shot, run.id)
-
             result = await generate_media(
                 task_type=task_type,
                 prompt=f"{reference_instruction}{scene.prompt}",
@@ -1326,11 +1708,12 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     else:
         raise RuntimeError(f"不支持的即梦接入模式：{settings.jimengMode}")
 
-    sync_run_from_shots(run)
+    await sync_run_from_shots_async(run)
     await finalize_single_run(run)
-    maybe_refund_failed_run(run)
+    await run_blocking('generation_refund', maybe_refund_failed_run, run)
     logger.info(
-        "Jimeng scene %s completed on account %s (attempt %s).",
+        "%s scene %s completed on account %s (attempt %s).",
+        PROVIDER_LABELS.get(provider, provider),
         scene.id,
         account.id,
         task.attempt,
@@ -1350,43 +1733,44 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
         raise RuntimeError(f"Generation task state is missing: {task.run_id}/{task.scene_id}")
     if run.status in {"completed", "failed"} or shot.status in {"completed", "failed"}:
         if run.status in {"completed", "failed"}:
-            get_state_store().release_jimeng_account_leases_for_run(run.id)
+            await run_blocking('generation_lease_release', get_state_store().release_jimeng_account_leases_for_run, run.id)
         return
     # Check the post-dispatch delivery deadline before trying to acquire an
     # account lease. A task that is still in the studio queue intentionally has
     # no deadline; once dispatched, an occupied account must not requeue it
     # forever without reaching the timeout guard or refund path.
     if generation_run_remaining_seconds(run) <= 0:
-        expire_generation_run(run)
+        await run_blocking('generation_expire', expire_generation_run, run)
         return
 
+    if (task.provider or JIMENG_PROVIDER) != JIMENG_PROVIDER:
+        await _execute_generation_task(task, account)
+        return
     try:
-        get_state_store().get_jimeng_account(account.id)
+        await run_blocking('generation_account', get_state_store().get_jimeng_account, account.id)
     except RecordNotFoundError:
         await _execute_generation_task(task, account)
         return
 
     lease_id = f"jimeng-lease-{secrets.token_hex(12)}"
-    lease = get_state_store().acquire_jimeng_account_lease(
-        lease_id=lease_id,
-        account_id=account.id,
-        run_id=task.run_id,
-        scene_id=task.scene_id,
-        max_concurrency=1,
-        bypass_queue=run_allows_parallel(run),
-        ttl_seconds=max(GENERATION_RUN_TIMEOUT_SECONDS + 300, 900),
-    )
-    if lease is None:
-        raise JimengCliConcurrencyLimited("该即梦账号已由另一个执行进程占用")
-    active_lease_id = str(lease["id"])
-    get_state_store().update_jimeng_account(
-        account.id,
-        {"lastUsedAt": time.time(), "lastError": None},
-    )
+    claimed = {}
+    bypass_queue = bool(task.bypass_queue) or run_allows_parallel(run)
+    def claim():
+        lease = get_state_store().acquire_jimeng_account_lease(
+            lease_id=lease_id, account_id=account.id, run_id=task.run_id, scene_id=task.scene_id,
+            max_concurrency=1, bypass_queue=bypass_queue,
+            ttl_seconds=max(GENERATION_RUN_TIMEOUT_SECONDS + 300, 900),
+        )
+        if lease is None:
+            raise JimengCliConcurrencyLimited('该即梦账号已由另一个执行进程占用')
+        claimed.update(lease)
+        get_state_store().update_jimeng_account(account.id, {'lastUsedAt': time.time(), 'lastError': None})
     try:
+        await run_blocking('generation_lease_claim', claim)
         await _execute_generation_task(task, account)
     finally:
-        get_state_store().release_jimeng_account_lease(active_lease_id)
+        if claimed:
+            await run_blocking('generation_lease_release', get_state_store().release_jimeng_account_lease, str(claimed['id']))
 
 
 async def handle_generation_failure(
@@ -1413,12 +1797,12 @@ async def handle_generation_failure(
         shot.externalQueueUpdatedAt = None
         shot.externalSubmissionUncertain = False
         shot.error = None
-        sync_run_from_shots(run)
+        sync_run_from_shots(run, persist=False)
         run.status = "queued"
         run.stage = "jimeng_queued"
         run.error = None
         run.updatedAt = time.time()
-        persist_runtime_state(run)
+        await persist_runtime_state_async(run)
         logger.info(
             "Jimeng account %s reached its upstream concurrency limit; scene %s returned to the studio queue.",
             account.id,
@@ -1427,7 +1811,7 @@ async def handle_generation_failure(
         return
     if isinstance(exc, JimengCliTaskPending):
         if generation_run_remaining_seconds(run) <= 0:
-            expire_generation_run(run)
+            await run_blocking('generation_expire', expire_generation_run, run)
             return
         shot.status = "waiting"
         shot.progress = max(shot.progress, 5)
@@ -1442,12 +1826,12 @@ async def handle_generation_failure(
             shot.externalEstimatedWaitSeconds = exc.queue_info.estimated_wait_seconds
         shot.externalQueueUpdatedAt = time.time()
         shot.error = generation_error_detail(exc)
-        sync_run_from_shots(run)
+        sync_run_from_shots(run, persist=False)
         run.status = "generating"
         run.stage = "jimeng_waiting_external"
         run.error = None
         run.updatedAt = time.time()
-        persist_runtime_state(run)
+        await persist_runtime_state_async(run)
         logger.info(
             "Jimeng scene %s remains pending upstream; the same task will be queried again.",
             task.scene_id,
@@ -1461,12 +1845,12 @@ async def handle_generation_failure(
         shot.externalSubmissionUncertain = True
         shot.externalStatus = "submission_uncertain"
         shot.error = generation_error_detail(exc)
-        sync_run_from_shots(run)
+        sync_run_from_shots(run, persist=False)
         run.status = "failed"
         run.stage = "manual_reconciliation"
         run.error = generation_error_detail(exc)
         run.updatedAt = time.time()
-        persist_runtime_state(run)
+        await persist_runtime_state_async(run)
         logger.error(
             "Jimeng scene %s has an uncertain submission and requires manual reconciliation.",
             task.scene_id,
@@ -1494,14 +1878,18 @@ async def handle_generation_failure(
             elif getattr(exc, "retry_with_same_submission", False):
                 shot.externalStatus = "verifying_failure"
                 shot.externalQueueUpdatedAt = time.time()
+        if getattr(exc, "clear_external_task", False):
+            shot.externalTaskId = None
+            shot.externalStatus = "retrying"
+            shot.externalQueueUpdatedAt = time.time()
         shot.status = "waiting"
         run.status = "generating"
-        run.stage = "jimeng_retrying"
+        run.stage = "jimeng_retrying" if (task.provider or JIMENG_PROVIDER) == JIMENG_PROVIDER else "provider_retrying"
     else:
         shot.status = "failed"
     run.updatedAt = time.time()
-    sync_run_from_shots(run)
-    maybe_refund_failed_run(run)
+    await sync_run_from_shots_async(run)
+    await run_blocking('generation_refund', maybe_refund_failed_run, run)
     logger.warning(
         "Jimeng scene %s failed on account %s (attempt %s, retry=%s): %s",
         task.scene_id,
@@ -1519,10 +1907,24 @@ jimeng_account_pool = JimengAccountPoolService(
     configured_accounts=configured_generation_accounts,
     login_headless=JIMENG_LOGIN_HEADLESS,
     login_timeout_seconds=JIMENG_LOGIN_TIMEOUT_SECONDS,
+    novel_login_timeout_seconds=app_config.NOVEL_LOGIN_TIMEOUT_SECONDS,
 )
 
 
 def is_generation_account_available(account: GenerationAccount) -> bool:
+    lane = account_provider(account)
+    if lane == MINIMAX_PROVIDER:
+        return minimax_provider.is_minimax_lane_available()
+    if lane == ARK_PROVIDER:
+        return ark_provider.is_ark_lane_available()
+    if lane == COMFYUI_PROVIDER:
+        return comfy_provider.worker_online()
+    if lane == NOVEL_PROVIDER:
+        pool_id = novel_provider.pool_account_id(account.id)
+        return (
+            not jimeng_account_pool.novel_login_running(pool_id)
+            and novel_provider.is_lane_account_available(pool_id)
+        )
     return jimeng_account_pool.is_available(
         account.id,
         allow_mock=load_agent_settings().jimengMode == "mock",
@@ -1530,6 +1932,24 @@ def is_generation_account_available(account: GenerationAccount) -> bool:
 
 
 def can_account_run_generation_task(task: GenerationTask, account: GenerationAccount) -> bool:
+    account_lane = account_provider(account)
+    if (task.provider or JIMENG_PROVIDER) != account_lane:
+        return False
+    if account_lane == NOVEL_PROVIDER:
+        # A jimeng-novel node lives in one account's canvas: a task that
+        # already has a node, and a sample-to-final conversion, can only
+        # continue on the account that owns it.
+        shot = shots_db.get(task.scene_id)
+        run = agent_runs.get(task.run_id)
+        required_account = None
+        if shot and shot.externalTaskId and (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
+            required_account = shot.accountId
+        elif run and run_task_type(run) == "video_finalize":
+            source_shot = follow_up_source_shot(run)
+            required_account = source_shot.accountId if source_shot else None
+        return required_account is None or required_account == account.id
+    if account_lane != JIMENG_PROVIDER:
+        return True
     return jimeng_account_pool.can_run_task(
         account.id,
         requires_official=bool(task.requires_official),
@@ -1620,27 +2040,43 @@ def summarize_official_queues(
     )
 
 
-def agent_run_with_queue_info(run: AgentRun) -> AgentRun:
-    synced_run = sync_run_from_shots(run.model_copy(deep=True), persist=False)
-    official_queue_info = summarize_official_queues(
-        live_official_queues(synced_run)
-    )
+def agent_run_with_queue_info(run: AgentRun, *, shot_lookup=None) -> AgentRun:
+    synced_run = sync_run_from_shots(run.model_copy(deep=True), persist=False, shot_lookup=shot_lookup)
+    provider = run_provider(synced_run)
+    if provider == JIMENG_PROVIDER:
+        official_queue_info = summarize_official_queues(live_official_queues(synced_run))
+    else:
+        official_queue_info = summarize_official_queues(
+            live_official_queues(synced_run),
+            phase=f"{provider}_upstream",
+            source=provider,
+        )
 
-    details = generation_scheduler.queue_details(synced_run.id)
-    phase = "direct_submission" if run_allows_parallel(synced_run) else "video_generation"
+    details = None if synced_run.status in {'completed', 'failed', 'cancelled'} else generation_scheduler.queue_details(synced_run.id)
+    is_direct_dispatch = bool(
+        details is not None
+        and details.get("position") is None
+        and details.get("concurrency") is None
+    )
+    if provider != JIMENG_PROVIDER:
+        phase = "provider_lane"
+    else:
+        phase = "direct_submission" if (run_allows_parallel(synced_run) or is_direct_dispatch) else "video_generation"
 
     queue_info = None
     if details is not None:
         if details["runActive"] > 0:
             queue_status = "processing"
         elif details["runQueued"] > 0:
-            queue_status = "submitting" if phase == "direct_submission" else "queued"
+            queue_status = "submitting" if (phase == "direct_submission" or is_direct_dispatch) else "queued"
         else:
             queue_status = "retrying"
+        queue_details = {key: value for key, value in details.items() if key != "provider"}
         queue_info = AgentQueueInfo(
             phase=phase,
             status=queue_status,
-            **details,
+            source=provider if provider != JIMENG_PROVIDER else "studio",
+            **queue_details,
         )
 
     upstream_official_queue_info = None
@@ -1671,7 +2107,13 @@ def agent_run_with_queue_info(run: AgentRun) -> AgentRun:
     return synced_run.model_copy(
         update={
             "queue": queue_info or official_queue_info,
-            "officialQueue": official_queue_info,
+            # External providers show one status card: the lane queue while
+            # the task is in it, then the upstream status.
+            "officialQueue": (
+                official_queue_info
+                if provider == JIMENG_PROVIDER or queue_info is None
+                else None
+            ),
             "upstreamOfficialQueue": upstream_official_queue_info,
         }
     )

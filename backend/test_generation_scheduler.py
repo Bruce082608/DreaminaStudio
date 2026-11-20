@@ -47,6 +47,23 @@ class GenerationSchedulerConcurrencyTest(unittest.IsolatedAsyncioTestCase):
             run_id=name, scene_id=name, owner_id=owner, bypass_queue=parallel,
         )
 
+    async def test_upload_changes_do_not_cap_parallel_generation(self):
+        release = asyncio.Event()
+        all_started = asyncio.Event()
+        started = 0
+        async def executor(task, account):
+            nonlocal started
+            started += 1
+            if started == 100:
+                all_started.set()
+            await release.wait()
+        scheduler = self.make_scheduler(executor)
+        await scheduler.submit_many([self.task(f'parallel-{index}', parallel=True) for index in range(100)])
+        await asyncio.wait_for(all_started.wait(), timeout=3)
+        self.assertEqual(scheduler.snapshot()['parallelActive'], 100)
+        release.set()
+        await scheduler.wait_idle(timeout=3)
+
     async def test_mixed_tasks_overlap_but_ordinary_models_stay_serial_and_fifo(self):
         names = ["ordinary-1", "ordinary-2", "ordinary-3", "vip", "fast-vip", "mini", "2.5", "image"]
         started = {name: asyncio.Event() for name in names}
@@ -206,6 +223,63 @@ class GenerationSchedulerConcurrencyTest(unittest.IsolatedAsyncioTestCase):
         official_ready = True
         await scheduler.wait_idle(timeout=2)
         self.assertEqual(executed, ["image"])
+
+    async def test_provider_lane_bypass_concurrency_runs_immediately_while_normal_slots_are_full(self):
+        started = {}
+        release = {}
+        all_names = ["user-1", "user-2", "user-3", "admin-1", "admin-2", "admin-3", "admin-4"]
+        for name in all_names:
+            started[name] = asyncio.Event()
+            release[name] = asyncio.Event()
+
+        async def executor(task, account):
+            started[task.run_id].set()
+            await release[task.run_id].wait()
+
+        self.scheduler = GenerationScheduler(
+            accounts=[
+                GenerationAccount(id="primary", backend="auto", max_concurrency=1),
+                GenerationAccount(id="novel:primary", backend="novel", max_concurrency=2),
+            ],
+            executor=executor,
+        )
+        await self.scheduler.submit_many([
+            GenerationTask(run_id="user-1", scene_id="user-1", owner_id="u1", bypass_queue=True, provider="novel"),
+            GenerationTask(run_id="user-2", scene_id="user-2", owner_id="u2", bypass_queue=True, provider="novel"),
+            GenerationTask(run_id="user-3", scene_id="user-3", owner_id="u3", bypass_queue=True, provider="novel"),
+        ])
+        await asyncio.wait_for(asyncio.gather(started["user-1"].wait(), started["user-2"].wait()), timeout=2)
+        self.assertFalse(started["user-3"].is_set())
+        user3_queue = self.scheduler.queue_details("user-3")
+        self.assertEqual(user3_queue["position"], 1)
+
+        # Admin tasks with bypass_concurrency=True must start immediately even though
+        # both novel worker slots are occupied and user-3 is waiting in the queue.
+        await self.scheduler.submit_many([
+            GenerationTask(
+                run_id=f"admin-{idx}",
+                scene_id=f"admin-{idx}",
+                owner_id="admin",
+                bypass_queue=True,
+                bypass_concurrency=True,
+                provider="novel",
+            )
+            for idx in range(1, 5)
+        ])
+        await asyncio.wait_for(
+            asyncio.gather(*(started[f"admin-{idx}"].wait() for idx in range(1, 5))),
+            timeout=2,
+        )
+        self.assertFalse(started["user-3"].is_set())
+        admin_queue = self.scheduler.queue_details("admin-1")
+        self.assertIsNone(admin_queue["position"])
+        self.assertIsNone(admin_queue["concurrency"])
+        self.assertEqual(admin_queue["estimatedWaitSeconds"], 0)
+
+        for event in release.values():
+            event.set()
+        await self.scheduler.wait_idle(timeout=2)
+        self.assertEqual(self.scheduler.snapshot()["completed"], len(all_names))
 
 
 if __name__ == "__main__":

@@ -20,11 +20,37 @@ import {
   taskRequiresPrompt,
   taskTypeOptions,
   validateGenerationDraft,
+  calculateArkCreditCost,
+  calculateMinimaxCreditCost,
+  minimaxEstimatedCostFen,
+  modelMenuLabel,
+  modelProviderGroups,
+  arkEstimatedCostYuan,
+  isAdminOnlyModel,
+  isModelVisibleTo,
+  isPerVideoModel,
+  modelProvider,
+  calculateFollowUpCreditCost,
+  calculateNovelVideoCreditCost,
+  calculateVideoUpscaleCreditCost,
+  canFinalizeRun,
+  canUpscaleRun,
+  getGenerateNumRange,
+  getRunUpscaleTargets,
+  getTaskTypeOption,
+  isNovelModel,
 } from './creation.js';
 
 test('administrator default applies to every model-based video task', () => {
-  for (const defaultVideoModel of getTaskModels('text2video')) {
+  // The local Wan2.2 lane is admin-only and cannot be the site default.
+  for (const defaultVideoModel of getTaskModels('text2video').filter((model) => !isAdminOnlyModel(model))) {
     for (const task of ['text2video', 'image2video', 'frames2video', 'multimodal2video']) {
+      // A few models are reference-only (no first / last frame); the default
+      // applies wherever the model exists and falls back elsewhere.
+      if (!getTaskModels(task).includes(defaultVideoModel)) {
+        assert.equal(modelProvider(getDefaultTaskModel(task, { defaultVideoModel })), 'jimeng');
+        continue;
+      }
       assert.equal(getDefaultTaskModel(task, { defaultVideoModel }), defaultVideoModel);
       assert.equal(getSelectedTaskModel(task, null, { defaultVideoModel }), defaultVideoModel);
     }
@@ -131,9 +157,9 @@ test('all eight official task types are exposed with the correct media kind', ()
 test('per-task model lists only expose enabled site models', () => {
   assert.deepEqual(
     getTaskModels('text2image'),
-    ['4.6', '4.7', '5.0', '5.0Pro'],
+    ['4.6', '4.7', '5.0', '5.0Pro', '5.5'],
   );
-  assert.deepEqual(getTaskModels('image2image'), ['4.6', '4.7', '5.0', '5.0Pro']);
+  assert.deepEqual(getTaskModels('image2image'), ['4.6', '4.7', '5.0', '5.0Pro', '5.5']);
   assert.ok(getTaskModels('text2video').includes('seedance2.5'));
   assert.ok(!getTaskModels('image2video').includes('seedance1.0fast'));
   assert.ok(!getTaskModels('image2video').includes('seedance1.5pro'));
@@ -149,6 +175,11 @@ test('enabled model resolutions mirror the supported matrix', () => {
   assert.deepEqual(getTaskResolutions('text2image', '5.0'), ['2k', '4k']);
   // Seedream 5.0 Pro 支持 1.5k，且已移除 1k。
   assert.deepEqual(getTaskResolutions('text2image', '5.0Pro'), ['1.5k', '2k', '4k']);
+  // Seedream 5.5 走即梦短剧 CLI 通道：只有 1.5K / 2K，文生图 / 图生图均可选。
+  assert.deepEqual(getTaskResolutions('text2image', '5.5'), ['1.5k', '2k']);
+  assert.deepEqual(getTaskResolutions('image2image', '5.5'), ['1.5k', '2k']);
+  assert.ok(getTaskModels('text2image').includes('5.5'));
+  assert.ok(getTaskModels('image2image').includes('5.5'));
   assert.deepEqual(getTaskResolutions('image_upscale', ''), ['2k', '4k', '8k']);
   // Seedance 2.5 支持 480P/720P/1080P；seedance2.0_vip 支持 4k。
   assert.deepEqual(getTaskResolutions('text2video', 'seedance2.5'), ['480p', '720p', '1080p']);
@@ -461,6 +492,151 @@ test('credit estimates match the backend pricing tables', () => {
 
 test('model display names cover enabled image and video models', () => {
   assert.equal(modelDisplayName('text2image', '5.0Pro'), 'Seedream 5.0 Pro');
+  assert.equal(modelDisplayName('image2image', '5.5'), 'Seedream 5.5');
   assert.equal(modelDisplayName('image2video', 'seedance2.5'), 'Seedance 2.5');
   assert.equal(modelDisplayName('image_upscale', ''), '官方默认');
+});
+
+test('per-video providers: model mapping, visibility and task support', () => {
+  assert.equal(modelProvider('ark_seedance2.0'), 'ark');
+  assert.equal(modelProvider('local_wan2.2'), 'comfyui');
+  assert.equal(modelProvider('seedance2.0'), 'jimeng');
+  assert.ok(isPerVideoModel('ark_seedance2.0_mini'));
+  assert.ok(!isPerVideoModel('seedance2.5'));
+  assert.ok(isAdminOnlyModel('local_wan2.2'));
+  assert.ok(!isModelVisibleTo('local_wan2.2', false));
+  assert.ok(isModelVisibleTo('local_wan2.2', true));
+  assert.ok(isModelVisibleTo('ark_seedance2.0', false));
+  assert.ok(getTaskModels('image2video').includes('local_wan2.2'));
+  assert.ok(!getTaskModels('frames2video').includes('local_wan2.2'));
+  assert.ok(!getTaskModels('multimodal2video').includes('local_wan2.2'));
+  assert.deepEqual(getTaskRatios('text2video', 'local_wan2.2'), ['9:16', '16:9', '1:1']);
+  assert.equal(modelDisplayName('text2video', 'ark_seedance2.0_fast'), 'Seedance 2.0 Fast · 方舟按条');
+  // Default fallback never lands on a per-video model.
+  assert.equal(getDefaultTaskModel('text2video', { enabled: { 'seedance2.0fast': false } }) .startsWith('ark_'), false);
+});
+
+test('ark per-video quotes follow the official token formula', () => {
+  assert.equal(Number(arkEstimatedCostYuan('ark_seedance2.0', '720p', '16:9', 5).toFixed(2)), 4.97);
+  assert.equal(Number(arkEstimatedCostYuan('ark_seedance2.0', '4k', '16:9', 5).toFixed(2)), 25.27);
+  assert.equal(Number(arkEstimatedCostYuan('ark_seedance2.0', '720p', '16:9', 5, 15).toFixed(2)), 12.1);
+  assert.equal(calculateArkCreditCost('ark_seedance2.0', '720p', '16:9', 5), 105);
+  assert.equal(calculateArkCreditCost('ark_seedance2.0_mini', '480p', '16:9', 5), 25);
+  assert.equal(calculateArkCreditCost('ark_seedance2.0_mini', '480p', '16:9', 4, 0, { arkCreditsPerYuan: 1, arkMinimumCredits: 10 }), 10);
+  assert.equal(calculateTaskCreditCost({
+    taskType: 'multimodal2video', model: 'ark_seedance2.0', resolution: '720p', ratio: '16:9', duration: 5,
+    imageCount: 1, videoCount: 1, referenceVideoDurations: [2.4],
+  }), calculateArkCreditCost('ark_seedance2.0', '720p', '16:9', 5, 2.4));
+  assert.equal(calculateTaskCreditCost({ taskType: 'text2video', model: 'local_wan2.2', resolution: '480p', duration: 5 }), 10);
+  assert.equal(calculateTaskCreditCost({ taskType: 'text2video', model: 'local_wan2.2', resolution: '480p', duration: 5 }, { localVideoPerVideo: 3 }), 3);
+  assert.equal(validateGenerationDraft({
+    taskType: 'multimodal2video', model: 'ark_seedance2.0', resolution: '720p', ratio: '16:9', duration: 5,
+    prompt: 'x', imageCount: 0, videoCount: 2, audioCount: 0, referenceVideoDurations: [9, 8],
+  }), '方舟通道的参考视频总时长不能超过 15 秒');
+});
+
+test('minimax per-video quotes and grouped model menu metadata', () => {
+  assert.equal(modelProvider('minimax_h3'), 'minimax');
+  assert.ok(isPerVideoModel('minimax_h3_lite'));
+  assert.equal(minimaxEstimatedCostFen('minimax_h3', '768p', 5), 250);
+  assert.equal(minimaxEstimatedCostFen('minimax_h3', '768p', 5, 6.2, 7), 640);
+  assert.equal(minimaxEstimatedCostFen('minimax_h3_max', '768p', 5, 4, 3), 250 + 97 * 4 + 50);
+  assert.equal(calculateMinimaxCreditCost('minimax_h3', '2k', 5), 84);
+  assert.equal(calculateMinimaxCreditCost('minimax_h3_lite', '480p', 4, 0, 0, { minimaxCreditsPerYuan: 1, minimaxMinimumCredits: 10 }), 10);
+  assert.equal(calculateTaskCreditCost({
+    taskType: 'multimodal2video', model: 'minimax_h3', resolution: '768p', ratio: '16:9', duration: 5,
+    imageCount: 7, videoCount: 1, referenceVideoDurations: [6.2],
+  }), calculateMinimaxCreditCost('minimax_h3', '768p', 5, 6.2, 7));
+  assert.deepEqual(getTaskResolutions('text2video', 'minimax_h3'), ['768p', '2k']);
+  assert.deepEqual(getTaskDurationRange('text2video', 'minimax_h3_max'), [5, 15]);
+  assert.deepEqual(modelProviderGroups.map((group) => group.label), ['即梦', '即梦新版', 'MiniMax', '方舟', '本地']);
+  assert.equal(modelMenuLabel('text2video', 'minimax_h3_highspeed'), 'H3 Highspeed');
+  assert.equal(modelMenuLabel('text2video', 'ark_seedance2.0_fast'), 'Seedance 2.0 Fast');
+  assert.equal(modelMenuLabel('text2video', 'seedance2.5'), 'Seedance 2.5');
+  const groups = new Set(getTaskModels('text2video').map(modelProvider));
+  assert.deepEqual([...groups].sort(), ['ark', 'comfyui', 'jimeng', 'minimax', 'novel']);
+});
+
+test('jimeng-novel models follow their own limits and per-second pricing', () => {
+  assert.ok(isNovelModel('novel_seedance2.5'));
+  assert.ok(isNovelModel('5.5'));
+  assert.equal(isPerVideoModel('novel_seedance2.5'), false);
+  assert.equal(modelMenuLabel('text2video', 'novel_seedance2.5'), 'Seedance 2.5');
+  assert.equal(modelDisplayName('text2video', 'novel_seedance2.5_draft'), 'Seedance 2.5 样片');
+  assert.deepEqual(getTaskResolutions('text2video', 'novel_seedance2.5'), ['480p', '720p', '1080p', '4k']);
+  assert.deepEqual(getTaskResolutions('text2video', 'novel_seedance2.5_draft'), ['480p']);
+  assert.deepEqual(getTaskDurationRange('text2video', 'novel_happyhorse1.1'), [3, 15]);
+  // Reference-only models are not offered for first / last frame tasks.
+  assert.ok(getTaskModels('frames2video').includes('novel_seedance2.5_flash'));
+  assert.equal(getTaskModels('frames2video').includes('novel_seedance2.0mini'), false);
+  assert.equal(getTaskModels('image2video').includes('novel_happyhorse1.1'), false);
+  assert.equal(getTaskRatios('text2video', 'novel_wan3.0').includes('21:9'), false);
+  assert.equal(getTaskRatios('text2image', '5.5').includes('3:2'), false);
+  assert.ok(getTaskRatios('text2image', '5.0').includes('3:2'));
+  assert.equal(getReferenceLimits('multimodal2video', 'novel_seedance2.5_draft').audio, 0);
+
+  // Linear per second from the model x resolution table (no shared multiplier).
+  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '720p', 5), 130);
+  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '720p', 6), 156);
+  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '1080p', 10), 840);
+  const draft = { taskType: 'text2video', model: 'novel_seedance2.5', resolution: '720p', duration: 4, prompt: 'x', ratio: '16:9' };
+  assert.equal(calculateTaskCreditCost(draft), 104);
+  assert.equal(calculateTaskCreditCost(draft, { novelVideoModels: { 'novel_seedance2.5': { '720p': 150 } } }), 120);
+  assert.equal(validateGenerationDraft(draft), '');
+  assert.equal(
+    validateGenerationDraft({ ...draft, model: 'novel_happyhorse1.1', ratio: '' }),
+    '模型 novel_happyhorse1.1 必须选择画幅比例',
+  );
+
+  // Seedream 5.5: ratio only, at most four images per task.
+  assert.deepEqual(getGenerateNumRange('5.5'), [1, 4]);
+  assert.deepEqual(getGenerateNumRange('5.0'), [1, 10]);
+  const image = { taskType: 'text2image', model: '5.5', resolution: '2k', ratio: '1:1', prompt: 'x', generateNum: 4 };
+  assert.equal(validateGenerationDraft(image), '');
+  assert.equal(calculateTaskCreditCost(image), 24);
+  assert.equal(validateGenerationDraft({ ...image, generateNum: 5 }), '生成张数必须在 1-4 之间');
+  assert.equal(
+    validateGenerationDraft({ ...image, ratio: '', width: 1024, height: 1024 }),
+    '模型 5.5 不支持自定义宽高，请选择画幅比例',
+  );
+  // The fallback default never lands on the new channel by itself.
+  const onlyNovel = Object.fromEntries(
+    getTaskModels('text2video').filter((model) => modelProvider(model) === 'jimeng').map((model) => [model, false]),
+  );
+  assert.equal(getDefaultTaskModel('text2video', { enabled: onlyNovel }), '');
+});
+
+test('history follow-ups: sample to final video and video upscale', () => {
+  const now = 1_800_000_000;
+  const listed = { enabled: { 'novel_seedance2.5_final': true, novel_video_upscale: true } };
+  const sample = {
+    status: 'completed', jimengModel: 'novel_seedance2.5_draft', resolution: '480p', duration: 6,
+    mediaType: 'video', createdAt: now - 3600,
+  };
+  assert.ok(canFinalizeRun(sample, listed, now));
+  assert.equal(canFinalizeRun(sample, { enabled: {} }, now), false);
+  assert.equal(canFinalizeRun(sample, null, now), false);
+  assert.equal(canFinalizeRun({ ...sample, createdAt: now - 7 * 24 * 3600 }, listed, now), false);
+  assert.equal(canFinalizeRun({ ...sample, status: 'generating' }, listed, now), false);
+  assert.equal(canFinalizeRun({ ...sample, jimengModel: 'novel_seedance2.5' }, listed, now), false);
+  // 1080p price per 5 seconds, billed for the sample's 6 seconds.
+  assert.equal(calculateFollowUpCreditCost(sample, 'finalize'), 504);
+
+  assert.ok(canUpscaleRun(sample, listed));
+  assert.equal(canUpscaleRun({ ...sample, mediaType: 'image' }, listed), false);
+  assert.equal(canUpscaleRun({ ...sample, resolution: '4k' }, listed), false);
+  assert.deepEqual(getRunUpscaleTargets(sample, 'fast'), ['720p', '1080p', '2k', '4k']);
+  assert.deepEqual(getRunUpscaleTargets({ ...sample, resolution: '1080p' }, 'standard'), ['2k']);
+  assert.deepEqual(getRunUpscaleTargets({ ...sample, resolution: '768p' }, 'cinema'), ['1080p', '2k', '4k']);
+  assert.equal(calculateVideoUpscaleCreditCost('fast', '1080p', 6), 12);
+  assert.equal(calculateFollowUpCreditCost(sample, 'upscale', { resolution: '2k', mode: 'cinema' }), 96);
+  assert.equal(
+    calculateFollowUpCreditCost(sample, 'upscale', { resolution: '1080p', mode: 'fast' }, { videoUpscale: { fast: { '1080p': 3 } } }),
+    18,
+  );
+
+  assert.equal(getTaskTypeOption('video_finalize').label, '样片转正片');
+  assert.equal(getTaskTypeOption('video_upscale').label, '视频超分');
+  assert.equal(taskTypeOptions.some((option) => option.value === 'video_upscale'), false);
+  assert.equal(taskMediaKind('video_upscale'), 'video');
 });

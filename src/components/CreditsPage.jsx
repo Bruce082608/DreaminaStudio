@@ -20,7 +20,9 @@ import {
 import { apiRequest } from '../utils/api';
 import { formatUserError } from '../utils/userErrors';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
+import { isAdminRole } from '../utils/roles';
 import NotificationCenter from './NotificationCenter';
+import '../styles/workspace.css';
 import '../styles/credits.css';
 
 const transactionLabels = {
@@ -40,13 +42,14 @@ const requestStatus = {
 const QQ_TECH_GROUP = '466685111';
 const RECHARGE_CLOSED_MESSAGE = '充值功能暂时关闭，请稍后再试或联系客服。';
 
-export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowIntro, onLogout }) {
+export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout }) {
   const [billing, setBilling] = useState(null);
   const [requests, setRequests] = useState([]);
   const [siteControl, setSiteControl] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [rechargingPackageId, setRechargingPackageId] = useState('');
   const [selectedPackage, setSelectedPackage] = useState(null);
+  const [openingPackageId, setOpeningPackageId] = useState('');
   const [paymentSubmitted, setPaymentSubmitted] = useState(false);
   const [contactOpen, setContactOpen] = useState(false);
   const [contactCopied, setContactCopied] = useState(false);
@@ -127,16 +130,27 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
     }
   }
 
-  function openPayment(packageItem) {
-    if (rechargingPackageId || pendingPackageIds.has(packageItem.id)) return;
+  async function openPayment(packageItem) {
+    if (openingPackageId || rechargingPackageId || pendingPackageIds.has(packageItem.id)) return;
     setMessage('');
     setError('');
     if (!rechargeEnabled) {
       setError(rechargeMessage);
       return;
     }
-    setPaymentSubmitted(false);
-    setSelectedPackage(packageItem);
+    setOpeningPackageId(packageItem.id);
+    try {
+      const nextBilling = await apiRequest('/billing/me', { authToken: auth?.token, cache: 'no-store' });
+      setBilling(nextBilling);
+      const currentPackage = nextBilling.packages.find((item) => item.id === packageItem.id);
+      if (!currentPackage || (currentPackage.firstPurchaseOnly && !nextBilling.firstRechargeAvailable)) return;
+      setPaymentSubmitted(false);
+      setSelectedPackage({ ...currentPackage, quote: nextBilling.rechargeQuotes?.[packageItem.id] });
+    } catch (cause) {
+      setError(cause.message);
+    } finally {
+      setOpeningPackageId('');
+    }
   }
 
   function closePayment() {
@@ -181,12 +195,13 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
       const result = await apiRequest('/billing/recharge', {
         method: 'POST',
         authToken: auth?.token,
-        body: JSON.stringify({ packageId: packageItem.id }),
+        body: JSON.stringify({ packageId: packageItem.id, quote: packageItem.quote }),
       });
       const nextRequests = await apiRequest('/billing/recharge-requests', { authToken: auth?.token });
       setBilling(result.billing || result);
       setRequests(nextRequests);
       if (result.request?.status === 'pending') {
+        setSelectedPackage((current) => ({ ...current, credits: result.request.credits }));
         setPaymentSubmitted(true);
         setMessage(`${packageItem.label}付款确认已提交，管理员正在审核中。`);
       } else {
@@ -203,7 +218,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
   return (
     <div className="workspace-shell credits-shell">
       <header className="app-header">
-        <button className="brand-mark workspace-brand credits-brand" type="button" onClick={onShowIntro}>
+        <button className="brand-mark workspace-brand credits-brand" type="button" onClick={onShowCreate}>
           <img className="brand-logo-image" src="/dreamina-logo-192.png" alt="" />
           <span className="workspace-brand-copy">
             <strong>Dreamina Studio</strong>
@@ -228,7 +243,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
             <ArrowLeft size={16} />
             返回创作台
           </button>
-          {auth?.user?.role === 'admin' ? (
+          {isAdminRole(auth?.user?.role) ? (
             <button className="icon-text-button" type="button" onClick={onShowAdmin}>
               <Shield size={16} />
               管理后台
@@ -305,7 +320,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
             {(billing?.packages || []).map((packageItem) => {
               const firstUsed = packageItem.firstPurchaseOnly && !billing?.firstRechargeAvailable;
               const pending = pendingPackageIds.has(packageItem.id);
-              const disabled = !rechargeEnabled || Boolean(rechargingPackageId) || firstUsed || pending;
+              const disabled = !rechargeEnabled || Boolean(openingPackageId || rechargingPackageId) || firstUsed || pending;
               return (
                 <article className={packageItem.firstPurchaseOnly ? 'featured' : ''} key={packageItem.id}>
                   <div>
@@ -318,7 +333,8 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
                     <b>{formatCny(packageItem.priceCny)}</b>
                   </p>
                   <button type="button" onClick={() => openPayment(packageItem)} disabled={disabled}>
-                    {rechargingPackageId === packageItem.id ? <Loader2 className="spin" size={16} /> : <CreditCard size={16} />}
+                    {openingPackageId === packageItem.id || rechargingPackageId === packageItem.id
+                      ? <Loader2 className="spin" size={16} /> : <CreditCard size={16} />}
                     {!rechargeEnabled ? '充值暂时关闭' : pending ? '申请审核中' : firstUsed ? '首充权益已使用' : '立即充值'}
                   </button>
                 </article>
@@ -389,7 +405,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
       </main>
 
       {selectedPackage ? createPortal(
-        <div className="payment-modal-backdrop">
+        <div className="payment-modal-backdrop studio-layer">
           <section
             aria-hidden={contactOpen || undefined}
             aria-labelledby="payment-modal-title"
@@ -487,7 +503,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onShowInt
       ) : null}
 
       {contactOpen ? createPortal(
-        <div className="contact-modal-backdrop">
+        <div className="contact-modal-backdrop studio-layer">
           <section
             aria-labelledby="contact-modal-title"
             aria-modal="true"

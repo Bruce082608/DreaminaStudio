@@ -2,66 +2,50 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Bot,
   Check,
   ImagePlus,
   Images,
   Loader2,
+  Mountain,
   Pencil,
   Plus,
   Search,
   Trash2,
   Upload,
+  UserRound,
   X,
 } from 'lucide-react';
-import { apiRequest, apiRequestPolicies } from '../utils/api';
-import { forgetAsset, loadAssetThumbUrl, rememberAssetBlob } from '../utils/assetBlobs';
-import { formatAssetSize, writeDraggedAsset } from '../utils/assetLibrary';
+import { apiRequest } from '../utils/api';
+import { forgetAsset, rememberAssetBlob } from '../utils/assetBlobs';
+import useAssetThumb from '../hooks/useAssetThumb';
+import useUploads from '../hooks/useUploads';
+import { createUploadKey } from '../utils/uploads';
+import {
+  ASSET_CATEGORIES,
+  ASSET_IMAGE_ACCEPT,
+  DEFAULT_ASSET_CATEGORY,
+  assetCategory,
+  assetCategoryLabel,
+  categoryAssetIds,
+  formatAssetSize,
+  isAssetImageFile,
+  moveAsset,
+  otherAssetCategory,
+  writeDraggedAsset,
+} from '../utils/assetLibrary';
 import { formatUserError } from '../utils/userErrors';
 import { clampWidth, sidebarMaxWidth } from '../utils/panelWidth';
 
-const ASSET_ACCEPT = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.jpe,.jfif,.png,.webp';
-const ASSET_IMAGE_PATTERN = /\.(?:jpe?g|jpe|jfif|png|webp)$/i;
-const ASSET_IMAGE_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/x-png', 'image/webp']);
-
-function isImageFile(file) {
-  return ASSET_IMAGE_TYPES.has(String(file?.type || '').toLowerCase()) || ASSET_IMAGE_PATTERN.test(String(file?.name || ''));
-}
-
-/** Loads the thumbnail once the tile scrolls into view. */
-function useAssetThumb(id, token, previewUrl) {
-  const ref = useRef(null);
-  const [state, setState] = useState({ id: '', url: '', failed: false });
-  useEffect(() => {
-    if (previewUrl || !id || !token) return undefined;
-    const node = ref.current;
-    let cancelled = false;
-    const load = () => {
-      loadAssetThumbUrl(id, token)
-        .then((url) => !cancelled && setState({ id, url, failed: false }))
-        .catch(() => !cancelled && setState({ id, url: '', failed: true }));
-    };
-    if (!node || typeof IntersectionObserver === 'undefined') {
-      load();
-      return () => {
-        cancelled = true;
-      };
-    }
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        observer.disconnect();
-        load();
-      }
-    }, { rootMargin: '200px' });
-    observer.observe(node);
-    return () => {
-      cancelled = true;
-      observer.disconnect();
-    };
-  }, [id, token, previewUrl]);
-  if (previewUrl) return { ref, url: previewUrl, failed: false };
-  return { ref, url: state.id === id ? state.url : '', failed: state.id === id && state.failed };
-}
+const CATEGORY_ICONS = { character: UserRound, scene: Mountain };
+// Long-press time before a finger drag starts reordering; moving earlier scrolls.
+const TOUCH_HOLD_MS = 380;
+const TOUCH_SLOP_PX = 8;
+// Hovering a tab this long during a drag opens it, so the asset can be placed there.
+const TAB_SPRING_MS = 550;
+const AUTOSCROLL_EDGE_PX = 48;
+const NOT_DRAGGABLE_SELECTOR = '.asset-tile-actions, input, .upload-retry, .asset-tile-dismiss';
 
 function AssetTile({
   asset,
@@ -73,13 +57,16 @@ function AssetTile({
   onSendToAgent,
   onRename,
   onDelete,
+  onRetry,
+  onMoveCategory,
+  reorder,
 }) {
   const { ref, url, failed } = useAssetThumb(asset.id, token, asset.previewUrl);
   const [renaming, setRenaming] = useState(false);
   const [draftName, setDraftName] = useState(asset.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const confirmTimer = useRef(null);
-  const pending = asset.status === 'uploading';
+  const pending = ['queued', 'uploading'].includes(asset.status);
   const errored = asset.status === 'error';
 
   useEffect(() => () => clearTimeout(confirmTimer.current), []);
@@ -103,11 +90,27 @@ function AssetTile({
     else setDraftName(asset.name);
   }
 
+  const movable = !pending && !errored && !renaming;
+  const otherCategory = otherAssetCategory(assetCategory(asset));
+  const otherLabel = assetCategoryLabel(otherCategory);
+
   return (
     <li
-      className={`asset-tile ${pending ? 'pending' : ''} ${errored ? 'error' : ''}`}
-      draggable={!pending && !errored && !renaming}
-      onDragStart={(event) => writeDraggedAsset(event.dataTransfer, asset)}
+      className={[
+        'asset-tile',
+        pending ? 'pending' : '',
+        errored ? 'error' : '',
+        reorder.dragging ? 'reordering' : '',
+        reorder.dropSide ? `drop-${reorder.dropSide}` : '',
+      ].filter(Boolean).join(' ')}
+      data-asset-id={asset.id}
+      draggable={movable}
+      onDragStart={(event) => reorder.onDragStart(event, asset)}
+      onDragOver={(event) => reorder.onDragOver(event, asset)}
+      onDrop={reorder.onDrop}
+      onDragEnd={reorder.onDragEnd}
+      onTouchStart={movable ? (event) => reorder.onTouchStart(event, asset) : undefined}
+      onContextMenu={reorder.onContextMenu}
       title={errored ? formatUserError(asset.error) : asset.name}
     >
       <button
@@ -116,9 +119,11 @@ function AssetTile({
         ref={ref}
         disabled={pending || errored}
         onClick={() => onPreview(asset.id)}
+        onKeyDown={movable ? (event) => reorder.onKeyDown(event, asset) : undefined}
         aria-label={`查看 ${asset.name} 全图`}
         aria-haspopup="dialog"
-        title="点击查看全图"
+        aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
+        title="点击查看全图；拖动调整顺序"
       >
         {url && !failed ? <img src={url} alt="" draggable={false} /> : <Images size={18} aria-hidden="true" />}
         {pending ? <span className="asset-tile-overlay"><Loader2 className="spin" size={16} /></span> : null}
@@ -146,6 +151,14 @@ function AssetTile({
           </button>
           <button
             type="button"
+            onClick={() => onMoveCategory(asset, otherCategory)}
+            title={`移到「${otherLabel}」`}
+            aria-label={`将 ${asset.name} 移到「${otherLabel}」`}
+          >
+            <ArrowRightLeft size={13} />
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setDraftName(asset.name);
               setRenaming(true);
@@ -167,7 +180,10 @@ function AssetTile({
         </div>
       ) : null}
 
-      {errored ? (
+      {pending ? <small role="status">{asset.status === 'queued' ? '等待上传' : '上传中'}</small> : null}
+      {errored ? <button type="button" className="upload-retry" onClick={() => onRetry(asset)}>重试上传</button> : null}
+      {errored ? <small className="asset-upload-error" role="alert">{formatUserError(asset.error)}</small> : null}
+      {errored || pending ? (
         <button type="button" className="asset-tile-dismiss" onClick={() => onDelete(asset)} aria-label="移除失败的上传">
           <X size={12} />
         </button>
@@ -198,8 +214,8 @@ function AssetTile({
 }
 
 function AssetImagePreview({ asset, token, onClose }) {
-  // The cached URL contains the original upload, not a resized thumbnail.
-  const { ref, url, failed } = useAssetThumb(asset.id, token, asset.previewUrl);
+  // Card thumbnails are reduced; the modal explicitly requests original bytes.
+  const { ref, url, failed } = useAssetThumb(asset.id, token, asset.previewUrl, true);
   const [imageFailed, setImageFailed] = useState(false);
   const titleId = useId();
 
@@ -250,6 +266,35 @@ function AssetImagePreview({ asset, token, onClose }) {
 }
 
 let uploadSequence = 0;
+
+const CATEGORY_STORAGE_KEY = 'dreamina_asset_library_category';
+
+function readStoredCategory() {
+  try {
+    const value = window.localStorage.getItem(CATEGORY_STORAGE_KEY);
+    return ASSET_CATEGORIES.some((item) => item.value === value) ? value : DEFAULT_ASSET_CATEGORY;
+  } catch {
+    return DEFAULT_ASSET_CATEGORY;
+  }
+}
+
+function sameTarget(a, b) {
+  return a?.kind === b?.kind && a?.overId === b?.overId && a?.after === b?.after && a?.tab === b?.tab;
+}
+
+/** Drop target under a point: a category tab, a tile (with side), or the end of the list. */
+function targetAtPoint(panel, x, y) {
+  const element = document.elementFromPoint(x, y);
+  if (!element || !panel?.contains(element)) return null;
+  const tab = element.closest('[data-asset-tab]');
+  if (tab) return { kind: 'tab', tab: tab.dataset.assetTab };
+  const tile = element.closest('[data-asset-id]');
+  if (tile) {
+    const rect = tile.getBoundingClientRect();
+    return { kind: 'tile', overId: tile.dataset.assetId, after: x > rect.left + rect.width / 2 };
+  }
+  return element.closest('.asset-library-body') ? { kind: 'end' } : null;
+}
 
 const WIDTH_STORAGE_KEY = 'dreamina_asset_library_width';
 const DEFAULT_PANEL_WIDTH = 264;
@@ -356,6 +401,7 @@ function PanelResizeHandle({ width, apply, commit, panelRef }) {
 export default function AssetLibraryPanel({
   auth,
   open,
+  revision,
   onClose,
   canUseInComposer,
   composerHint,
@@ -364,6 +410,9 @@ export default function AssetLibraryPanel({
   onAssetDeleted,
 }) {
   const token = auth?.token;
+  const uploads = useUploads(token);
+  const selectionVersion = useRef(0);
+  useEffect(() => () => { selectionVersion.current += 1; }, []);
   const [assets, setAssets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -375,6 +424,22 @@ export default function AssetLibraryPanel({
   const panelRef = useRef(null);
   const panelWidth = usePanelWidth(panelRef);
   const previewUrls = useRef(new Set());
+  const bodyRef = useRef(null);
+  const [category, setCategory] = useState(readStoredCategory);
+  // Asset being reordered and where it would land: { id, target }.
+  const [reorder, setReorder] = useState(null);
+  const [touchGhost, setTouchGhost] = useState(null);
+  const [announcement, setAnnouncement] = useState('');
+  const reorderRef = useRef(null);
+  const touchRef = useRef(null);
+  const springRef = useRef({ tab: '', timer: 0 });
+  const orderQueue = useRef(Promise.resolve());
+  const focusAfterMove = useRef('');
+  // Latest render values for listeners that outlive a render (touch, window).
+  const latest = useRef({});
+  useEffect(() => {
+    latest.current = { assets, category };
+  });
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -383,7 +448,7 @@ export default function AssetLibraryPanel({
     try {
       const list = await apiRequest('/agent/assets', { authToken: token });
       setAssets((current) => [
-        ...current.filter((item) => item.status === 'uploading'),
+        ...current.filter((item) => item.status !== 'ready'),
         ...(Array.isArray(list) ? list : []).map((item) => ({ ...item, status: 'ready' })),
       ]);
     } catch (error) {
@@ -395,7 +460,7 @@ export default function AssetLibraryPanel({
 
   useEffect(() => {
     refresh();
-  }, [refresh]);
+  }, [refresh, revision]);
 
   useEffect(() => () => {
     previewUrls.current.forEach((url) => URL.revokeObjectURL(url));
@@ -409,21 +474,17 @@ export default function AssetLibraryPanel({
   }
 
   async function uploadOne(placeholder) {
-    const formData = new FormData();
-    formData.append('image', placeholder.file, placeholder.name);
     try {
-      const saved = await apiRequest('/agent/assets', {
-        method: 'POST',
-        authToken: token,
-        body: formData,
-        requestPolicy: { ...apiRequestPolicies.uploadAgentReference, requestLabel: `上传「${placeholder.name}」到资产库` },
+      const saved = await uploads.upload({
+        file: placeholder.file, kind: 'image', key: placeholder.uploadKey, library: true, category: placeholder.category,
+        onStatus: (status) => setAssets((current) => current.map((item) => item.id === placeholder.id ? { ...item, status, error: '' } : item)),
       });
       // Seed the cache with the local file so the new tile needs no download.
-      rememberAssetBlob(saved.id, placeholder.file);
+      rememberAssetBlob(saved.id, placeholder.file, token);
       setAssets((current) => current.map((item) => (
-        // Keep the local preview: the tile shows at once and needs no download.
-        item.id === placeholder.id ? { ...saved, previewUrl: placeholder.previewUrl, status: 'ready' } : item
+        item.id === placeholder.id ? { ...saved, previewUrl: '', status: 'ready' } : item
       )));
+      dropPreview(placeholder);
     } catch (error) {
       setAssets((current) => current.map((item) => (
         item.id === placeholder.id ? { ...item, status: 'error', error: error.message } : item
@@ -431,11 +492,21 @@ export default function AssetLibraryPanel({
     }
   }
 
-  function addFiles(fileList) {
+  async function addFiles(fileList) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
-    const images = files.filter(isImageFile);
+    const images = [];
+    const invalid = [];
+    const version = selectionVersion.current;
+    for (const file of files.filter(isAssetImageFile)) {
+      try {
+        const error = await uploads.validate(file, 'image');
+        if (error) invalid.push(error); else images.push(file);
+      } catch (error) { invalid.push(error.message); }
+    }
+    if (version !== selectionVersion.current) return;
     setNotice(images.length < files.length ? `已忽略 ${files.length - images.length} 个文件：资产库只支持 JPG、PNG、WebP 图片。` : '');
+    if (invalid.length) setNotice(invalid.join('；'));
     const placeholders = images.map((file) => {
       uploadSequence += 1;
       const previewUrl = URL.createObjectURL(file);
@@ -446,13 +517,15 @@ export default function AssetLibraryPanel({
         size: file.size,
         file,
         previewUrl,
-        status: 'uploading',
+        // New images go into the category shown when they were added.
+        category,
+        status: 'queued',
+        uploadKey: createUploadKey(),
       };
     });
     if (!placeholders.length) return;
     setAssets((current) => [...placeholders, ...current]);
-    // One at a time keeps the per-user quota checks accurate.
-    placeholders.reduce((chain, item) => chain.then(() => uploadOne(item)), Promise.resolve());
+    placeholders.forEach(uploadOne);
   }
 
   async function renameAsset(asset, name) {
@@ -472,6 +545,7 @@ export default function AssetLibraryPanel({
 
   async function deleteAsset(asset) {
     if (asset.status !== 'ready') {
+      uploads.cancel(asset.uploadKey);
       dropPreview(asset);
       setAssets((current) => current.filter((item) => item.id !== asset.id));
       return;
@@ -488,10 +562,284 @@ export default function AssetLibraryPanel({
     }
   }
 
+  function selectCategory(next) {
+    setCategory(next);
+    try {
+      window.localStorage.setItem(CATEGORY_STORAGE_KEY, next);
+    } catch {
+      // Storage may be unavailable; the tab still switches for this visit.
+    }
+  }
+
+  /** Show `next` right away and save the new order of `target` on the server. */
+  function saveOrder(next, previous, target) {
+    if (next === previous) return;
+    setAssets(next);
+    const ids = categoryAssetIds(next, target);
+    // One request at a time, so a slow earlier save cannot overwrite a later one.
+    orderQueue.current = orderQueue.current
+      .then(() => apiRequest('/agent/assets/order', {
+        method: 'PUT',
+        authToken: token,
+        body: JSON.stringify({ category: target, ids }),
+      }))
+      .catch((error) => {
+        setNotice(`顺序保存失败：${formatUserError(error.message)}`);
+        refresh();
+      });
+  }
+
+  async function moveToCategory(asset, target) {
+    const current = latest.current.assets;
+    const first = current.find((item) => item.id !== asset.id && assetCategory(item) === target);
+    // The server puts a moved asset at the top of its new category too.
+    setAssets(moveAsset(current, asset.id, target, first?.id || ''));
+    setAnnouncement(`已将 ${asset.name} 移到「${assetCategoryLabel(target)}」`);
+    try {
+      await apiRequest(`/agent/assets/${encodeURIComponent(asset.id)}`, {
+        method: 'PATCH',
+        authToken: token,
+        body: JSON.stringify({ category: target }),
+      });
+    } catch (error) {
+      setNotice(`移动失败：${formatUserError(error.message)}`);
+      refresh();
+    }
+  }
+
+  /** Apply a drop: onto a tab (top of that category), a tile, or the list end. */
+  function dropAsset(id, target) {
+    const current = latest.current.assets;
+    if (!target || !current.some((item) => item.id === id)) return;
+    if (target.kind === 'tab') {
+      const dragged = current.find((item) => item.id === id);
+      if (assetCategory(dragged) === target.tab) return;
+      moveToCategory(dragged, target.tab);
+      return;
+    }
+    let destination = latest.current.category;
+    let beforeId = '';
+    if (target.kind === 'tile') {
+      const over = current.find((item) => item.id === target.overId);
+      if (!over) return;
+      destination = assetCategory(over);
+      const list = current.filter((item) => assetCategory(item) === destination);
+      const index = list.findIndex((item) => item.id === target.overId);
+      beforeId = target.after ? list[index + 1]?.id || '' : target.overId;
+    }
+    saveOrder(moveAsset(current, id, destination, beforeId), current, destination);
+  }
+
+  function cancelSpring() {
+    clearTimeout(springRef.current.timer);
+    springRef.current = { tab: '', timer: 0 };
+  }
+
+  function updateTarget(target) {
+    const active = reorderRef.current;
+    if (!active) return;
+    const tab = target?.kind === 'tab' && target.tab !== latest.current.category ? target.tab : '';
+    if (tab !== springRef.current.tab) {
+      cancelSpring();
+      if (tab) springRef.current = { tab, timer: setTimeout(() => selectCategory(tab), TAB_SPRING_MS) };
+    }
+    if (sameTarget(active.target, target)) return;
+    reorderRef.current = { ...active, target };
+    setReorder(reorderRef.current);
+  }
+
+  function beginReorder(id) {
+    reorderRef.current = { id, target: null };
+    setReorder(reorderRef.current);
+  }
+
+  function endReorder() {
+    cancelSpring();
+    reorderRef.current = null;
+    setReorder(null);
+    setTouchGhost(null);
+  }
+
+  function finishReorder() {
+    const active = reorderRef.current;
+    endReorder();
+    if (active) dropAsset(active.id, active.target);
+  }
+
+  // ----- mouse / pen: native drag, which also drops into the composer -----
+
+  function handleDragStart(event, asset) {
+    if (touchRef.current) {
+      // A finger drag is handled below; stop the browser's own drag.
+      event.preventDefault();
+      return;
+    }
+    writeDraggedAsset(event.dataTransfer, asset);
+    event.dataTransfer.effectAllowed = 'copyMove';
+    // Dim the tile after the browser has taken its drag image.
+    requestAnimationFrame(() => beginReorder(asset.id));
+    const reset = () => {
+      window.removeEventListener('dragend', reset, true);
+      window.removeEventListener('drop', reset);
+      endReorder();
+    };
+    window.addEventListener('dragend', reset, true);
+    window.addEventListener('drop', reset);
+  }
+
+  function handleDragOver(event, overAsset) {
+    if (!reorderRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'move';
+    if (overAsset) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      updateTarget({ kind: 'tile', overId: overAsset.id, after: event.clientX > rect.left + rect.width / 2 });
+    } else {
+      updateTarget(targetAtPoint(panelRef.current, event.clientX, event.clientY));
+    }
+  }
+
+  function handleDrop(event) {
+    if (!reorderRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    finishReorder();
+  }
+
+  // ----- touch: long-press, then drag; the page does not scroll meanwhile -----
+
+  function handleTouchStart(event, asset) {
+    if (event.touches.length !== 1 || touchRef.current || event.target.closest(NOT_DRAGGABLE_SELECTOR)) return;
+    const tile = event.currentTarget;
+    const start = event.touches[0];
+    const session = { x: start.clientX, y: start.clientY, active: false, timer: 0, frame: 0 };
+    const stop = () => {
+      clearTimeout(session.timer);
+      cancelAnimationFrame(session.frame);
+      document.removeEventListener('touchmove', onMove);
+      document.removeEventListener('touchend', onEnd);
+      document.removeEventListener('touchcancel', onCancel);
+      touchRef.current = null;
+    };
+    const track = () => {
+      setTouchGhost((ghost) => ghost && { ...ghost, x: session.x, y: session.y });
+      updateTarget(targetAtPoint(panelRef.current, session.x, session.y));
+    };
+    const autoscroll = () => {
+      const body = bodyRef.current;
+      if (body) {
+        const rect = body.getBoundingClientRect();
+        const step = session.y < rect.top + AUTOSCROLL_EDGE_PX ? -8 : session.y > rect.bottom - AUTOSCROLL_EDGE_PX ? 8 : 0;
+        if (step && session.y > rect.top - AUTOSCROLL_EDGE_PX && session.y < rect.bottom + AUTOSCROLL_EDGE_PX) {
+          body.scrollTop += step;
+          track();
+        }
+      }
+      session.frame = requestAnimationFrame(autoscroll);
+    };
+    function onMove(moveEvent) {
+      const touch = moveEvent.touches[0];
+      if (!touch) return;
+      if (!session.active) {
+        // Moved before the hold finished: this is a scroll, not a drag.
+        if (Math.hypot(touch.clientX - session.x, touch.clientY - session.y) > TOUCH_SLOP_PX) stop();
+        return;
+      }
+      moveEvent.preventDefault();
+      session.x = touch.clientX;
+      session.y = touch.clientY;
+      track();
+    }
+    function onEnd(endEvent) {
+      const wasActive = session.active;
+      stop();
+      if (!wasActive) return;
+      // No click (preview) after a drag.
+      endEvent.preventDefault();
+      finishReorder();
+    }
+    function onCancel() {
+      const wasActive = session.active;
+      stop();
+      if (wasActive) endReorder();
+    }
+    session.timer = setTimeout(() => {
+      session.active = true;
+      navigator.vibrate?.(12);
+      const rect = tile.getBoundingClientRect();
+      setTouchGhost({
+        x: session.x, y: session.y, name: asset.name,
+        url: tile.querySelector('img')?.getAttribute('src') || '',
+        size: Math.min(rect.width, 112),
+      });
+      beginReorder(asset.id);
+      session.frame = requestAnimationFrame(autoscroll);
+    }, TOUCH_HOLD_MS);
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onEnd, { passive: false });
+    document.addEventListener('touchcancel', onCancel);
+    touchRef.current = session;
+  }
+
+  // ----- keyboard: Alt+Arrow moves the focused asset one place -----
+
+  function handleTileKeyDown(event, asset) {
+    if (!event.altKey || event.ctrlKey || event.metaKey) return;
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const current = latest.current.assets;
+    const own = assetCategory(asset);
+    const list = current.filter((item) => assetCategory(item) === own);
+    const index = list.findIndex((item) => item.id === asset.id);
+    if (index < 0 || (step < 0 && index === 0) || (step > 0 && index === list.length - 1)) return;
+    const beforeId = step < 0 ? list[index - 1].id : list[index + 2]?.id || '';
+    focusAfterMove.current = asset.id;
+    saveOrder(moveAsset(current, asset.id, own, beforeId), current, own);
+    setAnnouncement(`${asset.name} 已移到第 ${index + 1 + step} 位`);
+  }
+
+  useEffect(() => {
+    const id = focusAfterMove.current;
+    if (!id) return;
+    focusAfterMove.current = '';
+    panelRef.current?.querySelector(`[data-asset-id="${CSS.escape(id)}"] .asset-tile-thumb`)?.focus();
+  }, [assets]);
+
+  // A drag still running when the panel goes away must not leave timers behind.
+  useEffect(() => () => {
+    clearTimeout(springRef.current.timer);
+  }, []);
+
+  function tileReorderProps(asset) {
+    return {
+      dragging: reorder?.id === asset.id,
+      dropSide: reorder && reorder.id !== asset.id && reorder.target?.kind === 'tile' && reorder.target.overId === asset.id
+        ? (reorder.target.after ? 'after' : 'before')
+        : '',
+      onDragStart: handleDragStart,
+      onDragOver: handleDragOver,
+      onDrop: handleDrop,
+      onDragEnd: endReorder,
+      onTouchStart: handleTouchStart,
+      onKeyDown: handleTileKeyDown,
+      onContextMenu: (event) => {
+        // Long-press opens the image menu on phones; it would end the drag.
+        if (touchRef.current || reorderRef.current) event.preventDefault();
+      },
+    };
+  }
+
+  const categoryLabel = assetCategoryLabel(category);
+  const categoryCounts = Object.fromEntries(ASSET_CATEGORIES.map(({ value }) => [
+    value, assets.filter((item) => assetCategory(item) === value).length,
+  ]));
+  const categoryAssets = assets.filter((item) => assetCategory(item) === category);
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const visibleAssets = normalizedQuery
-    ? assets.filter((item) => item.name.toLocaleLowerCase().includes(normalizedQuery))
-    : assets;
+    ? categoryAssets.filter((item) => item.name.toLocaleLowerCase().includes(normalizedQuery))
+    : categoryAssets;
   const readyCount = assets.filter((item) => item.status === 'ready').length;
   const totalBytes = assets.reduce((sum, item) => sum + (item.status === 'ready' ? Number(item.size) || 0 : 0), 0);
   const previewAsset = assets.find((item) => item.id === previewAssetId);
@@ -527,7 +875,7 @@ export default function AssetLibraryPanel({
           <small>{readyCount ? `${readyCount} 张图片 · ${formatAssetSize(totalBytes)}` : '保存常用图片素材'}</small>
         </span>
         <span className="asset-library-actions">
-          <button type="button" className="asset-icon-button" onClick={() => fileInputRef.current?.click()} title="添加图片" aria-label="添加图片">
+          <button type="button" className="asset-icon-button" onClick={() => fileInputRef.current?.click()} title={`添加图片到「${categoryLabel}」`} aria-label={`添加图片到「${categoryLabel}」`}>
             <Plus size={16} />
           </button>
           <button type="button" className="asset-icon-button" onClick={() => { setPreviewAssetId(null); onClose(); }} title="收起资产库" aria-label="收起资产库">
@@ -537,7 +885,7 @@ export default function AssetLibraryPanel({
         <input
           ref={fileInputRef}
           type="file"
-          accept={ASSET_ACCEPT}
+          accept={ASSET_IMAGE_ACCEPT}
           multiple
           hidden
           onChange={(event) => {
@@ -547,13 +895,59 @@ export default function AssetLibraryPanel({
         />
       </header>
 
-      {assets.length > 0 ? (
+      <div className="asset-library-tabs" role="tablist" aria-label="资产分类">
+        {ASSET_CATEGORIES.map(({ value, label }) => {
+          const Icon = CATEGORY_ICONS[value];
+          const selected = value === category;
+          const dropTarget = reorder?.target?.kind === 'tab' && reorder.target.tab === value;
+          return (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              id={`asset-tab-${value}`}
+              aria-selected={selected}
+              aria-controls="asset-library-tabpanel"
+              tabIndex={selected ? 0 : -1}
+              className={`asset-library-tab ${selected ? 'active' : ''} ${dropTarget ? 'drop-target' : ''}`}
+              data-asset-tab={value}
+              title={reorder ? `拖到这里移到「${label}」，停留可打开` : undefined}
+              onClick={() => selectCategory(value)}
+              onKeyDown={(event) => {
+                const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+                if (!step) return;
+                event.preventDefault();
+                const index = ASSET_CATEGORIES.findIndex((item) => item.value === value);
+                const next = ASSET_CATEGORIES[(index + step + ASSET_CATEGORIES.length) % ASSET_CATEGORIES.length].value;
+                selectCategory(next);
+                event.currentTarget.parentElement?.querySelector(`[data-asset-tab="${next}"]`)?.focus();
+              }}
+              onDragOver={(event) => {
+                if (!reorderRef.current) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'move';
+                updateTarget({ kind: 'tab', tab: value });
+              }}
+              onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) updateTarget(null);
+              }}
+              onDrop={handleDrop}
+            >
+              <Icon size={14} aria-hidden="true" />
+              <span>{label}</span>
+              <small>{categoryCounts[value]}</small>
+            </button>
+          );
+        })}
+      </div>
+
+      {categoryAssets.length > 0 ? (
         <label className="asset-library-search">
           <Search size={13} aria-hidden="true" />
           <input
             type="search"
-            placeholder="搜索素材名称"
-            aria-label="搜索素材名称"
+            placeholder={`搜索${categoryLabel}名称`}
+            aria-label={`搜索${categoryLabel}名称`}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -567,7 +961,15 @@ export default function AssetLibraryPanel({
         </p>
       ) : null}
 
-      <div className="asset-library-body">
+      <div
+        className="asset-library-body"
+        ref={bodyRef}
+        id="asset-library-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`asset-tab-${category}`}
+        onDragOver={(event) => handleDragOver(event, null)}
+        onDrop={handleDrop}
+      >
         {loading && assets.length === 0 ? (
           <p className="asset-library-state"><Loader2 className="spin" size={16} /> 正在读取资产库…</p>
         ) : loadError && assets.length === 0 ? (
@@ -576,11 +978,15 @@ export default function AssetLibraryPanel({
             <span>{formatUserError(loadError)}</span>
             <button type="button" onClick={refresh}>重试</button>
           </div>
-        ) : assets.length === 0 ? (
-          <button type="button" className="asset-library-empty" onClick={() => fileInputRef.current?.click()}>
+        ) : categoryAssets.length === 0 ? (
+          <button
+            type="button"
+            className={`asset-library-empty ${reorder?.target?.kind === 'end' ? 'drop-target' : ''}`}
+            onClick={() => fileInputRef.current?.click()}
+          >
             <Upload size={20} />
-            <strong>拖入或点击上传图片</strong>
-            <small>支持 JPG、PNG、WebP，单张 10MB 以内。保存后可在创作台和 AI 导演中反复引用。</small>
+            <strong>{reorder ? `松开移到「${categoryLabel}」` : `拖入或点击上传${categoryLabel}图片`}</strong>
+            <small>支持 JPG、PNG、WebP，{uploads.policy ? '单张最多 ' + uploads.policy.maxFileBytes.image / 1048576 + ' MiB' : '大小限制以服务器配置为准'}。保存后可在创作台和 AI 导演中反复引用。</small>
           </button>
         ) : visibleAssets.length === 0 ? (
           <p className="asset-library-state">没有名称包含「{query.trim()}」的素材</p>
@@ -598,6 +1004,9 @@ export default function AssetLibraryPanel({
                 onSendToAgent={onSendToAgent}
                 onRename={renameAsset}
                 onDelete={deleteAsset}
+                onRetry={uploadOne}
+                onMoveCategory={moveToCategory}
+                reorder={tileReorderProps(asset)}
               />
             ))}
           </ul>
@@ -605,14 +1014,25 @@ export default function AssetLibraryPanel({
       </div>
 
       {assets.length > 0 ? (
-        <p className="asset-library-footer">点击图片查看全图；使用图片上的按钮，或拖到创作台 / AI 导演输入框添加参考</p>
+        <p className="asset-library-footer">点击图片查看全图；拖动图片调整顺序，拖到另一分类标签可移入；也可拖到创作台 / AI 导演输入框添加参考</p>
       ) : null}
 
       {dragging ? (
         <div className="asset-library-dropzone" aria-hidden="true">
           <Upload size={22} />
-          <span>松开即可添加到资产库</span>
+          <span>松开即可添加到「{categoryLabel}」</span>
         </div>
+      ) : null}
+      <p className="sr-only" aria-live="polite">{announcement}</p>
+      {touchGhost ? createPortal(
+        <div
+          className="asset-drag-ghost"
+          aria-hidden="true"
+          style={{ left: touchGhost.x, top: touchGhost.y, width: touchGhost.size, height: touchGhost.size }}
+        >
+          {touchGhost.url ? <img src={touchGhost.url} alt="" draggable={false} /> : <Images size={18} />}
+        </div>,
+        document.body,
       ) : null}
       <PanelResizeHandle panelRef={panelRef} {...panelWidth} />
       {open && previewAsset ? (

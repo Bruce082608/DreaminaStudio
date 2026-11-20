@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, BellRing, Check, Coins, CreditCard, Gauge, Image, Loader2, Plus, Save, Send, Video, X } from 'lucide-react';
+import { AlertTriangle, BellRing, Check, Clapperboard, Coins, CreditCard, Gauge, Image, Loader2, Package, Plus, Save, Send, Video, X } from 'lucide-react';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
-import { modelDisplayName, videoModelDisplayNames } from '../config/creation';
+import { arkEstimatedCostYuan, calculateArkCreditCost, calculateMinimaxCreditCost, minimaxEstimatedCostFen, modelDisplayName, novelFinalizeModel, novelUpscaleModel, perVideoPricingDefaults, videoModelDisplayNames, videoUpscaleModeLabels } from '../config/creation';
 import '../styles/admin-billing.css';
+import AdminRechargePricing from './AdminRechargePricing';
+import AdminSubTabs, { AdminTabPanel } from './AdminSubTabs';
 
 const transactionLabels = {
   admin_grant: '管理员自助加分',
@@ -13,6 +15,39 @@ const requestLabels = {
   approved: '已通过',
   pending: '待审核',
   rejected: '已拒绝',
+};
+
+const MINIMAX_MODELS = ['minimax_h3', 'minimax_h3_highspeed', 'minimax_h3_lite', 'minimax_h3_max'];
+const MINIMAX_PREVIEW_SPECS = [
+  ['minimax_h3_lite', '480p'],
+  ['minimax_h3_highspeed', '768p'],
+  ['minimax_h3_max', '768p'],
+  ['minimax_h3', '768p'],
+  ['minimax_h3', '2k'],
+];
+const ARK_MODELS = ['ark_seedance2.0', 'ark_seedance2.0_fast', 'ark_seedance2.0_mini'];
+const LOCAL_MODEL = 'local_wan2.2';
+const ARK_PREVIEW_SPECS = [
+  ['ark_seedance2.0_mini', '480p'],
+  ['ark_seedance2.0_mini', '720p'],
+  ['ark_seedance2.0_fast', '720p'],
+  ['ark_seedance2.0', '720p'],
+  ['ark_seedance2.0', '1080p'],
+  ['ark_seedance2.0', '4k'],
+];
+
+// 即梦短剧 CLI 官方报价（即梦积分 / 5 秒，2026-11-14 用 credit estimate 实测），
+// 仅作为定价参考展示；实际成本以服务日志里每条任务的「实扣」和账号的积分余额为准。
+const NOVEL_OFFICIAL_CREDITS = {
+  'novel_seedance2.5': { '480p': 60, '720p': 100, '1080p': 320, '4k': 495 },
+  'novel_seedance2.5_flash': { '480p': 45, '720p': 95 },
+  'novel_seedance2.5_draft': { '480p': 45 },
+  'novel_seedance2.5_final': { '1080p': 320 },
+  'novel_seedance2.0_vip': { '480p': 40, '720p': 70, '1080p': 165, '4k': 400 },
+  'novel_seedance2.0fast_vip': { '480p': 15, '720p': 30 },
+  'novel_seedance2.0mini': { '480p': 25, '720p': 30 },
+  'novel_wan3.0': { '480p': 35, '720p': 70, '1080p': 165 },
+  'novel_happyhorse1.1': { '720p': 70, '1080p': 90 },
 };
 
 function ModelListingSwitch({ model, label, availability, action, onToggle }) {
@@ -40,7 +75,10 @@ function ModelListingSwitch({ model, label, availability, action, onToggle }) {
 
 export default function AdminBillingPanel({
   actionKey,
+  authToken,
   billing,
+  canSelfGrant = false,
+  currentUserId = '',
   error,
   message,
   notificationAction,
@@ -51,6 +89,7 @@ export default function AdminBillingPanel({
   onGrant,
   onSaveNotificationConfig,
   onSavePricing,
+  onRechargePackageSaved,
   onTestNotificationConfig,
   pricing,
   pricingAction,
@@ -74,6 +113,7 @@ export default function AdminBillingPanel({
     qqBotGroupOpenId: notificationConfig?.qqBotGroupOpenId || '',
   }));
   const [pricingForm, setPricingForm] = useState(pricing);
+  const [section, setSection] = useState('billing-recharge');
   const billingTransactions = useMemo(
     () => transactions.filter((item) => ['admin_grant', 'recharge'].includes(item.type)),
     [transactions],
@@ -114,6 +154,11 @@ export default function AdminBillingPanel({
     return Number.isInteger(numeric) ? numeric : value;
   }
 
+  function parseDecimal(value) {
+    const numeric = Number(value);
+    return value !== '' && Number.isFinite(numeric) ? numeric : value;
+  }
+
   function updatePricingMap(group, key, value) {
     setPricingForm((current) => ({
       ...current,
@@ -131,6 +176,16 @@ export default function AdminBillingPanel({
     }));
   }
 
+  function updateNestedPricing(group, key, field, value) {
+    setPricingForm((current) => ({
+      ...current,
+      [group]: {
+        ...current[group],
+        [key]: { ...current[group][key], [field]: parsePrice(value) },
+      },
+    }));
+  }
+
   async function handlePricingSubmit(event) {
     event.preventDefault();
     if (!pricingForm) return;
@@ -140,52 +195,56 @@ export default function AdminBillingPanel({
   const modelEntries = Object.entries(availability?.enabled || {});
   const listedCount = modelEntries.filter(([, enabled]) => enabled).length;
   const pricesChanged = JSON.stringify(pricingForm) !== JSON.stringify(pricing);
+  const pendingCount = rechargeRequests.filter((item) => item.status === 'pending').length;
+  const billingTabs = [
+    { id: 'billing-recharge', label: '充值审核', icon: Coins, badge: pendingCount || null },
+    { id: 'billing-packages', label: '充值套餐', icon: Package },
+    { id: 'billing-models', label: '模型定价', icon: Gauge, badge: pricesChanged ? '未保存' : null },
+    { id: 'billing-notify', label: '充值通知', icon: BellRing },
+  ];
   function listingSwitch(model, label) {
     return <ModelListingSwitch model={model} label={label} availability={availability} action={modelAction} onToggle={onModelToggle} />;
   }
 
   return (
-    <section className="admin-panel billing-admin-panel">
-      <div className="section-heading">
-        <span>
-          <CreditCard size={18} />
-          积分与充值
-        </span>
-        <small>充值审核、资金流水与管理员自助额度</small>
-      </div>
+    <section className="billing-admin-panel admin-page-stack">
+      <AdminSubTabs label="积分与充值分区" tabs={billingTabs} active={section} onChange={setSection} />
 
+      <AdminTabPanel id="billing-recharge" active={section}>
       <div className="admin-credit-summary">
         <div>
           <span>我的可用积分</span>
           <strong>{formatNumber(billing?.balance ?? 0, '0')}</strong>
-          <small>管理员加分不会计入充值收入</small>
+          <small>{canSelfGrant ? '管理员加分不会计入充值收入' : '仅超级管理员可给自己增加积分'}</small>
         </div>
-        <form onSubmit={handleGrant}>
-          <label>
-            <span>增加积分</span>
-            <input
-              type="number"
-              min="1"
-              max="1000000"
-              step="1"
-              value={amount}
-              onChange={(event) => setAmount(event.target.value)}
-            />
-          </label>
-          <label>
-            <span>操作原因</span>
-            <input
-              type="text"
-              maxLength="200"
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-            />
-          </label>
-          <button className="primary-button" type="submit" disabled={actionKey === 'self-grant'}>
-            {actionKey === 'self-grant' ? <Loader2 className="spin" size={17} /> : <Plus size={17} />}
-            给自己增加积分
-          </button>
-        </form>
+        {canSelfGrant ? (
+          <form onSubmit={handleGrant}>
+            <label>
+              <span>增加积分</span>
+              <input
+                type="number"
+                min="1"
+                max="1000000"
+                step="1"
+                value={amount}
+                onChange={(event) => setAmount(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>操作原因</span>
+              <input
+                type="text"
+                maxLength="200"
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+              />
+            </label>
+            <button className="primary-button" type="submit" disabled={actionKey === 'self-grant'}>
+              {actionKey === 'self-grant' ? <Loader2 className="spin" size={17} /> : <Plus size={17} />}
+              给自己增加积分
+            </button>
+          </form>
+        ) : null}
       </div>
 
       {formError || error ? (
@@ -201,6 +260,94 @@ export default function AdminBillingPanel({
         </div>
       ) : null}
 
+      <div className="admin-billing-grid">
+        <section>
+          <div className="admin-billing-subhead">
+            <div>
+              <span>充值申请</span>
+              <strong>{rechargeRequests.length} 条记录</strong>
+            </div>
+            <Coins size={18} />
+          </div>
+          <div className="admin-recharge-list">
+            {rechargeRequests.length === 0 ? (
+              <p>暂无充值申请。</p>
+            ) : (
+              rechargeRequests.map((requestItem) => (
+                <article key={requestItem.id}>
+                  <div>
+                    <strong>{requestItem.userEmail}</strong>
+                    <span>{requestItem.packageLabel} / {requestItem.credits} 积分 / {formatCny(requestItem.priceCny)}</span>
+                    <small>{formatDate(requestItem.createdAt)}</small>
+                  </div>
+                  <div>
+                    <span className={`status-pill ${requestItem.status === 'approved' ? 'done' : requestItem.status === 'rejected' ? 'failed' : 'queued'}`}>
+                      {requestLabels[requestItem.status] || requestItem.status}
+                    </span>
+                    {requestItem.status === 'pending' ? (
+                      <div className="admin-recharge-actions">
+                        <button
+                          type="button"
+                          title={!canSelfGrant && currentUserId && requestItem.userId === currentUserId ? '只有超级管理员才能通过自己的充值申请' : '通过充值申请'}
+                          disabled={Boolean(actionKey) || Boolean(!canSelfGrant && currentUserId && requestItem.userId === currentUserId)}
+                          onClick={() => onDecision(requestItem.id, true)}
+                        >
+                          {actionKey === requestItem.id ? <Loader2 className="spin" size={15} /> : <Check size={15} />}
+                        </button>
+                        <button
+                          className="reject"
+                          type="button"
+                          title="拒绝充值申请"
+                          disabled={Boolean(actionKey)}
+                          onClick={() => onDecision(requestItem.id, false)}
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </article>
+              ))
+            )}
+          </div>
+        </section>
+
+        <section>
+          <div className="admin-billing-subhead">
+            <div>
+              <span>充值与加分流水</span>
+              <strong>{billingTransactions.length} 条记录</strong>
+            </div>
+            <CreditCard size={18} />
+          </div>
+          <div className="admin-credit-transaction-list">
+            {billingTransactions.length === 0 ? (
+              <p>暂无充值或管理员加分流水。</p>
+            ) : (
+              billingTransactions.map((transaction) => (
+                <article key={transaction.id}>
+                  <div>
+                    <strong>{transaction.userEmail}</strong>
+                    <span>{transactionLabels[transaction.type] || transaction.type}</span>
+                    <small>{transaction.description} / {formatDate(transaction.createdAt)}</small>
+                  </div>
+                  <div>
+                    <strong>+{formatNumber(transaction.amount)}</strong>
+                    <small>余额 {formatNumber(transaction.balanceAfter)}</small>
+                  </div>
+                </article>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+      </AdminTabPanel>
+
+      <AdminTabPanel id="billing-packages" active={section}>
+        <AdminRechargePricing packages={billing?.packages} token={authToken} onSaved={onRechargePackageSaved} />
+      </AdminTabPanel>
+
+      <AdminTabPanel id="billing-models" active={section}>
       <section className="admin-pricing-config">
         <div className="admin-billing-subhead">
           <div>
@@ -231,6 +378,142 @@ export default function AdminBillingPanel({
                 ))}
               </div>
             </div>
+
+            <div className="admin-pricing-group">
+              <div className="admin-pricing-group-title"><Coins size={17} /><strong>按条计价通道</strong><span>MiniMax H3 与方舟 Seedance 2.0 按官方成本报价 · 本地 Wan2.2 固定价</span></div>
+              <div className="admin-video-model-grid">
+                {MINIMAX_MODELS.map((model) => (
+                  <article className={`admin-video-model-card ${availability?.enabled?.[model] === false ? 'is-unlisted' : ''}`} key={model}>
+                    <div className="admin-model-card-heading"><strong>{videoModelDisplayNames[model]}</strong>{listingSwitch(model, videoModelDisplayNames[model])}</div>
+                    <small className="admin-per-video-hint">5 秒成本 ¥{(minimaxEstimatedCostFen(model, '768p', 5) / 100).toFixed(2)}（768P）</small>
+                  </article>
+                ))}
+                {ARK_MODELS.map((model) => (
+                  <article className={`admin-video-model-card ${availability?.enabled?.[model] === false ? 'is-unlisted' : ''}`} key={model}>
+                    <div className="admin-model-card-heading"><strong>{videoModelDisplayNames[model]}</strong>{listingSwitch(model, videoModelDisplayNames[model])}</div>
+                    <small className="admin-per-video-hint">5 秒 720p 成本 ¥{arkEstimatedCostYuan(model, '720p', '16:9', 5).toFixed(2)}</small>
+                  </article>
+                ))}
+                <article className={`admin-video-model-card ${availability?.enabled?.[LOCAL_MODEL] === false ? 'is-unlisted' : ''}`}>
+                  <div className="admin-model-card-heading"><strong>{videoModelDisplayNames[LOCAL_MODEL]}</strong>{listingSwitch(LOCAL_MODEL, videoModelDisplayNames[LOCAL_MODEL])}</div>
+                  <label className="admin-model-price-field">
+                    <span>每条积分（仅管理员）</span>
+                    <div><input aria-label="本地 Wan2.2 每条积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, localVideoPerVideo: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.localVideoPerVideo ?? perVideoPricingDefaults.localVideoPerVideo} /><small>/ 条</small></div>
+                  </label>
+                </article>
+              </div>
+              <div className="admin-pricing-fields admin-per-video-fields">
+                <label>
+                  <span>MiniMax 定价倍率 · 积分 / 每 1 元成本</span>
+                  <input aria-label="MiniMax 定价倍率" min="1" max="1000" onChange={(event) => setPricingForm((current) => ({ ...current, minimaxCreditsPerYuan: parseDecimal(event.target.value) }))} required step="0.01" type="number" value={pricingForm.minimaxCreditsPerYuan ?? perVideoPricingDefaults.minimaxCreditsPerYuan} />
+                </label>
+                <label>
+                  <span>MiniMax 每条最低积分</span>
+                  <input aria-label="MiniMax 每条最低积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, minimaxMinimumCredits: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.minimaxMinimumCredits ?? perVideoPricingDefaults.minimaxMinimumCredits} />
+                </label>
+                <label>
+                  <span>方舟定价倍率 · 积分 / 每 1 元成本</span>
+                  <input aria-label="方舟定价倍率" min="1" max="1000" onChange={(event) => setPricingForm((current) => ({ ...current, arkCreditsPerYuan: parseDecimal(event.target.value) }))} required step="0.01" type="number" value={pricingForm.arkCreditsPerYuan ?? perVideoPricingDefaults.arkCreditsPerYuan} />
+                </label>
+                <label>
+                  <span>方舟每条最低积分</span>
+                  <input aria-label="方舟每条最低积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, arkMinimumCredits: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.arkMinimumCredits ?? perVideoPricingDefaults.arkMinimumCredits} />
+                </label>
+                <label>
+                  <span>积分折合人民币（仅展示）</span>
+                  <input aria-label="积分折合人民币" min="0.001" max="100" onChange={(event) => setPricingForm((current) => ({ ...current, creditYuanHint: parseDecimal(event.target.value) }))} required step="0.001" type="number" value={pricingForm.creditYuanHint ?? perVideoPricingDefaults.creditYuanHint} />
+                </label>
+              </div>
+              <div className="admin-per-video-preview" aria-label="按条报价预览">
+                <div className="admin-per-video-preview-head"><span>规格（5 秒，无参考视频）</span><span>官方成本</span><span>用户报价</span><span>毛利率</span></div>
+                {MINIMAX_PREVIEW_SPECS.map(([model, resolution]) => {
+                  const cost = minimaxEstimatedCostFen(model, resolution, 5) / 100;
+                  const credits = calculateMinimaxCreditCost(model, resolution, 5, 0, 0, pricingForm);
+                  const revenue = credits * Number(pricingForm.creditYuanHint ?? perVideoPricingDefaults.creditYuanHint);
+                  const margin = revenue > 0 ? Math.round((1 - cost / revenue) * 100) : 0;
+                  return (
+                    <div className="admin-per-video-preview-row" key={`${model}-${resolution}`}>
+                      <span>{videoModelDisplayNames[model]} {resolution.toUpperCase()}</span>
+                      <span>¥{cost.toFixed(2)}</span>
+                      <span>{formatNumber(credits)} 积分 ≈ ¥{revenue.toFixed(2)}</span>
+                      <span className={margin < 0 ? 'is-negative' : ''}>{margin}%</span>
+                    </div>
+                  );
+                })}
+                {ARK_PREVIEW_SPECS.map(([model, resolution]) => {
+                  const cost = arkEstimatedCostYuan(model, resolution, '16:9', 5);
+                  const credits = calculateArkCreditCost(model, resolution, '16:9', 5, 0, pricingForm);
+                  const revenue = credits * Number(pricingForm.creditYuanHint ?? perVideoPricingDefaults.creditYuanHint);
+                  const margin = revenue > 0 ? Math.round((1 - cost / revenue) * 100) : 0;
+                  return (
+                    <div className="admin-per-video-preview-row" key={`${model}-${resolution}`}>
+                      <span>{videoModelDisplayNames[model].replace(' · 方舟按条', '')} · 方舟 {resolution.toUpperCase()}</span>
+                      <span>¥{cost.toFixed(2)}</span>
+                      <span>{formatNumber(credits)} 积分 ≈ ¥{revenue.toFixed(2)}</span>
+                      <span className={margin < 0 ? 'is-negative' : ''}>{margin}%</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {pricingForm.novelVideoModels ? (
+              <div className="admin-pricing-group">
+                <div className="admin-pricing-group-title"><Clapperboard size={17} /><strong>即梦新版通道（短剧 CLI）</strong><span>按模型 × 分辨率定价 · 积分 / 5 秒 · 按秒线性计费</span></div>
+                <p className="admin-per-video-hint">
+                  新模型只在即梦短剧 CLI 提供，使用同一批即梦账号，但需要在「即梦账号」页单独完成「短剧 CLI 授权」。
+                  默认价格是按官方报价推算的暂定值，默认全部下架；请核对后再逐个上架。Seedream 5.5 的价格在下方「图片模型」里。
+                </p>
+                <div className="admin-extra-pricing-grid">
+                  {Object.entries(pricingForm.novelVideoModels).filter(([model]) => model !== novelFinalizeModel).map(([model, resolutions]) => {
+                    const label = videoModelDisplayNames[model] || model;
+                    return (
+                      <div className={`admin-extra-pricing-card ${availability?.enabled?.[model] === false ? 'is-unlisted' : ''}`} key={model}>
+                        <div className="admin-model-card-heading"><strong>{label}</strong>{listingSwitch(model, label)}</div>
+                        <div className="admin-pricing-fields">
+                          {Object.entries(resolutions).map(([resolution, value]) => (
+                            <label key={`${model}-${resolution}`}>
+                              <span>{resolution.toUpperCase()} · 官方约 {NOVEL_OFFICIAL_CREDITS[model]?.[resolution] ?? '—'}</span>
+                              <input aria-label={`${label} ${resolution.toUpperCase()}积分`} min="1" max="1000000" onChange={(event) => updateNestedPricing('novelVideoModels', model, resolution, event.target.value)} required step="1" type="number" value={value} />
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="admin-extra-pricing-grid">
+                  <div className={`admin-extra-pricing-card ${availability?.enabled?.[novelFinalizeModel] === false ? 'is-unlisted' : ''}`}>
+                    <div className="admin-model-card-heading"><strong>样片转正片</strong>{listingSwitch(novelFinalizeModel, '样片转正片')}</div>
+                    <small className="admin-per-video-hint">Seedance 2.5 样片在 7 天内转 1080p 正片，另行计费；上架后历史卡片上出现「转为正片」。</small>
+                    <div className="admin-pricing-fields">
+                      {Object.entries(pricingForm.novelVideoModels[novelFinalizeModel] || {}).map(([resolution, value]) => (
+                        <label key={`final-${resolution}`}>
+                          <span>{resolution.toUpperCase()} · 积分 / 5 秒 · 官方约 {NOVEL_OFFICIAL_CREDITS[novelFinalizeModel]?.[resolution] ?? '—'}</span>
+                          <input aria-label={`样片转正片 ${resolution.toUpperCase()}积分`} min="1" max="1000000" onChange={(event) => updateNestedPricing('novelVideoModels', novelFinalizeModel, resolution, event.target.value)} required step="1" type="number" value={value} />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  {pricingForm.videoUpscale ? (
+                    <div className={`admin-extra-pricing-card ${availability?.enabled?.[novelUpscaleModel] === false ? 'is-unlisted' : ''}`}>
+                      <div className="admin-model-card-heading"><strong>视频超分</strong>{listingSwitch(novelUpscaleModel, '视频超分')}</div>
+                      <small className="admin-per-video-hint">积分 / 每秒视频。官方无法预估此项价格：快速版实测约 1 即梦积分 / 秒，其余为暂定值，请对照服务日志里的实扣积分校准后再上架。</small>
+                      {Object.entries(pricingForm.videoUpscale).map(([mode, targets]) => (
+                        <div className="admin-pricing-fields" key={`upscale-${mode}`}>
+                          {Object.entries(targets).map(([resolution, value]) => (
+                            <label key={`upscale-${mode}-${resolution}`}>
+                              <span>{videoUpscaleModeLabels[mode] || mode} · {resolution.toUpperCase()}</span>
+                              <input aria-label={`视频超分 ${videoUpscaleModeLabels[mode] || mode} ${resolution.toUpperCase()}积分`} min="1" max="1000000" onChange={(event) => updateNestedPricing('videoUpscale', mode, resolution, event.target.value)} required step="1" type="number" value={value} />
+                            </label>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
 
             <div className="admin-pricing-group">
               <div className="admin-pricing-group-title"><Image size={17} /><strong>图片模型</strong><span>按输出分辨率计价 · 积分 / 张</span></div>
@@ -300,7 +583,9 @@ export default function AdminBillingPanel({
         {pricingError ? <div className="admin-billing-message error" role="alert"><AlertTriangle size={16} />{pricingError}</div> : null}
         {pricingMessage ? <div className="admin-billing-message success" role="status"><Check size={16} />{pricingMessage}</div> : null}
       </section>
+      </AdminTabPanel>
 
+      <AdminTabPanel id="billing-notify" active={section}>
       <section className="admin-notification-config">
         <div className="admin-billing-subhead">
           <div>
@@ -385,87 +670,7 @@ export default function AdminBillingPanel({
         ) : null}
       </section>
 
-      <div className="admin-billing-grid">
-        <section>
-          <div className="admin-billing-subhead">
-            <div>
-              <span>充值申请</span>
-              <strong>{rechargeRequests.length} 条记录</strong>
-            </div>
-            <Coins size={18} />
-          </div>
-          <div className="admin-recharge-list">
-            {rechargeRequests.length === 0 ? (
-              <p>暂无充值申请。</p>
-            ) : (
-              rechargeRequests.map((requestItem) => (
-                <article key={requestItem.id}>
-                  <div>
-                    <strong>{requestItem.userEmail}</strong>
-                    <span>{requestItem.packageLabel} / {requestItem.credits} 积分 / {formatCny(requestItem.priceCny)}</span>
-                    <small>{formatDate(requestItem.createdAt)}</small>
-                  </div>
-                  <div>
-                    <span className={`status-pill ${requestItem.status === 'approved' ? 'done' : requestItem.status === 'rejected' ? 'failed' : 'queued'}`}>
-                      {requestLabels[requestItem.status] || requestItem.status}
-                    </span>
-                    {requestItem.status === 'pending' ? (
-                      <div className="admin-recharge-actions">
-                        <button
-                          type="button"
-                          title="通过充值申请"
-                          disabled={Boolean(actionKey)}
-                          onClick={() => onDecision(requestItem.id, true)}
-                        >
-                          {actionKey === requestItem.id ? <Loader2 className="spin" size={15} /> : <Check size={15} />}
-                        </button>
-                        <button
-                          className="reject"
-                          type="button"
-                          title="拒绝充值申请"
-                          disabled={Boolean(actionKey)}
-                          onClick={() => onDecision(requestItem.id, false)}
-                        >
-                          <X size={15} />
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                </article>
-              ))
-            )}
-          </div>
-        </section>
-
-        <section>
-          <div className="admin-billing-subhead">
-            <div>
-              <span>充值与加分流水</span>
-              <strong>{billingTransactions.length} 条记录</strong>
-            </div>
-            <CreditCard size={18} />
-          </div>
-          <div className="admin-credit-transaction-list">
-            {billingTransactions.length === 0 ? (
-              <p>暂无充值或管理员加分流水。</p>
-            ) : (
-              billingTransactions.map((transaction) => (
-                <article key={transaction.id}>
-                  <div>
-                    <strong>{transaction.userEmail}</strong>
-                    <span>{transactionLabels[transaction.type] || transaction.type}</span>
-                    <small>{transaction.description} / {formatDate(transaction.createdAt)}</small>
-                  </div>
-                  <div>
-                    <strong>+{formatNumber(transaction.amount)}</strong>
-                    <small>余额 {formatNumber(transaction.balanceAfter)}</small>
-                  </div>
-                </article>
-              ))
-            )}
-          </div>
-        </section>
-      </div>
+      </AdminTabPanel>
     </section>
   );
 }

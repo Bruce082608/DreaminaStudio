@@ -1,6 +1,10 @@
 """User persistence, credit ledger and recharge workflows."""
+import hashlib
+import hmac
+import json
 import logging
 import secrets
+import sqlite3
 import time
 from typing import Dict, List, Optional
 
@@ -15,16 +19,18 @@ try:
         DEFAULT_ADMIN_PASSWORD,
         get_state_store,
     )
-    from .auth import hash_password, user_to_public
+    from .auth import decode_base64url, encode_base64url, hash_password, user_to_public
     from .billing import (
         BillingOverview,
         CreditTransaction,
         FIRST_REGISTER_BONUS_CREDITS,
         GenerationPricing,
         RechargePackage,
+        RechargePackagePricing,
         default_generation_pricing,
     )
     from .notification_service import create_admin_recharge_notifications, create_user_recharge_notification
+    from .roles import ASSIGNABLE_ROLES, SUPER_ADMIN_ROLE, is_admin_role, is_super_admin_role
     from .runtime_state import _data_lock
     from .schemas import *  # noqa: F401,F403
     from .schemas import RechargeRequestRecord, UserRecord
@@ -37,16 +43,18 @@ except ImportError:  # pragma: no cover - flat layout fallback
         DEFAULT_ADMIN_PASSWORD,
         get_state_store,
     )
-    from auth import hash_password, user_to_public
+    from auth import decode_base64url, encode_base64url, hash_password, user_to_public
     from billing import (
         BillingOverview,
         CreditTransaction,
         FIRST_REGISTER_BONUS_CREDITS,
         GenerationPricing,
         RechargePackage,
+        RechargePackagePricing,
         default_generation_pricing,
     )
     from notification_service import create_admin_recharge_notifications, create_user_recharge_notification
+    from roles import ASSIGNABLE_ROLES, SUPER_ADMIN_ROLE, is_admin_role, is_super_admin_role
     from runtime_state import _data_lock
     from schemas import *  # noqa: F401,F403
     from schemas import RechargeRequestRecord, UserRecord
@@ -55,6 +63,48 @@ except ImportError:  # pragma: no cover - flat layout fallback
 logger = logging.getLogger("dreamina_backend")
 
 GENERATION_PRICING_METADATA_KEY = "generation-pricing-v1"
+RECHARGE_PRICING_METADATA_KEY = "recharge-package-pricing-v1"
+
+
+def save_recharge_package_pricing(package_id: str, pricing: RechargePackagePricing) -> RechargePackage:
+    package = billing.get_recharge_package(package_id)
+    if pricing.originalPriceCny is not None and pricing.originalPriceCny < pricing.priceCny:
+        raise HTTPException(status_code=400, detail="原价不能低于实际支付金额")
+    values = {
+        "credits": pricing.credits,
+        "priceCny": float(pricing.priceCny),
+        "originalPriceCny": float(pricing.originalPriceCny) if pricing.originalPriceCny is not None else None,
+    }
+    store = get_state_store()
+    with store.transaction() as connection:
+        prices = store.get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection) or {}
+        prices[package_id] = values
+        store.set_metadata(RECHARGE_PRICING_METADATA_KEY, prices, connection=connection)
+    return package.model_copy(update=values)
+
+
+def _recharge_quote_signature(payload: str) -> str:
+    message = f"recharge-quote:{payload}".encode("utf-8")
+    return hmac.new(app_config.AUTH_SECRET.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def _create_recharge_quote(user: UserRecord, package: RechargePackage) -> str:
+    values = package.model_dump(include={"credits", "priceCny", "originalPriceCny"})
+    expires_at = int(time.time()) + 3600
+    payload = encode_base64url(json.dumps([user.id, package.id, values, expires_at]).encode("utf-8"))
+    return f"{payload}.{_recharge_quote_signature(payload)}"
+
+
+def _read_recharge_quote(user: UserRecord, package: RechargePackage, quote: str) -> RechargePackage:
+    payload, _, signature = quote.partition(".")
+    if not hmac.compare_digest(_recharge_quote_signature(payload).encode("ascii"), signature.encode("utf-8")):
+        raise HTTPException(status_code=400, detail="充值报价无效，请刷新充值页面")
+    user_id, package_id, values, expires_at = json.loads(decode_base64url(payload))
+    if user_id != user.id or package_id != package.id:
+        raise HTTPException(status_code=400, detail="充值报价与当前套餐或账号不匹配")
+    if expires_at <= time.time():
+        raise HTTPException(status_code=409, detail="充值报价已过期。若已付款，请联系客服核对到账")
+    return package.model_copy(update=values)
 
 
 def load_generation_pricing() -> GenerationPricing:
@@ -86,14 +136,47 @@ def load_generation_pricing() -> GenerationPricing:
             resolution: pricing.imageUpscale.get(resolution, default_price)
             for resolution, default_price in defaults.imageUpscale.items()
         }
+        pricing.novelVideoModels = _merge_nested_prices(pricing.novelVideoModels, defaults.novelVideoModels)
+        pricing.videoUpscale = _merge_nested_prices(pricing.videoUpscale, defaults.videoUpscale)
         return validate_generation_pricing(pricing)
     except Exception:
         logger.exception("Invalid generation pricing metadata; using defaults")
         return default_generation_pricing()
 
 
+def _merge_nested_prices(
+    stored: Dict[str, Dict[str, int]],
+    defaults: Dict[str, Dict[str, int]],
+) -> Dict[str, Dict[str, int]]:
+    """Stored two-level prices restricted to (and completed from) the defaults."""
+    return {
+        group: {
+            key: (stored.get(group) or {}).get(key, default_price)
+            for key, default_price in default_values.items()
+        }
+        for group, default_values in defaults.items()
+    }
+
+
+def _validate_nested_prices(
+    label: str,
+    values: Dict[str, Dict[str, int]],
+    expected: Dict[str, Dict[str, int]],
+) -> None:
+    if set(values) != set(expected):
+        raise HTTPException(status_code=400, detail=f"{label}定价项目不完整")
+    for group, expected_values in expected.items():
+        group_values = values.get(group) or {}
+        if set(group_values) != set(expected_values):
+            raise HTTPException(status_code=400, detail=f"{label} {group} 的定价项目不完整")
+        if any(not isinstance(value, int) or value < 1 or value > 1_000_000 for value in group_values.values()):
+            raise HTTPException(status_code=400, detail=f"{label}定价必须是 1 到 1,000,000 的整数")
+
+
 def validate_generation_pricing(pricing: GenerationPricing) -> GenerationPricing:
     defaults = default_generation_pricing()
+    _validate_nested_prices("即梦短剧 CLI 视频模型", pricing.novelVideoModels, defaults.novelVideoModels)
+    _validate_nested_prices("视频超分", pricing.videoUpscale, defaults.videoUpscale)
     keyed_groups = (
         ("视频模型", pricing.videoModels, defaults.videoModels),
         ("视频分辨率倍率", pricing.videoResolutionMultipliers, defaults.videoResolutionMultipliers),
@@ -114,6 +197,32 @@ def validate_generation_pricing(pricing: GenerationPricing) -> GenerationPricing
             raise HTTPException(status_code=400, detail="图片模型定价必须是 1 到 1,000,000 的整数")
     if not isinstance(pricing.multiframePer5Seconds, int) or not 1 <= pricing.multiframePer5Seconds <= 1_000_000:
         raise HTTPException(status_code=400, detail="智能多帧定价必须是 1 到 1,000,000 的整数")
+    try:
+        credits_per_yuan = float(pricing.arkCreditsPerYuan)
+    except (TypeError, ValueError):
+        credits_per_yuan = 0.0
+    if not 1 <= credits_per_yuan <= 1000:
+        raise HTTPException(status_code=400, detail="方舟按条计费倍率必须在 1 到 1000 之间")
+    pricing.arkCreditsPerYuan = billing.credits_per_yuan_hundredths(credits_per_yuan) / 100
+    if not isinstance(pricing.arkMinimumCredits, int) or not 1 <= pricing.arkMinimumCredits <= 1_000_000:
+        raise HTTPException(status_code=400, detail="方舟按条最低积分必须是 1 到 1,000,000 的整数")
+    try:
+        minimax_credits_per_yuan = float(pricing.minimaxCreditsPerYuan)
+    except (TypeError, ValueError):
+        minimax_credits_per_yuan = 0.0
+    if not 1 <= minimax_credits_per_yuan <= 1000:
+        raise HTTPException(status_code=400, detail="MiniMax 按条计费倍率必须在 1 到 1000 之间")
+    pricing.minimaxCreditsPerYuan = billing.credits_per_yuan_hundredths(minimax_credits_per_yuan) / 100
+    if not isinstance(pricing.minimaxMinimumCredits, int) or not 1 <= pricing.minimaxMinimumCredits <= 1_000_000:
+        raise HTTPException(status_code=400, detail="MiniMax 按条最低积分必须是 1 到 1,000,000 的整数")
+    if not isinstance(pricing.localVideoPerVideo, int) or not 1 <= pricing.localVideoPerVideo <= 1_000_000:
+        raise HTTPException(status_code=400, detail="本地 Wan2.2 每条积分必须是 1 到 1,000,000 的整数")
+    try:
+        yuan_hint = float(pricing.creditYuanHint)
+    except (TypeError, ValueError):
+        yuan_hint = 0.0
+    if not 0 < yuan_hint <= 100:
+        raise HTTPException(status_code=400, detail="积分折合人民币提示必须大于 0 且不超过 100")
     return pricing
 
 
@@ -131,6 +240,7 @@ def load_users() -> Dict[str, UserRecord]:
 
 
 def save_users(users: Dict[str, UserRecord]) -> None:
+    """Initialization/migration/test helper; never use for online profile edits."""
     store = get_state_store()
     with store.transaction() as connection:
         for user in users.values():
@@ -139,9 +249,7 @@ def save_users(users: Dict[str, UserRecord]) -> None:
 def revoke_user_sessions(user_id: str) -> UserRecord:
     """Bump the user's token version so every previously issued token fails."""
     store = get_state_store()
-    user = UserRecord(**store.get_user(user_id=user_id))
-    user.tokenVersion = int(getattr(user, "tokenVersion", 0) or 0) + 1
-    store.upsert_user(jsonable_encoder(user))
+    user = UserRecord(**store.update_user_metadata(user_id, increments=("tokenVersion",)))
     logger.info("Revoked all sessions for user %s (tokenVersion=%s)", user.id, user.tokenVersion)
     return user
 
@@ -199,6 +307,8 @@ def get_user_transactions(user: UserRecord, limit: int = 20) -> List[CreditTrans
 
 
 def build_billing_overview(user: UserRecord) -> BillingOverview:
+    prices = get_state_store().get_metadata(RECHARGE_PRICING_METADATA_KEY) or {}
+    packages = [package.model_copy(update=prices.get(package.id)) for package in billing.RECHARGE_PACKAGES]
     return BillingOverview(
         balance=user.creditBalance,
         firstRechargeAvailable=not user_has_purchased_package(
@@ -206,12 +316,15 @@ def build_billing_overview(user: UserRecord) -> BillingOverview:
             billing.FIRST_TRIAL_PACKAGE_ID,
         ),
         pricing=load_generation_pricing(),
-        packages=billing.RECHARGE_PACKAGES,
+        packages=packages,
+        rechargeQuotes={package.id: _create_recharge_quote(user, package) for package in packages},
         transactions=get_user_transactions(user),
     )
 
-def get_recharge_package(package_id: str) -> RechargePackage:
-    return billing.get_recharge_package(package_id)
+def get_recharge_package(package_id: str, *, connection: Optional[sqlite3.Connection] = None) -> RechargePackage:
+    package = billing.get_recharge_package(package_id)
+    prices = get_state_store().get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection) or {}
+    return package.model_copy(update=prices[package_id]) if package_id in prices else package
 
 def calculate_video_credit_cost(
     model: str,
@@ -233,15 +346,80 @@ def calculate_video_credit_cost(
     )
 
 
-def calculate_generation_credit_cost(request) -> int:
-    """Credit cost for a validated official-CLI :class:`GenerationRequest`."""
+def calculate_external_provider_credit_cost(request, pricing: Optional[GenerationPricing] = None) -> int:
+    """Per-video quote for Ark / local ComfyUI models."""
     try:
-        from .dreamina_capabilities import multiframe_total_duration
+        from .dreamina_capabilities import (
+            ARK_PROVIDER,
+            COMFYUI_PROVIDER,
+            MINIMAX_PROVIDER,
+            provider_for_model,
+            reference_video_total_seconds,
+        )
     except ImportError:  # pragma: no cover - flat layout fallback
-        from dreamina_capabilities import multiframe_total_duration
+        from dreamina_capabilities import (
+            ARK_PROVIDER,
+            COMFYUI_PROVIDER,
+            MINIMAX_PROVIDER,
+            provider_for_model,
+            reference_video_total_seconds,
+        )
+
+    pricing = pricing or load_generation_pricing()
+    provider = provider_for_model(request.model)
+    if provider == ARK_PROVIDER:
+        return billing.calculate_ark_credit_cost(
+            request.model,
+            request.resolution,
+            request.ratio,
+            int(request.duration or 5),
+            reference_video_total_seconds(request),
+            credits_per_yuan=pricing.arkCreditsPerYuan,
+            minimum_credits=pricing.arkMinimumCredits,
+        )
+    if provider == MINIMAX_PROVIDER:
+        return billing.calculate_minimax_credit_cost(
+            request.model,
+            request.resolution,
+            int(request.duration or 5),
+            reference_video_total_seconds(request),
+            request.image_count,
+            credits_per_yuan=pricing.minimaxCreditsPerYuan,
+            minimum_credits=pricing.minimaxMinimumCredits,
+        )
+    if provider == COMFYUI_PROVIDER:
+        return int(pricing.localVideoPerVideo)
+    raise HTTPException(status_code=400, detail="该模型不是按条计费模型")
+
+
+def calculate_generation_credit_cost(request) -> int:
+    """Credit cost for a validated :class:`GenerationRequest`."""
+    try:
+        from .dreamina_capabilities import (
+            NOVEL_VIDEO_MODELS,
+            is_per_video_priced_model,
+            multiframe_total_duration,
+        )
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from dreamina_capabilities import (
+            NOVEL_VIDEO_MODELS,
+            is_per_video_priced_model,
+            multiframe_total_duration,
+        )
 
     task_type = request.task_type
     pricing = load_generation_pricing()
+    if is_per_video_priced_model(request.model):
+        return calculate_external_provider_credit_cost(request, pricing)
+    if request.model in NOVEL_VIDEO_MODELS:
+        # jimeng-novel: priced from the site's own table like the dreamina
+        # lane, but per model x resolution and linear per second.
+        return billing.calculate_novel_video_credit_cost(
+            request.model,
+            request.resolution,
+            int(request.duration or 5),
+            prices=pricing.novelVideoModels,
+        )
     if task_type in {"text2image", "image2image"}:
         return billing.calculate_image_credit_cost(
             request.model,
@@ -273,14 +451,18 @@ def recharge_user_credits(
     package_id: str,
     *,
     request_id: Optional[str] = None,
+    quote: Optional[str] = None,
 ) -> CreditTransaction:
-    with _data_lock:
+    store = get_state_store()
+    with _data_lock, store.transaction() as connection:
         try:
-            user_data = get_state_store().get_user(email=email)
+            user_data = store.get_user(email=email, connection=connection)
         except RecordNotFoundError as exc:
             raise HTTPException(status_code=404, detail="用户不存在") from exc
         user = UserRecord(**user_data)
-        package = get_recharge_package(package_id)
+        package = get_recharge_package(package_id, connection=connection)
+        if quote and _read_recharge_quote(user, package, quote) != package:
+            raise HTTPException(status_code=409, detail="套餐定价已更新，请关闭付款窗口并刷新后重试")
         if package.firstPurchaseOnly and user_has_purchased_package(user, package.id):
             raise HTTPException(status_code=400, detail="首充体验每位用户限购一次")
         next_balance = user.creditBalance + package.credits
@@ -295,7 +477,7 @@ def recharge_user_credits(
             price_cny=package.priceCny,
             original_price_cny=package.originalPriceCny,
         )
-        result = get_state_store().apply_credit_change(
+        result = store.apply_credit_change(
             user_id=user.id,
             amount=package.credits,
             transaction=jsonable_encoder(transaction),
@@ -303,30 +485,34 @@ def recharge_user_credits(
                 "rechargeCount": user.rechargeCount + 1,
                 "lifetimeRechargeCny": round(user.lifetimeRechargeCny + package.priceCny, 2),
             },
+            connection=connection,
         )
         return CreditTransaction(**result["transaction"])
 
 
-def submit_recharge_request(user: UserRecord, package_id: str) -> RechargeRequestRecord:
-    package = get_recharge_package(package_id)
+def submit_recharge_request(user: UserRecord, package_id: str, quote: Optional[str] = None) -> RechargeRequestRecord:
     store = get_state_store()
-    if package.firstPurchaseOnly and user_has_purchased_package(user, package.id):
-        raise HTTPException(status_code=400, detail="首充体验每位用户限购一次")
-    for existing in store.list_recharge_requests(user_id=user.id, status="pending", limit=50):
-        if existing["packageId"] == package.id:
-            return RechargeRequestRecord(**existing)
-    request = RechargeRequestRecord(
-        id=f"recharge-request-{int(time.time() * 1000)}-{secrets.token_hex(4)}",
-        userId=user.id,
-        userEmail=user.email,
-        packageId=package.id,
-        packageLabel=package.label,
-        credits=package.credits,
-        priceCny=package.priceCny,
-        originalPriceCny=package.originalPriceCny,
-        createdAt=time.time(),
-    )
     with store.transaction() as connection:
+        package = get_recharge_package(package_id, connection=connection)
+        if package.firstPurchaseOnly and user_has_purchased_package(user, package.id):
+            raise HTTPException(status_code=400, detail="首充体验每位用户限购一次")
+        # Users may already have paid the amount displayed before an administrator changed it.
+        existing = store.get_pending_recharge_request(user.id, package.id, connection=connection)
+        if existing:
+            return RechargeRequestRecord(**existing)
+        if quote:
+            package = _read_recharge_quote(user, package, quote)
+        request = RechargeRequestRecord(
+            id=f"recharge-request-{int(time.time() * 1000)}-{secrets.token_hex(4)}",
+            userId=user.id,
+            userEmail=user.email,
+            packageId=package.id,
+            packageLabel=package.label,
+            credits=package.credits,
+            priceCny=package.priceCny,
+            originalPriceCny=package.originalPriceCny,
+            createdAt=time.time(),
+        )
         persisted = RechargeRequestRecord(**store.create_recharge_request(
             jsonable_encoder(request),
             connection=connection,
@@ -350,6 +536,13 @@ def decide_recharge_request(
         request_record = RechargeRequestRecord(**request_data)
         if request_record.status != "pending":
             return request_record
+        if decision.approved and request_record.userId == admin.id:
+            try:
+                acting_admin_data = store.get_user(user_id=admin.id, connection=connection)
+            except RecordNotFoundError as exc:
+                raise HTTPException(status_code=404, detail="管理员账号不存在") from exc
+            if not is_super_admin_role(acting_admin_data.get("role")):
+                raise HTTPException(status_code=403, detail="只有超级管理员才能通过自己的充值申请")
         if not decision.approved:
             rejected = store.update_recharge_request(
                 request_id,
@@ -366,7 +559,7 @@ def decide_recharge_request(
             )
             return rejected_record
 
-        package = get_recharge_package(request_record.packageId)
+        package = billing.get_recharge_package(request_record.packageId)
         try:
             user_data = store.get_user(user_id=request_record.userId)
         except RecordNotFoundError as exc:
@@ -422,8 +615,8 @@ def grant_admin_self_credits(
         except RecordNotFoundError as exc:
             raise HTTPException(status_code=404, detail="管理员账号不存在") from exc
         current_admin = UserRecord(**admin_data)
-        if current_admin.role != "admin":
-            raise HTTPException(status_code=403, detail="需要管理员权限")
+        if not is_super_admin_role(current_admin.role):
+            raise HTTPException(status_code=403, detail="只有超级管理员才能给自己增加积分")
 
         run_id = f"admin-grant:{current_admin.id}:{payload.idempotencyKey}"
         transaction = create_credit_transaction(
@@ -457,13 +650,16 @@ def grant_user_credits(
             current_admin = UserRecord(**store.get_user(user_id=admin.id))
         except RecordNotFoundError as exc:
             raise HTTPException(status_code=404, detail="管理员账号不存在") from exc
-        if current_admin.role != "admin":
+        if not is_admin_role(current_admin.role):
             raise HTTPException(status_code=403, detail="需要管理员权限")
 
         try:
             target_user = UserRecord(**store.get_user(user_id=user_id))
         except RecordNotFoundError as exc:
             raise HTTPException(status_code=404, detail="用户不存在") from exc
+
+        if target_user.id == current_admin.id and not is_super_admin_role(current_admin.role):
+            raise HTTPException(status_code=403, detail="只有超级管理员才能给自己增加积分")
 
         run_id = (
             f"admin-user-grant:{current_admin.id}:{target_user.id}:"
@@ -494,6 +690,44 @@ def grant_user_credits(
             user=user_to_public(refreshed_user),
             transaction=CreditTransaction(**result["transaction"]),
         )
+
+
+def update_user_role(
+    actor: UserRecord,
+    user_id: str,
+    target_role: str,
+) -> UserRecord:
+    """Promote or demote a regular user between ``user`` and ``admin`` (super_admin only)."""
+    store = get_state_store()
+    with _data_lock:
+        try:
+            current_actor = UserRecord(**store.get_user(user_id=actor.id))
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="管理员账号不存在") from exc
+        if not is_super_admin_role(current_actor.role):
+            raise HTTPException(status_code=403, detail="只有超级管理员可以修改用户角色")
+
+        normalized_role = (target_role or "").strip()
+        if normalized_role not in ASSIGNABLE_ROLES:
+            raise HTTPException(status_code=400, detail="只能将用户设置为普通用户或管理员")
+
+        try:
+            target_user = UserRecord(**store.get_user(user_id=user_id))
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="用户不存在") from exc
+
+        if target_user.id == current_actor.id or is_super_admin_role(target_user.role):
+            raise HTTPException(status_code=403, detail="超级管理员角色唯一且不可修改")
+
+        updated = UserRecord(**store.update_user_role(target_user.id, normalized_role))
+        logger.info(
+            "Super admin %s updated user %s role from %s to %s",
+            current_actor.email,
+            updated.email,
+            target_user.role,
+            updated.role,
+        )
+        return updated
 
 
 
@@ -557,8 +791,12 @@ def settle_run_refund(run: AgentRun, amount: int, description: str) -> CreditTra
 
 def ensure_default_admin() -> None:
     with _data_lock:
+        store = get_state_store()
         users = load_users()
         if DEFAULT_ADMIN_EMAIL in users:
+            promoted = store.ensure_sole_super_admin(DEFAULT_ADMIN_EMAIL)
+            if promoted and users[DEFAULT_ADMIN_EMAIL].role != SUPER_ADMIN_ROLE:
+                logger.info("Promoted default admin %s to sole super_admin.", DEFAULT_ADMIN_EMAIL)
             return
         if not DEFAULT_ADMIN_PASSWORD:
             message = "DREAMINA_ADMIN_PASSWORD must be set before creating the default admin user"
@@ -573,7 +811,7 @@ def ensure_default_admin() -> None:
             name="Dreamina 管理员",
             email=DEFAULT_ADMIN_EMAIL,
             passwordHash=hash_password(DEFAULT_ADMIN_PASSWORD),
-            role="admin",
+            role=SUPER_ADMIN_ROLE,
             status="active",
             creditBalance=FIRST_REGISTER_BONUS_CREDITS,
             createdAt=created_at,
@@ -587,7 +825,6 @@ def ensure_default_admin() -> None:
             "首次注册赠送积分",
             run_id=f"registration:{users[DEFAULT_ADMIN_EMAIL].id}",
         )
-        store = get_state_store()
         with store.transaction() as connection:
             store.upsert_user(
                 jsonable_encoder(users[DEFAULT_ADMIN_EMAIL]),
@@ -597,4 +834,5 @@ def ensure_default_admin() -> None:
                 jsonable_encoder(bonus_transaction),
                 connection=connection,
             )
-    logger.info("Default admin user created: %s", DEFAULT_ADMIN_EMAIL)
+        store.ensure_sole_super_admin(DEFAULT_ADMIN_EMAIL)
+    logger.info("Default super admin user created: %s", DEFAULT_ADMIN_EMAIL)

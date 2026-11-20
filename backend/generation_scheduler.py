@@ -37,6 +37,23 @@ class GenerationTask:
     # accounts that merely hold a legacy npm-CLI login must not pick it up.
     requires_official: bool = False
     bypass_queue: bool = False
+    # True for administrator submissions on external/provider lanes so they
+    # execute concurrently without waiting behind fixed provider worker slots.
+    bypass_concurrency: bool = False
+    # "jimeng" for the CLI account pool; external providers ("ark",
+    # "comfyui") run on their own FIFO queues served by virtual accounts.
+    provider: str = "jimeng"
+
+
+JIMENG_ACCOUNT_BACKENDS = frozenset({"auto", "dreamina", "legacy"})
+# Initial per-task duration estimates for external provider lanes.
+DEFAULT_PROVIDER_TASK_SECONDS = {"ark": 180.0, "minimax": 240.0, "comfyui": 330.0, "novel": 180.0}
+
+
+def account_provider(account: GenerationAccount) -> str:
+    """Provider served by an account: Jimeng CLI backends or a virtual lane."""
+    backend = (account.backend or "auto").strip().lower()
+    return "jimeng" if backend in JIMENG_ACCOUNT_BACKENDS else backend
 
 
 @dataclass
@@ -162,6 +179,9 @@ class GenerationScheduler:
         # cancelled entries can remain in a queue until a worker skips them.
         self._queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue()
         self._parallel_queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue()
+        self._provider_queues: dict[str, asyncio.Queue[_ScheduledTask]] = {}
+        self._provider_parallel_queues: dict[str, asyncio.Queue[_ScheduledTask]] = {}
+        self._provider_task_seconds: dict[str, float] = dict(DEFAULT_PROVIDER_TASK_SECONDS)
         self._submit_lock = asyncio.Lock()
         self._idle = asyncio.Event()
         self._idle.set()
@@ -192,16 +212,44 @@ class GenerationScheduler:
         }
 
     @property
+    def jimeng_accounts(self) -> list[GenerationAccount]:
+        return [account for account in self.accounts if account_provider(account) == "jimeng"]
+
+    def provider_accounts(self, provider: str) -> list[GenerationAccount]:
+        return [account for account in self.accounts if account_provider(account) == provider]
+
+    @property
     def total_concurrency(self) -> int:
-        return len(self.accounts)
+        return len(self.jimeng_accounts)
 
     @property
     def available_concurrency(self) -> int:
         return sum(
             1
-            for account in self.accounts
+            for account in self.jimeng_accounts
             if self._is_account_available(account)
         )
+
+    def provider_concurrency(self, provider: str) -> int:
+        return sum(
+            max(1, int(account.max_concurrency or 1))
+            for account in self.provider_accounts(provider)
+            if self._is_account_available(account)
+        )
+
+    def _provider_queue(self, provider: str) -> asyncio.Queue:
+        queue = self._provider_queues.get(provider)
+        if queue is None:
+            queue = asyncio.Queue()
+            self._provider_queues[provider] = queue
+        return queue
+
+    def _provider_parallel_queue(self, provider: str) -> asyncio.Queue:
+        queue = self._provider_parallel_queues.get(provider)
+        if queue is None:
+            queue = asyncio.Queue()
+            self._provider_parallel_queues[provider] = queue
+        return queue
 
     def _is_account_available(self, account: GenerationAccount) -> bool:
         try:
@@ -222,6 +270,28 @@ class GenerationScheduler:
             return False
 
     def _spawn_account_workers(self, account: GenerationAccount) -> None:
+        provider = account_provider(account)
+        if provider != "jimeng":
+            # Virtual provider accounts: N serial workers on the provider's
+            # own FIFO queue, plus one direct-dispatch parallel worker for
+            # administrator tasks that bypass concurrency queueing.
+            for index in range(max(1, int(account.max_concurrency or 1))):
+                worker = asyncio.create_task(
+                    self._worker(account, queue=self._provider_queue(provider), provider_lane=True),
+                    name=f"dreamina-{account.id}-{index + 1}",
+                )
+                self._workers.append(worker)
+            parallel_worker = asyncio.create_task(
+                self._worker(
+                    account,
+                    parallel=True,
+                    queue=self._provider_parallel_queue(provider),
+                    provider_lane=True,
+                ),
+                name=f"dreamina-{account.id}-parallel",
+            )
+            self._workers.append(parallel_worker)
+            return
         for parallel in (False, True):
             worker = asyncio.create_task(
                 self._worker(account, parallel=parallel),
@@ -249,7 +319,7 @@ class GenerationScheduler:
         logger.info(
             "Generation account %s registered with %s slot(s).",
             account.id,
-            1,
+            max(1, int(account.max_concurrency or 1)) if account_provider(account) != "jimeng" else 1,
         )
         return True
 
@@ -281,7 +351,12 @@ class GenerationScheduler:
         self._retry_tasks.clear()
         self._workers.clear()
         self._execution_tasks.clear()
-        for queue in (self._queue, self._parallel_queue):
+        for queue in (
+            self._queue,
+            self._parallel_queue,
+            *self._provider_queues.values(),
+            *self._provider_parallel_queues.values(),
+        ):
             while True:
                 try:
                     scheduled_task = queue.get_nowait()
@@ -382,11 +457,36 @@ class GenerationScheduler:
             "failed": self._failed,
             "retried": self._retried,
             "estimatedTaskSeconds": round(self._estimated_task_seconds),
+            "providerLanes": {
+                provider: {
+                    "concurrency": self.provider_concurrency(provider),
+                    "queued": sum(
+                        1
+                        for scheduled_task in self._scheduled_tasks.values()
+                        if not scheduled_task.settled
+                        and scheduled_task.state == "queued"
+                        and scheduled_task.task.provider == provider
+                    ),
+                    "active": sum(
+                        1
+                        for scheduled_task in self._scheduled_tasks.values()
+                        if not scheduled_task.settled
+                        and scheduled_task.state == "active"
+                        and scheduled_task.task.provider == provider
+                    ),
+                    "estimatedTaskSeconds": round(self._provider_task_seconds.get(provider, 180.0)),
+                }
+                for provider in sorted({account_provider(account) for account in self.accounts} - {"jimeng"})
+            },
             "accounts": [
                 {
                     "id": account.id,
                     "backend": account.backend,
-                    "maxConcurrency": 1,
+                    "maxConcurrency": (
+                        max(1, int(account.max_concurrency or 1))
+                        if account_provider(account) != "jimeng"
+                        else 1
+                    ),
                     "available": self._is_account_available(account),
                     "active": self._account_state[account.id]["active"],
                     "serialActive": self._account_state[account.id]["serialActive"],
@@ -427,10 +527,18 @@ class GenerationScheduler:
         ]
         if not tasks:
             return None
-        parallel = tasks[0].task.bypass_queue
+        provider = tasks[0].task.provider or "jimeng"
+        provider_lane = provider != "jimeng"
+        parallel = tasks[0].task.bypass_concurrency if provider_lane else tasks[0].task.bypass_queue
         lane_tasks = [
             task for task in self._scheduled_tasks.values()
-            if not task.settled and task.task.bypass_queue == parallel
+            if not task.settled
+            and (task.task.provider or "jimeng") == provider
+            and (
+                task.task.bypass_concurrency == parallel
+                if provider_lane
+                else task.task.bypass_queue == parallel
+            )
         ]
 
         queued_tasks = sorted(
@@ -477,7 +585,17 @@ class GenerationScheduler:
         )
 
         estimated_wait_seconds = 0
-        if first_position is not None and not parallel:
+        if first_position is not None and not parallel and provider_lane:
+            lane_concurrency = self.provider_concurrency(provider)
+            lane_active = sum(1 for task in lane_tasks if task.state == "active")
+            immediately_available = max(lane_concurrency - lane_active, 0)
+            waiting_position = max(first_position - immediately_available, 0)
+            if lane_concurrency > 0:
+                waves = math.ceil(waiting_position / lane_concurrency)
+                estimated_wait_seconds = math.ceil(waves * self._provider_task_seconds.get(provider, 180.0))
+            else:
+                estimated_wait_seconds = None
+        elif first_position is not None and not parallel:
             effective_concurrency = self.available_concurrency
             serial_active = sum(state["serialActive"] for state in self._account_state.values())
             immediately_available = max(effective_concurrency - serial_active, 0)
@@ -497,9 +615,20 @@ class GenerationScheduler:
             "runQueued": len(run_queued),
             "runActive": run_active,
             "runRetrying": run_retrying,
-            "concurrency": None if parallel else self.available_concurrency,
+            "concurrency": (
+                None
+                if parallel
+                else self.provider_concurrency(provider)
+                if provider_lane
+                else self.available_concurrency
+            ),
             "estimatedWaitSeconds": estimated_wait_seconds,
-            "estimatedTaskSeconds": round(self._estimated_task_seconds),
+            "estimatedTaskSeconds": round(
+                self._provider_task_seconds.get(provider, 180.0)
+                if provider_lane
+                else self._estimated_task_seconds
+            ),
+            "provider": provider,
             "updatedAt": time.time(),
         }
 
@@ -512,6 +641,13 @@ class GenerationScheduler:
     def _record_task_duration(self, scheduled_task: _ScheduledTask) -> None:
         if scheduled_task.started_at is None:
             return
+        provider = scheduled_task.task.provider or "jimeng"
+        if provider != "jimeng":
+            elapsed = max(time.monotonic() - scheduled_task.started_at, 1.0)
+            previous = self._provider_task_seconds.get(provider, 180.0)
+            self._provider_task_seconds[provider] = previous * 0.8 + elapsed * 0.2
+            scheduled_task.started_at = None
+            return
         if scheduled_task.task.bypass_queue:
             scheduled_task.started_at = None
             return
@@ -523,12 +659,29 @@ class GenerationScheduler:
         scheduled_task.started_at = None
 
     def _task_queue(self, task: GenerationTask) -> asyncio.Queue:
+        provider = task.provider or "jimeng"
+        if provider != "jimeng":
+            return (
+                self._provider_parallel_queue(provider)
+                if task.bypass_concurrency
+                else self._provider_queue(provider)
+            )
         return self._parallel_queue if task.bypass_queue else self._queue
 
-    async def _worker(self, account: GenerationAccount, *, parallel: bool = False) -> None:
+    async def _worker(
+        self,
+        account: GenerationAccount,
+        *,
+        parallel: bool = False,
+        queue: Optional[asyncio.Queue] = None,
+        provider_lane: bool = False,
+    ) -> None:
         state = self._account_state[account.id]
-        queue = self._parallel_queue if parallel else self._queue
-        cooldown_key = "parallelCooldownUntil" if parallel else "cooldownUntil"
+        if queue is None:
+            queue = self._parallel_queue if parallel else self._queue
+        # Provider-lane tasks are marked bypass_queue, so their failures and
+        # retry delays are tracked under the parallel cooldown key.
+        cooldown_key = "parallelCooldownUntil" if (parallel or provider_lane) else "cooldownUntil"
         while True:
             try:
                 if not self._is_account_available(account):

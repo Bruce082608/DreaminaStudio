@@ -1,3 +1,4 @@
+import contract from './creationContract.generated.js';
 export const singleClipDurationOptions = Array.from({ length: 11 }, (_, index) => index + 5);
 
 export const ratioOptions = ['16:9', '9:16', '1:1'];
@@ -19,79 +20,33 @@ export const taskTypeOptions = [
   { value: 'image_upscale', label: '图片放大', kind: 'image' },
 ];
 
-export const imageRatioOptions = ['21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16'];
-export const videoRatioOptions = ['1:1', '3:4', '16:9', '4:3', '9:16', '21:9'];
+export const imageRatioOptions = contract.imageRatioOptions;
+export const videoRatioOptions = contract.videoRatioOptions;
 
-export const imageModelOptions = [
-  { value: '4.6', label: 'Seedream 4.6', resolutions: ['2k', '4k'] },
-  { value: '4.7', label: 'Seedream 4.7', resolutions: ['2k', '4k'] },
-  { value: '5.0', label: 'Seedream 5.0', resolutions: ['2k', '4k'] },
-  { value: '5.0Pro', label: 'Seedream 5.0 Pro', resolutions: ['1.5k', '2k', '4k'] },
-];
+export const imageModelOptions = contract.imageModelOptions;
 
-export const imageUpscaleResolutions = ['2k', '4k', '8k'];
+export const imageUpscaleResolutions = contract.imageUpscaleResolutions;
 
 // 自定义宽高限制（仅 text2image / image2image；与 --ratio 互斥）。
-export const customSizeLimits = {
-  '1k': { minSide: 512, maxSide: 2016, maxPixels: 1_763_584 },
-  '1.5k': { minSide: 972, maxSide: 2268, maxPixels: 2_359_296 },
-  '2k': { minSide: 768, maxSide: 3072, maxPixels: 4_194_304 },
-  '4k': { minSide: 1536, maxSide: 6240, maxPixels: 16_777_216 },
-};
+export const customSizeLimits = contract.customSizeLimits;
 
 // 每个视频模型的 video_resolution 与 duration 支持范围。
-export const videoModelSpecs = {
-  'seedance2.5': { resolutions: ['480p', '720p', '1080p'], duration: [4, 30] },
-  'seedance2.0': { resolutions: ['720p'], duration: [4, 15] },
-  'seedance2.0fast': { resolutions: ['720p'], duration: [4, 15] },
-  'seedance2.0_vip': { resolutions: ['720p', '1080p', '4k'], duration: [4, 15] },
-  'seedance2.0fast_vip': { resolutions: ['720p'], duration: [4, 15] },
-  'seedance2.0mini': { resolutions: ['720p'], duration: [4, 15] },
-};
+export const videoModelSpecs = contract.videoModelSpecs;
 
-const SEEDANCE_20_FAMILY = [
-  'seedance2.0fast',
-  'seedance2.0',
-  'seedance2.0_vip',
-  'seedance2.0fast_vip',
-  'seedance2.5',
-  'seedance2.0mini',
-];
 
-export const videoTaskModels = {
-  text2video: SEEDANCE_20_FAMILY,
-  image2video: SEEDANCE_20_FAMILY,
-  frames2video: SEEDANCE_20_FAMILY,
-  multimodal2video: SEEDANCE_20_FAMILY,
-};
+export const videoTaskModels = contract.videoTaskModels;
 
 // 全能参考的素材数量与时长限制。
-export const multimodalReferenceLimits = {
-  'seedance2.5': {
-    image: 30, video: 10, audio: 10, total: 50, requiresVisual: false, mediaDuration: [2, 30],
-  },
-  default: {
-    image: 9, video: 3, audio: 3, total: 12, requiresVisual: true, mediaDuration: [2, 15],
-  },
-};
+export const multimodalReferenceLimits = contract.multimodalReferenceLimits;
 
-export const multiframeImageRange = [2, 20];
-export const multiframeSegmentDurationRange = [1, 8];
-export const multiframeMinTotalDuration = 2;
-export const multiframeDefaultSegmentDuration = 3;
-export const generateNumRange = [1, 10];
-export const image2imageInputRange = [1, 10];
+export const multiframeImageRange = contract.multiframeImageRange;
+export const multiframeSegmentDurationRange = contract.multiframeSegmentDurationRange;
+export const multiframeMinTotalDuration = contract.multiframeMinTotalDuration;
+export const multiframeDefaultSegmentDuration = contract.multiframeDefaultSegmentDuration;
+export const generateNumRange = contract.generateNumRange;
+export const image2imageInputRange = contract.image2imageInputRange;
 
-export const defaultTaskModels = {
-  text2image: '5.0',
-  image2image: '5.0',
-  image_upscale: '',
-  text2video: 'seedance2.0fast',
-  image2video: 'seedance2.0_vip',
-  frames2video: 'seedance2.0_vip',
-  multimodal2video: 'seedance2.0_vip',
-  multiframe2video: '',
-};
+export const defaultTaskModels = contract.defaultTaskModels;
 
 export const videoModelDisplayNames = {
   'seedance2.0': 'Seedance 2.0',
@@ -100,7 +55,94 @@ export const videoModelDisplayNames = {
   'seedance2.0fast_vip': 'Seedance 2.0 Fast VIP',
   'seedance2.0mini': 'Seedance 2.0 Mini',
   'seedance2.5': 'Seedance 2.5',
+  minimax_h3: 'MiniMax H3',
+  minimax_h3_highspeed: 'MiniMax H3 Highspeed',
+  minimax_h3_lite: 'MiniMax H3 Lite',
+  minimax_h3_max: 'MiniMax H3 Max',
+  'ark_seedance2.0': 'Seedance 2.0 · 方舟按条',
+  'ark_seedance2.0_fast': 'Seedance 2.0 Fast · 方舟按条',
+  'ark_seedance2.0_mini': 'Seedance 2.0 Mini · 方舟按条',
+  'local_wan2.2': 'Wan2.2 · 本地',
+  'novel_seedance2.5': 'Seedance 2.5 · 新版',
+  'novel_seedance2.5_flash': 'Seedance 2.5 Flash',
+  'novel_seedance2.5_draft': 'Seedance 2.5 样片',
+  'novel_seedance2.0_vip': 'Seedance 2.0 VIP · 新版',
+  'novel_seedance2.0fast_vip': 'Seedance 2.0 Fast VIP · 新版',
+  'novel_seedance2.0mini': 'Seedance 2.0 Mini · 新版',
+  'novel_wan3.0': 'Wan 3.0',
+  'novel_happyhorse1.1': 'HappyHorse 1.1',
+  // 两项后续服务的伪模型（只出现在历史记录与后台定价里）。
+  'novel_seedance2.5_final': 'Seedance 2.5 正片',
+  novel_video_upscale: '视频超分',
 };
+
+// 生成通道：未列出的模型走即梦账号池（dreamina CLI）；novel 是即梦短剧 CLI 通道
+//（同一批即梦账号，新模型只在这里）；MiniMax 与方舟按条计价；本地 Wan2.2 仅管理员。
+export const modelProviders = contract.modelProviders || {};
+export const videoModelRatios = contract.videoModelRatios || {};
+export const imageModelRatios = contract.imageModelRatios || {};
+export const ratioRequiredModels = contract.ratioRequiredModels || [];
+export const novelContract = contract.novel;
+export const novelDraftModel = novelContract.draftModel;
+export const novelFinalizeModel = novelContract.finalizeModel;
+export const novelUpscaleModel = novelContract.upscaleModel;
+export const videoUpscaleResolutions = novelContract.upscaleResolutions;
+export const videoUpscaleModes = novelContract.upscaleModes;
+export const videoUpscaleModeLabels = { fast: '快速版', standard: '标准版', cinema: '影院版' };
+export const followUpTaskLabels = { video_finalize: '样片转正片', video_upscale: '视频超分' };
+export const arkPricing = contract.arkPricing;
+export const minimaxPricing = contract.minimaxPricing;
+export const perVideoPricingDefaults = contract.perVideoPricingDefaults;
+
+// 创作台模型菜单的一级分组（顺序即展示顺序）。
+export const modelProviderGroups = [
+  { key: 'jimeng', label: '即梦', description: '即梦官方会员通道 · 按 5 秒计价' },
+  { key: 'novel', label: '即梦新版', description: '即梦短剧 CLI 通道 · 新模型 · 按秒计价' },
+  { key: 'minimax', label: 'MiniMax', description: 'MiniMax H3 官方 API · 按条计价' },
+  { key: 'ark', label: '方舟', description: '火山方舟 Seedance 2.0 官方 API · 按条计价' },
+  { key: 'comfyui', label: '本地', description: '本机 ComfyUI Wan2.2 · 仅管理员' },
+];
+
+// 分组菜单里的二级名称（分组已经说明通道，去掉后缀更清爽）。
+const modelMenuLabels = {
+  minimax_h3: 'H3',
+  minimax_h3_highspeed: 'H3 Highspeed',
+  minimax_h3_lite: 'H3 Lite',
+  minimax_h3_max: 'H3 Max',
+  'ark_seedance2.0': 'Seedance 2.0',
+  'ark_seedance2.0_fast': 'Seedance 2.0 Fast',
+  'ark_seedance2.0_mini': 'Seedance 2.0 Mini',
+  'local_wan2.2': 'Wan2.2',
+  'novel_seedance2.5': 'Seedance 2.5',
+  'novel_seedance2.0_vip': 'Seedance 2.0 VIP',
+  'novel_seedance2.0fast_vip': 'Seedance 2.0 Fast VIP',
+  'novel_seedance2.0mini': 'Seedance 2.0 Mini',
+};
+
+export function modelMenuLabel(taskType, model) {
+  return modelMenuLabels[model] || modelDisplayName(taskType, model);
+}
+
+export function modelProvider(model) {
+  return modelProviders[model] || 'jimeng';
+}
+
+export function isNovelModel(model) {
+  return modelProvider(model) === 'novel';
+}
+
+// 按条计价的通道（MiniMax / 方舟 / 本地）。即梦短剧 CLI 通道与即梦一样按站内价目表计费。
+export function isPerVideoModel(model) {
+  return !['jimeng', 'novel'].includes(modelProvider(model));
+}
+
+export function isAdminOnlyModel(model) {
+  return modelProvider(model) === 'comfyui';
+}
+
+export function isModelVisibleTo(model, isAdmin) {
+  return isAdmin || !isAdminOnlyModel(model);
+}
 
 export function modelDisplayName(taskType, model) {
   if (!model) return '官方默认';
@@ -112,29 +154,25 @@ export function modelDisplayName(taskType, model) {
 }
 
 // 与 backend/billing.py 保持一致的展示用价格表。
-export const videoResolutionCreditMultipliers = { '480p': 1, '720p': 1, '1080p': 2, '4k': 4 };
-export const videoModelCreditPrices = {
-  'seedance2.5': 130,
-  'seedance2.0': 15,
-  'seedance2.0fast': 10,
-  'seedance2.0_vip': 70,
-  'seedance2.0fast_vip': 45,
-  'seedance2.0mini': 30,
-};
-export const imageCreditPricesPerImage = {
-  '4.6': { '2k': 3, '4k': 6 },
-  '4.7': { '2k': 3, '4k': 6 },
-  '5.0': { '2k': 4, '4k': 8 },
-  '5.0Pro': { '1.5k': 6, '2k': 8, '4k': 16 },
-};
-export const imageUpscaleCreditPrices = { '2k': 2, '4k': 6, '8k': 12 };
-export const multiframeCreditPricePer5Seconds = 15;
+export const videoResolutionCreditMultipliers = contract.videoResolutionCreditMultipliers;
+export const videoModelCreditPrices = contract.videoModelCreditPrices;
+export const imageCreditPricesPerImage = contract.imageCreditPricesPerImage;
+export const imageUpscaleCreditPrices = contract.imageUpscaleCreditPrices;
+export const multiframeCreditPricePer5Seconds = contract.multiframeCreditPricePer5Seconds;
 
 export function taskMediaKind(taskType) {
   return ['text2image', 'image2image', 'image_upscale'].includes(taskType) ? 'image' : 'video';
 }
 
+export function isFollowUpTaskType(taskType) {
+  return Object.prototype.hasOwnProperty.call(followUpTaskLabels, taskType);
+}
+
 export function getTaskTypeOption(taskType) {
+  // 样片转正片 / 视频超分只出现在历史记录里，不是创作台可选的任务类型。
+  if (isFollowUpTaskType(taskType)) {
+    return { value: taskType, label: followUpTaskLabels[taskType], kind: 'video', followUp: true };
+  }
   return taskTypeOptions.find((option) => option.value === taskType) || taskTypeOptions[0];
 }
 
@@ -156,7 +194,9 @@ export function getAvailableTaskModels(taskType, availability) {
 export function getDefaultTaskModel(taskType, settings) {
   const models = getAvailableTaskModels(taskType, settings);
   const configured = videoTaskModels[taskType] ? settings?.defaultVideoModel : '';
-  return [configured, defaultTaskModels[taskType], ...models.sort()]
+  // 与后端一致：回退时只选即梦（dreamina）模型，不自动落到其他通道的模型。
+  const fallbacks = models.filter((model) => modelProvider(model) === 'jimeng').sort();
+  return [configured, defaultTaskModels[taskType], ...fallbacks]
     .find((model) => models.includes(model)) || '';
 }
 
@@ -174,9 +214,13 @@ export function isTaskAvailable(taskType, availability) {
     : isModelAvailable(taskType, '', availability);
 }
 
-export function getTaskRatios(taskType) {
-  if (['text2image', 'image2image'].includes(taskType)) return imageRatioOptions;
-  if (['text2video', 'multimodal2video'].includes(taskType)) return videoRatioOptions;
+export function getGenerateNumRange(model = '') {
+  return isNovelModel(model) ? novelContract.generateNumRange : generateNumRange;
+}
+
+export function getTaskRatios(taskType, model = '') {
+  if (['text2image', 'image2image'].includes(taskType)) return imageModelRatios[model] || imageRatioOptions;
+  if (['text2video', 'multimodal2video'].includes(taskType)) return videoModelRatios[model] || videoRatioOptions;
   // image2video / frames2video / multiframe2video 的画幅由输入图片推断；
   // image_upscale 不涉及画幅。
   return [];
@@ -251,6 +295,7 @@ export function validateGenerationDraft(draft) {
   const hasCustomSize = width !== null || height !== null;
   if (hasCustomSize) {
     if (!['text2image', 'image2image'].includes(taskType)) return '仅文生图 / 图生图支持自定义宽高';
+    if (isNovelModel(effectiveModel)) return `模型 ${effectiveModel} 不支持自定义宽高，请选择画幅比例`;
     if (width === null || height === null) return '自定义宽高必须同时提供宽度与高度';
     if (ratio) return '自定义宽高与画幅 ratio 不能同时使用';
     const limits = customSizeLimits[resolution];
@@ -262,9 +307,12 @@ export function validateGenerationDraft(draft) {
       return `${resolution} 分辨率的总像素不能超过 ${limits.maxPixels}`;
     }
   } else {
-    const allowedRatios = getTaskRatios(taskType);
+    const allowedRatios = getTaskRatios(taskType, effectiveModel);
     if (ratio && allowedRatios.length > 0 && !allowedRatios.includes(ratio)) {
       return `${getTaskTypeOption(taskType).label}不支持画幅 ${ratio}`;
+    }
+    if (!ratio && allowedRatios.length > 0 && ratioRequiredModels.includes(effectiveModel)) {
+      return `模型 ${effectiveModel} 必须选择画幅比例`;
     }
   }
 
@@ -275,8 +323,8 @@ export function validateGenerationDraft(draft) {
   }
 
   if (['text2image', 'image2image'].includes(taskType)) {
-    const [minNum, maxNum] = generateNumRange;
-    if (generateNum < minNum || generateNum > maxNum) return '生成张数必须在 1-10 之间';
+    const [minNum, maxNum] = getGenerateNumRange(effectiveModel);
+    if (generateNum < minNum || generateNum > maxNum) return `生成张数必须在 ${minNum}-${maxNum} 之间`;
   } else if (Number(generateNum) !== 1) {
     return '该任务类型不支持一次生成多个结果';
   }
@@ -291,6 +339,16 @@ export function validateGenerationDraft(draft) {
     if (total === 0) return '全能参考至少需要上传一个参考素材';
     if (limits.requiresVisual && imageCount + videoCount === 0) {
       return '当前模型的全能参考至少需要一张图片或一个视频';
+    }
+    const videoDurations = draft.referenceVideoDurations || [];
+    const perSecondLabel = { ark: '方舟', minimax: 'MiniMax' }[modelProvider(effectiveModel)];
+    if (perSecondLabel && videoCount > 0 && videoDurations.length === videoCount) {
+      if (videoDurations.some((value) => !(Number(value) >= 2 && Number(value) <= 15))) {
+        return `${perSecondLabel}通道的每个参考视频时长必须在 2-15 秒之间`;
+      }
+      if (videoDurations.reduce((sum, value) => sum + Number(value), 0) > 15) {
+        return `${perSecondLabel}通道的参考视频总时长不能超过 15 秒`;
+      }
     }
   } else {
     if (videoCount > 0 || audioCount > 0) return '该任务类型不支持上传视频或音频素材';
@@ -344,6 +402,135 @@ export function validateGenerationDraft(draft) {
   return '';
 }
 
+// 方舟按条计价：与 backend/billing.py calculate_ark_credit_cost 完全一致的整数运算。
+export function arkOutputPixels(resolution, ratio = '') {
+  const table = arkPricing.outputPixels[resolution];
+  if (!table) return null;
+  if (table[ratio]) return table[ratio];
+  return Object.values(table).reduce((largest, size) => (
+    size[0] * size[1] > largest[0] * largest[1] ? size : largest
+  ));
+}
+
+export function arkBilledSeconds(duration, inputVideoSeconds = 0) {
+  const outputSeconds = Math.trunc(Number(duration) || 0);
+  if (Number(inputVideoSeconds) > 0) {
+    const inputSeconds = Math.max(Math.ceil(Number(inputVideoSeconds) - 1e-9), arkPricing.minInputVideoSeconds);
+    return outputSeconds + inputSeconds;
+  }
+  return outputSeconds;
+}
+
+export function arkEstimatedCostYuan(model, resolution, ratio, duration, inputVideoSeconds = 0) {
+  const prices = arkPricing.tokenPricesYuanPerMillion[model]?.[resolution];
+  const size = arkOutputPixels(resolution, ratio);
+  if (!prices || !size) return 0;
+  const unit = Number(inputVideoSeconds) > 0 ? prices[1] : prices[0];
+  const tokens = arkBilledSeconds(duration, inputVideoSeconds) * size[0] * size[1] * arkPricing.fps / 1024;
+  return tokens * unit / 1_000_000;
+}
+
+export function calculateArkCreditCost(model, resolution, ratio, duration, inputVideoSeconds = 0, pricing = null) {
+  const prices = arkPricing.tokenPricesYuanPerMillion[model]?.[resolution];
+  const size = arkOutputPixels(resolution, ratio);
+  if (!prices || !size) return 0;
+  const creditsPerYuan = Number(pricing?.arkCreditsPerYuan ?? perVideoPricingDefaults.arkCreditsPerYuan);
+  const minimumCredits = Number(pricing?.arkMinimumCredits ?? perVideoPricingDefaults.arkMinimumCredits);
+  const unit = Number(inputVideoSeconds) > 0 ? prices[1] : prices[0];
+  const hundredths = Math.floor(creditsPerYuan * 100 + 0.5);
+  const numerator = arkBilledSeconds(duration, inputVideoSeconds) * size[0] * size[1] * arkPricing.fps * unit * hundredths;
+  const denominator = 1024 * 1_000_000 * 100;
+  return Math.max(Math.floor((numerator + denominator - 1) / denominator), minimumCredits);
+}
+
+// MiniMax 按条计价：输出秒数 + 参考视频秒数 + 超出免费额度的参考图（单位：分），
+// 与 backend/billing.py calculate_minimax_credit_cost 完全一致的整数运算。
+export function minimaxEstimatedCostFen(model, resolution, duration, inputVideoSeconds = 0, imageCount = 0) {
+  const prices = minimaxPricing.pricesFen[model]?.[resolution];
+  if (!prices) return 0;
+  const [outputFen, inputFen, imageFen] = prices;
+  const inputSeconds = Number(inputVideoSeconds) > 0 ? Math.ceil(Number(inputVideoSeconds) - 1e-9) : 0;
+  const freeImages = minimaxPricing.freeImages[model] ?? minimaxPricing.defaultFreeImages;
+  const billableImages = Math.max(Math.trunc(Number(imageCount) || 0) - freeImages, 0);
+  return outputFen * Math.trunc(Number(duration) || 0) + inputFen * inputSeconds + imageFen * billableImages;
+}
+
+export function calculateMinimaxCreditCost(model, resolution, duration, inputVideoSeconds = 0, imageCount = 0, pricing = null) {
+  if (!minimaxPricing.pricesFen[model]?.[resolution]) return 0;
+  const creditsPerYuan = Number(pricing?.minimaxCreditsPerYuan ?? perVideoPricingDefaults.minimaxCreditsPerYuan);
+  const minimumCredits = Number(pricing?.minimaxMinimumCredits ?? perVideoPricingDefaults.minimaxMinimumCredits);
+  const costFen = minimaxEstimatedCostFen(model, resolution, duration, inputVideoSeconds, imageCount);
+  const hundredths = Math.floor(creditsPerYuan * 100 + 0.5);
+  const credits = Math.floor((costFen * hundredths + 9999) / 10000);
+  return Math.max(credits, minimumCredits);
+}
+
+export function creditYuanHint(pricing = null) {
+  return Number(pricing?.creditYuanHint ?? perVideoPricingDefaults.creditYuanHint);
+}
+
+// 即梦短剧 CLI 通道：每 5 秒单价按「模型 × 分辨率」取值，按秒线性计费（向上取整）。
+// 与 backend/billing.py calculate_novel_video_credit_cost 一致。
+export function novelVideoPricePer5Seconds(model, resolution, pricing = null) {
+  const prices = (pricing?.novelVideoModels || novelContract.videoCreditPricesPer5Seconds)[model] || {};
+  return prices[resolution] ?? 0;
+}
+
+export function calculateNovelVideoCreditCost(model, resolution, duration, pricing = null) {
+  const pricePer5 = novelVideoPricePer5Seconds(model, resolution, pricing);
+  if (!pricePer5) return 0;
+  const seconds = Math.max(Math.ceil(Number(duration || 0)), 1);
+  return Math.max(Math.ceil((pricePer5 * seconds) / 5), 1);
+}
+
+// 视频超分：每秒单价按「版本 × 目标分辨率」取值。
+export function calculateVideoUpscaleCreditCost(mode, resolution, duration, pricing = null) {
+  const prices = (pricing?.videoUpscale || novelContract.upscaleCreditPricesPerSecond)[mode] || {};
+  const perSecond = prices[resolution] ?? 0;
+  return perSecond * Math.max(Math.ceil(Number(duration || 0)), 1);
+}
+
+const resolutionShortSides = { '480p': 480, '720p': 720, '768p': 768, '1080p': 1080, '2k': 1440, '4k': 2160 };
+// 样片 7 天内可转正片；与后端一致，提前 1 小时截止。
+const draftValidSeconds = 7 * 24 * 3600 - 3600;
+
+// 历史记录上的两项后续服务（与 backend/follow_up_service.py 的校验一致）。
+export function canFinalizeRun(run, availability = null, nowSeconds = Date.now() / 1000) {
+  return Boolean(
+    run
+    && run.status === 'completed'
+    && run.jimengModel === novelDraftModel
+    && nowSeconds - Number(run.createdAt || 0) <= draftValidSeconds
+    && availability?.enabled?.[novelFinalizeModel] === true,
+  );
+}
+
+export function getRunUpscaleTargets(run, mode = 'fast', pricing = null) {
+  const prices = (pricing?.videoUpscale || novelContract.upscaleCreditPricesPerSecond)[mode] || {};
+  const sourceSide = resolutionShortSides[String(run?.resolution || '').toLowerCase()] || 0;
+  return videoUpscaleResolutions.filter(
+    (target) => prices[target] !== undefined && resolutionShortSides[target] > sourceSide,
+  );
+}
+
+export function canUpscaleRun(run, availability = null) {
+  return Boolean(
+    run
+    && run.status === 'completed'
+    && (run.mediaType || 'video') === 'video'
+    && availability?.enabled?.[novelUpscaleModel] === true
+    && videoUpscaleModes.some((mode) => getRunUpscaleTargets(run, mode).length > 0),
+  );
+}
+
+export function calculateFollowUpCreditCost(run, kind, { resolution = '', mode = 'fast' } = {}, pricing = null) {
+  const seconds = Math.max(Number(run?.duration) || 0, 1);
+  if (kind === 'finalize') {
+    return calculateNovelVideoCreditCost(novelFinalizeModel, novelContract.finalizeResolution, seconds, pricing);
+  }
+  return calculateVideoUpscaleCreditCost(mode, resolution, seconds, pricing);
+}
+
 // 与 backend/billing.py 一致的任务级积分预估。
 export function calculateTaskCreditCost(draft, pricing = null) {
   const {
@@ -377,6 +564,20 @@ export function calculateTaskCreditCost(draft, pricing = null) {
       : segmentCount * multiframeDefaultSegmentDuration;
     const blocks = Math.max(Math.ceil(totalDuration / 5), 1);
     return blocks * activeMultiframePrice * multiplier;
+  }
+  const provider = modelProvider(effectiveModel);
+  const videoSeconds = (draft.referenceVideoDurations || []).reduce((sum, value) => sum + Number(value || 0), 0);
+  if (provider === 'ark') {
+    return calculateArkCreditCost(effectiveModel, resolution, draft.ratio || '', duration, videoSeconds, pricing);
+  }
+  if (provider === 'minimax') {
+    return calculateMinimaxCreditCost(effectiveModel, resolution, duration, videoSeconds, imageCount, pricing);
+  }
+  if (provider === 'comfyui') {
+    return Number(pricing?.localVideoPerVideo ?? perVideoPricingDefaults.localVideoPerVideo);
+  }
+  if (provider === 'novel') {
+    return calculateNovelVideoCreditCost(effectiveModel, resolution, duration, pricing);
   }
   const pricePer5 = activeVideoPrices[effectiveModel] ?? 0;
   const blocks = Math.max(Math.ceil(Number(duration || 0) / 5), 1);
@@ -585,7 +786,7 @@ export const jimengCliDocs = {
           notes: [
             '默认 model_version 为 seedance2.0fast。',
             'v1.4.x 起视频生成必须显式提供 --video_resolution；省略 --ratio 时使用默认画幅。',
-            '部分高内容安全风险模型首次使用前，可能需要先在 Dreamina Web 端完成授权确认；若返回 AigcComplianceConfirmationRequired，请先完成授权后重试。',
+            '若返回 AigcComplianceConfirmationRequired，请管理员先为生成账号完成该模型的首次使用授权。',
           ],
           examples: ['dreamina text2video --prompt="a cat running" --duration=5 --video_resolution=720p'],
         },
@@ -629,7 +830,7 @@ export const jimengCliDocs = {
           notes: [
             '本地文件会在提交前自动上传。',
             '默认模型输入数量限制：image<=9、video<=3、audio<=3；seedance2.5 提升为 image<=30、video<=10、audio<=10。',
-            '部分高内容安全风险模型首次使用前，可能需要先在 Dreamina Web 端完成授权确认；若返回 AigcComplianceConfirmationRequired，请先完成授权后重试。',
+            '若返回 AigcComplianceConfirmationRequired，请管理员先为生成账号完成该模型的首次使用授权。',
           ],
           examples: [
             'dreamina multimodal2video --image ./input.png --prompt="turn this into a cinematic shot"',
@@ -671,7 +872,7 @@ export const jimengCliDocs = {
           ],
           notes: [
             'duration、model_version、video_resolution 必须以受支持的组合同时提供。',
-            '部分高内容安全风险模型首次使用前，可能需要先在 Dreamina Web 端完成授权确认；若返回 AigcComplianceConfirmationRequired，请先完成授权后重试。',
+            '若返回 AigcComplianceConfirmationRequired，请管理员先为生成账号完成该模型的首次使用授权。',
           ],
           examples: ['dreamina image2video --image=./first.png --prompt="camera push in" --video_resolution=720p'],
         },
@@ -710,7 +911,7 @@ export const jimengCliDocs = {
           notes: [
             'ratio 由首帧图片尺寸推断。',
             '默认 model_version 为 seedance2.0fast；v1.4.x 起必须显式提供 --video_resolution。',
-            '部分高内容安全风险模型首次使用前，可能需要先在 Dreamina Web 端完成授权确认；若返回 AigcComplianceConfirmationRequired，请先完成授权后重试。',
+            '若返回 AigcComplianceConfirmationRequired，请管理员先为生成账号完成该模型的首次使用授权。',
           ],
           examples: [
             'dreamina frames2video --first=./start.png --last=./end.png --prompt="season changes" --video_resolution=720p',

@@ -1,0 +1,292 @@
+/* New-user guide: a spotlight on the real control and a speech bubble whose
+   arrow points at it. The dialog fills the viewport; WelcomeGuide.jsx places
+   the spotlight and bubble in viewport coordinates every frame. */
+
+:root:has(.welcome-guide:modal) {
+  overflow: hidden;
+}
+
+.welcome-guide {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--studio-text);
+}
+
+.welcome-guide::backdrop {
+  background: transparent;
+}
+
+/* Everything except the target is dimmed by the spotlight's huge shadow. */
+.welcome-guide-spotlight,
+.welcome-guide-dim {
+  position: absolute;
+  pointer-events: none;
+}
+
+.welcome-guide-dim {
+  inset: 0;
+  background: rgba(20, 20, 19, 0.55);
+}
+
+.welcome-guide-spotlight {
+  border-radius: 0.75rem;
+  box-shadow: 0 0 0 2px var(--studio-surface), 0 0 0 9999px rgba(20, 20, 19, 0.55);
+}
+
+.welcome-guide-spotlight::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border: 2px solid var(--studio-brand);
+  border-radius: inherit;
+  animation: welcome-guide-pulse 1.8s var(--studio-ease) infinite;
+}
+
+@keyframes welcome-guide-pulse {
+  0% { opacity: 0.9; transform: scale(1); }
+  70%, 100% { opacity: 0; transform: scale(1.08); }
+}
+
+/* ---------- bubble ---------- */
+
+.welcome-guide-bubble {
+  position: absolute;
+  width: min(22rem, calc(100vw - 1.5rem));
+  padding: 0.95rem 1rem 0.85rem;
+  border: 1px solid var(--studio-line-hover);
+  border-radius: var(--studio-radius-card);
+  background: var(--studio-surface);
+  box-shadow: var(--studio-shadow-pop);
+  --nudge: 0px;
+}
+
+/* Only the arrow moves, nudging toward the control; the buttons stay still. */
+.welcome-guide-bubble[data-placement="bottom"] { --nudge: -3px; }
+.welcome-guide-bubble[data-placement="top"] { --nudge: 3px; }
+
+@keyframes welcome-guide-nudge {
+  0%, 100% { transform: translateY(0) rotate(45deg); }
+  50% { transform: translateY(var(--nudge)) rotate(45deg); }
+}
+
+.welcome-guide-arrow {
+  position: absolute;
+  left: calc(var(--arrow-x) - 0.5rem);
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid var(--studio-line-hover);
+  background: var(--studio-surface);
+  transform: rotate(45deg);
+  animation: welcome-guide-nudge 1.6s ease-in-out infinite;
+}
+
+.welcome-guide-bubble[data-placement="bottom"] .welcome-guide-arrow {
+  top: -0.53rem;
+  border-right: 0;
+  border-bottom: 0;
+  border-top-left-radius: 0.2rem;
+}
+
+.welcome-guide-bubble[data-placement="top"] .welcome-guide-arrow {
+  bottom: -0.53rem;
+  border-top: 0;
+  border-left: 0;
+  border-bottom-right-radius: 0.2rem;
+}
+
+.welcome-guide-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.welcome-guide-meta > span {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.welcome-guide-progress {
+  display: flex;
+  flex: 1;
+  gap: 0.25rem;
+}
+
+.welcome-guide-progress i {
+  flex: 1;
+  height: 0.2rem;
+  border-radius: 1rem;
+  background: var(--studio-line);
+}
+
+.welcome-guide-progress i[data-reached="true"] {
+  background: var(--studio-brand);
+}
+
+.welcome-guide-close {
+  display: grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  margin: -0.35rem -0.4rem -0.35rem 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--studio-radius-sm);
+  background: transparent;
+  color: var(--studio-faint);
+  cursor: pointer;
+}
+
+.welcome-guide-close:hover {
+  background: var(--studio-surface-soft);
+  color: var(--studio-ink);
+}
+
+.welcome-guide-step {
+  margin-top: 0.7rem;
+  animation: welcome-guide-step-in var(--studio-base) ease both;
+}
+
+@keyframes welcome-guide-step-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.welcome-guide-step h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+  color: var(--studio-ink);
+  font-size: var(--studio-text-lg);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.welcome-guide-icon {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-brand-soft);
+  color: var(--studio-brand-ink);
+}
+
+/* Step one's headline benefit. */
+.welcome-guide-highlight {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.7rem 0 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--studio-warm-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-warm-soft);
+  color: var(--studio-warm-ink);
+  font-size: var(--studio-text-md);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.welcome-guide-highlight svg {
+  flex: 0 0 auto;
+  color: var(--studio-warm);
+}
+
+.welcome-guide-highlight svg.lucide-zap {
+  fill: currentColor;
+}
+
+.welcome-guide-step > p:last-child {
+  margin: 0.55rem 0 0;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-md);
+  line-height: 1.65;
+}
+
+/* ---------- actions ---------- */
+
+.welcome-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem;
+  margin-top: 0.85rem;
+}
+
+.welcome-guide-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  min-height: 2.5rem;
+  padding: 0 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--studio-radius-control);
+  background: transparent;
+  color: var(--studio-text);
+  font-size: var(--studio-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.welcome-guide-actions button:first-child {
+  margin-right: auto;
+  color: var(--studio-muted);
+}
+
+.welcome-guide-actions button:hover {
+  background: var(--studio-surface-soft);
+}
+
+.welcome-guide-actions .welcome-guide-secondary {
+  border-color: var(--studio-line);
+}
+
+.welcome-guide-actions .welcome-guide-primary {
+  background: var(--studio-accent);
+  color: var(--studio-on-ink);
+}
+
+.welcome-guide-actions .welcome-guide-primary:hover {
+  background: var(--studio-accent-strong);
+}
+
+.welcome-guide-actions button:focus-visible,
+.welcome-guide-close:focus-visible {
+  outline: 2px solid var(--studio-brand);
+  outline-offset: 2px;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .welcome-guide-actions button {
+    min-height: 2.75rem;
+  }
+
+  .welcome-guide-close {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-guide-arrow,
+  .welcome-guide-step,
+  .welcome-guide-spotlight::after {
+    animation: none;
+  }
+}

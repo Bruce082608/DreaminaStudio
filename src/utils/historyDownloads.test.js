@@ -7,11 +7,55 @@ const video = (id, fields = {}) => ({ id, idea: id, status: 'completed', finalVi
 const shot = (index, run, olderRuns = []) => ({ index, title: `画面${index + 1}`, run, olderRuns });
 const folder = (shots) => ({ kind: 'director', title: '橘猫短片', plans: [{ shots }] });
 
+test('archive sink streams valid ZIP chunks without retaining a final Blob',async(context)=>{
+  mockFetch(context,async(url)=>new Response('bytes:'+url,{headers:{'content-type':'video/mp4'}}));
+  const written=[];
+  const files=getHistoryDownloadFiles(folder([shot(0,video('a')),shot(1,video('b'))]));
+  const result=await createDownloadBlob(files,{archive:true,sink:{async write(chunk){written.push(chunk);}}});
+  assert.equal(result,null);
+  const archive=new Uint8Array(await new Blob(written).arrayBuffer());
+  const entries=unzipSync(archive);
+  assert.equal(Object.keys(entries).length,2);
+  assert.equal(strFromU8(entries[files[0].filename]),'bytes:/out/a.mp4');
+});
+
+test('failed streaming write is surfaced rather than producing a partial successful download',async(context)=>{
+  mockFetch(context,async()=>new Response('video',{headers:{'content-type':'video/mp4'}}));
+  await assert.rejects(createDownloadBlob(getRunDownloadFiles(video('a')),{archive:true,sink:{async write(){throw new Error('disk full');}}}),/disk full/);
+});
+
 function mockFetch(context, implementation) {
   const original = globalThis.fetch;
   context.after(() => { globalThis.fetch = original; });
   globalThis.fetch = implementation;
 }
+
+test('single image button refreshes signatures and downloads only the selected image', async (context) => {
+  const calls=[];
+  const run={id:'images',status:'completed',mediaType:'image',idea:'Images',scenes:[{status:'completed',mediaUrls:['/one.png','/two.png']}]};
+  mockFetch(context,async(url)=>{
+    calls.push(url);
+    return url.includes('/agent/runs/') ? new Response(JSON.stringify(run)) : new Response('selected',{headers:{'content-type':'image/png'}});
+  });
+  const oldDocument=globalThis.document,oldWindow=globalThis.window,oldCreate=URL.createObjectURL;
+  let picked=false; let saved;
+  globalThis.document={createElement:()=>({click(){},remove(){}}),body:{append(){}}};
+  globalThis.window={showSaveFilePicker:()=>{picked=true;},setTimeout(){}};
+  URL.createObjectURL=(blob)=>{saved=blob;return 'blob:selected';};
+  context.after(()=>{globalThis.document=oldDocument;globalThis.window=oldWindow;URL.createObjectURL=oldCreate;});
+  await downloadHistoryItem({kind:'run',run},{authToken:'token',fileIndex:1});
+  assert.deepEqual(calls,['/api/agent/runs/images','/two.png']);
+  assert.equal(picked,false); assert.equal(await saved.text(),'selected');
+});
+
+test('archive file writer is aborted on failed media and no incomplete file is committed',async(context)=>{
+  mockFetch(context,async()=>new Response('failure',{status:503}));
+  const previous=globalThis.window;let aborted=0,closed=0;
+  globalThis.window={showSaveFilePicker:async()=>({createWritable:async()=>({write:async()=>{},close:async()=>{closed++;},abort:async()=>{aborted++;}})})};
+  context.after(()=>{globalThis.window=previous;});
+  await assert.rejects(downloadHistoryItem(folder([shot(0,video('a'))])),/HTTP 503/);
+  assert.equal(aborted,1);assert.equal(closed,0);
+});
 
 test('video downloads prefer the final result and exclude pending or failed runs', () => {
   const run = video('clip', { idea: '../猫:追逐/夜景', scenes: [{ status: 'completed', mediaUrls: ['/scene.mp4'] }] });
@@ -128,4 +172,42 @@ test('download refreshes signed URLs with auth and saves media without sending a
   assert.equal(await savedBlob.text(), 'fresh video bytes');
   assert.equal(anchor.download, 'a.mp4');
   assert.equal(clicked && removed, true);
+});
+
+test('summary folder download fetches all signed shots without per-run requests', async (context) => {
+  const calls = [];
+  const runs = Array.from({ length: 6 }, (_, index) => ({ ...video('shot-' + index),
+    idempotencyKey: 'studio-plan:plan-full:' + index, createdAt: index + 1 }));
+  mockFetch(context, async (url) => {
+    calls.push(url);
+    if (url.includes('/agent/history/group?')) return new Response(JSON.stringify({ runs,
+      plans: [{ actionId: 'plan-full', conversationId: 'conversation-full', title: 'Full plan', shots: [] }] }));
+    if (url.includes('/agent/runs/')) return new Response(JSON.stringify(runs.find((run) => url.endsWith(run.id))));
+    return new Response('video', { headers: { 'content-type': 'video/mp4' } });
+  });
+  const originalDocument = globalThis.document;
+  const originalWindow = globalThis.window;
+  const originalCreate = URL.createObjectURL;
+  let saved;
+  globalThis.document = { createElement: () => ({ click() {}, remove() {} }), body: { append() {} } };
+  globalThis.window = { setTimeout() {} };
+  URL.createObjectURL = (blob) => { saved = blob; return 'blob:test'; };
+  context.after(() => { globalThis.document = originalDocument; globalThis.window = originalWindow; URL.createObjectURL = originalCreate; });
+  await downloadHistoryItem({ kind: 'director', id: 'conversation:conversation-full', summaryOnly: true, covers: [], plans: [] }, { authToken: 'test' });
+  assert.equal(Object.keys(unzipSync(new Uint8Array(await saved.arrayBuffer()))).length, 6);
+  assert.equal(calls.filter((url) => url.includes('/agent/runs/')).length, 0);
+});
+
+test('an output folder downloads every completed record with numbered, unique names', () => {
+  const files = getHistoryDownloadFiles({ kind: 'folder', title: '咖啡广告', runs: [
+    video('a', { idea: '同一句提示词' }),
+    video('b', { idea: '同一句提示词' }),
+    video('c', { status: 'failed' }),
+    { id: 'd', idea: '海报', status: 'completed', mediaType: 'image',
+      scenes: [{ status: 'completed', mediaUrls: ['/out/d-1.png', '/out/d-2.png'] }] },
+  ] });
+  assert.deepEqual(files.map((file) => file.filename), [
+    '01_同一句提示词.mp4', '02_同一句提示词.mp4', '04_海报_01.png', '04_海报_02.png',
+  ]);
+  assert.equal(new Set(files.map((file) => file.filename)).size, files.length);
 });

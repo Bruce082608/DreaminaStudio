@@ -150,6 +150,26 @@ def download_output(file_path: str, expires: int, signature: str, download: bool
         headers={"Cache-Control": f"private, max-age={min(OUTPUT_URL_TTL_SECONDS, 3600)}"},
     )
 
+@router.get("/provider-media/{file_path:path}", response_class=FileResponse)
+def download_provider_media(file_path: str, expires: int, signature: str):
+    """Short-lived signed access to a private reference file for Ark."""
+    try:
+        relative_path = normalize_output_relative_path(file_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Reference file not found") from exc
+    if not verify_download_signature(f"provider-media/{relative_path}", expires, signature, AUTH_SECRET):
+        raise HTTPException(status_code=403, detail="Reference link is invalid or expired")
+    uploads_root = app_config.UPLOADS_DIR.resolve()
+    target = (uploads_root / relative_path).resolve()
+    try:
+        target.relative_to(uploads_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Reference file not found") from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Reference file not found")
+    return FileResponse(target, headers={"Cache-Control": "private, max-age=600"})
+
+
 @router.get("/metrics")
 def prometheus_metrics(_: UserRecord = Depends(require_admin)):
     try:

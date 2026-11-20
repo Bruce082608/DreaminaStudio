@@ -17,9 +17,10 @@ from pydantic import ValidationError
 try:
     from . import app_config
     from .app_config import get_state_store
-    from .dreamina_capabilities import DEFAULT_MODELS, TEXT2VIDEO_MODELS, task_models
+    from .dreamina_capabilities import DEFAULT_MODELS, TEXT2VIDEO_MODELS, is_external_provider_model, task_models
     from .model_availability import generation_is_available, load_model_availability
     from .file_utils import atomic_write_json, quarantine_corrupt_json
+    from .roles import is_admin_role
     from .security_utils import parse_bool
     from .schemas import *  # noqa: F401,F403
     from .schemas import (
@@ -31,9 +32,10 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
-    from dreamina_capabilities import DEFAULT_MODELS, TEXT2VIDEO_MODELS, task_models
+    from dreamina_capabilities import DEFAULT_MODELS, TEXT2VIDEO_MODELS, is_external_provider_model, task_models
     from model_availability import generation_is_available, load_model_availability
     from file_utils import atomic_write_json, quarantine_corrupt_json
+    from roles import is_admin_role
     from security_utils import parse_bool
     from schemas import *  # noqa: F401,F403
     from schemas import (
@@ -76,8 +78,11 @@ def default_generation_model(task_type: str, availability=None) -> str:
     settings = availability if availability is not None else load_model_availability()
     models = task_models(task_type)
     preferred = configured_default_video_model()
+    # Never fall back to a per-video external provider model: they cost
+    # several times more and the local lane is admin-only.
+    jimeng_models = sorted(model for model in models if not is_external_provider_model(model))
     return next((
-        model for model in (preferred, fallback, *sorted(models))
+        model for model in (preferred, fallback, *jimeng_models)
         if model in models and generation_is_available(task_type, model, settings)
     ), preferred)
 
@@ -143,7 +148,7 @@ def assert_task_submission_allowed(
     current_user: UserRecord,
 ) -> None:
     control = load_submission_control()
-    if current_user.role == "admin":
+    if is_admin_role(current_user.role):
         return
     if control.paused:
         raise HTTPException(
@@ -343,3 +348,60 @@ async def update_studio_agent_settings(payload: StudioAgentSettingsUpdate) -> St
         await verify_deepseek_credentials(base_url, next_config.api_key, model)
     save_studio_agent_settings(next_settings)
     return studio_agent_settings_public(next_settings)
+
+
+# ------------------------------------------------------------------
+# AI assistant (studio agent) system prompt
+# ------------------------------------------------------------------
+
+STUDIO_AGENT_INSTRUCTIONS_METADATA_KEY = "studio-agent-instructions-v1"
+
+
+def instructions_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def load_custom_studio_agent_instructions() -> Optional[StudioAgentInstructionsStored]:
+    """The admin's saved system prompt, or None to use the built-in default."""
+    stored = get_state_store().get_metadata(STUDIO_AGENT_INSTRUCTIONS_METADATA_KEY)
+    if not stored:
+        return None
+    try:
+        custom = StudioAgentInstructionsStored(**stored)
+    except (TypeError, ValidationError):
+        logger.exception("Invalid studio agent instructions metadata; using the built-in prompt")
+        return None
+    return custom if custom.instructions.strip() else None
+
+
+def save_custom_studio_agent_instructions(instructions: str, default_instructions: str) -> StudioAgentInstructionsStored:
+    custom = StudioAgentInstructionsStored(
+        instructions=instructions,
+        defaultSha256=instructions_sha256(default_instructions),
+        updatedAt=time.time(),
+    )
+    get_state_store().set_metadata(STUDIO_AGENT_INSTRUCTIONS_METADATA_KEY, jsonable_encoder(custom))
+    return custom
+
+
+def clear_custom_studio_agent_instructions() -> None:
+    # An empty record means "use the default"; the store has no delete for metadata.
+    get_state_store().set_metadata(STUDIO_AGENT_INSTRUCTIONS_METADATA_KEY, {})
+
+
+def studio_agent_instructions_public(default_instructions: str) -> StudioAgentInstructionsPublic:
+    custom = load_custom_studio_agent_instructions()
+    if custom is None:
+        return StudioAgentInstructionsPublic(
+            instructions=default_instructions,
+            defaultInstructions=default_instructions,
+            isCustom=False,
+        )
+    return StudioAgentInstructionsPublic(
+        instructions=custom.instructions,
+        defaultInstructions=default_instructions,
+        isCustom=True,
+        defaultChangedSinceSave=bool(custom.defaultSha256)
+        and custom.defaultSha256 != instructions_sha256(default_instructions),
+        updatedAt=custom.updatedAt,
+    )

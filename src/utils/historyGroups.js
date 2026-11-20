@@ -1,7 +1,8 @@
-// Groups the workspace history: runs an AI 导演 plan created are collected into
-// one record per conversation, with each shot's failed retries folded under
-// its latest attempt. Plan runs are recognised by their idempotency key,
-// written by backend/studio_actions.py (_idempotency_key).
+// Groups the workspace history. Every card is a folder: an output folder chosen
+// in the workspace, or one AI 导演 conversation whose plan runs are collected
+// with each shot's failed retries folded under its latest attempt. Plan runs
+// are recognised by their idempotency key, written by
+// backend/studio_actions.py (_idempotency_key).
 
 const PLAN_KEY = /^studio-plan:([A-Za-z0-9_-]+):(\d+)(?::r(\d+))?$/;
 const ACTIVE_STATUSES = new Set(['queued', 'generating', 'reconciling']);
@@ -10,10 +11,45 @@ const FALLBACK_PLAN_TITLE = 'AI 导演方案';
 
 export const HISTORY_CATEGORIES = [
   { key: 'all', label: '全部' },
+  { key: 'single', label: '我的文件夹' },
   { key: 'director', label: 'AI 导演' },
-  { key: 'single', label: '单次生成' },
-  { key: 'failed', label: '失败' },
+  { key: 'failed', label: '有失败' },
 ];
+
+/** The folder for runs submitted without choosing one. */
+export const UNFILED_FOLDER_KEY = 'folder:unfiled';
+
+/** An output folder as the history shows it, built from a /agent/history/group page. */
+export function buildFolderItem(key, data, previous = null) {
+  const runs = [...(previous?.runs || []), ...(data.runs || [])];
+  // A retry can finish between consecutive page requests.
+  const byVideo = new Map();
+  for (const run of runs) {
+    const root = run.autoRetryRootId || run.id;
+    const current = byVideo.get(root);
+    if (!current
+      || (run.status === 'completed' && current.status !== 'completed')
+      || ((run.status === 'completed') === (current.status === 'completed') && createdAt(run) >= createdAt(current))) {
+      byVideo.set(root, run);
+    }
+  }
+  const unique = [...byVideo.values()];
+  return {
+    kind: 'folder',
+    id: key,
+    title: data.title || previous?.title || '未命名文件夹',
+    system: Boolean(data.system),
+    runs: unique,
+    total: Number(data.total ?? unique.length),
+    shotCount: Number(data.total ?? unique.length),
+    counts: data.counts ?? {
+      completed: unique.filter((run) => run.status === 'completed').length,
+      active: unique.filter((run) => run.retryPending || ACTIVE_STATUSES.has(run.status)).length,
+      failed: unique.filter((run) => run.status === 'failed' && !run.retryPending).length,
+    },
+    time: data.time ?? (unique.length ? Math.max(...unique.map(createdAt)) : 0),
+  };
+}
 
 /** `{ actionId, index, attempt }` for a run an AI 导演 plan submitted, else null. */
 export function parsePlanKey(idempotencyKey) {
@@ -136,6 +172,7 @@ function itemIsFailed(item) {
 
 function itemText(item) {
   if (item.kind === 'run') return item.run.idea || '';
+  if (item.kind === 'folder') return [item.title, ...(item.runs || []).map((run) => run.idea || '')].join('\n');
   return [
     item.title,
     ...item.plans.map((plan) => plan.title),
@@ -145,7 +182,7 @@ function itemText(item) {
 
 export function matchesCategory(item, category) {
   if (category === 'director') return item.kind === 'director';
-  if (category === 'single') return item.kind === 'run';
+  if (category === 'single') return item.kind === 'run' || item.kind === 'folder';
   if (category === 'failed') return itemIsFailed(item);
   return true;
 }
@@ -188,6 +225,11 @@ export function groupByDate(items, now = Date.now()) {
 
 /** Up to `limit` shot runs for a folder's cover, finished ones with media first. */
 export function coverRuns(group, limit = 4) {
+  if (group.covers) return group.covers.slice(0, limit);
+  if (group.kind === 'folder') {
+    const filled = group.runs.filter((run) => run.finalVideoUrl || run.scenes?.[0]?.mediaUrls?.length);
+    return [...filled, ...group.runs.filter((run) => !filled.includes(run))].slice(0, limit);
+  }
   const latest = group.plans.flatMap((plan) => plan.shots.map((shot) => shot.run));
   const withMedia = latest.filter((run) => run.finalVideoUrl || run.scenes?.[0]?.mediaUrls?.length);
   return [...withMedia, ...latest.filter((run) => !withMedia.includes(run))].slice(0, limit);

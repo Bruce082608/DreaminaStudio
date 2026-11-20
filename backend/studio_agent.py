@@ -19,9 +19,13 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence
 
 try:
+    from . import generation_timing
     from .model_availability import generation_is_available, load_model_availability
+    from .performance import run_blocking
 except ImportError:  # pragma: no cover
+    import generation_timing
     from model_availability import generation_is_available, load_model_availability
+    from performance import run_blocking
 
 # pydantic-ai prints a promotional banner on its first run unless told not to.
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
@@ -52,20 +56,28 @@ try:
     from .app_config import get_state_store
     from .billing_service import get_user_transactions, load_generation_pricing
     from .dreamina_capabilities import (
+        PER_SECOND_VIDEO_INPUT_PROVIDERS,
         GENERATE_NUM_RANGE,
         TASK_TYPE_LABELS,
         TASK_TYPES,
         GenerationRequest,
         image_input_range,
+        is_external_provider_model,
+        provider_for_model,
         task_duration_range,
         task_media_kind,
         task_models,
         task_ratios,
         task_resolutions,
     )
+    from .generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from .runtime_state import uploaded_references
     from .schemas import AgentRun, UserRecord
-    from .settings_service import default_generation_model, effective_studio_agent_config
+    from .settings_service import (
+        default_generation_model,
+        effective_studio_agent_config,
+        load_custom_studio_agent_instructions,
+    )
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import app_config
     import studio_actions
@@ -74,20 +86,28 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from app_config import get_state_store
     from billing_service import get_user_transactions, load_generation_pricing
     from dreamina_capabilities import (
+        PER_SECOND_VIDEO_INPUT_PROVIDERS,
         GENERATE_NUM_RANGE,
         TASK_TYPE_LABELS,
         TASK_TYPES,
         GenerationRequest,
         image_input_range,
+        is_external_provider_model,
+        provider_for_model,
         task_duration_range,
         task_media_kind,
         task_models,
         task_ratios,
         task_resolutions,
     )
+    from generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from runtime_state import uploaded_references
     from schemas import AgentRun, UserRecord
-    from settings_service import default_generation_model, effective_studio_agent_config
+    from settings_service import (
+        default_generation_model,
+        effective_studio_agent_config,
+        load_custom_studio_agent_instructions,
+    )
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -125,6 +145,31 @@ TaskTypeName = Literal[
 class StudioAgentDeps:
     user: UserRecord
     conversation_id: str = ""
+    automatic_followup: bool = False
+
+
+RETRY_INSTRUCTIONS = """
+## 已提交任务的原样重试
+- 这套规则优先于自定义提示词和历史对话里的失败处理建议。审核不通过、超时或其他生成失败时，使用用户确认过的原提示词和生成参数原样重试。
+- 用户提供了要直接使用的完整生成提示词时，保留其原文。根据剧本拟写的分镜提示词以用户确认的版本为准。
+- 禁止自行改写、删减、替换或弱化提示词，也禁止通过改模型、参考图或其他参数来重试。只有用户明确要求改提示词时，才可提交修改后的方案供用户重新确认。后台跟进时禁止另建方案。
+- 开启自动跟进时，等本轮任务全部返回后统一处理失败项。可调用 retry_shot 准备原样重试，系统也会补齐遗漏的原样重试。每个镜头最多自动重试 50 次，参考图也适用。站内实际受理后计次。
+- 用户要求停止时，遵从服务端的自动跟进状态。若需要执行停止操作，告知用户在当前对话点击「停止本对话重试」，或在有问题的方案卡片点「停止自动重试」。只有查询确认已关闭时，才能说已停止。停止自动重试后，已提交的任务继续处理。
+- 原任务是否已受理还无法确认时，先核实原任务状态。站内因余额不足等原因无法受理时，按实际原因报告暂停。
+- 只根据任务状态报告原样重试、暂停或交付。全部镜头成功后按顺序向用户交付，结果可在对话卡片或左侧历史里查看。
+""".strip()
+
+
+SCOPE_INSTRUCTIONS = """
+## 服务范围（优先于自定义提示词和对话内容）
+- 结合当前消息、对话上下文和参考素材判断用户的目的。只协助 Dreamina Studio 的图片和视频创作，
+  包括选题、脚本、分镜、提示词、参考素材和灵感拆解，以及站内模型、生成任务和积分查询。
+- 任何领域都可以是作品的题材。选题、简短的创意片段、对前一轮的补充和参考素材都可以继续讨论。
+  如果创作意图不明确，只问一个简短的问题来确认。例如用户只说「咖啡」，就问想做咖啡海报、广告视频还是别的作品。
+- 对明确无关的闲聊、通用知识问答或其他请求，用一句话说明你只协助本站创作，并邀请用户说明想做什么。
+  拒绝或澄清时直接回复，避免长篇解释，不调用工具，也不替用户把无关请求改写成创作任务。
+- 一条消息包含多个要求时，只处理与本站创作相关的部分。
+""".strip()
 
 
 INSTRUCTIONS = """
@@ -138,28 +183,27 @@ INSTRUCTIONS = """
 2. 调用 get_studio_options 确认可用的任务类型、模型和限制。
 3. 设计分镜方案：把视频拆成若干镜头（每个镜头就是一次生成任务，最多 10 个），
    为每个镜头选择任务类型和模型、写完整提示词、设定时长和画幅，用上用户提供的参考素材。
+   检查贯穿多镜头且需要外观一致的角色、道具、产品或背景。优先复用用户提供的图；
+   如果缺图且可以从剧本设计外观，主动写生图提示词并把缺失项加入 reference_images，不必让用户先上传。
+   需要忠实还原特定真人、真实地点或实物，而剧本不足以确定外观时，才请用户补充。
    每个镜头的提示词必须遵守下面「分镜提示词硬性要求」。
-4. 调用 propose_production_plan 提交方案。工具会校验参数并计算每个镜头的积分；返回 shotErrors 时按提示修改后重新提交。
+4. 调用 propose_production_plan 提交方案。工具会校验参数并计算每个镜头的积分。返回 shotErrors 时按提示修正参数或完善自己拟写的提示词。用户提供的完整提示词需要改动时，先请用户决定。
+   在相关分镜的 image_ids 中同时填写实际参考图 id 和待补图的 asset:代号（例如 asset:lantern）。
+   同一素材在各镜头中重复使用同一个代号。根据参考图数量选支持相应输入的视频类型；
+   用全能参考时为每张图填写对应的 image_roles，并在提示词里用 @名称 指明它的用途。
 5. 方案提交成功后，用几句话概括方案和总积分，请用户在方案卡片上检查并点「确认并生成」。
+   如果工具返回 phase=references，先概括要补的素材及生图积分，请用户点「确认生图」。
+   出图后卡片会自动更新，已生成图片会挂到指定分镜；用户在原卡片上另行确认视频，无需再提交方案。
    用户点确认之前，任何内容都还没有生成，不要说已经开始生成。
-6. 用户要求修改时，重新调用 propose_production_plan 提交完整的新方案，旧方案会自动作废。
+6. 用户明确要求修改时，重新调用 propose_production_plan 提交完整的新方案，等待用户确认。
+   如果原方案已补图，先用 get_action_status 查询分镜的参考图 id，在修改后的分镜里复用仍然需要的图片。
 7. 用户问进度时，用 list_conversation_plans、get_action_status 或 get_run_status 查询。生成结果会出现在左侧创作台的历史记录里。
    站内每日任务数量限制已取消。历史对话或旧 pauseReason 中的「过去 24 小时创建的生成任务已达上限」是已废弃的站内限制，不能说成当前官方账号限制或要求等 24 小时。
    只有工具返回 submitted=true 或镜头已有新的 runId，才能说已提交/排队/生成中；retryPrepared=true 仅表示准备好，尚未提交。不能声称做过没有工具调用支持的重试；提交被拒不消耗生成重试次数。
 
-## 生成后的跟进（方案确认后你要一直负责到交付）
-- 方案开始生成后，系统会等本轮所有镜头都返回结果，再以「〔生成进度〕」开头的消息通知你。
-  这类消息来自系统，不是用户发的；处理时不要向用户提问，也不要等用户回复。
-- 有镜头失败时，在同一次跟进中逐一调用 retry_shot 处理所有可重试的失败镜头，系统会统一提交新一轮，等待该轮全部结果后继续跟进，直到交付或需要用户处理的阻塞；不能只回复稍后重试而不调用工具。按失败原因处理：
-  - 内容安全审核未通过：改写这个镜头的提示词，去掉或弱化可能触发审核的内容（血腥暴力、色情暴露、政治敏感、
-    真实名人、商标品牌、危险行为等），保留画面意图，仍然完整独立地描写人物和场景，然后调用 retry_shot 重新提交。
-  - 超时或原因不明：可以用原提示词或略作简化后调用 retry_shot 重试。
-  - 官方并发或限流、网络和服务暂时异常：可以用原提示词重试；账号、合规确认、积分不足等需要人工处理的问题不要重试，简短告诉用户原因和需要谁做什么。
-- 用户确认方案时已经同意了失败后自动重试：失败的任务会自动退回积分，重试只扣这一次，且不能超过确认时的价格。
-  每个镜头最多自动重试 50 次；用完后告诉用户失败原因，用户可以在方案卡片上点「继续生成」手动重试。
-- 每次处理完，用一两句话告诉用户你改了什么、为什么。不要重复粘贴整段提示词。
-- 收到全部镜头生成成功的通知时，向用户交付：按顺序列出每个镜头的标题和内容要点，告诉用户结果在左侧历史记录里，
-  可以在方案卡片上点「打开结果」查看。交付后这份方案的工作就结束了。
+## 生成后的跟进
+- 「〔生成进度〕」开头的消息由系统发送。根据其中的状态简要报告进度或交付，自动跟进时无需等待用户回复。
+- 用户启用自动跟进时，失败任务按现有规则退款，原样重试的费用以用户确认的价格为限。
 
 ## 分镜提示词硬性要求（必须严格遵守）
 - 每个镜头会单独提交给生成模型，生成模型看不到其他镜头的提示词。
@@ -180,7 +224,7 @@ INSTRUCTIONS = """
 - 素材用法：图生视频、图生图用 image_ids；首尾帧需要 2 张图（首帧、尾帧顺序）；
   全能参考可同时用图片、视频、音频，并给每张图片起简短名称（image_roles，如「主角」「产品」），在提示词里用 @名称 引用；
   智能多帧需要多张图片，并为每段转场写 transition_prompts 和 transition_durations。
-- 只能使用属于当前用户的素材 id，不要编造 id。
+- 只能使用属于当前用户的素材 id。尚未出图的素材使用本方案 reference_images 中定义的 asset:代号。
 
 ## 其他操作
 - 积分：get_my_balance、estimate_cost、get_billing_records（积分流水和充值记录）。
@@ -196,14 +240,36 @@ INSTRUCTIONS = """
 - 工具返回 error 字段时，用通俗的话告诉用户原因和下一步可以怎么做。
 - 视频提示词写法：画面主体、动作、镜头运动、现场音效和对白要具体同步；不要写字幕和背景音乐。
 - 用户只想要提示词时，把提示词单独放进一个 ``` 代码块（代码块里只放提示词本身），界面会提供「填入创作台」按钮。
-""".strip()
+""".strip() + "\n\n" + RETRY_INSTRUCTIONS + "\n\n" + SCOPE_INSTRUCTIONS
+
+# The built-in prompt; an admin may replace it from the 后台 (see ``current_instructions``).
+DEFAULT_INSTRUCTIONS = INSTRUCTIONS
+
+
+def current_instructions() -> str:
+    """The admin's saved system prompt, or the built-in one."""
+    try:
+        custom = load_custom_studio_agent_instructions()
+    except Exception:  # noqa: BLE001 - a broken setting must not stop the assistant
+        logger.exception("Could not read the studio agent instructions; using the built-in prompt")
+        return DEFAULT_INSTRUCTIONS
+    return custom.instructions if custom else DEFAULT_INSTRUCTIONS
+
 
 studio_agent: Agent[StudioAgentDeps, str] = Agent(
     deps_type=StudioAgentDeps,
-    instructions=INSTRUCTIONS,
     name="dreamina_studio_director",
     defer_model_check=True,
 )
+
+
+@studio_agent.instructions
+def _studio_instructions() -> str:
+    # Read on every request, so a saved change applies to the next message.
+    instructions = current_instructions()
+    if instructions == DEFAULT_INSTRUCTIONS:
+        return instructions
+    return f"{instructions}\n\n{RETRY_INSTRUCTIONS}\n\n{SCOPE_INSTRUCTIONS}"
 
 
 def _error_result(exc: HTTPException) -> Dict[str, Any]:
@@ -224,7 +290,7 @@ def run_summary(run: AgentRun) -> Dict[str, Any]:
         "mediaType": run.mediaType,
         "status": run.status,
         "stage": run.stage,
-        "progress": run.progress,
+        "progress": generation_timing.display_progress(run),
         "idea": (run.idea or "")[:120],
         "duration": run.duration,
         "model": run.jimengModel,
@@ -236,10 +302,12 @@ def run_summary(run: AgentRun) -> Dict[str, Any]:
     }
 
 
-def task_option(task_type: str, availability=None) -> Dict[str, Any]:
+def task_option(task_type: str, availability=None, user=None) -> Dict[str, Any]:
     models = tuple(
         model for model in task_models(task_type)
         if generation_is_available(task_type, model, availability)
+        and (user is None or model_visible_to_user(model, user))
+        and provider_configured(model)
     )
     image_min, image_max = image_input_range(task_type)
     option: Dict[str, Any] = {
@@ -262,6 +330,29 @@ def task_option(task_type: str, availability=None) -> Dict[str, Any]:
                     if task_duration_range(task_type, model)
                     else {}
                 ),
+                **(
+                    {
+                        # jimeng-novel: credit-table pricing like Jimeng, but
+                        # with its own ratios / image count limits per model.
+                        "provider": "即梦短剧 CLI",
+                        "note": MODEL_NOTES.get(model, ""),
+                        "ratios": list(task_ratios(task_type, model)),
+                        **(
+                            {"generateNumRange": [1, 4]}
+                            if task_type in {"text2image", "image2image"}
+                            else {}
+                        ),
+                    }
+                    if provider_for_model(model) == "novel"
+                    else {
+                        "provider": PROVIDER_LABELS[provider_for_model(model)],
+                        "pricing": "perVideo",
+                        "note": MODEL_NOTES.get(model, ""),
+                        "ratios": list(task_ratios(task_type, model)),
+                    }
+                    if is_external_provider_model(model)
+                    else {}
+                ),
             }
             for model in models
         ]
@@ -277,16 +368,21 @@ def task_option(task_type: str, availability=None) -> Dict[str, Any]:
 @studio_agent.tool
 async def get_studio_options(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]:
     """查询站内所有任务类型及其可用模型、画幅、分辨率、时长、素材数量，以及当前积分定价和是否允许提交。"""
-    pricing = load_generation_pricing()
-    availability = load_model_availability()
+    pricing = await run_blocking('director_pricing', load_generation_pricing)
+    availability = await run_blocking('director_availability', load_model_availability)
     return {
-        "taskTypes": [task_option(task_type, availability) for task_type in TASK_TYPES],
+        "taskTypes": [task_option(task_type, availability, ctx.deps.user) for task_type in TASK_TYPES],
         "pricing": {
             "videoCreditsPer5SecondsByModel": pricing.videoModels,
             "videoResolutionMultipliers": pricing.videoResolutionMultipliers,
             "imageCreditsPerImageByModelAndResolution": pricing.imageModels,
             "imageUpscaleCreditsByResolution": pricing.imageUpscale,
             "multiframeCreditsPer5Seconds": pricing.multiframePer5Seconds,
+            "perVideoModels": (
+                "MiniMax（minimax_*）与方舟（ark_*）模型按条计价，价格随分辨率、时长、参考视频总秒数"
+                "（MiniMax 还有超出免费额度的参考图张数、方舟还有画幅）变化，"
+                "不受上面的每 5 秒单价和分辨率倍率影响；本地模型每条固定积分"
+            ),
             "rule": "精确价格请调用 estimate_cost，它与实际扣费使用同一套计算",
         },
         "submission": video_service.get_submission_status(ctx.deps.user),
@@ -296,7 +392,7 @@ async def get_studio_options(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]
 @studio_agent.tool
 async def get_my_balance(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]:
     """查询当前用户的积分余额。"""
-    return {"creditBalance": video_service.get_balance(ctx.deps.user)}
+    return {"creditBalance": await run_blocking('director_balance', video_service.get_balance, ctx.deps.user)}
 
 
 @studio_agent.tool
@@ -311,6 +407,7 @@ async def estimate_cost(
     image_count: int = 0,
     video_count: int = 0,
     audio_count: int = 0,
+    reference_video_seconds: float = 0.0,
 ) -> Dict[str, Any]:
     """估算一次生成需要的积分，计算方式与实际扣费完全相同。
 
@@ -324,18 +421,24 @@ async def estimate_cost(
         image_count: 计划上传的参考图片数量。
         video_count: 计划上传的参考视频数量。
         audio_count: 计划上传的参考音频数量。
+        reference_video_seconds: 参考视频总秒数；MiniMax（minimax_*）与方舟（ark_*）模型带参考视频时必填，会计入按条价格。
     """
     media = task_media_kind(task_type)
-    chosen_model = model or default_generation_model(task_type)
+    chosen_model = model or await run_blocking('director_default_model', default_generation_model, task_type)
     chosen_resolution = resolution or ("720p" if media == "video" else "")
     if not chosen_resolution:
         resolutions = task_resolutions(task_type, chosen_model)
         chosen_resolution = resolutions[0] if resolutions else ""
     if task_type == "multiframe2video":
         return {"error": "智能多帧按每段转场时长计费，请在创作台上传图片后查看实际价格"}
-    ratios = task_ratios(task_type)
+    ratios = task_ratios(task_type, chosen_model)
     if not ratio and ratios:
         ratio = "16:9" if "16:9" in ratios else ratios[0]
+    video_durations: tuple = ()
+    if video_count and provider_for_model(chosen_model) in PER_SECOND_VIDEO_INPUT_PROVIDERS:
+        if not reference_video_seconds or reference_video_seconds <= 0:
+            return {"error": "按条计价模型带参考视频时，请提供 reference_video_seconds（参考视频总秒数）以便估价"}
+        video_durations = tuple(float(reference_video_seconds) / video_count for _ in range(video_count))
     request = GenerationRequest(
         task_type=task_type,
         prompt="估价",
@@ -347,12 +450,13 @@ async def estimate_cost(
         image_count=image_count,
         video_count=video_count,
         audio_count=audio_count,
+        reference_video_durations=video_durations,
     )
     try:
-        estimate = video_service.estimate_credit_cost(request)
+        estimate = await run_blocking('director_estimate', video_service.estimate_credit_cost, request, ctx.deps.user)
     except HTTPException as exc:
         return _error_result(exc)
-    balance = video_service.get_balance(ctx.deps.user)
+    balance = await run_blocking('director_balance', video_service.get_balance, ctx.deps.user)
     return {
         **estimate,
         "creditBalance": balance,
@@ -373,7 +477,7 @@ async def list_my_runs(ctx: RunContext[StudioAgentDeps], limit: int = 10) -> Dic
     Args:
         limit: 返回条数，1-20。
     """
-    runs = video_service.list_runs(ctx.deps.user, min(max(int(limit), 1), 20))
+    runs = await run_blocking('director_runs', video_service.list_runs, ctx.deps.user, min(max(int(limit), 1), 20))
     return {"runs": [run_summary(run) for run in runs]}
 
 
@@ -385,7 +489,7 @@ async def get_run_status(ctx: RunContext[StudioAgentDeps], run_id: str) -> Dict[
         run_id: 任务 id，来自 list_my_runs。
     """
     try:
-        run = video_service.get_run(run_id, ctx.deps.user)
+        run = await run_blocking('director_run', video_service.get_run, run_id, ctx.deps.user)
     except HTTPException as exc:
         if exc.status_code in {403, 404}:
             return {"error": "找不到这个任务"}
@@ -447,18 +551,29 @@ async def propose_production_plan(
     title: str,
     summary: str,
     shots: List[studio_actions.PlanShotInput],
+    reference_images: Optional[List[studio_actions.ReferenceImageInput]] = None,
 ) -> Dict[str, Any]:
     """提交一份视频制作方案，等待用户在卡片上确认。确认前不会生成，也不会扣积分。
 
     方案会逐个镜头校验参数并计算积分；返回 shotErrors 时请修改对应镜头后重新提交。
-    同一对话里重新提交方案会替换还没确认的旧方案。
+    同一对话里重新提交方案会替换还没确认的旧方案。剧本需要在多个镜头保持一致的道具、
+    背景、角色等却缺少参考图时，把缺失项列入 reference_images，并在相关镜头的 image_ids
+    用 asset:代号绑定。用户先确认生图，成功后系统把实际图片自动挂到分镜上，原卡片转为
+    待确认视频。totalCredits 是当前阶段的费用。
 
     Args:
         title: 方案标题，例如「咖啡品牌 15 秒广告」。
         summary: 方案概述：整体创意、风格、节奏和镜头之间的衔接。
         shots: 按播放顺序排列的镜头，每个镜头是一次生成任务，最多 10 个。
+        reference_images: 为分镜补齐的参考图，每个代号生成一张图；已有素材只需在分镜填写实际 id。
     """
-    return studio_actions.propose_plan(ctx.deps.user, ctx.deps.conversation_id, title, summary, shots)
+    if ctx.deps.automatic_followup:
+        return {"error": "后台跟进按原方案重试。用户明确要求修改时，可在对话中提交新方案供确认"}
+    return await run_blocking(
+        "director_plan_quote", studio_actions.propose_plan,
+        ctx.deps.user, ctx.deps.conversation_id, title, summary, shots,
+        reference_images=reference_images or (),
+    )
 
 
 # The plan card shows every attempt. The model only gets the latest ones, so a
@@ -481,7 +596,7 @@ async def get_action_status(ctx: RunContext[StudioAgentDeps], action_id: str) ->
         await studio_actions.dispatch_plan(action_id)
         action = studio_actions.get_owned_action(action_id, ctx.deps.user)
     view = studio_actions.action_view(action, ctx.deps.user)
-    for shot in view.get("shots", []):
+    for shot in [*view.get("shots", []), *view.get("referenceShots", [])]:
         shot.pop("draft", None)
         history = shot.get("history") or []
         if len(history) > TOOL_SHOT_HISTORY:
@@ -501,35 +616,28 @@ async def retry_shot(
     ctx: RunContext[StudioAgentDeps],
     action_id: str,
     shot_number: int,
-    prompt: str,
-    reason: str,
+    prompt: str = "",
+    reason: str = "",
     model: str = "",
     resolution: str = "",
     duration: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """重新生成一个失败的镜头。只用于已确认方案里生成失败的镜头，每个镜头最多自动重试 50 次。
-
-    新提示词同样必须完整、独立地描写人物和场景；新设置的价格不能超过用户确认时的价格。
+    """按原方案重新生成失败的参考图或镜头，每个镜头最多自动重试 50 次，参考图也适用。
 
     Args:
         action_id: 方案 id。
-        shot_number: 镜头序号，从 1 开始。
-        prompt: 修改后的完整提示词（不需要修改时传原提示词）。
-        reason: 一句话说明为什么这样改，会显示给用户。
-        model: 需要换模型时填写，留空保持不变。
-        resolution: 需要换分辨率时填写，留空保持不变。
-        duration: 需要换时长时填写（秒），留空保持不变。
+        shot_number: 当前阶段内的任务序号，从 1 开始。
+        prompt: 兼容旧版调用，服务端始终使用已确认的提示词。
+        reason: 兼容旧版调用，服务端使用固定的原样重试说明。
+        model: 兼容旧版调用，服务端使用原模型。
+        resolution: 兼容旧版调用，服务端使用原分辨率。
+        duration: 兼容旧版调用，服务端使用原时长。
     """
     return await studio_actions.retry_shot(
         ctx.deps.user,
         ctx.deps.conversation_id,
         action_id,
         shot_number,
-        prompt=prompt,
-        reason=reason,
-        model=model,
-        resolution=resolution,
-        duration=duration,
     )
 
 
@@ -561,10 +669,10 @@ async def propose_delete_runs(ctx: RunContext[StudioAgentDeps], run_ids: List[st
 async def get_billing_records(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]:
     """查询积分余额、最近的积分流水（扣费、退款、充值）和充值申请记录。"""
     user = ctx.deps.user
-    transactions = get_user_transactions(user, limit=20)
-    recharges = get_state_store().list_recharge_requests(user_id=user.id, limit=10)
+    transactions = await run_blocking('director_transactions', get_user_transactions, user, limit=20)
+    recharges = await run_blocking('director_recharges', get_state_store().list_recharge_requests, user_id=user.id, limit=10)
     return {
-        "creditBalance": video_service.get_balance(user),
+        "creditBalance": await run_blocking('director_balance', video_service.get_balance, user),
         "transactions": [
             {
                 "type": item.type,
@@ -910,8 +1018,12 @@ def compact_history(messages: List[ModelMessage]) -> List[ModelMessage]:
     return plan_history(messages).messages
 
 
-@lru_cache(maxsize=8)
 def context_usage(messages_json: str) -> Dict[str, Any]:
+    return _cached_context_usage(messages_json, history_budget())
+
+
+@lru_cache(maxsize=8)
+def _cached_context_usage(messages_json: str, budget_tokens: int) -> Dict[str, Any]:
     """Calibrated size of the history the next user turn sends, without exposing text.
 
     100% of maxTokens is where older turns start being dropped.
@@ -929,6 +1041,10 @@ def context_usage(messages_json: str) -> Dict[str, Any]:
         "scale": round(plan.calibration.scale, 4),
         "omittedTurns": plan.omitted_turns,
     }
+
+
+# Preserve the existing cache-control interface used by tests and maintenance.
+context_usage.cache_clear = _cached_context_usage.cache_clear
 
 
 def steps_in_current_reply(messages: List[ModelMessage]) -> int:
@@ -980,7 +1096,7 @@ class DirectorModel(WrapperModel):
         model_settings: Optional[ModelSettings],
         model_request_parameters: ModelRequestParameters,
     ):
-        prepared, parameters = self._prepare(messages, model_request_parameters)
+        prepared, parameters = await run_blocking('director_prepare', self._prepare, messages, model_request_parameters)
         return await super().request(prepared, model_settings, parameters)
 
     @asynccontextmanager
@@ -991,7 +1107,7 @@ class DirectorModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: Optional[RunContext[Any]] = None,
     ) -> AsyncIterator[StreamedResponse]:
-        prepared, parameters = self._prepare(messages, model_request_parameters)
+        prepared, parameters = await run_blocking('director_prepare', self._prepare, messages, model_request_parameters)
         async with super().request_stream(prepared, model_settings, parameters, run_context) as response_stream:
             yield response_stream
 

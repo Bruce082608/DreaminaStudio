@@ -36,7 +36,11 @@ class WorkspaceDefaultsTest(IsolatedDataMixin, unittest.TestCase):
 
     def test_admin_save_is_immediately_visible_in_safe_public_settings(self):
         headers = {"Authorization": f"Bearer {main.create_auth_token(self.admin.email)}"}
-        for model in TEXT2VIDEO_MODELS:
+        refused = self.client.put("/admin/agent/config", headers=headers, json={
+            "jimengMode": "mock", "jimengModel": "local_wan2.2", "jimengRegion": "cn",
+        })
+        self.assertEqual(refused.status_code, 400, refused.text)
+        for model in [model for model in TEXT2VIDEO_MODELS if model != "local_wan2.2"]:
             saved = self.client.put("/admin/agent/config", headers=headers, json={
                 "jimengMode": "mock", "jimengApiUrl": "https://private.example/internal",
                 "jimengModel": model, "jimengRegion": "cn",

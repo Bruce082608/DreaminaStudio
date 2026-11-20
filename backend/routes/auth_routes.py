@@ -18,7 +18,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, StreamingResponse
 
 try:
-    from .. import app_config, email_service
+    from .. import account_service, app_config, email_service
     from ..event_bus import user_topic
     from ..app_config import (
         EMAIL_VERIFICATION_MAX_ATTEMPTS,
@@ -47,14 +47,18 @@ try:
         verify_password,
     )
     from ..billing import FIRST_REGISTER_BONUS_CREDITS
-    from ..billing_service import create_credit_transaction, load_users, revoke_user_sessions, save_users
+    from ..billing_service import create_credit_transaction, revoke_user_sessions
     from ..deps import get_current_user
     from ..email_service import EmailDeliveryError
     from ..schemas import (
+        AccountSettings,
+        AccountSettingsUpdate,
+        AccountUsage,
         AuthPayload,
         AuthResponse,
         EmailVerificationRequest,
         EmailVerificationResponse,
+        LoginEvent,
         NotificationRecord,
         ProfileUpdatePayload,
         PublicUser,
@@ -64,10 +68,10 @@ try:
     )
     from ..settings_service import load_submission_control
     from ..security_utils import detect_image_type
-    from ..state_store import RecordNotFoundError
+    from ..state_store import RecordNotFoundError, UserUpdateConflictError
     from ..runtime_state import _data_lock, event_bus
 except ImportError:  # pragma: no cover - flat layout fallback
-    import app_config, email_service
+    import account_service, app_config, email_service
     from event_bus import user_topic
     from app_config import (
         EMAIL_VERIFICATION_MAX_ATTEMPTS,
@@ -96,14 +100,18 @@ except ImportError:  # pragma: no cover - flat layout fallback
         verify_password,
     )
     from billing import FIRST_REGISTER_BONUS_CREDITS
-    from billing_service import create_credit_transaction, load_users, revoke_user_sessions, save_users
+    from billing_service import create_credit_transaction, revoke_user_sessions
     from deps import get_current_user
     from email_service import EmailDeliveryError
     from schemas import (
+        AccountSettings,
+        AccountSettingsUpdate,
+        AccountUsage,
         AuthPayload,
         AuthResponse,
         EmailVerificationRequest,
         EmailVerificationResponse,
+        LoginEvent,
         NotificationRecord,
         ProfileUpdatePayload,
         PublicUser,
@@ -113,7 +121,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from settings_service import load_submission_control
     from security_utils import detect_image_type
-    from state_store import RecordNotFoundError
+    from state_store import RecordNotFoundError, UserUpdateConflictError
     from runtime_state import _data_lock, event_bus
 
 logger = logging.getLogger("dreamina_backend")
@@ -282,6 +290,7 @@ def register_user(payload: RegisterPayload, request: Request):
     purpose = "register"
     registration_error: Optional[str] = None
     user: Optional[UserRecord] = None
+    password_hash = hash_password(payload.password)
     with _data_lock:
         store = get_state_store()
         with store.transaction() as connection:
@@ -320,7 +329,7 @@ def register_user(payload: RegisterPayload, request: Request):
                             id=f"user-{secrets.token_hex(8)}",
                             name=name,
                             email=email,
-                            passwordHash=hash_password(payload.password),
+                            passwordHash=password_hash,
                             role="user",
                             status="active",
                             creditBalance=FIRST_REGISTER_BONUS_CREDITS,
@@ -350,36 +359,68 @@ def register_user(payload: RegisterPayload, request: Request):
 
     if registration_error is not None or user is None:
         raise HTTPException(status_code=400, detail=registration_error or "注册失败")
+    account_service.record_login(user.id, request, "register")
     return AuthResponse(token=create_auth_token(email, user.tokenVersion), user=user_to_public(user))
 
 @router.post("/auth/login", response_model=AuthResponse)
 def login_user(payload: AuthPayload, request: Request):
     email = payload.email.strip().lower()
     assert_login_allowed(request, email)
-    with _data_lock:
-        users = load_users()
-        user = users.get(email)
-
-        if not user or not verify_password(payload.password, user.passwordHash):
-            record_login_failure(request, email)
-            raise HTTPException(status_code=401, detail="Invalid email or password")
-        if user.status != "active":
-            record_login_failure(request, email)
-            raise HTTPException(status_code=403, detail="User has been disabled")
-
-        if password_hash_needs_rehash(user.passwordHash):
-            user.passwordHash = hash_password(payload.password)
-        user.lastLoginAt = time.time()
-        user.loginCount += 1
-        users[email] = user
-        save_users(users)
-        clear_login_failures(request, email)
+    store = get_state_store()
+    try:
+        user = UserRecord(**store.get_user(email=email))
+    except RecordNotFoundError:
+        user = None
+    if not user or not verify_password(payload.password, user.passwordHash):
+        record_login_failure(request, email)
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if user.status != "active":
+        record_login_failure(request, email)
+        raise HTTPException(status_code=403, detail="User has been disabled")
+    changes = {"lastLoginAt": time.time()}
+    if password_hash_needs_rehash(user.passwordHash):
+        changes["passwordHash"] = hash_password(payload.password)
+    try:
+        user = UserRecord(**store.update_user_metadata(
+            user.id, changes=changes, increments=("loginCount",),
+            expected_password_hash=user.passwordHash, require_active=True,
+        ))
+    except UserUpdateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    clear_login_failures(request, email)
+    account_service.record_login(user.id, request, "password")
 
     return AuthResponse(token=create_auth_token(email, user.tokenVersion), user=user_to_public(user))
 
 @router.get("/auth/me", response_model=PublicUser)
 def get_me(current_user: UserRecord = Depends(get_current_user)):
     return user_to_public(current_user)
+
+
+@router.get("/auth/me/settings", response_model=AccountSettings)
+def get_my_settings(current_user: UserRecord = Depends(get_current_user)):
+    return account_service.load_settings(get_state_store().get_user(user_id=current_user.id))
+
+
+@router.patch("/auth/me/settings", response_model=AccountSettings)
+def update_my_settings(
+    payload: AccountSettingsUpdate,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    try:
+        return account_service.save_settings(current_user.id, payload)
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="用户不存在") from exc
+
+
+@router.get("/auth/me/logins", response_model=List[LoginEvent])
+def get_my_logins(current_user: UserRecord = Depends(get_current_user)):
+    return account_service.list_logins(current_user.id)
+
+
+@router.get("/auth/me/usage", response_model=AccountUsage)
+def get_my_usage(current_user: UserRecord = Depends(get_current_user)):
+    return account_service.account_usage(current_user.id)
 
 
 @router.patch("/auth/me", response_model=AuthResponse)
@@ -400,16 +441,18 @@ def update_me(
         ):
             raise HTTPException(status_code=400, detail="当前密码不正确")
 
-    with _data_lock:
-        users = load_users()
-        stored = users.get(current_user.email.lower())
-        if not stored:
-            raise HTTPException(status_code=404, detail="用户不存在")
-        stored.name = next_name
-        if wants_password_change:
-            stored.passwordHash = hash_password(payload.newPassword or "")
-        users[stored.email.lower()] = stored
-        save_users(users)
+    changes = {"name": next_name} if payload.name is not None else {}
+    if wants_password_change:
+        changes["passwordHash"] = hash_password(payload.newPassword or "")
+    try:
+        stored = UserRecord(**get_state_store().update_user_metadata(
+            current_user.id, changes=changes, require_active=True,
+            expected_password_hash=current_user.passwordHash if wants_password_change else None,
+        ))
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="用户不存在") from exc
+    except UserUpdateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return AuthResponse(
         token=create_auth_token(stored.email, stored.tokenVersion),
@@ -443,11 +486,12 @@ async def upload_my_avatar(
             old_path.unlink()
 
     updated_at = time.time()
-    with _data_lock:
-        stored = UserRecord(**get_state_store().get_user(user_id=current_user.id))
-        stored.avatarUpdatedAt = updated_at
-        stored.avatarUrl = f"/api/auth/avatars/{stored.id}?v={int(updated_at * 1000)}"
-        get_state_store().upsert_user(jsonable_encoder(stored))
+    stored = UserRecord(**get_state_store().update_user_metadata(
+        current_user.id, changes={
+            "avatarUpdatedAt": updated_at,
+            "avatarUrl": f"/api/auth/avatars/{current_user.id}?v={int(updated_at * 1000)}",
+        },
+    ))
     return AuthResponse(
         token=create_auth_token(stored.email, stored.tokenVersion),
         user=user_to_public(stored),

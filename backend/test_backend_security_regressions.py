@@ -274,7 +274,20 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             decision_url = (
                 f"/admin/recharge-requests/{request_record['id']}/decision"
             )
-            with patch.object(main.get_recharge_package("starter_100"), "priceCny", 7):
+            edit_url = "/admin/recharge-packages/starter_100"
+            edit = {"credits": 120, "priceCny": "9.25", "originalPriceCny": None}
+            quotes = submission["billing"]["rechargeQuotes"]
+            self.assertEqual(self.client.put(edit_url, json=edit, headers=self.auth_headers(user.email)).status_code, 403)
+            self.assertEqual(self.client.put(
+                edit_url, json={**edit, "priceCny": "9.251"}, headers=self.auth_headers(admin.email),
+            ).status_code, 422)
+            changed = self.client.put(edit_url, json=edit, headers=self.auth_headers(admin.email))
+            self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertEqual(changed.json()["priceCny"], 9.25)
+            self.assertEqual(changed.json()["credits"], 120)
+            next_billing = self.client.get("/billing/me", headers=self.auth_headers(user.email)).json()
+            self.assertIn(changed.json(), next_billing["packages"])
+            with self.subTest("approval uses the existing request, not the current menu"):
                 approved = self.client.post(
                     decision_url,
                     json={"approved": True, "adminNote": "payment verified"},
@@ -325,6 +338,24 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(stored_user["lifetimeRechargeCny"], 8)
         self.assertEqual(len(recharge_transactions), 1)
         self.assertEqual(recharge_transactions[0].amount, 100)
+
+        with patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False):
+            headers = self.auth_headers(user.email)
+            quote = quotes["starter_100"]
+            wrong_package = self.client.post(
+                "/billing/recharge", json={"packageId": "creator_500", "quote": quote}, headers=headers,
+            )
+            self.assertEqual(wrong_package.status_code, 400, wrong_package.text)
+            invalid_signature = self.client.post(
+                "/billing/recharge", json={"packageId": "starter_100", "quote": quote + "x"}, headers=headers,
+            )
+            self.assertEqual(invalid_signature.status_code, 400, invalid_signature.text)
+            quoted = self.client.post(
+                "/billing/recharge", json={"packageId": "starter_100", "quote": quote}, headers=headers,
+            )
+            self.assertEqual(quoted.status_code, 200, quoted.text)
+            self.assertEqual(quoted.json()["request"]["priceCny"], 8)
+            self.assertEqual(quoted.json()["request"]["credits"], 100)
         self.assertEqual(recharge_transactions[0].priceCny, 8)
         self.assertEqual(
             recharge_transactions[0].runId,
@@ -470,10 +501,16 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             165,
         )
 
-    def test_admin_self_grant_is_self_only_audited_and_idempotent(self):
-        admin = self.add_user(
-            user_id="admin-self-grant",
-            email="admin-grant@example.com",
+    def test_admin_self_grant_is_super_admin_only_audited_and_idempotent(self):
+        super_admin = self.add_user(
+            user_id="super-admin-self-grant",
+            email="super-admin-grant@example.com",
+            role="super_admin",
+            balance=10,
+        )
+        regular_admin = self.add_user(
+            user_id="regular-admin-no-self-grant",
+            email="regular-admin-grant@example.com",
             role="admin",
             balance=10,
         )
@@ -493,25 +530,30 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             json=payload,
             headers=self.auth_headers(user.email),
         )
+        denied_regular_admin = self.client.post(
+            "/admin/billing/self-grant",
+            json=payload,
+            headers=self.auth_headers(regular_admin.email),
+        )
         granted = self.client.post(
             "/admin/billing/self-grant",
             json=payload,
-            headers=self.auth_headers(admin.email),
+            headers=self.auth_headers(super_admin.email),
         )
         repeated = self.client.post(
             "/admin/billing/self-grant",
             json=payload,
-            headers=self.auth_headers(admin.email),
+            headers=self.auth_headers(super_admin.email),
         )
         second_grant = self.client.post(
             "/admin/billing/self-grant",
             json={**payload, "amount": 5, "idempotencyKey": "grant-test-002"},
-            headers=self.auth_headers(admin.email),
+            headers=self.auth_headers(super_admin.email),
         )
         records = self.client.get(
             "/admin/credit-transactions",
             params={"transaction_type": "admin_grant"},
-            headers=self.auth_headers(admin.email),
+            headers=self.auth_headers(regular_admin.email),
         )
         records_denied = self.client.get(
             "/admin/credit-transactions",
@@ -519,6 +561,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
 
         self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(denied_regular_admin.status_code, 403, denied_regular_admin.text)
         self.assertEqual(granted.status_code, 200, granted.text)
         self.assertEqual(repeated.status_code, 200, repeated.text)
         self.assertEqual(second_grant.status_code, 200, second_grant.text)
@@ -533,7 +576,11 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             main.get_state_store().get_user(user_id=user.id)["creditBalance"],
             15,
         )
-        stored_admin = main.get_state_store().get_user(user_id=admin.id)
+        self.assertEqual(
+            main.get_state_store().get_user(user_id=regular_admin.id)["creditBalance"],
+            10,
+        )
+        stored_admin = main.get_state_store().get_user(user_id=super_admin.id)
         self.assertEqual(stored_admin["creditBalance"], 265)
         self.assertEqual(stored_admin["rechargeCount"], 0)
         self.assertEqual(stored_admin["lifetimeRechargeCny"], 0)
@@ -603,6 +650,113 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         stored_target = main.get_state_store().get_user(user_id=target.id)
         self.assertEqual(stored_target["rechargeCount"], 0)
         self.assertEqual(stored_target["lifetimeRechargeCny"], 0)
+
+        # Ordinary admin must not bypass self-grant restrictions via the user list.
+        self_via_user_list = self.client.post(
+            f"/admin/users/{admin.id}/credits",
+            json={**payload, "idempotencyKey": "admin-self-bypass-001"},
+            headers=self.auth_headers(admin.email),
+        )
+        self.assertEqual(self_via_user_list.status_code, 403, self_via_user_list.text)
+        self.assertEqual(
+            main.get_state_store().get_user(user_id=admin.id)["creditBalance"],
+            20,
+        )
+
+    def test_super_admin_role_management_and_uniqueness_invariants(self):
+        super_admin = self.add_user(
+            user_id="sole-super-admin",
+            email="admin@dreamina.local",
+            role="admin",
+            balance=100,
+        )
+        stray_super = self.add_user(
+            user_id="stray-super-admin",
+            email="stray@example.com",
+            role="super_admin",
+            balance=50,
+        )
+        member = self.add_user(
+            user_id="promotable-member",
+            email="member-role@example.com",
+            role="user",
+            balance=30,
+        )
+
+        # Startup migration promotes DEFAULT_ADMIN_EMAIL to sole super_admin and demotes strays.
+        main.billing_service.ensure_default_admin()
+        store = main.get_state_store()
+        self.assertEqual(store.get_user(user_id=super_admin.id)["role"], "super_admin")
+        self.assertEqual(store.get_user(user_id=stray_super.id)["role"], "admin")
+
+        # Ordinary admin and regular user cannot promote or demote anyone.
+        for caller_email in (member.email, stray_super.email):
+            denied_role = self.client.put(
+                f"/admin/users/{member.id}/role",
+                json={"role": "admin"},
+                headers=self.auth_headers(caller_email),
+            )
+            self.assertEqual(denied_role.status_code, 403, denied_role.text)
+
+        # Super admin promotes member -> admin.
+        promoted = self.client.put(
+            f"/admin/users/{member.id}/role",
+            json={"role": "admin"},
+            headers=self.auth_headers(super_admin.email),
+        )
+        self.assertEqual(promoted.status_code, 200, promoted.text)
+        self.assertEqual(promoted.json()["user"]["role"], "admin")
+        self.assertEqual(store.get_user(user_id=member.id)["role"], "admin")
+
+        # Nobody can assign 'super_admin' via API or demote the sole super_admin.
+        cannot_assign_super = self.client.put(
+            f"/admin/users/{member.id}/role",
+            json={"role": "super_admin"},
+            headers=self.auth_headers(super_admin.email),
+        )
+        self.assertEqual(cannot_assign_super.status_code, 422, cannot_assign_super.text)
+        cannot_demote_self = self.client.put(
+            f"/admin/users/{super_admin.id}/role",
+            json={"role": "admin"},
+            headers=self.auth_headers(super_admin.email),
+        )
+        self.assertEqual(cannot_demote_self.status_code, 403, cannot_demote_self.text)
+
+        # Ordinary admin cannot revoke super_admin sessions or approve their own recharge request.
+        revoke_super = self.client.post(
+            f"/admin/users/{super_admin.id}/revoke-sessions",
+            headers=self.auth_headers(member.email),
+        )
+        self.assertEqual(revoke_super.status_code, 403, revoke_super.text)
+
+        with patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False):
+            own_recharge = self.client.post(
+                "/billing/recharge",
+                json={"packageId": "creator_500"},
+                headers=self.auth_headers(member.email),
+            )
+        self.assertEqual(own_recharge.status_code, 200, own_recharge.text)
+        own_request_id = own_recharge.json()["request"]["id"]
+        self_approve = self.client.post(
+            f"/admin/recharge-requests/{own_request_id}/decision",
+            json={"approved": True, "adminNote": "自审测试"},
+            headers=self.auth_headers(member.email),
+        )
+        self.assertEqual(self_approve.status_code, 403, self_approve.text)
+
+        # Super admin can demote admin -> user, immediately revoking console access.
+        demoted = self.client.put(
+            f"/admin/users/{member.id}/role",
+            json={"role": "user"},
+            headers=self.auth_headers(super_admin.email),
+        )
+        self.assertEqual(demoted.status_code, 200, demoted.text)
+        self.assertEqual(demoted.json()["user"]["role"], "user")
+        stats_after_demote = self.client.get(
+            "/admin/stats",
+            headers=self.auth_headers(member.email),
+        )
+        self.assertEqual(stats_after_demote.status_code, 403, stats_after_demote.text)
 
     def test_admin_can_send_targeted_and_broadcast_notifications(self):
         admin = self.add_user(

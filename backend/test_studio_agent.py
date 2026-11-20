@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
 from backend import (
@@ -41,10 +41,12 @@ class ScriptedModel:
         self.steps = list(steps)
         self.seen_messages = []
         self.seen_settings = []
+        self.seen_instructions = []
 
     async def stream(self, messages, info: AgentInfo):
         self.seen_messages.append(list(messages))
         self.seen_settings.append(info.model_settings)
+        self.seen_instructions.append(info.instructions)
         step = self.steps.pop(0)
         if isinstance(step, str):
             yield step
@@ -223,7 +225,7 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
 
     def test_missing_deepseek_key_returns_503_without_creating_conversation(self):
         with patch.object(app_config, "DEEPSEEK_API_KEY", ""):
-            response = self.post_chat(self.alice, chat_body("conv-nokey-1", [user_message("你好")]))
+            response = self.post_chat(self.alice, chat_body("conv-nokey-1", [user_message("做个短片")]))
         self.assertEqual(response.status_code, 503)
         self.assertIn("DeepSeek", response.json()["detail"])
         self.assertIsNone(main.get_state_store().get_studio_conversation("conv-nokey-1"))
@@ -285,6 +287,33 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         self.assertIn("继续", seen)
         self.assertNotIn("9999", seen)
 
+    def test_scope_judgment_is_left_to_the_model_with_scope_instructions(self):
+        cases = [
+            ("咖啡", "你想做咖啡海报、广告视频，还是别的作品？"),
+            ("今天北京天气怎么样？", "我只协助本站创作，你想制作什么作品？"),
+        ]
+        for index, (text, reply) in enumerate(cases):
+            with self.subTest(text=text):
+                scripted = ScriptedModel([reply])
+                response = self.post_chat(
+                    self.alice, chat_body(f"conv-model-scope-{index}", [user_message(text)]), scripted,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn(text, repr(scripted.seen_messages[0]))
+                self.assertIn(studio_agent.SCOPE_INSTRUCTIONS, scripted.seen_instructions[0])
+                events = stream_events(response.text)
+                self.assertEqual("".join(event["delta"] for event in events if event["type"] == "text-delta"), reply)
+
+    def test_attachment_only_message_still_reaches_the_director(self):
+        main.uploaded_references["ref-preview"] = main.UploadedReference(
+            id="ref-preview", userId=self.alice.id, name="旁白.mp3", path="none.mp3", mediaType="audio",
+        )
+        message = {**user_message(""), "metadata": {"referenceIds": ["ref-preview"]}}
+        scripted = ScriptedModel(["这段音频想用在哪个镜头？"])
+        response = self.post_chat(self.alice, chat_body("conv-scope-reference", [message]), scripted)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("旁白.mp3", repr(scripted.seen_messages[0]))
+
     def test_other_users_cannot_read_continue_or_delete_a_conversation(self):
         self.post_chat(self.alice, chat_body("conv-private-1", [user_message("秘密创意")]), ScriptedModel(["收到"]))
 
@@ -305,7 +334,7 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         self.assertIsNotNone(main.get_state_store().get_studio_conversation("conv-private-1"))
 
     def test_owner_can_delete_conversation(self):
-        self.post_chat(self.alice, chat_body("conv-delete-1", [user_message("你好")]), ScriptedModel(["你好！"]))
+        self.post_chat(self.alice, chat_body("conv-delete-1", [user_message("写个分镜")]), ScriptedModel(["好"]))
         response = self.client.delete("/studio-agent/conversations/conv-delete-1", headers=self.auth(self.alice))
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(main.get_state_store().get_studio_conversation("conv-delete-1"))
@@ -333,8 +362,8 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
     def test_hourly_message_limit(self):
         limiter = studio_agent_routes.BoundedFailureLimiter(window_seconds=3600, max_attempts=1)
         with patch.object(studio_agent_routes, "message_limiter", limiter):
-            ok = self.post_chat(self.alice, chat_body("conv-rate-1", [user_message("一")]), ScriptedModel(["好"]))
-            limited = self.post_chat(self.alice, chat_body("conv-rate-1", [user_message("二")]), ScriptedModel(["好"]))
+            ok = self.post_chat(self.alice, chat_body("conv-rate-1", [user_message("做个视频")]), ScriptedModel(["好"]))
+            limited = self.post_chat(self.alice, chat_body("conv-rate-1", [user_message("生成一张图片")]), ScriptedModel(["好"]))
         self.assertEqual(ok.status_code, 200)
         self.assertEqual(limited.status_code, 429)
         self.assertIn("Retry-After", limited.headers)
@@ -344,7 +373,7 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         busy = self.post_chat(self.alice, chat_body("conv-busy-1", [user_message("你好")]), ScriptedModel(["好"]))
         self.assertEqual(busy.status_code, 409)
 
-        self.post_chat(self.alice, chat_body("conv-release-1", [user_message("你好")]), ScriptedModel(["好"]))
+        self.post_chat(self.alice, chat_body("conv-release-1", [user_message("帮我拍短片")]), ScriptedModel(["好"]))
         self.assertNotIn("conv-release-1", studio_agent_routes.active_conversations)
 
     def test_long_conversation_must_start_fresh(self):
@@ -678,6 +707,108 @@ class StudioAgentAdminConfigTest(IsolatedDataMixin, unittest.TestCase):
         result = self.client.post("/admin/studio-agent/config/test", headers=self.auth(self.admin)).json()
         self.assertEqual(result["ok"], True)
         self.assertEqual(result["model"], "deepseek-v4-flash")
+
+
+class StudioAgentInstructionsAdminTest(IsolatedDataMixin, unittest.TestCase):
+    PATH = "/admin/studio-agent/instructions"
+    CUSTOM = "你是测试用的 AI 导演。始终使用简体中文回答，先问清用户需要几个镜头。"
+
+    def setUp(self):
+        self.start_isolated_data()
+        self.client = TestClient(main.app)
+        self.admin = self.add_user("prompt-admin", "prompt-admin@example.com", role="admin")
+        self.member = self.add_user("prompt-member", "prompt-member@example.com")
+
+    def tearDown(self):
+        self.client.close()
+        self.stop_isolated_data()
+
+    @staticmethod
+    def auth(user):
+        return {"Authorization": f"Bearer {main.create_auth_token(user.email)}"}
+
+    def put(self, text, user=None):
+        return self.client.put(self.PATH, json={"instructions": text}, headers=self.auth(user or self.admin))
+
+    def prompt_seen_by_model(self):
+        seen = []
+
+        def reply(messages, info: AgentInfo):
+            seen.append(info.instructions)
+            return ModelResponse(parts=[TextPart("好的")])
+
+        studio_agent.studio_agent.run_sync(
+            "你好",
+            model=FunctionModel(reply, model_name="prompt-probe"),
+            deps=studio_agent.StudioAgentDeps(user=self.member),
+        )
+        return seen[0]
+
+    def test_only_admins_can_read_or_change_the_prompt(self):
+        for method in ("GET", "PUT", "DELETE"):
+            with self.subTest(method=method):
+                body = {"instructions": self.CUSTOM} if method == "PUT" else None
+                response = self.client.request(method, self.PATH, headers=self.auth(self.member), json=body)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(self.client.request(method, self.PATH, json=body).status_code, 401)
+        self.assertEqual(studio_agent.current_instructions(), studio_agent.DEFAULT_INSTRUCTIONS)
+
+    def test_default_prompt_is_shown_until_an_admin_saves_one(self):
+        response = self.client.get(self.PATH, headers=self.auth(self.admin))
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertFalse(body["isCustom"])
+        self.assertEqual(body["instructions"], studio_agent.DEFAULT_INSTRUCTIONS)
+        self.assertEqual(body["defaultInstructions"], studio_agent.DEFAULT_INSTRUCTIONS)
+        self.assertIsNone(body["updatedAt"])
+        self.assertEqual(self.prompt_seen_by_model(), studio_agent.DEFAULT_INSTRUCTIONS)
+
+    def test_saved_prompt_reaches_the_next_request_and_can_be_reset(self):
+        saved = self.put(f"  {self.CUSTOM}\n")
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertTrue(saved.json()["isCustom"])
+        self.assertEqual(saved.json()["instructions"], self.CUSTOM)
+        self.assertFalse(saved.json()["defaultChangedSinceSave"])
+        self.assertEqual(
+            self.prompt_seen_by_model(),
+            "\n\n".join((self.CUSTOM, studio_agent.RETRY_INSTRUCTIONS, studio_agent.SCOPE_INSTRUCTIONS)),
+        )
+
+        reset = self.client.delete(self.PATH, headers=self.auth(self.admin))
+        self.assertEqual(reset.status_code, 200)
+        self.assertFalse(reset.json()["isCustom"])
+        self.assertEqual(self.prompt_seen_by_model(), studio_agent.DEFAULT_INSTRUCTIONS)
+
+    def test_saving_the_default_unchanged_keeps_following_the_default(self):
+        self.assertEqual(self.put(self.CUSTOM).status_code, 200)
+        saved = self.put(studio_agent.DEFAULT_INSTRUCTIONS)
+        self.assertEqual(saved.status_code, 200)
+        self.assertFalse(saved.json()["isCustom"])
+        self.assertIsNone(settings_service.load_custom_studio_agent_instructions())
+
+    def test_admin_is_told_when_the_built_in_prompt_changed_after_saving(self):
+        self.assertEqual(self.put(self.CUSTOM).status_code, 200)
+        with patch.object(studio_agent, "DEFAULT_INSTRUCTIONS", studio_agent.DEFAULT_INSTRUCTIONS + "\n- 新规则"):
+            body = self.client.get(self.PATH, headers=self.auth(self.admin)).json()
+        self.assertTrue(body["isCustom"])
+        self.assertTrue(body["defaultChangedSinceSave"])
+        self.assertTrue(body["defaultInstructions"].endswith("新规则"))
+
+    def test_rejects_empty_oversized_or_unknown_fields(self):
+        self.assertEqual(self.put("   ").status_code, 422)
+        self.assertEqual(self.put("太短").status_code, 422)
+        self.assertEqual(self.put("长" * 40001).status_code, 422)
+        extra = self.client.put(
+            self.PATH, json={"instructions": self.CUSTOM, "role": "x"}, headers=self.auth(self.admin),
+        )
+        self.assertEqual(extra.status_code, 422)
+        self.assertFalse(self.client.get(self.PATH, headers=self.auth(self.admin)).json()["isCustom"])
+
+    def test_unreadable_setting_falls_back_to_the_default(self):
+        main.get_state_store().set_metadata(
+            settings_service.STUDIO_AGENT_INSTRUCTIONS_METADATA_KEY, {"instructions": 12345, "extra": True},
+        )
+        self.assertEqual(studio_agent.current_instructions(), studio_agent.DEFAULT_INSTRUCTIONS)
 
 
 class DeepSeekModelListTest(unittest.IsolatedAsyncioTestCase):

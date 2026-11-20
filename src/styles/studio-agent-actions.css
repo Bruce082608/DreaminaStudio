@@ -23,7 +23,7 @@
   width: 2px;
   border-radius: 1px;
   background: transparent;
-  transition: background-color 120ms ease;
+  transition: background-color var(--studio-fast) ease;
 }
 
 .studio-agent-panel .agent-resize-handle:hover::after,
@@ -55,7 +55,7 @@ body.agent-panel-resizing * {
 .studio-agent-panel .agent-composer.dragging {
   border-color: var(--studio-line-strong);
   border-style: dashed;
-  background: #fafaf8;
+  background: var(--studio-n50);
 }
 
 .studio-agent-panel .agent-composer-attachments,
@@ -91,7 +91,7 @@ body.agent-panel-resizing * {
   height: 3.6rem;
   overflow: hidden;
   border: 1px solid var(--studio-line);
-  border-radius: 0.55rem;
+  border-radius: var(--studio-radius-control);
   background: var(--studio-surface-soft);
   color: var(--studio-muted);
 }
@@ -123,7 +123,7 @@ body.agent-panel-resizing * {
   width: 100%;
   overflow: hidden;
   color: var(--studio-muted);
-  font-size: 0.625rem;
+  font-size: var(--studio-text-xs);
   line-height: 1.3;
   text-align: center;
   text-overflow: ellipsis;
@@ -150,7 +150,7 @@ body.agent-panel-resizing * {
   border: 0;
   border-radius: 50%;
   background: var(--studio-ink);
-  color: #ffffff;
+  color: var(--studio-on-ink);
   cursor: pointer;
 }
 
@@ -176,14 +176,14 @@ body.agent-panel-resizing * {
 
 .studio-agent-panel .agent-reference-tile.compact small {
   max-width: 7rem;
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
   text-align: left;
 }
 
 .studio-agent-panel .agent-attach-error {
   margin: 0 0 0.35rem;
   color: var(--studio-danger);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
 }
 
 .studio-agent-panel .agent-attach-button {
@@ -216,7 +216,7 @@ body.agent-panel-resizing * {
   padding-left: 0.6rem;
   border-left: 2px solid var(--studio-line);
   color: var(--studio-muted);
-  font-size: 0.75rem;
+  font-size: var(--studio-text-xs);
 }
 
 .studio-agent-panel .agent-reasoning summary {
@@ -270,9 +270,9 @@ body.agent-panel-resizing * {
   place-items: center;
   width: 1.9rem;
   height: 1.9rem;
-  border-radius: 0.55rem;
+  border-radius: var(--studio-radius-control);
   background: var(--studio-ink);
-  color: #ffffff;
+  color: var(--studio-on-ink);
 }
 
 .studio-agent-panel .agent-action-card.danger .agent-action-icon {
@@ -286,14 +286,14 @@ body.agent-panel-resizing * {
 
 .studio-agent-panel .agent-action-title small {
   color: var(--studio-faint);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
 }
 
 .studio-agent-panel .agent-action-title strong {
   overflow: hidden;
   color: var(--studio-ink);
-  font-size: 0.86rem;
-  font-weight: 650;
+  font-size: var(--studio-text-md);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -303,9 +303,9 @@ body.agent-panel-resizing * {
   border-radius: 999px;
   background: var(--studio-surface-soft);
   color: var(--studio-muted);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
   font-style: normal;
-  font-weight: 650;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -316,7 +316,7 @@ body.agent-panel-resizing * {
 
 .studio-agent-panel .agent-action-badge.running {
   background: var(--studio-ink);
-  color: #ffffff;
+  color: var(--studio-on-ink);
 }
 
 .studio-agent-panel .agent-action-badge.done {
@@ -333,7 +333,7 @@ body.agent-panel-resizing * {
 .studio-agent-panel .agent-plan-summary {
   margin: 0;
   color: var(--studio-muted);
-  font-size: 0.78rem;
+  font-size: var(--studio-text-xs);
   line-height: 1.65;
   white-space: pre-wrap;
 }
@@ -364,9 +364,9 @@ body.agent-panel-resizing * {
 
 .studio-agent-panel .agent-plan-shot-index {
   color: var(--studio-faint);
-  font-size: 0.72rem;
+  font-size: var(--studio-text-xs);
   font-variant-numeric: tabular-nums;
-  font-weight: 700;
+  font-weight: 500;
   line-height: 1.5;
 }
 
@@ -377,8 +377,8 @@ body.agent-panel-resizing * {
 
 .studio-agent-panel .agent-plan-shot-title strong {
   color: var(--studio-ink);
-  font-size: 0.8rem;
-  font-weight: 650;
+  font-size: var(--studio-text-sm);
+  font-weight: 600;
   line-height: 1.5;
 }
 
@@ -387,7 +387,7 @@ body.agent-panel-resizing * {
   align-items: center;
   gap: 0.25rem;
   color: var(--studio-faint);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
   line-height: 1.5;
 }
 
@@ -397,9 +397,9 @@ body.agent-panel-resizing * {
 
 .studio-agent-panel .agent-plan-shot-head em {
   color: var(--studio-ink);
-  font-size: 0.72rem;
+  font-size: var(--studio-text-xs);
   font-style: normal;
-  font-weight: 650;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -412,7 +412,7 @@ body.agent-panel-resizing * {
   background: transparent;
   color: var(--studio-text);
   font: inherit;
-  font-size: 0.76rem;
+  font-size: var(--studio-text-xs);
   line-height: 1.6;
   text-align: left;
   white-space: pre-wrap;
@@ -440,7 +440,7 @@ body.agent-panel-resizing * {
   gap: 0.25rem;
   min-width: 0;
   color: var(--studio-faint);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
 }
 
 .studio-agent-panel .agent-plan-shot-status.completed {
@@ -471,11 +471,11 @@ body.agent-panel-resizing * {
   min-height: 1.6rem;
   padding: 0 0.5rem;
   border: 1px solid var(--studio-line);
-  border-radius: 0.45rem;
+  border-radius: var(--studio-radius-sm);
   background: var(--studio-surface);
-  color: #4f4f4b;
-  font-size: 0.6875rem;
-  font-weight: 600;
+  color: var(--studio-n600);
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -517,15 +517,15 @@ body.agent-panel-resizing * {
 .studio-agent-panel .agent-change-runs strong {
   overflow: hidden;
   color: var(--studio-ink);
-  font-size: 0.76rem;
-  font-weight: 600;
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .studio-agent-panel .agent-change-runs small {
   color: var(--studio-faint);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
 }
 
 .studio-agent-panel .agent-action-note {
@@ -534,7 +534,7 @@ body.agent-panel-resizing * {
   gap: 0.35rem;
   margin: 0;
   color: var(--studio-muted);
-  font-size: 0.72rem;
+  font-size: var(--studio-text-xs);
   line-height: 1.55;
 }
 
@@ -568,18 +568,18 @@ body.agent-panel-resizing * {
   gap: 0.25rem;
   min-width: 6rem;
   color: var(--studio-muted);
-  font-size: 0.72rem;
+  font-size: var(--studio-text-xs);
 }
 
 .studio-agent-panel .agent-action-total strong {
   color: var(--studio-ink);
-  font-size: 0.95rem;
+  font-size: var(--studio-text-md);
 }
 
 .studio-agent-panel .agent-action-total small {
   margin-left: 0.3rem;
   color: var(--studio-faint);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
 }
 
 .studio-agent-panel .agent-action-primary,
@@ -590,15 +590,15 @@ body.agent-panel-resizing * {
   min-height: 2rem;
   padding: 0 0.8rem;
   border: 1px solid var(--studio-line);
-  border-radius: 0.55rem;
-  font-size: 0.75rem;
-  font-weight: 650;
+  border-radius: var(--studio-radius-control);
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
   cursor: pointer;
 }
 
 .studio-agent-panel .agent-action-secondary {
   background: var(--studio-surface);
-  color: #4f4f4b;
+  color: var(--studio-n600);
 }
 
 .studio-agent-panel .agent-action-secondary:hover:not(:disabled) {
@@ -609,7 +609,7 @@ body.agent-panel-resizing * {
 .studio-agent-panel .agent-action-primary {
   border-color: var(--studio-ink);
   background: var(--studio-ink);
-  color: #ffffff;
+  color: var(--studio-on-ink);
 }
 
 .studio-agent-panel .agent-action-primary:hover:not(:disabled) {
@@ -640,7 +640,7 @@ body.agent-panel-resizing * {
   border-radius: var(--studio-radius-control);
   background: var(--studio-surface-soft);
   color: var(--studio-muted);
-  font-size: 0.72rem;
+  font-size: var(--studio-text-xs);
   line-height: 1.55;
 }
 
@@ -652,7 +652,7 @@ body.agent-panel-resizing * {
 
 .studio-agent-panel .agent-notice strong {
   color: var(--studio-ink);
-  font-weight: 650;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
@@ -676,7 +676,7 @@ body.agent-panel-resizing * {
 
 .studio-agent-panel .agent-director-working small {
   color: var(--studio-muted);
-  font-size: 0.72rem;
+  font-size: var(--studio-text-xs);
 }
 
 .studio-agent-panel .agent-plan-attempt {
@@ -688,28 +688,34 @@ body.agent-panel-resizing * {
   border-radius: 999px;
   background: var(--studio-surface-soft);
   color: var(--studio-muted);
-  font-size: 0.65rem;
-  font-weight: 600;
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
   vertical-align: middle;
 }
 
 .studio-agent-panel .agent-plan-retry-reason {
   margin: 0;
   color: var(--studio-muted);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
-.studio-agent-panel .agent-plan-history {
+.studio-agent-panel .agent-plan-history,
+.studio-agent-panel .agent-plan-assets {
   min-width: 0;
   color: var(--studio-muted);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
 }
 
-.studio-agent-panel .agent-plan-history summary {
+.studio-agent-panel .agent-plan-history summary,
+.studio-agent-panel .agent-plan-assets > summary {
   cursor: pointer;
   color: var(--studio-faint);
+}
+
+.studio-agent-panel .agent-plan-assets > .agent-plan-shots {
+  margin-top: 0.35rem;
 }
 
 .studio-agent-panel .agent-plan-history ol {
@@ -747,7 +753,7 @@ body.agent-panel-resizing * {
   align-items: flex-start;
   gap: 0.45rem;
   color: var(--studio-muted);
-  font-size: 0.72rem;
+  font-size: var(--studio-text-xs);
   line-height: 1.55;
   cursor: pointer;
 }
@@ -764,7 +770,7 @@ body.agent-panel-resizing * {
   align-items: center;
   gap: 0.4rem;
   color: var(--studio-muted);
-  font-size: 0.72rem;
+  font-size: var(--studio-text-xs);
   line-height: 1.55;
 }
 
@@ -788,13 +794,18 @@ body.agent-panel-resizing * {
   border-radius: var(--studio-radius-control);
   background: var(--studio-surface);
   color: var(--studio-muted);
-  font-size: 0.6875rem;
+  font-size: var(--studio-text-xs);
   cursor: pointer;
 }
 
 .studio-agent-panel .agent-follow-state button:hover:not(:disabled) {
   border-color: var(--studio-line-hover);
   color: var(--studio-ink);
+}
+
+.studio-agent-panel .agent-conversation-retries {
+  justify-content: flex-end;
+  margin: 0 12px 6px;
 }
 
 .studio-agent-panel .agent-tool-step.retry .agent-tool-label small {
@@ -829,7 +840,7 @@ body.agent-panel-resizing * {
   background: var(--studio-line-strong);
   opacity: 0;
   transform: translateX(-50%);
-  transition: opacity 120ms ease;
+  transition: opacity var(--studio-fast) ease;
 }
 
 .studio-agent-panel .agent-composer:hover .agent-composer-resize::after,

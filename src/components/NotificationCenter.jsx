@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Bell, CheckCheck, Coins, Megaphone, X } from 'lucide-react';
+import { AlertTriangle, Bell, CheckCheck, CircleCheck, Coins, Megaphone, X } from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import { formatUserError } from '../utils/userErrors';
 import { formatDate } from '../utils/formatters';
@@ -15,7 +15,8 @@ function mergeNotifications(current, incoming) {
 }
 
 function notificationIcon(type) {
-  if (type === 'recharge_pending' || type === 'recharge_approved') return Coins;
+  if (type === 'recharge_pending' || type === 'recharge_approved' || type === 'low_balance') return Coins;
+  if (type === 'task_completed') return CircleCheck;
   if (type === 'admin_message') return Megaphone;
   return AlertTriangle;
 }

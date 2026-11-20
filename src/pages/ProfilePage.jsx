@@ -1,23 +1,65 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  BadgeCheck,
+  BarChart3,
+  Bell,
   Camera,
+  ChevronRight,
   Coins,
+  KeyRound,
   Loader2,
   LogOut,
-  Save,
+  MonitorSmartphone,
   Shield,
+  SlidersHorizontal,
   UserRound,
 } from 'lucide-react';
-import BrandLogo from '../components/BrandLogo';
+import NotificationCenter from '../components/NotificationCenter';
+import CreationDefaultsCard from '../components/profile/CreationDefaultsCard';
+import DevicesCard from '../components/profile/DevicesCard';
+import NotificationSettingsCard from '../components/profile/NotificationSettingsCard';
+import PasswordCard from '../components/profile/PasswordCard';
+import { ProfileSection, SaveFooter, SettingRow, StatusLine } from '../components/profile/ProfileParts';
+import ProfileUsageCard from '../components/profile/ProfileUsageCard';
+import { formatJoinDate } from '../components/profile/profileFormat';
+import useModelAvailability from '../hooks/useModelAvailability';
 import { apiRequest } from '../utils/api';
-import { formatUserError } from '../utils/userErrors';
-import { formatDate, formatNumber } from '../utils/formatters';
+import { formatNumber } from '../utils/formatters';
+import { isAdminRole, roleDisplayLabel } from '../utils/roles';
+import '../styles/workspace.css';
 import '../styles/profile.css';
 
 const AVATAR_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+const ASSETS_OPEN_STORAGE_KEY = 'dreamina_asset_library_open';
+
+const SECTIONS = [
+  { id: 'profile-usage', label: '创作数据', icon: BarChart3 },
+  { id: 'profile-basic', label: '基本资料', icon: UserRound },
+  { id: 'profile-creation', label: '创作偏好', icon: SlidersHorizontal },
+  { id: 'profile-notifications', label: '通知设置', icon: Bell },
+  { id: 'profile-password', label: '登录密码', icon: KeyRound },
+  { id: 'profile-devices', label: '登录设备', icon: MonitorSmartphone },
+];
+
+// Highlights the section nearest the top of the screen in the side menu.
+function useActiveSection(revision) {
+  const [active, setActive] = useState(SECTIONS[0].id);
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.filter((entry) => entry.isIntersecting)
+        .sort((left, right) => left.boundingClientRect.top - right.boundingClientRect.top);
+      if (visible[0]) setActive(visible[0].target.id);
+    }, { rootMargin: '-15% 0px -70% 0px' });
+    SECTIONS.forEach((section) => {
+      const element = document.getElementById(section.id);
+      if (element) observer.observe(element);
+    });
+    return () => observer.disconnect();
+  }, [revision]);
+  return [active, setActive];
+}
 
 export default function ProfilePage({
   auth,
@@ -27,192 +69,299 @@ export default function ProfilePage({
   onShowCreate,
   onShowCredits,
 }) {
+  const fieldId = useId();
   const fileInputRef = useRef(null);
   const previewUrlRef = useRef('');
-  const [name, setName] = useState(auth?.user?.name || '');
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [avatarPreview, setAvatarPreview] = useState(auth?.user?.avatarUrl || '');
-  const [savingProfile, setSavingProfile] = useState(false);
+  const user = auth?.user;
+  const token = auth?.token;
+  const isAdmin = isAdminRole(user?.role);
+  const { availability } = useModelAvailability(token);
+  const [name, setName] = useState(user?.name || '');
+  const [avatarPreview, setAvatarPreview] = useState(user?.avatarUrl || '');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
+  const [avatarStatus, setAvatarStatus] = useState(null);
+  const [savingName, setSavingName] = useState(false);
+  const [nameStatus, setNameStatus] = useState(null);
+  const [settings, setSettings] = useState(null);
+  const [settingsError, setSettingsError] = useState('');
+  const [usage, setUsage] = useState(null);
+  const [usageError, setUsageError] = useState('');
+  const [logins, setLogins] = useState(null);
+  const [loginsError, setLoginsError] = useState('');
+  const [folders, setFolders] = useState([]);
+  // Section cards are replaced once settings load; watch the new elements.
+  const [activeSection, setActiveSection] = useActiveSection(Boolean(settings));
 
   useEffect(() => () => {
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = (path, onData, onError) => apiRequest(path, { authToken: token })
+      .then((data) => { if (!cancelled) onData(data); })
+      .catch((cause) => { if (!cancelled) onError?.(cause.message); });
+    load('/auth/me/settings', (data) => setSettings(data && typeof data === 'object' ? data : {}), setSettingsError);
+    load('/auth/me/usage', (data) => {
+      if (data?.month && data?.total && data?.storage) setUsage(data);
+      else setUsageError('创作数据暂时无法读取，请稍后刷新');
+    }, setUsageError);
+    load('/auth/me/logins', (data) => setLogins(Array.isArray(data) ? data : []), setLoginsError);
+    load('/agent/folders', (data) => setFolders(Array.isArray(data?.folders) ? data.folders : []));
+    return () => { cancelled = true; };
+  }, [token]);
+
+  const saveSettings = useCallback(async (changes) => {
+    const next = await apiRequest('/auth/me/settings', {
+      method: 'PATCH',
+      authToken: token,
+      body: JSON.stringify(changes),
+    });
+    setSettings(next);
+    return next;
+  }, [token]);
+
+  async function updateProfile(body) {
+    const nextAuth = await apiRequest('/auth/me', {
+      method: 'PATCH',
+      authToken: token,
+      body: JSON.stringify(body),
+    });
+    onAuthUpdated(nextAuth);
+    return nextAuth;
+  }
+
+  async function revokeOtherSessions() {
+    const nextAuth = await apiRequest('/auth/revoke-sessions', { method: 'POST', authToken: token });
+    onAuthUpdated(nextAuth);
+  }
 
   async function handleAvatarChange(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
     if (!AVATAR_TYPES.has(file.type)) {
-      setError('头像仅支持 JPG、PNG 或 WebP 图片。');
+      setAvatarStatus({ tone: 'error', text: '头像仅支持 JPG、PNG 或 WebP 图片。' });
       return;
     }
     if (file.size > MAX_AVATAR_BYTES) {
-      setError('头像不能超过 5 MB。');
+      setAvatarStatus({ tone: 'error', text: '头像不能超过 5 MB。' });
       return;
     }
-
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
     previewUrlRef.current = URL.createObjectURL(file);
     setAvatarPreview(previewUrlRef.current);
     setUploadingAvatar(true);
-    setMessage('');
-    setError('');
+    setAvatarStatus(null);
     try {
       const body = new FormData();
       body.append('avatar', file, file.name);
-      const nextAuth = await apiRequest('/auth/me/avatar', {
-        method: 'POST',
-        authToken: auth?.token,
-        body,
-      });
+      const nextAuth = await apiRequest('/auth/me/avatar', { method: 'POST', authToken: token, body });
       onAuthUpdated(nextAuth);
       setAvatarPreview(nextAuth.user.avatarUrl || previewUrlRef.current);
-      setMessage('头像已更新。');
+      setAvatarStatus({ tone: 'success', text: '头像已更新' });
     } catch (requestError) {
-      setAvatarPreview(auth?.user?.avatarUrl || '');
-      setError(requestError.message);
+      setAvatarPreview(user?.avatarUrl || '');
+      setAvatarStatus({ tone: 'error', text: requestError.message });
     } finally {
       setUploadingAvatar(false);
     }
   }
 
-  async function handleProfileSubmit(event) {
+  async function handleNameSubmit(event) {
     event.preventDefault();
-    if (name.trim().length < 2) {
-      setError('昵称至少需要 2 个字符。');
+    const nextName = name.trim();
+    if (nextName.length < 2) {
+      setNameStatus({ tone: 'error', text: '昵称至少需要 2 个字符。' });
       return;
     }
-    if (newPassword && newPassword.length < 8) {
-      setError('新密码至少需要 8 个字符。');
-      return;
-    }
-    setSavingProfile(true);
-    setMessage('');
-    setError('');
+    setSavingName(true);
+    setNameStatus(null);
     try {
-      const nextAuth = await apiRequest('/auth/me', {
-        method: 'PATCH',
-        authToken: auth?.token,
-        body: JSON.stringify({
-          name: name.trim(),
-          currentPassword: currentPassword || undefined,
-          newPassword: newPassword || undefined,
-        }),
-      });
-      onAuthUpdated(nextAuth);
-      setCurrentPassword('');
-      setNewPassword('');
-      setMessage('个人信息已保存。');
+      const nextAuth = await updateProfile({ name: nextName });
+      setName(nextAuth.user.name || nextName);
+      setNameStatus({ tone: 'success', text: '昵称已保存' });
     } catch (requestError) {
-      setError(requestError.message);
+      setNameStatus({ tone: 'error', text: requestError.message });
     } finally {
-      setSavingProfile(false);
+      setSavingName(false);
     }
   }
 
-  const displayName = auth?.user?.name || '账户';
+  function scrollToSection(sectionId) {
+    setActiveSection(sectionId);
+    const target = document.getElementById(sectionId);
+    if (!target) return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+  }
+
+  function openAssetLibrary() {
+    try {
+      window.localStorage.setItem(ASSETS_OPEN_STORAGE_KEY, '1');
+    } catch {
+      // Storage may be unavailable; the library button is in the workspace header.
+    }
+    onShowCreate();
+  }
+
+  const displayName = user?.name || '账户';
   const initial = Array.from(displayName)[0] || 'D';
+  const nameChanged = name.trim() !== (user?.name || '');
+  const nameId = `${fieldId}-name`;
 
   return (
-    <div className="profile-page">
-      <header className="profile-header">
-        <button className="profile-brand" onClick={onShowCreate} type="button">
-          <BrandLogo />
-          <span><strong>Dreamina Studio</strong><small>PERSONAL CENTER</small></span>
+    <div className="workspace-shell profile-shell">
+      <header className="app-header">
+        <button className="brand-mark workspace-brand profile-brand" type="button" onClick={onShowCreate}>
+          <img className="brand-logo-image" src="/dreamina-logo-192.png" alt="" />
+          <span className="workspace-brand-copy">
+            <strong>Dreamina Studio</strong>
+            <small>PERSONAL CENTER</small>
+          </span>
         </button>
-        <nav aria-label="个人中心导航">
-          <button onClick={onShowCreate} type="button"><ArrowLeft size={16} />创作台</button>
-          <button onClick={onShowCredits} type="button"><Coins size={16} />积分中心</button>
-          {auth?.user?.role === 'admin' ? (
-            <button onClick={onShowAdmin} type="button"><Shield size={16} />管理后台</button>
+        <div className="header-actions">
+          <NotificationCenter auth={auth} />
+          <button className="credit-header-button" type="button" onClick={onShowCredits} title="打开积分中心">
+            <Coins size={16} />
+            <span>剩余积分</span>
+            <strong>{formatNumber(user?.creditBalance ?? 0, '0')}</strong>
+          </button>
+          <button className="icon-text-button" type="button" onClick={onShowCreate}>
+            <ArrowLeft size={16} />
+            返回创作台
+          </button>
+          {isAdmin ? (
+            <button className="icon-text-button" type="button" onClick={onShowAdmin}>
+              <Shield size={16} />
+              管理后台
+            </button>
           ) : null}
-          <button className="danger" onClick={onLogout} type="button"><LogOut size={16} />退出</button>
-        </nav>
+          <button className="icon-button" title="退出登录" aria-label="退出登录" type="button" onClick={onLogout}>
+            <LogOut size={18} />
+          </button>
+        </div>
       </header>
 
-      <main className="profile-main">
-        <section className="profile-intro">
-          <span><UserRound size={15} />个人中心</span>
-          <h1>账户资料</h1>
-          <p>管理你的头像、昵称与登录密码。</p>
-        </section>
+      <main className="profile-page">
+        <aside className="profile-aside">
+          <section className="profile-card profile-summary" aria-label="账户概览">
+            <button
+              aria-label="更换头像"
+              className="profile-avatar"
+              disabled={uploadingAvatar}
+              onClick={() => fileInputRef.current?.click()}
+              title="更换头像（JPG、PNG 或 WebP，不超过 5 MB）"
+              type="button"
+            >
+              {avatarPreview ? <img alt="" src={avatarPreview} /> : <span aria-hidden="true">{initial}</span>}
+              <i className="profile-avatar-badge" aria-hidden="true">
+                {uploadingAvatar ? <Loader2 className="spin" size={14} /> : <Camera size={14} />}
+              </i>
+            </button>
+            <input
+              accept="image/jpeg,image/png,image/webp"
+              hidden
+              onChange={handleAvatarChange}
+              ref={fileInputRef}
+              type="file"
+            />
+            <h1>{displayName}</h1>
+            <p className="profile-email">{user?.email}</p>
+            <span className={`profile-role${isAdmin ? ' is-admin' : ''}`}>
+              {roleDisplayLabel(user?.role, { userLabel: '创作者' })}
+            </span>
+            {avatarStatus ? <StatusLine status={avatarStatus} /> : null}
+            <dl className="profile-facts">
+              <div>
+                <dt>可用积分</dt>
+                <dd>
+                  <strong>{formatNumber(user?.creditBalance ?? 0, '0')}</strong>
+                  <button type="button" onClick={onShowCredits}>充值<ChevronRight size={14} /></button>
+                </dd>
+              </div>
+              <div>
+                <dt>本月消耗</dt>
+                <dd>{usage ? `${formatNumber(usage.month.creditsSpent, '0')} 积分` : '—'}</dd>
+              </div>
+              <div>
+                <dt>注册时间</dt>
+                <dd>{formatJoinDate(user?.createdAt) || '—'}</dd>
+              </div>
+            </dl>
+          </section>
 
-        <div className="profile-layout">
-          <aside className="profile-summary">
-            <div className="profile-avatar-wrap">
-              <span className="profile-avatar">
-                {avatarPreview ? <img alt="用户头像" src={avatarPreview} /> : initial}
-                {uploadingAvatar ? <i><Loader2 className="spin" size={22} /></i> : null}
-              </span>
+          <nav className="profile-card profile-nav" aria-label="个人中心分区">
+            {SECTIONS.map(({ id, label, icon: Icon }) => (
               <button
-                aria-label="上传头像"
-                disabled={uploadingAvatar}
-                onClick={() => fileInputRef.current?.click()}
-                title="上传头像"
+                aria-current={activeSection === id ? 'true' : undefined}
+                key={id}
+                onClick={() => scrollToSection(id)}
                 type="button"
               >
-                <Camera size={17} />
+                <Icon size={16} />
+                {label}
               </button>
-              <input
-                accept="image/jpeg,image/png,image/webp"
-                hidden
-                onChange={handleAvatarChange}
-                ref={fileInputRef}
-                type="file"
-              />
-            </div>
-            <strong>{displayName}</strong>
-            <span>{auth?.user?.email}</span>
-            <dl>
-              <div><dt>账户角色</dt><dd>{auth?.user?.role === 'admin' ? '管理员' : '创作者'}</dd></div>
-              <div><dt>积分余额</dt><dd>{formatNumber(auth?.user?.creditBalance ?? 0, '0')}</dd></div>
-              <div><dt>注册时间</dt><dd>{formatDate(auth?.user?.createdAt)}</dd></div>
-            </dl>
-          </aside>
+            ))}
+          </nav>
+        </aside>
 
-          <section className="profile-editor">
-            <div className="profile-section-heading">
-              <div><span>基础信息</span><strong>编辑账户资料</strong></div>
-              <BadgeCheck size={20} />
-            </div>
-            <form onSubmit={handleProfileSubmit}>
-              <div className="profile-form-grid">
-                <label>
-                  <span>昵称</span>
-                  <input maxLength={80} onChange={(event) => setName(event.target.value)} value={name} />
-                </label>
-                <label>
-                  <span>登录邮箱</span>
-                  <input disabled value={auth?.user?.email || ''} />
-                </label>
+        <div className="profile-content">
+          <ProfileUsageCard error={usageError} id="profile-usage" onOpenLibrary={openAssetLibrary} usage={usage} />
+
+          <ProfileSection
+            description="点击头像即可更换头像。"
+            id="profile-basic"
+            onSubmit={handleNameSubmit}
+            title="基本资料"
+          >
+            <SettingRow htmlFor={nameId} hint="2–80 个字符" label="昵称">
+              <input
+                autoComplete="nickname"
+                id={nameId}
+                maxLength={80}
+                onChange={(event) => setName(event.target.value)}
+                value={name}
+              />
+            </SettingRow>
+            <SettingRow hint="用于登录，暂不支持修改" label="登录邮箱">
+              <div className="profile-readonly">
+                <span>{user?.email}</span>
+                {user?.emailVerifiedAt ? <em>已验证</em> : null}
               </div>
-              <div className="profile-password-section">
-                <div><span>登录安全</span><strong>修改密码</strong></div>
-                <div className="profile-form-grid">
-                  <label>
-                    <span>当前密码</span>
-                    <input autoComplete="current-password" onChange={(event) => setCurrentPassword(event.target.value)} type="password" value={currentPassword} />
-                  </label>
-                  <label>
-                    <span>新密码</span>
-                    <input autoComplete="new-password" minLength={8} onChange={(event) => setNewPassword(event.target.value)} type="password" value={newPassword} />
-                  </label>
-                </div>
-              </div>
-              {error ? <div className="profile-message error" role="alert">{formatUserError(error)}</div> : null}
-              {message ? <div className="profile-message success" role="status">{message}</div> : null}
-              <div className="profile-form-actions">
-                <button disabled={savingProfile} type="submit">
-                  {savingProfile ? <Loader2 className="spin" size={17} /> : <Save size={17} />}
-                  {savingProfile ? '保存中' : '保存修改'}
-                </button>
-              </div>
-            </form>
-          </section>
+            </SettingRow>
+            <SaveFooter busy={savingName} disabled={!nameChanged} status={nameStatus} />
+          </ProfileSection>
+
+          {settings ? (
+            <>
+              <CreationDefaultsCard
+                availability={availability}
+                defaults={settings.creationDefaults}
+                folders={folders}
+                id="profile-creation"
+                isAdmin={isAdmin}
+                onSave={saveSettings}
+              />
+              <NotificationSettingsCard id="profile-notifications" onSave={saveSettings} settings={settings} />
+            </>
+          ) : (
+            <>
+              <ProfileSection id="profile-creation" title="创作偏好">
+                <p className={`profile-loading${settingsError ? ' is-error' : ''}`} role={settingsError ? 'alert' : 'status'}>
+                  {settingsError || <><Loader2 className="spin" size={15} />正在读取设置</>}
+                </p>
+              </ProfileSection>
+              <ProfileSection id="profile-notifications" title="通知设置">
+                <p className={`profile-loading${settingsError ? ' is-error' : ''}`}>
+                  {settingsError || '正在读取设置'}
+                </p>
+              </ProfileSection>
+            </>
+          )}
+
+          <PasswordCard id="profile-password" onUpdate={updateProfile} />
+          <DevicesCard error={loginsError} id="profile-devices" logins={logins} onRevoke={revokeOtherSessions} />
         </div>
       </main>
     </div>

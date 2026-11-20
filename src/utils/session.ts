@@ -35,7 +35,10 @@ export function readStoredAuth(): StoredAuth | null {
     const raw = readStorageValue(window.localStorage, AUTH_STORAGE_KEY)
       ?? readStorageValue(window.sessionStorage, AUTH_STORAGE_KEY)
       ?? readStorageValue(window.localStorage, LEGACY_AUTH_STORAGE_KEY);
-    return JSON.parse(raw ?? 'null') as StoredAuth | null;
+    const value = JSON.parse(raw ?? 'null') as Partial<StoredAuth> | null;
+    if (!value || typeof value.token !== 'string' || !value.token || !value.user
+      || typeof value.user.id !== 'string' || !value.user.id || typeof value.user.role !== 'string') return null;
+    return value as StoredAuth;
   } catch {
     return null;
   }

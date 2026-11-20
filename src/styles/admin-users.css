@@ -4,8 +4,73 @@
 }
 
 .admin-user-table .user-row {
-  grid-template-columns: minmax(16rem, 1.5fr) 0.55fr 0.55fr 0.58fr 0.7fr 0.62fr minmax(8.5rem, 0.85fr) 5.8rem;
-  min-width: 70rem;
+  grid-template-columns: minmax(15rem, 1.4fr) 0.62fr 0.52fr 0.58fr 0.68fr 0.58fr minmax(8.2rem, 0.82fr) minmax(11.5rem, 1.05fr);
+  min-width: 74rem;
+}
+
+.user-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.user-action-muted {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.2rem;
+  padding: 0 0.55rem;
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+  border-radius: 0.62rem;
+  color: #64748b;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.user-role-toggle-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.32rem;
+  min-height: 2.2rem;
+  padding: 0 0.65rem;
+  border: 1px solid #9972d1;
+  border-radius: 0.62rem;
+  background: #f5efff;
+  color: #5b21b6;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+}
+
+.user-role-toggle-button:hover:not(:disabled) {
+  border-color: #814cb6;
+  background: #ede1ff;
+  color: #4c1d95;
+}
+
+.user-role-toggle-button.demote {
+  border-color: #ce786f;
+  background: var(--a-bad-bg);
+  color: var(--a-bad);
+}
+
+.user-role-toggle-button.demote:hover:not(:disabled) {
+  border-color: #b04d42;
+  background: #fbe6e2;
+  color: #8f2d21;
+}
+
+.admin-shell .user-role-toggle-button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.user-role-toggle-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .admin-user-message {

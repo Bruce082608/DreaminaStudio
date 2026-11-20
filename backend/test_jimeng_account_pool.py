@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import socket
+import stat
 import sys
 import tempfile
 import unittest
@@ -75,7 +76,7 @@ sys.exit(2)
 
 
 class JimengLoginHelperTest(unittest.TestCase):
-    def test_browser_cookie_context_is_domain_scoped_allowlisted_and_private(self):
+    def test_browser_cookie_context_is_domain_scoped_and_allowlisted(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             output_file = Path(temp_dir) / "private" / "browser-cookies.json"
             client = MagicMock()
@@ -96,7 +97,19 @@ class JimengLoginHelperTest(unittest.TestCase):
                 json.loads(output_file.read_text(encoding="utf-8")),
                 {"cookies": {"_tea_web_id": "device-1", "ttwid": "trusted"}},
             )
-            self.assertEqual(output_file.stat().st_mode & 0o777, 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "Owner-only mode bits require POSIX")
+    def test_browser_cookie_context_has_owner_only_mode(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_file = Path(temp_dir) / "browser-cookies.json"
+            client = MagicMock()
+            client.call.return_value = {
+                "cookies": [{"name": "ttwid", "domain": "jimeng.jianying.com", "value": "trusted"}]
+            }
+
+            jimeng_login.save_browser_cookie_context(client, output_file)
+
+            self.assertEqual(stat.S_IMODE(output_file.stat().st_mode), 0o600)
 
     def test_profile_lock_owner_must_be_on_this_host_and_alive(self):
         live_target = f"{socket.gethostname()}-4321"
@@ -361,6 +374,7 @@ class JimengAccountPoolServiceTest(unittest.IsolatedAsyncioTestCase):
                 "backend.jimeng_account_pool.resolve_legacy_cli_command",
                 return_value=["jimeng"],
             ),
+            patch("backend.novel_provider.novel_cli_available", return_value=False),
             patch(
                 "backend.jimeng_account_pool.asyncio.create_subprocess_exec",
                 new=create_process,

@@ -1414,10 +1414,6 @@
     grid-column: auto;
   }
 
-  .compare-layout {
-    grid-template-columns: 1fr;
-  }
-
   .team-layout,
   .partner-layout {
     grid-template-columns: 1fr;
@@ -1769,47 +1765,6 @@
   .pain-card,
   .value-card {
     min-height: auto;
-  }
-
-  .compare-table {
-    border-radius: 0.85rem;
-  }
-
-  .compare-header {
-    display: none;
-  }
-
-  .compare-row {
-    grid-template-columns: 1fr;
-    gap: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    background: rgba(255, 255, 255, 0.08);
-  }
-
-  .compare-row:last-child {
-    border-bottom: 0;
-  }
-
-  .compare-row strong,
-  .compare-row p {
-    min-height: auto;
-    padding: 0.85rem 1rem;
-  }
-
-  .compare-row p::before {
-    display: block;
-    margin-bottom: 0.28rem;
-    color: #738094;
-    font-size: 0.72rem;
-    font-weight: 900;
-  }
-
-  .compare-row p:nth-of-type(1)::before {
-    content: "即梦官网";
-  }
-
-  .compare-row p:nth-of-type(2)::before {
-    content: "Dreamina Studio";
   }
 
   .intro-final-cta {

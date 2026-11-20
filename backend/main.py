@@ -29,6 +29,10 @@ import time  # noqa: F401  (re-exported for backwards-compatible tests)
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+try:
+    from .performance import event_loop_monitor
+except ImportError:  # pragma: no cover
+    from performance import event_loop_monitor
 
 
 class JsonLogFormatter(logging.Formatter):
@@ -62,18 +66,21 @@ configure_logging()
 logger = logging.getLogger("dreamina_backend")
 
 try:
-    from . import agent_service, billing_service, notification_service, runtime_state, studio_actions, studio_director
+    from . import agent_service, billing_service, notification_service, run_retries, runtime_state, studio_actions, studio_director, studio_inspiration, upload_service
     from .app_config import CORS_ALLOWED_ORIGINS
-    from .routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes, studio_agent_routes
+    from .routes import admin_routes, agent_routes, auth_routes, billing_routes, inspiration_routes, ops_routes, studio_agent_routes, worker_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import billing_service
     import notification_service
+    import run_retries
     import runtime_state
     import studio_actions
     import studio_director
+    import studio_inspiration
+    import upload_service
     from app_config import CORS_ALLOWED_ORIGINS
-    from routes import admin_routes, agent_routes, auth_routes, billing_routes, ops_routes, studio_agent_routes
+    from routes import admin_routes, agent_routes, auth_routes, billing_routes, inspiration_routes, ops_routes, studio_agent_routes, worker_routes
 
 
 app = FastAPI(
@@ -87,7 +94,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 
@@ -98,19 +105,30 @@ app.include_router(agent_routes.router)
 app.include_router(ops_routes.router)
 app.include_router(studio_agent_routes.router)
 app.include_router(studio_agent_routes.admin_router)
+app.include_router(inspiration_routes.router)
+app.include_router(worker_routes.router)
 
 
 @app.on_event("startup")
 async def startup_event():
-    billing_service.ensure_default_admin()
-    agent_service.restore_persistent_state()
-    agent_service.release_stale_generation_leases()
-    agent_service.recover_late_downloaded_runs()
+    await asyncio.to_thread(upload_service.configure_multipart_directory)
+    await asyncio.to_thread(upload_service.cleanup_staging_files)
+    runtime_state.active_workers.append(asyncio.create_task(event_loop_monitor(), name='event-loop-monitor'))
+    await asyncio.to_thread(billing_service.ensure_default_admin)
+    await asyncio.to_thread(agent_service.restore_persistent_state)
+    await asyncio.to_thread(agent_service.release_stale_generation_leases)
+    await asyncio.to_thread(agent_service.recover_late_downloaded_runs)
     managed_accounts = await agent_service.jimeng_account_pool.initialize()
     for account in managed_accounts:
         agent_service.generation_scheduler.register_account(account)
+    for account in agent_service.external_provider_accounts():
+        agent_service.generation_scheduler.register_account(account)
     await agent_service.generation_scheduler.start()
     await agent_service.resume_persistent_tasks()
+    runtime_state.active_workers.append(asyncio.create_task(
+        run_retries.retry_worker(),
+        name="workspace-auto-retry",
+    ))
     runtime_state.active_workers.append(asyncio.create_task(
         agent_service.late_result_reconciliation_worker(),
         name="late-result-reconciliation",
@@ -131,15 +149,20 @@ async def startup_event():
         studio_director.director_worker(),
         name="studio-director",
     ))
+    runtime_state.active_workers.append(asyncio.create_task(
+        studio_inspiration.worker(), name="studio-inspiration",
+    ))
 
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    await agent_service.generation_scheduler.stop()
-    await agent_service.jimeng_account_pool.stop()
     for w in runtime_state.active_workers:
         w.cancel()
     await asyncio.gather(*runtime_state.active_workers, return_exceptions=True)
+    runtime_state.active_workers.clear()
+    await agent_service.generation_scheduler.stop()
+    await agent_service.jimeng_account_pool.stop()
+    upload_service.restore_multipart_directory()
 
 
 # ==========================================
@@ -184,7 +207,7 @@ try:
         load_users,
         save_users,
     )
-    from .deps import get_current_user, require_admin  # noqa: F401
+    from .deps import get_current_user, require_admin, require_super_admin  # noqa: F401
     from .email_service import EmailDeliveryError  # noqa: F401
     from .agent_service import (  # noqa: F401
         execute_generation_task,
@@ -253,7 +276,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         load_users,
         save_users,
     )
-    from deps import get_current_user, require_admin  # noqa: F401
+    from deps import get_current_user, require_admin, require_super_admin  # noqa: F401
     from email_service import EmailDeliveryError  # noqa: F401
     from agent_service import (  # noqa: F401
         execute_generation_task,

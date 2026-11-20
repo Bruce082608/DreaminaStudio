@@ -20,14 +20,13 @@ import { apiRequest } from '../utils/api';
 import { formatUserError } from '../utils/userErrors';
 import { REGISTRATION_CLOSED_MESSAGE } from '../utils/appConstants';
 import BrandLogo from '../components/BrandLogo';
-import authWallpaper from '../assets/auth-wallpaper.mp4';
-import authWallpaperPoster from '../assets/auth-wallpaper-poster.webp';
+import AuthBackground from '../components/AuthBackground';
 import '../styles/studio-surfaces.css';
 import '../styles/auth.css';
 
 const AUTH_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
+function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
   const isRegister = mode === 'register';
   const [siteControl, setSiteControl] = useState(null);
   const [name, setName] = useState('');
@@ -163,7 +162,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      onAuthSuccess(result);
+      onAuthSuccess(result, isRegister);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -173,24 +172,12 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
 
   return (
     <main className={`auth-shell${isRegister ? ' auth-register' : ''}`}>
-      <video
-        className="auth-wallpaper-video"
-        autoPlay
-        muted
-        loop
-        playsInline
-        preload="auto"
-        poster={authWallpaperPoster}
-        aria-hidden="true"
-        tabIndex={-1}
-      >
-        <source src={authWallpaper} type="video/mp4" />
-      </video>
+      <AuthBackground />
       <nav className="intro-nav auth-nav" aria-label="账号导航">
-        <button className="brand-mark brand-button" type="button" onClick={onShowHome} aria-label="Dreamina Studio 首页">
+        <div className="brand-mark">
           <BrandLogo />
           <span className="studio-brand-copy"><strong>Dreamina Studio</strong><small>AI VIDEO WORKSPACE</small></span>
-        </button>
+        </div>
         <button
           className="ghost-button"
           type="button"

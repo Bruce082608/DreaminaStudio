@@ -29,7 +29,7 @@ class GenerationErrorTest(unittest.TestCase):
         cause, advice = studio_actions.classify_failure('risk control blocked')
         self.assertIn('异常行为', cause)
         self.assertNotIn('审核', cause)
-        self.assertIn('不要重试', advice)
+        self.assertIn('原提示词', advice)
         self.assertNotIn('绑定', jimeng_cli.friendly_generation_failure_detail('api error ret=4013'))
 
     def test_notice_preserves_actual_chinese_failure_reason(self):

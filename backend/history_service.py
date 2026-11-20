@@ -1,0 +1,502 @@
+"""User-scoped history pages.
+
+Every card is a folder: an output folder the user picked in the workspace
+(``folder:<id>``, or ``folder:unfiled`` for runs submitted without one) or an
+AI 导演 conversation (``conversation:<id>`` / ``plan:<id>``). Folder names live
+in ``history_folders``; a row for an AI 导演 group is only a display name.
+"""
+import base64
+import hashlib
+import json
+import math
+import secrets
+import time
+from contextlib import AsyncExitStack
+from functools import wraps
+
+from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
+
+try:
+    from .app_config import get_state_store
+    from . import studio_actions, video_service
+    from .performance import observe, run_blocking
+    from .state_store import HISTORY_FOLDER_KEY, UNFILED_FOLDER_KEY
+except ImportError:  # pragma: no cover
+    from app_config import get_state_store
+    import studio_actions
+    import video_service
+    from performance import observe, run_blocking
+    from state_store import HISTORY_FOLDER_KEY, UNFILED_FOLDER_KEY
+
+CATEGORIES = {'all', 'single', 'director', 'failed'}
+SUMMARY_FIELDS = {'id', 'status', 'stage', 'progress', 'creationMode', 'taskType', 'idea', 'duration',
+                  'ratio', 'jimengModel', 'resolution', 'generateNum', 'mediaType', 'createdAt',
+                  'updatedAt', 'finalVideoUrl', 'idempotencyKey', 'folderKey', 'creditCost', 'creditRefund',
+                  'creditRefundedAt', 'generationStartedAt', 'expectedGenerationSeconds', 'autoRetryRootId'}
+UNFILED_NAME = '未归档'
+UNNAMED_FOLDER = '未命名文件夹'
+DIRECTOR_FALLBACK_TITLE = 'AI 导演方案'
+MAX_FOLDERS_PER_USER = 200
+MAX_FOLDER_NAME = 60
+FOLDER_PAGE_SIZE = 48
+
+
+def run_summary(run, *, retry_pending=False):
+    data = jsonable_encoder(run)
+    result = {key: value for key, value in data.items() if key in SUMMARY_FIELDS}
+    if not result.get('taskType'):
+        result['taskType'] = 'multimodal2video' if data.get('imageIds') else 'text2video'
+    result['scenes'] = [{key: scene.get(key) for key in ('id', 'status', 'mediaType', 'videoUrl', 'mediaUrls')}
+                        for scene in data.get('scenes', [])]
+    result['summaryOnly'] = True
+    if retry_pending and run.status == 'failed':
+        result['retryPending'] = True
+    return result
+
+
+def _scope(user_id, category, query):
+    return hashlib.sha256(json.dumps([user_id, category, query], ensure_ascii=False).encode()).hexdigest()
+
+
+def _decode_cursor(cursor, scope):
+    try:
+        if len(cursor) > 2048:
+            raise ValueError()
+        data = json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
+        if data['v'] != 1 or data['scope'] != scope or not isinstance(data['key'], str):
+            raise ValueError()
+        if not all(isinstance(data[key], (int, float)) and math.isfinite(data[key]) for key in ('time', 'asOf')):
+            raise ValueError()
+        return data
+    except (ValueError, KeyError, TypeError, UnicodeError) as exc:
+        raise HTTPException(status_code=400, detail='历史分页标识无效，请刷新历史记录') from exc
+
+
+def _encode_cursor(data):
+    return base64.urlsafe_b64encode(json.dumps(data, separators=(',', ':')).encode()).decode().rstrip('=')
+
+
+def _timed(name):
+    def decorate(function):
+        @wraps(function)
+        def call(*args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return function(*args, **kwargs)
+            finally:
+                observe(name, time.perf_counter() - started)
+        return call
+    return decorate
+
+
+def _is_folder_key(key):
+    return bool(HISTORY_FOLDER_KEY.fullmatch(key or ''))
+
+
+def _folder_title(key, name):
+    if name:
+        return name
+    return UNFILED_NAME if key == UNFILED_FOLDER_KEY else UNNAMED_FOLDER
+
+
+def _ranked_history(where):
+    # A workspace retry chain follows its selected run's folder, even after a move.
+    # Plan shots retain their existing latest-attempt order and download fallback.
+    partition = """h.action_id, h.shot_index,
+        CASE WHEN h.action_id IS NULL THEN COALESCE(h.retry_root_id, h.run_id) ELSE h.group_key END"""
+    return f"""ranked AS (
+        SELECT h.*, ROW_NUMBER() OVER (
+            PARTITION BY {partition}
+            ORDER BY (h.action_id IS NULL AND h.status='completed') DESC, h.attempt DESC,
+                h.created_at DESC, (h.retry_root_id IS NOT NULL) DESC, h.run_id DESC
+        ) AS latest,
+        MAX(h.status='completed' AND h.media_type='video') OVER (PARTITION BY {partition}) AS downloadable,
+        (h.status='failed' AND COALESCE(retry.enabled,0)=1) AS retry_pending
+        FROM agent_run_history h
+        LEFT JOIN agent_run_auto_retries retry ON retry.run_id=h.run_id
+        WHERE {where}
+    )"""
+
+
+HISTORY_COUNTS = """COUNT(*) AS shot_count, COUNT(*) FILTER (WHERE h.status='completed') AS completed,
+    COUNT(*) FILTER (WHERE h.retry_pending OR h.status IN ('queued','generating','reconciling')) AS active,
+    COUNT(*) FILTER (WHERE NOT h.retry_pending AND h.status='failed') AS failed"""
+
+
+def _counts(row):
+    return {name: row[name] for name in ('completed', 'active', 'failed')}
+
+
+@_timed('history_page')
+def list_history(user, *, limit=12, cursor=None, category='all', query=''):
+    if category not in CATEGORIES:
+        raise HTTPException(status_code=400, detail='历史分类无效')
+    query = query.strip()
+    if len(query) > 200:
+        raise HTTPException(status_code=400, detail='搜索内容不能超过 200 字')
+    limit = max(1, min(int(limit), 50))
+    scope = _scope(user.id, category, query)
+    position = _decode_cursor(cursor, scope) if cursor else None
+    as_of = position['asOf'] if position else time.time()
+    # Filter whole groups after ranking attempts: an old failed attempt must not
+    # make a successfully retried shot appear in the failed category.
+    # Folders without any run yet are listed too, so a new folder shows up.
+    ranked = _ranked_history('h.user_id=? AND h.created_at<=?')
+    cte = f'''WITH {ranked}, groups AS (
+        SELECT h.group_key, MAX(h.created_at) AS time,
+            MAX(CASE WHEN h.action_id IS NOT NULL THEN 1 ELSE 0 END) AS director,
+            {HISTORY_COUNTS},
+            SUM(h.downloadable=1) AS download_count,
+            MAX(c.title) AS conversation_title, MAX(json_extract(a.payload,'$.title')) AS plan_title,
+            MAX(f.name) AS custom_name,
+            MAX(CASE WHEN contains_fold(f.name,?) OR (
+                contains_fold(h.idea,?) OR contains_fold(c.title,?) OR
+                contains_fold(json_extract(a.payload,'$.title'),?) OR
+                contains_fold(json_extract(a.payload,'$.shots[' || h.shot_index || '].title'),?)
+            ) THEN 1 ELSE 0 END) AS matches
+        FROM ranked h
+        LEFT JOIN studio_agent_actions a ON a.id=h.action_id AND a.user_id=h.user_id
+        LEFT JOIN studio_agent_conversations c ON h.group_key='conversation:' || c.id AND c.user_id=h.user_id
+        LEFT JOIN history_folders f ON f.user_id=h.user_id AND f.group_key=h.group_key
+        WHERE h.latest=1 GROUP BY h.group_key
+        UNION ALL
+        SELECT e.group_key, e.created_at AS time, 0 AS director, 0 AS shot_count, 0 AS completed,
+            0 AS active, 0 AS failed, 0 AS download_count, NULL AS conversation_title, NULL AS plan_title,
+            e.name AS custom_name, contains_fold(e.name,?) AS matches
+        FROM history_folders e
+        WHERE e.user_id=? AND e.created_at<=? AND e.group_key LIKE 'folder:%'
+            AND NOT EXISTS (SELECT 1 FROM ranked x WHERE x.latest=1 AND x.group_key=e.group_key)
+    ) '''
+    params = [user.id, as_of, query, query, query, query, query, query, user.id, as_of]
+    condition = {'all': '1=1', 'single': 'director=0', 'director': 'director=1', 'failed': 'failed>0'}[category]
+    store = get_state_store()
+    with store.transaction(immediate=False) as connection:
+        # An empty needle matches everything; NULL text only matches an empty needle.
+        connection.create_function('contains_fold', 2, lambda value, needle: int(not needle or needle.casefold() in str(value or '').casefold()), deterministic=True)
+        count_row = connection.execute(cte + '''SELECT COUNT(*) AS total,
+            COALESCE(SUM(director=0),0) AS single, COALESCE(SUM(director=1),0) AS director,
+            COALESCE(SUM(failed>0),0) AS failed FROM groups WHERE matches=1''', params).fetchone()
+        page_sql = cte + 'SELECT * FROM groups WHERE matches=1 AND ' + condition
+        page_params = list(params)
+        if position:
+            page_sql += ' AND (time < ? OR (time = ? AND group_key < ?))'
+            page_params.extend([position['time'], position['time'], position['key']])
+        rows = connection.execute(page_sql + ' ORDER BY time DESC,group_key DESC LIMIT ?', [*page_params, limit + 1]).fetchall()
+        more = len(rows) > limit
+        rows = rows[:limit]
+        selected = [row['group_key'] for row in rows if row['shot_count']]
+        covers = {}
+        if selected:
+            marks = ','.join('?' for _ in selected)
+            cover_rows = connection.execute(f'''WITH {ranked}, previews AS (
+                SELECT *,ROW_NUMBER() OVER(PARTITION BY group_key ORDER BY (status='completed') DESC,created_at DESC,run_id DESC) AS cover
+                FROM ranked WHERE latest=1 AND group_key IN ({marks})
+            ) SELECT previews.group_key,previews.retry_pending,r.* FROM previews JOIN agent_runs r ON r.id=previews.run_id
+                WHERE cover<=4 ORDER BY previews.group_key,previews.cover''', [user.id, as_of, *selected]).fetchall()
+            payloads = [store._decode_agent_run(row) for row in cover_rows]
+            for row in cover_rows:
+                covers[row['id']] = (row['group_key'], row['retry_pending'])
+        else:
+            payloads = []
+    previews = {}
+    for run in video_service.hydrate_runs(payloads):
+        group_key, retry_pending = covers[run.id]
+        previews.setdefault(group_key, []).append(run_summary(run, retry_pending=retry_pending))
+    items = []
+    for row in rows:
+        key = row['group_key']
+        media = previews.get(key, [])
+        item = {
+            'id': key, 'time': row['time'], 'summaryOnly': True,
+            'shotCount': row['shot_count'], 'counts': _counts(row),
+            'covers': media, 'runs': media, 'plans': [], 'downloadCount': row['download_count'],
+            'renamed': bool(row['custom_name']),
+        }
+        if row['director']:
+            item.update({
+                'kind': 'director',
+                'title': row['custom_name'] or row['conversation_title'] or row['plan_title'] or DIRECTOR_FALLBACK_TITLE,
+                'conversationId': key.removeprefix('conversation:') if key.startswith('conversation:') else None,
+            })
+        else:
+            item.update({'kind': 'folder', 'title': _folder_title(key, row['custom_name']),
+                         'system': key == UNFILED_FOLDER_KEY})
+        items.append(item)
+    counts = {'all': count_row['total'], **{key: count_row[key] for key in ('single', 'director', 'failed')}}
+    next_cursor = _encode_cursor({'v': 1, 'scope': scope, 'asOf': as_of, 'time': rows[-1]['time'], 'key': rows[-1]['group_key']}) if more else None
+    return {'items': items, 'nextCursor': next_cursor, 'counts': counts, 'total': counts[category]}
+
+
+@_timed('history_group')
+def get_group(user, group_key, *, limit=None, offset=0):
+    """Runs of one history group; output folders are paged, newest first."""
+    store = get_state_store()
+    is_folder = _is_folder_key(group_key)
+    with store.transaction(immediate=False) as connection:
+        name_row = connection.execute('SELECT name FROM history_folders WHERE user_id=? AND group_key=?',
+                                      (user.id, group_key)).fetchone()
+        params = (user.id, group_key)
+        folder_stats = None
+        if is_folder:
+            ranked = _ranked_history('h.user_id=? AND h.action_id IS NULL')
+            folder_stats = connection.execute(f'''WITH {ranked}
+                SELECT {HISTORY_COUNTS}, MAX(h.created_at) AS time FROM ranked h
+                WHERE h.latest=1 AND h.group_key=?''', params).fetchone()
+            total = folder_stats['shot_count']
+            rows = connection.execute(f'''WITH {ranked}
+                SELECT r.*,h.retry_pending FROM ranked h JOIN agent_runs r ON r.id=h.run_id
+                WHERE h.latest=1 AND h.group_key=? ORDER BY h.created_at DESC,h.run_id DESC LIMIT ? OFFSET ?''',
+                (*params, max(1, min(int(limit or FOLDER_PAGE_SIZE), 200)), max(0, int(offset)))).fetchall()
+        else:
+            rows = connection.execute('''SELECT r.*,0 AS retry_pending
+                FROM agent_run_history h JOIN agent_runs r ON r.id=h.run_id
+                WHERE h.user_id=? AND h.group_key=? ORDER BY h.created_at DESC,h.run_id DESC''', params).fetchall()
+            total = len(rows)
+        if not total and not (is_folder and (name_row or group_key == UNFILED_FOLDER_KEY)):
+            raise HTTPException(status_code=404, detail='历史记录不存在或已删除')
+        plans = []
+        if not is_folder:
+            for row in connection.execute('''SELECT DISTINCT a.id,a.conversation_id,a.created_at,a.payload,c.title AS conversation_title
+                FROM agent_run_history h JOIN studio_agent_actions a ON a.id=h.action_id AND a.user_id=h.user_id
+                LEFT JOIN studio_agent_conversations c ON c.id=a.conversation_id AND c.user_id=a.user_id
+                WHERE h.user_id=? AND h.group_key=?''', (user.id, group_key)):
+                payload = json.loads(row['payload'])
+                plans.append({'actionId': row['id'], 'conversationId': row['conversation_id'], 'conversationTitle': row['conversation_title'],
+                              'title': payload.get('title'), 'createdAt': row['created_at'],
+                              'shots': [{'index': shot['index'], 'title': shot.get('title')} for shot in payload.get('shots', [])]})
+    custom_name = name_row['name'] if name_row else None
+    pending = {row['id'] for row in rows if row['retry_pending']}
+    return {
+        'kind': 'folder' if is_folder else 'director',
+        'title': _folder_title(group_key, custom_name) if is_folder else custom_name,
+        'system': group_key == UNFILED_FOLDER_KEY,
+        'total': total,
+        **({'counts': _counts(folder_stats), 'time': folder_stats['time']} if is_folder else {}),
+        'runs': [run_summary(run, retry_pending=run.id in pending)
+                 for run in video_service.hydrate_runs([store._decode_agent_run(row) for row in rows])],
+        'plans': plans,
+    }
+
+
+# ------------------------------------------------------------------
+# Output folders
+# ------------------------------------------------------------------
+
+def _clean_name(name):
+    cleaned = ' '.join(str(name or '').split())
+    if not cleaned:
+        raise HTTPException(status_code=400, detail='文件夹名称不能为空')
+    if len(cleaned) > MAX_FOLDER_NAME:
+        raise HTTPException(status_code=400, detail=f'文件夹名称不能超过 {MAX_FOLDER_NAME} 个字')
+    return cleaned
+
+
+def _assert_name_free(connection, user_id, name, *, except_key=''):
+    rows = connection.execute(
+        "SELECT group_key,name FROM history_folders WHERE user_id=? AND group_key LIKE 'folder:%'", (user_id,),
+    ).fetchall()
+    taken = {row['name'].casefold() for row in rows if row['group_key'] != except_key}
+    # 未归档 keeps its default name until the user renames it.
+    if except_key != UNFILED_FOLDER_KEY and all(row['group_key'] != UNFILED_FOLDER_KEY for row in rows):
+        taken.add(UNFILED_NAME.casefold())
+    if name.casefold() in taken:
+        raise HTTPException(status_code=409, detail='已有同名文件夹，请换一个名称')
+
+
+def _folder_payload(key, name, *, run_count=0, last_used=None, created_at=None):
+    return {'key': key, 'name': _folder_title(key, name), 'runCount': run_count,
+            'lastUsedAt': last_used or created_at, 'createdAt': created_at, 'system': key == UNFILED_FOLDER_KEY}
+
+
+def list_folders(user):
+    """Output folders for the workspace picker, most recently used first; 未归档 last."""
+    store = get_state_store()
+    with store.connection() as connection:
+        ranked = _ranked_history('h.user_id=? AND h.action_id IS NULL')
+        usage = {row['group_key']: row for row in connection.execute(
+            f'''WITH {ranked}
+               SELECT group_key, COUNT(*) AS run_count, MAX(created_at) AS last_used
+               FROM ranked WHERE latest=1 GROUP BY group_key''', (user.id,))}
+        rows = connection.execute(
+            "SELECT group_key,name,created_at FROM history_folders WHERE user_id=? AND group_key LIKE 'folder:%'",
+            (user.id,)).fetchall()
+    names = {row['group_key']: row for row in rows}
+    folders = []
+    for key in {*names, *usage} - {UNFILED_FOLDER_KEY}:
+        row, used = names.get(key), usage.get(key)
+        folders.append(_folder_payload(
+            key, row['name'] if row else None,
+            run_count=used['run_count'] if used else 0,
+            last_used=used['last_used'] if used else None,
+            created_at=row['created_at'] if row else None,
+        ))
+    folders.sort(key=lambda folder: (folder['lastUsedAt'] or 0, folder['key']), reverse=True)
+    unfiled_row, unfiled_used = names.get(UNFILED_FOLDER_KEY), usage.get(UNFILED_FOLDER_KEY)
+    folders.append(_folder_payload(
+        UNFILED_FOLDER_KEY, unfiled_row['name'] if unfiled_row else None,
+        run_count=unfiled_used['run_count'] if unfiled_used else 0,
+        last_used=unfiled_used['last_used'] if unfiled_used else None,
+    ))
+    return {'folders': folders, 'unfiledKey': UNFILED_FOLDER_KEY}
+
+
+def create_folder(user, name):
+    name = _clean_name(name)
+    now = time.time()
+    key = 'folder:' + secrets.token_hex(6)
+    with get_state_store().transaction() as connection:
+        count = connection.execute(
+            "SELECT COUNT(*) FROM history_folders WHERE user_id=? AND group_key LIKE 'folder:%'", (user.id,),
+        ).fetchone()[0]
+        if count >= MAX_FOLDERS_PER_USER:
+            raise HTTPException(status_code=409, detail=f'文件夹数量已达上限（{MAX_FOLDERS_PER_USER} 个），请先删除不用的文件夹')
+        _assert_name_free(connection, user.id, name)
+        connection.execute('INSERT INTO history_folders(user_id,group_key,name,created_at,updated_at) VALUES(?,?,?,?,?)',
+                           (user.id, key, name, now, now))
+    return _folder_payload(key, name, created_at=now)
+
+
+def rename_group(user, group_key, name):
+    """Rename an output folder, or give an AI 导演 group a display name."""
+    name = _clean_name(name)
+    now = time.time()
+    is_folder = _is_folder_key(group_key)
+    if not is_folder and not group_key.startswith(('conversation:', 'plan:')):
+        raise HTTPException(status_code=400, detail='历史分组标识无效')
+    with get_state_store().transaction() as connection:
+        exists = connection.execute('SELECT 1 FROM history_folders WHERE user_id=? AND group_key=?',
+                                    (user.id, group_key)).fetchone() is not None
+        if is_folder:
+            if not exists and group_key != UNFILED_FOLDER_KEY:
+                raise HTTPException(status_code=404, detail='文件夹不存在或已删除')
+            _assert_name_free(connection, user.id, name, except_key=group_key)
+        elif connection.execute('SELECT 1 FROM agent_run_history WHERE user_id=? AND group_key=? LIMIT 1',
+                                (user.id, group_key)).fetchone() is None:
+            raise HTTPException(status_code=404, detail='历史记录不存在或已删除')
+        connection.execute('''INSERT INTO history_folders(user_id,group_key,name,created_at,updated_at) VALUES(?,?,?,?,?)
+            ON CONFLICT(user_id,group_key) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at''',
+                           (user.id, group_key, name, now, now))
+    return {'key': group_key, 'name': name}
+
+
+def _refile_live_runs(user_id, run_ids, folder_key):
+    # Runs held in memory are written back in full by the scheduler, so the
+    # live copy must carry the new folder too.
+    for run_id in run_ids:
+        run = video_service.agent_runs.get(run_id)
+        if run is not None and run.userId == user_id:
+            run.folderKey = folder_key
+
+
+def _refile_stored_runs(connection, user_id, run_ids, target_key):
+    stored_key = None if target_key == UNFILED_FOLDER_KEY else target_key
+    for run_id in run_ids:
+        if stored_key:
+            connection.execute("UPDATE agent_runs SET payload=json_set(payload,'$.folderKey',?) WHERE id=? AND user_id=?",
+                               (stored_key, run_id, user_id))
+        else:
+            connection.execute("UPDATE agent_runs SET payload=json_remove(payload,'$.folderKey') WHERE id=? AND user_id=?",
+                               (run_id, user_id))
+        connection.execute('UPDATE agent_run_history SET group_key=? WHERE run_id=? AND user_id=? AND action_id IS NULL',
+                           (target_key, run_id, user_id))
+    return stored_key
+
+
+def move_runs(user, run_ids, target_key):
+    """File directly submitted runs under another output folder."""
+    run_ids = list(dict.fromkeys(str(run_id) for run_id in run_ids))
+    store = get_state_store()
+    if not store.history_folder_exists(user.id, target_key):
+        raise HTTPException(status_code=404, detail='目标文件夹不存在或已删除')
+    with store.transaction() as connection:
+        marks = ','.join('?' for _ in run_ids)
+        owned = {row['run_id']: row['action_id'] for row in connection.execute(
+            f'SELECT run_id,action_id FROM agent_run_history WHERE user_id=? AND run_id IN ({marks})',
+            (user.id, *run_ids))}
+        if len(owned) != len(run_ids):
+            raise HTTPException(status_code=404, detail='部分记录不存在或已删除，请刷新后重试')
+        if any(owned.values()):
+            raise HTTPException(status_code=400, detail='AI 导演生成的镜头属于它的方案，不能移动到其他文件夹')
+        stored_key = _refile_stored_runs(connection, user.id, run_ids, target_key)
+    _refile_live_runs(user.id, run_ids, stored_key)
+    return {'moved': len(run_ids), 'folderKey': target_key}
+
+
+def _selected_attempts(connection, user_id, group_key, run_ids):
+    # Only representatives of cards in this folder may select a retry chain.
+    # Rank workspace chains across folders so stale cards can't delete a chain
+    # whose visible result has since been moved.
+    scope = 'h.user_id=:user_id AND ' + (
+        'h.action_id IS NULL' if _is_folder_key(group_key) else 'h.group_key=:group_key'
+    )
+    rows = connection.execute(f'''WITH {_ranked_history(scope)}, selected AS (
+        SELECT * FROM ranked WHERE latest=1 AND group_key=:group_key
+          AND run_id IN (SELECT value FROM json_each(:run_ids))
+    )
+    SELECT s.run_id AS selected_id, h.run_id, h.action_id, h.shot_index
+    FROM selected s JOIN agent_run_history h ON h.user_id=s.user_id AND h.action_id IS s.action_id
+        AND CASE WHEN s.action_id IS NULL
+            THEN COALESCE(h.retry_root_id,h.run_id)=COALESCE(s.retry_root_id,s.run_id)
+            ELSE h.group_key=s.group_key AND h.shot_index=s.shot_index END''',
+        {'user_id': user_id, 'group_key': group_key, 'run_ids': json.dumps(run_ids)}).fetchall()
+    if not rows:
+        raise HTTPException(status_code=404, detail='选中的记录已不在这个文件夹，请刷新后重试')
+    if {row['selected_id'] for row in rows} != set(run_ids):
+        raise HTTPException(status_code=409, detail='部分选中的记录已变化，请刷新后重试')
+    return rows
+
+
+async def delete_group_runs(user, group_key, run_ids):
+    """Delete the selected cards and their attempts, with no partial record deletion."""
+    run_ids = list(dict.fromkeys(run_ids))
+    store = get_state_store()
+
+    def load_selection():
+        with store.connection() as connection:
+            return _selected_attempts(connection, user.id, group_key, run_ids)
+
+    selected = await run_blocking('history_delete_selection', load_selection)
+    attempt_ids = {row['run_id'] for row in selected}
+    plan_shots = {}
+    for row in selected:
+        if row['action_id']:
+            plan_shots.setdefault(row['action_id'], set()).add(row['shot_index'])
+
+    def validate_selection(connection):
+        current = _selected_attempts(connection, user.id, group_key, run_ids)
+        if attempt_ids != {row['run_id'] for row in current}:
+            raise HTTPException(status_code=409, detail='选中的任务有新的进展，请刷新后重试')
+        for action_id, indexes in plan_shots.items():
+            row = connection.execute(
+                'SELECT status,payload FROM studio_agent_actions WHERE id=? AND user_id=?', (action_id, user.id),
+            ).fetchone()
+            if row and row['status'] == studio_actions.STATUS_RUNNING and any(
+                shot['index'] in indexes and shot['status'] == 'waiting'
+                for shot in json.loads(row['payload']).get('shots', [])
+            ):
+                raise HTTPException(status_code=409, detail='所选镜头正在等待提交，请停止自动重试后再删除')
+
+    async with AsyncExitStack() as locks:
+        for action_id in sorted(plan_shots):
+            await locks.enter_async_context(studio_actions.plan_lock(action_id))
+        await run_blocking('history_delete_cards', video_service.delete_history_runs,
+                           sorted(attempt_ids), user, validate_selection)
+    return {'deleted': len(run_ids), 'runIds': sorted(attempt_ids)}
+
+
+def delete_folder(user, group_key):
+    """Remove an output folder; its records are kept and move to 未归档."""
+    if not _is_folder_key(group_key) or group_key == UNFILED_FOLDER_KEY:
+        raise HTTPException(status_code=400, detail='该文件夹不能删除')
+    with get_state_store().transaction() as connection:
+        if connection.execute('SELECT 1 FROM history_folders WHERE user_id=? AND group_key=?',
+                              (user.id, group_key)).fetchone() is None:
+            raise HTTPException(status_code=404, detail='文件夹不存在或已删除')
+        run_ids = [row['run_id'] for row in connection.execute(
+            'SELECT run_id FROM agent_run_history WHERE user_id=? AND group_key=? AND action_id IS NULL',
+            (user.id, group_key))]
+        _refile_stored_runs(connection, user.id, run_ids, UNFILED_FOLDER_KEY)
+        connection.execute('DELETE FROM history_folders WHERE user_id=? AND group_key=?', (user.id, group_key))
+    _refile_live_runs(user.id, run_ids, None)
+    return {'moved': len(run_ids)}

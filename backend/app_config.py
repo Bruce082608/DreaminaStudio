@@ -128,7 +128,7 @@ MAX_AVATAR_BYTES = max(
     min(int(os.getenv("DREAMINA_MAX_AVATAR_BYTES", str(5 * 1024 * 1024))), 20 * 1024 * 1024),
 )
 MAX_VIDEO_UPLOAD_BYTES = max(
-    MAX_UPLOAD_BYTES,
+    1024,
     int(os.getenv("DREAMINA_MAX_VIDEO_UPLOAD_BYTES", str(200 * 1024 * 1024))),
 )
 MAX_AUDIO_UPLOAD_BYTES = max(
@@ -139,12 +139,17 @@ MAX_AUDIO_UPLOAD_BYTES = max(
 # reference assets, so the per-user upload cap must stay above those numbers.
 MAX_UPLOADS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_UPLOADS_PER_USER", "60")))
 MAX_UPLOAD_TOTAL_BYTES_PER_USER = max(
-    MAX_VIDEO_UPLOAD_BYTES,
+    1,
     int(os.getenv("DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER", str(500 * 1024 * 1024))),
 )
 # Asset library images are kept until the user removes them. They have their own
 # count cap and do not use up MAX_UPLOADS_PER_USER; bytes share the total cap.
 MAX_LIBRARY_ASSETS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_LIBRARY_ASSETS_PER_USER", "200")))
+# Asset library storage per user (the library also counts toward the total cap above).
+MAX_LIBRARY_BYTES_PER_USER = max(
+    1,
+    int(os.getenv("DREAMINA_MAX_LIBRARY_BYTES_PER_USER", str(200 * 1024 * 1024))),
+)
 # Orphaned reference sweep: uploads younger than the grace period are kept so
 # in-progress composer drafts are never deleted out from under a user.
 REFERENCE_CLEANUP_GRACE_SECONDS = max(
@@ -188,6 +193,57 @@ STUDIO_AGENT_MAX_MESSAGES_PER_HOUR = max(
 )
 STUDIO_AGENT_MAX_STORED_MESSAGES = max(
     20, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_STORED_MESSAGES", "10000"))
+)
+# Public https origin of this site (for example https://example.com). Used to
+# build short-lived signed URLs that external providers fetch reference
+# videos / audio from. Falls back to the first https CORS origin.
+def _public_base_url() -> str:
+    configured = os.getenv("DREAMINA_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    return next((origin.rstrip("/") for origin in CORS_ALLOWED_ORIGINS if origin.startswith("https://")), "")
+
+
+PUBLIC_BASE_URL = _public_base_url()
+# Volcengine Ark (Seedance 2.0 per-video lane). The API key may also be set by
+# an administrator in the dashboard; the dashboard value takes precedence.
+ARK_API_KEY = os.getenv("ARK_API_KEY", "").strip()
+ARK_BASE_URL = (
+    os.getenv("DREAMINA_ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3").strip().rstrip("/")
+    or "https://ark.cn-beijing.volces.com/api/v3"
+)
+if IS_PRODUCTION and not ARK_BASE_URL.startswith("https://"):
+    raise RuntimeError("DREAMINA_ARK_BASE_URL must use https in production")
+# Concurrent Ark tasks per lane: 3 for personal accounts, 10 after enterprise verification.
+ARK_MAX_CONCURRENCY = max(1, min(int(os.getenv("DREAMINA_ARK_MAX_CONCURRENCY", "3")), 50))
+# Optional JSON object overriding the Ark model ids, for example
+# {"ark_seedance2.0": "doubao-seedance-2-0-260128"}.
+ARK_MODEL_IDS_OVERRIDE = os.getenv("DREAMINA_ARK_MODEL_IDS", "").strip()
+# jimeng-novel (即梦短剧 CLI) lane. It runs on the Jimeng account pool; every
+# account takes this many concurrent jimeng-novel tasks on top of its dreamina
+# work. The executable is found on PATH unless JIMENG_NOVEL_CLI points to it.
+NOVEL_ACCOUNT_CONCURRENCY = max(1, min(int(os.getenv("DREAMINA_NOVEL_ACCOUNT_CONCURRENCY", "3")), 20))
+NOVEL_LOGIN_TIMEOUT_SECONDS = max(120, min(int(os.getenv("DREAMINA_NOVEL_LOGIN_TIMEOUT_SECONDS", "600")), 1800))
+# MiniMax H3 per-video lane (China site api.minimax.cn by default; use
+# https://api.minimax.io for international keys). The dashboard key wins.
+MINIMAX_API_KEY = os.getenv("MINIMAX_API_KEY", "").strip()
+MINIMAX_BASE_URL = (
+    os.getenv("DREAMINA_MINIMAX_BASE_URL", "https://api.minimax.cn").strip().rstrip("/")
+    or "https://api.minimax.cn"
+)
+if IS_PRODUCTION and not MINIMAX_BASE_URL.startswith("https://"):
+    raise RuntimeError("DREAMINA_MINIMAX_BASE_URL must use https in production")
+MINIMAX_MAX_CONCURRENCY = max(1, min(int(os.getenv("DREAMINA_MINIMAX_MAX_CONCURRENCY", "5")), 50))
+# Shared secret of the home-PC ComfyUI worker (Authorization: Bearer ...).
+COMFY_WORKER_TOKEN = os.getenv("DREAMINA_COMFY_WORKER_TOKEN", "").strip()
+COMFY_WORKER_HEARTBEAT_TTL_SECONDS = max(
+    15, int(os.getenv("DREAMINA_COMFY_WORKER_HEARTBEAT_TTL_SECONDS", "45"))
+)
+COMFY_JOB_STALL_SECONDS = max(
+    120, int(os.getenv("DREAMINA_COMFY_JOB_STALL_SECONDS", "600"))
+)
+COMFY_RESULT_MAX_BYTES = max(
+    1_048_576, int(os.getenv("DREAMINA_COMFY_RESULT_MAX_BYTES", str(100 * 1024 * 1024)))
 )
 QQ_BOT_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 QQ_BOT_API_BASE = "https://api.sgroup.qq.com"

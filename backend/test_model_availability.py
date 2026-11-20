@@ -6,10 +6,10 @@ from unittest.mock import patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import agent_service, app_config, billing_service, main, studio_actions, studio_agent, video_service
-from backend.dreamina_capabilities import TEXT2IMAGE_RESOLUTIONS, TEXT2VIDEO_MODELS
+from backend import agent_service, app_config, billing_service, main, novel_provider, studio_actions, studio_agent, video_service
+from backend.dreamina_capabilities import TEXT2IMAGE_RESOLUTIONS, TEXT2VIDEO_MODELS, task_resolutions
 from backend.model_availability import (
-    MODEL_IDS, load_model_availability, set_model_availability,
+    DEFAULT_UNLISTED_MODELS, MODEL_IDS, load_model_availability, set_model_availability,
 )
 from backend.test_studio_agent import IsolatedDataMixin
 from backend.test_studio_actions import AcceptingScheduler, shot
@@ -41,8 +41,13 @@ class ModelAvailabilityTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase)
         return {"Authorization": f"Bearer {main.create_auth_token(user.email)}"}
 
     def payload(self, model="seedance2.0fast", task_type="text2video", **updates):
+        video_resolutions = task_resolutions(task_type, model) if "image" not in task_type else ()
+        # Aliases have no capability entry of their own; they map to a 720p-capable model.
+        resolution = "2k" if "image" in task_type else (
+            "720p" if "720p" in video_resolutions or not video_resolutions else video_resolutions[0]
+        )
         values = dict(taskType=task_type, idea="海边的日落镜头", duration=5, ratio="16:9",
-                      jimengModel=model, resolution="2k" if "image" in task_type else "720p")
+                      jimengModel=model, resolution=resolution)
         values.update(updates)
         return main.AgentCreatePayload(**values)
 
@@ -53,7 +58,10 @@ class ModelAvailabilityTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase)
         main.uploaded_references[identifier] = reference
 
     def test_defaults_persistence_and_independence_from_pricing(self):
-        self.assertEqual(load_model_availability().enabled, dict.fromkeys(MODEL_IDS, True))
+        self.assertEqual(
+            load_model_availability().enabled,
+            {model: model not in DEFAULT_UNLISTED_MODELS for model in MODEL_IDS},
+        )
         prices = billing_service.load_generation_pricing()
         prices.videoModels["seedance2.0fast"] = 99
         billing_service.save_generation_pricing(prices)
@@ -66,6 +74,34 @@ class ModelAvailabilityTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase)
         self.assertEqual(billing_service.load_generation_pricing().videoModels["seedance2.0fast"], 99)
         billing_service.save_generation_pricing(prices)
         self.assertFalse(load_model_availability().enabled["5.0"])
+
+    async def test_seedream_55_starts_unlisted_and_can_be_listed(self):
+        # Settings saved before the model existed must not list it implicitly.
+        set_model_availability("5.0", True)
+        self.assertFalse(load_model_availability().enabled["5.5"])
+        self.assertFalse(self.client.get("/models/availability").json()["enabled"]["5.5"])
+        payload = self.payload("5.5", "text2image", resolution="1.5k")
+        with self.assertRaises(HTTPException) as raised:
+            await video_service.create_run(payload, self.user)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(self.scheduler.tasks, [])
+
+        set_model_availability("5.5", True)
+        # Seedream 5.5 runs on the jimeng-novel lane: listing is not enough,
+        # an account signed in to jimeng-novel must exist as well.
+        with self.assertRaises(HTTPException) as raised:
+            await video_service.create_run(payload, self.user)
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(self.scheduler.tasks, [])
+
+        ready = {"cliAvailable": True, "configured": True, "paused": False, "pausedUntil": 0.0}
+        with patch.object(novel_provider, "novel_lane_status", return_value=ready):
+            run = await video_service.create_run(payload, self.user)
+        self.assertEqual(run.jimengModel, "5.5")
+        self.assertEqual(run.creditCost, 4)
+        self.assertEqual(run.stage, "jimeng_queued")
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.scheduler.tasks[0].provider, "novel")
 
     def test_listing_routes_require_admin_and_validate_bool_and_model(self):
         path = "/admin/models/availability/seedance2.0fast"
@@ -87,7 +123,8 @@ class ModelAvailabilityTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase)
         self.assertEqual(load_model_availability().enabled, dict.fromkeys(MODEL_IDS, False))
 
     async def test_all_video_and_image_models_are_blocked_before_charge_or_enqueue(self):
-        payloads = [self.payload(model) for model in TEXT2VIDEO_MODELS]
+        # The admin-only local model is refused earlier for regular users (403).
+        payloads = [self.payload(model) for model in TEXT2VIDEO_MODELS if model != "local_wan2.2"]
         payloads += [self.payload(model, "text2image") for model in TEXT2IMAGE_RESOLUTIONS]
         for payload in payloads:
             with self.subTest(model=payload.jimengModel):

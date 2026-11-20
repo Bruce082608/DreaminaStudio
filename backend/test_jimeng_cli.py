@@ -56,7 +56,7 @@ class JimengCliTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("错误码 4010", str(failure))
         self.assertIn("实际调用的即梦账号", str(failure))
-        self.assertIn("Dreamina Web", str(failure))
+        self.assertIn("首次生成及一次性合规授权", str(failure))
         self.assertIn("202610240455351720180000028694952", str(failure))
         self.assertEqual(failure.reason, reason)
         self.assertFalse(failure.retry_with_new_submission)
@@ -1035,17 +1035,19 @@ class DreaminaOfficialArgumentBuilderTest(unittest.TestCase):
         self.assertNotIn("--ratio", argv)
 
     def test_image2image_argv_repeats_images_flag(self):
+        images = [Path("/tmp/a.png"), Path("/tmp/b.png")]
         argv = self.build(
             official_request(task_type="image2image", image_count=2),
-            image_paths=[Path("/tmp/a.png"), Path("/tmp/b.png")],
+            image_paths=images,
         )
 
         self.assertEqual(argv[0], "image2image")
-        self.assertEqual(argv.count("--images"), 2)
-        self.assertEqual(argv[argv.index("--images") + 1], "/tmp/a.png")
+        cli_images = [value for flag, value in zip(argv, argv[1:]) if flag == "--images"]
+        self.assertEqual(cli_images, [str(path) for path in images])
         self.assertEqual(argv[argv.index("--resolution_type") + 1], "2k")
 
     def test_image_upscale_argv_is_single_image_and_resolution(self):
+        image = Path("/tmp/photo.png")
         argv = self.build(
             official_request(
                 task_type="image_upscale",
@@ -1056,11 +1058,11 @@ class DreaminaOfficialArgumentBuilderTest(unittest.TestCase):
                 generate_num=1,
                 image_count=1,
             ),
-            image_paths=[Path("/tmp/photo.png")],
+            image_paths=[image],
         )
 
         self.assertEqual(argv[0], "image_upscale")
-        self.assertEqual(argv[argv.index("--image") + 1], "/tmp/photo.png")
+        self.assertEqual(argv[argv.index("--image") + 1], str(image))
         self.assertEqual(argv[argv.index("--resolution_type") + 1], "8k")
         self.assertNotIn("--model_version", argv)
         self.assertNotIn("--prompt", argv)
@@ -1085,6 +1087,7 @@ class DreaminaOfficialArgumentBuilderTest(unittest.TestCase):
         self.assertNotIn("--resolution_type", argv)
 
     def test_image2video_argv_never_passes_ratio(self):
+        image = Path("/tmp/first.png")
         argv = self.build(
             official_request(
                 task_type="image2video",
@@ -1095,14 +1098,16 @@ class DreaminaOfficialArgumentBuilderTest(unittest.TestCase):
                 generate_num=1,
                 image_count=1,
             ),
-            image_paths=[Path("/tmp/first.png")],
+            image_paths=[image],
         )
 
         self.assertEqual(argv[0], "image2video")
-        self.assertEqual(argv[argv.index("--image") + 1], "/tmp/first.png")
+        self.assertEqual(argv[argv.index("--image") + 1], str(image))
         self.assertNotIn("--ratio", argv)
 
     def test_frames2video_argv_uses_first_and_last(self):
+        first_frame = Path("/tmp/first.png")
+        last_frame = Path("/tmp/last.png")
         argv = self.build(
             official_request(
                 task_type="frames2video",
@@ -1113,16 +1118,19 @@ class DreaminaOfficialArgumentBuilderTest(unittest.TestCase):
                 generate_num=1,
                 image_count=2,
             ),
-            image_paths=[Path("/tmp/first.png"), Path("/tmp/last.png")],
+            image_paths=[first_frame, last_frame],
         )
 
         self.assertEqual(argv[0], "frames2video")
-        self.assertEqual(argv[argv.index("--first") + 1], "/tmp/first.png")
-        self.assertEqual(argv[argv.index("--last") + 1], "/tmp/last.png")
+        self.assertEqual(argv[argv.index("--first") + 1], str(first_frame))
+        self.assertEqual(argv[argv.index("--last") + 1], str(last_frame))
         self.assertEqual(argv[argv.index("--video_resolution") + 1], "4k")
         self.assertNotIn("--ratio", argv)
 
     def test_multimodal_argv_passes_all_reference_kinds(self):
+        images = [Path("/tmp/a.png"), Path("/tmp/b.png")]
+        video = Path("/tmp/ref.mp4")
+        audio = Path("/tmp/voice.mp3")
         argv = self.build(
             official_request(
                 task_type="multimodal2video",
@@ -1135,15 +1143,16 @@ class DreaminaOfficialArgumentBuilderTest(unittest.TestCase):
                 video_count=1,
                 audio_count=1,
             ),
-            image_paths=[Path("/tmp/a.png"), Path("/tmp/b.png")],
-            video_paths=[Path("/tmp/ref.mp4")],
-            audio_paths=[Path("/tmp/voice.mp3")],
+            image_paths=images,
+            video_paths=[video],
+            audio_paths=[audio],
         )
 
         self.assertEqual(argv[0], "multimodal2video")
-        self.assertEqual(argv.count("--image"), 2)
-        self.assertEqual(argv[argv.index("--video") + 1], "/tmp/ref.mp4")
-        self.assertEqual(argv[argv.index("--audio") + 1], "/tmp/voice.mp3")
+        cli_images = [value for flag, value in zip(argv, argv[1:]) if flag == "--image"]
+        self.assertEqual(cli_images, [str(path) for path in images])
+        self.assertEqual(argv[argv.index("--video") + 1], str(video))
+        self.assertEqual(argv[argv.index("--audio") + 1], str(audio))
         self.assertEqual(argv[argv.index("--ratio") + 1], "16:9")
 
     def test_multiframe_two_images_use_prompt_and_duration(self):
@@ -1233,6 +1242,35 @@ class DreaminaCapabilityValidationTest(unittest.TestCase):
         self.assert_rejected(
             official_request(model="5.0Pro", resolution="1k", generate_num=1),
             "不支持分辨率 1k",
+        )
+
+    def test_seedream_55_is_accepted_for_text_and_image_input(self):
+        for task_type, image_count in (("text2image", 0), ("image2image", 1)):
+            for resolution in ("1.5k", "2k"):
+                with self.subTest(task_type=task_type, resolution=resolution):
+                    validated = validate_generation_request_params(official_request(
+                        task_type=task_type, model="5.5", resolution=resolution,
+                        image_count=image_count, generate_num=1,
+                    ))
+                    self.assertEqual((validated.model, validated.resolution), ("5.5", resolution))
+        # Seedream 5.5 runs on jimeng-novel: 1.5K / 2K only, at most 4 images,
+        # ratio only (no custom width / height, no 3:2).
+        for resolution in ("1k", "4k"):
+            self.assert_rejected(
+                official_request(model="5.5", resolution=resolution, generate_num=1),
+                f"不支持分辨率 {resolution}",
+            )
+        self.assert_rejected(
+            official_request(model="5.5", resolution="2k", generate_num=5),
+            "生成张数必须在 1-4 之间",
+        )
+        self.assert_rejected(
+            official_request(model="5.5", resolution="2k", ratio="3:2", generate_num=1),
+            "不支持画幅 3:2",
+        )
+        self.assert_rejected(
+            official_request(model="5.5", resolution="2k", ratio="", width=1024, height=1024, generate_num=1),
+            "不支持自定义宽高",
         )
 
     def test_image2image_rejects_legacy_1k_only_models(self):

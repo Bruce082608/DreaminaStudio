@@ -41,6 +41,11 @@ class AdminAgentEndpointsTest(unittest.TestCase):
             active_patch.start()
         main.uploaded_references.clear()
         self.client = TestClient(main.app)
+        self.super_admin = self.add_user(
+            user_id="agent-status-super-admin",
+            email="agent-status-super-admin@example.com",
+            role="super_admin",
+        )
         self.admin = self.add_user(
             user_id="agent-status-admin",
             email="agent-status-admin@example.com",
@@ -102,11 +107,11 @@ class AdminAgentEndpointsTest(unittest.TestCase):
         with patch.object(agent_service.jimeng_account_pool, "start_official_login", start):
             response = self.client.post(
                 "/admin/jimeng/accounts/pool-account-1/official-login",
-                headers=self.headers_for(self.admin.email),
+                headers=self.headers_for(self.super_admin.email),
             )
 
         self.assertEqual(response.status_code, 202, response.text)
-        start.assert_awaited_once_with("pool-account-1", actor=self.admin.email)
+        start.assert_awaited_once_with("pool-account-1", actor=self.super_admin.email)
         body = response.json()
         self.assertIn("summary", body)
         self.assertIn("officialReady", body["summary"])
@@ -116,12 +121,12 @@ class AdminAgentEndpointsTest(unittest.TestCase):
         with patch.object(agent_service.jimeng_account_pool, "start_official_login", start):
             response = self.client.post(
                 "/admin/jimeng/accounts/pool-account-1/official-login/restart",
-                headers=self.headers_for(self.admin.email),
+                headers=self.headers_for(self.super_admin.email),
             )
 
         self.assertEqual(response.status_code, 202, response.text)
         start.assert_awaited_once_with(
-            "pool-account-1", actor=self.admin.email, restart=True
+            "pool-account-1", actor=self.super_admin.email, restart=True
         )
 
     def test_official_login_endpoint_maps_pool_errors_to_http_statuses(self):
@@ -138,17 +143,23 @@ class AdminAgentEndpointsTest(unittest.TestCase):
             ):
                 response = self.client.post(
                     "/admin/jimeng/accounts/pool-account-1/official-login",
-                    headers=self.headers_for(self.admin.email),
+                    headers=self.headers_for(self.super_admin.email),
                 )
             self.assertEqual(response.status_code, expected_status, response.text)
 
-    def test_official_login_endpoints_require_admin(self):
+    def test_official_login_endpoints_require_super_admin(self):
         for path in (
             "/admin/jimeng/accounts/pool-account-1/official-login",
             "/admin/jimeng/accounts/pool-account-1/official-login/restart",
         ):
-            response = self.client.post(path, headers=self.headers_for(self.member.email))
-            self.assertEqual(response.status_code, 403, path)
+            for forbidden_email in (self.member.email, self.admin.email):
+                response = self.client.post(path, headers=self.headers_for(forbidden_email))
+                self.assertEqual(response.status_code, 403, f"{path} should reject {forbidden_email}")
+        pool_get = self.client.get(
+            "/admin/jimeng/accounts",
+            headers=self.headers_for(self.admin.email),
+        )
+        self.assertEqual(pool_get.status_code, 403, pool_get.text)
 
     def test_readiness_reports_official_cli_capabilities(self):
         response = self.client.get("/health/ready")

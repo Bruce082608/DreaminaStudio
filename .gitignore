@@ -13,6 +13,8 @@ dist-ssr
 *.local
 /tmp/
 /output/
+/test-results/
+/playwright-report/
 
 # Deployment artifacts (built locally, never committed)
 /dreamina_studio_deploy.zip
@@ -30,6 +32,7 @@ backend/dreamina-cli-home/
 backend/.env
 
 # Editor directories and files
+.claude/launch.json
 .vscode/*
 !.vscode/extensions.json
 .idea
@@ -39,3 +42,8 @@ backend/.env
 *.njsproj
 *.sln
 *.sw?
+
+# Home-PC ComfyUI worker secrets and runtime files
+tools/comfy_worker/worker_config.json
+tools/comfy_worker/PAUSE
+tools/comfy_worker/.venv/

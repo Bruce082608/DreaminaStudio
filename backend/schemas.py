@@ -1,4 +1,5 @@
 """Pydantic models and request/response schemas for the Dreamina Studio API."""
+import re
 from typing import Annotated, Any, List, Literal, Optional
 
 from pydantic import (
@@ -57,6 +58,14 @@ class Character(BaseModel):
     avatar: Optional[str] = None
     gender: str
 
+
+class NovelImagePart(BaseModel):
+    file: str
+    submitId: str
+    estimatedCredits: Optional[int] = None
+    deductedCredits: Optional[int] = None
+
+
 class Shot(BaseModel):
     id: str
     characterIds: List[str] = Field(default_factory=list)
@@ -81,6 +90,14 @@ class Shot(BaseModel):
     externalQueueUpdatedAt: Optional[float] = None
     externalSubmissionUncertain: bool = False
     externalReconciliationState: Optional[str] = None
+    # External providers: billed upstream usage, for margin reconciliation.
+    providerTokens: Optional[int] = None
+    providerCostYuan: Optional[float] = None
+    # jimeng-novel: official quote before submission and Jimeng credits
+    # actually deducted, to calibrate the site's price tables.
+    providerEstimatedCredits: Optional[int] = None
+    providerCredits: Optional[int] = None
+    novelImageParts: List[NovelImagePart] = Field(default_factory=list)
 
 class UserRecord(BaseModel):
     id: str
@@ -337,6 +354,16 @@ class AdminUserGrantResult(BaseModel):
     transaction: CreditTransaction
 
 
+class AdminUserRoleUpdatePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "admin"]
+
+
+class AdminUserRoleUpdateResult(BaseModel):
+    user: PublicUser
+
+
 class AgentSettings(BaseModel):
     jimengMode: str = Field(default="cli", max_length=16)
     jimengApiUrl: Optional[str] = Field(default=None, max_length=500)
@@ -424,6 +451,42 @@ class StudioAgentSettingsPublic(BaseModel):
     updatedAt: Optional[float] = None
 
 
+STUDIO_AGENT_INSTRUCTIONS_MIN_LENGTH = 20
+STUDIO_AGENT_INSTRUCTIONS_MAX_LENGTH = 40000
+
+
+class StudioAgentInstructionsStored(BaseModel):
+    """The admin's own system prompt for the AI 导演 (absent means the built-in default)."""
+
+    instructions: str = Field(max_length=STUDIO_AGENT_INSTRUCTIONS_MAX_LENGTH)
+    # Hash of the built-in default when this was saved, to tell the admin the default moved on.
+    defaultSha256: Optional[str] = Field(default=None, max_length=64)
+    updatedAt: Optional[float] = None
+
+
+class StudioAgentInstructionsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    instructions: str = Field(
+        min_length=STUDIO_AGENT_INSTRUCTIONS_MIN_LENGTH,
+        max_length=STUDIO_AGENT_INSTRUCTIONS_MAX_LENGTH,
+    )
+
+    @field_validator("instructions", mode="before")
+    @classmethod
+    def strip_instructions(cls, value: Any) -> Any:
+        return strip_text(value)
+
+
+class StudioAgentInstructionsPublic(BaseModel):
+    instructions: str
+    defaultInstructions: str
+    isCustom: bool
+    # True when the built-in default changed after the admin saved their own version.
+    defaultChangedSinceSave: bool = False
+    updatedAt: Optional[float] = None
+
+
 class AgentCreatePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -450,8 +513,10 @@ class AgentCreatePayload(BaseModel):
     audioIds: List[ReferenceId] = Field(default_factory=list, max_length=10)
     transitionPrompts: List[str] = Field(default_factory=list, max_length=19)
     transitionDurations: List[float] = Field(default_factory=list, max_length=19)
+    # Output folder (``folder:<id>``) the result is filed under in the history.
+    folderKey: str = Field(default="", max_length=80)
 
-    @field_validator("idea", "style", "ratio", "jimengModel", "resolution", "taskType", mode="before")
+    @field_validator("idea", "style", "ratio", "jimengModel", "resolution", "taskType", "folderKey", mode="before")
     @classmethod
     def strip_payload_text(cls, value: Any) -> Any:
         return strip_text(value)
@@ -541,6 +606,18 @@ class AgentUploadResponse(BaseModel):
     id: str
     name: str
     mediaType: str = "image"
+    durationSeconds: Optional[float] = None
+
+
+# Asset library categories. Assets saved before categories existed have none
+# and are read as the default, characters.
+LibraryCategory = Literal["character", "scene"]
+LIBRARY_CATEGORIES = ("character", "scene")
+DEFAULT_LIBRARY_CATEGORY = "character"
+
+
+def normalize_library_category(value: Any) -> str:
+    return value if value in LIBRARY_CATEGORIES else DEFAULT_LIBRARY_CATEGORY
 
 
 class LibraryAsset(BaseModel):
@@ -549,12 +626,42 @@ class LibraryAsset(BaseModel):
     mediaType: str = "image"
     size: int = 0
     createdAt: float = 0.0
+    category: LibraryCategory = DEFAULT_LIBRARY_CATEGORY
 
 
 class LibraryAssetRenamePayload(BaseModel):
+    """Rename an asset and/or move it to another category."""
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=80)
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    category: Optional[LibraryCategory] = None
+
+    @model_validator(mode="after")
+    def _require_change(self):
+        if self.name is None and self.category is None:
+            raise ValueError("name or category is required")
+        return self
+
+
+class LibraryAssetOrderPayload(BaseModel):
+    """The new order of one category; listed assets are moved into it."""
+    model_config = ConfigDict(extra="forbid")
+
+    category: LibraryCategory
+    ids: List[Annotated[str, Field(min_length=1, max_length=64)]] = Field(max_length=1000)
+
+class AgentRunAutoRetry(BaseModel):
+    enabled: bool = False
+    canStart: bool = False
+    attempts: int = 0
+    error: Optional[str] = None
+
+
+class AgentRunAutoRetryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
 
 class AgentRun(BaseModel):
     id: str
@@ -584,6 +691,8 @@ class AgentRun(BaseModel):
     creditRefundedAt: Optional[float] = None
     creditRefund: int = 0
     generationStartedAt: Optional[float] = None
+    # Typical seconds from generation start to result; drives the simulated progress bar.
+    expectedGenerationSeconds: Optional[int] = None
     imageNames: List[str] = Field(default_factory=list)
     imageRoles: List[str] = Field(default_factory=list)
     imageIds: List[str] = Field(default_factory=list)
@@ -597,18 +706,191 @@ class AgentRun(BaseModel):
     finalVideoUrl: Optional[str] = None
     error: Optional[str] = None
     idempotencyKey: Optional[str] = None
+    folderKey: Optional[str] = None
+    autoRetryRootId: Optional[str] = None
+    autoRetry: Optional[AgentRunAutoRetry] = None
+    # Follow-up services (样片转正片 / 视频超分): the finished run they were
+    # created from, and the upscale version (fast / standard / cinema).
+    sourceRunId: Optional[str] = None
+    upscaleMode: str = ""
     queue: Optional[AgentQueueInfo] = None
     officialQueue: Optional[AgentQueueInfo] = None
     upstreamOfficialQueue: Optional[AgentQueueInfo] = None
     createdAt: float
     updatedAt: float
 
+class FollowUpCreatePayload(BaseModel):
+    """样片转正片 (finalize) or 视频超分 (upscale) on a finished video run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["finalize", "upscale"]
+    # Upscale only: target resolution and version (fast / standard / cinema).
+    resolution: str = Field(default="", max_length=16)
+    mode: str = Field(default="", max_length=16)
+
+
 class UploadedReference(BaseModel):
     id: str
     userId: str
     name: str
     path: str
+    sizeBytes: int = 0
+    contentSha256: Optional[str] = None
+    uploadKey: Optional[str] = None
+    uploadScope: Optional[str] = None
     # image / video / audio; historical records default to image.
     mediaType: str = "image"
     # Saved in the user's asset library: kept until the user removes it.
     inLibrary: bool = False
+    # Asset library category ("character" / "scene"); None on assets saved
+    # before categories existed, which read as "character".
+    libraryCategory: Optional[str] = None
+    # Position within the category once the user has reordered it. None sorts
+    # first (newest first), so fresh uploads appear at the top.
+    libraryOrder: Optional[int] = None
+    # Probed duration in seconds for MP4 / MOV videos (None when unknown).
+    durationSeconds: Optional[float] = None
+
+
+class HistoryFolderCreatePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=60)
+
+
+class HistoryGroupRenamePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=160)
+    name: str = Field(min_length=1, max_length=60)
+
+
+class HistoryMovePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runIds: List[str] = Field(min_length=1, max_length=100)
+    folderKey: str = Field(min_length=1, max_length=80)
+
+
+# ---------- personal centre ----------
+
+CREATION_DEFAULT_TASK_TYPES = (
+    "text2video", "image2video", "multimodal2video", "frames2video", "multiframe2video",
+    "text2image", "image2image", "image_upscale",
+)
+_MODEL_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_RATIO = re.compile(r"^(?:\d{1,2}:\d{1,2})?$")
+_RESOLUTION = re.compile(r"^[0-9A-Za-z]{0,8}$")
+_FOLDER_KEY = re.compile(r"^folder:[A-Za-z0-9_-]{1,64}$")
+
+
+class CreationDefaults(BaseModel):
+    """What a new creation starts with: on a new device, and after 清空."""
+    model_config = ConfigDict(extra="ignore")
+
+    taskType: str = "text2video"
+    model: Optional[str] = None
+    ratio: str = "16:9"
+    resolution: str = "720p"
+    duration: int = Field(default=5, ge=1, le=60)
+    folderKey: str = "folder:unfiled"
+
+    @field_validator("taskType")
+    @classmethod
+    def known_task_type(cls, value: str) -> str:
+        if value not in CREATION_DEFAULT_TASK_TYPES:
+            raise ValueError("不支持的创作方式")
+        return value
+
+    @field_validator("model")
+    @classmethod
+    def model_id(cls, value: Optional[str]) -> Optional[str]:
+        if value in (None, ""):
+            return None
+        if not _MODEL_ID.fullmatch(value):
+            raise ValueError("模型标识无效")
+        return value
+
+    @field_validator("ratio")
+    @classmethod
+    def ratio_format(cls, value: str) -> str:
+        if not _RATIO.fullmatch(value):
+            raise ValueError("画幅格式无效")
+        return value
+
+    @field_validator("resolution")
+    @classmethod
+    def resolution_format(cls, value: str) -> str:
+        if not _RESOLUTION.fullmatch(value):
+            raise ValueError("分辨率格式无效")
+        return value
+
+    @field_validator("folderKey")
+    @classmethod
+    def folder_key(cls, value: str) -> str:
+        if not _FOLDER_KEY.fullmatch(value):
+            raise ValueError("输出文件夹无效")
+        return value
+
+
+class NotificationPreferences(BaseModel):
+    """Which optional notices the user receives. Announcements always arrive."""
+    model_config = ConfigDict(extra="ignore")
+
+    taskCompleted: bool = True
+    taskFailed: bool = True
+    recharge: bool = True
+    lowBalance: bool = True
+
+
+LOW_BALANCE_DEFAULT_THRESHOLD = 100
+
+
+class AccountSettings(BaseModel):
+    creationDefaults: CreationDefaults = Field(default_factory=CreationDefaults)
+    notifications: NotificationPreferences = Field(default_factory=NotificationPreferences)
+    lowBalanceThreshold: int = Field(default=LOW_BALANCE_DEFAULT_THRESHOLD, ge=0, le=1_000_000)
+
+
+class AccountSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    creationDefaults: Optional[CreationDefaults] = None
+    notifications: Optional[NotificationPreferences] = None
+    lowBalanceThreshold: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+
+
+class LoginEvent(BaseModel):
+    id: str
+    method: str
+    ip: str
+    userAgent: str
+    createdAt: float
+
+
+class UsageCounts(BaseModel):
+    videos: int = 0
+    images: int = 0
+    creditsSpent: int = 0
+
+
+class StorageUsage(BaseModel):
+    libraryBytes: int = 0
+    libraryCount: int = 0
+    libraryLimitBytes: int
+    libraryLimitCount: int
+
+
+class AccountUsage(BaseModel):
+    monthStart: float
+    month: UsageCounts
+    total: UsageCounts
+    storage: StorageUsage
+
+
+class HistoryDeletePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runIds: List[Annotated[str, Field(min_length=1, max_length=160)]] = Field(min_length=1)
+    groupKey: str = Field(min_length=1, max_length=160)

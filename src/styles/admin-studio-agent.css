@@ -55,3 +55,90 @@
   border-color: #76933f;
   box-shadow: 0 0 0 3px rgba(118, 147, 63, 0.1);
 }
+
+/* System prompt editor: every row spans the form's full width. */
+.studio-agent-prompt > form > * {
+  grid-column: 1 / -1;
+}
+
+.studio-agent-prompt-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  color: #70766d;
+  font-size: 0.66rem;
+}
+
+.studio-agent-prompt-status em {
+  padding: 0.25rem 0.5rem;
+  border: 1px solid #b8bbb2;
+  border-radius: 999px;
+  color: #70766d;
+  font-size: 0.62rem;
+  font-style: normal;
+  font-weight: 780;
+}
+
+.studio-agent-prompt-status em.enabled {
+  border-color: #76933f;
+  background: #edf7dc;
+  color: #426218;
+}
+
+.studio-agent-prompt-status .studio-agent-prompt-dirty {
+  color: #9a6a12;
+  font-weight: 700;
+}
+
+.studio-agent-prompt-field textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 22rem;
+  max-height: 70vh;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid #b8bbb2;
+  border-radius: 0.3rem;
+  outline: 0;
+  background: #fff;
+  color: #171a16;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Microsoft YaHei Mono", monospace;
+  font-size: 0.74rem;
+  line-height: 1.65;
+  resize: vertical;
+  white-space: pre-wrap;
+}
+
+.admin-shell .studio-agent-prompt-field textarea {
+  border-color: #e0e0d8;
+  border-radius: 0.65rem;
+}
+
+.studio-agent-prompt-field textarea:focus {
+  border-color: #76933f;
+  box-shadow: 0 0 0 3px rgba(118, 147, 63, 0.1);
+}
+
+.studio-agent-prompt-field > small {
+  justify-self: end;
+  color: #778076;
+  font-size: 0.66rem;
+}
+
+.studio-agent-prompt-field > small.invalid {
+  color: #b23a2e;
+  font-weight: 700;
+}
+
+.admin-shell .studio-agent-config .secondary-link-button.is-confirming {
+  border-color: #c9563f;
+  background: #fdecea;
+  color: #8f2a1c;
+}
+
+@media (max-width: 720px) {
+  .studio-agent-prompt-field textarea {
+    min-height: 16rem;
+  }
+}

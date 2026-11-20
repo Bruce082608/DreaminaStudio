@@ -1,71 +1,20 @@
-import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  ArrowUp,
-  BadgeCheck,
-  Bot,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  CircleHelp,
-  Clock3,
-  Coins,
-  Copy,
-  Download,
-  Film,
-  GalleryVerticalEnd,
-  ImagePlus,
-  Images,
-  Layers,
-  Loader2,
-  LogOut,
-  Music,
-  Plus,
-  Ruler,
-  Shield,
-  Sparkles,
-  Trash2,
-  UserRound,
-  Workflow,
-  X,
-  Zap,
-} from 'lucide-react';
-import {
-  calculateTaskCreditCost,
-  customSizeLimits,
-  getDefaultTaskModel,
-  getSelectedTaskModel,
-  generateNumRange,
-  getReferenceLimits,
-  getTaskDurationRange,
-  getTaskModels,
-  isModelAvailable,
-  isTaskAvailable,
-  getTaskRatios,
-  getTaskResolutions,
-  getTaskTypeOption,
-  imageCreditPricesPerImage,
-  imageUpscaleCreditPrices,
-  modelDisplayName,
-  multiframeDefaultSegmentDuration,
-  multiframeSegmentDurationRange,
-  taskMediaKind,
-  taskTypeOptions,
-  validateGenerationDraft,
-  videoModelCreditPrices,
-  videoResolutionCreditMultipliers,
-} from '../config/creation';
+import '../styles/workspace.css';
+import '../styles/reference-mentions.css';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, ImagePlus, Info, Loader2, Music, RotateCcw, Trash2, X, Zap } from 'lucide-react';
+import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, getTaskRatios, getTaskResolutions, getTaskTypeOption, imageCreditPricesPerImage, imageUpscaleCreditPrices, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft, videoModelCreditPrices, videoResolutionCreditMultipliers } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
+import { isAdminRole } from '../utils/roles';
 import { formatGenerationError } from '../utils/generationErrors';
 import { formatUserError } from '../utils/userErrors';
-import { API_BASE_URL, apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
-import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, agentStageLabels, runStatusLabels } from '../utils/appConstants';
-import { createSubmissionIdempotencyKey, formatProjectDuration, formatQueueNumber, isOfficialQueueInfo } from '../utils/queueFormat';
-import NotificationCenter from '../components/NotificationCenter';
+import { apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
+import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, runStageLabel, runStatusLabels } from '../utils/appConstants';
+import { createSubmissionIdempotencyKey, formatProjectDuration } from '../utils/queueFormat';
 import WorkspaceHistory from '../components/WorkspaceHistory';
-import ReferenceMentionTextarea from '../components/ReferenceMentionTextarea';
-import BrandLogo from '../components/BrandLogo';
+import RunFollowUps from '../components/RunFollowUps';
+import RunMedia from '../components/RunMedia';
+import { downloadHistoryItem } from '../utils/historyDownloads';
+import ReferenceMentionTextarea, { PromptResizeHandle } from '../components/ReferenceMentionTextarea';
 import AssetLibraryPanel from '../components/AssetLibraryPanel';
 import { loadAssetBlob } from '../utils/assetBlobs';
 import { isAssetDrag, readDraggedAsset, uniqueAssetRoleName } from '../utils/assetLibrary';
@@ -74,10 +23,32 @@ import '../styles/asset-library.css';
 // the button is styled before the lazy sidebar chunk arrives (no hover on touch).
 import '../styles/studio-agent.css';
 import useModelAvailability from '../hooks/useModelAvailability';
+import useUploads from '../hooks/useUploads';
+import useCreationDraft from '../hooks/useCreationDraft';
+import useRunEvents from '../hooks/useRunEvents';
+import useSubmission from '../hooks/useSubmission';
+import useOutputFolders, { UNFILED_FOLDER_KEY } from '../hooks/useOutputFolders';
+import useLiveProgress from '../hooks/useLiveProgress';
+import ImageResultGrid from '../components/workspace/ImageResultGrid';
+import { resultAspect } from '../utils/imageGrid';
+import { LiveQueueStatus, SingleDropdownControl } from '../components/workspace/WorkspaceControls';
+import WorkspaceHeader from '../components/workspace/WorkspaceHeader';
+import WelcomeGuide from '../components/workspace/WelcomeGuide';
+import SampleVideos from '../components/workspace/SampleVideos';
+import TaskTypeSwitch from '../components/workspace/TaskTypeSwitch';
+import ParamsPopover from '../components/workspace/ParamsPopover';
+import FolderPicker from '../components/workspace/FolderPicker';
+import { createUploadKey, readMediaDuration } from '../utils/uploads';
+import { clampToRange, creationDraftFromDefaults, pickResolution } from '../utils/creationDefaults';
+import atmospherePoster from '../assets/shot-templates/atmosphere.webp';
+import portraitPoster from '../assets/shot-templates/portrait.webp';
+import productPoster from '../assets/shot-templates/product.webp';
+import turntablePoster from '../assets/shot-templates/turntable.webp';
 
 // Loaded on first open: the chat SDK and markdown renderer are large and many visits never use them.
 const loadStudioAgentSidebar = () => import('../components/StudioAgentSidebar');
 const StudioAgentSidebar = lazy(loadStudioAgentSidebar);
+const InspirationPanel = lazy(() => import('../components/workspace/InspirationPanel'));
 const AGENT_OPEN_STORAGE_KEY = 'dreamina_studio_agent_open';
 // Keep in sync with the docking breakpoint in styles/studio-agent.css.
 const AGENT_DOCKED_QUERY = '(min-width: 1180px)';
@@ -156,21 +127,10 @@ function inferProjectTaskType(project) {
   return (project?.imageIds || []).length > 0 ? 'multimodal2video' : 'text2video';
 }
 
-function clampToRange(value, range) {
-  if (!range) return value;
-  return Math.min(Math.max(value, range[0]), range[1]);
-}
-
-function pickResolution(options, preferred, kind) {
-  if (options.includes(preferred)) return preferred;
-  const fallback = kind === 'image' ? '2k' : '720p';
-  if (options.includes(fallback)) return fallback;
-  return options[0] || '';
-}
-
 const PROMPT_TEMPLATES = [
   {
     id: 'product',
+    poster: productPoster,
     title: '产品展示镜头',
     hint: '干净台面 · 慢推',
     summary: '柔光静物，镜头缓慢推进到杯口特写。',
@@ -180,6 +140,7 @@ const PROMPT_TEMPLATES = [
   },
   {
     id: 'portrait',
+    poster: portraitPoster,
     title: '人物特写运镜',
     hint: '侧脸光影 · 竖屏',
     summary: '窗边自然光，镜头沿脸颊横移到眼睛。',
@@ -189,6 +150,7 @@ const PROMPT_TEMPLATES = [
   },
   {
     id: 'atmosphere',
+    poster: atmospherePoster,
     title: '氛围空镜',
     hint: '清晨街道 · 横移',
     summary: '湿润石板路、浅雾与远处骑楼轮廓。',
@@ -198,6 +160,7 @@ const PROMPT_TEMPLATES = [
   },
   {
     id: 'turntable',
+    poster: turntablePoster,
     title: '商品旋转特写',
     hint: '静物转台 · 方形',
     summary: '白底柔光，鞋子缓慢旋转一周。',
@@ -207,488 +170,10 @@ const PROMPT_TEMPLATES = [
   },
 ];
 
-function WorkspaceAccountMenu({ auth, onShowIntro, onShowAdmin, onShowProfile, onLogout }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const menuRef = useRef(null);
-  const triggerRef = useRef(null);
-  const menuId = useId();
-  const displayName = auth?.user?.name || '账户';
-  const initial = Array.from(displayName)[0] || 'D';
-
-  useEffect(() => {
-    if (!isOpen) return undefined;
-
-    const handlePointerDown = (event) => {
-      if (!menuRef.current?.contains(event.target)) setIsOpen(false);
-    };
-    const handleEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      setIsOpen(false);
-      triggerRef.current?.focus();
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [isOpen]);
-
-  return (
-    <div className={`workspace-account ${isOpen ? 'is-open' : ''}`} ref={menuRef}>
-      <button
-        aria-controls={menuId}
-        aria-expanded={isOpen}
-        aria-haspopup="menu"
-        className="workspace-account-trigger"
-        onClick={() => setIsOpen((open) => !open)}
-        ref={triggerRef}
-        type="button"
-      >
-        <span className="workspace-account-avatar">
-          {auth?.user?.avatarUrl ? <img alt="" src={auth.user.avatarUrl} /> : initial}
-        </span>
-        <span className="workspace-account-name">{displayName}</span>
-        <ChevronDown size={14} />
-      </button>
-      {isOpen ? (
-        <div className="workspace-account-menu" id={menuId} role="menu">
-          <button
-            onClick={() => {
-              setIsOpen(false);
-              onShowIntro();
-            }}
-            role="menuitem"
-            type="button"
-          >
-            <Sparkles size={16} />
-            团队官网
-          </button>
-          {auth?.user?.role === 'admin' ? (
-            <button
-              onClick={() => {
-                setIsOpen(false);
-                onShowAdmin();
-              }}
-              role="menuitem"
-              type="button"
-            >
-              <Shield size={16} />
-              管理后台
-            </button>
-          ) : null}
-          <button
-            onClick={() => {
-              setIsOpen(false);
-              onShowProfile();
-            }}
-            role="menuitem"
-            type="button"
-          >
-            <UserRound size={16} />
-            个人中心
-          </button>
-          <button
-            onClick={() => {
-              setIsOpen(false);
-              onLogout();
-            }}
-            role="menuitem"
-            type="button"
-          >
-            <LogOut size={16} />
-            退出登录
-          </button>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function LiveQueueStatus({ queue }) {
-  if (!queue) return null;
-
-  const isUpstreamOfficialQueue = queue.source === 'jimeng_cli_upstream'
-    || queue.phase === 'jimeng_official_upstream';
-  const isOfficialQueue = isOfficialQueueInfo(queue);
-  const isDirectSubmission = queue.phase === 'direct_submission';
-  const hasPosition = Number.isInteger(queue.position) && queue.position > 0;
-  const hasStudioUserCount = !isOfficialQueue && !isDirectSubmission
-    && Number.isInteger(queue.usersAhead) && queue.usersAhead >= 0;
-  const phaseLabel = isUpstreamOfficialQueue
-    ? '前序任务 · 即梦官方排队'
-    : isOfficialQueue
-    ? '即梦官方排队'
-    : isDirectSubmission ? '模型并发提交' : '站内任务调度';
-  const statusLabel = isUpstreamOfficialQueue
-    ? '等待前序任务'
-    : isOfficialQueue
-    ? queue.status === 'processing' ? '官方生成中' : '官方排队中'
-    : queue.status === 'processing'
-      ? '正在处理'
-      : queue.status === 'retrying'
-        ? '等待重试'
-        : isDirectSubmission ? '正在提交' : '等待调度';
-  const runPending = Number(queue.runQueued || 0) + Number(queue.runRetrying || 0);
-
-  return (
-    <div
-      className={`live-queue-status ${queue.status} ${isUpstreamOfficialQueue ? 'upstream' : ''} ${isOfficialQueue ? 'official' : 'studio'}`}
-      aria-live="polite"
-      aria-label={`${phaseLabel}实时状态`}
-    >
-      <div className="live-queue-head">
-        <span><Workflow size={15} />{phaseLabel}</span>
-        <small>{statusLabel}</small>
-      </div>
-      <div className="live-queue-primary">
-        {hasStudioUserCount ? (
-          <strong className="queue-people-ahead">
-            <span>{formatQueueNumber(queue.usersAhead)}</span>
-            <i>人排在前面</i>
-          </strong>
-        ) : hasPosition ? (
-          <strong>
-            <span>{formatQueueNumber(queue.position)}</span>
-            <i>/</i>
-            <span>{formatQueueNumber(queue.total)}</span>
-          </strong>
-        ) : (
-          <strong className="queue-processing-label">
-            {isOfficialQueue
-              ? '即梦官方处理中'
-              : queue.status === 'processing' ? '正在处理'
-                : queue.status === 'retrying' ? '等待重试'
-                  : isDirectSubmission ? '正在提交即梦' : '等待调度'}
-          </strong>
-        )}
-        <em>
-          <Clock3 size={14} />
-          {isOfficialQueue
-            ? isUpstreamOfficialQueue ? '等待前序任务释放账号' : '官方任务已受理'
-            : isDirectSubmission
-              ? '独立提交，不占普通模型队列'
-            : queue.status === 'processing'
-              ? '已进入执行阶段'
-              : '等待再次调度'}
-        </em>
-      </div>
-      <div className="live-queue-meta">
-        {isOfficialQueue && hasPosition ? (
-          <span>
-            {isUpstreamOfficialQueue ? '当前占用账号的任务前方' : '即梦官方前方'}
-            {' '}{formatQueueNumber(queue.tasksAhead)} 个任务
-          </span>
-        ) : null}
-        {!isOfficialQueue && hasPosition ? (
-          <span>站内任务位次 {formatQueueNumber(queue.position)}/{formatQueueNumber(queue.total)}</span>
-        ) : null}
-        {!isOfficialQueue && Number.isInteger(queue.concurrency) ? (
-          <span>{formatQueueNumber(queue.concurrency)} 路并发</span>
-        ) : null}
-        {runPending > 0 && !isDirectSubmission ? <span>本任务等待调度</span> : null}
-        {queue.runActive > 0 ? <span>任务生成中</span> : null}
-      </div>
-    </div>
-  );
-}
-
-function SingleDropdownVisual({ type, option }) {
-  if (type === 'ratio') {
-    return (
-      <span className="single-dropdown-ratio-visual" aria-hidden="true">
-        <i style={{ aspectRatio: option.value.replace(':', ' / ') }} />
-      </span>
-    );
-  }
-
-  return (
-    <span className={`single-dropdown-option-visual ${type}`} aria-hidden="true">
-      <Zap size={15} />
-    </span>
-  );
-}
-
-function SingleDropdownControl({
-  align = 'start',
-  disabled,
-  icon: Icon,
-  label,
-  onChange,
-  options,
-  type,
-  value,
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const controlRef = useRef(null);
-  const triggerRef = useRef(null);
-  const optionRefs = useRef([]);
-  const menuId = useId();
-  const selectedIndex = Math.max(options.findIndex((option) => option.value === value), 0);
-  const selectedOption = options[selectedIndex] || options[0];
-
-  useEffect(() => {
-    if (!isOpen) return undefined;
-
-    const handlePointerDown = (event) => {
-      if (!controlRef.current?.contains(event.target)) setIsOpen(false);
-    };
-    const handleEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      setIsOpen(false);
-      triggerRef.current?.focus();
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [isOpen]);
-
-  function openMenu(index = selectedIndex) {
-    if (disabled) return;
-    setActiveIndex(index);
-    setIsOpen(true);
-    // preventScroll: on phones the menu is a sheet still sliding in from below
-    // the viewport, and a plain focus() would scroll the page behind it.
-    requestAnimationFrame(() => optionRefs.current[index]?.focus({ preventScroll: true }));
-  }
-
-  function selectOption(option) {
-    if (!option || option.disabled) return;
-    onChange(option.value);
-    setIsOpen(false);
-    requestAnimationFrame(() => triggerRef.current?.focus());
-  }
-
-  function handleTriggerKeyDown(event) {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      const direction = event.key === 'ArrowDown' ? 1 : -1;
-      openMenu((selectedIndex + direction + options.length) % options.length);
-      return;
-    }
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      if (isOpen) setIsOpen(false);
-      else openMenu();
-    }
-  }
-
-  function handleMenuKeyDown(event) {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      selectOption(options[activeIndex]);
-      return;
-    }
-
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-      if (event.key === 'Tab') setIsOpen(false);
-      return;
-    }
-
-    event.preventDefault();
-    let nextIndex;
-    if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = options.length - 1;
-    else {
-      const direction = event.key === 'ArrowDown' ? 1 : -1;
-      nextIndex = (activeIndex + direction + options.length) % options.length;
-    }
-    setActiveIndex(nextIndex);
-    optionRefs.current[nextIndex]?.focus();
-  }
-
-  return (
-    <div
-      className={`single-toolbar-control single-dropdown-control is-${type} ${isOpen ? 'is-open' : ''}`}
-      ref={controlRef}
-    >
-      <button
-        aria-controls={menuId}
-        aria-expanded={isOpen}
-        aria-haspopup="listbox"
-        aria-label={`${label}：${selectedOption?.label || ''}`}
-        className="single-dropdown-trigger"
-        disabled={disabled}
-        onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
-        onKeyDown={handleTriggerKeyDown}
-        ref={triggerRef}
-        type="button"
-      >
-        <Icon className="single-dropdown-trigger-icon" size={15} />
-        <span>{label}</span>
-        <strong>{selectedOption?.label}</strong>
-        <ChevronDown className="single-dropdown-chevron" size={14} />
-      </button>
-
-      {isOpen ? (
-        // Shown only when the menu is a bottom sheet on phones. It lives inside
-        // the control, so a tap on it closes the menu without reaching the page.
-        <div aria-hidden="true" className="single-dropdown-sheet-backdrop" onClick={() => setIsOpen(false)} />
-      ) : null}
-      {isOpen ? (
-        <div
-          aria-label={`选择${label}`}
-          className={`single-dropdown-menu ${type} align-${align}`}
-          id={menuId}
-          onKeyDown={handleMenuKeyDown}
-          role="listbox"
-        >
-          <div className="single-dropdown-sheet-title" aria-hidden="true">选择{label}</div>
-          <div className="single-dropdown-option-list">
-            {options.map((option, index) => {
-              const isSelected = option.value === value;
-              return (
-                <button
-                  aria-selected={isSelected}
-                  aria-disabled={option.disabled || undefined}
-                  className={`single-dropdown-option ${isSelected ? 'selected' : ''}`}
-                  key={option.value}
-                  onClick={() => selectOption(option)}
-                  onFocus={() => setActiveIndex(index)}
-                  ref={(node) => { optionRefs.current[index] = node; }}
-                  role="option"
-                  tabIndex={activeIndex === index ? 0 : -1}
-                  type="button"
-                >
-                  <SingleDropdownVisual option={option} type={type} />
-                  <strong className="single-dropdown-option-label">{option.label}</strong>
-                  {option.meta ? <em>{option.meta}</em> : null}
-                  {isSelected ? <Check className="single-dropdown-check" size={15} /> : null}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function SingleDurationSliderControl({ creditCost, disabled, max = 15, min = 5, onChange, value }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const controlRef = useRef(null);
-  const triggerRef = useRef(null);
-  const sliderRef = useRef(null);
-  const panelId = useId();
-  const progress = max > min ? ((value - min) / (max - min)) * 100 : 100;
-
-  useEffect(() => {
-    if (!isOpen) return undefined;
-
-    const handlePointerDown = (event) => {
-      if (!controlRef.current?.contains(event.target)) setIsOpen(false);
-    };
-    const handleEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      setIsOpen(false);
-      triggerRef.current?.focus();
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [isOpen]);
-
-  function openSlider() {
-    if (disabled) return;
-    setIsOpen(true);
-    requestAnimationFrame(() => sliderRef.current?.focus({ preventScroll: true }));
-  }
-
-  function handleTriggerKeyDown(event) {
-    if (!['Enter', ' ', 'ArrowDown'].includes(event.key)) return;
-    event.preventDefault();
-    if (isOpen && event.key !== 'ArrowDown') setIsOpen(false);
-    else openSlider();
-  }
-
-  function handleSliderKeyDown(event) {
-    const keyValues = {
-      ArrowDown: Math.max(value - 1, min),
-      ArrowLeft: Math.max(value - 1, min),
-      ArrowRight: Math.min(value + 1, max),
-      ArrowUp: Math.min(value + 1, max),
-      End: max,
-      Home: min,
-    };
-    if (!(event.key in keyValues)) return;
-    event.preventDefault();
-    onChange(keyValues[event.key]);
-  }
-
-  return (
-    <div
-      className={`single-toolbar-control single-duration-control ${isOpen ? 'is-open' : ''}`}
-      ref={controlRef}
-    >
-      <button
-        aria-controls={panelId}
-        aria-expanded={isOpen}
-        aria-haspopup="dialog"
-        aria-label={`时长：${value} 秒`}
-        className="single-dropdown-trigger"
-        disabled={disabled}
-        onClick={() => (isOpen ? setIsOpen(false) : openSlider())}
-        onKeyDown={handleTriggerKeyDown}
-        ref={triggerRef}
-        type="button"
-      >
-        <Clock3 className="single-dropdown-trigger-icon" size={15} />
-        <span>时长</span>
-        <strong>{value} 秒</strong>
-        <ChevronDown className="single-dropdown-chevron" size={14} />
-      </button>
-
-      {isOpen ? (
-        <div aria-hidden="true" className="single-dropdown-sheet-backdrop" onClick={() => setIsOpen(false)} />
-      ) : null}
-      {isOpen ? (
-        <div
-          aria-label="调整时长"
-          className="single-dropdown-menu single-duration-slider-popover align-end"
-          id={panelId}
-          role="dialog"
-        >
-          <div className="single-duration-slider-summary">
-            <strong>{value}<small> 秒</small></strong>
-            <em>{creditCost} 积分</em>
-          </div>
-          <input
-            aria-label="视频时长"
-            max={max}
-            min={min}
-            onChange={(event) => onChange(Number(event.target.value))}
-            onKeyDown={handleSliderKeyDown}
-            ref={sliderRef}
-            step="1"
-            style={{ '--duration-progress': `${progress}%` }}
-            type="range"
-            value={value}
-          />
-          <div className="single-duration-slider-bounds" aria-hidden="true">
-            <span>{min} 秒</span>
-            <span>{max} 秒</span>
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-
 // How often in-flight cards are re-read when the event stream may have missed
 // an update: often while the stream is down, rarely as a safety net otherwise.
-const IN_FLIGHT_RECONCILE_INTERVAL = 15000;
-const IN_FLIGHT_RECONCILE_HEALTHY_INTERVAL = 45000;
+
+
 
 // Merge one run snapshot into the history list, ignoring older snapshots.
 function mergeRunSnapshot(current, run) {
@@ -700,10 +185,18 @@ function mergeRunSnapshot(current, run) {
   ].sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0));
 }
 
-function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfile, onLogout }) {
+function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, showWelcomeGuide, onDismissWelcomeGuide }) {
+  const uploads = useUploads(auth?.token);
+  const uploadSelectionVersion = useRef(0);
+  const submission = useSubmission();
+  const { inFlight: submissionInFlightRef, controller: submissionController, isSubmitting } = submission;
+  useEffect(() => () => {
+    uploadSelectionVersion.current += 1;
+    submissionController.current?.abort();
+  }, [submissionController]);
   const timers = useRef([]);
-  const projectsRef = useRef([]);
   const pollFailureRef = useRef({ runId: '', attempts: 0 });
+  const pollVersionRef = useRef(0);
   const activeRunIdRef = useRef('');
   const sseHealthyRef = useRef(false);
   const pollAgentRunRef = useRef(null);
@@ -711,26 +204,24 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   const imageUrls = useRef(new Set());
   const restoreDraftRequestRef = useRef(0);
   const submissionAttemptRef = useRef({ signature: '', key: '' });
-  const submissionInFlightRef = useRef(false);
-  const [taskType, setTaskType] = useState('text2video');
-  const [idea, setIdea] = useState('');
-  const [draftDuration, setDuration] = useState(5);
-  const [ratio, setRatio] = useState('16:9');
-  const [selectedModel, setJimengModel] = useState(null);
-  const [draftResolution, setResolution] = useState('720p');
-  const [generateNum, setGenerateNum] = useState(1);
-  const [useCustomSize, setUseCustomSize] = useState(false);
-  const [customWidth, setCustomWidth] = useState('');
-  const [customHeight, setCustomHeight] = useState('');
-  const [references, setReferences] = useState([]);
-  const [transitions, setTransitions] = useState([]);
+  const { taskType, setTaskType, idea, setIdea, draftDuration, setDuration, ratio, setRatio,
+    selectedModel, setJimengModel, draftResolution, setResolution, generateNum, setGenerateNum,
+    useCustomSize, setUseCustomSize, customWidth, setCustomWidth, customHeight, setCustomHeight,
+    references, setReferences, transitions, setTransitions, draftReady, draftRestored, draftSaveStatus,
+  } = useCreationDraft(auth?.user?.id, auth?.token, imageUrls);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [progress, setProgress] = useState(0);
   const [projects, setProjects] = useState([]);
+  const [historyTotal, setHistoryTotal] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
   const [activeRunId, setActiveRunId] = useState('');
+  const retryChangeRef = useRef('');
+  const [retryChangingRunId, setRetryChangingRunId] = useState('');
+  const [retryRequestError, setRetryRequestError] = useState(null);
+  const activeDownloads = useRef(new Set());
+  const [resultDownloads, setResultDownloads] = useState(() => new Set());
+  const [resultDownloadError, setResultDownloadError] = useState(null);
   const [apiStatus, setApiStatus] = useState('正在连接创作服务...');
   const [apiError, setApiError] = useState('');
   const [finalVideoUrl, setFinalVideoUrl] = useState('');
@@ -741,6 +232,19 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   const [billing, setBilling] = useState(null);
   const [billingError, setBillingError] = useState('');
   const modelSettings = useModelAvailability(auth?.token);
+  // Where the next generation is filed in the history.
+  const outputFolders = useOutputFolders(auth?.token, auth?.user?.id);
+  // The account's creation defaults (个人中心 → 创作偏好): a fresh draft on
+  // this device starts from them, and so does 清空.
+  const [creationDefaults, setCreationDefaults] = useState(null);
+  const creationDefaultsAppliedRef = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest('/auth/me/settings', { authToken: auth?.token })
+      .then((settings) => { if (!cancelled) setCreationDefaults(settings?.creationDefaults || {}); })
+      .catch(() => { if (!cancelled) setCreationDefaults({}); });
+    return () => { cancelled = true; };
+  }, [auth?.token]);
   const jimengModel = useMemo(
     () => getSelectedTaskModel(taskType, selectedModel, modelSettings.availability),
     [taskType, selectedModel, modelSettings.availability],
@@ -759,13 +263,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   const isMultimodal = taskType === 'multimodal2video';
   const isMultiframe = taskType === 'multiframe2video';
   const isUpscale = taskType === 'image_upscale';
-  const taskModelValues = getTaskModels(taskType);
+  const isAdmin = isAdminRole(auth?.user?.role);
+  const taskModelValues = getTaskModels(taskType).filter((model) => isModelVisibleTo(model, isAdmin));
+  const perVideoModel = isPerVideoModel(jimengModel);
   const modelAvailable = isTaskAvailable(taskType, modelSettings.availability)
     && isModelAvailable(taskType, jimengModel, modelSettings.availability);
   const availabilityError = !modelSettings.availability
     ? (modelSettings.error ? '模型状态读取失败，请刷新页面后重试' : '正在读取模型状态…')
     : !modelAvailable ? '当前模型已下架，请选择其他已上架模型' : '';
-  const allowedRatios = getTaskRatios(taskType);
+  const allowedRatios = getTaskRatios(taskType, jimengModel);
   const allowedResolutions = getTaskResolutions(taskType, jimengModel);
   const durationRange = getTaskDurationRange(taskType, jimengModel);
   const duration = useMemo(
@@ -789,7 +295,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     () => references.filter((item) => item.mediaKind === 'audio'),
     [references],
   );
-  const customSizeActive = isImageGen && useCustomSize;
+  // 即梦短剧 CLI 通道的图片模型只能按比例出图，不支持自定义宽高。
+  const customSizeAllowed = isImageGen && !isNovelModel(jimengModel);
+  const customSizeActive = customSizeAllowed && useCustomSize;
   const showRatioControl = allowedRatios.length > 0 && !customSizeActive;
   const usePerSegmentPrompts = isMultiframe && imageRefs.length >= 3;
   const showPromptField = !isUpscale && !usePerSegmentPrompts;
@@ -818,6 +326,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     audioCount: audioRefs.length,
     transitionPrompts: usePerSegmentPrompts ? effectiveTransitions.map((item) => item.prompt) : [],
     transitionDurations: isMultiframe ? effectiveTransitions.map((item) => Number(item.duration)) : [],
+    referenceVideoDurations: videoRefs
+      .map((item) => Number(item.durationSeconds) || 0)
+      .filter((value) => value > 0),
   }), [
     taskType,
     idea,
@@ -832,7 +343,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     customWidth,
     customHeight,
     imageRefs.length,
-    videoRefs.length,
+    videoRefs,
     audioRefs.length,
     usePerSegmentPrompts,
     isMultiframe,
@@ -851,10 +362,16 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     [billing?.pricing, draft],
   );
 
-  const runLocked = isSubmitting;
+  const runLocked = isSubmitting || !draftReady;
   const [agentOpen, setAgentOpen] = useState(readInitialAgentOpen);
   // Set when the history asks the sidebar to show one conversation.
   const [agentConversationRequest, setAgentConversationRequest] = useState(null);
+  const [inspirationOpen, setInspirationOpen] = useState(false);
+  const [inspirationMounted, setInspirationMounted] = useState(false);
+  const [agentInspiration, setAgentInspiration] = useState(null);
+  const clearAgentInspiration = useCallback((brief) => setAgentInspiration((current) => current === brief ? null : current), []);
+  const [assetLibraryRevision, setAssetLibraryRevision] = useState(0);
+  const refreshAssetLibrary = useCallback(() => setAssetLibraryRevision((version) => version + 1), []);
   // Bumped per request so reopening the same conversation still notifies the sidebar.
   const conversationRequestCountRef = useRef(0);
   const [agentMounted, setAgentMounted] = useState(agentOpen);
@@ -862,6 +379,11 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   useEffect(() => {
     agentOpenRef.current = agentOpen;
   }, [agentOpen]);
+
+  function openInspiration() {
+    setInspirationMounted(true);
+    setInspirationOpen(true);
+  }
 
   function updateAgentOpen(nextOpen) {
     setAgentOpen(nextOpen);
@@ -970,6 +492,12 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     updateAgentOpen(true);
   }
 
+  function sendInspirationToAgent(brief, assets) {
+    setAgentInspiration({ brief, assets });
+    setInspirationOpen(false);
+    updateAgentOpen(true);
+  }
+
   function handleAssetDeleted(asset) {
     // A deleted asset may no longer exist on the server, so drop it from the draft too.
     const affected = references.filter((item) => item.uploadId === asset.id && item.file === null);
@@ -1032,11 +560,40 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   const activeUpscalePrices = billing?.pricing?.imageUpscale || imageUpscaleCreditPrices;
   const activeResolutionMultipliers = billing?.pricing?.videoResolutionMultipliers || videoResolutionCreditMultipliers;
   const creditBalance = billing?.balance ?? auth?.user?.creditBalance ?? 0;
+  const estimatedYuan = estimatedCreditCost * creditYuanHint(billing?.pricing);
+  const perVideoPriceLabel = perVideoModel
+    ? `本条 ${estimatedCreditCost} 积分（约 ¥${estimatedYuan.toFixed(estimatedYuan < 10 ? 2 : 1)}）`
+    : '';
+  const arkReferenceNotice = modelProvider(jimengModel) === 'ark' && mediaKind === 'video' && taskType !== 'text2video'
+    ? '方舟通道不支持含真人人脸的参考图或视频，含真人素材请改用即梦模型。'
+    : '';
   const hasEnoughCredits = creditBalance >= estimatedCreditCost;
-  const submissionPaused = Boolean(submissionControl?.paused && auth?.user?.role !== 'admin');
+  const submissionPaused = Boolean(submissionControl?.paused && !isAdmin);
+
+  useEffect(() => {
+    if (creationDefaultsAppliedRef.current || !draftReady || !creationDefaults || !modelSettings.availability) return;
+    creationDefaultsAppliedRef.current = true;
+    // A draft restored on this device, or one the user already started, wins.
+    if (draftRestored || idea || references.length) return;
+    const fresh = creationDraftFromDefaults(creationDefaults, modelSettings.availability, isAdmin);
+    setTaskType(fresh.taskType);
+    setJimengModel(fresh.selectedModel);
+    setRatio(fresh.ratio);
+    setResolution(fresh.draftResolution);
+    setDuration(fresh.draftDuration);
+    if (creationDefaults.folderKey) outputFolders.select(creationDefaults.folderKey);
+  }, [creationDefaults, draftReady, draftRestored, idea, isAdmin, modelSettings.availability, outputFolders,
+    references.length, setDuration, setJimengModel, setRatio, setResolution, setTaskType]);
   const activeProject = useMemo(
     () => projects.find((project) => project.id === activeRunId) || null,
     [activeRunId, projects],
+  );
+  const autoRetry = activeProject?.autoRetry;
+  const autoRetryError = retryRequestError?.runId === activeRunId ? retryRequestError.message : autoRetry?.error;
+  // Advances along the model's measured generation time between status updates.
+  const liveProgress = useLiveProgress(
+    activeProject ? { ...activeProject, status: runStatus } : null,
+    progress,
   );
   const activeFailureReason = activeProject?.scenes?.find(
     (scene) => scene.status === 'failed' && scene.error,
@@ -1050,6 +607,12 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     : finalVideoUrl
       ? [finalVideoUrl]
       : [];
+  // Image results are tiles of the run's ratio; while generating, one empty
+  // tile per requested image holds the final layout.
+  const activeImageAspect = resultAspect(activeProject?.ratio, activeProject?.width, activeProject?.height);
+  const activeImageRatio = `${activeImageAspect} / 1`;
+  const activeImageTileCount = activeMediaUrls.length
+    || Math.min(Math.max(Number(activeProject?.generateNum) || 1, 1), 10);
   const singleProjects = useMemo(
     () => projects.filter((project) => project.creationMode === 'single'),
     [projects],
@@ -1073,9 +636,50 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       : hasEnoughCredits
         ? '生成'
         : '积分不足';
+  // The toolbar adapts to the composer's own width: with both side panels open
+  // the column is far narrower than the window. (A CSS container query would
+  // contain the fixed-position bottom sheets, so the width is measured instead.)
+  const composerRef = useRef(null);
+  const promptSizeRef = useRef(null);
+  const [composerSize, setComposerSize] = useState('wide');
+  useEffect(() => {
+    const node = composerRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      setComposerSize(width < 560 ? 'narrow' : width < 700 ? 'medium' : 'wide');
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const hasActiveResult = Boolean(activeRunId) && runStatus !== 'idle';
+  const downloadingVideo = resultDownloads.has(resultDownloadKey());
+  // Once there is work on the page the greeting steps back so results stay in view.
+  const heroCompact = hasActiveResult || Number(historyTotal) > 0;
+  const insufficientCreditsHint = `积分不足：本次需要 ${formatNumber(estimatedCreditCost, '0')} 积分，当前余额 ${formatNumber(creditBalance, '0')} 积分`;
+  // Why 生成 is unavailable, shown next to the button (a tooltip never shows on touch).
+  const submitBlocker = submissionPaused
+    ? '任务提交功能暂时关闭'
+    : availabilityError || draftError || (hasEnoughCredits ? '' : `${insufficientCreditsHint}，点击按钮前往充值`);
+  const submitHint = isSubmitting ? '' : submitBlocker || perVideoPriceLabel;
+  const referenceKinds = [
+    { kind: 'image', label: '图片', icon: ImagePlus, count: imageRefs.length, max: referenceLimits.image[1] },
+    { kind: 'video', label: '视频', icon: Film, count: videoRefs.length, max: referenceLimits.video || 0 },
+    { kind: 'audio', label: '音频', icon: Music, count: audioRefs.length, max: referenceLimits.audio || 0 },
+  ].filter((item) => item.max > 0);
+  // One message under the composer at a time, most urgent first.
+  const composerNotice = apiError
+    ? { tone: 'danger', text: formatUserError(apiError), onDismiss: () => setApiError('') }
+    : billingError
+      ? { tone: 'danger', text: formatUserError(billingError), onDismiss: () => setBillingError('') }
+      : arkReferenceNotice ? { tone: 'info', text: arkReferenceNotice } : null;
   const showInspiration = taskType === 'text2video'
     && !historyLoading
-    && singleProjects.length === 0
+    && historyTotal === 0
+    && (!activeRunId || runStatus === 'idle');
+  // New accounts see two official samples where their history will appear.
+  const showSampleVideos = !historyLoading
+    && historyTotal === 0
     && (!activeRunId || runStatus === 'idle');
 
   useEffect(() => {
@@ -1104,6 +708,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
 
     return () => {
       isMounted = false;
+      activeRunIdRef.current = '';
+      pollVersionRef.current += 1;
       timers.current.forEach((timer) => clearTimeout(timer));
       activeImageUrls.forEach((url) => URL.revokeObjectURL(url));
       activeImageUrls.clear();
@@ -1140,7 +746,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   useEffect(() => {
     let isMounted = true;
 
-    apiRequest('/agent/runs?limit=500', {
+    apiRequest('/agent/runs?active=true', {
       authToken: auth?.token,
       requestPolicy: apiRequestPolicies.agentRunStatus,
     })
@@ -1169,6 +775,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     timers.current.forEach((timer) => clearTimeout(timer));
     timers.current = [];
     pollFailureRef.current = { runId: '', attempts: 0 };
+    pollVersionRef.current += 1;
   }
 
   const refreshBilling = useCallback(async () => {
@@ -1179,9 +786,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   }, [auth?.token]);
 
   function syncAgentRun(latestRun) {
+    if (activeRunIdRef.current !== latestRun.id) {
+      activeRunIdRef.current = latestRun.id;
+      setActiveRunId(latestRun.id);
+    }
+    const monitoring = activeRunStatuses.has(latestRun.status) || Boolean(latestRun.autoRetry?.enabled);
+    setIsGenerating(monitoring);
     setProgress(latestRun.progress ?? 0);
     setRunStatus(latestRun.status);
-    setApiStatus(`任务状态：${agentStageLabels[latestRun.stage] || latestRun.stage}`);
+    setApiStatus(`任务状态：${runStageLabel(latestRun.stage, latestRun.mediaType)}`);
     const reportedQueue = latestRun.queue || null;
     const reportedQueueIsOfficial = reportedQueue?.source === 'jimeng_cli'
       || reportedQueue?.phase === 'jimeng_official';
@@ -1196,7 +809,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       ...current.filter((project) => project.id !== latestRun.id),
     ].sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0)));
 
-    if (latestRun.status === 'failed') {
+    if (latestRun.status === 'failed' && !latestRun.autoRetry?.enabled) {
       const refundNotice = latestRun.creditRefundedAt && Number(latestRun.creditRefund) > 0
         ? ` 已自动退回 ${formatNumber(latestRun.creditRefund)} 积分。`
         : '';
@@ -1210,37 +823,36 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       setApiError('');
     }
 
-    return ['completed', 'failed', 'cancelled'].includes(latestRun.status);
+    return !monitoring;
   }
 
   async function pollAgentRun(runId) {
-    if (activeRunIdRef.current !== runId || submissionInFlightRef.current) return;
+    if (activeRunIdRef.current !== runId || submissionInFlightRef.current || retryChangeRef.current === runId) return;
+    const version = ++pollVersionRef.current;
+    const isCurrent = () => version === pollVersionRef.current && activeRunIdRef.current === runId && !submissionInFlightRef.current;
     try {
-      const latestRun = await apiRequest(`/agent/runs/${encodeURIComponent(runId)}`, {
+      const latestRun = await apiRequest(`/agent/runs/${encodeURIComponent(runId)}?follow_retry=true`, {
         authToken: auth?.token,
         requestPolicy: apiRequestPolicies.agentRunStatus,
       });
-      if (activeRunIdRef.current !== runId || submissionInFlightRef.current) return;
-      pollFailureRef.current = { runId, attempts: 0 };
+      if (!isCurrent()) return;
+      pollFailureRef.current = { runId: latestRun.id, attempts: 0 };
       const isFinished = syncAgentRun(latestRun);
 
       if (isFinished) {
         clearTaskTimers();
-        setIsGenerating(false);
-        if (['completed', 'failed', 'cancelled'].includes(latestRun.status)) {
-          try {
-            await refreshBilling();
-          } catch (billingRefreshError) {
-            setBillingError(billingRefreshError.message);
-          }
-        }
-        return;
+      } else {
+        const nextDelay = sseHealthyRef.current ? AGENT_POLL_FALLBACK_INTERVAL : AGENT_POLL_INTERVAL;
+        timers.current = [setTimeout(() => pollAgentRunRef.current?.(latestRun.id), nextDelay)];
       }
 
-      const nextDelay = sseHealthyRef.current ? AGENT_POLL_FALLBACK_INTERVAL : AGENT_POLL_INTERVAL;
-      timers.current = [setTimeout(() => pollAgentRun(runId), nextDelay)];
+      if (isFinished || latestRun.id !== runId || (
+        latestRun.creditRefundedAt && latestRun.creditRefundedAt !== activeProject?.creditRefundedAt
+      )) {
+        refreshBilling().catch((error) => setBillingError(error.message));
+      }
     } catch (error) {
-      if (activeRunIdRef.current !== runId || submissionInFlightRef.current) return;
+      if (!isCurrent()) return;
       const status = Number(error?.status || 0);
       const retryable = status === 0 || status === 408 || status === 429 || status >= 500;
       if (retryable) {
@@ -1252,7 +864,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         const retryDelay = Math.min(AGENT_POLL_INTERVAL * (2 ** Math.min(attempts - 1, 4)), 15000);
         setApiError(`连接临时中断，正在自动重试（第 ${attempts} 次）：${error.message}`);
         setIsGenerating(true);
-        timers.current = [setTimeout(() => pollAgentRun(runId), retryDelay)];
+        timers.current = [setTimeout(() => pollAgentRunRef.current?.(runId), retryDelay)];
         return;
       }
 
@@ -1266,139 +878,10 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     pollAgentRunRef.current = pollAgentRun;
   });
 
-  useEffect(() => {
-    if (!auth?.token) return undefined;
-    let cancelled = false;
-    let activeController = null;
-    let reconnectTimer = null;
-
-    function handleRunEvent(payload) {
-      if (!payload?.id) return;
-      if (payload.deleted) {
-        removeProjectRef.current?.(payload.id);
-        return;
-      }
-      if (payload.id === activeRunIdRef.current) {
-        timers.current.forEach((timer) => clearTimeout(timer));
-        timers.current = [];
-        pollAgentRunRef.current?.(payload.id);
-        return;
-      }
-      setProjects((current) => mergeRunSnapshot(current, payload));
-      if (['completed', 'failed', 'cancelled'].includes(payload.status)) {
-        refreshBilling().catch((error) => setBillingError(error.message));
-      }
-    }
-
-    // Events published while the stream was reconnecting (or while the tab
-    // was asleep) are lost, and the reconnect snapshot only lists runs that
-    // are still running. Re-read every card that still looks in flight so a
-    // finished task shows up without a page refresh.
-    let reconciling = false;
-    let lastReconcileAt = 0;
-    async function reconcileInFlightRuns() {
-      if (cancelled || reconciling) return;
-      const inFlight = projectsRef.current.filter((project) => (
-        activeRunStatuses.has(project.status) && project.id !== activeRunIdRef.current
-      ));
-      lastReconcileAt = Date.now();
-      if (inFlight.length === 0) return;
-      reconciling = true;
-      try {
-        await Promise.all(inFlight.slice(0, 20).map(async (project) => {
-          try {
-            const latest = await apiRequest(`/agent/runs/${encodeURIComponent(project.id)}`, {
-              authToken: auth.token,
-              requestPolicy: apiRequestPolicies.agentRunStatus,
-            });
-            if (!cancelled && latest?.id) handleRunEvent(latest);
-          } catch {
-            // Keep the card as is; the next pass or event will retry.
-          }
-        }));
-      } finally {
-        reconciling = false;
-      }
-    }
-
-    const reconcileTimer = window.setInterval(() => {
-      if (document.hidden) return;
-      const interval = sseHealthyRef.current
-        ? IN_FLIGHT_RECONCILE_HEALTHY_INTERVAL
-        : IN_FLIGHT_RECONCILE_INTERVAL;
-      if (Date.now() - lastReconcileAt >= interval) reconcileInFlightRuns();
-    }, IN_FLIGHT_RECONCILE_INTERVAL);
-
-    function handleVisibilityChange() {
-      if (!document.hidden) reconcileInFlightRuns();
-    }
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    async function connect() {
-      while (!cancelled) {
-        activeController = new AbortController();
-        try {
-          const response = await fetch(`${API_BASE_URL}/agent/events`, {
-            headers: { Authorization: `Bearer ${auth.token}` },
-            signal: activeController.signal,
-            cache: 'no-store',
-          });
-          if (!response.ok || !response.body) {
-            throw new Error(`事件流连接失败：${response.status}`);
-          }
-          sseHealthyRef.current = true;
-          reconcileInFlightRuns();
-          const reader = response.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = '';
-          while (!cancelled) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-            let boundary = buffer.indexOf('\n\n');
-            while (boundary >= 0) {
-              const block = buffer.slice(0, boundary);
-              buffer = buffer.slice(boundary + 2);
-              const data = block
-                .split('\n')
-                .filter((line) => line.startsWith('data:'))
-                .map((line) => line.slice(5).trim())
-                .join('\n');
-              if (data) {
-                try {
-                  handleRunEvent(JSON.parse(data));
-                } catch {
-                  // Ignore malformed events and keep the stream alive.
-                }
-              }
-              boundary = buffer.indexOf('\n\n');
-            }
-          }
-        } catch (streamError) {
-          if (!cancelled && streamError.name !== 'AbortError') {
-            // Fall back to frequent polling until the stream reconnects.
-          }
-        }
-        sseHealthyRef.current = false;
-        if (!cancelled) {
-          await new Promise((resolve) => {
-            reconnectTimer = window.setTimeout(resolve, 2000);
-          });
-        }
-      }
-    }
-
-    connect();
-
-    return () => {
-      cancelled = true;
-      sseHealthyRef.current = false;
-      window.clearInterval(reconcileTimer);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      if (activeController) activeController.abort();
-    };
-  }, [auth?.token, refreshBilling]);
+  useRunEvents({ authToken: auth?.token, projects, activeRunIdRef, sseHealthyRef, timers,
+    poll: (id) => pollAgentRunRef.current?.(id), remove: (id) => removeProjectRef.current?.(id),
+    merge: (run) => setProjects((current) => mergeRunSnapshot(current, run)),
+    refreshBilling, billingError: setBillingError });
 
   useEffect(() => {
     // Keep the ref in sync so long-lived callbacks (SSE stream) can read the
@@ -1406,11 +889,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     activeRunIdRef.current = activeRunId;
   }, [activeRunId]);
 
-  useEffect(() => {
-    projectsRef.current = projects;
-  }, [projects]);
-
   function releaseReference(item) {
+    uploads.cancel(item.uploadKey);
     URL.revokeObjectURL(item.url);
     imageUrls.current.delete(item.url);
   }
@@ -1445,13 +925,14 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   }
 
   function applyTaskType(nextTaskType) {
+    uploadSelectionVersion.current += 1;
     if (runLocked || nextTaskType === taskType) return;
     const models = getTaskModels(nextTaskType);
     const nextSelection = models.includes(selectedModel)
       && isModelAvailable(nextTaskType, selectedModel, modelSettings.availability)
       ? selectedModel : null;
     const nextModel = getSelectedTaskModel(nextTaskType, nextSelection, modelSettings.availability);
-    const nextRatios = getTaskRatios(nextTaskType);
+    const nextRatios = getTaskRatios(nextTaskType, nextModel);
     const nextKind = taskMediaKind(nextTaskType);
     setTaskType(nextTaskType);
     setJimengModel(nextSelection);
@@ -1470,11 +951,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   }
 
   function applyModel(nextModel) {
+    uploadSelectionVersion.current += 1;
     if (!isModelAvailable(taskType, nextModel, modelSettings.availability)) return;
     setJimengModel(nextModel);
+    const nextRatios = getTaskRatios(taskType, nextModel);
+    if (nextRatios.length > 0 && !nextRatios.includes(ratio)) setRatio(nextRatios.includes('16:9') ? '16:9' : nextRatios[0]);
     setResolution(pickResolution(getTaskResolutions(taskType, nextModel), resolution, mediaKind));
     const nextRange = getTaskDurationRange(taskType, nextModel);
     if (nextRange) setDuration((current) => clampToRange(current, nextRange));
+    setGenerateNum((current) => clampToRange(current, getGenerateNumRange(nextModel)));
     if (isMultimodal) trimReferencesForTask(taskType, nextModel);
   }
 
@@ -1527,12 +1012,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   }
 
   function applyProjectDraftFields(project) {
-    const nextTaskType = inferProjectTaskType(project);
+    uploadSelectionVersion.current += 1;
+    // 样片转正片 / 视频超分不是创作台任务：打开这类记录时草稿退回文生视频。
+    const projectTaskType = inferProjectTaskType(project);
+    const nextTaskType = isFollowUpTaskType(projectTaskType) ? 'text2video' : projectTaskType;
     const models = getTaskModels(nextTaskType);
     const nextModel = models.includes(project.jimengModel)
       ? project.jimengModel
       : getDefaultTaskModel(nextTaskType, modelSettings.availability);
-    const nextRatios = getTaskRatios(nextTaskType);
+    const nextRatios = getTaskRatios(nextTaskType, nextModel);
     const nextResolutions = getTaskResolutions(nextTaskType, nextModel);
     const nextRange = getTaskDurationRange(nextTaskType, nextModel);
     setTaskType(nextTaskType);
@@ -1568,6 +1056,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     setApiError('');
 
     try {
+      if (project.summaryOnly) project = await apiRequest('/agent/runs/' + encodeURIComponent(project.id), { authToken: auth?.token });
       const restoredReferences = await loadProjectReferences(project);
       if (restoreDraftRequestRef.current !== requestId) {
         restoredReferences.forEach((item) => URL.revokeObjectURL(item.url));
@@ -1617,8 +1106,16 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     panel.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
   }, [activeRunId, runStatus]);
 
-  function openProject(project) {
+  async function openProject(project) {
     if (submissionInFlightRef.current) return;
+    const requestId = ++restoreDraftRequestRef.current;
+    try {
+      if (project.summaryOnly || (project.mediaType !== 'image' && project.status !== 'completed')) {
+        const followRetry = project.status === 'completed' ? '' : '?follow_retry=true';
+        project = await apiRequest(`/agent/runs/${encodeURIComponent(project.id)}${followRetry}`, { authToken: auth?.token });
+      }
+      if (requestId !== restoreDraftRequestRef.current || submissionInFlightRef.current) return;
+    } catch (error) { setApiError(error.message); return; }
     revealResultRef.current = true;
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
@@ -1626,23 +1123,29 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     references.forEach(releaseReference);
     setReferences([]);
     applyProjectDraftFields(project);
-    setActiveRunId(project.id);
-    activeRunIdRef.current = project.id;
-    setApiError('');
-    setFinalVideoUrl('');
+    setRetryRequestError(null);
 
-    const finished = syncAgentRun(project);
-    const shouldPoll = activeRunStatuses.has(project.status);
-    setIsGenerating(shouldPoll);
-    if (shouldPoll && !finished) {
-      timers.current = [setTimeout(() => pollAgentRun(project.id), 400)];
+    if (!syncAgentRun(project)) {
+      timers.current = [setTimeout(() => pollAgentRunRef.current?.(project.id), 400)];
     }
   }
 
+  // 将预览区提交的后续处理任务并入历史，并刷新余额。
+  function handleFollowUpCreated(run) {
+    setProjects((current) => mergeRunSnapshot(current, run));
+    setApiStatus('已提交后续处理任务，完成后会出现在历史记录中');
+    refreshBilling().catch(() => {});
+  }
+
   function removeProjectFromHistory(runId) {
-    setProjects((current) => current.filter((project) => project.id !== runId));
-    setConfirmDeleteId((current) => (current === runId ? '' : current));
-    if (activeRunIdRef.current !== runId) return;
+    removeProjectsFromHistory([runId]);
+  }
+
+  function removeProjectsFromHistory(runIds) {
+    const deleted = new Set(runIds);
+    setProjects((current) => current.filter((project) => !deleted.has(project.id)));
+    setConfirmDeleteId((current) => (deleted.has(current) ? '' : current));
+    if (!deleted.has(activeRunIdRef.current)) return;
     clearTaskTimers();
     setActiveRunId('');
     setRunStatus('idle');
@@ -1666,7 +1169,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   function requestDeleteConfirmation(projectId) {
     if (confirmDeleteTimerRef.current) clearTimeout(confirmDeleteTimerRef.current);
     setConfirmDeleteId(projectId);
-    confirmDeleteTimerRef.current = setTimeout(() => setConfirmDeleteId(''), 3200);
+    confirmDeleteTimerRef.current = projectId ? setTimeout(() => setConfirmDeleteId(''), 3200) : null;
   }
 
   async function deleteProject(project) {
@@ -1690,33 +1193,65 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     }
   }
 
-  function resultPreviewStyle(sourceRatio) {
-    const [rawWidth, rawHeight] = String(sourceRatio || '16:9').split(':');
-    const widthPart = Number(rawWidth) || 16;
-    const heightPart = Number(rawHeight) || 9;
-    const style = { aspectRatio: `${widthPart} / ${heightPart}` };
-    if (heightPart > widthPart) {
-      // Portrait preview: cap the width so the CSS max-height (28rem) keeps
-      // the native ratio instead of letterboxing a wide wall of black.
-      style.maxWidth = `${((28 * widthPart) / heightPart).toFixed(2)}rem`;
-      style.width = '100%';
-      style.justifySelf = 'center';
-    }
-    return style;
+  function resultDownloadKey(fileIndex) {
+    return `${activeRunId}:${fileIndex ?? 'video'}`;
   }
 
-  function handleReferenceUpload(event, kind) {
+  async function downloadActiveResult(fileIndex) {
+    if (!activeProject) return;
+    const key = resultDownloadKey(fileIndex);
+    const downloads = activeDownloads.current;
+    if (downloads.has(key)) return;
+    downloads.add(key);
+    setResultDownloads((current) => new Set(current).add(key));
+    setResultDownloadError(null);
+    try {
+      await downloadHistoryItem({ kind: 'run', run: activeProject }, { authToken: auth?.token, fileIndex });
+    } catch (error) {
+      setResultDownloadError({
+        runId: activeProject.id,
+        message: error instanceof TypeError ? '下载失败，请检查网络后重试。' : error.message,
+      });
+    } finally {
+      downloads.delete(key);
+      setResultDownloads((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    }
+  }
+
+  // The player box takes the run's own ratio; the stylesheet caps its height.
+  function resultPreviewStyle(sourceRatio) {
+    const [rawWidth, rawHeight] = String(sourceRatio || '16:9').split(':');
+    return { '--result-ratio': `${Number(rawWidth) || 16} / ${Number(rawHeight) || 9}` };
+  }
+
+  async function handleReferenceUpload(event, kind) {
     const files = Array.from(event.target.files || []);
     event.target.value = '';
     if (files.length === 0) return;
+    const selectionVersion = uploadSelectionVersion.current;
+    const invalid = [];
+    const allowed = [];
+    try {
+      for (const file of files) {
+        const error = await uploads.validate(file, kind);
+        if (error) invalid.push(error); else allowed.push(file);
+      }
+    } catch (error) { setApiError(error.message); return; }
+    if (selectionVersion !== uploadSelectionVersion.current || submissionInFlightRef.current) return;
     const kindLabel = REFERENCE_KIND_LABELS[kind];
-    const supportedFiles = files.filter((file) => isSupportedReferenceFile(file, kind));
-    const unsupportedCount = files.length - supportedFiles.length;
+    const supportedFiles = allowed.filter((file) => isSupportedReferenceFile(file, kind));
+    const unsupportedCount = allowed.length - supportedFiles.length;
     const maxForKind = referenceKindLimit(referenceLimits, kind);
     const currentOfKind = references.filter((item) => item.mediaKind === kind).length;
     const room = Math.max(maxForKind - currentOfKind, 0);
 
-    if (unsupportedCount > 0) {
+    if (invalid.length) {
+      setApiError(invalid.join('；'));
+    } else if (unsupportedCount > 0) {
       setApiError(`已忽略 ${unsupportedCount} 个不支持的文件，请上传有效的参考${kindLabel}。`);
     } else if (supportedFiles.length > room) {
       setApiError(`该任务最多上传 ${maxForKind} 个参考${kindLabel}。`);
@@ -1734,10 +1269,26 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         url,
         file,
         uploadId: '',
+        uploadKey: createUploadKey(),
+        uploadStatus: 'queued',
         mediaKind: kind,
       };
     });
-    if (accepted.length > 0) setReferences((current) => [...current, ...accepted]);
+    if (accepted.length > 0) setReferences((current) => {
+      const remaining = Math.max(0, maxForKind - current.filter((item) => item.mediaKind === kind).length);
+      accepted.slice(remaining).forEach(releaseReference);
+      return [...current, ...accepted.slice(0, remaining)];
+    });
+    if (kind === 'video') {
+      accepted.forEach((item) => {
+        readMediaDuration(item.url).then((durationSeconds) => {
+          if (!durationSeconds) return;
+          setReferences((current) => current.map((reference) => (
+            reference.id === item.id && !reference.durationSeconds ? { ...reference, durationSeconds } : reference
+          )));
+        });
+      });
+    }
   }
 
   function updateReferenceRole(referenceId, roleName) {
@@ -1771,6 +1322,42 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     )));
   }
 
+  async function uploadReference(item) {
+    if (item.uploadId) {
+      try {
+        await apiRequest('/agent/uploads/' + encodeURIComponent(item.uploadId), {
+          method: 'HEAD', authToken: auth?.token, signal: submissionController.current?.signal,
+          requestPolicy: { timeoutMs: 12000 },
+        });
+        return item;
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        if (!item.file) throw new Error('草稿引用的素材已失效，请移除后重新选择：' + item.name, { cause: error });
+      }
+    }
+    if (!item.file) throw new Error('本地素材未能恢复，请移除后重新选择');
+    const patch = (changes) => setReferences((current) => current.map((reference) => (
+      reference.id === item.id ? { ...reference, ...changes } : reference
+    )));
+    try {
+      const uploaded = await uploads.upload({
+        file: item.file, kind: item.mediaKind, key: item.uploadKey,
+        onStatus: (uploadStatus) => patch({ uploadStatus, uploadError: '' }),
+      });
+      const durationPatch = uploaded.durationSeconds ? { durationSeconds: uploaded.durationSeconds } : {};
+      patch({ uploadId: uploaded.id, uploadStatus: 'ready', uploadError: '', ...durationPatch });
+      return { ...item, uploadId: uploaded.id, uploadStatus: 'ready', ...durationPatch };
+    } catch (error) {
+      patch({ uploadStatus: 'error', uploadError: error.message });
+      throw error;
+    }
+  }
+
+  function cancelSubmissionUploads() {
+    submissionController.current?.abort();
+    uploads.cancelAll();
+  }
+
   async function handleSubmit() {
     if (runLocked || submissionInFlightRef.current) return;
     if (availabilityError) {
@@ -1786,7 +1373,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       return;
     }
     if (!hasEnoughCredits) {
-      setApiError(`积分不足，本次预计需要 ${estimatedCreditCost} 积分，当前余额 ${creditBalance} 积分。`);
+      setApiError(`${insufficientCreditsHint}。`);
       return;
     }
     if (isMultimodal && imageRefs.length > 0) {
@@ -1807,11 +1394,12 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     setActiveRunId('');
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
-    submissionInFlightRef.current = true;
-    setIsSubmitting(true);
+    const controller = submission.begin();
+    if (!controller) return;
+    let outcome = 'failed';
 
     setIsGenerating(true);
-    setProgress(6);
+    setProgress(2);
     setRunStatus('queued');
     setQueueInfo(null);
     setOfficialQueueInfo(null);
@@ -1821,25 +1409,16 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
 
     try {
       const currentAvailability = await modelSettings.refresh();
+      controller.signal.throwIfAborted();
       if (!isModelAvailable(taskType, jimengModel, currentAvailability)) {
         throw new Error('该模型已下架，请选择其他已上架模型后再提交');
       }
-      const uploadedReferences = await Promise.all(references.map(async (item) => {
-        if (item.uploadId) return item;
-        const formData = new FormData();
-        formData.append('image', item.file, item.name);
-        const uploaded = await apiRequest('/agent/uploads', {
-          method: 'POST',
-          authToken: auth?.token,
-          body: formData,
-          requestPolicy: {
-            ...apiRequestPolicies.uploadAgentReference,
-            requestLabel: `上传参考素材「${item.name}」`,
-          },
-        });
-        return { ...item, uploadId: uploaded.id };
-      }));
-      setReferences(uploadedReferences);
+      submission.setPhase('uploading');
+      const outcomes = await Promise.allSettled(references.map(uploadReference));
+      controller.signal.throwIfAborted();
+      const failed = outcomes.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
+      const uploadedReferences = outcomes.map((result) => result.value);
       const uploadedImages = uploadedReferences.filter((item) => item.mediaKind === 'image');
       const uploadedVideos = uploadedReferences.filter((item) => item.mediaKind === 'video');
       const uploadedAudios = uploadedReferences.filter((item) => item.mediaKind === 'audio');
@@ -1871,6 +1450,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         payload.width = Number(customWidth);
         payload.height = Number(customHeight);
       }
+      if (outputFolders.selectedKey !== UNFILED_FOLDER_KEY) payload.folderKey = outputFolders.selectedKey;
 
       const submissionSignature = JSON.stringify(payload);
       if (submissionAttemptRef.current.signature !== submissionSignature) {
@@ -1880,7 +1460,9 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         };
       }
 
+      submission.setPhase('submitting');
       const agentRun = await apiRequest('/agent/runs', {
+        signal: controller.signal,
         method: 'POST',
         authToken: auth?.token,
         headers: { 'Idempotency-Key': submissionAttemptRef.current.key },
@@ -1888,6 +1470,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         body: JSON.stringify(payload),
       });
 
+      outcome = 'accepted';
       setActiveRunId(agentRun.id);
       activeRunIdRef.current = agentRun.id;
       // A successful deliberate click starts a fresh generation, even when
@@ -1901,17 +1484,19 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         setBillingError(billingRefreshError.message);
       }
       timers.current = [setTimeout(() => pollAgentRun(agentRun.id), 400)];
+      outputFolders.refresh();
     } catch (error) {
       clearTaskTimers();
-      setApiError(error.message);
+      setApiError(controller.signal.aborted ? '上传或提交已取消，已成功上传的素材可继续使用。' : error.message);
+      // The chosen folder may have been deleted in another tab; reload the list.
+      outputFolders.refresh();
       if (error.message === SUBMISSION_PAUSED_MESSAGE) {
         setSubmissionControl({ paused: true, message: error.message });
       }
       setRunStatus('failed');
       setIsGenerating(false);
     } finally {
-      submissionInFlightRef.current = false;
-      setIsSubmitting(false);
+      submission.finish(controller.signal.aborted ? 'cancelled' : outcome);
     }
   }
 
@@ -1936,6 +1521,35 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     }
   }
 
+  async function setActiveAutoRetry(enabled) {
+    const runId = activeRunIdRef.current;
+    if (!runId || retryChangeRef.current || submissionInFlightRef.current) return;
+    clearTaskTimers();
+    retryChangeRef.current = runId;
+    setRetryChangingRunId(runId);
+    setRetryRequestError(null);
+    try {
+      const updated = await apiRequest(`/agent/runs/${encodeURIComponent(runId)}/auto-retry`, {
+        method: 'PATCH',
+        authToken: auth?.token,
+        body: JSON.stringify({ enabled }),
+        requestPolicy: { requestLabel: '更新自动重试', timeoutMs: 12000 },
+      });
+      if (activeRunIdRef.current !== runId || submissionInFlightRef.current) return;
+      if (!syncAgentRun(updated)) {
+        timers.current = [setTimeout(() => pollAgentRunRef.current?.(updated.id), 400)];
+      }
+      if (updated.id !== runId) refreshBilling().catch((error) => setBillingError(error.message));
+    } catch (error) {
+      if (activeRunIdRef.current !== runId || submissionInFlightRef.current) return;
+      setRetryRequestError({ runId, message: error.message });
+      timers.current = [setTimeout(() => pollAgentRunRef.current?.(runId), 400)];
+    } finally {
+      retryChangeRef.current = '';
+      setRetryChangingRunId('');
+    }
+  }
+
   async function copySupportGroupNumber() {
     try {
       await navigator.clipboard.writeText('466685111');
@@ -1946,18 +1560,24 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
   }
 
   function resetWorkspace() {
-    if (submissionInFlightRef.current) return;
+    uploadSelectionVersion.current += 1;
+    if (submissionInFlightRef.current || !draftReady) return;
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
     submissionAttemptRef.current = { signature: '', key: '' };
     references.forEach(releaseReference);
-    setTaskType('text2video');
+    const fresh = creationDraftFromDefaults(creationDefaults, modelSettings.availability, isAdmin);
+    setTaskType(fresh.taskType);
     setIdea('');
-    setDuration(5);
-    setRatio('16:9');
-    setJimengModel(null);
-    setResolution('720p');
+    setDuration(fresh.draftDuration);
+    setRatio(fresh.ratio);
+    setJimengModel(fresh.selectedModel);
+    setResolution(fresh.draftResolution);
+    // A deliberately chosen default folder comes back too; 未归档 leaves the current choice.
+    if (creationDefaults?.folderKey && creationDefaults.folderKey !== UNFILED_FOLDER_KEY) {
+      outputFolders.select(creationDefaults.folderKey);
+    }
     setGenerateNum(1);
     setUseCustomSize(false);
     setCustomWidth('');
@@ -1975,6 +1595,16 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
     setOfficialQueueInfo(null);
     setUpstreamOfficialQueueInfo(null);
     setApiStatus('创作服务已连接');
+  }
+
+  // Copies a sample's prompt, ratio and length; the model stays the user's own choice.
+  function applySampleVideo(sample) {
+    if (runLocked) return;
+    if (taskType !== 'text2video') applyTaskType('text2video');
+    setIdea(sample.prompt);
+    setRatio(sample.ratio);
+    setDuration(sample.duration);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function applyInspiration(template) {
@@ -1995,78 +1625,42 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
 
   return (
     <div className="workspace-shell">
-      <header className="app-header">
-        <div className="brand-mark workspace-brand">
-          <BrandLogo />
-          <span className="workspace-brand-copy">
-            <strong>Dreamina Studio</strong>
-            <small>AI VIDEO WORKSPACE</small>
-          </span>
-          {serviceState !== 'online' ? (
-            <span
-              aria-label={serviceStateLabel}
-              className={`workspace-service-dot ${serviceState}`}
-              title={serviceStateLabel}
-            />
-          ) : null}
-        </div>
-        <div className="header-actions">
-          <button
-            className={`asset-header-button ${assetsOpen ? 'active' : ''}`}
-            title={assetsOpen ? '收起资产库' : '打开资产库'}
-            aria-label={assetsOpen ? '收起资产库' : '打开资产库'}
-            aria-pressed={assetsOpen}
-            type="button"
-            onClick={() => updateAssetsOpen(!assetsOpen)}
-          >
-            <Images size={16} />
-            <span>资产库</span>
-          </button>
-          <button
-            className={`agent-header-button ${agentOpen ? 'active' : ''}`}
-            title={agentOpen ? '收起 AI 导演' : '打开 AI 导演'}
-            aria-label={agentOpen ? '收起 AI 导演' : '打开 AI 导演'}
-            aria-pressed={agentOpen}
-            type="button"
-            // Start fetching the sidebar on hover so the first open slides in without a hitch.
-            onPointerEnter={loadStudioAgentSidebar}
-            onFocus={loadStudioAgentSidebar}
-            onClick={() => updateAgentOpen(!agentOpen)}
-          >
-            <Bot size={16} />
-            <span>AI 导演</span>
-          </button>
-          <NotificationCenter
-            auth={auth}
-            onNotification={(notification) => {
-              if (['recharge_approved', 'recharge_rejected'].includes(notification.type)) {
-                refreshBilling().catch((requestError) => setBillingError(requestError.message));
-              }
-              if (notification.type === 'submission_paused') {
-                setSubmissionControl((current) => ({
-                  ...current,
-                  paused: true,
-                  message: notification.message || SUBMISSION_PAUSED_MESSAGE,
-                  updatedAt: notification.createdAt,
-                }));
-                setApiError(notification.message || SUBMISSION_PAUSED_MESSAGE);
-              }
-            }}
-          />
-          <button className="credit-header-button" title="积分中心" type="button" onClick={onShowCredits}>
-            <Coins size={16} />
-            <span>积分</span>
-            <strong>{formatNumber(creditBalance, '0')}</strong>
-          </button>
-          <WorkspaceAccountMenu
-            auth={auth}
-            onLogout={onLogout}
-            onShowAdmin={onShowAdmin}
-            onShowProfile={onShowProfile}
-            onShowIntro={onShowIntro}
-          />
-        </div>
-      </header>
+      <WorkspaceHeader
+        agentOpen={agentOpen}
+        assetsOpen={assetsOpen}
+        auth={auth}
+        creditBalance={creditBalance}
+        onLogout={onLogout}
+        onNotification={(notification) => {
+          if (['recharge_approved', 'recharge_rejected'].includes(notification.type)) {
+            refreshBilling().catch((requestError) => setBillingError(requestError.message));
+          }
+          if (notification.type === 'submission_paused') {
+            setSubmissionControl((current) => ({
+              ...current,
+              paused: true,
+              message: notification.message || SUBMISSION_PAUSED_MESSAGE,
+              updatedAt: notification.createdAt,
+            }));
+            setApiError(notification.message || SUBMISSION_PAUSED_MESSAGE);
+          }
+        }}
+        onPreloadAgent={loadStudioAgentSidebar}
+        onShowAdmin={onShowAdmin}
+        onShowCredits={onShowCredits}
+        onShowProfile={onShowProfile}
+        onToggleAgent={() => updateAgentOpen(!agentOpen)}
+        onToggleAssets={() => updateAssetsOpen(!assetsOpen)}
+        onOpenInspiration={openInspiration}
+        serviceState={serviceState}
+        serviceStateLabel={serviceStateLabel}
+      />
+      {showWelcomeGuide ? <WelcomeGuide onDismiss={onDismissWelcomeGuide} onOpenInspiration={openInspiration} /> : null}
+      {inspirationMounted ? (
+        <Suspense fallback={null}>
+          <InspirationPanel auth={auth} open={inspirationOpen} onClose={() => setInspirationOpen(false)} onHandoff={sendInspirationToAgent} onLibraryChange={refreshAssetLibrary} />
+        </Suspense>
+      ) : null}
 
       {submissionPaused ? (
         <div className="workspace-submission-pause" role="alert">
@@ -2082,6 +1676,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       <AssetLibraryPanel
         auth={auth}
         open={assetsOpen}
+        revision={assetLibraryRevision}
         onClose={() => updateAssetsOpen(false)}
         canUseInComposer={!composerAssetHint}
         composerHint={composerAssetHint}
@@ -2100,45 +1695,54 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
       <div className="workspace-main-area">
         <main className="single-workspace">
           <p className="sr-only" aria-live="polite">{apiStatus}</p>
-          <section className="single-clip-stage">
+          <section className={`single-clip-stage ${heroCompact ? 'is-compact' : ''}`}>
             <div className="single-clip-title">
-              <div className="single-clip-title-row">
-                <h1>你好，想创作什么？</h1>
-                <button className="single-new-project-button" onClick={resetWorkspace} title="新建项目" type="button">
-                  <Plus size={17} />
-                  <span>新建项目</span>
-                </button>
-              </div>
-              <p>选择任务类型并描述你的创意，提交后即可跟踪排队、预览与下载。</p>
+              <h1>你好，想创作什么？</h1>
+              <p>描述你的创意并选好输出文件夹，提交后在这里跟踪排队、预览与下载。</p>
             </div>
 
-            <div className="single-task-tabs" role="tablist" aria-label="选择任务类型">
-              {taskTypeOptions.map((option) => (
-                <button
-                  aria-selected={taskType === option.value}
-                  className={`single-task-tab ${taskType === option.value ? 'active' : ''}`}
-                  disabled={runLocked || !isTaskAvailable(option.value, modelSettings.availability)}
-                  key={option.value}
-                  onClick={() => applyTaskType(option.value)}
-                  role="tab"
-                  type="button"
-                >
-                  {option.label}{!isTaskAvailable(option.value, modelSettings.availability) ? ' · 已下架' : ''}
-                </button>
-              ))}
-            </div>
+            <TaskTypeSwitch
+              disabled={runLocked}
+              isAvailable={(value) => isTaskAvailable(value, modelSettings.availability)}
+              onChange={applyTaskType}
+              options={taskTypeOptions}
+              value={taskType}
+            />
 
             <div
-              className={`single-composer ${assetDropActive ? 'asset-drop-active' : ''}`}
+              className={`single-composer is-${composerSize} ${assetDropActive ? 'asset-drop-active' : ''}`}
+              ref={composerRef}
               onDragOver={handleComposerDragOver}
               onDragLeave={(event) => {
                 if (!event.currentTarget.contains(event.relatedTarget)) setAssetDropActive(false);
               }}
               onDrop={handleComposerDrop}
             >
+              <div className="single-composer-head">
+                <FolderPicker
+                  disabled={runLocked}
+                  folders={outputFolders.folders}
+                  menuTitle="输出到文件夹"
+                  onCreate={outputFolders.create}
+                  onSelect={outputFolders.select}
+                  selectedKey={outputFolders.selectedKey}
+                />
+                <span className="draft-save-status" role="status" title={draftSaveStatus}>{draftSaveStatus}</span>
+                <button
+                  className="single-composer-clear"
+                  disabled={runLocked}
+                  onClick={resetWorkspace}
+                  title="清空提示词、素材和参数，开始新的创作"
+                  type="button"
+                >
+                  <Eraser size={14} />
+                  <span>清空</span>
+                </button>
+              </div>
               <div className="single-composer-main">
                 {showPromptField ? (
                   <ReferenceMentionTextarea
+                    autoHeight
                     ariaLabel={`${taskOption.label}提示词`}
                     value={idea}
                     onChange={setIdea}
@@ -2146,6 +1750,7 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                     mentionEnabled={isMultimodal}
                     placeholder={PROMPT_PLACEHOLDERS[taskType] || ''}
                     disabled={runLocked}
+                    sizeRef={promptSizeRef}
                   />
                 ) : (
                   <p className="single-composer-note">
@@ -2215,6 +1820,14 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                             </button>
                           </span>
                         ) : null}
+                        {item.uploadStatus && !item.uploadId ? (
+                          <span className="reference-upload-state" role="status" title={item.uploadError || ''}>
+                            {{ queued: '等待上传', uploading: '上传中', error: item.uploadError || '上传失败' }[item.uploadStatus]}
+                            {item.uploadStatus === 'error' ? (
+                              <button type="button" disabled={runLocked} onClick={() => uploadReference(item).catch((error) => setApiError(error.message))}>重试</button>
+                            ) : null}
+                          </span>
+                        ) : item.uploadId ? <span className="reference-upload-state">已上传</span> : null}
                         <button
                           aria-label={`移除${item.name}`}
                           className="single-reference-remove"
@@ -2231,44 +1844,12 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                 </div>
               ) : null}
 
-              {customSizeActive ? (
-                <div className="single-custom-size-row">
-                  <label>
-                    <span>宽</span>
-                    <input
-                      aria-label="自定义宽度（像素）"
-                      disabled={runLocked}
-                      max={activeSizeLimits?.maxSide}
-                      min={activeSizeLimits?.minSide}
-                      onChange={(event) => setCustomWidth(event.target.value)}
-                      placeholder="宽度"
-                      type="number"
-                      value={customWidth}
-                    />
-                  </label>
-                  <i aria-hidden="true">×</i>
-                  <label>
-                    <span>高</span>
-                    <input
-                      aria-label="自定义高度（像素）"
-                      disabled={runLocked}
-                      max={activeSizeLimits?.maxSide}
-                      min={activeSizeLimits?.minSide}
-                      onChange={(event) => setCustomHeight(event.target.value)}
-                      placeholder="高度"
-                      type="number"
-                      value={customHeight}
-                    />
-                  </label>
-                  {activeSizeLimits ? (
-                    <small>
-                      {resolution} 分辨率宽高需在 {activeSizeLimits.minSide}-{activeSizeLimits.maxSide} 像素之间，
-                      总像素不超过 {formatNumber(activeSizeLimits.maxPixels)}；自定义宽高与画幅互斥。
-                    </small>
-                  ) : null}
-                </div>
+              {isSubmitting && references.some((item) => !item.uploadId) ? (
+                <button className="single-upload-cancel" type="button" onClick={cancelSubmissionUploads}>
+                  <X size={14} />
+                  取消素材上传
+                </button>
               ) : null}
-
               {isMultiframe && imageRefs.length >= 2 ? (
                 <div className="single-transition-editor" aria-label="逐段转场设置">
                   {effectiveTransitions.map((transition, index) => (
@@ -2311,68 +1892,32 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
 
               <div className="single-composer-toolbar">
                 <div className="single-toolbar-options">
-                  {referenceLimits.image[1] > 0 ? (
-                    <label
-                      className={`single-toolbar-control single-reference-trigger ${runLocked ? 'is-disabled' : ''}`}
-                      title="添加参考图片"
+                  {referenceKinds.length > 0 ? (
+                    <div
+                      aria-label="参考素材"
+                      className={`single-toolbar-control single-reference-group ${runLocked ? 'is-disabled' : ''}`}
+                      role="group"
                     >
-                      <input
-                        accept={REFERENCE_MEDIA_ACCEPT.image}
-                        disabled={runLocked}
-                        multiple={referenceLimits.image[1] > 1}
-                        onChange={(event) => handleReferenceUpload(event, 'image')}
-                        type="file"
-                      />
-                      <ImagePlus className="single-dropdown-trigger-icon" size={15} />
-                      <span>图片</span>
-                      <strong>
-                        {imageRefs.length > 0
-                          ? `${imageRefs.length}/${referenceLimits.image[1]}`
-                          : '添加'}
-                      </strong>
-                    </label>
-                  ) : null}
-                  {referenceLimits.video > 0 ? (
-                    <label
-                      className={`single-toolbar-control single-reference-trigger ${runLocked ? 'is-disabled' : ''}`}
-                      title="添加参考视频"
-                    >
-                      <input
-                        accept={REFERENCE_MEDIA_ACCEPT.video}
-                        disabled={runLocked}
-                        multiple={referenceLimits.video > 1}
-                        onChange={(event) => handleReferenceUpload(event, 'video')}
-                        type="file"
-                      />
-                      <Film className="single-dropdown-trigger-icon" size={15} />
-                      <span>视频</span>
-                      <strong>
-                        {videoRefs.length > 0
-                          ? `${videoRefs.length}/${referenceLimits.video}`
-                          : '添加'}
-                      </strong>
-                    </label>
-                  ) : null}
-                  {referenceLimits.audio > 0 ? (
-                    <label
-                      className={`single-toolbar-control single-reference-trigger ${runLocked ? 'is-disabled' : ''}`}
-                      title="添加参考音频"
-                    >
-                      <input
-                        accept={REFERENCE_MEDIA_ACCEPT.audio}
-                        disabled={runLocked}
-                        multiple={referenceLimits.audio > 1}
-                        onChange={(event) => handleReferenceUpload(event, 'audio')}
-                        type="file"
-                      />
-                      <Music className="single-dropdown-trigger-icon" size={15} />
-                      <span>音频</span>
-                      <strong>
-                        {audioRefs.length > 0
-                          ? `${audioRefs.length}/${referenceLimits.audio}`
-                          : '添加'}
-                      </strong>
-                    </label>
+                      {referenceKinds.map(({ kind, label, icon: Icon, count, max }) => (
+                        <label
+                          className={`single-reference-trigger ${count > 0 ? 'has-items' : ''}`}
+                          key={kind}
+                          title={`添加参考${label}（最多 ${max} 个）`}
+                        >
+                          <input
+                            accept={REFERENCE_MEDIA_ACCEPT[kind]}
+                            aria-label={`添加参考${label}，已添加 ${count} 个，最多 ${max} 个`}
+                            disabled={runLocked}
+                            multiple={max > 1}
+                            onChange={(event) => handleReferenceUpload(event, kind)}
+                            type="file"
+                          />
+                          <Icon className="single-dropdown-trigger-icon" size={15} />
+                          <span>{label}</span>
+                          <strong>{count}/{max}</strong>
+                        </label>
+                      ))}
+                    </div>
                   ) : null}
                   {taskModelValues.length > 0 ? (
                     <SingleDropdownControl
@@ -2382,88 +1927,59 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                       onChange={applyModel}
                       disabled={runLocked}
                       type="model"
+                      groups={modelProviderGroups}
                       options={taskModelValues.map((value) => ({
                         value,
+                        group: modelProvider(value),
                         label: modelDisplayName(taskType, value),
+                        menuLabel: modelMenuLabel(taskType, value),
                         disabled: !isModelAvailable(taskType, value, modelSettings.availability),
                         meta: !isModelAvailable(taskType, value, modelSettings.availability) ? '已下架' : mediaKind === 'image'
                           ? getTaskResolutions(taskType, value).join(' / ')
-                          : `${activeVideoPrices[value] ?? '—'}积分 / 5秒`,
+                          : isPerVideoModel(value)
+                            ? `按条计价 · 约 ${calculateTaskCreditCost({ ...draft, model: value, resolution: getTaskResolutions(taskType, value).includes(resolution) ? resolution : getTaskResolutions(taskType, value)[0], duration: getTaskDurationRange(taskType, value) ? clampToRange(duration, getTaskDurationRange(taskType, value)) : duration }, billing?.pricing)} 积分`
+                            : isNovelModel(value)
+                              ? `${novelVideoPricePer5Seconds(value, getTaskResolutions(taskType, value).includes(resolution) ? resolution : getTaskResolutions(taskType, value)[0], billing?.pricing) || '—'}积分 / 5秒`
+                              : `${activeVideoPrices[value] ?? '—'}积分 / 5秒`,
                       }))}
                     />
                   ) : null}
-                  {showRatioControl ? (
-                    <SingleDropdownControl
-                      icon={GalleryVerticalEnd}
-                      label="画幅"
-                      value={ratio}
-                      onChange={setRatio}
-                      disabled={runLocked}
-                      type="ratio"
-                      options={allowedRatios.map((option) => ({
-                        value: option,
-                        label: option,
-                      }))}
-                    />
-                  ) : null}
-                  {allowedResolutions.length > 0 ? (
-                    <SingleDropdownControl
-                      icon={Sparkles}
-                      label="分辨率"
-                      value={resolution}
-                      onChange={setResolution}
-                      disabled={runLocked}
-                      type="resolution"
-                      options={allowedResolutions.map((value) => ({
+                  <ParamsPopover
+                    disabled={runLocked}
+                    ratio={allowedRatios.length > 0 ? { value: ratio, options: allowedRatios, onChange: setRatio } : null}
+                    resolution={allowedResolutions.length > 0 ? {
+                      value: resolution,
+                      onChange: setResolution,
+                      options: allowedResolutions.map((value) => ({
                         value,
                         label: value,
                         meta: isImageGen
-                          ? `${(activeImagePrices[jimengModel] || {})[value] ?? '—'}积分 / 张`
+                          ? `${(activeImagePrices[jimengModel] || {})[value] ?? '—'} 积分 / 张`
                           : isUpscale
-                            ? `${activeUpscalePrices[value] ?? '—'}积分 / 次`
-                            : (activeResolutionMultipliers[value] || 1) > 1
-                              ? `积分 ×${activeResolutionMultipliers[value]}`
-                              : '标准计费',
-                      }))}
-                    />
-                  ) : null}
-                  {durationRange ? (
-                    <SingleDurationSliderControl
-                      value={duration}
-                      onChange={setDuration}
-                      disabled={runLocked}
-                      min={durationRange[0]}
-                      max={durationRange[1]}
-                      creditCost={estimatedCreditCost}
-                    />
-                  ) : null}
-                  {isImageGen ? (
-                    <SingleDropdownControl
-                      icon={Layers}
-                      label="张数"
-                      value={generateNum}
-                      onChange={(value) => setGenerateNum(Number(value))}
-                      disabled={runLocked}
-                      type="count"
-                      options={Array.from({ length: generateNumRange[1] }, (_, index) => ({
-                        value: index + 1,
-                        label: `${index + 1} 张`,
-                      }))}
-                    />
-                  ) : null}
-                  {isImageGen ? (
-                    <button
-                      className={`single-toolbar-control single-size-toggle ${useCustomSize ? 'is-active' : ''}`}
-                      disabled={runLocked}
-                      onClick={() => setUseCustomSize((current) => !current)}
-                      title="自定义宽高（与画幅互斥）"
-                      type="button"
-                    >
-                      <Ruler className="single-dropdown-trigger-icon" size={15} />
-                      <span>尺寸</span>
-                      <strong>{useCustomSize ? '自定义' : '按画幅'}</strong>
-                    </button>
-                  ) : null}
+                            ? `${activeUpscalePrices[value] ?? '—'} 积分 / 次`
+                            : perVideoModel || isNovelModel(jimengModel)
+                              ? `本条 ${calculateTaskCreditCost({ ...draft, resolution: value }, billing?.pricing)} 积分`
+                              : (activeResolutionMultipliers[value] || 1) > 1
+                                ? `积分 ×${activeResolutionMultipliers[value]}`
+                                : '标准计费',
+                      })),
+                    } : null}
+                    duration={durationRange ? {
+                      value: duration, min: durationRange[0], max: durationRange[1], onChange: setDuration,
+                    } : null}
+                    count={isImageGen ? {
+                      value: generateNum, max: getGenerateNumRange(jimengModel)[1], onChange: (value) => setGenerateNum(Number(value)),
+                    } : null}
+                    customSize={customSizeAllowed ? {
+                      enabled: useCustomSize,
+                      onToggle: (enabled) => setUseCustomSize(enabled),
+                      width: customWidth,
+                      height: customHeight,
+                      onWidth: setCustomWidth,
+                      onHeight: setCustomHeight,
+                      limits: activeSizeLimits,
+                    } : null}
+                  />
                 </div>
 
                 <button
@@ -2471,41 +1987,36 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                   className={`single-submit-button ${!hasEnoughCredits && !isSubmitting ? 'is-warning' : ''}`}
                   disabled={runLocked || submissionPaused || Boolean(draftError) || Boolean(availabilityError)}
                   onClick={handlePrimaryAction}
-                  title={
-                    submissionPaused
-                      ? '任务提交功能暂时关闭'
-                      : availabilityError
-                        ? availabilityError
-                      : draftError
-                        ? draftError
-                        : hasEnoughCredits
-                          ? `提交${taskOption.label}任务`
-                          : '积分不足，前往积分中心'
-                  }
+                  title={submitBlocker || `提交${taskOption.label}任务`}
                   type="button"
                 >
-                  <span className="single-submit-cost">{estimatedCreditCost} 积分</span>
+                  <span className="single-submit-cost" title={perVideoPriceLabel || undefined}>{estimatedCreditCost} 积分</span>
                   <strong>{submitLabel}</strong>
                   <span className="single-submit-icon" aria-hidden="true">
                     {isSubmitting ? <Loader2 className="spin" size={16} /> : <ArrowUp size={16} />}
                   </span>
                 </button>
               </div>
+              {submitHint ? (
+                <p className={`single-composer-hint ${submitBlocker ? 'is-blocking' : ''}`} role="status">
+                  {submitHint}
+                </p>
+              ) : null}
+              {showPromptField ? <PromptResizeHandle sizeRef={promptSizeRef} /> : null}
             </div>
 
-            {apiError ? (
-              <div className="api-error single-api-message" role="alert">
-                <AlertTriangle size={15} />
-                <span>{formatUserError(apiError)}</span>
-              </div>
-            ) : null}
-            {availabilityError ? (
-              <div className="api-error single-api-message" role="status"><AlertTriangle size={15} /><span>{availabilityError}</span></div>
-            ) : null}
-            {billingError ? (
-              <div className="api-error single-api-message" role="alert">
-                <AlertTriangle size={15} />
-                <span>{formatUserError(billingError)}</span>
+            {composerNotice ? (
+              <div
+                className={`single-api-message is-${composerNotice.tone}`}
+                role={composerNotice.tone === 'danger' ? 'alert' : 'status'}
+              >
+                {composerNotice.tone === 'danger' ? <AlertTriangle size={15} /> : <Info size={15} />}
+                <span>{composerNotice.text}</span>
+                {composerNotice.onDismiss ? (
+                  <button aria-label="关闭提示" onClick={composerNotice.onDismiss} type="button">
+                    <X size={14} />
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </section>
@@ -2527,16 +2038,27 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                     onClick={() => applyInspiration(template)}
                     type="button"
                   >
-                    <small>{template.hint}</small>
-                    <strong>{template.title}</strong>
-                    <p>{template.summary}</p>
+                    <img
+                      alt=""
+                      className="single-inspiration-poster"
+                      decoding="async"
+                      height={288}
+                      loading="lazy"
+                      src={template.poster}
+                      width={288}
+                    />
+                    <span className="single-inspiration-copy">
+                      <strong>{template.title}</strong>
+                      <p>{template.summary}</p>
+                      <small>{template.ratio} · {template.duration} 秒 · {template.hint}</small>
+                    </span>
                   </button>
                 ))}
               </div>
             </section>
           ) : null}
 
-          {activeRunId && runStatus !== 'idle' ? (
+          {hasActiveResult ? (
             <section className="single-result-panel" aria-live="polite" ref={resultPanelRef}>
               <div className="single-section-heading">
                 <div>
@@ -2545,104 +2067,190 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
                 </div>
                 <em className={`single-run-status ${runStatus}`}>{runStatusLabels[runStatus] || runStatus}</em>
               </div>
-              <div className="single-result-grid">
+              <div className={`single-result-grid is-${composerSize}`}>
                 {activeMediaKind === 'image' ? (
-                  <div className="single-image-results">
-                    {activeMediaUrls.length > 0 ? (
-                      activeMediaUrls.map((url, index) => (
-                        <figure className="single-image-result" key={`${url}-${index}`}>
-                          <img src={url} alt={`生成结果 ${index + 1}`} loading="lazy" />
-                          <button
-                            onClick={() => window.open(url, '_blank')}
-                            title="在新窗口打开并下载"
-                            type="button"
-                          >
-                            <Download size={14} />
-                            下载
-                          </button>
-                        </figure>
-                      ))
-                    ) : (
+                  <ImageResultGrid
+                    aspect={activeImageAspect}
+                    count={activeImageTileCount}
+                    ratio={activeImageRatio}
+                    overlay={activeMediaUrls.length > 0 ? null : (
                       <div className="single-result-placeholder">
                         {isGenerating ? <Loader2 className="spin" size={28} /> : <ImagePlus size={28} />}
-                        <span>{runStatus === 'failed' ? '生成未完成' : '正在生成图片'}</span>
+                        <span>
+                          {runStatus === 'failed'
+                            ? '生成未完成'
+                            : activeImageTileCount > 1 ? `正在生成 ${activeImageTileCount} 张图片` : '正在生成图片'}
+                        </span>
                       </div>
                     )}
-                  </div>
+                  >
+                    {activeMediaUrls.length > 0 ? (
+                      activeMediaUrls.map((url, index) => {
+                        const downloading = resultDownloads.has(resultDownloadKey(index));
+                        return (
+                          <figure className="single-image-result" key={`${url}-${index}`}>
+                            <RunMedia runId={activeRunId} token={auth?.token} kind="image" index={index} src={url} alt={`生成结果 ${index + 1}`} loading="lazy" />
+                            <button
+                              aria-busy={downloading}
+                              disabled={downloading}
+                              onClick={() => downloadActiveResult(index)}
+                              type="button"
+                            >
+                              {downloading ? <Loader2 className="spin" size={14} /> : <Download size={14} />}
+                              {downloading ? '下载中…' : '下载'}
+                            </button>
+                          </figure>
+                        );
+                      })
+                    ) : runStatus === 'failed' ? null : (
+                      Array.from({ length: activeImageTileCount }, (_, index) => (
+                        <div className="single-image-result is-pending" key={`pending-${index}`} aria-hidden="true" />
+                      ))
+                    )}
+                  </ImageResultGrid>
                 ) : (
                   <div
                     className="single-result-preview"
                     style={resultPreviewStyle(activeProject?.ratio || ratio)}
                   >
                     {finalVideoUrl ? (
-                      <>
-                        <video src={finalVideoUrl} controls playsInline />
-                        <button className="single-download-button" onClick={() => window.open(finalVideoUrl, '_blank')} type="button">
-                          <Download size={16} />
-                          下载 MP4
-                        </button>
-                      </>
+                      <RunMedia runId={activeRunId} token={auth?.token} src={finalVideoUrl} controls />
                     ) : (
                       <div className="single-result-placeholder">
                         {isGenerating ? <Loader2 className="spin" size={28} /> : <Film size={28} />}
-                        <span>{runStatus === 'failed' ? '生成未完成' : '正在生成片段'}</span>
+                        <span>
+                          {runStatus === 'failed'
+                            ? (autoRetry?.enabled ? '等待重新提交' : '生成未完成')
+                            : '正在生成片段'}
+                        </span>
                       </div>
                     )}
                   </div>
                 )}
-                <div className="single-result-status">
-                  <div className="single-result-meta">
-                    <span>{activeTaskOption.label}</span>
-                    <span>{modelDisplayName(activeTaskType, activeProject ? activeProject.jimengModel : jimengModel)}</span>
-                    {(activeProject?.resolution || resolution) ? (
-                      <span>{activeProject?.resolution || resolution}</span>
+                <aside className="single-result-status" aria-label="任务信息">
+                  <div className="single-result-state">
+                    {runStatus !== 'completed' ? (
+                      <div className="single-result-progress">
+                        <div className={`progress-track ${isGenerating ? 'is-active' : ''} ${runStatus === 'failed' ? 'is-failed' : ''}`}>
+                          <span style={{ width: `${liveProgress}%` }} />
+                        </div>
+                        <strong>{Math.floor(liveProgress)}%</strong>
+                      </div>
                     ) : null}
+                    <p className="single-stage-copy">{apiStatus}</p>
+                    {runStatus === 'queued' && activeRunId ? (
+                      <button className="single-cancel-button" onClick={cancelQueuedRun} type="button">
+                        <X size={15} />
+                        取消生成
+                      </button>
+                    ) : null}
+                    <div className="result-queue-stack">
+                      <LiveQueueStatus queue={queueInfo} />
+                      <LiveQueueStatus queue={officialQueueInfo} />
+                      <LiveQueueStatus queue={upstreamOfficialQueueInfo} />
+                    </div>
+                    {runStatus === 'failed' && activeFailureReason ? (
+                      <div className="scene-failure-notice" role="alert">
+                        <AlertTriangle size={15} />
+                        <div>
+                          <strong>失败原因</strong>
+                          <span>{formatGenerationError(activeFailureReason, Boolean(activeProject?.creditRefundedAt))}</span>
+                        </div>
+                      </div>
+                    ) : null}
+                    {activeProject?.creditRefundedAt && Number(activeProject.creditRefund) > 0 ? (
+                      <div className="scene-refund-notice" role="status">
+                        <BadgeCheck size={15} />
+                        <span>已自动退回 <strong>{formatNumber(activeProject.creditRefund)} 积分</strong></span>
+                      </div>
+                    ) : null}
+                    {autoRetry?.canStart || autoRetry?.enabled ? (
+                      <button
+                        aria-busy={retryChangingRunId === activeRunId}
+                        className="single-result-action"
+                        disabled={Boolean(retryChangingRunId)}
+                        onClick={() => setActiveAutoRetry(!autoRetry.enabled)}
+                        type="button"
+                      >
+                        {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} />
+                          : autoRetry.enabled ? <X size={16} /> : <RotateCcw size={16} />}
+                        {autoRetry.enabled ? '停止自动重试' : '自动重试'}
+                      </button>
+                    ) : null}
+                    {autoRetry?.attempts > 0 ? (
+                      <p className="single-stage-copy">已重试 {autoRetry.attempts} 次</p>
+                    ) : null}
+                    {autoRetryError ? (
+                      <p className="single-result-retry-error" role="alert">{formatUserError(autoRetryError)}</p>
+                    ) : null}
+                  </div>
+                  <dl className="single-result-params">
+                    <div>
+                      <dt>类型</dt>
+                      <dd>{activeTaskOption.label}</dd>
+                    </div>
+                    <div>
+                      <dt>模型</dt>
+                      <dd>{modelDisplayName(activeTaskType, activeProject ? activeProject.jimengModel : jimengModel)}</dd>
+                    </div>
                     {(activeProject ? activeProject.ratio : (showRatioControl ? ratio : '')) ? (
-                      <span>{activeProject ? activeProject.ratio : ratio}</span>
+                      <div>
+                        <dt>画幅</dt>
+                        <dd>{activeProject ? activeProject.ratio : ratio}</dd>
+                      </div>
+                    ) : null}
+                    {(activeProject?.resolution || resolution) ? (
+                      <div>
+                        <dt>分辨率</dt>
+                        <dd>{activeProject?.resolution || resolution}</dd>
+                      </div>
                     ) : null}
                     {activeMediaKind === 'video' ? (
-                      <span>{formatProjectDuration(activeProject?.duration || duration)}</span>
-                    ) : (
-                      <span>{Number(activeProject?.generateNum || (isImageGen ? generateNum : 1))} 张</span>
-                    )}
-                    <span>{progress}%</span>
-                  </div>
-                  <div className={`progress-track ${isGenerating ? 'is-active' : ''}`}>
-                    <span style={{ width: `${progress}%` }} />
-                  </div>
-                  <p className="single-stage-copy">{apiStatus}</p>
-                  {runStatus === 'queued' && activeRunId ? (
-                    <button className="single-cancel-button" onClick={cancelQueuedRun} type="button">
-                      <X size={15} />
-                      取消生成
-                    </button>
-                  ) : null}
-                  <div className="result-queue-stack">
-                    <LiveQueueStatus queue={queueInfo} />
-                    <LiveQueueStatus queue={officialQueueInfo} />
-                    <LiveQueueStatus queue={upstreamOfficialQueueInfo} />
-                  </div>
-                  {runStatus === 'failed' && activeFailureReason ? (
-                    <div className="scene-failure-notice" role="alert">
-                      <AlertTriangle size={15} />
                       <div>
-                        <strong>失败原因</strong>
-                        <span>{formatGenerationError(activeFailureReason, Boolean(activeProject?.creditRefundedAt))}</span>
+                        <dt>时长</dt>
+                        <dd>{formatProjectDuration(activeProject?.duration || duration)}</dd>
                       </div>
+                    ) : (
+                      <div>
+                        <dt>数量</dt>
+                        <dd>{Number(activeProject?.generateNum || (isImageGen ? generateNum : 1))} 张</dd>
+                      </div>
+                    )}
+                  </dl>
+                  {activeMediaKind === 'video' && finalVideoUrl ? (
+                    <div className="single-result-actions">
+                      <button
+                        aria-busy={downloadingVideo}
+                        className="single-result-action"
+                        disabled={downloadingVideo}
+                        onClick={() => downloadActiveResult()}
+                        type="button"
+                      >
+                        {downloadingVideo ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
+                        {downloadingVideo ? '下载中…' : '下载 MP4'}
+                      </button>
+                      <RunFollowUps
+                        key={activeRunId}
+                        availability={modelSettings.availability}
+                        onCreated={handleFollowUpCreated}
+                        pricing={billing?.pricing}
+                        run={activeProject}
+                        token={auth?.token}
+                      />
                     </div>
                   ) : null}
-                  {activeProject?.creditRefundedAt && Number(activeProject.creditRefund) > 0 ? (
-                    <div className="scene-refund-notice" role="status">
-                      <BadgeCheck size={15} />
-                      <span>已自动退回 <strong>{formatNumber(activeProject.creditRefund)} 积分</strong></span>
-                    </div>
+                  {resultDownloadError?.runId === activeRunId ? (
+                    <p className="single-result-download-error" role="alert">{resultDownloadError.message}</p>
                   ) : null}
-                </div>
+                </aside>
               </div>
             </section>
           ) : null}
 
+          {showSampleVideos ? <SampleVideos disabled={runLocked} onUse={applySampleVideo} /> : null}
+
           <WorkspaceHistory
+            onTotalChanged={setHistoryTotal}
             projects={singleProjects}
             loading={historyLoading}
             error={historyError}
@@ -2653,10 +2261,16 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
             restoringProjectId={restoringProjectId}
             deleteProject={deleteProject}
             deletingProjectId={deletingProjectId}
+            onRunsDeleted={removeProjectsFromHistory}
             confirmDeleteId={confirmDeleteId}
             requestDeleteConfirmation={requestDeleteConfirmation}
             onOpenConversation={openConversationFromHistory}
             pageSize={HISTORY_PAGE_SIZE}
+            folders={outputFolders}
+            onUseFolder={(key) => {
+              outputFolders.select(key);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
           />
         </main>
       </div>
@@ -2669,7 +2283,15 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
         onClick={() => updateAgentOpen(false)}
       />
       {agentMounted ? (
-        <Suspense fallback={<aside className={`studio-agent-panel ${agentOpen ? 'open' : ''}`} aria-busy="true" />}>
+        <Suspense
+          fallback={(
+            <aside className={`studio-agent-panel is-loading ${agentOpen ? 'open' : ''}`} aria-busy="true" aria-label="AI 导演加载中">
+              <div className="agent-panel-skeleton" aria-hidden="true">
+                <span /><span /><span /><span />
+              </div>
+            </aside>
+          )}
+        >
           <StudioAgentSidebar
             auth={auth}
             open={agentOpen}
@@ -2680,6 +2302,8 @@ function Workspace({ auth, onShowIntro, onShowAdmin, onShowCredits, onShowProfil
             requestedConversation={agentConversationRequest}
             pendingAssets={agentAssetQueue}
             onPendingAssetsTaken={() => setAgentAssetQueue([])}
+            pendingInspiration={agentInspiration}
+            onPendingInspirationTaken={clearAgentInspiration}
             onOpenShot={openShotFromAgent}
             onCreditsChanged={() => refreshBilling().catch(() => {})}
           />

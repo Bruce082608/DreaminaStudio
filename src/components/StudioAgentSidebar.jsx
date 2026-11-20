@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useChat } from '@ai-sdk/react';
 import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
@@ -26,18 +26,23 @@ import {
   Trash2,
   WandSparkles,
 } from 'lucide-react';
-import { API_BASE_URL, apiRequest, apiRequestPolicies } from '../utils/api';
+import { API_BASE_URL, apiRequest } from '../utils/api';
+import useUploads from '../hooks/useUploads';
+import { createUploadKey } from '../utils/uploads';
 import StudioAgentActionCard from './StudioAgentActionCard';
 import { ReferenceTile } from './StudioAgentMedia';
-import { isAssetDrag, readDraggedAsset } from '../utils/assetLibrary';
+import { assetCategory, isAssetDrag, readDraggedAsset } from '../utils/assetLibrary';
 import { dockedSidebarWidth } from '../utils/panelWidth';
-import { ATTACHMENT_ACCEPT, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
+import { ATTACHMENT_ACCEPT, MAX_DIRECTOR_ATTACHMENTS as MAX_ATTACHMENTS, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
 import { REASONING_LEVELS, normalizeReasoning, composerContext, contextTitle, formatContextTokens } from '../utils/studioContext';
 import '../styles/studio-agent.css';
 import '../styles/studio-agent-actions.css';
 
 const MAX_MESSAGE_CHARS = 4000;
-const MAX_ATTACHMENTS = 9;
+// The stored values stay low / high / max; people pick by what each costs them.
+const REASONING_LABELS = { low: '快速', high: '标准', max: '深入' };
+// Below this share of the context window the usage numbers are not shown.
+const CONTEXT_QUIET_BELOW = 70;
 const ACTION_TOOLS = new Set(['propose_production_plan', 'propose_cancel_runs', 'propose_delete_runs']);
 const CONVERSATION_STORAGE_KEY = 'dreamina_studio_agent_conversation';
 const WIDTH_STORAGE_KEY = 'dreamina_studio_agent_width';
@@ -367,7 +372,7 @@ const MARKDOWN_COMPONENTS = {
 const REMARK_PLUGINS = [remarkGfm];
 const DISALLOWED_ELEMENTS = ['img'];
 
-function AssistantMarkdown({ text }) {
+const AssistantMarkdown = memo(function AssistantMarkdown({ text }) {
   return (
     <div className="agent-markdown">
       <ReactMarkdown
@@ -379,7 +384,7 @@ function AssistantMarkdown({ text }) {
       </ReactMarkdown>
     </div>
   );
-}
+});
 
 function RunCards({ runs, onOpenRun }) {
   if (!runs?.length) return null;
@@ -434,7 +439,7 @@ function ToolStep({ part, onOpenRun }) {
           {number ? `重新提交镜头 ${number}` : label}
           {!failed && output?.attempt ? `（第 ${output.attempt} 次）` : null}
           {failed ? <small>{errorText}</small> : null}
-          {!failed && part.input?.reason ? <small>{part.input.reason}</small> : null}
+          {!failed && output?.message ? <small>{output.message}</small> : null}
         </span>
       </div>
     );
@@ -516,7 +521,7 @@ function UserMessage({ message }) {
   );
 }
 
-function MessageItem({ message, onOpenRun }) {
+const MessageItem = memo(function MessageItem({ message, onOpenRun }) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role !== 'assistant') return null;
 
@@ -533,13 +538,19 @@ function MessageItem({ message, onOpenRun }) {
       })}
     </div>
   );
-}
+});
 
 let attachmentSequence = 0;
 
 /** Ready attachments for library images not already attached, within the per-message cap. */
 function libraryAttachments(assets, current) {
-  const fresh = (assets || []).filter((asset) => asset?.id && !current.some((item) => item.id === asset.id));
+  const knownIds = new Set(current.map(({ id }) => id));
+  const fresh = [];
+  for (const asset of assets || []) {
+    if (!asset?.id || knownIds.has(asset.id)) continue;
+    knownIds.add(asset.id);
+    fresh.push(asset);
+  }
   const room = Math.max(MAX_ATTACHMENTS - current.length, 0);
   const accepted = fresh.slice(0, room).map((asset) => ({
     localId: `lib-${asset.id}`,
@@ -560,19 +571,36 @@ function ChatPane({
   initialUpdatedAt,
   initialReasoningEffort,
   initialContextUsage,
+  initialBefore,
+  initialVersion,
   token,
   canFillPrompt,
   onFillPrompt,
   onOpenRun,
   onOpenShot,
   onCreditsChanged,
-  onFinished,
   pendingAssets,
   onPendingAssetsTaken,
+  initialInspiration,
 }) {
   const [input, setInput] = useState('');
+  const [inspiration, setInspiration] = useState(initialInspiration);
+  const [before, setBefore] = useState(initialBefore ?? null);
+  const [historyVersion, setHistoryVersion] = useState(initialVersion ?? initialUpdatedAt);
+  const [olderView, setOlderView] = useState(false);
+  const [pageLoading, setPageLoading] = useState(false);
+  const [pageError, setPageError] = useState('');
+  const olderViewRef = useRef(false);
+  const pageRequestRef = useRef(null);
+  const pageLoadingRef = useRef(false);
+  const activityRequest = useRef(null);
+  useEffect(() => () => pageRequestRef.current?.abort(), []);
+  useEffect(() => () => activityRequest.current?.abort(), []);
+  const uploads = useUploads(token);
+  const attachmentSelection = useRef(0);
+  useEffect(() => () => { attachmentSelection.current += 1; }, []);
   const [reasoningEffort, setReasoningEffort] = useState(() => normalizeReasoning(initialReasoningEffort));
-  const [attachments, setAttachments] = useState([]);
+  const [attachments, setAttachments] = useState(() => libraryAttachments(initialInspiration?.assets, []).accepted);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
@@ -601,6 +629,8 @@ function ChatPane({
   const serverStampRef = useRef(initialUpdatedAt ?? null);
   const busyRef = useRef(false);
   const [activity, setActivity] = useState(null);
+  const [stoppingRetries, setStoppingRetries] = useState(false);
+  const [retryStopResult, setRetryStopResult] = useState(null);
   const contextUsage = activity?.contextUsage || initialContextUsage;
   const checkActivityRef = useRef(() => {});
 
@@ -608,8 +638,8 @@ function ChatPane({
     id: conversationId,
     messages: initialMessages,
     transport,
+    experimental_throttle: 60,
     onFinish: () => {
-      onFinished?.();
       // Our own reply is already on screen; only adopt the server's new stamp.
       checkActivityRef.current({ adopt: true });
     },
@@ -621,22 +651,34 @@ function ChatPane({
   }, [busy]);
 
   const checkActivity = useCallback(async ({ adopt = false } = {}) => {
+    if (activityRequest.current && !adopt) return;
+    activityRequest.current?.abort();
+    const controller = new AbortController();
+    activityRequest.current = controller;
     const path = `/studio-agent/conversations/${encodeURIComponent(conversationId)}`;
     try {
-      const latest = await apiRequest(`${path}/activity`, { authToken: token });
+      const latest = await apiRequest(`${path}/activity`, { authToken: token, signal: controller.signal });
+      if (controller.signal.aborted) return;
       setActivity(latest);
       if (!latest.exists || latest.updatedAt === serverStampRef.current) return;
       if (adopt) {
         serverStampRef.current = latest.updatedAt;
+        setHistoryVersion(latest.updatedAt);
+        if (Number.isFinite(latest.uiMessageCount)) setBefore(Math.max(0, latest.uiMessageCount - 50) || null);
+        setMessages((current) => current.length > 50 ? current.slice(-50) : current);
         return;
       }
-      if (busyRef.current || latest.directorWorking) return;
-      const data = await apiRequest(path, { authToken: token });
-      if (busyRef.current) return;
+      if (busyRef.current || latest.directorWorking || olderViewRef.current || pageLoadingRef.current) return;
+      const data = await apiRequest(path + '?limit=50', { authToken: token, signal: controller.signal });
+      if (busyRef.current || olderViewRef.current || pageLoadingRef.current || controller.signal.aborted) return;
       serverStampRef.current = data.updatedAt;
+      setBefore(data.before ?? null);
+      setHistoryVersion(data.version ?? data.updatedAt);
       setMessages(data.messages || []);
     } catch {
       // Keep what is on screen; the next check tries again.
+    } finally {
+      if (activityRequest.current === controller) activityRequest.current = null;
     }
   }, [conversationId, token, setMessages]);
   useEffect(() => {
@@ -652,16 +694,36 @@ function ChatPane({
   const following = Boolean(activity?.following || activity?.directorWorking);
   useEffect(() => {
     if (!following) return undefined;
-    const timer = window.setInterval(() => checkActivity(), ACTIVITY_POLL_MS);
+    const timer = window.setInterval(() => { if (!document.hidden) checkActivity(); }, ACTIVITY_POLL_MS);
     return () => window.clearInterval(timer);
   }, [following, checkActivity]);
   const directorWorking = Boolean(activity?.directorWorking) && !busy;
+
+  async function stopConversationRetries() {
+    setStoppingRetries(true);
+    setRetryStopResult(null);
+    try {
+      const result = await apiRequest(`/studio-agent/conversations/${encodeURIComponent(conversationId)}/stop-retries`, {
+        method: 'POST',
+        authToken: token,
+      });
+      setRetryStopResult({ message: result.message });
+      checkActivity();
+    } catch (requestError) {
+      setRetryStopResult({ message: formatUserError(requestError.message), error: true });
+    } finally {
+      setStoppingRetries(false);
+    }
+  }
 
   const promptFill = useMemo(
     () => ({ canFill: canFillPrompt, onFill: onFillPrompt }),
     [canFillPrompt, onFillPrompt],
   );
-  const onPlanChanged = useCallback(() => checkActivity({ adopt: true }), [checkActivity]);
+  const onPlanChanged = useCallback(() => {
+    setRetryStopResult(null);
+    checkActivity({ adopt: true });
+  }, [checkActivity]);
   const actionCards = useMemo(
     () => ({ token, canOpenShot: canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged }),
     [token, canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged],
@@ -669,20 +731,45 @@ function ChatPane({
   const lastMessage = messages.at(-1);
   const waitingForFirstToken = status === 'submitted' || (status === 'streaming' && lastMessage?.role !== 'assistant');
 
+  async function changeMessagePage(older) {
+    if (busy || directorWorking || pageLoading) return;
+    pageRequestRef.current?.abort();
+    const controller = new AbortController();
+    pageRequestRef.current = controller;
+    activityRequest.current?.abort();
+    pageLoadingRef.current = true;
+    setPageLoading(true); setPageError('');
+    try {
+      const params = new URLSearchParams({ limit: '50' });
+      if (older) { params.set('before', String(before)); params.set('version', String(historyVersion)); }
+      const data = await apiRequest('/studio-agent/conversations/' + encodeURIComponent(conversationId) + '?' + params, { authToken: token, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      olderViewRef.current = older; setOlderView(older);
+      stickToBottomRef.current = !older;
+      setMessages(data.messages || []); setBefore(data.before ?? null); setHistoryVersion(data.version ?? data.updatedAt);
+      if (!older) serverStampRef.current = data.updatedAt;
+      requestAnimationFrame(() => { if (listRef.current) listRef.current.scrollTop = older ? 0 : listRef.current.scrollHeight; });
+    } catch (error) { if (!controller.signal.aborted) setPageError(error.message); }
+    finally { if (pageRequestRef.current === controller) { pageLoadingRef.current = false; if (!controller.signal.aborted) setPageLoading(false); } }
+  }
+
   useEffect(() => {
     const list = listRef.current;
-    if (list && stickToBottomRef.current) list.scrollTop = list.scrollHeight;
+    const frame = requestAnimationFrame(() => { if (list && stickToBottomRef.current) list.scrollTop = list.scrollHeight; });
+    return () => cancelAnimationFrame(frame);
   }, [messages, status]);
 
   // Action cards grow after they load their live state; stay pinned to the newest content.
   useEffect(() => {
     const list = listRef.current;
     if (!list || typeof MutationObserver === 'undefined') return undefined;
+    let frame = null;
     const observer = new MutationObserver(() => {
-      if (stickToBottomRef.current) list.scrollTop = list.scrollHeight;
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => { frame = null; if (stickToBottomRef.current) list.scrollTop = list.scrollHeight; });
     });
     observer.observe(list, { childList: true, subtree: true, characterData: true });
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); if (frame !== null) cancelAnimationFrame(frame); };
   }, []);
 
   function handleScroll() {
@@ -696,6 +783,7 @@ function ChatPane({
   }
 
   function removeAttachment(localId) {
+    uploads.cancel(attachmentsRef.current.find((item) => item.localId === localId)?.uploadKey);
     setAttachments((current) => {
       const removed = current.find((item) => item.localId === localId);
       if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
@@ -704,14 +792,10 @@ function ChatPane({
   }
 
   async function uploadAttachment(item) {
-    const formData = new FormData();
-    formData.append('image', item.file, item.name);
     try {
-      const uploaded = await apiRequest('/agent/uploads', {
-        method: 'POST',
-        authToken: token,
-        body: formData,
-        requestPolicy: { ...apiRequestPolicies.uploadAgentReference, requestLabel: `上传「${item.name}」` },
+      const uploaded = await uploads.upload({
+        file: item.file, kind: item.mediaType, key: item.uploadKey,
+        onStatus: (status) => updateAttachment(item.localId, { status, error: '' }),
       });
       updateAttachment(item.localId, { status: 'ready', id: uploaded.id, mediaType: uploaded.mediaType || item.mediaType });
     } catch (uploadError) {
@@ -719,7 +803,7 @@ function ChatPane({
     }
   }
 
-  function addFiles(fileList) {
+  async function addFiles(fileList) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     setAttachError('');
@@ -728,27 +812,40 @@ function ChatPane({
       setAttachError(`每条消息最多附带 ${MAX_ATTACHMENTS} 个素材`);
       return;
     }
-    const accepted = [];
+    const validated = [];
+    const selection = attachmentSelection.current;
     for (const file of files.slice(0, room)) {
       const mediaType = mediaKindOfFile(file);
       if (!mediaType) {
         setAttachError(`「${file.name}」不是支持的图片、视频或音频格式`);
         continue;
       }
+      try {
+        const error = await uploads.validate(file, mediaType);
+        if (error) { setAttachError(error); continue; }
+      } catch (error) { setAttachError(error.message); continue; }
+      if (selection !== attachmentSelection.current) return;
+      validated.push({ file, mediaType });
+    }
+    if (selection !== attachmentSelection.current) return;
+    const remaining = Math.max(0, MAX_ATTACHMENTS - attachmentsRef.current.length);
+    const accepted = validated.slice(0, remaining).map(({ file, mediaType }) => {
       attachmentSequence += 1;
-      accepted.push({
+      return {
         localId: `att-${attachmentSequence}`,
         file,
         name: file.name,
         mediaType,
         previewUrl: mediaType === 'image' ? URL.createObjectURL(file) : '',
-        status: 'uploading',
+        status: 'queued',
+        uploadKey: createUploadKey(),
         id: '',
         error: '',
-      });
-    }
+      };
+    });
     if (files.length > room) setAttachError(`每条消息最多附带 ${MAX_ATTACHMENTS} 个素材，多出的已忽略`);
     if (!accepted.length) return;
+    attachmentsRef.current = [...attachmentsRef.current, ...accepted];
     setAttachments((current) => [...current, ...accepted]);
     accepted.forEach(uploadAttachment);
   }
@@ -767,6 +864,9 @@ function ChatPane({
     onPendingAssetsTaken?.();
     textareaRef.current?.focus();
   }, [pendingAssets, onPendingAssetsTaken]);
+  useEffect(() => {
+    if (initialInspiration) textareaRef.current?.focus();
+  }, [initialInspiration]);
 
   function addLibraryAsset(asset) {
     const current = attachmentsRef.current;
@@ -777,12 +877,27 @@ function ChatPane({
     setAttachments((items) => [...items, ...accepted]);
   }
 
-  const uploading = attachments.some((item) => item.status === 'uploading');
+  const uploading = attachments.some((item) => ['queued', 'uploading'].includes(item.status));
   const readyAttachments = attachments.filter((item) => item.status === 'ready');
+  const briefImages = inspiration?.assets.filter((asset) => readyAttachments.some(({ id }) => id === asset.id)) || [];
+  const characterImages = briefImages.filter((asset) => assetCategory(asset) === 'character');
+  const sceneImages = briefImages.filter((asset) => assetCategory(asset) === 'scene');
+  const roleAssignments = characterImages.filter((asset) => asset.role?.trim()).map((asset) => `- ${asset.role.trim()}：素材 ID ${asset.id}`);
+  const inspirationText = [
+    inspiration?.brief,
+    characterImages.length > 0 && '请使用附带的角色参考图保持角色形象一致。',
+    roleAssignments.length > 0 && `参考图对应角色\n${roleAssignments.join('\n')}`,
+    sceneImages.length > 0 && `场景参考图\n${sceneImages.map((asset) => `- ${asset.name.slice(0, 40)}：素材 ID ${asset.id}`).join('\n')}\n请参考这些图的环境与布景。`,
+  ].filter(Boolean).join('\n\n');
 
   function submit(text) {
-    const trimmed = text.trim();
-    if (busy || uploading || directorWorking || trimmed.length > MAX_MESSAGE_CHARS) return;
+    const trimmed = [inspirationText, text.trim()].filter(Boolean).join('\n\n');
+    if (olderView || pageLoading) { setPageError('请先返回最新消息后继续对话'); return; }
+    if (busy || uploading || trimmed.length > MAX_MESSAGE_CHARS) return;
+    if (attachments.some((item) => item.status === 'error')) {
+      setAttachError('请先重试或移除上传失败的素材，再发送消息。');
+      return;
+    }
     if (!trimmed && !readyAttachments.length) return;
     clearError();
     stickToBottomRef.current = true;
@@ -799,7 +914,11 @@ function ChatPane({
       sendMessage({ text: trimmed }, { body: { reasoningEffort } });
     }
     setInput('');
-    setAttachments((current) => current.filter((item) => item.status !== 'ready'));
+    setInspiration(null);
+    setAttachments((current) => {
+      current.filter((item) => item.status === 'ready').forEach((item) => item.previewUrl && URL.revokeObjectURL(item.previewUrl));
+      return current.filter((item) => item.status !== 'ready');
+    });
     setAttachError('');
   }
 
@@ -830,20 +949,27 @@ function ChatPane({
     }
   }
 
-  const overLimit = input.length > MAX_MESSAGE_CHARS;
-  const composerStatus = input.length > MAX_MESSAGE_CHARS * 0.8
-    ? `${input.length} / ${MAX_MESSAGE_CHARS}`
-    : uploading ? '素材上传中…' : directorWorking ? 'AI 导演处理完后就可以发送' : '';
-  const context = composerContext(contextUsage, input);
+  const draftText = [inspirationText, input].filter(Boolean).join('\n\n');
+  const overLimit = draftText.length > MAX_MESSAGE_CHARS;
+  const composerStatus = draftText.length > MAX_MESSAGE_CHARS * 0.8
+    ? `${draftText.length} / ${MAX_MESSAGE_CHARS}`
+    : uploading ? '素材上传中…' : directorWorking ? '跟进中，可发送「停止重试」' : '';
+  const context = composerContext(contextUsage, draftText);
 
   return (
     <>
       <div className="agent-message-list" ref={listRef} onScroll={handleScroll}>
+        {(before !== null || olderView) ? <div className="agent-history-paging">
+          {before !== null ? <button type="button" disabled={pageLoading || busy || directorWorking} onClick={() => changeMessagePage(true)}>查看更早消息</button> : null}
+          {olderView ? <button type="button" disabled={pageLoading} onClick={() => changeMessagePage(false)}>返回最新消息</button> : null}
+          <small>{pageLoading ? '正在加载…' : olderView ? '正在查看历史，返回最新消息后可继续对话' : '完整历史保存在服务端'}</small>
+        </div> : null}
+        {pageError ? <p role="alert" className="agent-error">{pageError} <button type="button" onClick={() => changeMessagePage(false)}>读取最新消息</button></p> : null}
         {messages.length === 0 ? (
           <div className="agent-welcome">
             <span className="agent-welcome-icon"><Bot size={22} /></span>
             <strong>你好，我是 AI 导演</strong>
-            <p>告诉我你想拍什么，我会拆好分镜、写好提示词、算好积分，出一份制作方案。你确认后我直接帮你生成，失败的镜头我会调整后自动重试，全部完成后在这里交付，结果也会出现在左侧历史记录里。也可以上传参考图、视频或音频。</p>
+            <p>告诉我你想拍什么，我会拆好分镜、写好提示词、算好积分，出一份制作方案。你确认后我直接帮你生成，失败的镜头可以按原提示词自动重试，全部完成后在这里交付。也可以上传参考图、视频或音频。</p>
             <div className="agent-suggestions">
               {SUGGESTIONS.map((suggestion) => (
                 <button key={suggestion} type="button" onClick={() => submit(suggestion)}>{suggestion}</button>
@@ -853,7 +979,7 @@ function ChatPane({
         ) : null}
         <PromptFillContext.Provider value={promptFill}>
           <ActionCardContext.Provider value={actionCards}>
-            {messages.map((message) => (
+            {messages.slice(-60).map((message) => (
               <MessageItem key={message.id} message={message} onOpenRun={onOpenRun} />
             ))}
           </ActionCardContext.Provider>
@@ -877,6 +1003,19 @@ function ChatPane({
         ) : null}
       </div>
 
+      {(activity?.following || stoppingRetries || retryStopResult) ? (
+        <div className="agent-follow-state agent-conversation-retries">
+          {retryStopResult ? (
+            <span role={retryStopResult.error ? 'alert' : 'status'}>{retryStopResult.message}</span>
+          ) : null}
+          {(activity?.following || stoppingRetries) ? (
+            <button type="button" disabled={stoppingRetries} onClick={stopConversationRetries}>
+              {stoppingRetries ? '正在停止重试…' : '停止本对话重试'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       <form
         className={`agent-composer ${dragging ? 'dragging' : ''}`}
         onSubmit={(event) => {
@@ -895,6 +1034,14 @@ function ChatPane({
         onDrop={handleDrop}
       >
         <ComposerResizeHandle textareaRef={textareaRef} height={composerHeight} onChange={setComposerHeight} />
+        {inspiration ? (
+          <div className="agent-inspiration-brief">
+            <details><summary>已带入灵感简报</summary><p>{inspirationText}</p></details>
+            <button type="button" className="agent-icon-button" aria-label="移除灵感简报" onClick={() => setInspiration(null)}>
+              <Trash2 size={14} />
+            </button>
+          </div>
+        ) : null}
         {attachments.length ? (
           <div className="agent-composer-attachments">
             {attachments.map((item) => (
@@ -903,6 +1050,7 @@ function ChatPane({
                 reference={item}
                 token={token}
                 onRemove={() => removeAttachment(item.localId)}
+                onRetry={item.status === 'error' ? () => uploadAttachment(item) : undefined}
               />
             ))}
           </div>
@@ -954,13 +1102,15 @@ function ChatPane({
                 setReasoningEffort(level);
               }}
             >
-              {REASONING_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
+              {REASONING_LEVELS.map((level) => <option key={level} value={level}>{REASONING_LABELS[level] || level}</option>)}
             </select>
           </label>
           <div
+            // Plenty of room left: only the thin bar shows, the numbers stay in the tooltip.
             className={context?.omittedTurns > 0
               ? 'agent-context-usage trimmed'
-              : context?.percent >= 90 ? 'agent-context-usage near-limit' : 'agent-context-usage'}
+              : context?.percent >= 90 ? 'agent-context-usage near-limit'
+                : context && context.percent < CONTEXT_QUIET_BELOW ? 'agent-context-usage is-quiet' : 'agent-context-usage'}
             title={contextTitle(context)}
             aria-label={context
               ? `上下文占用约 ${Math.round(context.used).toLocaleString()} / ${context.max.toLocaleString()} tokens`
@@ -993,7 +1143,7 @@ function ChatPane({
               type="submit"
               title="发送"
               aria-label="发送"
-              disabled={(!input.trim() && !readyAttachments.length) || overLimit || uploading || directorWorking}
+              disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || uploading}
             >
               <ArrowUp size={16} />
             </button>
@@ -1043,6 +1193,8 @@ export default function StudioAgentSidebar({
   requestedConversation,
   pendingAssets,
   onPendingAssetsTaken,
+  pendingInspiration,
+  onPendingInspirationTaken,
 }) {
   const tokenRef = useRef(auth?.token);
   useEffect(() => {
@@ -1055,23 +1207,34 @@ export default function StudioAgentSidebar({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const initializedRef = useRef(false);
+  const selectionVersion = useRef(0);
+  const lastInspiration = useRef(null);
   const panelRef = useRef(null);
   const panelWidth = usePanelWidth(panelRef);
 
-  const startNewConversation = useCallback(() => {
+  const startNewConversation = useCallback((initialInspiration = null) => {
+    selectionVersion.current += 1;
     const id = newConversationId();
     writeStored(CONVERSATION_STORAGE_KEY, id);
-    setConversation({ id, messages: [] });
+    setConversation({ id, messages: [], initialInspiration });
     setView('chat');
   }, []);
 
   const loadConversation = useCallback(async (id) => {
-    const data = await apiRequest(`/studio-agent/conversations/${encodeURIComponent(id)}`, {
-      authToken: tokenRef.current,
-    });
+    const version = ++selectionVersion.current;
+    let data;
+    try {
+      data = await apiRequest(`/studio-agent/conversations/${encodeURIComponent(id)}?limit=50`, {
+        authToken: tokenRef.current,
+      });
+    } catch (error) {
+      if (version === selectionVersion.current) throw error;
+      return;
+    }
+    if (version !== selectionVersion.current) return;
     writeStored(CONVERSATION_STORAGE_KEY, id);
     setConversation({ id: data.id, messages: data.messages || [], updatedAt: data.updatedAt,
-      reasoningEffort: data.reasoningEffort, contextUsage: data.contextUsage });
+      reasoningEffort: data.reasoningEffort, contextUsage: data.contextUsage, before: data.before, version: data.version });
     setView('chat');
   }, []);
 
@@ -1096,8 +1259,10 @@ export default function StudioAgentSidebar({
   // first-open effect below, so a first open reads this id from storage.
   useEffect(() => {
     if (!requestedConversation?.id) return;
-    writeStored(CONVERSATION_STORAGE_KEY, requestedConversation.id);
-    if (!initializedRef.current) return;
+    if (!initializedRef.current) {
+      writeStored(CONVERSATION_STORAGE_KEY, requestedConversation.id);
+      return;
+    }
     loadConversation(requestedConversation.id).catch((requestError) => {
       setView('history');
       setHistoryError(requestError.message);
@@ -1105,10 +1270,20 @@ export default function StudioAgentSidebar({
   }, [requestedConversation, loadConversation]);
 
   useEffect(() => {
+    if (!open || !auth?.token || !pendingInspiration || lastInspiration.current === pendingInspiration) return;
+    lastInspiration.current = pendingInspiration;
+    startNewConversation(pendingInspiration);
+    onPendingInspirationTaken?.(pendingInspiration);
+    if (initializedRef.current && unavailable) refreshConversations().catch(() => {});
+  }, [auth?.token, onPendingInspirationTaken, open, pendingInspiration, refreshConversations, startNewConversation, unavailable]);
+
+  useEffect(() => {
     if (!open || initializedRef.current || !auth?.token) return;
     initializedRef.current = true;
     refreshConversations()
       .then(async () => {
+        // An explicit history selection or a handoff supersedes first-open restoration.
+        if (selectionVersion.current) return;
         const storedId = readStored(CONVERSATION_STORAGE_KEY);
         if (!storedId) {
           startNewConversation();
@@ -1122,7 +1297,7 @@ export default function StudioAgentSidebar({
         }
       })
       .catch(() => {
-        startNewConversation();
+        if (!selectionVersion.current) startNewConversation();
       });
   }, [auth?.token, loadConversation, open, refreshConversations, startNewConversation]);
 
@@ -1144,16 +1319,14 @@ export default function StudioAgentSidebar({
   }
 
   async function deleteConversation(id) {
+    const version = selectionVersion.current;
     try {
       await apiRequest(`/studio-agent/conversations/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         authToken: tokenRef.current,
       });
       setConversations((current) => current.filter((item) => item.id !== id));
-      if (conversation?.id === id) {
-        writeStored(CONVERSATION_STORAGE_KEY, null);
-        setConversation({ id: newConversationId(), messages: [] });
-      }
+      if (version === selectionVersion.current && conversation?.id === id) startNewConversation();
     } catch (requestError) {
       setHistoryError(requestError.message);
     }
@@ -1192,7 +1365,7 @@ export default function StudioAgentSidebar({
             className="agent-icon-button"
             title="新对话"
             aria-label="新对话"
-            onClick={startNewConversation}
+            onClick={() => startNewConversation()}
             disabled={Boolean(unavailable)}
           >
             <MessageSquarePlus size={15} />
@@ -1234,15 +1407,17 @@ export default function StudioAgentSidebar({
             initialUpdatedAt={conversation.updatedAt}
             initialReasoningEffort={conversation.reasoningEffort}
             initialContextUsage={conversation.contextUsage}
+            initialBefore={conversation.before}
+            initialVersion={conversation.version}
             token={auth?.token}
             canFillPrompt={canFillPrompt}
             onFillPrompt={onFillPrompt}
             onOpenRun={onOpenRun}
             onOpenShot={onOpenShot}
             onCreditsChanged={onCreditsChanged}
-            onFinished={() => writeStored(CONVERSATION_STORAGE_KEY, conversation.id)}
             pendingAssets={pendingAssets}
             onPendingAssetsTaken={onPendingAssetsTaken}
+            initialInspiration={conversation.initialInspiration}
           />
         </div>
       ) : null}

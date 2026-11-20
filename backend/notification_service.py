@@ -16,6 +16,7 @@ try:
         get_state_store,
     )
     from .event_bus import user_topic
+    from .roles import is_admin_role
     from .runtime_state import event_bus
     from .schemas import NotificationSettings, RechargeRequestRecord
     from .settings_service import load_notification_settings, mask_notification_email, notification_id_for
@@ -27,6 +28,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         get_state_store,
     )
     from event_bus import user_topic
+    from roles import is_admin_role
     from runtime_state import event_bus
     from schemas import NotificationSettings, RechargeRequestRecord
     from settings_service import load_notification_settings, mask_notification_email, notification_id_for
@@ -62,7 +64,7 @@ def create_admin_recharge_notifications(
     store = get_state_store()
     admin_users = [
         user for user in store.list_users(status="active", limit=500)
-        if user.get("role") == "admin"
+        if is_admin_role(user.get("role"))
     ]
     for admin_user in admin_users:
         event_key = f"recharge:{request_record.id}:pending:admin:{admin_user['id']}"
@@ -118,6 +120,10 @@ def create_user_recharge_notification(
     connection: Any,
 ) -> None:
     outcome = "approved" if approved else "rejected"
+    recipient = get_state_store().get_user(user_id=request_record.userId, connection=connection)
+    preferences = (recipient.get("settings") or {}).get("notifications") or {}
+    if preferences.get("recharge") is False:
+        return
     event_key = f"recharge:{request_record.id}:{outcome}:user:{request_record.userId}"
     title = "充值积分已到账" if approved else "充值申请未通过"
     message = (
@@ -320,3 +326,49 @@ async def qq_notification_delivery_worker() -> None:
             logger.exception("QQ notification delivery worker failed")
         await asyncio.sleep(2)
 
+
+
+def notify_admins_provider_alert(event_key: str, title: str, message: str) -> None:
+    """Best-effort urgent alert to administrators about a generation provider."""
+    try:
+        store = get_state_store()
+        created_at = time.time()
+        admin_users = [
+            user for user in store.list_users(status="active", limit=500)
+            if is_admin_role(user.get("role"))
+        ]
+        created_notifications = []
+        with store.transaction() as connection:
+            for admin_user in admin_users:
+                admin_event_key = f"{event_key}:admin:{admin_user['id']}"
+                created_notifications.append(store.create_notification(
+                    {
+                        "id": notification_id_for(admin_event_key),
+                        "eventKey": admin_event_key,
+                        "recipientUserId": admin_user["id"],
+                        "type": "provider_alert",
+                        "severity": "urgent",
+                        "title": title,
+                        "message": message,
+                        "actionPath": "#/admin",
+                        "entityId": event_key,
+                        "createdAt": created_at,
+                    },
+                    connection=connection,
+                ))
+            qq_event_key = f"{event_key}:qq_group"
+            store.enqueue_notification_delivery(
+                {
+                    "id": f"delivery-{hashlib.sha256(qq_event_key.encode('utf-8')).hexdigest()[:24]}",
+                    "eventKey": qq_event_key,
+                    "channel": "qq_group",
+                    "payload": {"content": f"【Dreamina Studio 通道告警】\n{title}\n{message}"},
+                    "createdAt": created_at,
+                    "nextAttemptAt": created_at,
+                },
+                connection=connection,
+            )
+        for created in created_notifications:
+            publish_notification_event(created)
+    except Exception:
+        logger.warning("Failed to create provider alert notification %s", event_key, exc_info=True)

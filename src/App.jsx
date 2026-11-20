@@ -1,29 +1,37 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   ADMIN_ROUTE,
   CREDITS_ROUTE,
   CREATE_ROUTE,
-  HOME_ROUTE,
+  ROOT_ROUTE,
   LOGIN_ROUTE,
   PROFILE_ROUTE,
   REGISTER_ROUTE,
   getPageFromHash,
   goTo,
 } from './config/routes';
-import { apiRequest } from './utils/api';
+import useSessionRefresh from './hooks/useSessionRefresh';
+import RouteErrorBoundary from './components/RouteErrorBoundary';
+import { clearMediaCache } from './utils/assetBlobs';
+import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import './styles/legacy-app.css';
 import './styles/application.css';
-import './styles/workspace.css';
-import './styles/reference-mentions.css';
 
-// Route-level code splitting: the landing page stays eager, the heavier
-// authenticated pages load as separate chunks on demand.
 const AuthPage = lazy(() => import('./pages/AuthPage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
 const CreditsPage = lazy(() => import('./components/CreditsPage'));
 const Workspace = lazy(() => import('./pages/WorkspacePage'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+const GUIDE_USER_KEY = 'dreamina_studio_pending_guide_user';
+
+function readGuideUser() {
+  try {
+    return window.sessionStorage.getItem(GUIDE_USER_KEY);
+  } catch {
+    return null;
+  }
+}
 
 function PageLoader() {
   return (
@@ -45,7 +53,7 @@ function PageLoader() {
 function getInitialPage() {
   const currentHash = typeof window === 'undefined' ? '' : window.location.hash;
   const storedAuth = readStoredAuth();
-  if (!currentHash || currentHash === HOME_ROUTE) {
+  if (!currentHash || currentHash === ROOT_ROUTE) {
     return storedAuth?.user ? 'create' : 'login';
   }
   return getPageFromHash();
@@ -54,6 +62,7 @@ function getInitialPage() {
 export default function App() {
   const [page, setPage] = useState(getInitialPage);
   const [auth, setAuth] = useState(() => readStoredAuth());
+  const [guideUserId, setGuideUserId] = useState(readGuideUser);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -64,7 +73,7 @@ export default function App() {
     };
 
     window.addEventListener('hashchange', handleHashChange);
-    if (!window.location.hash || window.location.hash === HOME_ROUTE) {
+    if (!window.location.hash || window.location.hash === ROOT_ROUTE) {
       const storedAuth = readStoredAuth();
       window.history.replaceState(
         null,
@@ -76,41 +85,28 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  useEffect(() => {
-    let isMounted = true;
-    const storedAuth = readStoredAuth();
-    const authToken = storedAuth?.token;
-    if (!authToken) {
-      clearStoredAuth();
-      return undefined;
-    }
-
-    apiRequest('/auth/refresh', { method: 'POST', authToken })
-      .then((nextAuth) => {
-        if (!isMounted) return;
-        setAuth(nextAuth);
-        writeStoredAuth(nextAuth);
-      })
-      .catch(() => {
-        if (!isMounted) return;
-        setAuth(null);
-        clearStoredAuth();
-        if (getPageFromHash() !== 'home') goTo(LOGIN_ROUTE);
-      });
-
-    return () => {
-      isMounted = false;
-    };
+  const handleSessionRefresh = useCallback((nextAuth) => {
+    setAuth(nextAuth);
+    if (!nextAuth) { clearMediaCache(); goTo(LOGIN_ROUTE); }
   }, []);
+  const sessionRefresh = useSessionRefresh(auth?.token, auth?.user?.id, handleSessionRefresh);
+  useEffect(() => { clearMediaCache(); }, [auth?.user?.id]);
 
-  function showIntroAgain() {
-    goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE);
+  function updateGuideUser(userId) {
+    setGuideUserId(userId);
+    try {
+      if (userId) window.sessionStorage.setItem(GUIDE_USER_KEY, userId);
+      else window.sessionStorage.removeItem(GUIDE_USER_KEY);
+    } catch {
+      // The current visit can still show the guide without storage.
+    }
   }
 
-  function handleAuthSuccess(nextAuth) {
+  function handleAuthSuccess(nextAuth, isNewUser) {
+    if (isNewUser) updateGuideUser(nextAuth.user.id);
     setAuth(nextAuth);
     writeStoredAuth(nextAuth);
-    goTo(nextAuth.user.role === 'admin' ? ADMIN_ROUTE : CREATE_ROUTE);
+    goTo(isAdminRole(nextAuth.user.role) ? ADMIN_ROUTE : CREATE_ROUTE);
   }
 
   function handleAuthUpdated(nextAuth) {
@@ -119,24 +115,14 @@ export default function App() {
   }
 
   function handleLogout() {
+    clearMediaCache();
+    updateGuideUser(null);
     setAuth(null);
     clearStoredAuth();
     goTo(LOGIN_ROUTE);
   }
 
   function renderPage() {
-    if (page === 'login') {
-      return (
-        <AuthPage
-          key="login"
-          mode="login"
-          onAuthSuccess={handleAuthSuccess}
-          onSwitchMode={() => goTo(REGISTER_ROUTE)}
-          onShowHome={showIntroAgain}
-        />
-      );
-    }
-
     if (page === 'register') {
       return (
         <AuthPage
@@ -144,7 +130,6 @@ export default function App() {
           mode="register"
           onAuthSuccess={handleAuthSuccess}
           onSwitchMode={() => goTo(LOGIN_ROUTE)}
-          onShowHome={showIntroAgain}
         />
       );
     }
@@ -157,7 +142,6 @@ export default function App() {
             mode="login"
             onAuthSuccess={handleAuthSuccess}
             onSwitchMode={() => goTo(REGISTER_ROUTE)}
-            onShowHome={showIntroAgain}
           />
         );
       }
@@ -167,7 +151,6 @@ export default function App() {
           auth={auth}
           onShowAdmin={() => goTo(ADMIN_ROUTE)}
           onShowCreate={() => goTo(CREATE_ROUTE)}
-          onShowIntro={showIntroAgain}
           onLogout={handleLogout}
         />
       );
@@ -181,7 +164,6 @@ export default function App() {
             mode="login"
             onAuthSuccess={handleAuthSuccess}
             onSwitchMode={() => goTo(REGISTER_ROUTE)}
-            onShowHome={showIntroAgain}
           />
         );
       }
@@ -201,7 +183,6 @@ export default function App() {
       return (
         <AdminPage
           auth={auth}
-          onShowIntro={showIntroAgain}
           onShowCreate={() => goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE)}
           onLogout={handleLogout}
         />
@@ -216,16 +197,17 @@ export default function App() {
             mode="login"
             onAuthSuccess={handleAuthSuccess}
             onSwitchMode={() => goTo(REGISTER_ROUTE)}
-            onShowHome={showIntroAgain}
           />
         );
       }
 
       return (
         <Workspace
+          key={auth.user.id}
           auth={auth}
           onAuthUpdated={handleAuthUpdated}
-          onShowIntro={showIntroAgain}
+          showWelcomeGuide={guideUserId === auth.user.id}
+          onDismissWelcomeGuide={() => updateGuideUser(null)}
           onShowAdmin={() => goTo(ADMIN_ROUTE)}
           onShowCredits={() => goTo(CREDITS_ROUTE)}
           onShowProfile={() => goTo(PROFILE_ROUTE)}
@@ -236,14 +218,14 @@ export default function App() {
 
     return (
       <AuthPage
-        key="fallback-login"
+        key="login"
         mode="login"
         onAuthSuccess={handleAuthSuccess}
         onSwitchMode={() => goTo(REGISTER_ROUTE)}
-        onShowHome={showIntroAgain}
       />
     );
   }
 
-  return <Suspense fallback={<PageLoader />}>{renderPage()}</Suspense>;
+  return <>{auth?.user && sessionRefresh.warning ? <div className="session-warning" role="status">{sessionRefresh.warning} <button type="button" onClick={sessionRefresh.retry}>重试连接</button></div> : null}
+    <RouteErrorBoundary key={page + ':' + (auth?.user?.id || '')}><Suspense fallback={<PageLoader />}>{renderPage()}</Suspense></RouteErrorBoundary></>;
 }

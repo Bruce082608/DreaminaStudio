@@ -8,19 +8,43 @@ from pydantic import BaseModel, Field, StrictBool
 
 try:
     from .app_config import get_state_store
-    from .dreamina_capabilities import TEXT2IMAGE_RESOLUTIONS, TEXT2VIDEO_MODELS
+    from .dreamina_capabilities import (
+        NOVEL_IMAGE_MODELS,
+        NOVEL_SERVICE_MODELS,
+        NOVEL_VIDEO_MODELS,
+        TEXT2IMAGE_RESOLUTIONS,
+        TEXT2VIDEO_MODELS,
+    )
 except ImportError:  # pragma: no cover - flat layout fallback
     from app_config import get_state_store
-    from dreamina_capabilities import TEXT2IMAGE_RESOLUTIONS, TEXT2VIDEO_MODELS
+    from dreamina_capabilities import (
+        NOVEL_IMAGE_MODELS,
+        NOVEL_SERVICE_MODELS,
+        NOVEL_VIDEO_MODELS,
+        TEXT2IMAGE_RESOLUTIONS,
+        TEXT2VIDEO_MODELS,
+    )
 
 MODEL_AVAILABILITY_KEY = "model-availability-v1"
+# The two jimeng-novel follow-up services (样片转正片 / 视频超分) are listed
+# and unlisted like models, under their pseudo model ids.
 MODEL_IDS = tuple(TEXT2VIDEO_MODELS) + tuple(TEXT2IMAGE_RESOLUTIONS) + (
     "multiframe2video", "image_upscale",
-)
+) + tuple(NOVEL_SERVICE_MODELS)
+
+
+# Everything on the jimeng-novel lane starts unlisted: the prices are
+# provisional and the lane needs an account signed in to jimeng-novel. An
+# administrator lists each model from the pricing panel after reviewing it.
+DEFAULT_UNLISTED_MODELS = frozenset(NOVEL_VIDEO_MODELS + NOVEL_IMAGE_MODELS + NOVEL_SERVICE_MODELS)
+
+
+def _default_enabled() -> Dict[str, bool]:
+    return {model: model not in DEFAULT_UNLISTED_MODELS for model in MODEL_IDS}
 
 
 class ModelAvailability(BaseModel):
-    enabled: Dict[str, StrictBool] = Field(default_factory=lambda: dict.fromkeys(MODEL_IDS, True))
+    enabled: Dict[str, StrictBool] = Field(default_factory=_default_enabled)
     updatedAt: Optional[float] = None
 
 
@@ -30,7 +54,8 @@ class ModelAvailabilityUpdate(BaseModel):
 
 def _parse_availability(stored) -> ModelAvailability:
     settings = ModelAvailability(**(stored or {}))
-    settings.enabled = {model: settings.enabled.get(model, True) for model in MODEL_IDS}
+    defaults = _default_enabled()
+    settings.enabled = {model: settings.enabled.get(model, defaults[model]) for model in MODEL_IDS}
     return settings
 
 

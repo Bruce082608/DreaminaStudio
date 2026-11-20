@@ -51,6 +51,11 @@ test('plan keys are parsed, including retries', () => {
   }
 });
 
+test('server folder covers can render without loading every attempt', () => {
+  const covers = [run('cover-a'), run('cover-b')];
+  assert.deepEqual(coverRuns({ summaryOnly: true, covers, plans: [] }, 1), covers.slice(0, 1));
+});
+
 test('one item per conversation, shots in order, failed retries folded', () => {
   const runs = [
     run('single-1', { hoursAgo: 0.5, idea: '一杯咖啡' }),
@@ -130,4 +135,19 @@ test('folder covers prefer shots that have media', () => {
     run('cat-1', { key: 'studio-plan:act-cat:1' }),
   ], PLANS);
   assert.deepEqual(coverRuns(folder).map((item) => item.id), ['cat-1', 'cat-0']);
+});
+
+test('an output folder item merges pages, counts states and feeds the cover', async () => {
+  const { buildFolderItem, matchesCategory } = await import('./historyGroups.js');
+  const first = buildFolderItem('folder:a', { title: '咖啡广告', total: 3, runs: [run('r1'), run('r2', { status: 'failed', video: false })] });
+  const item = buildFolderItem('folder:a', { title: '咖啡广告', total: 3, runs: [run('r2', { status: 'failed', video: false }), run('r3', { status: 'generating', video: false })] }, first);
+  assert.equal(item.kind, 'folder');
+  assert.deepEqual(item.runs.map((entry) => entry.id), ['r1', 'r2', 'r3']);
+  assert.deepEqual(item.counts, { completed: 1, active: 1, failed: 1 });
+  assert.equal(item.total, 3);
+  assert.equal(coverRuns(item)[0].id, 'r1');
+  assert.equal(matchesCategory(item, 'single'), true);
+  assert.equal(matchesCategory(item, 'director'), false);
+  assert.equal(matchesCategory(item, 'failed'), true);
+  assert.equal(buildFolderItem('folder:unfiled', { title: '未归档', system: true, total: 0, runs: [] }).time, 0);
 });

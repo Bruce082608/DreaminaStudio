@@ -1,0 +1,1356 @@
+"""jimeng-novel (即梦短剧 CLI) provider.
+
+The official ``dreamina`` CLI is no longer iterated; new Jimeng models and
+features (Seedream 5.5, Seedance 2.5 Flash / sample mode, video upscale) only
+ship in ``jimeng-novel``. This module drives that CLI on the same Jimeng
+account pool: every pool account keeps its own ``jimeng-novel`` login inside
+its isolated HOME and owns one canvas ("project") that holds the generation
+nodes.
+
+Flow for one shot (verified against jimeng-novel 1.0.6 on 2026-11-14):
+
+1. ``node create --key ds/<run>/<scene>-a<attempt>`` saves the configuration
+   (uploads local references) without charging anything. The node reference is
+   persisted on the shot *before* anything is submitted.
+2. ``node run --key ...`` submits the generation. A node never has two
+   generations at once: a repeated ``node run`` answers ``PRECONDITION_FAILED``
+   / ``GUARD_REJECTED`` instead of charging twice, so a crash or an uncertain
+   submission is always resolved by querying the same node again.
+3. ``node result --key ... --wait N --out <dir>/`` polls, settles the credits
+   and downloads the media.
+
+All commands print one JSON envelope ``{status, data, error, context}`` on
+stdout (``-j``); ``status`` is ``success`` / ``running`` / ``error`` and the
+exit code is non-zero only for ``error``.
+"""
+import asyncio
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+try:
+    from . import app_config
+    from .app_config import get_state_store
+    from .dreamina_capabilities import (
+        NOVEL_DRAFT_MODEL,
+        NOVEL_PROVIDER,
+        novel_model_key,
+        task_media_kind,
+    )
+    from .jimeng_cli import (
+        JimengCliResult,
+        JimengCliTaskUpdate,
+        build_process_env,
+        media_extensions,
+    )
+    from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
+    from .schemas import NovelImagePart
+    from .state_store import RecordNotFoundError
+except ImportError:  # pragma: no cover - flat layout fallback
+    import app_config
+    from app_config import get_state_store
+    from dreamina_capabilities import (
+        NOVEL_DRAFT_MODEL,
+        NOVEL_PROVIDER,
+        novel_model_key,
+        task_media_kind,
+    )
+    from jimeng_cli import (
+        JimengCliResult,
+        JimengCliTaskUpdate,
+        build_process_env,
+        media_extensions,
+    )
+    from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
+    from schemas import NovelImagePart
+    from state_store import RecordNotFoundError
+
+logger = logging.getLogger("dreamina_backend")
+
+LANE_ACCOUNT_PREFIX = "novel:"
+TASK_REF_PREFIX = "novel:"
+UPSCALE_REF_PREFIX = "novel-upscale:"
+ACCOUNT_PAUSE_SECONDS = 600
+# ``--wait`` per polling command. The CLI answers ``running`` (exit 0) when the
+# wait expires, so a short wait keeps the shot's status fresh for the UI.
+POLL_WAIT_SECONDS = 45
+COMMAND_GRACE_SECONDS = 90
+NODE_CREATE_TIMEOUT_SECONDS = 900
+SHORT_COMMAND_TIMEOUT_SECONDS = 120
+
+NOT_SUBMITTED_STATUSES = {"idle", "ready", "not_submitted"}
+RUNNING_STATUSES = {"submitted", "submitting", "running", "queued", "queueing", "pending", "processing"}
+SUCCESS_STATUSES = {"succeeded", "success", "completed", "done"}
+FAILED_STATUSES = {"failed", "fail", "error", "cancelled", "canceled", "rejected", "expired"}
+
+LOGIN_EXPIRED_MARKERS = ("登录态已失效", "请执行 login", "未登录", "not logged in", "invalid_credentials")
+CREDIT_MARKERS = ("积分不足", "余额不足", "积分余额", "insufficient", "not enough credit", "purchase_credit")
+MEMBERSHIP_MARKERS = ("会员", "权益", "无权限", "没有权限", "permission", "not available for")
+CONTENT_MARKERS = (
+    "审核", "敏感", "违规", "不合规", "不符合", "安全", "版权", "肖像", "真人",
+    "sensitive", "moderation", "policy", "risk", "tns", "ipblock", "violat",
+)
+BUSY_MARKERS = ("并发", "排队", "繁忙", "稍后重试", "稍后再试", "限流", "concurren", "too many", "rate limit", "busy")
+
+_account_pauses: Dict[str, float] = {}
+_lane_state: Dict[str, Any] = {"lastError": None, "lastErrorAt": None}
+_project_locks: Dict[str, asyncio.Lock] = {}
+
+
+# ---------------------------------------------------------------------------
+# CLI discovery and account mapping
+# ---------------------------------------------------------------------------
+
+def resolve_novel_command() -> Optional[List[str]]:
+    """Executable of the official jimeng-novel CLI, or None when not installed."""
+    configured = os.getenv("JIMENG_NOVEL_CLI", "").strip()
+    if configured:
+        candidate = Path(configured).expanduser()
+        return [str(candidate)] if candidate.is_file() else None
+    located = shutil.which("jimeng-novel")
+    return [located] if located else None
+
+
+def novel_cli_available() -> bool:
+    return resolve_novel_command() is not None
+
+
+def lane_account_id(account_id: str) -> str:
+    """Scheduler account id of one pool account on the jimeng-novel lane."""
+    return f"{LANE_ACCOUNT_PREFIX}{account_id}"
+
+
+def pool_account_id(lane_or_pool_id: Optional[str]) -> str:
+    value = (lane_or_pool_id or "").strip()
+    return value[len(LANE_ACCOUNT_PREFIX):] if value.startswith(LANE_ACCOUNT_PREFIX) else value
+
+
+def novel_account_env(home_dir: Path, base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Environment that pins one account's jimeng-novel state to its own HOME.
+
+    Without a desktop keyring (the backend container has none) the CLI keeps
+    its login under ``$XDG_DATA_HOME/dreamina_novel_cli`` and its task records
+    under ``$XDG_CONFIG_HOME``; both are set explicitly so accounts never share
+    a login even when the container defines these variables globally.
+    """
+    home = Path(home_dir)
+    env = dict(base_env or {})
+    env.update(
+        {
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "JIMENG_NOVEL_FORMAT": "json",
+            "JIMENG_NOVEL_DISABLE_TELEMETRY": "1",
+        }
+    )
+    return env
+
+
+def novel_work_directory(home_dir: Path) -> Path:
+    """Working directory for CLI calls; never bound to a canvas (no ``init``)."""
+    directory = Path(home_dir) / "novel-work"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _account_record(account_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        return get_state_store().get_jimeng_account(pool_account_id(account_id))
+    except RecordNotFoundError:
+        return None
+
+
+def account_ready(record: Optional[Dict[str, Any]]) -> bool:
+    return bool(
+        record
+        and record.get("enabled", True)
+        and record.get("novelLoginState") == "logged_in"
+    )
+
+
+def record_available(record: Optional[Dict[str, Any]]) -> bool:
+    """Whether the account behind ``record`` can take new jimeng-novel work."""
+    if not record or not novel_cli_available():
+        return False
+    if _account_pauses.get(str(record.get("id") or ""), 0.0) > time.time():
+        return False
+    return account_ready(record)
+
+
+def is_lane_account_available(account_id: str) -> bool:
+    """Whether one pool account can take new jimeng-novel work right now."""
+    return record_available(_account_record(pool_account_id(account_id)))
+
+
+_ready_cache: Dict[str, Any] = {"at": 0.0, "value": False}
+READY_CACHE_SECONDS = 2.0
+
+
+def has_ready_account() -> bool:
+    """Whether any enabled account is signed in to jimeng-novel.
+
+    Asked once per model when the model list is published, so the answer is
+    kept for a couple of seconds instead of reading the accounts every time.
+    """
+    now = time.monotonic()
+    if now - float(_ready_cache["at"]) < READY_CACHE_SECONDS:
+        return bool(_ready_cache["value"])
+    value = False
+    if novel_cli_available():
+        try:
+            value = any(account_ready(record) for record in get_state_store().list_jimeng_accounts())
+        except Exception:  # pragma: no cover - defensive: status must never raise
+            logger.exception("Could not list Jimeng accounts for the jimeng-novel lane")
+    _ready_cache.update(at=now, value=value)
+    return value
+
+
+def reset_ready_cache() -> None:
+    _ready_cache.update(at=0.0, value=False)
+
+
+def novel_lane_status() -> Dict[str, Any]:
+    now = time.time()
+    try:
+        records = get_state_store().list_jimeng_accounts()
+    except Exception:  # pragma: no cover - defensive
+        records = []
+    ready = [record["id"] for record in records if account_ready(record)]
+    paused = {
+        account_id: until
+        for account_id, until in _account_pauses.items()
+        if until > now
+    }
+    return {
+        "cliAvailable": novel_cli_available(),
+        "configured": bool(ready),
+        "readyAccounts": len(ready),
+        "totalAccounts": len(records),
+        "pausedAccounts": sorted(paused),
+        "pausedUntil": max(paused.values(), default=0.0),
+        "paused": bool(ready) and all(account_id in paused for account_id in ready),
+        "accountConcurrency": app_config.NOVEL_ACCOUNT_CONCURRENCY,
+        "lastError": _lane_state.get("lastError"),
+        "lastErrorAt": _lane_state.get("lastErrorAt"),
+    }
+
+
+def _record_lane_error(message: str) -> None:
+    _lane_state["lastError"] = (message or "")[:500]
+    _lane_state["lastErrorAt"] = time.time()
+
+
+def _notify_admins(event_key: str, title: str, message: str) -> None:
+    try:
+        try:
+            from .notification_service import notify_admins_provider_alert
+        except ImportError:  # pragma: no cover
+            from notification_service import notify_admins_provider_alert
+        notify_admins_provider_alert(event_key, title, message)
+    except Exception:  # pragma: no cover - alerts are best effort
+        logger.exception("Could not send the jimeng-novel provider alert")
+
+
+def pause_account(account_id: str, code: str, message: str) -> None:
+    """Stop dispatching to one account after an account-level rejection."""
+    pool_id = pool_account_id(account_id)
+    already_paused = _account_pauses.get(pool_id, 0.0) > time.time()
+    _account_pauses[pool_id] = time.time() + ACCOUNT_PAUSE_SECONDS
+    _record_lane_error(f"{pool_id} {code}: {message}")
+    logger.error("jimeng-novel account %s paused for %ss: %s %s", pool_id, ACCOUNT_PAUSE_SECONDS, code, message)
+    if already_paused:
+        return
+    window = int(time.time() // ACCOUNT_PAUSE_SECONDS)
+    _notify_admins(
+        f"provider:novel:paused:{pool_id}:{window}",
+        "即梦短剧 CLI 账号已暂停",
+        f"账号 {pool_id} 返回账户类错误 {code}（{message[:120]}），暂停 {ACCOUNT_PAUSE_SECONDS // 60} 分钟。"
+        "请检查该即梦账号的积分余额与会员权益。",
+    )
+
+
+def resume_account(account_id: str) -> None:
+    _account_pauses.pop(pool_account_id(account_id), None)
+
+
+def mark_login_expired(account_id: str, detail: str) -> None:
+    pool_id = pool_account_id(account_id)
+    _record_lane_error(f"{pool_id} login expired: {detail}")
+    try:
+        get_state_store().update_jimeng_account(
+            pool_id,
+            {"novelLoginState": "expired", "novelLastError": "即梦短剧 CLI 登录已失效，请重新授权"},
+        )
+    except RecordNotFoundError:
+        return
+    logger.error("jimeng-novel login of account %s expired: %s", pool_id, detail[:200])
+    _notify_admins(
+        f"provider:novel:login-expired:{pool_id}:{int(time.time() // 3600)}",
+        "即梦短剧 CLI 登录已失效",
+        f"账号 {pool_id} 的即梦短剧 CLI 登录已失效，请在后台【即梦账号】页重新完成「短剧 CLI 授权」。",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Envelope
+# ---------------------------------------------------------------------------
+
+@dataclass
+class NovelEnvelope:
+    returncode: int
+    payload: Optional[Dict[str, Any]]
+    stdout: str
+    stderr: str
+
+    @property
+    def status(self) -> str:
+        return str((self.payload or {}).get("status") or "").lower()
+
+    @property
+    def data(self) -> Dict[str, Any]:
+        data = (self.payload or {}).get("data")
+        return data if isinstance(data, dict) else {}
+
+    @property
+    def error(self) -> Dict[str, Any]:
+        error = (self.payload or {}).get("error")
+        return error if isinstance(error, dict) else {}
+
+    @property
+    def items(self) -> List[Dict[str, Any]]:
+        items = self.data.get("items")
+        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+    def raw_detail(self) -> str:
+        text = self.stdout.strip() or self.stderr.strip()
+        return text[:2000]
+
+
+def parse_envelope(stdout_text: str) -> Optional[Dict[str, Any]]:
+    """The JSON envelope printed on stdout (tolerates leading/trailing noise)."""
+    text = (stdout_text or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            parsed = json.loads(text[start:end + 1])
+        except ValueError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def run_novel(
+    arguments: Sequence[str],
+    *,
+    env: Dict[str, str],
+    cwd: Path,
+    timeout_seconds: float = SHORT_COMMAND_TIMEOUT_SECONDS,
+    json_output: bool = True,
+) -> NovelEnvelope:
+    command = resolve_novel_command()
+    if not command:
+        raise ExternalProviderError(
+            "服务器未安装即梦短剧 CLI（jimeng-novel），请联系管理员",
+            code="CliMissing",
+        )
+    full_command = [*command, *arguments]
+    if json_output:
+        full_command += ["-j", "--full"]
+    creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    process = await asyncio.create_subprocess_exec(
+        *full_command,
+        cwd=str(cwd),
+        env=build_process_env(env),
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=creation_flags,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=max(float(timeout_seconds), 1.0))
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+            await process.communicate()
+        raise
+    except asyncio.TimeoutError as exc:
+        process.kill()
+        await process.communicate()
+        raise NovelCommandTimeout(f"jimeng-novel {' '.join(arguments[:2])} 超时") from exc
+    stdout_text = stdout.decode("utf-8", errors="replace")
+    stderr_text = stderr.decode("utf-8", errors="replace")
+    return NovelEnvelope(process.returncode or 0, parse_envelope(stdout_text), stdout_text, stderr_text)
+
+
+class NovelCommandTimeout(RuntimeError):
+    """The local CLI process did not finish in time (nothing is known upstream)."""
+
+
+# ---------------------------------------------------------------------------
+# Error mapping
+# ---------------------------------------------------------------------------
+
+def _contains(text: str, markers: Iterable[str]) -> bool:
+    lowered = (text or "").lower()
+    return any(marker.lower() in lowered for marker in markers)
+
+
+def is_login_expired(code: str, message: str) -> bool:
+    return code == "AUTH_FAILED" or _contains(message, LOGIN_EXPIRED_MARKERS)
+
+
+def classify_rejection(
+    code: str,
+    message: str,
+    *,
+    account_id: str,
+    task_ref: Optional[str] = None,
+    result: Any = None,
+    finished: bool = False,
+) -> Exception:
+    """Map a clear upstream refusal / failure onto the shared provider errors.
+
+    ``finished`` marks a generation that ended as failed (as opposed to a
+    submission that was refused before it was accepted).
+    """
+    reason = f"{code}: {message}".strip(": ")
+    if _contains(message, CREDIT_MARKERS):
+        pause_account(account_id, code or "InsufficientCredit", message)
+        return ExternalProviderError(
+            "即梦生成服务暂不可用（生成账号积分不足），请联系管理员",
+            reason=reason, code=code, submit_id=task_ref, result=result,
+        )
+    if _contains(message, CONTENT_MARKERS):
+        text = "生成结果未通过即梦内容审核，请调整提示词或参考素材" if finished else (
+            "输入内容未通过即梦内容审核，请调整提示词或参考素材"
+        )
+        return ExternalProviderError(text, reason=reason, code=code, submit_id=task_ref, result=result)
+    if _contains(message, MEMBERSHIP_MARKERS):
+        pause_account(account_id, code or "MembershipRequired", message)
+        return ExternalProviderError(
+            "即梦生成账号的会员权益不支持该模型，请联系管理员或更换模型",
+            reason=reason, code=code, submit_id=task_ref, result=result,
+        )
+    if _contains(message, BUSY_MARKERS):
+        _record_lane_error(reason)
+        if finished:
+            error = ExternalProviderError(
+                "即梦服务繁忙，未能完成生成，请稍后重试",
+                reason=reason, code=code, submit_id=task_ref, result=result,
+                retryable=True, retry_delay_seconds=20.0,
+            )
+            error.clear_external_task = True
+            return error
+        return ExternalProviderBusy("即梦服务繁忙，任务已回到站内排队", detail=reason, retry_delay_seconds=20.0)
+    if code == "INVALID_ARGUMENT":
+        return ExternalProviderError(
+            f"即梦参数校验未通过：{message or code}",
+            reason=reason, code=code, submit_id=task_ref, result=result,
+        )
+    label = "即梦生成失败" if finished else "即梦拒绝了本次提交"
+    return ExternalProviderError(
+        f"{label}：{message or code or '未提供具体原因'}",
+        reason=reason, code=code, submit_id=task_ref, result=result,
+    )
+
+
+def _raise_login_expired(account_id: str, detail: str, submitted_task_ref: Optional[str]) -> None:
+    """The account's login is gone.
+
+    A task that may already be generating must stay bound to its node (the
+    account is taken out of rotation until an administrator signs in again,
+    then the same node is queried); anything else simply returns to the queue
+    for another account.
+    """
+    mark_login_expired(account_id, detail)
+    if submitted_task_ref:
+        raise ExternalTaskPending(
+            submitted_task_ref, "即梦短剧 CLI 登录已失效，重新授权后将继续查询原任务", detail=detail[:300],
+        )
+    raise ExternalProviderBusy("即梦短剧 CLI 登录已失效，任务已回到站内排队", detail=detail, retry_delay_seconds=5.0)
+
+
+def raise_for_error(
+    envelope: NovelEnvelope,
+    *,
+    account_id: str,
+    task_ref: Optional[str] = None,
+    submitted: bool = False,
+) -> None:
+    """Raise the mapped exception for an ``error`` envelope; no-op otherwise.
+
+    ``submitted`` tells whether a generation may already be running upstream:
+    in that case transient / unknown errors must keep the task reference and
+    query the same node again instead of creating a second paid generation.
+    """
+    if envelope.payload is None:
+        detail = envelope.raw_detail() or f"exit code {envelope.returncode}"
+        if is_login_expired("", detail):
+            _raise_login_expired(account_id, detail, task_ref if submitted else None)
+        if submitted and task_ref:
+            raise ExternalTaskPending(task_ref, "即梦任务状态查询暂时异常，将继续查询原任务", detail=detail[:300])
+        raise ExternalProviderError(
+            "即梦短剧 CLI 返回了无法识别的结果，稍后自动重试",
+            reason=detail, code="UnparseableOutput", submit_id=task_ref,
+            retryable=True, retry_delay_seconds=15.0,
+        )
+    if envelope.status != "error" and not envelope.error:
+        return
+    error = envelope.error
+    code = str(error.get("code") or "").strip()
+    message = str(error.get("message") or "").strip()
+    hint = str(error.get("hint") or "").strip()
+    detail = f"{code}: {message}".strip(": ")
+    if is_login_expired(code, f"{message} {hint}"):
+        _raise_login_expired(account_id, detail, task_ref if submitted else None)
+    if code == "SUBMISSION_UNKNOWN" or error.get("submitted") is True:
+        if task_ref:
+            raise ExternalTaskPending(task_ref, "即梦提交结果待确认，将继续查询原任务", detail=detail[:300])
+        raise ExternalProviderError(
+            "即梦提交结果不确定，稍后自动核对", reason=detail, code=code,
+            retryable=True, retry_delay_seconds=15.0,
+        )
+    if code in {"RESULT_READ_FAILED", "DOWNLOAD_FAILED", "SAVE_UNCONFIRMED", "REVISION_CONFLICT"} or error.get("retryable") is True:
+        if task_ref and (submitted or code in {"RESULT_READ_FAILED", "DOWNLOAD_FAILED"}):
+            raise ExternalTaskPending(task_ref, "即梦任务结果暂时读取失败，将继续查询原任务", detail=detail[:300])
+        raise ExternalProviderError(
+            "即梦服务暂时异常，稍后自动重试", reason=detail, code=code, submit_id=task_ref,
+            result=envelope.payload, retryable=True, retry_delay_seconds=15.0,
+        )
+    if code in {"SUBMIT_REJECTED", "GENERATION_TOOL_FAILED", "INVALID_ARGUMENT"}:
+        raise classify_rejection(
+            code, message, account_id=account_id, task_ref=task_ref, result=envelope.payload,
+            finished=code == "GENERATION_TOOL_FAILED",
+        )
+    if submitted and task_ref:
+        raise ExternalTaskPending(task_ref, "即梦任务状态查询暂时异常，将继续查询原任务", detail=detail[:300])
+    raise ExternalProviderError(
+        f"即梦短剧 CLI 执行失败：{message or code or '未知错误'}",
+        reason=detail, code=code, submit_id=task_ref, result=envelope.payload,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Task references and node arguments
+# ---------------------------------------------------------------------------
+
+def encode_task_ref(project_id: str, key: str) -> str:
+    return f"{TASK_REF_PREFIX}{project_id}:{key}"
+
+
+def decode_task_ref(value: Optional[str]) -> Optional[Tuple[str, str]]:
+    text = (value or "").strip()
+    if not text.startswith(TASK_REF_PREFIX) or text.startswith(UPSCALE_REF_PREFIX):
+        return None
+    project_id, separator, key = text[len(TASK_REF_PREFIX):].partition(":")
+    if not separator or not project_id or not key:
+        return None
+    return project_id, key
+
+
+def _safe_segment(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", str(value or "")).strip("-")[:80] or "x"
+
+
+def node_key(run_id: str, scene_id: str, attempt: int, *, image_number: Optional[int] = None) -> str:
+    """Deterministic node key: the same attempt always maps to the same node."""
+    scene_segment = _safe_segment(scene_id)
+    if image_number is not None:
+        scene_segment += f"-image-{image_number}"
+    return f"ds/{_safe_segment(run_id)}/{scene_segment}-a{max(int(attempt or 1), 1)}"
+
+
+def image_part_number(task_ref: Optional[str]) -> Optional[int]:
+    decoded = decode_task_ref(task_ref)
+    match = re.search(r"-image-(\d+)-a\d+$", decoded[1]) if decoded else None
+    return int(match.group(1)) if match else None
+
+
+def novel_resolution(resolution: str, media_kind: str) -> str:
+    """CLI spelling: videos ``720p`` / ``4k``, images ``1.5K`` / ``2K``."""
+    value = (resolution or "").strip()
+    return value.upper() if media_kind == "image" else value.lower()
+
+
+def novel_prompt(prompt: str, alias_count: int, image_labels: Iterable[str] = ()) -> str:
+    """Bind the site's ``@image_file_N`` slots to ``--ref 图片N=...`` aliases."""
+    def replace(match: "re.Match[str]") -> str:
+        index = int(match.group(1))
+        return f"{{{{图片{index}}}}}" if 1 <= index <= alias_count else f"图片{index}"
+
+    text = re.sub(r"@image_file_(\d+)", replace, prompt or "").strip()
+    labels = [label for label in image_labels if label][:alias_count]
+    if labels:
+        mapping = "、".join(f"{label}={{{{图片{index}}}}}" for index, label in enumerate(labels, start=1))
+        text = f"参考素材对应关系：{mapping}。{text}"
+    return text
+
+
+def build_node_arguments(
+    *,
+    task_type: str,
+    model: str,
+    prompt: str,
+    ratio: str = "",
+    resolution: str = "",
+    duration: Optional[int] = None,
+    generate_num: int = 1,
+    image_paths: Iterable[Path] = (),
+    video_paths: Iterable[Path] = (),
+    audio_paths: Iterable[Path] = (),
+    image_labels: Iterable[str] = (),
+) -> List[str]:
+    """``node create`` arguments after ``--project-id`` / ``--key``."""
+    images = [Path(path) for path in image_paths]
+    videos = [Path(path) for path in video_paths]
+    audios = [Path(path) for path in audio_paths]
+    media_kind = task_media_kind(task_type)
+    arguments = ["--type", media_kind, "--model", novel_model_key(model)]
+    alias_count = 0
+    references: List[str] = []
+    if task_type == "image2video":
+        if len(images) != 1:
+            raise ExternalProviderError("图生视频需要 1 张首帧图片", code="InvalidReferences")
+        references += ["--first-frame", f"file:{images[0]}"]
+    elif task_type == "frames2video":
+        if len(images) != 2:
+            raise ExternalProviderError("首尾帧需要首帧与尾帧两张图片", code="InvalidReferences")
+        references += ["--first-frame", f"file:{images[0]}", "--last-frame", f"file:{images[1]}"]
+    elif task_type in {"multimodal2video", "image2image"}:
+        alias_count = len(images)
+        for index, path in enumerate(images, start=1):
+            references += ["--ref", f"图片{index}=file:{path}"]
+        for index, path in enumerate(videos, start=1):
+            references += ["--ref", f"视频{index}=file:{path}"]
+        for index, path in enumerate(audios, start=1):
+            references += ["--ref", f"音频{index}=file:{path}"]
+    elif images or videos or audios:
+        raise ExternalProviderError("该任务类型不支持参考素材", code="InvalidReferences")
+    arguments += ["--prompt", novel_prompt(prompt, alias_count, image_labels if task_type == "multimodal2video" else ())]
+    arguments += references
+    if media_kind == "video":
+        arguments += ["--param", f"duration={int(duration or 5)}"]
+    if ratio:
+        arguments += ["--param", f"ratio={ratio}"]
+    # The sample model has a fixed 480p output and no resolution parameter.
+    if resolution and model != NOVEL_DRAFT_MODEL:
+        arguments += ["--param", f"resolution={novel_resolution(resolution, media_kind)}"]
+    if media_kind == "image":
+        arguments += ["--param", f"count={max(int(generate_num or 1), 1)}"]
+    return arguments
+
+
+# ---------------------------------------------------------------------------
+# Account context
+# ---------------------------------------------------------------------------
+
+@dataclass
+class NovelAccountContext:
+    account_id: str          # pool account id
+    env: Dict[str, str]
+    cwd: Path
+
+
+def account_context(account: Any) -> NovelAccountContext:
+    """CLI context of a scheduler lane account (``novel:<pool id>``)."""
+    pool_id = pool_account_id(getattr(account, "id", ""))
+    record = _account_record(pool_id)
+    if not record:
+        raise ExternalProviderError("即梦生成账号不存在，请联系管理员", code="AccountMissing")
+    home_dir = Path(record["homeDir"]).expanduser().resolve()
+    home_dir.mkdir(parents=True, exist_ok=True)
+    return NovelAccountContext(
+        account_id=pool_id,
+        env=novel_account_env(home_dir, getattr(account, "env", None)),
+        cwd=novel_work_directory(home_dir),
+    )
+
+
+async def ensure_project(context: NovelAccountContext) -> str:
+    """The account's canvas for the current month (created on first use)."""
+    lock = _project_locks.setdefault(context.account_id, asyncio.Lock())
+    async with lock:
+        month = time.strftime("%Y-%m")
+        record = _account_record(context.account_id) or {}
+        project_id = str(record.get("novelProjectId") or "").strip()
+        if project_id and record.get("novelProjectMonth") == month:
+            return project_id
+        envelope = await run_novel(
+            ["canvas", "create", "--name", f"DreaminaStudio {month}"],
+            env=context.env, cwd=context.cwd,
+        )
+        raise_for_error(envelope, account_id=context.account_id)
+        project_id = str(envelope.data.get("projectId") or "").strip()
+        if not project_id:
+            raise ExternalProviderError(
+                "即梦未返回画布编号，稍后自动重试", reason=envelope.raw_detail(),
+                code="MissingProjectId", retryable=True, retry_delay_seconds=15.0,
+            )
+        get_state_store().update_jimeng_account(
+            context.account_id,
+            {"novelProjectId": project_id, "novelProjectMonth": month},
+        )
+        logger.info("jimeng-novel canvas %s created for account %s (%s).", project_id, context.account_id, month)
+        return project_id
+
+
+# ---------------------------------------------------------------------------
+# Node generation
+# ---------------------------------------------------------------------------
+
+def _item_for_key(envelope: NovelEnvelope, key: str) -> Dict[str, Any]:
+    items = envelope.items
+    for item in items:
+        if str(item.get("key") or "") == key:
+            return item
+    return items[0] if len(items) == 1 else {}
+
+
+def _item_error(item: Dict[str, Any]) -> Tuple[str, str]:
+    error = item.get("error") if isinstance(item.get("error"), dict) else {}
+    code = str(error.get("code") or item.get("error_code") or item.get("errorCode") or "").strip()
+    message = str(
+        error.get("message") or item.get("error_message") or item.get("failReason") or item.get("fail_reason")
+        or item.get("message") or item.get("reason") or ""
+    ).strip()
+    return code, message
+
+
+def _deducted_credits(payload: Dict[str, Any]) -> Optional[int]:
+    credits = payload.get("credits") if isinstance(payload.get("credits"), dict) else {}
+    value = credits.get("deducted")
+    return int(value) if isinstance(value, (int, float)) else None
+
+
+def _collect_media(item: Dict[str, Any], output_dir: Path, cwd: Path, media_kind: str, since: float) -> List[Path]:
+    """Downloaded media of one node: the reported paths plus the output folder."""
+    extensions = media_extensions(media_kind)
+    found: List[Path] = []
+    reported = item.get("localPaths") if isinstance(item.get("localPaths"), list) else []
+    for value in [item.get("localPath"), item.get("path"), *reported]:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        candidate = Path(value.strip().replace("\\", os.sep))
+        if not candidate.is_absolute():
+            candidate = Path(cwd) / candidate
+        if candidate.is_file() and candidate.suffix.lower() in extensions and candidate not in found:
+            found.append(candidate)
+    if output_dir.is_dir():
+        for candidate in sorted(output_dir.iterdir(), key=lambda path: path.name):
+            if (
+                candidate.is_file()
+                and candidate.suffix.lower() in extensions
+                and candidate.stat().st_mtime >= since - 2
+                and candidate.resolve() not in [path.resolve() for path in found]
+            ):
+                found.append(candidate)
+    return found
+
+
+async def _query_node(
+    context: NovelAccountContext,
+    project_id: str,
+    key: str,
+    *,
+    wait_seconds: int = 0,
+    output_dir: Optional[Path] = None,
+) -> NovelEnvelope:
+    arguments = ["node", "result", "--project-id", project_id, "--key", key]
+    if wait_seconds > 0:
+        arguments += ["--wait", str(int(wait_seconds))]
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        # A trailing separator makes the CLI treat the path as a directory.
+        arguments += ["--out", f"{output_dir}{os.sep}"]
+    return await run_novel(
+        arguments, env=context.env, cwd=context.cwd,
+        timeout_seconds=wait_seconds + COMMAND_GRACE_SECONDS,
+    )
+
+
+async def wait_for_node(
+    context: NovelAccountContext,
+    task_ref: str,
+    *,
+    media_kind: str,
+    output_dir: Path,
+    shot: Any = None,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
+    timeout_seconds: float = 1800,
+    never_submitted_is_failure: bool = True,
+) -> JimengCliResult:
+    """Poll one node until it finishes; download and return its media."""
+    decoded = decode_task_ref(task_ref)
+    if not decoded:
+        raise ExternalProviderError("即梦任务编号无效", code="InvalidTaskRef", submit_id=task_ref)
+    project_id, key = decoded
+    deadline = time.monotonic() + max(float(timeout_seconds), 1.0)
+    started_at = time.time()
+    last_status: Optional[str] = None
+    while True:
+        remaining = deadline - time.monotonic()
+        wait_seconds = int(max(0, min(POLL_WAIT_SECONDS, remaining)))
+        try:
+            envelope = await _query_node(
+                context, project_id, key, wait_seconds=wait_seconds, output_dir=output_dir,
+            )
+        except NovelCommandTimeout as exc:
+            raise ExternalTaskPending(task_ref, "即梦任务状态查询超时，将继续查询原任务", detail=str(exc)) from exc
+        raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=True)
+        item = _item_for_key(envelope, key)
+        status = str(item.get("status") or envelope.status or "").lower()
+        if status != last_status and on_update and status:
+            await on_update(JimengCliTaskUpdate(submit_id=task_ref, status=status))
+        last_status = status
+        if status in SUCCESS_STATUSES:
+            files = _collect_media(item, output_dir, context.cwd, media_kind, started_at)
+            if not files:
+                raise ExternalTaskPending(
+                    task_ref, "即梦任务已完成但结果尚未下载，将重新下载", status="succeeded",
+                    detail=envelope.raw_detail()[:300],
+                )
+            deducted = _deducted_credits(item)
+            if shot is not None and deducted is not None:
+                shot.providerCredits = deducted
+            logger.info(
+                "jimeng-novel node %s finished on account %s: %s Jimeng credit(s) deducted.",
+                key, context.account_id, deducted if deducted is not None else "unknown",
+            )
+            resume_account(context.account_id)
+            return JimengCliResult(
+                video_url=str(files[0]), files=[str(path) for path in files],
+                submit_id=task_ref, media_type=media_kind,
+            )
+        if status in FAILED_STATUSES:
+            code, message = _item_error(item)
+            raise classify_rejection(
+                code, message, account_id=context.account_id, task_ref=task_ref,
+                result=envelope.payload, finished=True,
+            )
+        if status in NOT_SUBMITTED_STATUSES:
+            if never_submitted_is_failure:
+                raise ExternalProviderError(
+                    "即梦任务未被受理，稍后自动重新提交", reason=envelope.raw_detail()[:300],
+                    code="NotSubmitted", submit_id=task_ref, retryable=True, retry_delay_seconds=5.0,
+                )
+            return JimengCliResult(video_url="", files=[], submit_id=task_ref, media_type=media_kind)
+        if deadline - time.monotonic() <= 0:
+            raise ExternalTaskPending(task_ref, "即梦任务仍在生成中，将继续查询原任务", status=status or "running")
+        if wait_seconds <= 0:
+            await asyncio.sleep(1)
+
+
+async def _estimate_node(context: NovelAccountContext, project_id: str, key: str) -> Optional[int]:
+    """Official quote of one saved node (free); None when unavailable."""
+    try:
+        envelope = await run_novel(
+            ["credit", "estimate", "--project-id", project_id, "--key", key],
+            env=context.env, cwd=context.cwd,
+        )
+    except (NovelCommandTimeout, OSError):
+        return None
+    item = _item_for_key(envelope, key)
+    value = item.get("estimatedCredits")
+    return int(value) if isinstance(value, (int, float)) else None
+
+
+async def _submit_node(context: NovelAccountContext, task_ref: str) -> None:
+    """``node run`` for a saved node that has no generation yet."""
+    project_id, key = decode_task_ref(task_ref) or ("", "")
+    try:
+        envelope = await run_novel(
+            ["node", "run", "--project-id", project_id, "--key", key],
+            env=context.env, cwd=context.cwd, timeout_seconds=SHORT_COMMAND_TIMEOUT_SECONDS,
+        )
+    except NovelCommandTimeout as exc:
+        # The submission may or may not have reached the server; the node
+        # itself knows, so query it instead of submitting again.
+        raise ExternalTaskPending(task_ref, "即梦提交结果待确认，将继续查询原任务", detail=str(exc)) from exc
+    item = _item_for_key(envelope, key)
+    code = str((envelope.error or {}).get("code") or _item_error(item)[0] or "")
+    if code in {"PRECONDITION_FAILED", "GUARD_REJECTED"}:
+        # The node already has a generation (running or finished): query it.
+        return
+    raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=False)
+    item_code, item_message = _item_error(item)
+    if item_code or str(item.get("status") or "").lower() in FAILED_STATUSES:
+        raise classify_rejection(
+            item_code, item_message, account_id=context.account_id, task_ref=task_ref, result=envelope.payload,
+        )
+
+
+async def _run_and_wait(
+    context: NovelAccountContext,
+    task_ref: str,
+    *,
+    media_kind: str,
+    output_dir: Path,
+    shot: Any,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]],
+    timeout_seconds: float,
+    fresh: bool = False,
+    resubmit_failed: bool = False,
+) -> JimengCliResult:
+    """Submit the node unless it already has a generation, then wait for it.
+
+    ``fresh`` marks a node saved by this very call (nothing can be running
+    yet). ``resubmit_failed`` lets a node whose previous generation failed be
+    run again (used when a new site task reuses an existing final node).
+    """
+    project_id, key = decode_task_ref(task_ref) or ("", "")
+    try:
+        probe = await _query_node(context, project_id, key)
+    except NovelCommandTimeout as exc:
+        if fresh:
+            raise ExternalProviderError(
+                "即梦任务状态查询超时，稍后自动重试", reason=str(exc), code="ProbeTimeout",
+                submit_id=task_ref, retryable=True, retry_delay_seconds=10.0,
+            ) from exc
+        raise ExternalTaskPending(task_ref, "即梦任务状态查询超时，将继续查询原任务", detail=str(exc)) from exc
+    probe_code = str((probe.error or {}).get("code") or "")
+    if probe_code == "TARGET_NOT_FOUND":
+        error = ExternalProviderError(
+            "即梦画布节点不存在，稍后自动重新创建", reason=probe.raw_detail()[:300],
+            code=probe_code, submit_id=task_ref, retryable=True, retry_delay_seconds=5.0,
+        )
+        error.clear_external_task = True
+        raise error
+    raise_for_error(probe, account_id=context.account_id, task_ref=task_ref, submitted=not fresh)
+    status = str(_item_for_key(probe, key).get("status") or probe.status or "").lower()
+    if status in NOT_SUBMITTED_STATUSES or (resubmit_failed and status in FAILED_STATUSES):
+        estimate = await _estimate_node(context, project_id, key)
+        if estimate is not None:
+            logger.info("jimeng-novel node %s official quote: %s credit(s).", key, estimate)
+            if shot is not None:
+                shot.providerEstimatedCredits = estimate
+        await _submit_node(context, task_ref)
+    return await wait_for_node(
+        context, task_ref, media_kind=media_kind, output_dir=output_dir, shot=shot,
+        on_update=on_update, timeout_seconds=timeout_seconds,
+    )
+
+
+async def _generate_novel_node(
+    context: NovelAccountContext,
+    key: str,
+    build_arguments: Callable[[], List[str]],
+    *,
+    shot: Any,
+    media_kind: str,
+    output_dir: Path,
+    on_submit: Optional[Callable[[str], Awaitable[Any]]],
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]],
+    timeout_seconds: float,
+) -> JimengCliResult:
+    task_ref = (getattr(shot, "externalTaskId", None) or "").strip()
+    fresh = False
+    if not decode_task_ref(task_ref):
+        project_id = await ensure_project(context)
+        try:
+            envelope = await run_novel(
+                ["node", "create", "--project-id", project_id, "--key", key, *build_arguments()],
+                env=context.env, cwd=context.cwd, timeout_seconds=NODE_CREATE_TIMEOUT_SECONDS,
+            )
+        except NovelCommandTimeout as exc:
+            raise ExternalProviderError(
+                "即梦参考素材上传超时，稍后自动重试", reason=str(exc), code="NodeCreateTimeout",
+                retryable=True, retry_delay_seconds=15.0,
+            ) from exc
+        # GUARD_REJECTED: this exact node already has a generation in flight
+        # (a previous attempt crashed after submitting); just follow it.
+        if str((envelope.error or {}).get("code") or "") != "GUARD_REJECTED":
+            raise_for_error(envelope, account_id=context.account_id)
+            fresh = True
+        task_ref = encode_task_ref(project_id, key)
+        logger.info("jimeng-novel node %s saved on account %s.", key, context.account_id)
+        if on_submit:
+            await on_submit(task_ref)
+    return await _run_and_wait(
+        context, task_ref, media_kind=media_kind, output_dir=output_dir, shot=shot,
+        on_update=on_update, timeout_seconds=timeout_seconds, fresh=fresh,
+    )
+
+
+def _image_batch_directory(output_dir: Path) -> Path:
+    # Startup recovery scans the scene directory for finished runs. Keep the
+    # batch files separate so a partial batch cannot be mistaken for delivery.
+    return output_dir.with_name(f"{output_dir.name}-image-batch")
+
+
+def _record_image_part(shot: Any, result: JimengCliResult, batch_dir: Path) -> None:
+    shot.novelImageParts.append(NovelImagePart(
+        file=Path(result.files[0]).resolve().relative_to(batch_dir.resolve()).as_posix(),
+        submitId=result.submit_id,
+        estimatedCredits=shot.providerEstimatedCredits,
+        deductedCredits=shot.providerCredits,
+    ))
+
+
+def _image_batch_result(shot: Any, batch_dir: Path) -> JimengCliResult:
+    parts = shot.novelImageParts
+    files = [str(batch_dir / part.file) for part in parts]
+    estimates = [part.estimatedCredits for part in parts]
+    deductions = [part.deductedCredits for part in parts]
+    shot.providerEstimatedCredits = None if None in estimates else sum(estimates)
+    shot.providerCredits = None if None in deductions else sum(deductions)
+    return JimengCliResult(video_url=files[0], files=files, submit_id=parts[-1].submitId, media_type="image")
+
+
+async def generate_novel_media(
+    *,
+    run: Any,
+    scene: Any,
+    shot: Any,
+    task_type: str,
+    account: Any,
+    attempt: int = 1,
+    image_paths: Iterable[Path] = (),
+    video_paths: Iterable[Path] = (),
+    audio_paths: Iterable[Path] = (),
+    image_labels: Iterable[str] = (),
+    output_dir: Path,
+    on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
+    timeout_seconds: float = 1800,
+) -> JimengCliResult:
+    """Generate a shot, using one canvas node per image for new batches."""
+    context = account_context(account)
+    media_kind = task_media_kind(task_type)
+    generate_num = int(getattr(run, "generateNum", 1) or 1)
+    task_ref = getattr(shot, "externalTaskId", None)
+    # Previously submitted batches have one node and must finish on that node.
+    legacy_node = decode_task_ref(task_ref) and image_part_number(task_ref) is None
+    split_images = media_kind == "image" and generate_num > 1 and not legacy_node
+    image_paths = tuple(image_paths)
+
+    def build_arguments() -> List[str]:
+        return build_node_arguments(
+            task_type=task_type,
+            model=run.jimengModel,
+            prompt=scene.prompt,
+            ratio=run.ratio or "",
+            resolution=run.resolution or "",
+            duration=int(scene.duration or run.duration or 5) if media_kind == "video" else None,
+            generate_num=1 if split_images else generate_num,
+            image_paths=image_paths,
+            video_paths=video_paths,
+            audio_paths=audio_paths,
+            image_labels=image_labels,
+        )
+
+    if not split_images:
+        return await _generate_novel_node(
+            context, node_key(run.id, scene.id, attempt), build_arguments, shot=shot, media_kind=media_kind,
+            output_dir=output_dir, on_submit=on_submit, on_update=on_update, timeout_seconds=timeout_seconds,
+        )
+
+    batch_dir = _image_batch_directory(output_dir)
+    deadline = time.monotonic() + timeout_seconds
+    for number in range(len(shot.novelImageParts) + 1, generate_num + 1):
+        if not shot.externalTaskId:
+            shot.providerEstimatedCredits = None
+            shot.providerCredits = None
+        result = await _generate_novel_node(
+            context, node_key(run.id, scene.id, attempt, image_number=number), build_arguments, shot=shot,
+            media_kind="image", output_dir=batch_dir / str(number), on_submit=on_submit,
+            on_update=on_update, timeout_seconds=max(1, deadline - time.monotonic()),
+        )
+        _record_image_part(shot, result, batch_dir)
+        # Submission of the next part persists these results alongside its new
+        # reference. Until then, a restart can safely query the previous node.
+        shot.externalTaskId = None
+    return _image_batch_result(shot, batch_dir)
+
+
+async def resume_novel_task(
+    *,
+    account: Any,
+    task_ref: str,
+    media_kind: str,
+    output_dir: Path,
+    shot: Any = None,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
+    timeout_seconds: float = 60,
+) -> JimengCliResult:
+    """Late reconciliation: only query, never submit."""
+    if task_ref.startswith(UPSCALE_REF_PREFIX):
+        raise ExternalProviderError("视频超分任务无法在后台回收", code="UpscaleNotRecoverable", submit_id=task_ref)
+    number = image_part_number(task_ref)
+    batch_dir = _image_batch_directory(output_dir) if number is not None else None
+    result = await wait_for_node(
+        account_context(account), task_ref, media_kind=media_kind,
+        output_dir=batch_dir / str(number) if batch_dir is not None else output_dir,
+        shot=shot, on_update=on_update, timeout_seconds=timeout_seconds,
+    )
+    if batch_dir is not None:
+        _record_image_part(shot, result, batch_dir)
+        return _image_batch_result(shot, batch_dir)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Sample -> final video, video upscale
+# ---------------------------------------------------------------------------
+
+async def finalize_novel_draft(
+    *,
+    shot: Any,
+    account: Any,
+    source_task_ref: str,
+    output_dir: Path,
+    on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
+    timeout_seconds: float = 1800,
+) -> JimengCliResult:
+    """Turn a finished 480p sample node into its 1080p final video.
+
+    ``node finalize`` only creates the ``<key>.final`` node (free); the final
+    video inherits prompt, references, duration and ratio from the sample and
+    is then submitted like any other node. Samples expire after seven days.
+    """
+    context = account_context(account)
+    task_ref = (getattr(shot, "externalTaskId", None) or "").strip()
+    reused_final_node = False
+    if not decode_task_ref(task_ref):
+        decoded = decode_task_ref(source_task_ref)
+        if not decoded:
+            raise ExternalProviderError("找不到样片对应的即梦任务，无法转正片", code="InvalidDraftRef")
+        project_id, draft_key = decoded
+        final_key = f"{draft_key}.final"
+        try:
+            envelope = await run_novel(
+                ["node", "finalize", "--project-id", project_id, "--key", draft_key],
+                env=context.env, cwd=context.cwd,
+            )
+        except NovelCommandTimeout as exc:
+            raise ExternalProviderError(
+                "样片转正片请求超时，稍后自动重试", reason=str(exc), code="FinalizeTimeout",
+                retryable=True, retry_delay_seconds=10.0,
+            ) from exc
+        code = str((envelope.error or {}).get("code") or "")
+        if code in {"PRECONDITION_FAILED", "GUARD_REJECTED"}:
+            # Either the sample cannot be converted (unfinished / older than
+            # seven days) or its final node already exists from an earlier
+            # request; only the latter can continue.
+            existing = await _query_node(context, project_id, final_key)
+            if existing.status == "error" or not _item_for_key(existing, final_key):
+                raise ExternalProviderError(
+                    "该样片无法转为正片（样片未完成或已超过 7 天有效期）",
+                    reason=envelope.raw_detail()[:300], code=code,
+                )
+            reused_final_node = True
+        else:
+            raise_for_error(envelope, account_id=context.account_id)
+            item = envelope.items[0] if envelope.items else {}
+            final_key = str(item.get("key") or "").strip() or final_key
+            item_code, item_message = _item_error(item)
+            if item_code:
+                raise classify_rejection(
+                    item_code, item_message, account_id=context.account_id, result=envelope.payload,
+                )
+        task_ref = encode_task_ref(project_id, final_key)
+        if on_submit:
+            await on_submit(task_ref)
+    return await _run_and_wait(
+        context, task_ref, media_kind="video", output_dir=output_dir, shot=shot,
+        on_update=on_update, timeout_seconds=timeout_seconds, resubmit_failed=reused_final_node,
+    )
+
+
+def build_upscale_arguments(source: Path, destination: Path, *, target: str, mode: str, fps: Optional[int] = None) -> List[str]:
+    arguments = ["upscale", str(source), "--to", target, "--mode", mode, "--out", str(destination)]
+    if fps:
+        arguments += ["--fps", str(int(fps))]
+    return arguments
+
+
+async def upscale_novel_video(
+    *,
+    shot: Any,
+    account: Any,
+    source_path: Path,
+    target: str,
+    mode: str = "fast",
+    fps: Optional[int] = None,
+    output_dir: Path,
+    on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
+    timeout_seconds: float = 1800,
+) -> JimengCliResult:
+    """Upscale one local video with ``jimeng-novel upscale``.
+
+    The CLI keys an upscale by file content + target + mode in the account's
+    local task records: repeating the same command on the same account only
+    continues / re-downloads, it never submits or charges twice.
+    """
+    context = account_context(account)
+    source = Path(source_path)
+    if not source.is_file():
+        raise ExternalProviderError("要超分的视频文件不存在或已被清理", code="SourceMissing")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    destination = output_dir / f"{source.stem}.{target}.mp4"
+    arguments = build_upscale_arguments(source, destination, target=target, mode=mode, fps=fps)
+    deadline = time.monotonic() + max(float(timeout_seconds), 1.0)
+    task_ref = (getattr(shot, "externalTaskId", None) or "").strip()
+    last_status: Optional[str] = None
+    while True:
+        remaining = deadline - time.monotonic()
+        wait_seconds = int(max(0, min(POLL_WAIT_SECONDS, remaining)))
+        command = [*arguments, "--wait", str(wait_seconds)] if wait_seconds > 0 else list(arguments)
+        try:
+            envelope = await run_novel(
+                command, env=context.env, cwd=context.cwd,
+                timeout_seconds=wait_seconds + COMMAND_GRACE_SECONDS + 120,
+            )
+        except NovelCommandTimeout as exc:
+            if task_ref:
+                raise ExternalTaskPending(task_ref, "视频超分状态查询超时，将继续查询原任务", detail=str(exc)) from exc
+            raise ExternalProviderError(
+                "视频超分提交超时，稍后自动核对", reason=str(exc), code="UpscaleTimeout",
+                retryable=True, retry_delay_seconds=15.0,
+            ) from exc
+        raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref or None, submitted=bool(task_ref))
+        data = envelope.data
+        if not task_ref and (data.get("threadId") or data.get("runId")):
+            task_ref = f"{UPSCALE_REF_PREFIX}{data.get('threadId') or ''}:{data.get('runId') or ''}"
+            if on_submit:
+                await on_submit(task_ref)
+        status = envelope.status or "running"
+        if status != last_status and on_update and task_ref:
+            await on_update(JimengCliTaskUpdate(submit_id=task_ref, status="running" if status == "running" else status))
+        last_status = status
+        if status == "success":
+            reported = str(data.get("path") or "").strip()
+            result_path = Path(reported) if reported else destination
+            if not result_path.is_file():
+                result_path = destination
+            if not result_path.is_file():
+                raise ExternalTaskPending(
+                    task_ref or f"{UPSCALE_REF_PREFIX}:", "视频超分已完成但结果尚未下载，将重新下载",
+                    status="succeeded", detail=envelope.raw_detail()[:300],
+                )
+            deducted = _deducted_credits(data)
+            if deducted is not None:
+                shot.providerCredits = deducted
+            logger.info(
+                "jimeng-novel upscale %s (%s, %s) finished on account %s: %s Jimeng credit(s) deducted.",
+                source.name, target, mode, context.account_id, deducted if deducted is not None else "unknown",
+            )
+            resume_account(context.account_id)
+            return JimengCliResult(
+                video_url=str(result_path), files=[str(result_path)],
+                submit_id=task_ref or None, media_type="video",
+            )
+        if deadline - time.monotonic() <= 0:
+            raise ExternalTaskPending(
+                task_ref or f"{UPSCALE_REF_PREFIX}:", "视频超分仍在处理中，将继续查询原任务", status="running",
+            )
+        if wait_seconds <= 0:
+            await asyncio.sleep(1)
+
+
+# ---------------------------------------------------------------------------
+# Account probes used by the account pool
+# ---------------------------------------------------------------------------
+
+async def probe_login(home_dir: Path, base_env: Optional[Dict[str, str]] = None) -> Tuple[str, Optional[float]]:
+    """(login state, token expiry) from ``jimeng-novel status``.
+
+    ``status`` prints ``{"logged_in": bool, "expires_at": RFC3339}``; the SDK
+    refreshes the token when needed, so ``expires_at`` is informational.
+    """
+    envelope = await run_novel(
+        ["status"], env=novel_account_env(home_dir, base_env), cwd=novel_work_directory(home_dir),
+        timeout_seconds=60, json_output=False,
+    )
+    payload = envelope.payload or {}
+    if payload.get("logged_in") is True:
+        return "logged_in", _parse_expiry(str(payload.get("expires_at") or ""))
+    return "not_logged_in", None
+
+
+def _parse_expiry(value: str) -> Optional[float]:
+    from datetime import datetime
+
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+async def fetch_credit_balance(home_dir: Path, base_env: Optional[Dict[str, str]] = None) -> Optional[int]:
+    envelope = await run_novel(
+        ["credit", "get"], env=novel_account_env(home_dir, base_env), cwd=novel_work_directory(home_dir),
+        timeout_seconds=60,
+    )
+    if envelope.status != "success":
+        error = envelope.error
+        if is_login_expired(str(error.get("code") or ""), str(error.get("message") or "")):
+            raise NovelLoginExpired(str(error.get("message") or "登录态已失效"))
+        return None
+    balance = envelope.data.get("balance")
+    return int(balance) if isinstance(balance, (int, float)) else None
+
+
+class NovelLoginExpired(RuntimeError):
+    """``jimeng-novel`` rejected the stored login of an account."""
+
+
+LOGIN_URL_PATTERN = re.compile(r"https://\S+")
+LOGIN_CODE_PATTERN = re.compile(r"(?:用户验证码|user[_ ]code)\s*[:：]\s*(\S+)", re.IGNORECASE)
+
+
+def parse_login_material(text: str) -> Dict[str, str]:
+    """Authorization link and user code printed by ``jimeng-novel login``."""
+    material: Dict[str, str] = {}
+    url = LOGIN_URL_PATTERN.search(text or "")
+    if url:
+        material["verificationUri"] = url.group(0)
+    code = LOGIN_CODE_PATTERN.search(text or "")
+    if code:
+        material["userCode"] = code.group(1)
+    return material
+
+
+__all__ = [
+    "NOVEL_PROVIDER",
+    "NovelLoginExpired",
+    "account_context",
+    "build_node_arguments",
+    "build_upscale_arguments",
+    "decode_task_ref",
+    "encode_task_ref",
+    "fetch_credit_balance",
+    "finalize_novel_draft",
+    "generate_novel_media",
+    "has_ready_account",
+    "is_lane_account_available",
+    "lane_account_id",
+    "node_key",
+    "novel_account_env",
+    "novel_cli_available",
+    "novel_lane_status",
+    "novel_work_directory",
+    "parse_login_material",
+    "pool_account_id",
+    "probe_login",
+    "resolve_novel_command",
+    "resume_novel_task",
+    "upscale_novel_video",
+]

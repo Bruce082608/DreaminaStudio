@@ -1,0 +1,854 @@
+"""jimeng-novel (即梦短剧 CLI) lane: login, node generation, follow-ups, billing.
+
+The CLI is replaced by a small script that reproduces the JSON envelopes
+captured from jimeng-novel 1.0.6 (2026-11-14), so the tests exercise the real
+subprocess path, the per-account HOME isolation and the error mapping.
+"""
+import asyncio
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi import HTTPException
+
+from backend import (
+    agent_service,
+    app_config,
+    billing,
+    billing_service,
+    follow_up_service,
+    main,
+    novel_provider,
+    video_service,
+)
+from backend.dreamina_capabilities import (
+    NOVEL_DRAFT_MODEL,
+    NOVEL_FINALIZE_MODEL,
+    NOVEL_UPSCALE_MODEL,
+    CapabilityError,
+    GenerationRequest,
+    task_models,
+    validate_generation_request_params,
+)
+from backend.generation_scheduler import GenerationTask
+from backend.jimeng_account_pool import JimengAccountPoolError, JimengAccountPoolService
+from backend.model_availability import set_model_availability
+from backend.provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
+from backend.test_studio_actions import AcceptingScheduler
+from backend.test_studio_agent import IsolatedDataMixin
+
+MOCK_NOVEL_SCRIPT = r'''
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
+home = Path(os.environ["HOME"])
+token = Path(os.environ["XDG_DATA_HOME"]) / "dreamina_novel_cli" / "byted_cli_user_token.json"
+state_file = home / "mock-novel-state.json"
+args = sys.argv[1:]
+with (home / "mock-novel-calls.jsonl").open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps(args, ensure_ascii=False) + "\n")
+
+
+def load():
+    try:
+        return json.loads(state_file.read_text(encoding="utf-8"))
+    except Exception:
+        return {"nodes": {}, "upscales": {}}
+
+
+def save(state):
+    state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+
+def out(status, data=None, error=None, code=0):
+    print(json.dumps({"status": status, "data": data, "error": error, "context": {}}, ensure_ascii=False))
+    sys.exit(code)
+
+
+def fail(code, message, submitted=None, data=None):
+    out("error", data, {"code": code, "message": message, "hint": "", "retryable": False, "submitted": submitted}, 1)
+
+
+def opt(name):
+    return args[args.index(name) + 1] if name in args else ""
+
+
+if args[:1] == ["status"]:
+    print(json.dumps({"logged_in": token.exists(), "expires_at": "2999-01-01T00:00:00+08:00"}))
+    sys.exit(0)
+if args[:1] == ["logout"]:
+    token.unlink(missing_ok=True)
+    sys.exit(0)
+if args[:1] == ["login"]:
+    if token.exists():
+        print("即梦登录成功。")
+        sys.exit(0)
+    print("请在即梦网页确认授权（如未自动打开，请手动访问）：")
+    print("https://jimeng.jianying.com/ai-tool/cli-auth?cli_name=novel_cli&verification_uri=x%3Fuser_code%3Dc0ffee42")
+    print("用户验证码：c0ffee42", flush=True)
+    deadline = time.time() + float(opt("--timeout").rstrip("s") or 5)
+    while time.time() < deadline:
+        if (home / "approve.flag").exists():
+            token.parent.mkdir(parents=True, exist_ok=True)
+            token.write_text("{}", encoding="utf-8")
+            print("即梦登录成功。")
+            sys.exit(0)
+        if (home / "deny.flag").exists():
+            break
+        time.sleep(0.05)
+    sys.stderr.write("AUTH_FAILED: 等待网页授权：操作超时 c0ffee42\n")
+    sys.exit(1)
+
+if not token.exists():
+    fail("COMMAND_FAILED", "刷新授权：登录态已失效，请执行 login")
+
+state = load()
+key = opt("--key")
+if args[:2] == ["credit", "get"]:
+    out("success", {"balance": 6917, "team_id": "0", "unit": "credit"})
+if args[:2] == ["canvas", "create"]:
+    out("success", {"projectId": "900001", "name": opt("--name"), "team_id": "0"})
+if args[:2] == ["node", "create"]:
+    state["nodes"][key] = {"status": "idle", "polls": 0, "prompt": opt("--prompt"), "type": opt("--type")}
+    save(state)
+    out("success", {"key": key, "nodeId": "n1", "created": True, "saved": True, "state": {"status": "ready"}})
+if args[:2] == ["credit", "estimate"]:
+    out("success", {"items": [{"key": key, "estimatedCredits": 15, "priceStatus": "available"}], "total": 15})
+if args[:2] == ["node", "finalize"]:
+    node = state["nodes"].get(key)
+    if not node or node["status"] != "succeeded":
+        fail("PRECONDITION_FAILED", "样片未完成或已过期", False)
+    final_key = key + ".final"
+    if final_key in state["nodes"]:
+        fail("PRECONDITION_FAILED", "正片节点已存在", False)
+    state["nodes"][final_key] = {"status": "idle", "polls": 0, "prompt": node["prompt"], "type": "video"}
+    save(state)
+    out("success", {"items": [{"key": final_key, "nodeId": "n2", "created": True}]})
+if args[:2] == ["node", "run"]:
+    node = state["nodes"].get(key)
+    if not node:
+        fail("TARGET_NOT_FOUND", "节点不存在")
+    if node["status"] != "idle":
+        fail("PRECONDITION_FAILED", "节点已有进行中的生成", False,
+             {"items": [{"key": key, "status": "not_submitted"}]})
+    if "[reject-credit]" in node["prompt"]:
+        fail("SUBMIT_REJECTED", "积分不足，请充值后重试", False)
+    node["status"] = "running"
+    save(state)
+    out("success", {"items": [{"key": key, "nodeId": "n1", "runId": "r1", "threadId": "t1", "status": "submitted"}]})
+if args[:2] == ["node", "result"]:
+    node = state["nodes"].get(key)
+    if not node:
+        fail("TARGET_NOT_FOUND", "节点不存在")
+    if node["status"] == "idle":
+        out("success", {"items": [{"key": key, "status": "idle"}]})
+    busy = "[fail-busy-second-image]" in node["prompt"] and key.endswith("-image-2-a1")
+    if node["status"] == "running":
+        node["polls"] += 1
+        if node["polls"] < 2:
+            save(state)
+            out("running", {"items": [{"key": key, "status": "running", "canvas": "running",
+                                       "credits": {"deducted": 0, "preDeducted": 15}}]})
+        node["status"] = "failed" if busy or "[fail-content]" in node["prompt"] else "succeeded"
+        save(state)
+    if node["status"] == "failed":
+        if busy:
+            out("success", {"items": [{"key": key, "status": "failed", "canvas": "failed", "type": "image",
+                                       "error_message": "服务器繁忙，请稍后重试",
+                                       "credits": {"deducted": 0, "preDeducted": 0, "returned": 1, "settlementStatus": 6}}]})
+        out("success", {"items": [{"key": key, "status": "failed",
+                                   "error": {"code": "GENERATION_TOOL_FAILED", "message": "生成内容未通过审核"}}]})
+    item = {"key": key, "status": "succeeded", "canvas": "applied", "credits": {"deducted": 15}}
+    directory = opt("--out")
+    if directory:
+        target = Path(directory) / ("result.png" if node["type"] == "image" else "result.mp4")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"mock-media")
+        item["localPath"] = str(target)
+    out("success", {"items": [item], "deductedTotal": 15})
+if args[:1] == ["upscale"]:
+    source, destination = args[1], opt("--out")
+    record_key = "|".join((source, opt("--to"), opt("--mode")))
+    record = state["upscales"].setdefault(record_key, {"calls": 0})
+    record["calls"] += 1
+    save(state)
+    base = {"file": source, "to": opt("--to"), "mode": opt("--mode"), "runId": "ur1", "threadId": "ut1", "cached": False}
+    if record["calls"] < 2:
+        out("running", {**base, "credits": {"deducted": 0, "preDeducted": 5}})
+    Path(destination).write_bytes(b"mock-upscaled")
+    out("success", {**base, "credits": {"deducted": 5}, "outputAssetId": "a1", "path": destination})
+sys.exit(2)
+'''
+
+
+class NovelLaneTestBase(IsolatedDataMixin):
+    def start_lane(self):
+        self.start_isolated_data()
+        main.agent_run_idempotency.clear()
+        main.shots_db.clear()
+        script = self.data_dir / "mock_jimeng_novel.py"
+        script.write_text(MOCK_NOVEL_SCRIPT, encoding="utf-8")
+        self.lane_patches = [
+            patch.object(novel_provider, "resolve_novel_command", return_value=[sys.executable, str(script)]),
+            patch.object(novel_provider, "_notify_admins", lambda *args, **kwargs: None),
+            patch.object(novel_provider, "POLL_WAIT_SECONDS", 0),
+        ]
+        for active in self.lane_patches:
+            active.start()
+        novel_provider._account_pauses.clear()
+        novel_provider.reset_ready_cache()
+        self.pool = JimengAccountPoolService(
+            store_factory=app_config.get_state_store,
+            accounts_dir=self.data_dir / "accounts",
+            configured_accounts=[],
+            novel_login_timeout_seconds=120,
+        )
+        self.record = self.pool.create_account(display_name="短剧账号", region="cn", actor="admin@example.com")
+        self.account_id = self.record["id"]
+        self.home_dir = Path(self.record["homeDir"])
+        self.lane_account = agent_service.novel_lane_account(self.account_id)
+
+    def stop_lane(self):
+        for active in reversed(self.lane_patches):
+            active.stop()
+        novel_provider._account_pauses.clear()
+        novel_provider.reset_ready_cache()
+        main.agent_run_idempotency.clear()
+        main.shots_db.clear()
+        self.stop_isolated_data()
+
+    def sign_in(self):
+        token = self.home_dir / ".local" / "share" / "dreamina_novel_cli" / "byted_cli_user_token.json"
+        token.parent.mkdir(parents=True, exist_ok=True)
+        token.write_text("{}", encoding="utf-8")
+        app_config.get_state_store().update_jimeng_account(self.account_id, {"novelLoginState": "logged_in"})
+        novel_provider.reset_ready_cache()
+        return token
+
+    def calls(self):
+        log = self.home_dir / "mock-novel-calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def commands(self):
+        return [" ".join(call[:2]) for call in self.calls()]
+
+    def set_node(self, key, **values):
+        state_file = self.home_dir / "mock-novel-state.json"
+        state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {"nodes": {}, "upscales": {}}
+        state["nodes"][key] = {"status": "idle", "polls": 0, "prompt": "", "type": "video", **values}
+        state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    def record_now(self):
+        return app_config.get_state_store().get_jimeng_account(self.account_id)
+
+    @staticmethod
+    def job(prompt="海边的日落", model="novel_seedance2.5", resolution="720p", task_ref=None):
+        run = SimpleNamespace(
+            id="agent-1", jimengModel=model, ratio="16:9", resolution=resolution, duration=5, generateNum=1,
+        )
+        scene = SimpleNamespace(id="agent-1-scene-1", prompt=prompt, duration=5)
+        shot = SimpleNamespace(externalTaskId=task_ref, providerCredits=None, providerEstimatedCredits=None,
+                               novelImageParts=[])
+        return run, scene, shot
+
+
+class NovelLoginTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.start_lane()
+
+    async def asyncTearDown(self):
+        await self.pool.stop()
+        self.stop_lane()
+
+    def snapshot_account(self):
+        snapshot = self.pool.snapshot({"accounts": [], "availableConcurrency": 0, "active": 0, "queued": 0})
+        return snapshot, snapshot["accounts"][0]
+
+    async def test_web_authorization_completes_inside_the_account_home(self):
+        started = await self.pool.start_novel_login(self.account_id, actor="admin@example.com")
+        self.assertEqual(started["novelLoginState"], "authorizing")
+        self.assertFalse(novel_provider.is_lane_account_available(self.account_id))
+        _, account = self.snapshot_account()
+        self.assertTrue(account["novelLogin"]["running"])
+        self.assertIn("cli-auth", account["novelLogin"]["verificationUri"])
+        self.assertEqual(account["novelLogin"]["userCode"], "c0ffee42")
+        self.assertFalse(account["novelReady"])
+        with self.assertRaises(JimengAccountPoolError):
+            await self.pool.start_novel_login(self.account_id, actor="admin@example.com")
+
+        (self.home_dir / "approve.flag").write_text("ok", encoding="utf-8")
+        await asyncio.wait_for(self.pool._novel_login_tasks[self.account_id], timeout=30)
+
+        record = self.record_now()
+        self.assertEqual(record["novelLoginState"], "logged_in")
+        self.assertEqual(record["novelCredit"], 6917)
+        self.assertIsNone(record["novelLastError"])
+        # The login lives in this account's own data directory.
+        self.assertTrue(
+            (self.home_dir / ".local" / "share" / "dreamina_novel_cli" / "byted_cli_user_token.json").is_file()
+        )
+        snapshot, account = self.snapshot_account()
+        self.assertTrue(account["novelReady"])
+        self.assertIsNone(account["novelLogin"]["verificationUri"])
+        self.assertEqual(snapshot["summary"]["novelReady"], 1)
+        self.assertTrue(novel_provider.is_lane_account_available(self.account_id))
+        events = [event["eventType"] for event in app_config.get_state_store().list_jimeng_account_events(limit=10)]
+        self.assertIn("novel_login_started", events)
+        self.assertIn("novel_login_succeeded", events)
+
+    async def test_refused_authorization_never_stores_the_link_or_code(self):
+        await self.pool.start_novel_login(self.account_id, actor="admin@example.com")
+        (self.home_dir / "deny.flag").write_text("no", encoding="utf-8")
+        await asyncio.wait_for(self.pool._novel_login_tasks[self.account_id], timeout=30)
+
+        record = self.record_now()
+        self.assertEqual(record["novelLoginState"], "not_logged_in")
+        self.assertIn("超时", record["novelLastError"])
+        stored = json.dumps(
+            [record, app_config.get_state_store().list_jimeng_account_events(limit=10)], ensure_ascii=False, default=str,
+        )
+        self.assertNotIn("c0ffee42", stored)
+        self.assertNotIn("cli-auth", stored)
+        self.assertIsNone(self.pool.novel_login_session(self.account_id))
+
+    async def test_health_check_reads_login_state_and_balance(self):
+        refreshed = await self.pool.refresh_account(self.account_id, record_event=False)
+        self.assertEqual(refreshed["novelLoginState"], "not_logged_in")
+        self.sign_in()
+        app_config.get_state_store().update_jimeng_account(self.account_id, {"novelLoginState": "not_logged_in"})
+        refreshed = await self.pool.refresh_account(self.account_id, record_event=False)
+        self.assertEqual(refreshed["novelLoginState"], "logged_in")
+        self.assertEqual(refreshed["novelCredit"], 6917)
+        self.assertEqual(refreshed["healthState"], "healthy")
+        self.assertIsNone(refreshed["lastError"])
+
+    async def test_restart_signs_out_before_a_new_authorization(self):
+        token = self.sign_in()
+        await self.pool.start_novel_login(self.account_id, actor="admin@example.com", restart=True)
+        self.assertFalse(token.exists())
+        self.assertEqual(self.record_now()["novelLoginState"], "authorizing")
+        self.assertEqual(self.commands()[:2], ["logout", "login --timeout"])
+
+
+class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.start_lane()
+        self.sign_in()
+        self.output_dir = self.data_dir / "outputs" / "agent-1" / "agent-1-scene-1"
+
+    async def asyncTearDown(self):
+        await self.pool.stop()
+        self.stop_lane()
+
+    async def generate(self, run, scene, shot, task_type="text2video", **extra):
+        self.submitted = []
+        self.updates = []
+
+        async def on_submit(task_ref):
+            # The node reference must be durable before anything is submitted.
+            self.submitted.append((task_ref, "node run" in self.commands()))
+            shot.externalTaskId = task_ref
+
+        async def on_update(update):
+            self.updates.append(update.status)
+
+        return await novel_provider.generate_novel_media(
+            run=run, scene=scene, shot=shot, task_type=task_type, account=self.lane_account, attempt=1,
+            output_dir=self.output_dir, on_submit=on_submit, on_update=on_update, timeout_seconds=60, **extra,
+        )
+
+    async def test_new_shot_creates_quotes_submits_and_downloads(self):
+        run, scene, shot = self.job()
+        result = await self.generate(run, scene, shot)
+
+        self.assertEqual(
+            self.commands(),
+            ["canvas create", "node create", "node result", "credit estimate", "node run", "node result", "node result"],
+        )
+        task_ref = "novel:900001:ds/agent-1/agent-1-scene-1-a1"
+        self.assertEqual(self.submitted, [(task_ref, False)])
+        self.assertEqual(result.submit_id, task_ref)
+        self.assertEqual(result.media_type, "video")
+        self.assertEqual(Path(result.files[0]).read_bytes(), b"mock-media")
+        self.assertEqual(Path(result.files[0]).parent, self.output_dir)
+        self.assertEqual((shot.providerEstimatedCredits, shot.providerCredits), (15, 15))
+        self.assertIn("running", self.updates)
+        self.assertEqual(self.record_now()["novelProjectId"], "900001")
+        create = next(call for call in self.calls() if call[:2] == ["node", "create"])
+        self.assertEqual(create[create.index("--model") + 1], "Seedance_2.5")
+        self.assertIn("resolution=720p", create)
+        self.assertIn("duration=5", create)
+        self.assertEqual(create[-2:], ["-j", "--full"])
+
+        # The canvas is reused for the next shot of the same account.
+        run2, scene2, shot2 = self.job()
+        run2.id, scene2.id = "agent-2", "agent-2-scene-1"
+        await self.generate(run2, scene2, shot2)
+        self.assertEqual(self.commands().count("canvas create"), 1)
+
+    async def test_running_node_is_followed_without_a_second_submission(self):
+        key = "ds/agent-1/agent-1-scene-1-a1"
+        self.set_node(key, status="running")
+        run, scene, shot = self.job(task_ref=novel_provider.encode_task_ref("900001", key))
+        result = await self.generate(run, scene, shot)
+        self.assertEqual(set(self.commands()), {"node result"})
+        self.assertEqual(self.submitted, [])
+        self.assertTrue(Path(result.files[0]).is_file())
+
+    async def test_saved_but_unsubmitted_node_is_submitted_once_after_a_crash(self):
+        key = "ds/agent-1/agent-1-scene-1-a1"
+        self.set_node(key, status="idle")
+        run, scene, shot = self.job(task_ref=novel_provider.encode_task_ref("900001", key))
+        await self.generate(run, scene, shot)
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertNotIn("node create", self.commands())
+
+    async def test_image_batch_uses_upper_case_resolution_and_one_image_per_node(self):
+        run, scene, shot = self.job(model="5.5", resolution="1.5k")
+        run.generateNum = 3
+        result = await self.generate(run, scene, shot, task_type="text2image")
+        creates = [call for call in self.calls() if call[:2] == ["node", "create"]]
+        self.assertEqual(len(creates), 3)
+        for create in creates:
+            self.assertEqual(create[create.index("--model") + 1], "seedream_5.5")
+            self.assertIn("resolution=1.5K", create)
+            self.assertIn("count=1", create)
+            self.assertNotIn("duration=5", create)
+        self.assertEqual(len(set(result.files)), 3)
+        self.assertTrue(all(Path(file).read_bytes() == b"mock-media" for file in result.files))
+        self.assertEqual((shot.providerEstimatedCredits, shot.providerCredits), (45, 45))
+
+    async def test_insufficient_credits_pauses_only_that_account(self):
+        run, scene, shot = self.job(prompt="[reject-credit] 海边")
+        with self.assertRaises(ExternalProviderError) as raised:
+            await self.generate(run, scene, shot)
+        self.assertFalse(raised.exception.retryable)
+        self.assertIn("积分不足", str(raised.exception))
+        self.assertFalse(novel_provider.is_lane_account_available(self.account_id))
+        self.assertEqual(novel_provider.novel_lane_status()["pausedAccounts"], [self.account_id])
+
+    async def test_failed_generation_reports_the_moderation_reason(self):
+        run, scene, shot = self.job(prompt="[fail-content] 海边")
+        with self.assertRaises(ExternalProviderError) as raised:
+            await self.generate(run, scene, shot)
+        self.assertIn("内容审核", str(raised.exception))
+        self.assertFalse(raised.exception.retryable)
+        self.assertTrue(novel_provider.is_lane_account_available(self.account_id))
+
+    async def test_seedream_busy_retries_remaining_images_after_restart(self):
+        user = self.add_user("image-user", "image-user@example.com", balance=30)
+        set_model_availability("5.5", True)
+        scheduler = AcceptingScheduler()
+        request = main.AgentCreatePayload(
+            taskType="text2image", jimengModel="5.5", resolution="2k", generateNum=3,
+            idea="[fail-busy-second-image] 海边",
+        )
+        with patch.object(agent_service, "generation_scheduler", scheduler):
+            run = await video_service.create_run(request, user)
+        task = scheduler.tasks[0]
+        shot = main.shots_db[task.scene_id]
+
+        with self.assertRaises(ExternalProviderError) as raised:
+            await agent_service.execute_generation_task(task, self.lane_account)
+
+        failure = raised.exception
+        self.assertIn("服务器繁忙，请稍后重试", failure.reason)
+        self.assertTrue(agent_service.is_retryable_generation_error(failure))
+        self.assertGreaterEqual(failure.retry_delay_seconds, 20)
+        self.assertTrue(shot.externalTaskId.endswith("-image-2-a1"))
+        await agent_service.handle_generation_failure(task, self.lane_account, failure, will_retry=True)
+        self.assertIsNone(shot.externalTaskId)
+        self.assertEqual(main.agent_runs[run.id].stage, "provider_retrying")
+        self.assertEqual(len(shot.novelImageParts), 1)
+
+        main.agent_runs.pop(run.id)
+        main.shots_db.pop(task.scene_id)
+        agent_service.load_agent_run_from_store(run.id)
+        recovery_scheduler = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", recovery_scheduler):
+            await agent_service.resume_persistent_tasks()
+        retry = recovery_scheduler.tasks[0]
+        self.assertEqual(retry.attempt, 2)
+
+        await agent_service.execute_generation_task(retry, self.lane_account)
+        shot = main.shots_db[retry.scene_id]
+        self.assertEqual(main.agent_runs[run.id].status, "completed")
+        submits = [call[call.index("--key") + 1].rsplit("-image-", 1)[1]
+                   for call in self.calls() if call[:2] == ["node", "run"]]
+        self.assertEqual(submits, ["1-a1", "2-a1", "2-a2", "3-a2"])
+        self.assertEqual(len(shot.mediaUrls), 3)
+        for url in shot.mediaUrls:
+            self.assertEqual(agent_service.output_url_to_local_path(url).read_bytes(), b"mock-media")
+        self.assertEqual(shot.providerCredits, 45)
+        self.assertEqual(app_config.get_state_store().get_user(user_id=user.id)["creditBalance"], 12)
+
+    async def test_expired_login_requeues_new_work_but_keeps_submitted_work_bound(self):
+        token = self.home_dir / ".local" / "share" / "dreamina_novel_cli" / "byted_cli_user_token.json"
+        token.unlink()
+        run, scene, shot = self.job()
+        with self.assertRaises(ExternalProviderBusy):
+            await self.generate(run, scene, shot)
+        self.assertEqual(self.record_now()["novelLoginState"], "expired")
+        self.assertFalse(novel_provider.is_lane_account_available(self.account_id))
+
+        task_ref = novel_provider.encode_task_ref("900001", "ds/agent-1/agent-1-scene-1-a1")
+        run, scene, shot = self.job(task_ref=task_ref)
+        with self.assertRaises(ExternalTaskPending) as raised:
+            await self.generate(run, scene, shot)
+        self.assertEqual(raised.exception.submit_id, task_ref)
+
+    async def test_missing_cli_is_reported_without_touching_the_account(self):
+        with patch.object(novel_provider, "resolve_novel_command", return_value=None):
+            self.assertFalse(novel_provider.is_lane_account_available(self.account_id))
+            run, scene, shot = self.job()
+            with self.assertRaises(ExternalProviderError) as raised:
+                await self.generate(run, scene, shot)
+        self.assertIn("jimeng-novel", str(raised.exception))
+        self.assertEqual(self.record_now()["novelLoginState"], "logged_in")
+
+    async def test_sample_is_finalized_on_its_own_node(self):
+        draft_key = "ds/agent-1/agent-1-scene-1-a1"
+        self.set_node(draft_key, status="succeeded", prompt="海边")
+        shot = SimpleNamespace(externalTaskId=None, providerCredits=None, providerEstimatedCredits=None)
+        submitted = []
+
+        async def on_submit(task_ref):
+            submitted.append(task_ref)
+            shot.externalTaskId = task_ref
+
+        result = await novel_provider.finalize_novel_draft(
+            shot=shot, account=self.lane_account,
+            source_task_ref=novel_provider.encode_task_ref("900001", draft_key),
+            output_dir=self.output_dir, on_submit=on_submit, timeout_seconds=60,
+        )
+        self.assertEqual(submitted, [f"novel:900001:{draft_key}.final"])
+        self.assertEqual(self.commands()[:4], ["node finalize", "node result", "credit estimate", "node run"])
+        self.assertTrue(Path(result.files[0]).is_file())
+
+        unfinished = SimpleNamespace(externalTaskId=None, providerCredits=None, providerEstimatedCredits=None)
+        self.set_node("ds/other", status="running")
+        with self.assertRaises(ExternalProviderError) as raised:
+            await novel_provider.finalize_novel_draft(
+                shot=unfinished, account=self.lane_account,
+                source_task_ref=novel_provider.encode_task_ref("900001", "ds/other"),
+                output_dir=self.output_dir, timeout_seconds=60,
+            )
+        self.assertIn("无法转为正片", str(raised.exception))
+
+    async def test_upscale_resumes_the_same_command_until_the_file_arrives(self):
+        source = self.data_dir / "clip.mp4"
+        source.write_bytes(b"source-video")
+        shot = SimpleNamespace(externalTaskId=None, providerCredits=None, providerEstimatedCredits=None)
+        submitted = []
+
+        async def on_submit(task_ref):
+            submitted.append(task_ref)
+
+        result = await novel_provider.upscale_novel_video(
+            shot=shot, account=self.lane_account, source_path=source, target="1080p", mode="fast",
+            output_dir=self.output_dir, on_submit=on_submit, timeout_seconds=60,
+        )
+        upscale_calls = [call for call in self.calls() if call[:1] == ["upscale"]]
+        self.assertEqual(len(upscale_calls), 2)
+        self.assertEqual(upscale_calls[0], upscale_calls[1])
+        self.assertEqual(submitted, ["novel-upscale:ut1:ur1"])
+        self.assertEqual(Path(result.files[0]).name, "clip.1080p.mp4")
+        self.assertEqual(Path(result.files[0]).read_bytes(), b"mock-upscaled")
+        self.assertEqual(shot.providerCredits, 5)
+
+
+class NovelArgumentTest(unittest.TestCase):
+    def build(self, **overrides):
+        values = dict(task_type="text2video", model="novel_seedance2.5", prompt="海边", ratio="16:9",
+                      resolution="720p", duration=6)
+        values.update(overrides)
+        return novel_provider.build_node_arguments(**values)
+
+    def test_reference_modes_map_to_the_documented_flags(self):
+        first, last = Path("first.png"), Path("last.png")
+        argv = self.build(task_type="image2video", image_paths=[first], ratio="")
+        self.assertEqual(argv[argv.index("--first-frame") + 1], f"file:{first}")
+        self.assertNotIn("--last-frame", argv)
+        self.assertFalse(any(value.startswith("ratio=") for value in argv))
+
+        argv = self.build(task_type="frames2video", image_paths=[first, last], ratio="")
+        self.assertEqual(argv[argv.index("--last-frame") + 1], f"file:{last}")
+
+        argv = self.build(
+            task_type="multimodal2video", prompt="小明@image_file_1 和小红@image_file_2 走路",
+            image_paths=[first, last], video_paths=[Path("ref.mp4")], audio_paths=[Path("voice.mp3")],
+            image_labels=["小明", "小红"],
+        )
+        references = [argv[index + 1] for index, value in enumerate(argv) if value == "--ref"]
+        self.assertEqual(
+            references,
+            [f"图片1=file:{first}", f"图片2=file:{last}", "视频1=file:ref.mp4", "音频1=file:voice.mp3"],
+        )
+        prompt = argv[argv.index("--prompt") + 1]
+        self.assertIn("小明{{图片1}} 和小红{{图片2}} 走路", prompt)
+        self.assertIn("小明={{图片1}}、小红={{图片2}}", prompt)
+        self.assertNotIn("@image_file", prompt)
+
+    def test_sample_model_never_sends_a_resolution(self):
+        argv = self.build(model=NOVEL_DRAFT_MODEL, resolution="480p")
+        self.assertEqual(argv[argv.index("--model") + 1], "Seedance_2.5_draft")
+        self.assertFalse(any(value.startswith("resolution=") for value in argv))
+        self.assertIn("duration=6", argv)
+
+    def test_wrong_reference_counts_are_refused_before_any_upload(self):
+        with self.assertRaises(ExternalProviderError):
+            self.build(task_type="frames2video", image_paths=[Path("only.png")])
+        with self.assertRaises(ExternalProviderError):
+            self.build(task_type="text2video", image_paths=[Path("stray.png")])
+
+    def test_task_references_round_trip_and_keys_are_stable(self):
+        key = novel_provider.node_key("agent-1 7/x", "scene:1", 3)
+        self.assertEqual(key, "ds/agent-1-7-x/scene-1-a3")
+        self.assertEqual(novel_provider.decode_task_ref(novel_provider.encode_task_ref("900001", key)), ("900001", key))
+        self.assertIsNone(novel_provider.decode_task_ref("novel-upscale:t:r"))
+        self.assertIsNone(novel_provider.decode_task_ref("12345"))
+        self.assertEqual(novel_provider.pool_account_id(novel_provider.lane_account_id("jimeng-ab")), "jimeng-ab")
+
+    def test_login_output_is_parsed_into_link_and_code(self):
+        material = novel_provider.parse_login_material(
+            "请在即梦网页确认授权（如未自动打开，请手动访问）：\nhttps://jimeng.jianying.com/ai-tool/cli-auth?a=1\n用户验证码：abc123\n"
+        )
+        self.assertEqual(material, {"verificationUri": "https://jimeng.jianying.com/ai-tool/cli-auth?a=1", "userCode": "abc123"})
+
+
+class NovelCapabilityAndPricingTest(IsolatedDataMixin, unittest.TestCase):
+    def setUp(self):
+        self.start_isolated_data()
+
+    def tearDown(self):
+        self.stop_isolated_data()
+
+    def request(self, **overrides):
+        values = dict(task_type="text2video", prompt="海边", model="novel_seedance2.5", ratio="16:9",
+                      resolution="720p", duration=5)
+        values.update(overrides)
+        return GenerationRequest(**values)
+
+    def test_models_only_appear_on_the_task_types_they_support(self):
+        self.assertIn("novel_seedance2.5_flash", task_models("frames2video"))
+        for model in ("novel_seedance2.0mini", "novel_happyhorse1.1"):
+            self.assertIn(model, task_models("text2video"))
+            self.assertIn(model, task_models("multimodal2video"))
+            self.assertNotIn(model, task_models("image2video"))
+            self.assertNotIn(model, task_models("frames2video"))
+
+    def test_live_limits_are_enforced(self):
+        validate_generation_request_params(self.request(resolution="4k", duration=30))
+        validate_generation_request_params(self.request(model="novel_happyhorse1.1", duration=3))
+        rejected = (
+            self.request(model="novel_seedance2.5_flash", resolution="1080p"),
+            self.request(model="novel_seedance2.5_draft", resolution="720p"),
+            self.request(model="novel_wan3.0", ratio="21:9"),
+            self.request(model="novel_happyhorse1.1", ratio=""),
+            self.request(model="novel_happyhorse1.1", resolution="480p"),
+            self.request(model="novel_seedance2.0_vip", duration=16),
+            self.request(task_type="multimodal2video", model="novel_seedance2.5_draft", audio_count=1, image_count=1),
+            self.request(task_type="multimodal2video", model="novel_happyhorse1.1", video_count=1),
+        )
+        for request in rejected:
+            with self.subTest(model=request.model, resolution=request.resolution, ratio=request.ratio):
+                with self.assertRaises(CapabilityError):
+                    validate_generation_request_params(request)
+
+    def test_video_is_billed_per_second_from_the_model_table(self):
+        cost = billing_service.calculate_generation_credit_cost
+        self.assertEqual(cost(validate_generation_request_params(self.request())), 130)
+        self.assertEqual(cost(validate_generation_request_params(self.request(duration=6))), 156)
+        self.assertEqual(cost(validate_generation_request_params(self.request(duration=4))), 104)
+        self.assertEqual(cost(validate_generation_request_params(self.request(resolution="1080p", duration=10))), 840)
+        self.assertEqual(billing.calculate_novel_video_credit_cost("novel_seedance2.0fast_vip", "480p", 7), 35)
+        self.assertEqual(billing.calculate_video_upscale_credit_cost("fast", "1080p", 5), 10)
+        with self.assertRaises(HTTPException):
+            billing.calculate_video_upscale_credit_cost("standard", "4k", 5)
+
+    def test_admin_prices_persist_and_incomplete_tables_are_refused(self):
+        pricing = billing_service.load_generation_pricing()
+        pricing.novelVideoModels["novel_seedance2.5"]["720p"] = 150
+        pricing.videoUpscale["fast"]["1080p"] = 3
+        billing_service.save_generation_pricing(pricing)
+        loaded = billing_service.load_generation_pricing()
+        self.assertEqual(loaded.novelVideoModels["novel_seedance2.5"]["720p"], 150)
+        self.assertEqual(loaded.videoUpscale["fast"]["1080p"], 3)
+        self.assertEqual(
+            billing_service.calculate_generation_credit_cost(validate_generation_request_params(self.request())), 150,
+        )
+        del loaded.novelVideoModels["novel_seedance2.5"]["4k"]
+        with self.assertRaises(HTTPException):
+            billing_service.save_generation_pricing(loaded)
+
+    def test_prices_saved_before_the_lane_existed_get_the_defaults(self):
+        legacy = billing.default_generation_pricing().model_dump()
+        legacy.pop("novelVideoModels")
+        legacy.pop("videoUpscale")
+        legacy["imageModels"]["5.5"]["4k"] = 12
+        app_config.get_state_store().set_metadata(billing_service.GENERATION_PRICING_METADATA_KEY, legacy)
+        loaded = billing_service.load_generation_pricing()
+        self.assertEqual(loaded.novelVideoModels, billing.NOVEL_VIDEO_CREDIT_PRICES_PER_5_SECONDS)
+        self.assertEqual(loaded.imageModels["5.5"], {"1.5k": 4, "2k": 6})
+
+
+class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.start_lane()
+        self.sign_in()
+        self.scheduler = AcceptingScheduler()
+        self.follow_patches = [patch.object(agent_service, "generation_scheduler", self.scheduler)]
+        for active in self.follow_patches:
+            active.start()
+        self.user = self.add_user("follow-user", "follow@example.com", balance=5000)
+        self.other = self.add_user("follow-other", "other@example.com", balance=5000)
+        for model in (NOVEL_FINALIZE_MODEL, NOVEL_UPSCALE_MODEL):
+            set_model_availability(model, True)
+
+    async def asyncTearDown(self):
+        for active in reversed(self.follow_patches):
+            active.stop()
+        await self.pool.stop()
+        self.stop_lane()
+
+    def finished_run(self, run_id="agent-src", *, model=NOVEL_DRAFT_MODEL, resolution="480p", created_at=None, owner=None):
+        owner = owner or self.user
+        now = time.time()
+        video = app_config.OUTPUTS_DIR / run_id / f"{run_id}-scene-1" / "result.mp4"
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"video")
+        url = f"/api/outputs/{run_id}/{run_id}-scene-1/result.mp4"
+        scene = main.AgentRunScene(
+            id=f"{run_id}-scene-1", number="01", time="00:00 - 00:05", title="文生视频", prompt="海边",
+            duration=5, status="completed", videoUrl=url,
+        )
+        run = main.AgentRun(
+            id=run_id, userId=owner.id, userEmail=owner.email, status="completed", stage="completed",
+            creationMode="single", taskType="text2video", idea="海边", duration=5, style="电影感", ratio="16:9",
+            jimengModel=model, resolution=resolution, mediaType="video", scenes=[scene], finalVideoUrl=url,
+            createdAt=created_at or now, updatedAt=now,
+        )
+        shot = main.Shot(
+            id=scene.id, prompt="海边", duration=5, engine="novel", status="completed", progress=100, videoUrl=url,
+            accountId=self.lane_account.id,
+            externalTaskId=novel_provider.encode_task_ref("900001", f"ds/{run_id}/{run_id}-scene-1-a1"),
+        )
+        main.agent_runs[run.id] = run
+        main.shots_db[shot.id] = shot
+        agent_service.persist_runtime_state(run)
+        return run, shot
+
+    def balance(self, user):
+        return app_config.get_state_store().get_user(user_id=user.id)["creditBalance"]
+
+    async def test_sample_becomes_a_separately_charged_final_run_on_the_same_account(self):
+        source, _ = self.finished_run()
+        run = await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
+
+        self.assertEqual((run.taskType, run.jimengModel, run.resolution), ("video_finalize", NOVEL_FINALIZE_MODEL, "1080p"))
+        self.assertEqual(run.sourceRunId, source.id)
+        self.assertEqual(run.creditCost, 420)
+        self.assertEqual(self.balance(self.user), 5000 - 420)
+        self.assertEqual(run.stage, "jimeng_queued")
+        task = self.scheduler.tasks[0]
+        self.assertEqual((task.provider, task.bypass_queue), ("novel", True))
+
+        # Only the account that owns the sample's canvas may run it.
+        self.assertTrue(agent_service.can_account_run_generation_task(task, self.lane_account))
+        stranger = agent_service.novel_lane_account("jimeng-else")
+        self.assertFalse(agent_service.can_account_run_generation_task(task, stranger))
+        self.assertFalse(agent_service.can_account_run_generation_task(
+            task, agent_service.GenerationAccount(id="ark", backend="ark"),
+        ))
+
+        with self.assertRaises(HTTPException) as raised:
+            await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(self.balance(self.user), 5000 - 420)
+
+    async def test_finalize_is_limited_to_recent_samples_of_the_owner(self):
+        normal, _ = self.finished_run("agent-normal", model="novel_seedance2.5", resolution="720p")
+        expired, _ = self.finished_run("agent-old", created_at=time.time() - 8 * 24 * 3600)
+        foreign, _ = self.finished_run("agent-foreign", owner=self.other)
+        for run_id, status in ((normal.id, 409), (expired.id, 409), (foreign.id, 403), ("agent-missing", 404)):
+            with self.subTest(run=run_id):
+                with self.assertRaises(HTTPException) as raised:
+                    await follow_up_service.create_follow_up_run(run_id, "finalize", self.user)
+                self.assertEqual(raised.exception.status_code, status)
+        self.assertEqual(self.scheduler.tasks, [])
+        self.assertEqual(self.balance(self.user), 5000)
+
+    async def test_upscale_requires_a_higher_target_and_bills_per_second(self):
+        source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")
+        self.assertEqual(
+            follow_up_service.quote_follow_up(source, "upscale", resolution="1080p", mode="fast")["credits"], 10,
+        )
+        for resolution, mode in (("720p", "fast"), ("4k", "standard"), ("8k", "fast"), ("1080p", "turbo")):
+            with self.subTest(resolution=resolution, mode=mode):
+                with self.assertRaises(HTTPException) as raised:
+                    await follow_up_service.create_follow_up_run(
+                        source.id, "upscale", self.user, resolution=resolution, mode=mode,
+                    )
+                self.assertEqual(raised.exception.status_code, 400)
+
+        run = await follow_up_service.create_follow_up_run(
+            source.id, "upscale", self.user, resolution="2k", mode="cinema", idempotency_key="up-1",
+        )
+        self.assertEqual((run.taskType, run.resolution, run.upscaleMode, run.creditCost), ("video_upscale", "2k", "cinema", 80))
+        again = await follow_up_service.create_follow_up_run(
+            source.id, "upscale", self.user, resolution="2k", mode="cinema", idempotency_key="up-1",
+        )
+        self.assertEqual(again.id, run.id)
+        self.assertEqual(self.balance(self.user), 5000 - 80)
+        # A new upscale has no node yet: any signed-in account may take it.
+        task = self.scheduler.tasks[0]
+        self.assertTrue(agent_service.can_account_run_generation_task(task, agent_service.novel_lane_account("jimeng-else")))
+
+    async def test_unlisted_service_or_missing_account_blocks_before_charging(self):
+        source, _ = self.finished_run()
+        set_model_availability(NOVEL_FINALIZE_MODEL, False)
+        with self.assertRaises(HTTPException) as raised:
+            await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
+        self.assertEqual(raised.exception.status_code, 409)
+
+        set_model_availability(NOVEL_FINALIZE_MODEL, True)
+        app_config.get_state_store().update_jimeng_account(self.account_id, {"novelLoginState": "expired"})
+        with self.assertRaises(HTTPException) as raised:
+            await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(self.balance(self.user), 5000)
+        self.assertEqual(self.scheduler.tasks, [])
+
+    async def test_lane_execution_delivers_the_upscaled_file_to_the_history(self):
+        source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")
+        run = await follow_up_service.create_follow_up_run(source.id, "upscale", self.user, resolution="1080p")
+        task = self.scheduler.tasks[0]
+        stored = main.agent_runs[run.id]
+
+        await agent_service.execute_generation_task(
+            GenerationTask(run_id=task.run_id, scene_id=task.scene_id, owner_id=task.owner_id, provider="novel"),
+            self.lane_account,
+        )
+
+        shot = main.shots_db[stored.scenes[0].id]
+        self.assertEqual(stored.status, "completed")
+        self.assertEqual(shot.accountId, self.lane_account.id)
+        self.assertEqual(shot.providerCredits, 5)
+        self.assertTrue(shot.videoUrl.startswith(f"/api/outputs/{run.id}/"))
+        self.assertTrue(shot.videoUrl.endswith("result.1080p.mp4"))
+        self.assertEqual(agent_service.output_url_to_local_path(shot.videoUrl).read_bytes(), b"mock-upscaled")
+
+
+if __name__ == "__main__":
+    unittest.main()
