@@ -241,6 +241,23 @@ def publish_run_event(run_payload: Dict[str, Any]) -> None:
         logger.warning("Failed to publish agent run event", exc_info=True)
 
 
+
+def _publish_studio_plan_settled(payload: Dict[str, Any], previous_status: Optional[str]) -> None:
+    status = payload.get("status")
+    if previous_status == status or status not in {"completed", "failed", "cancelled"}:
+        return
+    if (
+        status == "failed" and payload.get("creditChargedAt") and payload.get("creditCost", 0) > 0
+        and not payload.get("creditRefundedAt") and payload.get("stage") != "manual_reconciliation"
+    ):
+        return  # The refund path wakes the dispatcher after the credits are available.
+    key = payload.get("idempotencyKey") or ""
+    prefix, _, suffix = key.partition(":")
+    action_id, _, _ = suffix.partition(":")
+    if prefix == "studio-plan" and action_id:
+        event_bus.publish("studio-plan-terminal", {"actionId": action_id})
+
+
 def persist_agent_run(run: AgentRun) -> bool:
     store = get_state_store()
     try:
@@ -254,6 +271,7 @@ def persist_agent_run(run: AgentRun) -> bool:
         store.upsert_agent_run(payload, connection=connection)
         notice = account_service.run_transition_notification(store, connection, payload, previous_status)
     publish_run_event(payload)
+    _publish_studio_plan_settled(payload, previous_status)
     account_service.publish_created(notice)
     return True
 
@@ -297,6 +315,7 @@ def _write_runtime_snapshot(payload, shots):
             store.upsert_shot(shot, connection=connection)
         notice = account_service.run_transition_notification(store, connection, payload, previous_status)
     publish_run_event(payload)
+    _publish_studio_plan_settled(payload, previous_status)
     account_service.publish_created(notice)
 
 
@@ -1013,6 +1032,8 @@ def maybe_refund_failed_run(run: AgentRun) -> None:
         run.creditCost,
         f"最终视频未交付自动全额退回：{run.id}",
     )
+    if run.creditRefundedAt:
+        _publish_studio_plan_settled(agent_run_storage_payload(run), None)
 
 
 def cancel_queued_generation_run(run: AgentRun) -> bool:

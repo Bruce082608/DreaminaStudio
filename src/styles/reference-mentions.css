@@ -20,7 +20,7 @@
 }
 
 .workspace-shell .reference-mention-menu {
-  background: rgba(255, 255, 255, 0.99);
+  background: var(--studio-surface);
   border: 1px solid var(--studio-n300);
   border-radius: var(--studio-radius-control);
   box-shadow: 0 1rem 2.4rem rgba(22, 22, 20, 0.12);

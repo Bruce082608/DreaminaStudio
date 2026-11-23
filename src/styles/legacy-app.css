@@ -549,16 +549,6 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
-}.admin-topbar strong,
-.admin-topbar span {
-  display: block;
-}.admin-topbar strong {
-  color: #ffffff;
-}.admin-topbar span {
-  margin-top: 0.16rem;
-  color: #738094;
-  font-size: 0.78rem;
-  font-weight: 800;
 }.admin-content {
   display: grid;
   gap: 1rem;

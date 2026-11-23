@@ -282,5 +282,41 @@ class GenerationSchedulerConcurrencyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.scheduler.snapshot()["completed"], len(all_names))
 
 
+class GenerationSchedulerAccountRegistrationTest(unittest.IsolatedAsyncioTestCase):
+    """Accounts added while running (admin "add Jimeng account") get workers."""
+
+    async def test_account_registered_from_worker_thread_gets_workers(self):
+        ran = []
+        done = asyncio.Event()
+
+        async def executor(task, account):
+            ran.append(account.id)
+            done.set()
+
+        # The only startup account is a provider lane, so plain Jimeng work
+        # can only run once the account added from the thread has workers.
+        scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="novel:seed", backend="novel", max_concurrency=1)],
+            executor=executor,
+        )
+        await scheduler.start()
+        try:
+            # Sync FastAPI routes run in a thread-pool thread with no event loop.
+            added = await asyncio.to_thread(
+                scheduler.register_account, GenerationAccount(id="added", max_concurrency=1),
+            )
+            self.assertTrue(added)
+            await asyncio.sleep(0)
+            names = {worker.get_name() for worker in scheduler._workers}
+            self.assertIn("dreamina-added-serial", names)
+            self.assertIn("dreamina-added-parallel", names)
+
+            await scheduler.submit_many([GenerationTask(run_id="run", scene_id="scene", owner_id="user")])
+            await asyncio.wait_for(done.wait(), timeout=2)
+            self.assertEqual(ran, ["added"])
+        finally:
+            await scheduler.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

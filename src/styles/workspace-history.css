@@ -330,7 +330,7 @@
   margin-right: auto;
 }
 
-.workspace-shell .history-download-error {
+.workspace-shell .history-download-feedback {
   position: absolute;
   right: 0;
   bottom: calc(100% + 0.35rem);
@@ -339,12 +339,17 @@
   max-height: 5rem;
   overflow-y: auto;
   padding: 0.35rem 0.5rem;
-  border: 1px solid var(--studio-danger-line);
+  border: 1px solid var(--studio-line);
   border-radius: var(--studio-radius-sm);
   background: var(--studio-surface);
-  color: var(--studio-danger);
+  color: var(--studio-n700);
   font-size: var(--studio-text-xs);
   overflow-wrap: anywhere;
+}
+
+.workspace-shell .history-download-feedback.is-error {
+  border-color: var(--studio-danger-line);
+  color: var(--studio-danger);
 }
 
 .workspace-shell .history-delete-button {
@@ -403,12 +408,13 @@
   border: 1.5px solid rgba(255, 255, 255, 0.9);
   border-radius: 50%;
   background: rgba(14, 14, 13, 0.4);
-  color: var(--studio-on-ink);
+  color: var(--studio-on-media);
 }
 
 .workspace-shell .single-history-card.selected .history-select-mark {
   border-color: var(--studio-brand);
   background: var(--studio-brand);
+  color: var(--studio-on-brand);
 }
 
 /* ---------- folder card ---------- */
@@ -485,6 +491,22 @@
 .workspace-shell .history-folder-tile canvas,
 .workspace-shell .history-folder-tile img {
   object-fit: cover;
+}
+
+/* Server covers fade in over the tile's neutral background. */
+.workspace-shell .history-cover {
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.workspace-shell .history-cover.is-loaded {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-shell .history-cover {
+    transition: none;
+  }
 }
 
 .workspace-shell .history-folder-blank {

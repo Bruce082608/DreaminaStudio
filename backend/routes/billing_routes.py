@@ -8,10 +8,10 @@ through their owning modules at call time.
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 
 try:
-    from .. import app_config
+    from .. import app_config, recharge_codes
     from ..auth import assert_recharge_enabled
     from ..billing import BillingOverview, GenerationPricing, RechargePayload
     from ..billing_service import (
@@ -22,11 +22,12 @@ try:
         recharge_user_credits,
         submit_recharge_request,
     )
-    from ..deps import get_current_user
+    from ..deps import get_current_user, require_super_admin
     from ..roles import is_admin_role
     from ..schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
+    import recharge_codes
     from auth import assert_recharge_enabled
     from billing import BillingOverview, GenerationPricing, RechargePayload
     from billing_service import (
@@ -37,7 +38,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         recharge_user_credits,
         submit_recharge_request,
     )
-    from deps import get_current_user
+    from deps import get_current_user, require_super_admin
     from roles import is_admin_role
     from schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
 
@@ -105,6 +106,8 @@ def get_billing_overview(current_user: UserRecord = Depends(get_current_user)):
 
 @router.post("/billing/recharge", response_model=RechargeSubmission)
 def create_recharge(payload: RechargePayload, current_user: UserRecord = Depends(get_current_user)):
+    if app_config.ENABLE_REDEEM_RECHARGE:
+        raise HTTPException(status_code=409, detail="充值已改用兑换码，请前往积分页。旧收款码付款请联系客服核实。")
     assert_recharge_enabled()
     request_record: Optional[RechargeRequestRecord] = None
     if app_config.ENABLE_SELF_SERVICE_RECHARGE:
@@ -125,3 +128,43 @@ def get_my_recharge_requests(current_user: UserRecord = Depends(get_current_user
         for item in get_state_store().list_recharge_requests(user_id=current_user.id, limit=50)
     ]
 
+
+@router.post("/billing/redeem", response_model=recharge_codes.RechargeCodeResult)
+def redeem_credits(
+    payload: recharge_codes.RechargeCodeInput,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    return recharge_codes.redeem_recharge_code(payload, current_user)
+
+
+@router.post("/billing/first-trial/checkout", response_model=recharge_codes.FirstTrialCheckout)
+def first_trial_checkout(response: Response, current_user: UserRecord = Depends(get_current_user)):
+    if not app_config.ENABLE_REDEEM_RECHARGE:
+        raise HTTPException(status_code=409, detail="旧首充名额暂不可查看")
+    response.headers["Cache-Control"] = "no-store"
+    return recharge_codes.get_first_trial_checkout(current_user)
+
+
+@router.get("/admin/recharge-codes/batches")
+def list_code_batches(_: UserRecord = Depends(require_super_admin)):
+    return recharge_codes.list_recharge_code_batches()
+
+
+@router.post("/admin/recharge-codes/batches", status_code=201)
+def create_code_batch(
+    payload: recharge_codes.RechargeCodeBatchInput,
+    response: Response,
+    admin: UserRecord = Depends(require_super_admin),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return recharge_codes.create_recharge_code_batch(payload, admin)
+
+
+@router.post("/admin/recharge-codes/lookup")
+def lookup_code(payload: recharge_codes.RechargeCodeInput, _: UserRecord = Depends(require_super_admin)):
+    return recharge_codes.inspect_recharge_code(payload)
+
+
+@router.post("/admin/recharge-codes/revoke")
+def revoke_code(payload: recharge_codes.RechargeCodeInput, admin: UserRecord = Depends(require_super_admin)):
+    return recharge_codes.revoke_recharge_code(payload, admin)

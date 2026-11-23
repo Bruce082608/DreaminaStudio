@@ -44,6 +44,7 @@ import AdminSubTabs, { AdminTabPanel } from '../components/AdminSubTabs';
 import AdminUsersPanel from '../components/AdminUsersPanel';
 import JimengAccountsPanel from '../components/JimengAccountsPanel';
 import NotificationCenter from '../components/NotificationCenter';
+import ThemeToggle from '../components/ThemeToggle';
 import BrandLogo from '../components/BrandLogo';
 import useModelAvailability from '../hooks/useModelAvailability';
 import '../styles/studio-surfaces.css';
@@ -815,10 +816,13 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
           <Shield size={36} />
           <h1>需要管理员权限</h1>
           <p>请使用管理员账号登录后再进入后台管理页面。</p>
-          <button className="primary-button" onClick={() => goTo(LOGIN_ROUTE)}>
-            去登录
-            <ArrowRight size={18} />
-          </button>
+          <div className="admin-access-actions">
+            <button className="primary-button" onClick={() => goTo(LOGIN_ROUTE)}>
+              去登录
+              <ArrowRight size={18} />
+            </button>
+            <ThemeToggle />
+          </div>
         </div>
       </main>
     );
@@ -863,7 +867,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       detail: `视频任务 ${formatNumber(stats?.generatedShots ?? 0)} · 失败 ${formatNumber(stats?.failedAgentRuns ?? 0)}`,
     },
     {
-      label: '充值收入',
+      label: '已入账充值金额',
       value: `¥${formatNumber(stats?.rechargeRevenueCny ?? 0)}`,
       icon: CreditCard,
       detail: pendingRechargeCount ? `${pendingRechargeCount} 条充值待审核` : '没有待审核的充值',
@@ -1026,6 +1030,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
             </div>
           </div>
           <div className="admin-topbar-actions">
+            <ThemeToggle />
             <NotificationCenter
               auth={auth}
               onNotification={(notification) => {

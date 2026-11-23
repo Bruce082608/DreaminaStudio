@@ -20,10 +20,12 @@ from fastapi.encoders import jsonable_encoder
 try:
     from .app_config import get_state_store
     from . import studio_actions, video_service
+    from .auth import sign_output_thumb_url
     from .performance import observe, run_blocking
     from .state_store import HISTORY_FOLDER_KEY, UNFILED_FOLDER_KEY
 except ImportError:  # pragma: no cover
     from app_config import get_state_store
+    from auth import sign_output_thumb_url
     import studio_actions
     import video_service
     from performance import observe, run_blocking
@@ -42,6 +44,15 @@ MAX_FOLDER_NAME = 60
 FOLDER_PAGE_SIZE = 48
 
 
+def _preview_source(summary):
+    """The output a history card shows; same choice as RunPreview in WorkspaceHistory.jsx."""
+    scene = summary['scenes'][0] if summary['scenes'] else {}
+    first_media = (scene.get('mediaUrls') or [None])[0]
+    if summary.get('mediaType') == 'image':
+        return first_media or summary.get('finalVideoUrl') or scene.get('videoUrl')
+    return summary.get('finalVideoUrl') or scene.get('videoUrl') or first_media
+
+
 def run_summary(run, *, retry_pending=False):
     data = jsonable_encoder(run)
     result = {key: value for key, value in data.items() if key in SUMMARY_FIELDS}
@@ -49,6 +60,9 @@ def run_summary(run, *, retry_pending=False):
         result['taskType'] = 'multimodal2video' if data.get('imageIds') else 'text2video'
     result['scenes'] = [{key: scene.get(key) for key in ('id', 'status', 'mediaType', 'videoUrl', 'mediaUrls')}
                         for scene in data.get('scenes', [])]
+    # A small cached cover instead of the original file (see media_thumbs).
+    if preview_url := sign_output_thumb_url(_preview_source(result)):
+        result['previewUrl'] = preview_url
     result['summaryOnly'] = True
     if retry_pending and run.status == 'failed':
         result['retryPending'] = True

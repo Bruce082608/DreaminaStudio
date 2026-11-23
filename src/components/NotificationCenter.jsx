@@ -1,8 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Bell, CheckCheck, CircleCheck, Coins, Megaphone, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  CheckCheck,
+  CircleCheck,
+  CirclePause,
+  CircleX,
+  Coins,
+  Megaphone,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import { formatUserError } from '../utils/userErrors';
-import { formatDate } from '../utils/formatters';
+import {
+  formatNotificationTime,
+  formatNotificationTimestamp,
+  groupNotifications,
+  notificationKind,
+} from '../utils/notificationFormat';
 import { goTo } from '../config/routes';
 import '../styles/notifications.css';
 
@@ -14,16 +30,71 @@ function mergeNotifications(current, incoming) {
     .slice(0, 100);
 }
 
-function notificationIcon(type) {
-  if (type === 'recharge_pending' || type === 'recharge_approved' || type === 'low_balance') return Coins;
-  if (type === 'task_completed') return CircleCheck;
-  if (type === 'admin_message') return Megaphone;
-  return AlertTriangle;
+const ICONS = {
+  recharge_pending: Coins,
+  recharge_approved: Coins,
+  recharge_rejected: Coins,
+  low_balance: Wallet,
+  task_completed: CircleCheck,
+  task_failed: CircleX,
+  admin_message: Megaphone,
+  provider_alert: AlertTriangle,
+  submission_paused: CirclePause,
+};
+
+function NotificationIcon({ type, size }) {
+  const Icon = ICONS[type] || Bell;
+  return <span className="notification-icon" aria-hidden="true"><Icon size={size} /></span>;
+}
+
+function NotificationRow({ notification, now, onOpen }) {
+  const kind = notificationKind(notification);
+  const unread = !notification.readAt;
+  return (
+    <button
+      className={`notification-item tone-${kind.tone} ${unread ? 'is-unread' : ''}`}
+      onClick={() => onOpen(notification)}
+      type="button"
+    >
+      <NotificationIcon type={notification.type} size={17} />
+      <span className="notification-item-body">
+        <span className="notification-item-title">
+          {unread ? <span className="notification-sr">未读：</span> : null}
+          <strong>{notification.title}</strong>
+          {unread ? <i className="notification-dot" aria-hidden="true" /> : null}
+        </span>
+        {notification.message ? <span className="notification-item-message">{notification.message}</span> : null}
+        <span className="notification-item-meta">
+          <span>{kind.label}</span>
+          <span aria-hidden="true">·</span>
+          <time
+            dateTime={new Date(Number(notification.createdAt || 0) * 1000).toISOString()}
+            title={formatNotificationTimestamp(notification.createdAt)}
+          >
+            {formatNotificationTime(notification.createdAt, now)}
+          </time>
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function EmptyState({ filter }) {
+  return (
+    <div className="notification-empty">
+      <span aria-hidden="true">{filter === 'unread' ? <CheckCheck size={20} /> : <Bell size={20} />}</span>
+      <strong>{filter === 'unread' ? '没有未读通知' : '暂无通知'}</strong>
+      <small>{filter === 'unread' ? '新的通知到达时会显示在这里。' : '充值进度、生成结果和系统公告会显示在这里。'}</small>
+    </div>
+  );
 }
 
 export default function NotificationCenter({ auth, onNotification, onOpenNotification }) {
   const [notifications, setNotifications] = useState([]);
   const [isOpen, setIsOpen] = useState(false);
+  // Relative times ("5 分钟前") are measured from when the panel opened.
+  const [openedAt, setOpenedAt] = useState(0);
+  const [filter, setFilter] = useState('all');
   const [toast, setToast] = useState(null);
   const [error, setError] = useState('');
   const [streamReadyToken, setStreamReadyToken] = useState('');
@@ -41,6 +112,13 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
   const unreadCount = useMemo(
     () => visibleNotifications.filter((item) => !item.readAt).length,
     [visibleNotifications],
+  );
+  const groups = useMemo(
+    () => groupNotifications(
+      filter === 'unread' ? visibleNotifications.filter((item) => !item.readAt) : visibleNotifications,
+      openedAt,
+    ),
+    [filter, openedAt, visibleNotifications],
   );
 
   // Close on a tap/click outside or Escape, like the account menu.
@@ -215,6 +293,13 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
     }
   }
 
+  function togglePanel() {
+    setOpenedAt(Date.now());
+    setIsOpen((current) => !current);
+  }
+
+  const toastKind = visibleToast ? notificationKind(visibleToast) : null;
+
   return (
     <div className="notification-center" ref={centerRef}>
       <button
@@ -222,7 +307,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
         aria-expanded={isOpen}
         aria-label={`通知${unreadCount ? `，${unreadCount}条未读` : ''}`}
         className={`notification-bell ${unreadCount ? 'has-unread' : ''}`}
-        onClick={() => setIsOpen((current) => !current)}
+        onClick={togglePanel}
         title="通知"
         type="button"
       >
@@ -231,55 +316,63 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
       </button>
 
       {isOpen ? (
-        <div className="notification-panel">
+        <div className="notification-panel" role="dialog" aria-label="通知">
           <div className="notification-panel-head">
-            <div>
+            <div className="notification-panel-title">
               <strong>通知</strong>
-              <span>{unreadCount} 条未读</span>
+              <span>{unreadCount ? `${unreadCount} 条未读` : '全部已读'}</span>
             </div>
-            <div>
-              <button onClick={markAllRead} disabled={!unreadCount} title="全部已读" type="button">
-                <CheckCheck size={16} />
-              </button>
-              <button onClick={() => setIsOpen(false)} title="关闭通知" type="button">
+            <div className="notification-panel-actions">
+              {unreadCount ? (
+                <button className="notification-text-button" onClick={markAllRead} type="button">
+                  <CheckCheck size={15} />全部已读
+                </button>
+              ) : null}
+              <button className="notification-close" aria-label="关闭通知" onClick={() => setIsOpen(false)} title="关闭" type="button">
                 <X size={16} />
               </button>
             </div>
           </div>
-          {error ? <p className="notification-error">{formatUserError(error)}</p> : null}
+          <div className="notification-tabs" role="tablist" aria-label="筛选通知">
+            {[['all', '全部'], ['unread', '未读']].map(([key, label]) => (
+              <button
+                aria-selected={filter === key}
+                className={filter === key ? 'active' : ''}
+                key={key}
+                onClick={() => setFilter(key)}
+                role="tab"
+                type="button"
+              >
+                {label}
+                {key === 'unread' && unreadCount ? <small>{unreadCount > 99 ? '99+' : unreadCount}</small> : null}
+              </button>
+            ))}
+          </div>
+          {error ? (
+            <p className="notification-error" role="alert"><AlertTriangle size={14} />{formatUserError(error)}</p>
+          ) : null}
           <div className="notification-list">
-            {visibleNotifications.length === 0 ? <p className="notification-empty">暂无通知</p> : null}
-            {visibleNotifications.map((notification) => {
-              const Icon = notificationIcon(notification.type);
-              return (
-                <button
-                  className={`${notification.readAt ? 'read' : 'unread'} ${notification.severity}`}
-                  key={notification.id}
-                  onClick={() => markRead(notification)}
-                  type="button"
-                >
-                  <span><Icon size={16} /></span>
-                  <div>
-                    <strong>{notification.title}</strong>
-                    <p>{notification.message}</p>
-                    <small>{formatDate(notification.createdAt)}</small>
-                  </div>
-                </button>
-              );
-            })}
+            {groups.length === 0 ? <EmptyState filter={filter} /> : groups.map((group) => (
+              <section className="notification-group" key={group.key} aria-label={group.label}>
+                <h3>{group.label}</h3>
+                {group.items.map((notification) => (
+                  <NotificationRow key={notification.id} notification={notification} now={openedAt} onOpen={markRead} />
+                ))}
+              </section>
+            ))}
           </div>
         </div>
       ) : null}
 
       {visibleToast ? (
-        <div className={`notification-toast ${visibleToast.severity}`} role="alert" aria-live="assertive">
-          <span>{visibleToast.type.startsWith('recharge_') ? <Coins size={19} /> : <Bell size={19} />}</span>
+        <div className={`notification-toast tone-${toastKind.tone}`} role="alert" aria-live="assertive">
+          <NotificationIcon type={visibleToast.type} size={18} />
           <div>
             <strong>{visibleToast.title}</strong>
-            <p>{visibleToast.message}</p>
+            {visibleToast.message ? <p>{visibleToast.message}</p> : null}
             <button onClick={() => markRead(visibleToast)} type="button">立即查看</button>
           </div>
-          <button aria-label="关闭通知" onClick={() => setToast(null)} type="button">
+          <button className="notification-close" aria-label="关闭通知" onClick={() => setToast(null)} type="button">
             <X size={15} />
           </button>
         </div>

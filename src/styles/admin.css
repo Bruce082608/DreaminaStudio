@@ -19,6 +19,7 @@
   --a-faint: #a09f97;
   --a-ink: #1d1d1b;
   --a-ink-hover: #3a3a37;
+  --a-on-ink: var(--studio-on-ink);
   --a-good: #2d7a4c;
   --a-good-bg: #eff7f2;
   --a-good-border: #d2e7d9;
@@ -39,6 +40,37 @@
   --admin-sidebar-width: 15rem;
   background: var(--a-bg);
   color: var(--a-text);
+}
+
+:root[data-theme='dark'] .admin-shell {
+  --a-bg: var(--studio-bg);
+  --a-surface: var(--studio-surface);
+  --a-sunken: var(--studio-n50);
+  --a-hover: var(--studio-n150);
+  --a-selected: var(--studio-n200);
+  --a-border: var(--studio-line);
+  --a-border-strong: var(--studio-line-hover);
+  --a-text: var(--studio-text);
+  --a-text-2: var(--studio-n700);
+  --a-muted: var(--studio-muted);
+  --a-faint: var(--studio-faint);
+  --a-ink: var(--studio-ink);
+  --a-ink-hover: var(--studio-ink-hover);
+  --a-good: var(--studio-success);
+  --a-good-bg: var(--studio-success-soft);
+  --a-good-border: #3b5743;
+  --a-warn: var(--studio-warm);
+  --a-warn-bg: var(--studio-warm-soft);
+  --a-warn-border: var(--studio-warm-line);
+  --a-bad: var(--studio-danger);
+  --a-bad-bg: var(--studio-danger-soft);
+  --a-bad-border: var(--studio-danger-line);
+  --a-info: #a8c7ff;
+  --a-info-bg: #232e42;
+  --a-info-border: #405371;
+  --a-shadow: var(--studio-shadow-soft);
+  --a-shadow-pop: var(--studio-shadow-pop);
+  --a-ring: var(--studio-ring);
 }
 
 /* Sections kept mounted behind sub-tabs must stay hidden even when a panel
@@ -96,7 +128,7 @@
 .admin-shell .admin-menu button:hover { background: var(--a-hover); color: var(--a-text); transform: none; }
 .admin-shell .admin-menu button.active { background: var(--a-selected); color: var(--a-text); box-shadow: none; }
 .admin-shell .admin-menu button.active strong { font-weight: 600; }
-.admin-nav-count { display: grid; place-items: center; min-width: 1.25rem; height: 1.25rem; padding: 0 0.35rem; border-radius: 999px; background: var(--a-bad); color: #fff; font-size: 0.66rem; font-style: normal; font-weight: 600; font-variant-numeric: tabular-nums; }
+.admin-nav-count { display: grid; place-items: center; min-width: 1.25rem; height: 1.25rem; padding: 0 0.35rem; border-radius: 999px; background: var(--a-bad); color: var(--a-on-ink); font-size: 0.66rem; font-style: normal; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .admin-shell .admin-sidebar .header-actions { display: grid; gap: 0.5rem; margin-top: auto; padding-top: 1.25rem; }
 .admin-shell .admin-sidebar .icon-text-button.admin-sidebar-create {
@@ -115,7 +147,7 @@
 .admin-shell .admin-sidebar .admin-sidebar-create > svg:last-child { margin-left: auto; color: var(--a-faint); }
 .admin-shell .admin-sidebar .admin-sidebar-create:hover:not(:disabled) { border-color: var(--a-border-strong); background: var(--a-surface); color: var(--a-text); }
 .admin-sidebar-account { display: flex; align-items: center; gap: 0.6rem; min-width: 0; padding: 0.7rem 0.4rem 0.2rem; border-top: 1px solid var(--a-border); }
-.admin-sidebar-account > span { display: grid; place-items: center; flex: 0 0 2rem; height: 2rem; border-radius: 999px; background: var(--a-ink); color: #fff; font-size: 0.78rem; font-weight: 600; }
+.admin-sidebar-account > span { display: grid; place-items: center; flex: 0 0 2rem; height: 2rem; border-radius: 999px; background: var(--a-ink); color: var(--a-on-ink); font-size: 0.78rem; font-weight: 600; }
 .admin-sidebar-account > div { display: grid; gap: 0.1rem; flex: 1 1 auto; min-width: 0; }
 .admin-sidebar-account strong, .admin-sidebar-account small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .admin-sidebar-account strong { color: var(--a-text); font-size: 0.78rem; font-weight: 600; }
@@ -139,7 +171,7 @@
   padding: 0.6rem 2rem;
   flex-wrap: nowrap;
   border-bottom: 1px solid var(--a-border);
-  background: rgb(246 246 243 / 88%);
+  background: color-mix(in srgb, var(--a-bg) 88%, transparent);
   backdrop-filter: saturate(1.2) blur(16px);
 }
 .admin-topbar-heading { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
@@ -153,7 +185,6 @@
 .admin-shell .notification-bell { width: 2.25rem; height: 2.25rem; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); color: var(--a-text-2); box-shadow: var(--a-shadow); }
 .admin-shell .notification-bell:hover { border-color: var(--a-border-strong); background: var(--a-surface); color: var(--a-text); }
 .admin-shell .notification-panel { border-color: var(--a-border); border-radius: var(--a-radius); box-shadow: var(--a-shadow-pop); }
-.admin-shell .notification-list > button.unread { background: var(--a-sunken); box-shadow: inset 3px 0 var(--a-ink); }
 .admin-menu-trigger, .admin-menu-close, .admin-menu-backdrop { display: none; }
 
 /* ---------- Content scaffolding ---------- */
@@ -205,18 +236,18 @@
   border: 1px solid var(--a-ink);
   border-radius: var(--a-radius-sm);
   background: var(--a-ink);
-  color: #fff;
+  color: var(--a-on-ink);
   font-size: 0.8rem;
   font-weight: 550;
   box-shadow: var(--a-shadow);
 }
-.admin-shell :is(.primary-button, .submit-button):hover:not(:disabled) { border-color: var(--a-ink-hover); background: var(--a-ink-hover); color: #fff; transform: none; }
+.admin-shell :is(.primary-button, .submit-button):hover:not(:disabled) { border-color: var(--a-ink-hover); background: var(--a-ink-hover); color: var(--a-on-ink); transform: none; }
 .admin-shell .secondary-link-button { min-height: 2.25rem; padding: 0 0.9rem; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); color: var(--a-text-2); font-size: 0.8rem; font-weight: 550; box-shadow: var(--a-shadow); }
 .admin-shell .secondary-link-button:hover:not(:disabled) { border-color: var(--a-border-strong); background: var(--a-surface); color: var(--a-text); }
 .admin-shell button:disabled { cursor: not-allowed; }
 
 .admin-shell :is(
-  .admin-task-filters input, .admin-task-filters select, .admin-credit-summary input, .admin-pricing-config input,
+  .admin-task-filters input, .admin-task-filters select, .admin-credit-summary input, .admin-pricing-config input, .admin-code-form :is(input, select),
   .jimeng-account-create input, .jimeng-account-create select, .admin-notification-search input, .admin-notification-recipient select,
   .admin-notification-text-field input, .admin-notification-text-field textarea, .admin-notification-config > form input[type='text'],
   .admin-notification-config > form input[type='password'], .studio-agent-config input[type='text'], .studio-agent-config input[type='password'],
@@ -233,7 +264,7 @@
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .admin-shell :is(
-  .admin-task-filters input, .admin-task-filters select, .admin-credit-summary input, .admin-pricing-config input,
+  .admin-task-filters input, .admin-task-filters select, .admin-credit-summary input, .admin-pricing-config input, .admin-code-form :is(input, select),
   .jimeng-account-create input, .jimeng-account-create select, .admin-notification-search input, .admin-notification-recipient select,
   .admin-notification-text-field input, .admin-notification-text-field textarea, .admin-notification-config > form input,
   .studio-agent-config input, .studio-agent-config select, .studio-agent-config textarea, .admin-user-grant-dialog form input
@@ -323,9 +354,9 @@
   transition: background 140ms ease, color 140ms ease;
 }
 .admin-shell .admin-subtabs button:hover { background: var(--a-hover); color: var(--a-text); }
-.admin-shell .admin-subtabs button.active { background: var(--a-ink); color: #fff; }
-.admin-subtabs em { min-width: 1.15rem; padding: 0 0.35rem; border-radius: 999px; background: var(--a-bad); color: #fff; font-size: 0.65rem; font-style: normal; font-weight: 600; line-height: 1.15rem; text-align: center; }
-.admin-subtabs button.active em { background: #fff; color: var(--a-ink); }
+.admin-shell .admin-subtabs button.active { background: var(--a-ink); color: var(--a-on-ink); }
+.admin-subtabs em { min-width: 1.15rem; padding: 0 0.35rem; border-radius: 999px; background: var(--a-bad); color: var(--a-on-ink); font-size: 0.65rem; font-style: normal; font-weight: 600; line-height: 1.15rem; text-align: center; }
+.admin-subtabs button.active em { background: var(--a-on-ink); color: var(--a-ink); }
 .admin-tabpanel { display: grid; gap: 1rem; min-width: 0; }
 .admin-tabpanel > * { min-width: 0; }
 
@@ -484,7 +515,7 @@
 .admin-shell .admin-billing-subhead > svg { flex: 0 0 auto; color: var(--a-faint); }
 .admin-shell .studio-agent-config .secondary-link-button { border-radius: var(--a-radius-sm); }
 .admin-shell .admin-notification-toggle input:checked + span { border-color: var(--a-ink); background: var(--a-ink); }
-.admin-shell .admin-notification-toggle input:checked + span::after { background: #fff; }
+.admin-shell .admin-notification-toggle input:checked + span::after { background: var(--a-on-ink); }
 .admin-shell .admin-notification-toggle input:focus-visible + span { outline: 2px solid var(--a-muted); outline-offset: 3px; }
 .admin-shell .admin-notification-actions em { padding: 0.15rem 0.55rem; border: 1px solid var(--a-border); border-radius: 999px; background: var(--a-sunken); color: var(--a-muted); font-size: 0.7rem; font-style: normal; }
 .admin-shell .admin-notification-actions em.enabled { border-color: var(--a-good-border); background: var(--a-good-bg); color: var(--a-good); }
@@ -533,7 +564,7 @@
 .admin-shell .admin-pricing-group-title :is(span, svg) { color: var(--a-faint); }
 .admin-shell .admin-recharge-price-form { align-items: end; padding: 0.85rem 1rem; }
 .admin-shell .admin-recharge-price-form > strong { align-self: center; color: var(--a-text); font-size: 0.875rem; font-weight: 600; }
-.admin-shell .admin-pricing-actions { position: sticky; bottom: 0.75rem; z-index: 5; padding: 0.75rem 1rem; border: 1px solid var(--a-border); border-radius: var(--a-radius); background: rgb(255 255 255 / 94%); box-shadow: var(--a-shadow-pop); backdrop-filter: blur(10px); }
+.admin-shell .admin-pricing-actions { position: sticky; bottom: 0.75rem; z-index: 5; padding: 0.75rem 1rem; border: 1px solid var(--a-border); border-radius: var(--a-radius); background: color-mix(in srgb, var(--a-surface) 94%, transparent); box-shadow: var(--a-shadow-pop); backdrop-filter: blur(10px); }
 .admin-shell .admin-model-switch[aria-checked='true'] { border-color: var(--a-good); background: var(--a-good); }
 
 /* ---------- Jimeng account pool ---------- */
@@ -542,8 +573,8 @@
 .admin-shell .jimeng-pool-heading > div { display: flex; align-items: center; gap: 0.75rem; }
 .admin-shell :is(.jimeng-pool-heading button, .jimeng-account-actions button, .user-credit-grant-button, .admin-notification-audience button) { min-height: 2rem; padding: 0 0.7rem; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); color: var(--a-text-2); font-size: 0.75rem; font-weight: 550; box-shadow: var(--a-shadow); }
 .admin-shell :is(.jimeng-pool-heading button, .jimeng-account-actions button, .user-credit-grant-button, .admin-notification-audience button):hover:not(:disabled) { border-color: var(--a-border-strong); background: var(--a-surface); color: var(--a-text); }
-.admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary, .admin-notification-audience button.active) { border-color: var(--a-ink); background: var(--a-ink); color: #fff; box-shadow: var(--a-shadow); }
-.admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary, .admin-notification-audience button.active):hover:not(:disabled) { border-color: var(--a-ink-hover); background: var(--a-ink-hover); color: #fff; }
+.admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary, .admin-notification-audience button.active) { border-color: var(--a-ink); background: var(--a-ink); color: var(--a-on-ink); box-shadow: var(--a-shadow); }
+.admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary, .admin-notification-audience button.active):hover:not(:disabled) { border-color: var(--a-ink-hover); background: var(--a-ink-hover); color: var(--a-on-ink); }
 .admin-shell .jimeng-account-actions button.danger { border-color: var(--a-bad-border); background: var(--a-surface); color: var(--a-bad); }
 .admin-shell .jimeng-account-actions button.enable { border-color: var(--a-good-border); background: var(--a-good-bg); color: var(--a-good); }
 
@@ -654,6 +685,7 @@
 .admin-shell .empty-admin-state h1 { margin: 0; color: var(--a-text); font-size: 1.35rem; line-height: 1.4; }
 .admin-shell .empty-admin-state p { margin: 0; color: var(--a-muted); font-size: 0.85rem; }
 .admin-shell .empty-admin-state > svg { color: var(--a-faint); }
+.admin-access-actions { display: flex; align-items: center; gap: 0.5rem; }
 
 /* ---------- User credit dialog ---------- */
 .admin-shell .admin-user-grant-backdrop { background: rgb(25 25 22 / 28%); backdrop-filter: blur(4px); }
@@ -669,7 +701,7 @@
 .admin-shell .admin-user-grant-dialog form label { color: var(--a-text-2); font-weight: 550; }
 .admin-shell .admin-user-grant-dialog form > p { color: var(--a-faint); }
 .admin-shell .admin-user-grant-actions button { border-color: var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); color: var(--a-text-2); font-weight: 550; }
-.admin-shell .admin-user-grant-actions button.primary { border-color: var(--a-ink); background: var(--a-ink); color: #fff; }
+.admin-shell .admin-user-grant-actions button.primary { border-color: var(--a-ink); background: var(--a-ink); color: var(--a-on-ink); }
 .admin-shell .admin-user-grant-error { color: var(--a-bad); }
 
 /* ==========================================================================

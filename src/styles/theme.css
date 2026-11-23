@@ -1,0 +1,166 @@
+/* Shared by the site, lazy routes and overlays mounted under body. */
+:root {
+  color-scheme: light;
+
+  /* Warm neutral scale. Text on a light surface is n500 or darker (>= 4.5:1). */
+  --studio-n0: #ffffff;
+  --studio-n50: #fafaf8;
+  --studio-n100: #f6f6f4;
+  --studio-n150: #efefec;
+  --studio-n200: #e6e6e3;
+  --studio-n300: #d3d3cf;
+  --studio-n400: #a3a39e;
+  --studio-n500: #73736e;
+  --studio-n600: #5a5a56;
+  --studio-n700: #3d3d3a;
+  --studio-n800: #262624;
+  --studio-n900: #1a1a18;
+  --studio-n950: #0e0e0d;
+
+  /* Roles */
+  --studio-bg: var(--studio-n100);
+  --studio-surface: var(--studio-n0);
+  --studio-surface-soft: var(--studio-n150);
+  --studio-ink: var(--studio-n900);
+  --studio-ink-hover: var(--studio-n950);
+  --studio-text: var(--studio-n900);
+  --studio-muted: var(--studio-n600);
+  --studio-faint: var(--studio-n500);
+  --studio-on-ink: #ffffff;
+  --studio-on-media: #ffffff;
+  --studio-on-brand: #ffffff;
+  --studio-header: rgb(247 247 245 / 92%);
+  --studio-line: var(--studio-n200);
+  --studio-line-soft: var(--studio-n150);
+  --studio-line-hover: var(--studio-n300);
+  --studio-line-strong: var(--studio-n700);
+  /* The single solid-ink action per view (生成) and its hover. */
+  --studio-accent: var(--studio-n900);
+  --studio-accent-strong: var(--studio-n700);
+  --studio-monitor: #151514;
+
+  /* Brand: live state only — progress, running, selection, focus, links. */
+  --studio-brand: #4f56d3;
+  --studio-brand-ink: #3138a8;
+  --studio-brand-soft: #eef0fd;
+  --studio-brand-line: #cdd1f7;
+
+  /* Status */
+  --studio-warm: #9a671b;
+  --studio-warm-ink: #70460d;
+  --studio-warm-soft: #fff7e8;
+  --studio-warm-line: #e5c789;
+  --studio-danger: #b0442f;
+  --studio-danger-ink: #8f3a2d;
+  --studio-danger-soft: #fff4f1;
+  --studio-danger-line: #efc4bb;
+  --studio-success: #3e7445;
+  --studio-success-soft: #f0f8f1;
+
+  /* Type: six sizes, two weights (500 for labels, 600 for titles and values). */
+  --studio-text-xs: 0.75rem;
+  --studio-text-sm: 0.8125rem;
+  --studio-text-md: 0.875rem;
+  --studio-text-lg: 1rem;
+  --studio-text-xl: 1.25rem;
+  --studio-text-display: 1.75rem;
+
+  /* Shape */
+  --studio-radius-sm: 0.375rem;
+  --studio-radius-control: 0.625rem;
+  --studio-radius-card: 1rem;
+  --studio-shadow-soft: 0 1px 2px rgba(22, 22, 20, 0.04);
+  --studio-shadow: 0 1px 2px rgba(22, 22, 20, 0.04), 0 14px 36px rgba(22, 22, 20, 0.06);
+  --studio-shadow-pop: 0 2px 6px rgba(22, 22, 20, 0.06), 0 18px 48px rgba(22, 22, 20, 0.14);
+  --studio-ring: 0 0 0 3px rgba(79, 86, 211, 0.16);
+
+  /* Layers */
+  --studio-z-docked: 30;
+  --studio-z-sticky: 40;
+  --studio-z-fab: 50;
+  --studio-z-drawer: 60;
+  --studio-z-menu: 70;
+  --studio-z-dialog: 1300;
+
+  /* Motion */
+  --studio-fast: 120ms;
+  --studio-base: 200ms;
+  --studio-slow: 320ms;
+  --studio-ease: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --studio-header-height: 3.75rem;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --studio-n0: #222220;
+  --studio-n50: #1c1c1b;
+  --studio-n100: #171716;
+  --studio-n150: #2c2c29;
+  --studio-n200: #3b3a36;
+  --studio-n300: #53514c;
+  --studio-n400: #85827a;
+  --studio-n500: #a7a49b;
+  --studio-n600: #bbb8ae;
+  --studio-n700: #d2cfc5;
+  --studio-n800: #e4e0d5;
+  --studio-n900: #f3f0e7;
+  --studio-ink-hover: var(--studio-n800);
+  --studio-on-ink: #20201e;
+  --studio-on-brand: #141530;
+  --studio-header: rgb(23 23 22 / 94%);
+
+  --studio-brand: #a4a9ff;
+  --studio-brand-ink: #b9bdff;
+  --studio-brand-soft: #292c48;
+  --studio-brand-line: #494f84;
+  --studio-warm: #edbd72;
+  --studio-warm-ink: #ffe0a7;
+  --studio-warm-soft: #372c1d;
+  --studio-warm-line: #695333;
+  --studio-danger: #ff9d89;
+  --studio-danger-ink: #ffb6a7;
+  --studio-danger-soft: #382523;
+  --studio-danger-line: #68413a;
+  --studio-success: #96d2a3;
+  --studio-success-soft: #24342a;
+
+  --studio-shadow-soft: 0 1px 2px rgb(0 0 0 / 18%);
+  --studio-shadow: 0 1px 2px rgb(0 0 0 / 20%), 0 14px 36px rgb(0 0 0 / 16%);
+  --studio-shadow-pop: 0 2px 6px rgb(0 0 0 / 24%), 0 18px 48px rgb(0 0 0 / 36%);
+  --studio-ring: 0 0 0 3px rgb(164 169 255 / 23%);
+}
+
+.theme-toggle {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 2.35rem;
+  height: 2.35rem;
+  padding: 0;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  color: var(--studio-muted);
+  box-shadow: var(--studio-shadow-soft);
+  touch-action: manipulation;
+}
+
+.theme-toggle:hover {
+  border-color: var(--studio-line-hover);
+  background: var(--studio-surface-soft);
+  color: var(--studio-ink);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--studio-brand);
+  outline-offset: 2px;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .theme-toggle {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}

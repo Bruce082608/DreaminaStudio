@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import sqlite3
 import time
@@ -263,12 +264,15 @@ def load_credit_transactions() -> List[CreditTransaction]:
 
 
 
-def user_has_purchased_package(user: UserRecord, package_id: str) -> bool:
+def user_has_purchased_package(
+    user: UserRecord, package_id: str, *, connection: Optional[sqlite3.Connection] = None,
+) -> bool:
     return any(
         transaction.get("packageId") == package_id
         for transaction in get_state_store().list_credit_transactions(
             user_id=user.id,
             transaction_type="recharge",
+            connection=connection,
         )
     )
 
@@ -306,20 +310,64 @@ def get_user_transactions(user: UserRecord, limit: int = 20) -> List[CreditTrans
     ]
 
 
+def recharge_product_urls(packages: List[RechargePackage]) -> Dict[str, str]:
+    try:
+        products = json.loads(app_config.LDXP_PRODUCTS)
+    except ValueError:
+        return {}
+    if not isinstance(products, dict):
+        return {}
+    urls = {}
+    for package in packages:
+        product = products.get(package.id)
+        if package.firstPurchaseOnly or not isinstance(product, dict):
+            continue
+        url = product.get("url")
+        if (
+            product.get("credits") == package.credits
+            and product.get("priceCny") == package.priceCny
+            and isinstance(url, str)
+            and re.fullmatch(r"https://(?:www\.)?(?:wzyp\.cn|ldxp\.cn)/item/[a-zA-Z0-9]+", url)
+        ):
+            urls[package.id] = url
+    return urls
+
+
 def build_billing_overview(user: UserRecord) -> BillingOverview:
-    prices = get_state_store().get_metadata(RECHARGE_PRICING_METADATA_KEY) or {}
+    store = get_state_store()
+    prices = store.get_metadata(RECHARGE_PRICING_METADATA_KEY) or {}
     packages = [package.model_copy(update=prices.get(package.id)) for package in billing.RECHARGE_PACKAGES]
+    trial_available = not user_has_purchased_package(user, billing.FIRST_TRIAL_PACKAGE_ID)
+    has_trial_checkout = False
+    if trial_available and app_config.ENABLE_REDEEM_RECHARGE:
+        with store.connection() as connection:
+            has_trial_checkout = find_assigned_trial_checkout(connection, user.id) is not None
     return BillingOverview(
         balance=user.creditBalance,
-        firstRechargeAvailable=not user_has_purchased_package(
-            user,
-            billing.FIRST_TRIAL_PACKAGE_ID,
-        ),
+        firstRechargeAvailable=trial_available,
+        firstTrialCheckoutAvailable=has_trial_checkout,
         pricing=load_generation_pricing(),
         packages=packages,
-        rechargeQuotes={package.id: _create_recharge_quote(user, package) for package in packages},
+        rechargeQuotes=(
+            {} if app_config.ENABLE_REDEEM_RECHARGE
+            else {package.id: _create_recharge_quote(user, package) for package in packages}
+        ),
+        redeemRechargeEnabled=app_config.ENABLE_REDEEM_RECHARGE,
+        rechargeProductUrls=recharge_product_urls(packages) if app_config.ENABLE_REDEEM_RECHARGE else {},
         transactions=get_user_transactions(user),
     )
+
+def find_assigned_trial_checkout(connection: sqlite3.Connection, user_id: str) -> Optional[sqlite3.Row]:
+    return connection.execute(
+        """SELECT slot.product_url, slot.purchase_pass, batch.credits, batch.price_fen
+           FROM first_trial_checkout_slots slot
+           JOIN recharge_codes code ON code.id = slot.code_id
+           JOIN recharge_code_batches batch ON batch.id = code.batch_id
+           WHERE slot.user_id = ? AND slot.active_at IS NOT NULL
+             AND code.revoked_at IS NULL AND code.redeemed_at IS NULL""",
+        (user_id,),
+    ).fetchone()
+
 
 def get_recharge_package(package_id: str, *, connection: Optional[sqlite3.Connection] = None) -> RechargePackage:
     package = billing.get_recharge_package(package_id)
@@ -559,7 +607,7 @@ def decide_recharge_request(
             )
             return rejected_record
 
-        package = billing.get_recharge_package(request_record.packageId)
+        package = billing.get_recharge_package(request_record.packageId, include_legacy=True)
         try:
             user_data = store.get_user(user_id=request_record.userId)
         except RecordNotFoundError as exc:

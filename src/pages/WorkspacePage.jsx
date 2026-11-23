@@ -13,7 +13,9 @@ import { createSubmissionIdempotencyKey, formatProjectDuration } from '../utils/
 import WorkspaceHistory from '../components/WorkspaceHistory';
 import RunFollowUps from '../components/RunFollowUps';
 import RunMedia from '../components/RunMedia';
-import { downloadHistoryItem } from '../utils/historyDownloads';
+import ImagePreviewDialog from '../components/ImagePreviewDialog';
+import { canChooseDownloadDirectory } from '../utils/downloadDirectory';
+import { canShareFile, downloadHistoryItem, downloadLocationMessage, shareFile } from '../utils/historyDownloads';
 import ReferenceMentionTextarea, { PromptResizeHandle } from '../components/ReferenceMentionTextarea';
 import AssetLibraryPanel from '../components/AssetLibraryPanel';
 import { loadAssetBlob } from '../utils/assetBlobs';
@@ -31,8 +33,13 @@ import useOutputFolders, { UNFILED_FOLDER_KEY } from '../hooks/useOutputFolders'
 import useLiveProgress from '../hooks/useLiveProgress';
 import ImageResultGrid from '../components/workspace/ImageResultGrid';
 import { resultAspect } from '../utils/imageGrid';
-import { LiveQueueStatus, SingleDropdownControl } from '../components/workspace/WorkspaceControls';
+import { SingleDropdownControl, TaskStatusNote } from '../components/workspace/WorkspaceControls';
 import WorkspaceHeader from '../components/workspace/WorkspaceHeader';
+import MobileTabBar from '../components/MobileTabBar';
+import MobileTaskList from '../components/MobileTaskList';
+import useMediaQuery from '../hooks/useMediaQuery';
+import { PHONE_QUERY, takeMobileViewRequest } from '../utils/mobileNav';
+import '../styles/mobile.css';
 import WelcomeGuide from '../components/workspace/WelcomeGuide';
 import SampleVideos from '../components/workspace/SampleVideos';
 import TaskTypeSwitch from '../components/workspace/TaskTypeSwitch';
@@ -100,6 +107,7 @@ const REFERENCE_MEDIA_PATTERNS = {
 const REFERENCE_KIND_LABELS = { image: '图片', video: '视频', audio: '音频' };
 
 const HISTORY_PAGE_SIZE = 12;
+const FOLLOW_UP_SUBMITTED = '后续任务已提交';
 
 const PROMPT_PLACEHOLDERS = {
   text2video: '描述你想生成的画面、人物动作、镜头运动和声音...',
@@ -221,14 +229,13 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   const [retryRequestError, setRetryRequestError] = useState(null);
   const activeDownloads = useRef(new Set());
   const [resultDownloads, setResultDownloads] = useState(() => new Set());
-  const [resultDownloadError, setResultDownloadError] = useState(null);
+  const [resultDownloadStatus, setResultDownloadStatus] = useState(null);
+  const [resultImagePreview, setResultImagePreview] = useState(null);
   const [apiStatus, setApiStatus] = useState('正在连接创作服务...');
   const [apiError, setApiError] = useState('');
   const [finalVideoUrl, setFinalVideoUrl] = useState('');
   const [runStatus, setRunStatus] = useState('idle');
   const [queueInfo, setQueueInfo] = useState(null);
-  const [officialQueueInfo, setOfficialQueueInfo] = useState(null);
-  const [upstreamOfficialQueueInfo, setUpstreamOfficialQueueInfo] = useState(null);
   const [billing, setBilling] = useState(null);
   const [billingError, setBillingError] = useState('');
   const modelSettings = useModelAvailability(auth?.token);
@@ -363,7 +370,24 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   );
 
   const runLocked = isSubmitting || !draftReady;
-  const [agentOpen, setAgentOpen] = useState(readInitialAgentOpen);
+  // Phones get bottom tabs: 创作 (composer + current result), 任务 (progress
+  // and history), AI 导演 (the full-screen drawer) and 我的 (profile page).
+  const isPhone = useMediaQuery(PHONE_QUERY);
+  const isPhoneRef = useRef(isPhone);
+  useEffect(() => { isPhoneRef.current = isPhone; }, [isPhone]);
+  const [initialMobileRequest] = useState(takeMobileViewRequest);
+  // Phones save results through the share sheet (保存视频 / 存储图像) when it takes files.
+  const [shareSupported] = useState(() => {
+    try {
+      return canShareFile(new File([''], 'result.mp4', { type: 'video/mp4' }));
+    } catch {
+      return false;
+    }
+  });
+  const [pendingShare, setPendingShare] = useState(null);
+  const saveLabel = isPhone && shareSupported ? (canChooseDownloadDirectory() ? '保存' : '保存到相册') : '';
+  const [mobileView, setMobileView] = useState(initialMobileRequest === 'tasks' ? 'tasks' : 'create');
+  const [agentOpen, setAgentOpen] = useState(() => initialMobileRequest === 'agent' || readInitialAgentOpen());
   // Set when the history asks the sidebar to show one conversation.
   const [agentConversationRequest, setAgentConversationRequest] = useState(null);
   const [inspirationOpen, setInspirationOpen] = useState(false);
@@ -402,6 +426,23 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
 
   function closeAgentIfDrawer() {
     if (!isDockedLayout()) updateAgentOpen(false);
+  }
+
+  function selectMobileTab(tab) {
+    if (tab === 'me') {
+      onShowProfile();
+      return;
+    }
+    if (tab === 'agent') {
+      if (!agentOpenRef.current) updateAgentOpen(true);
+      return;
+    }
+    if (agentOpenRef.current) updateAgentOpen(false);
+    setAssetsOpen(false);
+    const sameTab = tab === mobileView;
+    setMobileView(tab);
+    // Tapping the current tab again scrolls back to its top.
+    window.scrollTo({ top: 0, behavior: sameTab ? 'smooth' : 'auto' });
   }
 
   // ---------- asset library ----------
@@ -617,6 +658,10 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     () => projects.filter((project) => project.creationMode === 'single'),
     [projects],
   );
+  const inFlightCount = useMemo(
+    () => projects.filter((project) => activeRunStatuses.has(project.status)).length,
+    [projects],
+  );
   const serviceState = apiStatus === '创作服务离线'
     ? 'offline'
     : apiStatus.startsWith('正在连接')
@@ -795,14 +840,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     setProgress(latestRun.progress ?? 0);
     setRunStatus(latestRun.status);
     setApiStatus(`任务状态：${runStageLabel(latestRun.stage, latestRun.mediaType)}`);
-    const reportedQueue = latestRun.queue || null;
-    const reportedQueueIsOfficial = reportedQueue?.source === 'jimeng_cli'
-      || reportedQueue?.phase === 'jimeng_official';
-    setQueueInfo(reportedQueueIsOfficial ? null : reportedQueue);
-    setOfficialQueueInfo(
-      latestRun.officialQueue || (reportedQueueIsOfficial ? reportedQueue : null),
-    );
-    setUpstreamOfficialQueueInfo(latestRun.upstreamOfficialQueue || null);
+    setQueueInfo(latestRun.officialQueue || latestRun.queue || null);
     setFinalVideoUrl(latestRun.finalVideoUrl || '');
     setProjects((current) => [
       latestRun,
@@ -1077,9 +1115,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       setFinalVideoUrl('');
       setRunStatus('idle');
       setQueueInfo(null);
-      setOfficialQueueInfo(null);
-      setUpstreamOfficialQueueInfo(null);
       setApiStatus(statusMessage);
+      if (isPhoneRef.current) setMobileView('create');
       requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
     } catch (error) {
       if (restoreDraftRequestRef.current === requestId) {
@@ -1094,6 +1131,9 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   // render off-screen above the tap, so bring it into view once it mounts.
   const resultPanelRef = useRef(null);
   const revealResultRef = useRef(false);
+  // Bumped on every open, so reopening the run that is already shown (e.g.
+  // from the phone 任务 tab) still scrolls to it.
+  const [revealRequest, setRevealRequest] = useState(0);
   useEffect(() => {
     if (!revealResultRef.current) return;
     const panel = resultPanelRef.current;
@@ -1104,7 +1144,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     if (top >= headerHeight && top < window.innerHeight * 0.6) return;
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     panel.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
-  }, [activeRunId, runStatus]);
+  }, [activeRunId, runStatus, revealRequest, mobileView]);
 
   async function openProject(project) {
     if (submissionInFlightRef.current) return;
@@ -1117,6 +1157,9 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       if (requestId !== restoreDraftRequestRef.current || submissionInFlightRef.current) return;
     } catch (error) { setApiError(error.message); return; }
     revealResultRef.current = true;
+    setRevealRequest((count) => count + 1);
+    // The result panel lives on the 创作 tab.
+    if (isPhoneRef.current) setMobileView('create');
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
@@ -1133,7 +1176,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   // 将预览区提交的后续处理任务并入历史，并刷新余额。
   function handleFollowUpCreated(run) {
     setProjects((current) => mergeRunSnapshot(current, run));
-    setApiStatus('已提交后续处理任务，完成后会出现在历史记录中');
+    setApiStatus(FOLLOW_UP_SUBMITTED);
     refreshBilling().catch(() => {});
   }
 
@@ -1153,8 +1196,6 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     setFinalVideoUrl('');
     setProgress(0);
     setQueueInfo(null);
-    setOfficialQueueInfo(null);
-    setUpstreamOfficialQueueInfo(null);
     setApiStatus('');
   }
 
@@ -1197,6 +1238,17 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     return `${activeRunId}:${fileIndex ?? 'video'}`;
   }
 
+  async function sharePendingFile() {
+    const pending = pendingShare;
+    if (!pending) return;
+    setPendingShare(null);
+    try {
+      await shareFile(pending.file);
+    } catch (error) {
+      setResultDownloadStatus({ runId: pending.runId, error: true, message: error.message || '无法打开分享面板，请重试。' });
+    }
+  }
+
   async function downloadActiveResult(fileIndex) {
     if (!activeProject) return;
     const key = resultDownloadKey(fileIndex);
@@ -1204,12 +1256,19 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     if (downloads.has(key)) return;
     downloads.add(key);
     setResultDownloads((current) => new Set(current).add(key));
-    setResultDownloadError(null);
+    setResultDownloadStatus(null);
     try {
-      await downloadHistoryItem({ kind: 'run', run: activeProject }, { authToken: auth?.token, fileIndex });
+      const result = await downloadHistoryItem(
+        { kind: 'run', run: activeProject },
+        { authToken: auth?.token, userId: auth?.user?.id, fileIndex, preferShare: isPhoneRef.current && shareSupported },
+      );
+      if (result?.outcome === 'needs-tap') setPendingShare({ runId: activeProject.id, file: result.file });
+      const message = downloadLocationMessage(result);
+      if (message) setResultDownloadStatus({ runId: activeProject.id, message });
     } catch (error) {
-      setResultDownloadError({
+      setResultDownloadStatus({
         runId: activeProject.id,
+        error: true,
         message: error instanceof TypeError ? '下载失败，请检查网络后重试。' : error.message,
       });
     } finally {
@@ -1402,8 +1461,6 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     setProgress(2);
     setRunStatus('queued');
     setQueueInfo(null);
-    setOfficialQueueInfo(null);
-    setUpstreamOfficialQueueInfo(null);
     setApiError('');
     setFinalVideoUrl('');
 
@@ -1592,8 +1649,6 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     setFinalVideoUrl('');
     setRunStatus('idle');
     setQueueInfo(null);
-    setOfficialQueueInfo(null);
-    setUpstreamOfficialQueueInfo(null);
     setApiStatus('创作服务已连接');
   }
 
@@ -1624,7 +1679,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   }
 
   return (
-    <div className="workspace-shell">
+    <div className={`workspace-shell ${isPhone ? 'has-mobile-tabbar' : ''}`}>
       <WorkspaceHeader
         agentOpen={agentOpen}
         assetsOpen={assetsOpen}
@@ -1693,7 +1748,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         onClick={() => updateAssetsOpen(false)}
       />
       <div className="workspace-main-area">
-        <main className="single-workspace">
+        <main className={`single-workspace ${isPhone ? `mobile-view-${mobileView}` : ''}`}>
           <p className="sr-only" aria-live="polite">{apiStatus}</p>
           <section className={`single-clip-stage ${heroCompact ? 'is-compact' : ''}`}>
             <div className="single-clip-title">
@@ -2089,15 +2144,24 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                         const downloading = resultDownloads.has(resultDownloadKey(index));
                         return (
                           <figure className="single-image-result" key={`${url}-${index}`}>
-                            <RunMedia runId={activeRunId} token={auth?.token} kind="image" index={index} src={url} alt={`生成结果 ${index + 1}`} loading="lazy" />
+                            <RunMedia
+                              runId={activeRunId}
+                              token={auth?.token}
+                              kind="image"
+                              index={index}
+                              src={url}
+                              alt={`生成结果 ${index + 1}`}
+                              onOpenImage={(src) => setResultImagePreview({ runId: activeRunId, index, src })}
+                            />
                             <button
+                              className="single-image-download"
                               aria-busy={downloading}
                               disabled={downloading}
                               onClick={() => downloadActiveResult(index)}
                               type="button"
                             >
                               {downloading ? <Loader2 className="spin" size={14} /> : <Download size={14} />}
-                              {downloading ? '下载中…' : '下载'}
+                              {downloading ? '下载中…' : saveLabel ? '保存' : '下载'}
                             </button>
                           </figure>
                         );
@@ -2137,18 +2201,14 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                         <strong>{Math.floor(liveProgress)}%</strong>
                       </div>
                     ) : null}
-                    <p className="single-stage-copy">{apiStatus}</p>
+                    <TaskStatusNote queue={queueInfo} stage={activeProject?.stage} />
+                    {apiStatus === FOLLOW_UP_SUBMITTED ? <p className="single-stage-copy">{apiStatus}</p> : null}
                     {runStatus === 'queued' && activeRunId ? (
                       <button className="single-cancel-button" onClick={cancelQueuedRun} type="button">
                         <X size={15} />
                         取消生成
                       </button>
                     ) : null}
-                    <div className="result-queue-stack">
-                      <LiveQueueStatus queue={queueInfo} />
-                      <LiveQueueStatus queue={officialQueueInfo} />
-                      <LiveQueueStatus queue={upstreamOfficialQueueInfo} />
-                    </div>
                     {runStatus === 'failed' && activeFailureReason ? (
                       <div className="scene-failure-notice" role="alert">
                         <AlertTriangle size={15} />
@@ -2227,7 +2287,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                         type="button"
                       >
                         {downloadingVideo ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
-                        {downloadingVideo ? '下载中…' : '下载 MP4'}
+                        {downloadingVideo ? '下载中…' : saveLabel || '下载 MP4'}
                       </button>
                       <RunFollowUps
                         key={activeRunId}
@@ -2239,15 +2299,52 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                       />
                     </div>
                   ) : null}
-                  {resultDownloadError?.runId === activeRunId ? (
-                    <p className="single-result-download-error" role="alert">{resultDownloadError.message}</p>
+                  {pendingShare?.runId === activeRunId ? (
+                    <div className="single-share-ready" role="status">
+                      <span>文件已下载好</span>
+                      <button type="button" onClick={sharePendingFile}>
+                        <Download size={15} />
+                        点此保存
+                      </button>
+                    </div>
+                  ) : null}
+                  {resultDownloadStatus?.runId === activeRunId ? (
+                    <p
+                      className={resultDownloadStatus.error ? 'single-result-download-error' : 'single-stage-copy'}
+                      role={resultDownloadStatus.error ? 'alert' : 'status'}
+                    >
+                      {resultDownloadStatus.message}
+                    </p>
                   ) : null}
                 </aside>
               </div>
             </section>
           ) : null}
 
+          {resultImagePreview ? (
+            <ImagePreviewDialog
+              title={`生成结果 ${resultImagePreview.index + 1}`}
+              onClose={() => setResultImagePreview(null)}
+            >
+              <RunMedia
+                {...resultImagePreview}
+                token={auth?.token}
+                kind="image"
+                alt={`生成结果 ${resultImagePreview.index + 1}`}
+              />
+            </ImagePreviewDialog>
+          ) : null}
+
           {showSampleVideos ? <SampleVideos disabled={runLocked} onUse={applySampleVideo} /> : null}
+
+          {isPhone && mobileView === 'tasks' ? (
+            <MobileTaskList
+              loading={historyLoading}
+              onCreate={() => selectMobileTab('create')}
+              onOpen={openProject}
+              projects={projects}
+            />
+          ) : null}
 
           <WorkspaceHistory
             onTotalChanged={setHistoryTotal}
@@ -2255,6 +2352,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
             loading={historyLoading}
             error={historyError}
             token={auth?.token}
+            userId={auth?.user?.id}
             activeRunId={activeRunId}
             openProject={openProject}
             restoreProjectForEditing={restoreProjectForEditing}
@@ -2269,6 +2367,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
             folders={outputFolders}
             onUseFolder={(key) => {
               outputFolders.select(key);
+              if (isPhone) setMobileView('create');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
           />
@@ -2295,6 +2394,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
           <StudioAgentSidebar
             auth={auth}
             open={agentOpen}
+            assetsOpen={assetsOpen}
             onClose={() => updateAgentOpen(false)}
             canFillPrompt={!runLocked}
             onFillPrompt={fillPromptFromAgent}
@@ -2322,6 +2422,15 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       >
         <CircleHelp size={20} />
       </button>
+
+      {isPhone ? (
+        <MobileTabBar
+          active={agentOpen ? 'agent' : mobileView}
+          onPreloadAgent={loadStudioAgentSidebar}
+          onSelect={selectMobileTab}
+          taskCount={inFlightCount}
+        />
+      ) : null}
 
       {supportDialogOpen ? (
         <div

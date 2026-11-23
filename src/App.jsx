@@ -12,6 +12,7 @@ import {
 } from './config/routes';
 import useSessionRefresh from './hooks/useSessionRefresh';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
+import InstallAppHint from './components/InstallAppHint';
 import { clearMediaCache } from './utils/assetBlobs';
 import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
@@ -41,7 +42,7 @@ function PageLoader() {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        color: '#8a8f98',
+        color: 'var(--studio-faint)',
         fontSize: '14px',
       }}
     >
@@ -106,6 +107,7 @@ export default function App() {
     if (isNewUser) updateGuideUser(nextAuth.user.id);
     setAuth(nextAuth);
     writeStoredAuth(nextAuth);
+    if (page === 'credits') return;
     goTo(isAdminRole(nextAuth.user.role) ? ADMIN_ROUTE : CREATE_ROUTE);
   }
 
@@ -227,5 +229,6 @@ export default function App() {
   }
 
   return <>{auth?.user && sessionRefresh.warning ? <div className="session-warning" role="status">{sessionRefresh.warning} <button type="button" onClick={sessionRefresh.retry}>重试连接</button></div> : null}
-    <RouteErrorBoundary key={page + ':' + (auth?.user?.id || '')}><Suspense fallback={<PageLoader />}>{renderPage()}</Suspense></RouteErrorBoundary></>;
+    <RouteErrorBoundary key={page + ':' + (auth?.user?.id || '')}><Suspense fallback={<PageLoader />}>{renderPage()}</Suspense></RouteErrorBoundary>
+    {page === 'create' && auth?.user && guideUserId !== auth.user.id ? <InstallAppHint /> : null}</>;
 }

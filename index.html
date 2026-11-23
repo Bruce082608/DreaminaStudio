@@ -3,9 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/dreamina-logo-192.png" />
-    <link rel="apple-touch-icon" href="/dreamina-logo-192.png" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#f6f6f4" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#f6f6f4" data-light="#f6f6f4" data-dark="#171716" />
+    <script>
+      try {
+        if (localStorage.getItem('dreamina_studio_theme') === 'dark') {
+          document.documentElement.dataset.theme = 'dark';
+          const themeColor = document.querySelector('meta[name="theme-color"]');
+          themeColor.content = themeColor.dataset.dark;
+        }
+      } catch {
+        // The default theme is available when storage is disabled.
+      }
+    </script>
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Dreamina" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta
       name="description"
       content="Dreamina Studio 是面向 AI 单片视频的创作工作台，支持参考图、模型参数、任务排队与结果交付。"

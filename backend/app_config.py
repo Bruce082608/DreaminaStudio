@@ -117,11 +117,17 @@ ENABLE_SELF_SERVICE_RECHARGE = parse_bool(
     os.getenv("DREAMINA_ENABLE_SELF_SERVICE_RECHARGE"),
     default=not IS_PRODUCTION,
 )
+ENABLE_REDEEM_RECHARGE = parse_bool(os.getenv("DREAMINA_ENABLE_REDEEM_RECHARGE"), default=False)
+LDXP_PRODUCTS = os.getenv("DREAMINA_LDXP_PRODUCTS", "{}")
 ALLOW_DEGRADED_GENERATION_READINESS = parse_bool(
     os.getenv("DREAMINA_ALLOW_DEGRADED_GENERATION_READINESS"),
     default=False,
 )
 OUTPUT_URL_TTL_SECONDS = max(300, int(os.getenv("DREAMINA_OUTPUT_URL_TTL_SECONDS", "3600")))
+# History cover links keep the same URL for a whole bucket (a day by default)
+# so the browser serves them from its cache on later visits. A link stays
+# valid for one to two buckets; it only opens the small cover, not the output.
+THUMB_URL_BUCKET_SECONDS = max(3600, int(os.getenv("DREAMINA_THUMB_URL_BUCKET_SECONDS", "86400")))
 MAX_UPLOAD_BYTES = max(1024, int(os.getenv("DREAMINA_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024))))
 MAX_AVATAR_BYTES = max(
     1024,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { unzipSync, strFromU8 } from 'fflate';
-import { createDownloadBlob, downloadHistoryItem, getHistoryDownloadFiles, getRunDownloadFiles } from './historyDownloads.js';
+import { createDownloadBlob, downloadHistoryItem, getHistoryDownloadFiles, getRunDownloadFiles, shareFile, toShareFile } from './historyDownloads.js';
 
 const video = (id, fields = {}) => ({ id, idea: id, status: 'completed', finalVideoUrl: `/out/${id}.mp4`, ...fields });
 const shot = (index, run, olderRuns = []) => ({ index, title: `画面${index + 1}`, run, olderRuns });
@@ -210,4 +210,49 @@ test('an output folder downloads every completed record with numbered, unique na
     '01_同一句提示词.mp4', '02_同一句提示词.mp4', '04_海报_01.png', '04_海报_02.png',
   ]);
   assert.equal(new Set(files.map((file) => file.filename)).size, files.length);
+});
+
+function mockNavigator(context, value) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value, configurable: true, writable: true });
+  context.after(() => {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+    else delete globalThis.navigator;
+  });
+}
+
+test('share files carry a media type the share sheet can save', () => {
+  assert.equal(toShareFile(new Blob(['v']), '镜头.mp4').type, 'video/mp4');
+  assert.equal(toShareFile(new Blob(['i']), 'a.PNG').type, 'image/png');
+  assert.equal(toShareFile(new Blob(['x'], { type: 'text/plain' }), 'notes').type, 'text/plain');
+});
+
+test('phone save hands one video to the share sheet instead of downloading it', async (context) => {
+  const run = video('clip', { idea: '海边' });
+  mockFetch(context, async (url) => (url.includes('/agent/runs/')
+    ? new Response(JSON.stringify(run))
+    : new Response('mp4-bytes', { headers: { 'content-type': 'application/octet-stream' } })));
+  const shared = [];
+  mockNavigator(context, { canShare: ({ files }) => files.length === 1, share: async ({ files }) => { shared.push(files[0]); } });
+  const result = await downloadHistoryItem({ kind: 'run', run }, { authToken: 'token', preferShare: true });
+  assert.deepEqual(result, { outcome: 'shared' });
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0].name, '海边.mp4');
+  assert.equal(shared[0].type, 'video/mp4');
+  assert.equal(await shared[0].text(), 'mp4-bytes');
+});
+
+test('an expired tap returns the file so the page can ask for one more tap', async (context) => {
+  const run = video('late');
+  mockFetch(context, async (url) => (url.includes('/agent/runs/') ? new Response(JSON.stringify(run)) : new Response('bytes', { headers: { 'content-type': 'video/mp4' } })));
+  mockNavigator(context, {
+    canShare: () => true,
+    share: async () => { throw new DOMException('no activation', 'NotAllowedError'); },
+  });
+  const result = await downloadHistoryItem({ kind: 'run', run }, { authToken: 'token', preferShare: true });
+  assert.equal(result.outcome, 'needs-tap');
+  assert.equal(result.file.name, 'late.mp4');
+
+  mockNavigator(context, { share: async () => { throw new DOMException('closed', 'AbortError'); } });
+  assert.equal(await shareFile(result.file), 'cancelled');
 });

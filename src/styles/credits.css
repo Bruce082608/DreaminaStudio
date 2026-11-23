@@ -344,8 +344,24 @@
 .credits-shell .credit-package-grid article p {
   display: flex;
   align-items: baseline;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.5rem;
   margin: 0;
+}
+
+.credits-shell .credit-package-prices {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+
+.credits-shell .credit-package-unit-price {
+  margin-left: auto;
+  color: var(--studio-brand);
+  font-size: var(--studio-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .credits-shell .credit-package-grid article del {
@@ -361,7 +377,7 @@
 }
 
 /* One solid action per row of choices: the first-purchase offer. */
-.credits-shell .credit-package-grid article button {
+.credits-shell .credit-package-grid article :is(button, a) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -375,10 +391,11 @@
   color: var(--studio-ink);
   font-size: var(--studio-text-sm);
   font-weight: 600;
+  text-decoration: none;
   transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
 }
 
-.credits-shell .credit-package-grid article button:hover:not(:disabled) {
+.credits-shell .credit-package-grid article :is(button, a):hover:not(:disabled) {
   background: var(--studio-ink);
   color: var(--studio-on-ink);
 }
@@ -394,6 +411,45 @@
 
 .credits-shell .credit-package-grid article button:disabled {
   cursor: not-allowed;
+  color: var(--studio-n500);
+}
+
+.credits-shell .credits-redeem {
+  padding: 1rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-card);
+}
+
+.credits-shell .credits-redeem-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 0.75rem;
+}
+
+.credits-shell .credits-redeem-form input {
+  flex: 1 1 14rem;
+  width: 100%;
+  min-width: 0;
+  max-width: 29rem;
+  min-height: 2.75rem;
+  padding: 0.6rem 0.85rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  color: var(--studio-ink);
+  background: var(--studio-n100);
+  font: inherit;
+  font-size: max(1rem, var(--studio-text-sm));
+}
+
+.credits-shell .credits-redeem-form .primary-button {
+  background: var(--studio-ink);
+  color: var(--studio-on-ink);
+  text-decoration: none;
+}
+
+.credits-shell .credits-redeem-form .primary-button:disabled {
+  background: var(--studio-n150);
   color: var(--studio-n500);
 }
 
@@ -420,6 +476,17 @@
 .credits-shell .credit-ledger-list,
 .credits-shell .credit-request-list {
   display: grid;
+}
+
+.credits-shell .credit-ledger-scroll {
+  max-height: clamp(12rem, 45vh, 20rem);
+  overflow-y: auto;
+  scrollbar-color: var(--studio-n300) transparent;
+  scrollbar-width: thin;
+}
+
+.credits-shell .credit-ledger-scroll[data-scrollable='true'] {
+  overscroll-behavior-y: contain;
 }
 
 .credits-shell .credit-ledger-list article,
@@ -1027,7 +1094,7 @@
     font-size: var(--studio-text-xl);
   }
 
-  .credits-shell .credit-package-grid article button {
+  .credits-shell .credit-package-grid article :is(button, a) {
     min-height: 2.75rem;
     gap: 0.3rem;
     padding-inline: 0.4rem;

@@ -235,46 +235,51 @@ class GenerationPricing(BaseModel):
 class BillingOverview(BaseModel):
     balance: int
     firstRechargeAvailable: bool
+    firstTrialCheckoutAvailable: bool = False
     pricing: GenerationPricing
     packages: List[RechargePackage]
     rechargeQuotes: Dict[str, str] = Field(default_factory=dict)
+    redeemRechargeEnabled: bool = False
+    rechargeProductUrls: Dict[str, str] = Field(default_factory=dict)
     transactions: List[CreditTransaction] = Field(default_factory=list)
 
 
+LEGACY_FIRST_TRIAL_PACKAGE = RechargePackage(
+    id=FIRST_TRIAL_PACKAGE_ID,
+    label="首充体验",
+    credits=50,
+    priceCny=3,
+    originalPriceCny=6,
+    firstPurchaseOnly=True,
+    badge="首充专享",
+)
+
 RECHARGE_PACKAGES: List[RechargePackage] = [
-    RechargePackage(
-        id=FIRST_TRIAL_PACKAGE_ID,
-        label="首充体验",
-        credits=50,
-        priceCny=3,
-        originalPriceCny=6,
-        firstPurchaseOnly=True,
-        badge="首充专享",
-    ),
+    RechargePackage(id="starter_50", label="Light", credits=50, priceCny=2.5),
     RechargePackage(
         id="starter_100",
-        label="轻量补给",
+        label="Standard",
         credits=100,
         priceCny=8,
         originalPriceCny=12,
     ),
     RechargePackage(
         id="creator_500",
-        label="创作包",
+        label="Plus",
         credits=500,
         priceCny=38,
         originalPriceCny=50,
     ),
     RechargePackage(
         id="studio_1000",
-        label="工作室包",
+        label="Pro",
         credits=1000,
         priceCny=74,
         originalPriceCny=100,
     ),
     RechargePackage(
         id="team_3000",
-        label="尊享包",
+        label="Max",
         credits=3000,
         priceCny=218,
         originalPriceCny=300,
@@ -315,7 +320,9 @@ def create_credit_transaction(
     )
 
 
-def get_recharge_package(package_id: str) -> RechargePackage:
+def get_recharge_package(package_id: str, *, include_legacy: bool = False) -> RechargePackage:
+    if include_legacy and package_id == FIRST_TRIAL_PACKAGE_ID:
+        return LEGACY_FIRST_TRIAL_PACKAGE
     for package in RECHARGE_PACKAGES:
         if package.id == package_id:
             return package

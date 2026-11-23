@@ -415,6 +415,22 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertEqual(self.client.post(path + "/approve", headers=self.auth(self.alice)).status_code, 409)
         self.assertEqual(self.scheduler.tasks, [])
 
+    def test_conversation_exposes_only_its_newest_plan_outside_the_message_page(self):
+        conversation_id = "conv-api-pin"
+        store = main.get_state_store()
+        store.create_studio_conversation(conversation_id=conversation_id, user_id=self.alice.id, title="分镜")
+        older = studio_actions.propose_plan(self.alice, conversation_id, "旧方案", "", [shot()])
+        latest = studio_actions.propose_plan(self.alice, conversation_id, "最新方案", "", [shot()])
+        studio_actions.propose_plan(self.alice, "conv-api-other", "另一个对话", "", [shot()])
+        path = f"/studio-agent/conversations/{conversation_id}?limit=1&before=0"
+        response = self.client.get(path, headers=self.auth(self.alice))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["messages"], [])
+        self.assertEqual(response.json()["latestPlan"]["actionId"], latest["actionId"])
+        self.assertNotEqual(response.json()["latestPlan"]["actionId"], older["actionId"])
+        self.assertNotIn("shots", response.json()["latestPlan"])
+        self.assertEqual(self.client.get(path, headers=self.auth(self.bob)).status_code, 404)
+
     def test_approve_over_http_creates_runs(self):
         plan = studio_actions.propose_plan(self.alice, "conv-api-2", "广告", "", [shot()])
         response = self.client.post(f"/studio-agent/actions/{plan['actionId']}/approve", headers=self.auth(self.alice))
@@ -443,6 +459,118 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         stored = main.get_state_store().get_studio_action(outputs[0]["actionId"])
         self.assertEqual(stored["conversationId"], "conv-plan-chat")
         self.assertEqual(self.balance(self.alice), 500)
+
+    def test_saved_director_presets_are_checked_before_accepting_and_pricing_shots(self):
+        response = self.client.patch("/auth/me/settings", headers=self.auth(self.alice), json={"directorDefaults": {
+            "taskType": "text2video", "model": "seedance2.0fast", "ratio": "9:16", "resolution": "720p", "duration": 15,
+        }})
+        self.assertEqual(response.status_code, 200, response.text)
+        base_shot = {"task_type": "text2video", "prompt": "咖啡杯特写"}
+        scripted = ScriptedModel([
+            ("propose_production_plan", {
+                "title": "咖啡广告", "summary": "误用了较短镜头",
+                "shots": [{**base_shot, "duration": 10, "ratio": "16:9"}] * 6,
+                "preset_overrides": [{"field": "duration", "user_quote": "每个镜头 10 秒"}],
+            }),
+            ("propose_production_plan", {
+                "title": "咖啡广告", "summary": "少一个镜头",
+                "shots": [base_shot] * 3,
+            }),
+            ("propose_production_plan", {
+                "title": "咖啡广告", "summary": "四个镜头",
+                "shots": [base_shot] * 4,
+            }),
+            "方案已提交，请确认。",
+        ])
+        response = self.post_chat(
+            self.alice, chat_body("conv-preset-enforced", [user_message("做个咖啡广告，全片六十秒。")]), scripted,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        rejected, incomplete, plan = [event["output"] for event in stream_events(response.text)
+                                      if event["type"] == "tool-output-available"]
+        self.assertIn("单镜头时长应为 15 秒", rejected["shotErrors"][0]["error"])
+        self.assertIn("画幅应为 9:16", rejected["shotErrors"][0]["error"])
+        self.assertIn("用户要求整片 60 秒，当前为 45 秒", incomplete["error"])
+        self.assertEqual(plan["videoDuration"], 60)
+        for item in plan["shots"]:
+            self.assertEqual((item["duration"], item["ratio"], item["model"], item["resolution"]),
+                             (15, "9:16", "seedance2.0fast", "720p"))
+        plans = main.get_state_store().list_studio_actions(user_id=self.alice.id, kind=studio_actions.KIND_PLAN)
+        self.assertEqual([item["id"] for item in plans], [plan["actionId"]])
+        self.assertEqual(self.scheduler.tasks, [])
+        self.assertEqual(self.balance(self.alice), 500)
+
+    def test_exact_user_duration_can_replace_the_preset_or_constrain_the_total(self):
+        response = self.client.patch("/auth/me/settings", headers=self.auth(self.alice),
+                                     json={"directorDefaults": {"duration": 15}})
+        self.assertEqual(response.status_code, 200, response.text)
+        base_shot = {"task_type": "text2video", "model": "seedance2.0fast", "prompt": "窗边的咖啡杯"}
+        cases = [
+            ("这次每镜十秒。", [10, 10], 20),
+            ("总时长 22 秒。", [15, 7], 22),
+            ("全片60秒，分成6个镜头。", [10] * 6, 60),
+        ]
+        for index, (user_text, durations, total) in enumerate(cases):
+            with self.subTest(user_text=user_text):
+                scripted = ScriptedModel([
+                    ("propose_production_plan", {"title": "咖啡广告", "summary": "",
+                                                 "shots": [{**base_shot, "duration": value} for value in durations]}),
+                    "方案已提交。",
+                ])
+                response = self.post_chat(
+                    self.alice, chat_body(f"conv-explicit-{index}", [user_message(user_text)]), scripted,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                plan = next(event["output"] for event in stream_events(response.text)
+                            if event["type"] == "tool-output-available")
+                self.assertNotIn("error", plan, plan)
+                self.assertEqual(plan["videoDuration"], total)
+                self.assertEqual([item["duration"] for item in plan["shots"]], durations)
+
+    def test_duration_override_applies_only_to_the_requested_shot(self):
+        headers = self.auth(self.alice)
+        settings = self.client.patch("/auth/me/settings", headers=headers, json={"directorDefaults": {"duration": 15}})
+        self.assertEqual(settings.status_code, 200, settings.text)
+        user_text = "帮我拍两镜咖啡广告，第二镜改成八秒。"
+        quote = "第二镜改成八秒"
+        base_shot = {"task_type": "text2video", "model": "seedance2.0fast", "prompt": "窗边的咖啡杯"}
+        args = {"title": "咖啡广告", "summary": "", "preset_overrides": [{"field": "duration", "user_quote": quote}]}
+        scripted = ScriptedModel([
+            ("propose_production_plan", {**args, "shots": [{**base_shot, "duration": 8}] * 2}),
+            ("propose_production_plan", {**args, "shots": [base_shot, {**base_shot, "duration": 8}]}),
+            "方案已提交。",
+        ])
+        response = self.post_chat(self.alice, chat_body("conv-override-one", [user_message(user_text)]), scripted)
+        self.assertEqual(response.status_code, 200, response.text)
+        rejected, plan = [event["output"] for event in stream_events(response.text)
+                          if event["type"] == "tool-output-available"]
+        self.assertEqual([item["shot"] for item in rejected["shotErrors"]], [1])
+        self.assertEqual([item["duration"] for item in plan["shots"]], [15, 8])
+
+    def test_multiframe_plan_uses_transition_durations_for_the_preset_and_card(self):
+        settings = self.client.patch("/auth/me/settings", headers=self.auth(self.alice),
+                                    json={"directorDefaults": {"duration": 12}})
+        self.assertEqual(settings.status_code, 200, settings.text)
+        images = [self.add_reference(f"ref-frame-{index}", self.alice).id for index in range(3)]
+        base = {"task_type": "multiframe2video", "image_ids": images, "prompt": "庭院的晨雾",
+                "transition_prompts": ["雾气逐渐散开", "镜头推向树下的小径"]}
+        scripted = ScriptedModel([
+            ("propose_production_plan", {
+                "title": "庭院", "summary": "", "shots": [{**base, "duration": 12, "transition_durations": [4, 4]}],
+            }),
+            ("propose_production_plan", {
+                "title": "庭院", "summary": "", "shots": [{**base, "transition_durations": [5, 7]}],
+            }),
+            "方案已提交。",
+        ])
+        response = self.post_chat(self.alice, chat_body("conv-multiframe-time", [user_message("拍一段庭院晨景")]), scripted)
+        self.assertEqual(response.status_code, 200, response.text)
+        rejected, plan = [event["output"] for event in stream_events(response.text)
+                          if event["type"] == "tool-output-available"]
+        self.assertIn("单镜头时长应为 12 秒", rejected["shotErrors"][0]["error"])
+        self.assertNotIn("error", plan, plan)
+        self.assertEqual(plan["shots"][0]["duration"], 12)
+        self.assertEqual(plan["videoDuration"], 12)
 
     def test_generated_reference_is_shared_by_shots_after_two_separate_approvals(self):
         uploaded = self.add_reference("ref-product", self.alice, name="产品.png")

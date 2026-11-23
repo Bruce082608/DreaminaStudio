@@ -22,6 +22,7 @@ try:
         AccountSettingsUpdate,
         AccountUsage,
         CreationDefaults,
+        DirectorDefaults,
         LoginEvent,
         NotificationPreferences,
         StorageUsage,
@@ -38,6 +39,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         AccountSettingsUpdate,
         AccountUsage,
         CreationDefaults,
+        DirectorDefaults,
         LoginEvent,
         NotificationPreferences,
         StorageUsage,
@@ -60,7 +62,11 @@ def load_settings(user: Mapping[str, Any]) -> AccountSettings:
     to its defaults instead of failing the whole read."""
     raw = user.get("settings") if isinstance(user.get("settings"), Mapping) else {}
     sections: Dict[str, Any] = {}
-    for key, model in (("creationDefaults", CreationDefaults), ("notifications", NotificationPreferences)):
+    for key, model in (
+        ("creationDefaults", CreationDefaults),
+        ("directorDefaults", DirectorDefaults),
+        ("notifications", NotificationPreferences),
+    ):
         try:
             sections[key] = model.model_validate(raw.get(key) or {})
         except ValidationError:
@@ -74,10 +80,11 @@ def load_settings(user: Mapping[str, Any]) -> AccountSettings:
 
 def save_settings(user_id: str, update: AccountSettingsUpdate) -> AccountSettings:
     store = app_config.get_state_store()
-    data = load_settings(store.get_user(user_id=user_id)).model_dump()
-    data.update(update.model_dump(exclude_none=True))
-    settings = AccountSettings.model_validate(data)
-    store.update_user_metadata(user_id, changes={"settings": settings.model_dump()})
+    with store.transaction() as connection:
+        data = load_settings(store.get_user(user_id=user_id, connection=connection)).model_dump()
+        data.update(update.model_dump(exclude_none=True))
+        settings = AccountSettings.model_validate(data)
+        store.update_user_metadata(user_id, changes={"settings": settings.model_dump()}, connection=connection)
     return settings
 
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
@@ -34,7 +34,7 @@ import {
   coverRuns,
 } from '../utils/historyGroups';
 import { formatProjectDuration, formatProjectTime } from '../utils/queueFormat';
-import { downloadHistoryItem, getHistoryDownloadFiles } from '../utils/historyDownloads';
+import { downloadHistoryItem, downloadLocationMessage, getHistoryDownloadFiles } from '../utils/historyDownloads';
 import { formatUserError } from '../utils/userErrors';
 import useHistory from '../hooks/useHistory';
 import RunMedia from './RunMedia';
@@ -59,7 +59,36 @@ function isFolderKey(key) {
   return String(key || '').startsWith('folder:');
 }
 
+// The server's small cover (a cached JPEG of tens of KB) instead of the
+// original output; any load error falls back to the original file.
+function CoverImage({ src, fallback }) {
+  const [state, setState] = useState('loading');
+  // Covers already in the browser cache show at once, without the fade.
+  const showIfCached = useCallback((node) => {
+    if (node?.complete && node.naturalWidth) setState((current) => (current === 'loading' ? 'loaded' : current));
+  }, []);
+  if (state === 'failed') return fallback;
+  return (
+    <img
+      alt=""
+      className={`history-cover ${state === 'loaded' ? 'is-loaded' : ''}`}
+      decoding="async"
+      loading="lazy"
+      onError={() => setState('failed')}
+      onLoad={() => setState('loaded')}
+      ref={showIfCached}
+      src={src}
+    />
+  );
+}
+
 function RunPreview({ run, iconSize = 26, token }) {
+  const media = <RunOriginalPreview run={run} iconSize={iconSize} token={token} />;
+  // The URL changes once a day; a new one starts over with a fresh fallback.
+  return run.previewUrl ? <CoverImage key={run.previewUrl} src={run.previewUrl} fallback={media} /> : media;
+}
+
+function RunOriginalPreview({ run, iconSize, token }) {
   const scene = run.scenes?.[0];
   if (runMediaKind(run) === 'image') {
     const previewUrl = scene?.mediaUrls?.[0] || run.finalVideoUrl || scene?.videoUrl;
@@ -99,12 +128,17 @@ function DeleteRunButton({ run, label, actions, deletesAttempts = false }) {
   );
 }
 
-function HistoryDownloadButton({ item, token }) {
+function HistoryDownloadButton({ item, token, userId }) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
-  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState(null);
   const controllerRef = useRef(null);
   useEffect(() => () => controllerRef.current?.abort(), []);
+  useEffect(() => {
+    if (!feedback || feedback.error) return undefined;
+    const timer = window.setTimeout(() => setFeedback(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
   const count = item.kind === 'folder'
     ? item.counts.completed
     : item.summaryOnly ? item.downloadCount : getHistoryDownloadFiles(item).length;
@@ -121,16 +155,22 @@ function HistoryDownloadButton({ item, token }) {
     controllerRef.current = controller;
     setBusy(true);
     setProgress('');
-    setError('');
+    setFeedback(null);
     try {
-      await downloadHistoryItem(item, {
+      const result = await downloadHistoryItem(item, {
         authToken: token,
+        userId,
         signal: controller.signal,
         onProgress: (done, total) => setProgress(`${done}/${total}`),
       });
+      const message = downloadLocationMessage(result);
+      if (message && !controller.signal.aborted) setFeedback({ message });
     } catch (cause) {
       if (!controller.signal.aborted) {
-        setError(cause instanceof TypeError ? '下载失败，请检查网络后重试。' : cause.message || '下载失败，请稍后重试。');
+        setFeedback({
+          error: true,
+          message: cause instanceof TypeError ? '下载失败，请检查网络后重试。' : cause.message || '下载失败，请稍后重试。',
+        });
       }
     } finally {
       controllerRef.current = null;
@@ -151,7 +191,12 @@ function HistoryDownloadButton({ item, token }) {
         {busy ? <Loader2 className="spin" size={15} /> : <Download size={15} />}
         {busy && progress ? <span>{progress}</span> : null}
       </button>
-      {error ? <span className="history-download-error" role="alert">{formatUserError(error)}</span> : null}
+      {feedback ? (
+        <span className={`history-download-feedback${feedback.error ? ' is-error' : ''}`}
+          role={feedback.error ? 'alert' : 'status'}>
+          {feedback.error ? formatUserError(feedback.message) : feedback.message}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -315,7 +360,7 @@ function RunCard({ run, shot, actions, selection, children }) {
             {restoringProjectId === run.id ? <Loader2 className="spin" size={14} /> : <PencilLine size={14} />}
             <span>{restoringProjectId === run.id ? '恢复中' : '重新编辑'}</span>
           </button>
-          <HistoryDownloadButton item={{ kind: 'run', run }} token={actions.token} />
+          <HistoryDownloadButton item={{ kind: 'run', run }} token={actions.token} userId={actions.userId} />
         </div>
         {children}
       </div>
@@ -340,7 +385,7 @@ function OlderAttempts({ shot, actions }) {
               <button type="button" onClick={() => actions.openProject(run)}>
                 <ExternalLink size={12} />打开
               </button>
-              <HistoryDownloadButton item={{ kind: 'run', run }} token={actions.token} />
+              <HistoryDownloadButton item={{ kind: 'run', run }} token={actions.token} userId={actions.userId} />
               <DeleteRunButton run={run} label={run.idea || '这次尝试'} actions={actions} />
             </div>
           </li>
@@ -374,7 +419,7 @@ function GroupKind({ group }) {
   return <span className="history-folder-kind"><Folder size={12} />文件夹</span>;
 }
 
-function FolderCard({ group, active, isOutput, token, renaming, confirmingDelete, handlers }) {
+function FolderCard({ group, active, isOutput, token, userId, renaming, confirmingDelete, handlers }) {
   const covers = coverRuns(group);
   const status = groupStatus(group);
   const isUserFolder = group.kind === 'folder' && !group.system;
@@ -421,7 +466,7 @@ function FolderCard({ group, active, isOutput, token, renaming, confirmingDelete
             <FolderOpen size={14} />
             <span>打开</span>
           </button>
-          <HistoryDownloadButton item={group} token={token} />
+          <HistoryDownloadButton item={group} token={token} userId={userId} />
           <CardMenu
             label={`「${group.title}」的更多操作`}
             items={[
@@ -563,7 +608,7 @@ function FolderView({ group, actions, folders, handlers, renaming, isOutput, loa
               <ListChecks size={14} />{selecting ? '取消选择' : '批量整理'}
             </button>
           ) : null}
-          <HistoryDownloadButton item={group} token={actions.token} />
+          <HistoryDownloadButton item={group} token={actions.token} userId={actions.userId} />
           {isFolder ? (
             <button className="history-primary-button" disabled={isOutput} onClick={handlers.onUse} type="button">
               <Target size={14} />{isOutput ? '当前输出文件夹' : '在此文件夹创作'}
@@ -685,6 +730,7 @@ export default function WorkspaceHistory({
   loading,
   error,
   token,
+  userId,
   activeRunId,
   openProject,
   restoreProjectForEditing,
@@ -787,6 +833,7 @@ export default function WorkspaceHistory({
 
   const actions = {
     token,
+    userId,
     activeRunId,
     openProject,
     restoreProjectForEditing,
@@ -952,6 +999,7 @@ export default function WorkspaceHistory({
                   key={item.id}
                   renaming={renamingId === item.id}
                   token={token}
+                  userId={userId}
                 />
               ))}
             </div>

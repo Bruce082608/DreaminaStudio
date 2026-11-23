@@ -34,7 +34,7 @@ class GenerationErrorTest(unittest.TestCase):
 
     def test_notice_preserves_actual_chinese_failure_reason(self):
         for reason in ['pre-TNS check did not pass', 'resource store failed: saveResourceRef fail', 'AigcComplianceConfirmationRequired']:
-            action = {'id': 'plan', 'payload': {'shots': [{'title': '镜头', 'runId': 'new', 'request': {}}]}}
+            action = {'id': 'plan', 'payload': {'shots': [{'index': 0, 'title': '镜头', 'runId': 'new', 'request': {}}]}}
             event = {'type': 'shot_failed', 'shot': 0, 'runId': 'old', 'error': reason}
             notice = studio_actions.describe_events(action, [event])
             self.assertIn(public_generation_error(reason), notice)

@@ -14,7 +14,6 @@
   border: 1px solid var(--studio-line-hover);
   border-radius: var(--studio-radius-card);
   box-shadow: var(--studio-shadow-pop);
-  color-scheme: light;
   overflow: hidden;
 }
 

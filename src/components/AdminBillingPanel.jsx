@@ -4,6 +4,7 @@ import { formatCny, formatDate, formatNumber } from '../utils/formatters';
 import { arkEstimatedCostYuan, calculateArkCreditCost, calculateMinimaxCreditCost, minimaxEstimatedCostFen, modelDisplayName, novelFinalizeModel, novelUpscaleModel, perVideoPricingDefaults, videoModelDisplayNames, videoUpscaleModeLabels } from '../config/creation';
 import '../styles/admin-billing.css';
 import AdminRechargePricing from './AdminRechargePricing';
+import AdminRechargeCodes from './AdminRechargeCodes';
 import AdminSubTabs, { AdminTabPanel } from './AdminSubTabs';
 
 const transactionLabels = {
@@ -199,6 +200,7 @@ export default function AdminBillingPanel({
   const billingTabs = [
     { id: 'billing-recharge', label: '充值审核', icon: Coins, badge: pendingCount || null },
     { id: 'billing-packages', label: '充值套餐', icon: Package },
+    ...(canSelfGrant ? [{ id: 'billing-codes', label: '兑换码', icon: CreditCard }] : []),
     { id: 'billing-models', label: '模型定价', icon: Gauge, badge: pricesChanged ? '未保存' : null },
     { id: 'billing-notify', label: '充值通知', icon: BellRing },
   ];
@@ -346,6 +348,12 @@ export default function AdminBillingPanel({
       <AdminTabPanel id="billing-packages" active={section}>
         <AdminRechargePricing packages={billing?.packages} token={authToken} onSaved={onRechargePackageSaved} />
       </AdminTabPanel>
+
+      {canSelfGrant ? (
+        <AdminTabPanel id="billing-codes" active={section}>
+          {section === 'billing-codes' ? <AdminRechargeCodes packages={billing?.packages} token={authToken} /> : null}
+        </AdminTabPanel>
+      ) : null}
 
       <AdminTabPanel id="billing-models" active={section}>
       <section className="admin-pricing-config">

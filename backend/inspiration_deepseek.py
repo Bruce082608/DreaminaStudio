@@ -27,9 +27,11 @@ def official_key() -> str:
     return ""
 
 
-async def _post(client: httpx.AsyncClient, path: str, key: str, action: str, **kwargs) -> dict:
+async def _post(
+    client: httpx.AsyncClient, path: str, key: str, action: str, *, origin: str = ORIGIN, **kwargs,
+) -> dict:
     try:
-        response = await client.post(f"{ORIGIN}{path}", headers={"Authorization": f"Bearer {key}"}, **kwargs)
+        response = await client.post(origin.rstrip("/") + path, headers={"Authorization": f"Bearer {key}"}, **kwargs)
         response.raise_for_status()
         body = response.json()
         if not isinstance(body, dict):
@@ -79,13 +81,16 @@ async def transcribe(key: str, chunks: list[tuple[float, float, bytes]]) -> tupl
     return [item for item in results if item and item["text"]], failed
 
 
-async def complete(key: str, prompt: str, content: list[dict] | str) -> str:
+async def complete(
+    key: str, prompt: str, content: list[dict] | str, *,
+    origin: str = ORIGIN, model: str = MODEL, action: str = "拆解", max_tokens: int = 7000,
+) -> str:
     async with httpx.AsyncClient(timeout=httpx.Timeout(100, connect=10)) as client:
-        result = await _post(client, "/chat/completions", key, "拆解", json={
-            "model": MODEL,
+        result = await _post(client, "/chat/completions", key, action, origin=origin, json={
+            "model": model,
             "thinking": {"type": "disabled"},
             "response_format": {"type": "json_object"},
-            "max_tokens": 7000,
+            "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": content}],
         })
     try:
@@ -94,5 +99,5 @@ async def complete(key: str, prompt: str, content: list[dict] | str) -> str:
         if choice.get("finish_reason") == "length" or not isinstance(text, str) or not text.strip():
             raise ValueError("incomplete response")
     except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
-        raise DeepSeekError("DeepSeek 未返回完整的拆解报告，请重试") from exc
+        raise DeepSeekError(f"DeepSeek 未返回完整的{action}报告，请重试") from exc
     return text

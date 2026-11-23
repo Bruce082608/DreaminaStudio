@@ -6,6 +6,7 @@ import {
   Camera,
   ChevronRight,
   Coins,
+  Download,
   KeyRound,
   Loader2,
   LogOut,
@@ -15,14 +16,19 @@ import {
   UserRound,
 } from 'lucide-react';
 import NotificationCenter from '../components/NotificationCenter';
+import ThemeToggle from '../components/ThemeToggle';
 import CreationDefaultsCard from '../components/profile/CreationDefaultsCard';
 import DevicesCard from '../components/profile/DevicesCard';
+import DownloadLocationCard from '../components/profile/DownloadLocationCard';
 import NotificationSettingsCard from '../components/profile/NotificationSettingsCard';
 import PasswordCard from '../components/profile/PasswordCard';
 import { ProfileSection, SaveFooter, SettingRow, StatusLine } from '../components/profile/ProfileParts';
 import ProfileUsageCard from '../components/profile/ProfileUsageCard';
 import { formatJoinDate } from '../components/profile/profileFormat';
 import useModelAvailability from '../hooks/useModelAvailability';
+import useMediaQuery from '../hooks/useMediaQuery';
+import { PageMobileTabBar } from '../components/MobileTabBar';
+import { PHONE_QUERY } from '../utils/mobileNav';
 import { apiRequest } from '../utils/api';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole, roleDisplayLabel } from '../utils/roles';
@@ -37,6 +43,7 @@ const SECTIONS = [
   { id: 'profile-usage', label: '创作数据', icon: BarChart3 },
   { id: 'profile-basic', label: '基本资料', icon: UserRound },
   { id: 'profile-creation', label: '创作偏好', icon: SlidersHorizontal },
+  { id: 'profile-downloads', label: '下载位置', icon: Download },
   { id: 'profile-notifications', label: '通知设置', icon: Bell },
   { id: 'profile-password', label: '登录密码', icon: KeyRound },
   { id: 'profile-devices', label: '登录设备', icon: MonitorSmartphone },
@@ -70,6 +77,7 @@ export default function ProfilePage({
   onShowCredits,
 }) {
   const fieldId = useId();
+  const isPhone = useMediaQuery(PHONE_QUERY);
   const fileInputRef = useRef(null);
   const previewUrlRef = useRef('');
   const user = auth?.user;
@@ -117,7 +125,8 @@ export default function ProfilePage({
       authToken: token,
       body: JSON.stringify(changes),
     });
-    setSettings(next);
+    const saved = Object.fromEntries(Object.keys(changes).map((key) => [key, next[key]]));
+    setSettings((current) => current ? { ...current, ...saved } : next);
     return next;
   }, [token]);
 
@@ -211,7 +220,7 @@ export default function ProfilePage({
   const nameId = `${fieldId}-name`;
 
   return (
-    <div className="workspace-shell profile-shell">
+    <div className={`workspace-shell profile-shell ${isPhone ? 'has-mobile-tabbar' : ''}`}>
       <header className="app-header">
         <button className="brand-mark workspace-brand profile-brand" type="button" onClick={onShowCreate}>
           <img className="brand-logo-image" src="/dreamina-logo-192.png" alt="" />
@@ -221,18 +230,19 @@ export default function ProfilePage({
           </span>
         </button>
         <div className="header-actions">
+          <ThemeToggle />
           <NotificationCenter auth={auth} />
           <button className="credit-header-button" type="button" onClick={onShowCredits} title="打开积分中心">
             <Coins size={16} />
             <span>剩余积分</span>
             <strong>{formatNumber(user?.creditBalance ?? 0, '0')}</strong>
           </button>
-          <button className="icon-text-button" type="button" onClick={onShowCreate}>
+          <button className="icon-text-button workspace-back-button" type="button" onClick={onShowCreate}>
             <ArrowLeft size={16} />
             返回创作台
           </button>
           {isAdmin ? (
-            <button className="icon-text-button" type="button" onClick={onShowAdmin}>
+            <button className="icon-text-button workspace-admin-button" type="button" onClick={onShowAdmin}>
               <Shield size={16} />
               管理后台
             </button>
@@ -334,36 +344,43 @@ export default function ProfilePage({
           </ProfileSection>
 
           {settings ? (
-            <>
-              <CreationDefaultsCard
-                availability={availability}
-                defaults={settings.creationDefaults}
-                folders={folders}
-                id="profile-creation"
-                isAdmin={isAdmin}
-                onSave={saveSettings}
-              />
-              <NotificationSettingsCard id="profile-notifications" onSave={saveSettings} settings={settings} />
-            </>
+            <CreationDefaultsCard
+              availability={availability}
+              defaults={settings.creationDefaults}
+              directorDefaults={settings.directorDefaults}
+              folders={folders}
+              id="profile-creation"
+              isAdmin={isAdmin}
+              onSave={saveSettings}
+            />
           ) : (
-            <>
-              <ProfileSection id="profile-creation" title="创作偏好">
-                <p className={`profile-loading${settingsError ? ' is-error' : ''}`} role={settingsError ? 'alert' : 'status'}>
-                  {settingsError || <><Loader2 className="spin" size={15} />正在读取设置</>}
-                </p>
-              </ProfileSection>
-              <ProfileSection id="profile-notifications" title="通知设置">
-                <p className={`profile-loading${settingsError ? ' is-error' : ''}`}>
-                  {settingsError || '正在读取设置'}
-                </p>
-              </ProfileSection>
-            </>
+            <ProfileSection id="profile-creation" title="创作偏好">
+              <p className={`profile-loading${settingsError ? ' is-error' : ''}`} role={settingsError ? 'alert' : 'status'}>
+                {settingsError || <><Loader2 className="spin" size={15} />正在读取设置</>}
+              </p>
+            </ProfileSection>
+          )}
+          <DownloadLocationCard id="profile-downloads" key={user?.id} userId={user?.id} />
+          {settings ? (
+            <NotificationSettingsCard id="profile-notifications" onSave={saveSettings} settings={settings} />
+          ) : (
+            <ProfileSection id="profile-notifications" title="通知设置">
+              <p className={`profile-loading${settingsError ? ' is-error' : ''}`}>
+                {settingsError || '正在读取设置'}
+              </p>
+            </ProfileSection>
           )}
 
           <PasswordCard id="profile-password" onUpdate={updateProfile} />
           <DevicesCard error={loginsError} id="profile-devices" logins={logins} onRevoke={revokeOtherSessions} />
         </div>
       </main>
+      {isPhone ? (
+        <PageMobileTabBar
+          onShowCreate={onShowCreate}
+          onShowMe={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+        />
+      ) : null}
     </div>
   );
 }

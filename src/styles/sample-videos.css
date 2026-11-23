@@ -53,7 +53,7 @@
   padding: 0.15rem 0.5rem;
   border-radius: 999px;
   background: rgba(14, 14, 13, 0.62);
-  color: var(--studio-on-ink);
+  color: var(--studio-on-media);
   font-size: var(--studio-text-xs);
   font-weight: 500;
   backdrop-filter: blur(6px);
@@ -71,7 +71,7 @@
   border: 0;
   border-radius: 50%;
   background: rgba(14, 14, 13, 0.62);
-  color: var(--studio-on-ink);
+  color: var(--studio-on-media);
   cursor: pointer;
   backdrop-filter: blur(6px);
   transition: opacity var(--studio-fast) ease, background var(--studio-fast) ease;
@@ -92,7 +92,7 @@
 }
 
 .workspace-shell .sample-video-toggle:focus-visible {
-  outline: 2px solid var(--studio-on-ink);
+  outline: 2px solid var(--studio-on-media);
   outline-offset: 2px;
 }
 

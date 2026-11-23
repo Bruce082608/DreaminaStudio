@@ -338,7 +338,7 @@ body.asset-panel-resizing * {
   margin: 0.6rem 0.75rem 0;
   padding: 0.45rem 0.55rem;
   border-radius: var(--studio-radius-control);
-  background: #fbf4e8;
+  background: var(--studio-warm-soft);
   color: var(--studio-warm);
   font-size: var(--studio-text-xs);
   line-height: 1.45;
@@ -504,7 +504,7 @@ body.asset-panel-resizing * {
   inset: 0;
   display: grid;
   place-items: center;
-  background: rgba(255, 255, 255, 0.62);
+  background: color-mix(in srgb, var(--studio-surface) 62%, transparent);
   color: var(--studio-ink);
 }
 
@@ -550,7 +550,7 @@ body.asset-panel-resizing * {
   border: 0;
   border-radius: var(--studio-radius-sm);
   background: transparent;
-  color: var(--studio-on-ink);
+  color: var(--studio-on-media);
   cursor: pointer;
 }
 
@@ -565,6 +565,10 @@ body.asset-panel-resizing * {
 
 .asset-library-panel .asset-tile-actions button.danger.confirm {
   background: var(--studio-danger);
+}
+
+:root[data-theme='dark'] .asset-tile-actions button.danger.confirm {
+  color: var(--studio-on-ink);
 }
 
 .asset-library-panel .asset-tile-dismiss {
@@ -608,7 +612,7 @@ body.asset-panel-resizing * {
   gap: 0.5rem;
   border: 2px dashed var(--studio-line-strong);
   border-radius: var(--studio-radius-card);
-  background: rgba(255, 255, 255, 0.92);
+  background: color-mix(in srgb, var(--studio-surface) 92%, transparent);
   color: var(--studio-ink);
   font-size: var(--studio-text-sm);
   font-weight: 600;
@@ -621,91 +625,6 @@ body.asset-panel-resizing * {
 .studio-agent-panel .agent-composer.asset-drop-active {
   border-color: var(--studio-ink);
   box-shadow: 0 0 0 3px rgba(27, 27, 25, 0.12), var(--studio-shadow);
-}
-
-/* Native modal lives in the top layer, above both workspace sidebars. */
-.asset-image-preview {
-  width: min(72rem, calc(100vw - 2rem));
-  max-width: none;
-  max-height: calc(100svh - 2rem);
-  margin: auto;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--studio-n700);
-  border-radius: var(--studio-radius-card);
-  background: var(--studio-n900);
-  color: var(--studio-on-ink);
-  box-shadow: 0 24px 80px rgb(0 0 0 / 35%);
-}
-
-.asset-image-preview::backdrop {
-  background: rgb(12 12 11 / 78%);
-}
-
-.asset-image-preview-header {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  padding: 0.6rem 0.75rem 0.6rem 1rem;
-  border-bottom: 1px solid var(--studio-n700);
-}
-
-.asset-image-preview-header h2 {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  font-size: var(--studio-text-md);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.asset-image-preview-header button {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  padding: 0;
-  border: 0;
-  border-radius: var(--studio-radius-control);
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-
-.asset-image-preview-header button:hover {
-  background: var(--studio-n700);
-}
-
-.asset-image-preview-header button:focus-visible {
-  outline: 2px solid var(--studio-surface);
-  outline-offset: -2px;
-}
-
-.asset-image-preview-stage {
-  display: grid;
-  place-items: center;
-  height: min(48rem, calc(100svh - 7rem));
-  padding: 1rem;
-  background: var(--studio-n900);
-}
-
-.asset-image-preview-stage img {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  object-fit: contain;
-}
-
-.asset-image-preview-stage p {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  margin: 0;
-  color: var(--studio-n300);
-  font-size: var(--studio-text-md);
 }
 
 /* Fingers need bigger targets than the 23px hover toolbar: stretch it across
@@ -728,7 +647,7 @@ body.asset-panel-resizing * {
 .asset-upload-error {
   display: block;
   font-size: var(--studio-text-xs);
-  color: #a33b2e;
+  color: var(--studio-danger-ink);
   padding: .25rem .4rem;
   overflow-wrap: anywhere;
 }

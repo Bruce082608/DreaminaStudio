@@ -1,6 +1,8 @@
 import { Bot, Coins, Images, Lightbulb } from 'lucide-react';
 import BrandLogo from '../BrandLogo';
 import NotificationCenter from '../NotificationCenter';
+import ThemeToggle from '../ThemeToggle';
+import useMediaQuery from '../../hooks/useMediaQuery';
 import { formatNumber } from '../../utils/formatters';
 import { WorkspaceAccountMenu } from './WorkspaceControls';
 
@@ -22,13 +24,15 @@ export default function WorkspaceHeader({
   serviceState,
   serviceStateLabel,
 }) {
+  const themeInAccountMenu = useMediaQuery('(max-width: 400px)');
+
   return (
     <header className="app-header">
       <div className="brand-mark workspace-brand">
         <BrandLogo />
         <span className="workspace-brand-copy">
           <strong>Dreamina Studio</strong>
-          <small>AI VIDEO WORKSPACE</small>
+          <small>极简AI视频工作站</small>
         </span>
         {serviceState !== 'online' ? (
           <span
@@ -71,6 +75,7 @@ export default function WorkspaceHeader({
             <span>AI 导演</span>
           </button>
         </div>
+        {themeInAccountMenu ? null : <ThemeToggle />}
         <NotificationCenter auth={auth} onNotification={onNotification} />
         <button
           aria-label={`积分中心，当前 ${formatNumber(creditBalance, '0')} 积分`}
@@ -85,6 +90,7 @@ export default function WorkspaceHeader({
         </button>
         <WorkspaceAccountMenu
           auth={auth}
+          showThemeToggle={themeInAccountMenu}
           onLogout={onLogout}
           onShowAdmin={onShowAdmin}
           onShowProfile={onShowProfile}

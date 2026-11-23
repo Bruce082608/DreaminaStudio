@@ -56,9 +56,9 @@ function isOfficialQueueInfo(queue) {
 }
 
 const PROVIDER_QUEUE_LABELS = {
-  minimax: { name: 'MiniMax', upstream: 'MiniMax 已受理', processing: 'MiniMax 生成中', queued: 'MiniMax 排队中' },
-  ark: { name: '火山方舟', upstream: '方舟已受理', processing: '方舟生成中', queued: '方舟排队中' },
-  comfyui: { name: '本地 ComfyUI', upstream: 'Worker 已领取', processing: '本地生成中', queued: '等待 Worker 领取' },
+  minimax: { name: 'MiniMax', upstream: '已受理', processing: '生成中', queued: '排队中' },
+  ark: { name: '火山方舟', upstream: '已受理', processing: '生成中', queued: '排队中' },
+  comfyui: { name: '本地 ComfyUI', upstream: '已领取', processing: '生成中', queued: '等待领取' },
 };
 
 function providerQueueLabels(queue) {

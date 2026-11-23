@@ -1,4 +1,5 @@
 import { apiRequest, apiRequestPolicies } from './api.js';
+import { discardEmptyDownload, reserveDownloadFile, writableDownloadDirectory } from './downloadDirectory.js';
 import { buildFolderItem, buildHistoryItems } from './historyGroups.js';
 
 function mediaKind(run) {
@@ -193,31 +194,99 @@ export function saveDownloadBlob(blob, filename) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
+const SHARE_TYPES = { mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+
+/** A File with a media type the system share sheet recognises (保存视频 / 存储图像). */
+export function toShareFile(blob, filename) {
+  const suffix = String(filename).split('.').pop().toLowerCase();
+  return new File([blob], filename, { type: SHARE_TYPES[suffix] || blob.type || 'application/octet-stream' });
+}
+
+/** Whether this browser can hand ``file`` to the system share sheet. */
+export function canShareFile(file) {
+  return typeof navigator !== 'undefined'
+    && typeof navigator.share === 'function'
+    && Boolean(navigator.canShare?.({ files: [file] }));
+}
+
+/**
+ * Opens the share sheet for ``file``. Resolves to 'shared', 'cancelled' or
+ * 'needs-tap' (the download took long enough that the browser no longer
+ * counts the original tap; the caller shows a button that calls this again).
+ */
+export async function shareFile(file) {
+  try {
+    await navigator.share({ files: [file] });
+    return 'shared';
+  } catch (error) {
+    if (error?.name === 'AbortError') return 'cancelled';
+    if (error?.name === 'NotAllowedError') return 'needs-tap';
+    throw error;
+  }
+}
+
+export function downloadLocationMessage(result) {
+  if (result?.outcome !== 'saved') return '';
+  if (result.directoryName) return `已保存到「${result.directoryName}」`;
+  if (result.destination === 'picker') return '已保存到所选位置';
+  return '已开始下载，可在浏览器下载记录中查看位置';
+}
+
 export async function downloadHistoryItem(item, options = {}) {
   const singleFile = Number.isInteger(options.fileIndex);
   const archiveRequested = !singleFile && (item.kind !== 'run' || getHistoryDownloadFiles(item).length > 1);
+  const directory = await writableDownloadDirectory(options.userId);
+  if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
   // Invoke the picker while the click still has user activation. Buffered ZIP
   // remains the compatible fallback for browsers without a writable file API.
-  let handle = null;
-  if (archiveRequested && typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+  let fileHandle = null;
+  if (!directory && archiveRequested && typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
     try {
-      handle = await window.showSaveFilePicker({ suggestedName: safeName(item.title || item.run?.idea, '生成结果') + '.zip',
+      fileHandle = await window.showSaveFilePicker({ suggestedName: safeName(item.title || item.run?.idea, '生成结果') + '.zip',
         types: [{ description: 'ZIP 归档', accept: { 'application/zip': ['.zip'] } }] });
-    } catch (error) { if (error.name === 'AbortError') return; throw error; }
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      if (error.name !== 'SecurityError') throw error;
+    }
   }
   let sink = null;
   try {
     const fresh = await refreshItem(item, options.authToken, options.signal);
     const available = getHistoryDownloadFiles(fresh);
     const files = singleFile ? available.slice(options.fileIndex, options.fileIndex + 1) : available;
-    const archive = Boolean(handle) || fresh.kind !== 'run' || files.length > 1;
-    if (handle) sink = await handle.createWritable();
-    const blob = await createDownloadBlob(files, { ...options, archive, sink });
-    if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
-    if (sink) { await sink.close(); return; }
+    if (!files.length) throw new Error('暂无可下载的文件，请等待生成完成。');
+    const archive = archiveRequested || fresh.kind !== 'run' || files.length > 1;
     const filename = archive
       ? `${safeName(fresh.title || fresh.run?.idea, '生成结果')}.zip`
       : files[0].filename;
+    if (directory) fileHandle = await reserveDownloadFile(directory, filename);
+    if (fileHandle) sink = await fileHandle.createWritable();
+    const blob = await createDownloadBlob(files, { ...options, archive, sink });
+    if (sink && !archive) await sink.write(blob);
+    if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
+    if (sink) {
+      await sink.close();
+      return directory
+        ? { outcome: 'saved', directoryName: directory.name, filename: fileHandle.name }
+        : { outcome: 'saved', destination: 'picker' };
+    }
+    // Phones: one video or image goes to the share sheet, which can save it
+    // to the photo library; a plain download would land in Files instead.
+    if (options.preferShare && !archive) {
+      const file = toShareFile(blob, filename);
+      if (canShareFile(file)) {
+        const outcome = await shareFile(file);
+        return outcome === 'needs-tap' ? { outcome, file } : { outcome };
+      }
+    }
     saveDownloadBlob(blob, filename);
-  } catch (error) { if (sink) await sink.abort().catch(() => {}); throw error; }
+    return { outcome: 'saved', destination: 'browser' };
+  } catch (error) {
+    if (sink) await sink.abort().catch(() => {});
+    if (directory && fileHandle) await discardEmptyDownload(directory, fileHandle);
+    if (directory && ['NotAllowedError', 'NotFoundError', 'NoModificationAllowedError', 'QuotaExceededError'].includes(error.name)) {
+      throw new Error(`无法保存到「${directory.name}」，请检查文件夹权限和磁盘空间后重试。`, { cause: error });
+    }
+    throw error;
+  }
 }

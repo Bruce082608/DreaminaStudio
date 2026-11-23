@@ -189,6 +189,9 @@ class GenerationScheduler:
         self._execution_tasks: set[asyncio.Task] = set()
         self._retry_tasks: set[asyncio.Task] = set()
         self._started = False
+        # The loop the workers run on; set by start(). Registering an account
+        # from a sync route (a thread-pool thread) schedules its workers here.
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._pending = 0
         self._active = 0
         self._completed = 0
@@ -315,7 +318,7 @@ class GenerationScheduler:
             "cooldownUntil": 0.0,
         }
         if self._started:
-            self._spawn_account_workers(account)
+            self._spawn_workers_on_loop(account)
         logger.info(
             "Generation account %s registered with %s slot(s).",
             account.id,
@@ -323,9 +326,29 @@ class GenerationScheduler:
         )
         return True
 
+    def _spawn_workers_on_loop(self, account: GenerationAccount) -> None:
+        """Start ``account``'s workers on the scheduler loop from any thread.
+
+        Admin routes such as "add Jimeng account" are sync and run in a
+        thread-pool thread with no event loop; creating the tasks there
+        failed and left the account registered with no workers, so tasks
+        routed to it stayed queued until the next restart.
+        """
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None and (self._loop is None or running is self._loop):
+            self._spawn_account_workers(account)
+        elif self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._spawn_account_workers, account)
+        else:
+            raise RuntimeError("generation scheduler loop is not running")
+
     async def start(self) -> None:
         if self._started:
             return
+        self._loop = asyncio.get_running_loop()
         self._started = True
         for account in self.accounts:
             self._spawn_account_workers(account)

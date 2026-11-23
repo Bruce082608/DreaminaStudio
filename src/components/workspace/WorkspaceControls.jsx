@@ -1,10 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, LogOut, Shield, UserRound, Workflow, Zap } from 'lucide-react';
-import { formatQueueNumber, isOfficialQueueInfo, providerQueueLabels } from '../../utils/queueFormat';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, LogOut, Shield, UserRound, Zap } from 'lucide-react';
+import { formatQueueEta, formatQueueNumber, isOfficialQueueInfo, providerQueueLabels } from '../../utils/queueFormat';
 import { isAdminRole } from '../../utils/roles';
+import ThemeToggle from '../ThemeToggle';
 import { providerLogos } from './providerLogos';
 
-export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowProfile, onLogout }) {
+export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowProfile, onLogout, showThemeToggle }) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef(null);
   const triggerRef = useRef(null);
@@ -75,6 +76,7 @@ export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowProfile, onLogou
             <UserRound size={16} />
             个人中心
           </button>
+          {showThemeToggle ? <ThemeToggle menuItem /> : null}
           <button
             onClick={() => {
               setIsOpen(false);
@@ -92,134 +94,38 @@ export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowProfile, onLogou
   );
 }
 
-function ProviderQueueStatus({ queue, labels }) {
-  const upstream = String(queue.phase || '').endsWith('_upstream');
-  const hasPosition = !upstream && Number.isInteger(queue.position) && queue.position > 0;
-  const processing = queue.status === 'processing' || (upstream && ['running', 'claimed'].includes(queue.status));
-  const statusLabel = processing
-    ? labels.processing
-    : queue.status === 'retrying' ? '等待重试' : upstream ? labels.upstream : labels.queued;
-  const waitSeconds = Number(queue.estimatedWaitSeconds);
-  return (
-    <div className={`live-queue-status ${queue.status} studio`} aria-live="polite" aria-label={`${labels.name}实时状态`}>
-      <div className="live-queue-head">
-        <span><Workflow size={15} />{labels.name}</span>
-        <small>{statusLabel}</small>
-      </div>
-      <div className="live-queue-primary">
-        {hasPosition ? (
-          <strong>
-            <span>{formatQueueNumber(queue.position)}</span>
-            <i>/</i>
-            <span>{formatQueueNumber(queue.total)}</span>
-          </strong>
-        ) : (
-          <strong className="queue-processing-label">{statusLabel}</strong>
-        )}
-        <em>
-          <Clock3 size={14} />
-          {hasPosition && Number.isFinite(waitSeconds) && waitSeconds > 0
-            ? `预计约 ${Math.max(1, Math.round(waitSeconds / 60))} 分钟后开始`
-            : '按条计价，不占即梦队列'}
-        </em>
-      </div>
-      <div className="live-queue-meta">
-        {hasPosition ? <span>通道位次 {formatQueueNumber(queue.position)}/{formatQueueNumber(queue.total)}</span> : null}
-        {Number.isInteger(queue.concurrency) ? <span>{formatQueueNumber(queue.concurrency)} 路并发</span> : null}
-        {queue.runActive > 0 ? <span>任务生成中</span> : null}
-      </div>
-    </div>
-  );
-}
+const TASK_STAGE_NOTES = {
+  jimeng_retrying: '等待重试',
+  provider_retrying: '等待重试',
+  late_reconciliation: '已退款，正在找回结果',
+  manual_reconciliation: '待人工核对',
+  local_waiting_worker: '等待领取',
+  result_ready: '整理结果中',
+};
 
-export function LiveQueueStatus({ queue }) {
-  if (!queue) return null;
+export function TaskStatusNote({ queue, stage }) {
+  const stageNote = TASK_STAGE_NOTES[stage];
+  if (stageNote) return <p className="single-stage-copy">{stageNote}</p>;
+  if (queue?.status === 'retrying') return <p className="single-stage-copy">等待重试</p>;
+  if (queue?.status === 'submitting' || stage === 'jimeng_dispatch') {
+    return <p className="single-stage-copy">提交中</p>;
+  }
+  if (queue?.status !== 'queued') return null;
+
   const provider = providerQueueLabels(queue);
-  if (provider) return <ProviderQueueStatus queue={queue} labels={provider} />;
-
-  const isUpstreamOfficialQueue = queue.source === 'jimeng_cli_upstream'
-    || queue.phase === 'jimeng_official_upstream';
-  const isOfficialQueue = isOfficialQueueInfo(queue);
-  const isDirectSubmission = queue.phase === 'direct_submission';
-  const hasPosition = Number.isInteger(queue.position) && queue.position > 0;
-  const hasStudioUserCount = !isOfficialQueue && !isDirectSubmission
-    && Number.isInteger(queue.usersAhead) && queue.usersAhead >= 0;
-  const phaseLabel = isUpstreamOfficialQueue
-    ? '前序任务 · 即梦官方排队'
-    : isOfficialQueue
-    ? '即梦官方排队'
-    : isDirectSubmission ? '模型并发提交' : '站内任务调度';
-  const statusLabel = isUpstreamOfficialQueue
-    ? '等待前序任务'
-    : isOfficialQueue
-    ? queue.status === 'processing' ? '官方生成中' : '官方排队中'
-    : queue.status === 'processing'
-      ? '正在处理'
-      : queue.status === 'retrying'
-        ? '等待重试'
-        : isDirectSubmission ? '正在提交' : '等待调度';
-  const runPending = Number(queue.runQueued || 0) + Number(queue.runRetrying || 0);
-
-  return (
-    <div
-      className={`live-queue-status ${queue.status} ${isUpstreamOfficialQueue ? 'upstream' : ''} ${isOfficialQueue ? 'official' : 'studio'}`}
-      aria-live="polite"
-      aria-label={`${phaseLabel}实时状态`}
-    >
-      <div className="live-queue-head">
-        <span><Workflow size={15} />{phaseLabel}</span>
-        <small>{statusLabel}</small>
-      </div>
-      <div className="live-queue-primary">
-        {hasStudioUserCount ? (
-          <strong className="queue-people-ahead">
-            <span>{formatQueueNumber(queue.usersAhead)}</span>
-            <i>人排在前面</i>
-          </strong>
-        ) : hasPosition ? (
-          <strong>
-            <span>{formatQueueNumber(queue.position)}</span>
-            <i>/</i>
-            <span>{formatQueueNumber(queue.total)}</span>
-          </strong>
-        ) : (
-          <strong className="queue-processing-label">
-            {isOfficialQueue
-              ? '即梦官方处理中'
-              : queue.status === 'processing' ? '正在处理'
-                : queue.status === 'retrying' ? '等待重试'
-                  : isDirectSubmission ? '正在提交即梦' : '等待调度'}
-          </strong>
-        )}
-        <em>
-          <Clock3 size={14} />
-          {isOfficialQueue
-            ? isUpstreamOfficialQueue ? '等待前序任务释放账号' : '官方任务已受理'
-            : isDirectSubmission
-              ? '独立提交，不占普通模型队列'
-            : queue.status === 'processing'
-              ? '已进入执行阶段'
-              : '等待再次调度'}
-        </em>
-      </div>
-      <div className="live-queue-meta">
-        {isOfficialQueue && hasPosition ? (
-          <span>
-            {isUpstreamOfficialQueue ? '当前占用账号的任务前方' : '即梦官方前方'}
-            {' '}{formatQueueNumber(queue.tasksAhead)} 个任务
-          </span>
-        ) : null}
-        {!isOfficialQueue && hasPosition ? (
-          <span>站内任务位次 {formatQueueNumber(queue.position)}/{formatQueueNumber(queue.total)}</span>
-        ) : null}
-        {!isOfficialQueue && Number.isInteger(queue.concurrency) ? (
-          <span>{formatQueueNumber(queue.concurrency)} 路并发</span>
-        ) : null}
-        {runPending > 0 && !isDirectSubmission ? <span>本任务等待调度</span> : null}
-        {queue.runActive > 0 ? <span>任务生成中</span> : null}
-      </div>
-    </div>
-  );
+  const label = provider ? `${provider.name} ${provider.queued}`
+    : isOfficialQueueInfo(queue) ? '即梦排队' : '站内排队';
+  const details = [label];
+  if (Number.isInteger(queue.position) && queue.position > 0) {
+    details.push(`第 ${formatQueueNumber(queue.position)} 位`);
+  } else if (Number.isInteger(queue.tasksAhead) && queue.tasksAhead > 0) {
+    details.push(`前方 ${formatQueueNumber(queue.tasksAhead)} 个任务`);
+  }
+  if (Number.isFinite(queue.estimatedWaitSeconds) && queue.estimatedWaitSeconds > 0) {
+    const eta = formatQueueEta(queue.estimatedWaitSeconds);
+    details.push(eta.startsWith('少于') ? eta : `预计 ${eta}`);
+  }
+  return <p className="single-stage-copy">{details.join(' · ')}</p>;
 }
 
 function SingleDropdownVisual({ type, option }) {

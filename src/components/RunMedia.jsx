@@ -83,7 +83,7 @@ function initialSource(url) {
   return { url, offered: url, retries: 0, failed: false };
 }
 
-function MediaSource({ runId, token, src, kind, index, alt = '', controls = false, preview = false, iconSize }) {
+function MediaSource({ runId, token, src, kind, index, alt = '', controls = false, preview = false, iconSize, onOpenImage }) {
   const [source, setSource] = useState(() => initialSource(src));
   const refreshing = useRef(false);
   const alive = useRef(true);
@@ -115,7 +115,20 @@ function MediaSource({ runId, token, src, kind, index, alt = '', controls = fals
   if (source.failed) return preview ? <span className="single-history-placeholder">预览暂不可用</span>
     : <div className="media-retry" role="status"><span>媒体暂时无法加载</span><button type="button" onClick={() => refresh(true)}>重试预览</button></div>;
   const { retries, url } = source;
-  if (kind === 'image') return <img key={retries} src={url} alt={alt} loading="lazy" onError={() => refresh()} />;
+  if (kind === 'image') {
+    const image = <img key={retries} src={url} alt={alt} loading="lazy" onError={() => refresh()} />;
+    return onOpenImage ? (
+      <button
+        type="button"
+        className="single-image-open"
+        aria-label={`查看大图：${alt}`}
+        aria-haspopup="dialog"
+        onClick={() => onOpenImage(url)}
+      >
+        {image}
+      </button>
+    ) : image;
+  }
   if (preview) return <VideoFrame key={retries} url={url} onError={() => refresh()} iconSize={iconSize} />;
   return <video key={retries} src={url} controls={controls} playsInline muted={!controls} preload="metadata" onError={() => refresh()} />;
 }

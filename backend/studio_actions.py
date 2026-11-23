@@ -39,17 +39,19 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, ValidationError
 
 try:
-    from . import agent_service, app_config, generation_timing, video_service
+    from . import agent_service, app_config, generation_timing, studio_media_review, video_service
     from .agent_service import load_agent_run_from_store
     from .app_config import get_state_store
+    from .auth import sign_output_url
     from .billing_service import calculate_generation_credit_cost
     from .dreamina_capabilities import (
+        MULTIFRAME_DEFAULT_SEGMENT_DURATION,
         TASK_TYPE_LABELS,
         task_media_kind,
         task_ratios,
         task_resolutions,
     )
-    from .runtime_state import agent_runs, uploaded_references
+    from .runtime_state import agent_runs, event_bus, uploaded_references
     from .schemas import AgentCreatePayload, AgentRun, UserRecord
     from .settings_service import assert_task_submission_allowed, default_generation_model
     from .generation_errors import failure_allows_auto_retry, failure_kind, public_generation_error
@@ -59,17 +61,20 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import agent_service
     import app_config
     import generation_timing
+    import studio_media_review
     import video_service
     from agent_service import load_agent_run_from_store
     from app_config import get_state_store
+    from auth import sign_output_url
     from billing_service import calculate_generation_credit_cost
     from dreamina_capabilities import (
+        MULTIFRAME_DEFAULT_SEGMENT_DURATION,
         TASK_TYPE_LABELS,
         task_media_kind,
         task_ratios,
         task_resolutions,
     )
-    from runtime_state import agent_runs, uploaded_references
+    from runtime_state import agent_runs, event_bus, uploaded_references
     from schemas import AgentCreatePayload, AgentRun, UserRecord
     from settings_service import assert_task_submission_allowed, default_generation_model
     from generation_errors import failure_allows_auto_retry, failure_kind, public_generation_error
@@ -94,8 +99,8 @@ STATUS_SUPERSEDED = "superseded"
 
 MAX_PLAN_SHOTS = 10
 MAX_RUNS_PER_ACTION = 20
-MAX_AUTO_RETRIES = 50
-MAX_SHOT_HISTORY = MAX_AUTO_RETRIES
+MAX_AUTO_RETRIES = 30
+MAX_SHOT_HISTORY = 50
 RETIRED_DAILY_QUOTA_ERROR = "过去 24 小时创建的生成任务已达上限"
 ACTIVE_RUN_STATUSES = set(video_service.ACTIVE_RUN_STATUSES)
 FINAL_RUN_STATUSES = {"completed", "failed", "cancelled"}
@@ -114,6 +119,7 @@ PHASE_VIDEO = "video"
 
 # One lock per plan guards every read-modify-write of its payload.
 _plan_locks: Dict[str, asyncio.Lock] = {}
+_review_tasks: set[tuple[str, str]] = set()
 # Plans whose events the assistant is handling right now (single process).
 director_busy: set[str] = set()
 # A stop can arrive while the dispatcher holds the lock during admission.
@@ -141,13 +147,23 @@ def _check_retry_admission(action_id: str) -> None:
         raise _RetryStopped
 
 
-def _phase_shots(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _video_shots(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     shots = payload["shots"]
+    # Existing plans may have a manually saved order.
+    order = payload.get("videoOrder")
+    return [shots[index] for index in order] if order is not None else shots[payload.get("referenceCount", 0):]
+
+
+def _auto_retries_left(shot: Dict[str, Any]) -> int:
+    used = int(shot.get("autoRetries") or 0)
+    pending = int(bool(shot.get("autoRetryPending")))
+    return max(0, MAX_AUTO_RETRIES - used - pending)
+
+
+def _phase_shots(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     if payload.get("phase") == PHASE_REFERENCES:
-        return shots[:payload["referenceCount"]]
-    if payload.get("phase") == PHASE_VIDEO:
-        return shots[payload["referenceCount"]:]
-    return shots
+        return payload["shots"][:payload["referenceCount"]]
+    return _video_shots(payload)
 
 
 def batch_has_pending_results(payload: Dict[str, Any]) -> bool:
@@ -157,7 +173,7 @@ def batch_has_pending_results(payload: Dict[str, Any]) -> bool:
     dispatched together after the director has processed the current results.
     """
     return any(
-        (shot["status"] == "waiting" and not shot.get("retryStaged"))
+        (shot["status"] == "waiting" and not shot.get("retryStaged") and not shot.get("approvalRequired"))
         or (shot.get("runId") and not shot.get("outcome"))
         for shot in _phase_shots(payload)
     )
@@ -232,6 +248,8 @@ class PlanShotInput(BaseModel):
             "不能引用或依赖其他镜头（禁止「同上」「与上一镜头一致」「延续上述场景」等）"
         ),
     )
+    composition: str = Field(default="", max_length=300, description="可读的构图卡摘要：画面主体、景别、机位、摆位与镜头运动")
+    cut: str = Field(default="", max_length=200, description="供人审核的衔接说明：怎么切到下一镜或如何收尾。这不是生成提示词")
     model: str = Field(default="", max_length=80, description="模型；留空用默认模型")
     resolution: str = Field(default="", max_length=16)
     duration: Optional[int] = Field(default=None, ge=1, le=30, description="视频时长（秒）")
@@ -334,6 +352,21 @@ def _default_ratio(task_type: str, ratio: str) -> str:
     if not ratios:
         return ""
     return "16:9" if "16:9" in ratios else ratios[0]
+
+
+def planned_video_duration(
+    task_type: str, duration: int, transitions: Sequence[float], image_count: int,
+) -> float:
+    if task_type == "multiframe2video":
+        return sum(transitions) if transitions else MULTIFRAME_DEFAULT_SEGMENT_DURATION * max(image_count - 1, 1)
+    return duration
+
+
+def _request_duration(request: Dict[str, Any]) -> float:
+    return planned_video_duration(
+        request.get("taskType", ""), request.get("duration") or 0,
+        request.get("transitionDurations") or (), len(request.get("imageIds") or ()),
+    )
 
 
 def build_shot_payload(shot: PlanShotInput) -> AgentCreatePayload:
@@ -467,6 +500,8 @@ def propose_plan(
                 "index": index,
                 "title": shot.title.strip() or f"镜头 {index + 1}",
                 "request": jsonable_encoder(payload),
+                "composition": shot.composition.strip(),
+                "cut": shot.cut.strip(),
                 "approvedPrompt": payload.idea,
                 "credits": credits,
                 # The most a retry of this shot may cost without asking again.
@@ -512,7 +547,7 @@ def propose_plan(
             **({"phase": PHASE_REFERENCES, "referenceCount": len(image_shots)} if image_shots else {}),
         },
     )
-    return action_view(action, user)
+    return action_view(action, user, include_takes=False)
 
 
 def propose_run_change(
@@ -573,7 +608,10 @@ def get_owned_action(action_id: str, user: UserRecord) -> Dict[str, Any]:
     return action
 
 
-async def approve(action_id: str, user: UserRecord, *, phase: Optional[str] = None) -> Dict[str, Any]:
+async def approve(
+    action_id: str, user: UserRecord, *, phase: Optional[str] = None,
+    expected_credits: Optional[int] = None, review_retries: Optional[int] = None,
+) -> Dict[str, Any]:
     action = get_owned_action(action_id, user)
     store = get_state_store()
     if action["kind"] == KIND_PLAN:
@@ -587,10 +625,9 @@ async def approve(action_id: str, user: UserRecord, *, phase: Optional[str] = No
             payload = action["payload"]
             if payload.get("phase") != phase:
                 raise HTTPException(status_code=409, detail="方案阶段已更新，请查看当前卡片后再确认")
-            if not autopilot_enabled(payload):
-                _discard_prepared_retries(action)
+            _discard_prepared_retries(action, only_exhausted=autopilot_enabled(payload))
             to_submit = [shot for shot in _phase_shots(payload) if _needs_submission(shot)]
-            if phase or any(shot.get("autoRetryPending") for shot in to_submit):
+            if phase or expected_credits is not None or any(shot.get("autoRetryPending") for shot in to_submit):
                 prices = [price_shot(AgentCreatePayload(**shot["request"]), user) for shot in to_submit]
                 increased = any(price > shot["credits"] for shot, price in zip(to_submit, prices))
                 for shot, price in zip(to_submit, prices):
@@ -600,6 +637,13 @@ async def approve(action_id: str, user: UserRecord, *, phase: Optional[str] = No
                     store.update_studio_action(action_id, payload=payload, expected_statuses=[action["status"]])
                     raise HTTPException(status_code=409, detail="生成所需积分已更新，请查看新价格后再确认")
             remaining = sum(shot["credits"] for shot in to_submit)
+            if expected_credits is not None and remaining > expected_credits:
+                store.update_studio_action(action_id, payload=payload)
+                raise HTTPException(status_code=409, detail="生成所需积分已更新，请查看新价格后再确认")
+            if review_retries is not None and phase != PHASE_REFERENCES:
+                payload["review"] = {"enabled": True, "retakes": review_retries}
+            if expected_credits is not None:
+                payload["perShotRetries"] = True
             balance = video_service.get_balance(user)
             if balance < remaining:
                 raise HTTPException(
@@ -608,8 +652,10 @@ async def approve(action_id: str, user: UserRecord, *, phase: Optional[str] = No
                 )
             # Continuing a paused plan resubmits every shot that has no result yet.
             for shot in to_submit:
+                shot.pop("approvalRequired", None)
                 if shot.get("runId"):
                     _start_new_attempt(shot, reason="用户点击「继续生成」")
+                    shot.pop("qualityRetakes", None)
                 else:
                     shot.update(status="waiting", error=None)
             payload["pauseReason"] = None
@@ -630,6 +676,181 @@ async def approve(action_id: str, user: UserRecord, *, phase: Optional[str] = No
     else:  # pragma: no cover - unknown kinds are never created
         raise HTTPException(status_code=400, detail="未知操作")
     return action_view(get_owned_action(action_id, user), user)
+
+
+
+class ShotEdit(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    prompt: Optional[str] = Field(default=None, min_length=1, max_length=5000)
+    composition: Optional[str] = Field(default=None, max_length=300)
+    cut: Optional[str] = Field(default=None, max_length=200)
+    duration: Optional[int] = Field(default=None, ge=1, le=30)
+
+
+def _editable_plan(action_id: str, user: UserRecord) -> Dict[str, Any]:
+    action = get_owned_action(action_id, user)
+    if action["kind"] != KIND_PLAN or action["status"] in {STATUS_DISMISSED, STATUS_SUPERSEDED, STATUS_FAILED}:
+        raise HTTPException(status_code=409, detail="这个方案已关闭")
+    return action
+
+
+def _find_shot(payload: Dict[str, Any], index: int) -> Dict[str, Any]:
+    shots = payload["shots"]
+    if not 0 <= index < len(shots):
+        raise HTTPException(status_code=404, detail="镜头不存在")
+    return shots[index]
+
+
+def _shot_is_active(shot: Dict[str, Any], user: UserRecord) -> bool:
+    run = _owned_run(shot["runId"], user) if shot.get("runId") else None
+    return bool(
+        _has_prepared_retry(shot)
+        or (run and run.status in ACTIVE_RUN_STATUSES)
+        or shot.get("reviewPending")
+    )
+
+
+def _pending_reference_names(payload: Dict[str, Any]) -> Dict[str, str]:
+    if payload.get("phase") != PHASE_REFERENCES:
+        return {}
+    return {shot["generatedReferenceId"]: shot["title"] for shot in _phase_shots(payload)}
+
+
+async def edit_plan_shot(action_id: str, index: int, user: UserRecord, edit: ShotEdit) -> Dict[str, Any]:
+    async with plan_lock(action_id):
+        action = _editable_plan(action_id, user)
+        payload = action["payload"]
+        shot = _find_shot(payload, index)
+        if _shot_is_active(shot, user) or action_id in director_busy:
+            raise HTTPException(status_code=409, detail="请等这个镜头处理完再修改")
+        if index < payload.get("referenceCount", 0) and payload.get("phase") == PHASE_VIDEO:
+            raise HTTPException(status_code=409, detail="这张参考图已用于分镜")
+        status = action["status"]
+        request = dict(shot["request"])
+        if edit.prompt is not None:
+            request["idea"] = edit.prompt.strip()
+            if not request["idea"]:
+                raise HTTPException(status_code=400, detail="请输入生成提示词")
+            if phrase := cross_shot_reference(request["idea"]):
+                raise HTTPException(status_code=400, detail=cross_shot_error(phrase))
+        if edit.duration is not None and request.get("taskType") == "multiframe2video":
+            raise HTTPException(status_code=400, detail="智能多帧的时长由各段转场决定")
+        if edit.duration is not None:
+            request["duration"] = edit.duration
+        if request != shot["request"]:
+            if action["status"] == STATUS_RUNNING and not shot.get("runId") and shot in _phase_shots(payload):
+                raise HTTPException(status_code=409, detail="这个镜头正在等待提交，请暂停或等它处理完再修改")
+            new_price = price_shot(AgentCreatePayload(**request), user, pending_image_ids=_pending_reference_names(payload))
+            if shot.get("runId"):
+                _note_finished_runs(payload, user)
+                _start_new_attempt(shot, reason="已修改分镜，等待确认")
+                payload["events"] = [
+                    event for event in payload.get("events", [])
+                    if event.get("shot") != index and event["type"] != EVENT_ALL_SUCCEEDED
+                ]
+                payload["delivered"] = False
+                if status == STATUS_RUNNING:
+                    shot["approvalRequired"] = True
+                else:
+                    status = STATUS_PENDING
+            shot.update(request=request, approvedPrompt=request["idea"], credits=new_price, approvedCredits=new_price)
+            shot.pop("preferredRunId", None)
+            shot.pop("qualityRetakes", None)
+        for name in ("title", "composition", "cut"):
+            value = getattr(edit, name)
+            if value is not None and (name != "title" or value.strip()):
+                shot[name] = value.strip()
+        payload["totalCredits"] = sum(item["credits"] for item in _phase_shots(payload))
+        store = get_state_store()
+        store.update_studio_action(action_id, status=status, payload=payload)
+        return action_view(get_owned_action(action_id, user), user)
+
+
+def _take_request(payload: Dict[str, Any], shot: Dict[str, Any], kind: str) -> AgentCreatePayload:
+    request = AgentCreatePayload(**shot["request"])
+    if task_media_kind(request.taskType) != "video":
+        raise HTTPException(status_code=400, detail="只有视频分镜可以试拍")
+    pending = _pending_reference_names(payload)
+    if kind == "video":
+        if pending.keys() & set(request.imageIds):
+            raise HTTPException(status_code=409, detail="请先生成这个镜头使用的参考图")
+        return request
+    images = [image_id for image_id in request.imageIds if image_id not in pending][:4]
+    task_type = "image2image" if images else "text2image"
+    model = default_generation_model(task_type)
+    resolutions = task_resolutions(task_type, model)
+    composition = shot.get("composition") or ""
+    prompt = (
+        "绘制一张单独的视频分镜画面，表现预期构图、主体站位与光线。不要文字、边框或拼图。\n"
+        f"{composition}\n{request.idea}"
+    )[:5000]
+    return build_shot_payload(PlanShotInput(
+        task_type=task_type, model=model, prompt=prompt,
+        image_ids=images, ratio=request.ratio,
+        resolution=resolutions[0] if resolutions else "",
+    ))
+
+
+def quote_take(action_id: str, index: int, kind: str, user: UserRecord) -> Dict[str, int]:
+    payload = _editable_plan(action_id, user)["payload"]
+    return {"credits": price_shot(_take_request(payload, _find_shot(payload, index), kind), user)}
+
+
+async def generate_take(
+    action_id: str, index: int, kind: str, expected_credits: int, nonce: str, user: UserRecord,
+) -> Dict[str, Any]:
+    async with plan_lock(action_id):
+        action = _editable_plan(action_id, user)
+        payload = action["payload"]
+        shot = _find_shot(payload, index)
+        takes = shot.setdefault("takes", [])
+        if any(take["nonce"] == nonce for take in takes):
+            return action_view(action, user)
+        if len(takes) >= MAX_SHOT_HISTORY:
+            raise HTTPException(status_code=409, detail="这个镜头的试拍版本已达上限")
+        if any((run := _owned_run(take["runId"], user)) and run.status in ACTIVE_RUN_STATUSES for take in takes):
+            raise HTTPException(status_code=409, detail="这个镜头已有试拍正在处理")
+        request = _take_request(payload, shot, kind)
+        run = await video_service.create_run(
+            request, user, idempotency_key=f"studio-take:{action_id}:{index}:{nonce}",
+            max_credit_cost=expected_credits,
+        )
+        takes.append({"nonce": nonce, "kind": kind, "runId": run.id, "prompt": request.idea})
+        get_state_store().update_studio_action(action_id, payload=payload)
+        return action_view(get_owned_action(action_id, user), user)
+
+
+async def select_take(action_id: str, index: int, run_id: str, user: UserRecord) -> Dict[str, Any]:
+    async with plan_lock(action_id):
+        action = _editable_plan(action_id, user)
+        payload = action["payload"]
+        shot = _find_shot(payload, index)
+        run = _owned_run(run_id, user)
+        available = {take["runId"] for take in shot.get("takes", []) if take["kind"] == "video"}
+        available.update(item.get("runId") for item in shot.get("history", []))
+        available.add(shot.get("runId"))
+        if not run or run_id not in available or run.mediaType != "video" or run.status != "completed":
+            raise HTTPException(status_code=404, detail="找不到可采用的视频版本")
+        if (
+            _shot_is_active(shot, user) or action_id in director_busy
+            or (action["status"] == STATUS_RUNNING and shot in _phase_shots(payload) and shot["status"] == "waiting")
+            or _pending_reference_names(payload).keys() & set(shot["request"].get("imageIds", []))
+        ):
+            raise HTTPException(status_code=409, detail="这个镜头尚未准备好，请稍后采用版本")
+        if not shot.get("runId") or shot.get("outcome") != "succeeded":
+            if shot.get("runId") and shot["runId"] != run_id:
+                _start_new_attempt(shot, reason="采用已有版本")
+            shot.update(runId=run_id, status="submitted", outcome="succeeded", settledRunId=run_id, acceptedByUser=run_id)
+        shot["preferredRunId"] = run_id
+        shot.pop("approvalRequired", None)
+        status = action["status"]
+        if status in {STATUS_PENDING, STATUS_PARTIAL} and payload.get("phase") != PHASE_REFERENCES and all(
+            item.get("outcome") == "succeeded" for item in _phase_shots(payload)
+        ):
+            status = STATUS_COMPLETED
+            payload["pauseReason"] = None
+        get_state_store().update_studio_action(action_id, status=status, payload=payload)
+        return action_view(get_owned_action(action_id, user), user)
 
 
 def dismiss(action_id: str, user: UserRecord) -> Dict[str, Any]:
@@ -702,7 +923,7 @@ def _idempotency_key(action_id: str, shot: Dict[str, Any]) -> str:
 
 def _needs_submission(shot: Dict[str, Any]) -> bool:
     if shot.get("runId"):
-        return shot.get("outcome") in {"failed", "cancelled"}
+        return shot.get("outcome") in {"failed", "cancelled", "review_rejected"}
     return shot["status"] in {"waiting", "failed"}
 
 
@@ -727,23 +948,31 @@ def _start_new_attempt(shot: Dict[str, Any], *, reason: str) -> None:
         "outcome": shot.get("outcome"),
         "error": shot.get("error"),
         "reason": shot.get("retryReason"),
+        "quality": shot.get("quality"),
     })
     _restore_approved_prompt(shot)
     del history[:-MAX_SHOT_HISTORY]
     shot["attempt"] = int(shot.get("attempt") or 0) + 1
+    for field in ("quality", "qualityRunId", "reviewPending", "acceptedByUser"):
+        shot.pop(field, None)
     shot.update(status="waiting", runId=None, outcome=None, error=None, settledRunId=None, retryReason=reason)
 
 
 def _has_prepared_retry(shot: Dict[str, Any]) -> bool:
-    return bool(shot.get("autoRetryPending") or shot.get("retryStaged"))
+    return bool(shot.get("autoRetryPending") or shot.get("retryStaged") or shot.get("qualityRetryPending"))
 
 
-def _discard_prepared_retries(action: Dict[str, Any]) -> None:
+def _discard_prepared_retries(action: Dict[str, Any], *, only_exhausted: bool = False) -> None:
     """Return unsubmitted retries to the last actual attempt."""
     for shot in _phase_shots(action["payload"]):
         if not _has_prepared_retry(shot):
             continue
+        if only_exhausted and (
+            not shot.get("autoRetryPending") or int(shot.get("autoRetries") or 0) < MAX_AUTO_RETRIES
+        ):
+            continue
         pending = shot.pop("autoRetryPending", False)
+        quality_retry = shot.pop("qualityRetryPending", False)
         shot.pop("retryStaged", None)
         # Admission may have committed just before a shutdown or disconnect.
         # Recover that run before rolling back the attempt and its idempotency key.
@@ -754,6 +983,8 @@ def _discard_prepared_retries(action: Dict[str, Any]) -> None:
             shot.update(status="submitted", runId=accepted["id"], outcome=None, error=None, settledRunId=None)
             if pending:
                 shot["autoRetries"] = int(shot.get("autoRetries") or 0) + 1
+            if quality_retry:
+                shot["qualityRetakes"] = int(shot.get("qualityRetakes") or 0) + 1
         elif shot.get("history") and shot["history"][-1].get("runId"):
             previous = shot["history"].pop()
             shot.update(
@@ -761,6 +992,8 @@ def _discard_prepared_retries(action: Dict[str, Any]) -> None:
                 error=previous["error"], settledRunId=previous["runId"], retryReason=previous.get("reason"),
                 attempt=previous["attempt"] - 1,
             )
+            if previous.get("quality"):
+                shot.update(quality=previous["quality"], qualityRunId=previous["runId"])
         else:
             shot.update(status="failed", error=shot.get("error") or "自动重试已停止")
 
@@ -779,8 +1012,23 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
         elif run.status in FINAL_RUN_STATUSES:
             outcome = RUN_OUTCOMES[run.status]
             error = (run.error or "生成失败") if outcome == "failed" else None
+            if (
+                outcome == "failed" and payload.get("perShotRetries") and follow_up and failure_allows_auto_retry(error)
+                and run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt
+                and run.stage != "manual_reconciliation"
+            ):
+                continue
         else:
             continue
+        if outcome == "succeeded" and run.mediaType == "video" and (payload.get("review") or {}).get("enabled"):
+            if shot.get("acceptedByUser") != run_id:
+                if shot.get("qualityRunId") != run_id:
+                    shot.update(reviewPending=True, outcome=None, error=None)
+                    continue
+                if (shot.get("quality") or {}).get("status") == "rejected":
+                    outcome = "review_rejected"
+                    error = shot["quality"].get("reason")
+        shot.pop("reviewPending", None)
         # A late result can still turn a failed run into a completed one.
         shot["outcome"] = outcome
         shot["error"] = error
@@ -803,12 +1051,57 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
             })
 
 
+
+def _schedule_quality_reviews(action_id: str, payload: Dict[str, Any], user: UserRecord) -> None:
+    for shot in _phase_shots(payload):
+        if len(_review_tasks) >= 3:
+            break
+        run_id = shot.get("runId")
+        if not shot.get("reviewPending") or not run_id or (action_id, run_id) in _review_tasks:
+            continue
+        run = _owned_run(run_id, user)
+        if run is not None:
+            _review_tasks.add((action_id, run_id))
+            asyncio.create_task(_review_shot(action_id, shot["index"], run, shot["request"]["idea"]))
+
+
+async def _review_shot(action_id: str, index: int, run: AgentRun, prompt: str) -> None:
+    try:
+        try:
+            verdict = await studio_media_review.inspect_run(run, prompt)
+        except Exception:
+            logger.exception("Video review failed for studio plan %s shot %s", action_id, index)
+            verdict = studio_media_review.Verdict(status="unavailable", reason="自动审阅暂不可用，请人工复核")
+        async with plan_lock(action_id):
+            store = get_state_store()
+            action = store.get_studio_action(action_id)
+            if not action or action["status"] not in {STATUS_RUNNING, STATUS_PARTIAL}:
+                return
+            payload = action["payload"]
+            shot = _find_shot(payload, index)
+            if shot.get("runId") != run.id or shot.get("qualityRunId") == run.id:
+                return
+            shot.update(quality=verdict.model_dump(), qualityRunId=run.id, reviewPending=False)
+            store.update_studio_action(action_id, payload=payload)
+    finally:
+        _review_tasks.discard((action_id, run.id))
+    await dispatch_plan(action_id)
+
+
+def _stage_quality_retake(payload: Dict[str, Any], shot: Dict[str, Any]) -> None:
+    limit = (payload.get("review") or {}).get("retakes", 0)
+    if shot.get("outcome") == "review_rejected" and int(shot.get("qualityRetakes") or 0) < limit:
+        result = shot["quality"]["reason"]
+        _start_new_attempt(shot, reason=f"画面审阅未通过：{result}")
+        shot["qualityRetryPending"] = True
+
+
 def _settle_status(payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
     if pause_reason:
         payload["pauseReason"] = pause_reason
         return STATUS_PARTIAL
     shots = _phase_shots(payload)
-    if any(shot["status"] == "waiting" for shot in shots):
+    if any(shot["status"] == "waiting" and not shot.get("approvalRequired") for shot in shots):
         return STATUS_RUNNING
     if any(shot.get("runId") and not shot.get("outcome") for shot in shots):
         return STATUS_RUNNING
@@ -824,6 +1117,9 @@ def _settle_status(payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
                 payload.setdefault("events", []).append({"id": secrets.token_hex(6), "type": EVENT_ALL_SUCCEEDED})
             return STATUS_RUNNING
         return STATUS_COMPLETED
+    if any(shot.get("outcome") == "review_rejected" for shot in shots):
+        payload["pauseReason"] = "有镜头未通过画面审阅，可查看原因、采用已有版本或重新生成"
+        return STATUS_PARTIAL
     label = "参考图" if payload.get("phase") == PHASE_REFERENCES else "镜头"
     unfinished = [str(index) for index, shot in enumerate(shots, 1) if shot.get("outcome") != "succeeded"]
     exhausted = [
@@ -858,7 +1154,7 @@ async def _prepare_video_phase(payload: Dict[str, Any], user: UserRecord) -> Non
     payload["totalCredits"] = sum(shot["credits"] for shot in _phase_shots(payload))
 
 
-async def dispatch_plan(action_id: str) -> None:
+async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
     """Submit waiting shots while the user has room, note finished runs, settle the status."""
     async with plan_lock(action_id):
         store = get_state_store()
@@ -875,11 +1171,12 @@ async def dispatch_plan(action_id: str) -> None:
         payload = action["payload"]
         shots = _phase_shots(payload)
         previous_payload = copy.deepcopy(payload)
-        if not autopilot_enabled(payload):
-            # Older versions could leave a retry staged after disabling follow-up.
-            _discard_prepared_retries(action)
+        if per_shot:
+            payload["perShotRetries"] = True
         recovered = _recover_retired_daily_quota(payload)
+        _discard_prepared_retries(action, only_exhausted=autopilot_enabled(payload))
         _note_finished_runs(payload, user)
+        _schedule_quality_reviews(action_id, payload, user)
         recovered = _recover_increased_retry_limit(payload) or recovered
         if action["status"] == STATUS_PARTIAL and not recovered:
             # Pausing submissions must not freeze the results of tasks that
@@ -899,18 +1196,31 @@ async def dispatch_plan(action_id: str) -> None:
                     })
             store.update_studio_action(action_id, status=STATUS_RUNNING, payload=payload)
         pause_reason: Optional[str] = None
-        # A follow-up stages all of its retries before any new generation is
-        # submitted. Persisted staged retries also resume after a restart.
-        hold_retries = action_id in director_busy or any(
-            event_needs_retry(payload, event) for event in payload.get("events", [])
+        immediate = payload.get("perShotRetries")
+        if immediate and can_follow_up(action_id, payload):
+            for shot in shots:
+                _stage_quality_retake(payload, shot)
+            for event in payload.get("events", []):
+                if event_needs_retry(payload, event):
+                    _stage_original_retry(payload["shots"][int(event["shot"])])
+            payload["events"] = [
+                event for event in payload.get("events", []) if event["type"] != EVENT_SHOT_FAILED
+            ]
+        hold_retries = not immediate and (
+            action_id in director_busy or any(
+                event_needs_retry(payload, event) for event in payload.get("events", [])
+            )
         )
         if not hold_retries:
             for shot in shots:
                 shot.pop("retryStaged", None)
+        if immediate and payload != previous_payload:
+            # Record any newly prepared attempt before charging it, exactly as for a staged retry.
+            store.update_studio_action(action_id, payload=payload)
         for shot in shots:
-            if action_id in director_busy or action_id in _stopping_plans:
+            if (not immediate and action_id in director_busy) or action_id in _stopping_plans:
                 break
-            if shot["status"] != "waiting":
+            if shot["status"] != "waiting" or shot.get("approvalRequired"):
                 continue
             if shot.get("retryStaged"):
                 continue
@@ -922,9 +1232,9 @@ async def dispatch_plan(action_id: str) -> None:
                     idempotency_key=_idempotency_key(action_id, shot),
                     max_credit_cost=(
                         shot.get("approvedCredits", shot["credits"])
-                        if payload.get("phase") or shot.get("autoRetryPending") else None
+                        if immediate or payload.get("phase") or shot.get("autoRetryPending") else None
                     ),
-                    before_charge=partial(_check_retry_admission, action_id) if shot.get("autoRetryPending") else None,
+                    before_charge=partial(_check_retry_admission, action_id) if _has_prepared_retry(shot) else None,
                 )
             except _RetryStopped:
                 break
@@ -947,10 +1257,13 @@ async def dispatch_plan(action_id: str) -> None:
             shot["runId"] = run.id
             if shot.pop("autoRetryPending", False):
                 shot["autoRetries"] = int(shot.get("autoRetries") or 0) + 1
+            if shot.pop("qualityRetryPending", False):
+                shot["qualityRetakes"] = int(shot.get("qualityRetakes") or 0) + 1
             # Save after every submission so a crash mid-loop never loses a run id.
             store.update_studio_action(action_id, payload=payload)
 
         _note_finished_runs(payload, user)
+        _schedule_quality_reviews(action_id, payload, user)
         status = _settle_status(payload, pause_reason)
         if (
             status == STATUS_RUNNING
@@ -981,9 +1294,26 @@ async def dispatch_running_plans() -> None:
 
 async def plan_dispatch_worker() -> None:
     """Keep running plans moving: submit the next shots as earlier ones finish."""
-    while True:
-        await asyncio.sleep(DISPATCH_INTERVAL_SECONDS)
-        await dispatch_running_plans()
+    notifications = event_bus.subscribe("studio-plan-terminal")
+    next_sweep = time.monotonic() + DISPATCH_INTERVAL_SECONDS
+    try:
+        while True:
+            remaining = max(0, next_sweep - time.monotonic())
+            if not remaining:
+                await dispatch_running_plans()
+                next_sweep = time.monotonic() + DISPATCH_INTERVAL_SECONDS
+                continue
+            try:
+                event = await asyncio.wait_for(notifications.get(), remaining)
+            except asyncio.TimeoutError:
+                continue
+            else:
+                try:
+                    await dispatch_plan(event["actionId"], per_shot=True)
+                except Exception:
+                    logger.exception("Studio plan %s failed after run settlement", event["actionId"])
+    finally:
+        event_bus.unsubscribe("studio-plan-terminal", notifications)
 
 
 # ------------------------------------------------------------------
@@ -991,6 +1321,8 @@ async def plan_dispatch_worker() -> None:
 # ------------------------------------------------------------------
 
 def _shot_state(shot: Dict[str, Any]) -> str:
+    if shot.get("reviewPending"):
+        return "reviewing"
     if shot.get("outcome"):
         return shot["outcome"]
     if shot.get("runId"):
@@ -1006,7 +1338,7 @@ def _stage_original_retry(shot: Dict[str, Any]) -> None:
 
 
 def _stage_event_retries(payload: Dict[str, Any], event_ids: Optional[set[str]] = None) -> int:
-    if not autopilot_enabled(payload) or batch_has_pending_results(payload):
+    if not autopilot_enabled(payload) or (not payload.get("perShotRetries") and batch_has_pending_results(payload)):
         return 0
     count = 0
     for event in payload.get("events", []):
@@ -1060,7 +1392,7 @@ async def retry_shot(
                 "succeeded": "这个镜头已经生成成功，不需要重试",
                 "cancelled": "这个镜头的任务已被取消或删除，不能自动重试",
             }.get(state, "这个镜头正在生成或等待提交，不需要重试")}
-        if batch_has_pending_results(payload):
+        if not payload.get("perShotRetries") and batch_has_pending_results(payload):
             return {"error": "本轮还有镜头等待提交或生成中，请等全部镜头返回结果后统一重试失败镜头"}
         if int(shot.get("autoRetries") or 0) >= MAX_AUTO_RETRIES:
             return {"error": (
@@ -1077,9 +1409,9 @@ async def retry_shot(
             "shot": int(shot_number),
             "attempt": shot["attempt"] + 1,
             "credits": shot["credits"],
-            "autoRetriesLeft": MAX_AUTO_RETRIES - int(shot.get("autoRetries") or 0) - 1,
+            "autoRetriesLeft": _auto_retries_left(shot),
             "submitted": False,
-            "message": "已按原提示词准备重试，等待本轮统一提交",
+            "message": "已按原提示词准备重试，等待任务提交",
         }
     if action_id not in director_busy:
         await dispatch_plan(action_id)
@@ -1088,7 +1420,7 @@ async def retry_shot(
         result["submitted"] = bool(current_shot.get("runId")) and current_shot["attempt"] + 1 == result["attempt"]
         if not result["submitted"] and current["status"] == STATUS_PARTIAL:
             return {"error": current["payload"].get("pauseReason") or "提交未成功", "submitted": False,
-                    "autoRetriesLeft": MAX_AUTO_RETRIES - int(current_shot.get("autoRetries") or 0)}
+                    "autoRetriesLeft": max(0, MAX_AUTO_RETRIES - int(current_shot.get("autoRetries") or 0))}
         if result["submitted"]:
             result["message"] = "已按原提示词重新提交，生成结果出来后系统会再通知你"
         elif not can_follow_up(action_id, current["payload"]):
@@ -1167,7 +1499,10 @@ def plans_waiting_for_director() -> List[Dict[str, Any]]:
     return [
         action
         for action in get_state_store().list_studio_actions(kind=KIND_PLAN, statuses=[STATUS_RUNNING, STATUS_PARTIAL])
-        if action["payload"].get("events") and not batch_has_pending_results(action["payload"])
+        if action["payload"].get("events")
+        and (not action["payload"].get("perShotRetries")
+             or any(event["type"] == EVENT_ALL_SUCCEEDED for event in action["payload"]["events"]))
+        and not batch_has_pending_results(action["payload"])
     ]
 
 
@@ -1183,7 +1518,7 @@ async def finish_events(action_id: str, event_ids: Sequence[str]) -> None:
         events = payload.get("events") or []
         if any(event["id"] in handled and event["type"] == EVENT_ALL_SUCCEEDED for event in events):
             payload["delivered"] = True
-        if action["status"] == STATUS_RUNNING:
+        if action["status"] == STATUS_RUNNING and not payload.get("perShotRetries"):
             _stage_event_retries(payload, handled)
         payload["events"] = [event for event in events if event["id"] not in handled]
         payload.pop("directorFailures", None)
@@ -1276,7 +1611,6 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
     shots = _phase_shots(payload)
     reference_phase = payload.get("phase") == PHASE_REFERENCES
     label = "参考图" if reference_phase else "镜头"
-    offset = payload["referenceCount"] if payload.get("phase") == PHASE_VIDEO else 0
     title = payload.get("title") or "制作方案"
     summary_lines = [f"{NOTICE_MARKER}方案「{title}」有新的生成结果："]
     details = [f"方案 id：{action['id']}"]
@@ -1288,18 +1622,18 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
                 "告诉用户结果在左侧历史记录里，可以在方案卡片上点「打开结果」查看。"
             )
             continue
-        index = int(event.get("shot", -1)) - offset
-        if not 0 <= index < len(shots):
+        position = next((index for index, item in enumerate(shots, 1) if item["index"] == event.get("shot")), None)
+        if position is None:
             continue
-        shot = shots[index]
-        number = index + 1
+        number = position
+        shot = shots[position - 1]
         cause, advice = classify_failure(event.get("error"))
         error = public_generation_error(event.get("error"))
         summary_lines.append(f"- {label} {number}「{shot['title']}」第 {int(event.get('attempt') or 0) + 1} 次生成失败：{error}")
         if shot.get("runId") != event.get("runId") or _shot_state(shot) != "failed":
             details.append(f"{label} {number}：已经重新提交或已有新结果，不需要处理。")
             continue
-        left = MAX_AUTO_RETRIES - int(shot.get("autoRetries") or 0)
+        left = _auto_retries_left(shot)
         request = shot["request"]
         settings = "、".join(
             str(item)
@@ -1321,7 +1655,7 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
         )
     summary_lines.append(_progress_line(shots, label))
     details.append(
-        f"本轮全部{label}已返回结果。失败任务按用户确认时的原提示词和参数重试。"
+        f"失败{label}按用户确认时的原提示词和参数重试。"
         f"每个任务最多自动重试 {MAX_AUTO_RETRIES} 次。可用 retry_shot 准备原样重试，"
         "你未调用时系统也会安排。禁止因审核或其他失败改写提示词，后台跟进期间禁止另建方案。"
         "只报告已确认的进度。"
@@ -1396,7 +1730,7 @@ def conversation_plans(user: UserRecord, conversation_id: str) -> List[Dict[str,
                     "title": shot["title"],
                     "state": _shot_state(shot),
                     "attempt": int(shot.get("attempt") or 0) + 1,
-                    "autoRetriesLeft": MAX_AUTO_RETRIES - int(shot.get("autoRetries") or 0) - int(bool(shot.get("autoRetryPending"))),
+                    "autoRetriesLeft": _auto_retries_left(shot),
                     "retryPrepared": bool(shot.get("autoRetryPending")),
                     "runId": shot.get("runId"),
                     "error": readable_error(shot["error"]) if shot.get("error") else None,
@@ -1424,7 +1758,33 @@ def _run_brief(run: Optional[AgentRun]) -> Optional[Dict[str, Any]]:
     }
 
 
-def _shot_view(shot: Dict[str, Any], user: UserRecord) -> Dict[str, Any]:
+def _take_view(run: AgentRun, kind: str) -> Dict[str, Any]:
+    candidates = [run.finalVideoUrl]
+    for scene in run.scenes:
+        candidates.extend([scene.videoUrl, *scene.mediaUrls])
+    return {
+        "id": run.id, "kind": kind, "status": run.status,
+        "url": next((url for candidate in candidates if (url := sign_output_url(candidate))), None),
+        "error": run.error,
+    }
+
+
+def _takes_view(shot: Dict[str, Any], user: UserRecord) -> List[Dict[str, Any]]:
+    entries = [(item["kind"], item["runId"]) for item in shot.get("takes", [])]
+    entries.extend(("video", item.get("runId")) for item in shot.get("history", []) if item.get("outcome") in {"succeeded", "review_rejected"})
+    entries.append(("video", shot.get("runId")))
+    found = []
+    for kind, run_id in dict.fromkeys(entries):
+        run = _owned_run(run_id, user) if run_id else None
+        if run and (kind == "frame" or run.mediaType == "video"):
+            found.append(_take_view(run, kind))
+    return found
+
+
+def _shot_view(
+    shot: Dict[str, Any], user: UserRecord, *, pending: Optional[Dict[str, str]] = None, include_takes: bool = False,
+) -> Dict[str, Any]:
+    pending = pending or {}
     request = shot["request"]
     task_type = request.get("taskType") or ""
     references = []
@@ -1440,8 +1800,9 @@ def _shot_view(shot: Dict[str, Any], user: UserRecord) -> Dict[str, Any]:
                 {
                     "id": reference_id,
                     "mediaType": kind,
-                    "name": names[position] if position < len(names) else reference_id,
+                    "name": pending.get(reference_id) or (names[position] if position < len(names) else reference_id),
                     "role": roles[position] if position < len(roles) else None,
+                    "pending": reference_id in pending,
                 }
             )
     media = task_media_kind(task_type) if task_type in TASK_TYPE_LABELS else "video"
@@ -1452,21 +1813,28 @@ def _shot_view(shot: Dict[str, Any], user: UserRecord) -> Dict[str, Any]:
         "taskLabel": TASK_TYPE_LABELS.get(task_type, task_type),
         "mediaType": media,
         "prompt": request.get("idea", ""),
+        "composition": shot.get("composition", ""),
+        "cut": shot.get("cut", ""),
         "model": request.get("jimengModel", ""),
         "resolution": request.get("resolution", ""),
-        "duration": request.get("duration") if media == "video" else None,
+        "duration": _request_duration(request) if media == "video" else None,
         "ratio": request.get("ratio", ""),
         "generateNum": request.get("generateNum", 1),
         "references": references,
         # Everything the workspace needs to open this shot as an editable draft.
         "draft": request,
         "credits": shot["credits"],
+        "quality": shot.get("quality"),
+        "qualityRetakes": int(shot.get("qualityRetakes") or 0),
+        "approvalRequired": bool(shot.get("approvalRequired")),
+        "preferredRunId": shot.get("preferredRunId") or (shot.get("runId") if _shot_state(shot) == "succeeded" else None),
+        "takes": _takes_view(shot, user) if include_takes else [],
         "status": shot["status"],
         "state": _shot_state(shot),
         "error": shot.get("error"),
         "run": _run_brief(_owned_run(shot["runId"], user)) if shot.get("runId") else None,
         "attempt": int(shot.get("attempt") or 0) + 1,
-        "autoRetriesLeft": MAX_AUTO_RETRIES - int(shot.get("autoRetries") or 0) - int(bool(shot.get("autoRetryPending"))),
+        "autoRetriesLeft": _auto_retries_left(shot),
         "retryPrepared": bool(shot.get("autoRetryPending")),
         "retryReason": shot.get("retryReason"),
         "needsSubmission": _needs_submission(shot),
@@ -1483,7 +1851,7 @@ def _shot_view(shot: Dict[str, Any], user: UserRecord) -> Dict[str, Any]:
     }
 
 
-def action_view(action: Dict[str, Any], user: UserRecord) -> Dict[str, Any]:
+def action_view(action: Dict[str, Any], user: UserRecord, *, include_takes: bool = True) -> Dict[str, Any]:
     view: Dict[str, Any] = {
         "actionId": action["id"],
         "kind": action["kind"],
@@ -1507,13 +1875,23 @@ def action_view(action: Dict[str, Any], user: UserRecord) -> Dict[str, Any]:
             directorBusy=action["id"] in director_busy,
             delivered=bool(payload.get("delivered")),
             siteDailyQuotaEnabled=False,
-            shots=[_shot_view(shot, user) for shot in shots],
+            reviewRetries=payload.get("review", {}).get("retakes"),
+            shots=[_shot_view(shot, user, include_takes=include_takes) for shot in shots],
         )
         if phase := payload.get("phase"):
             count = payload["referenceCount"]
             view.update(phase=phase, referenceCount=count, videoShotCount=len(payload["shots"]) - count)
             if phase == PHASE_VIDEO:
                 view["referenceShots"] = [_shot_view(shot, user) for shot in payload["shots"][:count]]
+            else:
+                pending = {shot["generatedReferenceId"]: shot["title"] for shot in shots}
+                view["videoShots"] = [_shot_view(shot, user, pending=pending, include_takes=include_takes) for shot in _video_shots(payload)]
+                view["videoCredits"] = sum(shot["credits"] for shot in _video_shots(payload))
+                view["projectCredits"] = view["videoCredits"] + sum(shot["credits"] for shot in shots)
+        view["videoDuration"] = round(sum(
+            _request_duration(shot["request"]) for shot in _video_shots(payload)
+            if task_media_kind(shot["request"].get("taskType", "")) == "video"
+        ), 6)
         view["remainingCredits"] = sum(
             shot["credits"] for shot in shots if _needs_submission(shot)
         )

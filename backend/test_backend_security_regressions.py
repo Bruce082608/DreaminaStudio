@@ -1,15 +1,17 @@
 import base64
 import hashlib
+import json
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from fastapi.testclient import TestClient
 
-from backend import app_config, email_service, main
+from backend import app_config, billing as billing_models, email_service, main, recharge_codes
 from backend.email_service import EmailDeliveryReceipt
 
 
@@ -88,6 +90,125 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
         main.save_users({user.email: user})
         return user
+
+    def test_recharge_codes_credit_once_and_keep_issued_package_values(self):
+        admin = self.add_user(user_id="code-admin", email="code-admin@example.com", role="super_admin")
+        buyer = self.add_user(user_id="code-buyer", email="code-buyer@example.com")
+        other = self.add_user(user_id="code-other", email="code-other@example.com")
+        admin_headers = self.auth_headers(admin.email)
+        buyer_headers = self.auth_headers(buyer.email)
+        other_headers = self.auth_headers(other.email)
+        batches_path = "/admin/recharge-codes/batches"
+        product_url = "https://wzyp.cn/item/example"
+        products = json.dumps({"starter_100": {"credits": 100, "priceCny": 4, "url": product_url}})
+        payload = {"packageId": "starter_100", "quantity": 2, "credits": 100, "priceCny": 4}
+        price_path = "/admin/recharge-packages/starter_100"
+        self.assertEqual(self.client.put(price_path, headers=admin_headers, json={"credits": 100, "priceCny": 4}).status_code, 200)
+
+        with patch.object(app_config, "ENABLE_REDEEM_RECHARGE", True), patch.object(app_config, "LDXP_PRODUCTS", products):
+            billing = self.client.get("/billing/me", headers=buyer_headers).json()
+            self.assertTrue(billing["redeemRechargeEnabled"])
+            self.assertEqual(billing["rechargeProductUrls"], {"starter_100": product_url})
+            legacy = self.client.post("/billing/recharge", headers=buyer_headers, json={"packageId": "starter_100"})
+            self.assertEqual(legacy.status_code, 409)
+            self.assertEqual(self.client.post(batches_path, headers=buyer_headers, json=payload).status_code, 403)
+            trial = self.client.post(batches_path, headers=admin_headers, json={**payload, "packageId": "first_trial_50"})
+            self.assertEqual(trial.status_code, 400)
+
+            issued = self.client.post(batches_path, headers=admin_headers, json=payload)
+            self.assertEqual(issued.status_code, 201, issued.text)
+            self.assertEqual(issued.headers["cache-control"], "no-store")
+            code, refundable_code = issued.json()["codes"]
+            with main.get_state_store().connection() as connection:
+                stored_digests = {row[0] for row in connection.execute("SELECT code_digest FROM recharge_codes")}
+            self.assertIn(hashlib.sha256(code.encode("ascii")).hexdigest(), stored_digests)
+
+            self.assertEqual(self.client.put(price_path, headers=admin_headers, json={"credits": 120, "priceCny": 5}).status_code, 200)
+            self.assertEqual(self.client.post(batches_path, headers=admin_headers, json=payload).status_code, 409)
+            new_billing = self.client.get("/billing/me", headers=buyer_headers).json()
+            self.assertEqual(new_billing["rechargeProductUrls"], {})
+            paused = self.client.put("/admin/submission-control", headers=admin_headers, json={"rechargeEnabled": False})
+            self.assertEqual(paused.status_code, 200, paused.text)
+
+            def redeem():
+                return self.client.post("/billing/redeem", headers=buyer_headers, json={"code": f" {code.lower()} "})
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                submissions = [executor.submit(redeem), executor.submit(redeem)]
+                results = [submission.result() for submission in submissions]
+            self.assertEqual([result.status_code for result in results], [200, 200])
+            redemptions = [result.json() for result in results]
+            self.assertEqual({item["alreadyRedeemed"] for item in redemptions}, {True, False})
+            self.assertEqual(redemptions[0]["transaction"], redemptions[1]["transaction"])
+            self.assertEqual(redemptions[0]["transaction"]["amount"], 100)
+            self.assertEqual(redemptions[0]["transaction"]["priceCny"], 4)
+            self.assertEqual(redemptions[0]["billing"]["balance"], 115)
+            self.assertEqual(len(redemptions[0]["billing"]["transactions"]), 1)
+            self.assertEqual(self.client.post("/billing/redeem", headers=other_headers, json={"code": code}).status_code, 409)
+
+            lookup = self.client.post("/admin/recharge-codes/lookup", headers=admin_headers, json={"code": code})
+            self.assertEqual(lookup.json()["redeemedBy"], buyer.id)
+            self.assertEqual(self.client.post("/admin/recharge-codes/revoke", headers=admin_headers, json={"code": code}).status_code, 409)
+            revoked = self.client.post("/admin/recharge-codes/revoke", headers=admin_headers, json={"code": refundable_code})
+            self.assertEqual(revoked.status_code, 200)
+            self.assertEqual(self.client.post("/billing/redeem", headers=buyer_headers, json={"code": refundable_code}).status_code, 409)
+            batch = self.client.get(batches_path, headers=admin_headers).json()[0]
+            self.assertEqual((batch["quantity"], batch["redeemed"], batch["revoked"]), (2, 1, 1))
+            self.assertNotIn(code, json.dumps(batch))
+
+    def test_retired_trial_only_recovers_previously_assigned_checkout(self):
+        admin = self.add_user(user_id="trial-admin", email="trial-admin@example.com", role="super_admin")
+        alice = self.add_user(user_id="trial-alice", email="trial-alice@example.com")
+        bob = self.add_user(user_id="trial-bob", email="trial-bob@example.com")
+        alice_headers = self.auth_headers(alice.email)
+        bob_headers = self.auth_headers(bob.email)
+        checkout_path = "/billing/first-trial/checkout"
+        legacy = billing_models.LEGACY_FIRST_TRIAL_PACKAGE.model_copy(update={"priceCny": 1})
+        with main.get_state_store().transaction() as connection:
+            _, [(assigned_id, code), (unassigned_id, unassigned_code)] = recharge_codes._issue_codes(
+                connection, legacy, 2, admin,
+            )
+            connection.executemany(
+                """INSERT INTO first_trial_checkout_slots
+                   (code_id, product_url, purchase_pass, active_at, user_id, assigned_at)
+                   VALUES (?, ?, ?, 1, ?, ?)""",
+                [(assigned_id, "https://wzyp.cn/item/one", "once-one", alice.id, 1),
+                 (unassigned_id, "https://wzyp.cn/item/two", "once-two", None, None)],
+            )
+
+        products = json.dumps({"starter_50": {"credits": 50, "priceCny": 2.5, "url": "https://wzyp.cn/item/regular"}})
+        with patch.object(app_config, "ENABLE_REDEEM_RECHARGE", True), patch.object(app_config, "LDXP_PRODUCTS", products):
+            overview = self.client.get("/billing/me", headers=alice_headers)
+            self.assertTrue(overview.json()["firstTrialCheckoutAvailable"])
+            self.assertNotIn("once-one", overview.text)
+            self.assertNotIn("first_trial_50", {item["id"] for item in overview.json()["packages"]})
+            self.assertFalse(self.client.get("/billing/me", headers=bob_headers).json()["firstTrialCheckoutAvailable"])
+            self.assertEqual(self.client.post(checkout_path, headers=bob_headers).status_code, 409)
+            checkout = self.client.post(checkout_path, headers=alice_headers)
+            self.assertEqual(checkout.headers["cache-control"], "no-store")
+            self.assertEqual(checkout.json(), {"productUrl": "https://wzyp.cn/item/one", "purchasePass": "once-one",
+                                               "credits": 50, "priceFen": 100})
+            for unavailable_code in (code, unassigned_code):
+                self.assertEqual(self.client.post("/billing/redeem", headers=bob_headers,
+                                                 json={"code": unavailable_code}).status_code, 409)
+            for already_redeemed in (False, True):
+                redeemed = self.client.post("/billing/redeem", headers=alice_headers, json={"code": code})
+                self.assertEqual(redeemed.status_code, 200, redeemed.text)
+                self.assertEqual(redeemed.json()["alreadyRedeemed"], already_redeemed)
+                self.assertEqual(redeemed.json()["billing"]["balance"], 65)
+                self.assertFalse(redeemed.json()["billing"]["firstTrialCheckoutAvailable"])
+            self.assertEqual(self.client.post(checkout_path, headers=alice_headers).status_code, 409)
+
+            issued = self.client.post("/admin/recharge-codes/batches", headers=self.auth_headers(admin.email),
+                                      json={"packageId": "starter_50", "quantity": 2, "credits": 50, "priceCny": 2.5})
+            self.assertEqual(issued.status_code, 201, issued.text)
+            for regular_code in issued.json()["codes"]:
+                redeemed = self.client.post("/billing/redeem", headers=alice_headers, json={"code": regular_code})
+                self.assertEqual(redeemed.status_code, 200, redeemed.text)
+                self.assertEqual(redeemed.json()["transaction"]["priceCny"], 2.5)
+                self.assertFalse(redeemed.json()["alreadyRedeemed"])
+            self.assertEqual(redeemed.json()["billing"]["balance"], 165)
+            self.assertEqual(redeemed.json()["billing"]["rechargeProductUrls"], {"starter_50": "https://wzyp.cn/item/regular"})
 
     def test_uploaded_reference_can_only_be_read_by_its_owner(self):
         owner = self.add_user(
@@ -243,11 +364,11 @@ class BackendSecurityRegressionTest(unittest.TestCase):
                     for item in submission["billing"]["packages"]
                 },
                 {
-                    "first_trial_50": ("首充体验", 50, 3),
-                    "starter_100": ("轻量补给", 100, 8),
-                    "creator_500": ("创作包", 500, 38),
-                    "studio_1000": ("工作室包", 1000, 74),
-                    "team_3000": ("尊享包", 3000, 218),
+                    "starter_50": ("Light", 50, 2.5),
+                    "starter_100": ("Standard", 100, 8),
+                    "creator_500": ("Plus", 500, 38),
+                    "studio_1000": ("Pro", 1000, 74),
+                    "team_3000": ("Max", 3000, 218),
                 },
             )
             self.assertEqual(
@@ -435,7 +556,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             self.assertTrue(restored.json()["registrationEnabled"])
             self.assertTrue(restored.json()["rechargeEnabled"])
 
-    def test_first_trial_is_independent_from_other_recharges_and_limited_once(self):
+    def test_retired_trial_request_can_still_be_approved(self):
         user = self.add_user(
             user_id="user-first-trial-independent",
             email="first-trial@example.com",
@@ -468,12 +589,10 @@ class BackendSecurityRegressionTest(unittest.TestCase):
                 "/billing/me",
                 headers=self.auth_headers(user.email),
             )
-            first_trial = self.client.post(
-                "/billing/recharge",
-                json={"packageId": "first_trial_50"},
-                headers=self.auth_headers(user.email),
-            )
-            first_trial_request = first_trial.json()["request"]
+            first_trial_request = main.get_state_store().create_recharge_request({
+                "id": "old-trial-request", "userId": user.id, "userEmail": user.email,
+                "packageId": "first_trial_50", "packageLabel": "首充体验", "credits": 50, "priceCny": 1,
+            })
             first_trial_approved = self.client.post(
                 f"/admin/recharge-requests/{first_trial_request['id']}/decision",
                 json={"approved": True},
@@ -491,9 +610,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
 
         self.assertEqual(starter.status_code, 200, starter.text)
         self.assertTrue(after_starter.json()["firstRechargeAvailable"])
-        self.assertEqual(first_trial.status_code, 200, first_trial.text)
-        self.assertEqual(first_trial_request["priceCny"], 3)
         self.assertEqual(first_trial_approved.status_code, 200, first_trial_approved.text)
+        self.assertEqual(first_trial_approved.json()["priceCny"], 1)
         self.assertFalse(after_first_trial.json()["firstRechargeAvailable"])
         self.assertEqual(duplicate_first_trial.status_code, 400)
         self.assertEqual(

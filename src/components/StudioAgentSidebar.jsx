@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useChat } from '@ai-sdk/react';
 import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
@@ -7,6 +7,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUp,
   BellRing,
   Bot,
@@ -18,6 +19,7 @@ import {
   History,
   ImageIcon,
   Loader2,
+  MessageCircleQuestionMark,
   MessageSquarePlus,
   PanelRightClose,
   Paperclip,
@@ -32,22 +34,24 @@ import { createUploadKey } from '../utils/uploads';
 import StudioAgentActionCard from './StudioAgentActionCard';
 import { ReferenceTile } from './StudioAgentMedia';
 import { assetCategory, isAssetDrag, readDraggedAsset } from '../utils/assetLibrary';
-import { dockedSidebarWidth } from '../utils/panelWidth';
+import { clampWidth, dockedSidebarWidth } from '../utils/panelWidth';
 import { ATTACHMENT_ACCEPT, MAX_DIRECTOR_ATTACHMENTS as MAX_ATTACHMENTS, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
 import { REASONING_LEVELS, normalizeReasoning, composerContext, contextTitle, formatContextTokens } from '../utils/studioContext';
 import '../styles/studio-agent.css';
 import '../styles/studio-agent-actions.css';
 
 const MAX_MESSAGE_CHARS = 4000;
+const CHOICE_FEEDBACK_MS = 240;
 // The stored values stay low / high / max; people pick by what each costs them.
 const REASONING_LABELS = { low: '快速', high: '标准', max: '深入' };
 // Below this share of the context window the usage numbers are not shown.
 const CONTEXT_QUIET_BELOW = 70;
-const ACTION_TOOLS = new Set(['propose_production_plan', 'propose_cancel_runs', 'propose_delete_runs']);
+const ACTION_TOOLS = new Set(['propose_production_plan', 'revise_plan_shot', 'propose_cancel_runs', 'propose_delete_runs']);
 const CONVERSATION_STORAGE_KEY = 'dreamina_studio_agent_conversation';
 const WIDTH_STORAGE_KEY = 'dreamina_studio_agent_width';
 const DEFAULT_PANEL_WIDTH = 376;
 const MIN_PANEL_WIDTH = 320;
+const MIN_SPLIT_PANEL_WIDTH = 620;
 const KEYBOARD_RESIZE_STEP = 24;
 // While a plan is being followed up, check for the director's new messages this often.
 const ACTIVITY_POLL_MS = 4000;
@@ -66,22 +70,28 @@ function maxPanelWidth() {
   return Math.max(MIN_PANEL_WIDTH, limit);
 }
 
-function clampPanelWidth(width) {
-  return Math.round(Math.min(Math.max(width, MIN_PANEL_WIDTH), maxPanelWidth()));
+function panelDimensions(preferred) {
+  const maxWidth = Math.round(maxPanelWidth());
+  return {
+    width: clampWidth(preferred, MIN_PANEL_WIDTH, maxWidth),
+    maxWidth,
+    canSplit: window.innerWidth > 640 && maxWidth >= MIN_SPLIT_PANEL_WIDTH,
+  };
 }
 
 /** Width the user dragged to, kept per browser; the layout reads it as --agent-width. */
-function usePanelWidth(panelRef) {
+function usePanelWidth(panelRef, assetsOpen) {
   const [initialWidth] = useState(() => Number(readStored(WIDTH_STORAGE_KEY)) || DEFAULT_PANEL_WIDTH);
   const preferredRef = useRef(initialWidth);
-  const [width, setWidth] = useState(() => clampPanelWidth(initialWidth));
+  const [size, setSize] = useState(() => panelDimensions(initialWidth));
 
   const apply = useCallback((next) => {
-    const clamped = clampPanelWidth(next);
+    const updated = panelDimensions(next);
     // Set on the shell so the docked grid column and the support button follow it.
-    panelRef.current?.closest('.workspace-shell')?.style.setProperty('--agent-width', `${clamped}px`);
-    setWidth(clamped);
-    return clamped;
+    panelRef.current?.closest('.workspace-shell')?.style.setProperty('--agent-width', updated.width + 'px');
+    setSize((current) => current.width === updated.width && current.maxWidth === updated.maxWidth
+      && current.canSplit === updated.canSplit ? current : updated);
+    return updated.width;
   }, [panelRef]);
 
   const commit = useCallback((next) => {
@@ -94,21 +104,28 @@ function usePanelWidth(panelRef) {
     // Re-fit the saved width when the window shrinks or grows.
     const handleResize = () => apply(preferredRef.current);
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [apply]);
+    const library = assetsOpen && panelRef.current?.closest('.workspace-body')?.querySelector('.asset-library-panel');
+    const observer = library && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+    observer?.observe(library);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      observer?.disconnect();
+    };
+  }, [apply, panelRef, assetsOpen]);
 
-  return { width, apply, commit };
+  return { width: size.width, maxWidth: size.maxWidth, splitPlan: size.canSplit && size.width === size.maxWidth, apply, commit };
 }
 
-function PanelResizeHandle({ panelRef, width, apply, commit }) {
+function PanelResizeHandle({ panelRef, width, maxWidth, apply, commit }) {
   const dragRef = useRef(null);
 
   function stopDrag(event) {
     if (!dragRef.current) return;
+    const { width: finalWidth } = dragRef.current;
     dragRef.current = null;
     document.body.classList.remove('agent-panel-resizing');
     event.currentTarget.releasePointerCapture?.(event.pointerId);
-    commit(width);
+    commit(finalWidth);
   }
 
   return (
@@ -118,7 +135,7 @@ function PanelResizeHandle({ panelRef, width, apply, commit }) {
       aria-orientation="vertical"
       aria-label="拖动调整 AI 导演宽度"
       aria-valuemin={MIN_PANEL_WIDTH}
-      aria-valuemax={maxPanelWidth()}
+      aria-valuemax={maxWidth}
       aria-valuenow={width}
       title="拖动调整宽度，双击恢复默认"
       tabIndex={0}
@@ -126,22 +143,27 @@ function PanelResizeHandle({ panelRef, width, apply, commit }) {
         if (event.button !== 0) return;
         event.preventDefault();
         const right = panelRef.current?.getBoundingClientRect().right ?? window.innerWidth;
-        dragRef.current = { right };
+        dragRef.current = { right, width };
         event.currentTarget.setPointerCapture?.(event.pointerId);
         document.body.classList.add('agent-panel-resizing');
       }}
       onPointerMove={(event) => {
-        if (dragRef.current) apply(dragRef.current.right - event.clientX);
+        if (dragRef.current) dragRef.current.width = apply(dragRef.current.right - event.clientX);
       }}
       onPointerUp={stopDrag}
       onPointerCancel={stopDrag}
       onDoubleClick={() => commit(apply(DEFAULT_PANEL_WIDTH))}
       onKeyDown={(event) => {
         // The panel sits on the right, so ArrowLeft makes it wider.
-        const delta = { ArrowLeft: KEYBOARD_RESIZE_STEP, ArrowRight: -KEYBOARD_RESIZE_STEP }[event.key];
-        if (delta) {
+        const target = {
+          ArrowLeft: width + KEYBOARD_RESIZE_STEP,
+          ArrowRight: width - KEYBOARD_RESIZE_STEP,
+          Home: MIN_PANEL_WIDTH,
+          End: maxWidth,
+        }[event.key];
+        if (target !== undefined) {
           event.preventDefault();
-          commit(apply(width + delta));
+          commit(apply(target));
         }
       }}
     />
@@ -235,6 +257,8 @@ const TOOL_LABELS = {
   get_run_status: '查询任务进度',
   get_billing_records: '查询积分流水',
   propose_production_plan: '制作方案',
+  revise_plan_shot: '修改分镜',
+  ask_clarification: '确认创作方向',
   get_action_status: '查询方案进度',
   list_conversation_plans: '查询本对话的方案',
   retry_shot: '重新提交镜头',
@@ -275,6 +299,20 @@ function writeStored(key, value) {
   }
 }
 
+
+function directorDraftKey(userId, conversationId) {
+  return ['dreamina_director_draft', userId, conversationId].join(':');
+}
+
+function readDirectorDraft(key) {
+  try {
+    const saved = JSON.parse(readStored(key) || 'null');
+    return saved && typeof saved.input === 'string' && Array.isArray(saved.attachments) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
 function newConversationId() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
   return `conv-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -304,6 +342,38 @@ function toolNameOf(part) {
   if (part.type === 'dynamic-tool') return part.toolName;
   if (part.type.startsWith('tool-')) return part.type.slice(5);
   return null;
+}
+
+function clarificationOutput(part) {
+  if (part.state !== 'output-available' || toolNameOf(part) !== 'ask_clarification') return null;
+  const output = part.output;
+  return output?.question && Array.isArray(output.options) && !output.error ? output : null;
+}
+
+function planOutput(part) {
+  if (part.state !== 'output-available' || !ACTION_TOOLS.has(toolNameOf(part))) return null;
+  const result = part.output;
+  return result?.kind === 'generation_plan' && result.actionId && !result.error ? result : null;
+}
+
+function newerPlan(previous, candidate) {
+  if (!previous || !candidate) return candidate || previous;
+  if (previous.actionId === candidate.actionId) {
+    if (candidate.updatedAt !== previous.updatedAt) {
+      return (candidate.updatedAt || 0) > (previous.updatedAt || 0) ? candidate : previous;
+    }
+    return !previous.shots && candidate.shots ? candidate : previous;
+  }
+  return previous.createdAt > candidate.createdAt ? previous : candidate;
+}
+
+function latestPlanInMessages(messages) {
+  let latest = null;
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue;
+    for (const part of message.parts) latest = newerPlan(latest, planOutput(part));
+  }
+  return latest;
 }
 
 // Passed through context so the markdown components below keep a stable identity;
@@ -411,6 +481,38 @@ function RunCards({ runs, onOpenRun }) {
   );
 }
 
+function ComposerQuestion({ question, selectedAnswer, disabled, onAnswer }) {
+  const headingId = useId();
+  return (
+    <section className="agent-clarification" aria-labelledby={headingId}>
+      <div className="agent-clarification-heading">
+        <MessageCircleQuestionMark size={17} aria-hidden="true" />
+        <h3 id={headingId}>{question.question}</h3>
+      </div>
+      <div className="agent-clarification-options">
+        {question.options.map((option) => {
+          const selected = selectedAnswer === option.label;
+          return (
+            <button key={option.label} type="button" className="agent-clarification-option"
+              aria-pressed={selected} aria-disabled={disabled || Boolean(selectedAnswer)}
+              onClick={() => {
+                if (!disabled && !selectedAnswer) onAnswer(question, option.label);
+              }}>
+              <span className="agent-clarification-option-text">
+                <strong>{option.label}</strong>
+                {option.detail ? <small>{option.detail}</small> : null}
+              </span>
+              <span className="agent-clarification-mark" aria-hidden="true">
+                {selected ? <Check size={14} /> : <ArrowRight size={14} />}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function ToolStep({ part, onOpenRun }) {
   const actions = useContext(ActionCardContext);
   const name = toolNameOf(part);
@@ -427,6 +529,9 @@ function ToolStep({ part, onOpenRun }) {
   const showCard = ACTION_TOOLS.has(name) && output?.actionId;
   // A failed plan is usually fixed by the assistant in the same reply, so keep its note short.
   const errorText = formatUserError(output?.shotErrors?.[0]?.error || output?.error || part.errorText);
+
+  const question = clarificationOutput(part);
+  if (question) return <p className="agent-asked-question">{question.question}</p>;
 
   if (name === 'retry_shot') {
     const number = output?.shot || part.input?.shot_number;
@@ -521,13 +626,18 @@ function UserMessage({ message }) {
   );
 }
 
-const MessageItem = memo(function MessageItem({ message, onOpenRun }) {
+const MessageItem = memo(function MessageItem({ message, onOpenRun, composerQuestionId, pinnedActionId }) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role !== 'assistant') return null;
+  const parts = message.parts.filter((part) => (
+    !(pinnedActionId && planOutput(part)?.actionId === pinnedActionId)
+    && !(composerQuestionId && part.toolCallId === composerQuestionId && clarificationOutput(part))
+  ));
+  if (!parts.length) return null;
 
   return (
     <div className="agent-message assistant">
-      {message.parts.map((part, index) => {
+      {parts.map((part, index) => {
         const key = `${message.id}-${index}`;
         if (part.type === 'text') {
           return part.text ? <AssistantMarkdown key={key} text={part.text} /> : null;
@@ -567,7 +677,10 @@ function libraryAttachments(assets, current) {
 
 function ChatPane({
   conversationId,
+  userId,
   initialMessages,
+  initialLatestPlan,
+  splitPlan,
   initialUpdatedAt,
   initialReasoningEffort,
   initialContextUsage,
@@ -583,11 +696,14 @@ function ChatPane({
   onPendingAssetsTaken,
   initialInspiration,
 }) {
-  const [input, setInput] = useState('');
-  const [inspiration, setInspiration] = useState(initialInspiration);
+  const draftKey = directorDraftKey(userId, conversationId);
+  const [restoredDraft] = useState(() => readDirectorDraft(draftKey));
+  const [input, setInput] = useState(restoredDraft?.input || '');
+  const [inspiration, setInspiration] = useState(initialInspiration || restoredDraft?.inspiration || null);
   const [before, setBefore] = useState(initialBefore ?? null);
   const [historyVersion, setHistoryVersion] = useState(initialVersion ?? initialUpdatedAt);
   const [olderView, setOlderView] = useState(false);
+  const [lastPlan, setLastPlan] = useState(() => newerPlan(initialLatestPlan, latestPlanInMessages(initialMessages)));
   const [pageLoading, setPageLoading] = useState(false);
   const [pageError, setPageError] = useState('');
   const olderViewRef = useRef(false);
@@ -599,8 +715,22 @@ function ChatPane({
   const uploads = useUploads(token);
   const attachmentSelection = useRef(0);
   useEffect(() => () => { attachmentSelection.current += 1; }, []);
-  const [reasoningEffort, setReasoningEffort] = useState(() => normalizeReasoning(initialReasoningEffort));
-  const [attachments, setAttachments] = useState(() => libraryAttachments(initialInspiration?.assets, []).accepted);
+  const [reasoningEffort, setReasoningEffort] = useState(() => normalizeReasoning(restoredDraft?.reasoningEffort ?? initialReasoningEffort));
+  const [attachments, setAttachments] = useState(() => (
+    restoredDraft?.attachments || libraryAttachments(initialInspiration?.assets, []).accepted
+  ));
+  const pendingSend = useRef(null);
+  const [choiceFeedback, setChoiceFeedback] = useState(null);
+  const [retryQuestion, setRetryQuestion] = useState(null);
+  const choiceTimer = useRef(null);
+  useEffect(() => () => window.clearTimeout(choiceTimer.current), []);
+  useEffect(() => {
+    const ready = attachments.filter((item) => item.status === 'ready' && item.id).map((item) => ({
+      localId: item.localId, id: item.id, name: item.name, mediaType: item.mediaType, status: 'ready',
+    }));
+    writeStored(draftKey, input || inspiration || ready.length
+      ? JSON.stringify({ input, inspiration, attachments: ready, reasoningEffort }) : null);
+  }, [draftKey, input, inspiration, attachments, reasoningEffort]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
@@ -639,12 +769,33 @@ function ChatPane({
     messages: initialMessages,
     transport,
     experimental_throttle: 60,
-    onFinish: () => {
+    onError: () => {
+      const question = pendingSend.current?.question;
+      if (question) setRetryQuestion(question);
+      pendingSend.current = null;
+    },
+    onFinish: ({ isError, isAbort, isDisconnect, messages: finishedMessages }) => {
+      const latestPlan = latestPlanInMessages(finishedMessages);
+      setLastPlan((current) => newerPlan(current, latestPlan));
+      const sent = pendingSend.current;
+      pendingSend.current = null;
+      if ((isError || isAbort || isDisconnect) && sent?.question) setRetryQuestion(sent.question);
+      if (sent && !isError && !isAbort && !isDisconnect) {
+        setInput((current) => current === sent.input ? '' : current);
+        setInspiration((current) => current === sent.inspiration ? null : current);
+        setAttachments((current) => current.filter((item) => {
+          if (!sent.attachmentKeys.has(item.localId)) return true;
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+          return false;
+        }));
+      }
       // Our own reply is already on screen; only adopt the server's new stamp.
       checkActivityRef.current({ adopt: true });
     },
   });
 
+  const visiblePlan = useMemo(() => olderView ? null : latestPlanInMessages(messages), [messages, olderView]);
+  const pinnedPlan = newerPlan(lastPlan, visiblePlan);
   const busy = status === 'submitted' || status === 'streaming';
   useEffect(() => {
     busyRef.current = busy;
@@ -674,6 +825,7 @@ function ChatPane({
       serverStampRef.current = data.updatedAt;
       setBefore(data.before ?? null);
       setHistoryVersion(data.version ?? data.updatedAt);
+      setLastPlan((current) => newerPlan(current, data.latestPlan));
       setMessages(data.messages || []);
     } catch {
       // Keep what is on screen; the next check tries again.
@@ -729,6 +881,11 @@ function ChatPane({
     [token, canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged],
   );
   const lastMessage = messages.at(-1);
+  const questionPart = lastMessage?.role === 'assistant'
+    ? lastMessage.parts.findLast(clarificationOutput)
+    : null;
+  const latestQuestion = questionPart && { ...questionPart.output, id: questionPart.toolCallId };
+  const composerQuestion = !olderView ? choiceFeedback?.question || latestQuestion || retryQuestion : null;
   const waitingForFirstToken = status === 'submitted' || (status === 'streaming' && lastMessage?.role !== 'assistant');
 
   async function changeMessagePage(older) {
@@ -745,6 +902,7 @@ function ChatPane({
       const data = await apiRequest('/studio-agent/conversations/' + encodeURIComponent(conversationId) + '?' + params, { authToken: token, signal: controller.signal });
       if (controller.signal.aborted) return;
       olderViewRef.current = older; setOlderView(older);
+      setLastPlan((current) => newerPlan(newerPlan(current, pinnedPlan), data.latestPlan));
       stickToBottomRef.current = !older;
       setMessages(data.messages || []); setBefore(data.before ?? null); setHistoryVersion(data.version ?? data.updatedAt);
       if (!older) serverStampRef.current = data.updatedAt;
@@ -890,10 +1048,10 @@ function ChatPane({
     sceneImages.length > 0 && `场景参考图\n${sceneImages.map((asset) => `- ${asset.name.slice(0, 40)}：素材 ID ${asset.id}`).join('\n')}\n请参考这些图的环境与布景。`,
   ].filter(Boolean).join('\n\n');
 
-  function submit(text) {
+  function submit(text, question = null) {
     const trimmed = [inspirationText, text.trim()].filter(Boolean).join('\n\n');
     if (olderView || pageLoading) { setPageError('请先返回最新消息后继续对话'); return; }
-    if (busy || uploading || trimmed.length > MAX_MESSAGE_CHARS) return;
+    if (busy || uploading || pendingSend.current || trimmed.length > MAX_MESSAGE_CHARS) return;
     if (attachments.some((item) => item.status === 'error')) {
       setAttachError('请先重试或移除上传失败的素材，再发送消息。');
       return;
@@ -901,6 +1059,8 @@ function ChatPane({
     if (!trimmed && !readyAttachments.length) return;
     clearError();
     stickToBottomRef.current = true;
+    setRetryQuestion(null);
+    pendingSend.current = { input, inspiration, question, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
     if (readyAttachments.length) {
       sendMessage({
         text: trimmed,
@@ -913,13 +1073,20 @@ function ChatPane({
     } else {
       sendMessage({ text: trimmed }, { body: { reasoningEffort } });
     }
-    setInput('');
-    setInspiration(null);
-    setAttachments((current) => {
-      current.filter((item) => item.status === 'ready').forEach((item) => item.previewUrl && URL.revokeObjectURL(item.previewUrl));
-      return current.filter((item) => item.status !== 'ready');
-    });
     setAttachError('');
+    return true;
+  }
+
+  function submitDraft() {
+    if (!choiceFeedback) submit(input, composerQuestion);
+  }
+
+  function answerClarification(question, answer) {
+    const text = [`「${question.question}」我选择：${answer}`, input.trim()].filter(Boolean).join('\n\n');
+    if (!submit(text, question)) return;
+    setChoiceFeedback({ question, answer });
+    window.clearTimeout(choiceTimer.current);
+    choiceTimer.current = window.setTimeout(() => setChoiceFeedback(null), CHOICE_FEEDBACK_MS);
   }
 
   function handleDrop(event) {
@@ -945,7 +1112,7 @@ function ChatPane({
     // isComposing: Enter confirms an IME candidate (Chinese input) and must not send.
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      submit(input);
+      submitDraft();
     }
   }
 
@@ -958,6 +1125,10 @@ function ChatPane({
 
   return (
     <>
+      {pinnedPlan ? (
+        <StudioAgentActionCard key={pinnedPlan.actionId} initial={pinnedPlan} pinned sidePane={splitPlan}
+          {...actionCards} onOpenRun={onOpenRun} />
+      ) : null}
       <div className="agent-message-list" ref={listRef} onScroll={handleScroll}>
         {(before !== null || olderView) ? <div className="agent-history-paging">
           {before !== null ? <button type="button" disabled={pageLoading || busy || directorWorking} onClick={() => changeMessagePage(true)}>查看更早消息</button> : null}
@@ -980,7 +1151,9 @@ function ChatPane({
         <PromptFillContext.Provider value={promptFill}>
           <ActionCardContext.Provider value={actionCards}>
             {messages.slice(-60).map((message) => (
-              <MessageItem key={message.id} message={message} onOpenRun={onOpenRun} />
+              <MessageItem key={message.id} message={message} onOpenRun={onOpenRun}
+                pinnedActionId={pinnedPlan?.actionId}
+                composerQuestionId={composerQuestion?.id} />
             ))}
           </ActionCardContext.Provider>
         </PromptFillContext.Provider>
@@ -1017,10 +1190,10 @@ function ChatPane({
       ) : null}
 
       <form
-        className={`agent-composer ${dragging ? 'dragging' : ''}`}
+        className={`agent-composer${dragging ? ' dragging' : ''}${composerQuestion ? ' has-question' : ''}`}
         onSubmit={(event) => {
           event.preventDefault();
-          submit(input);
+          submitDraft();
         }}
         onDragOver={(event) => {
           if (event.dataTransfer?.types?.includes('Files') || isAssetDrag(event.dataTransfer)) {
@@ -1056,12 +1229,16 @@ function ChatPane({
           </div>
         ) : null}
         {attachError ? <p className="agent-attach-error" role="alert">{formatUserError(attachError)}</p> : null}
+        {composerQuestion ? (
+          <ComposerQuestion key={composerQuestion.id} question={composerQuestion} selectedAnswer={choiceFeedback?.answer}
+            disabled={busy || uploading || pageLoading || overLimit} onAnswer={answerClarification} />
+        ) : null}
         <textarea
           ref={textareaRef}
           style={composerHeight ? { height: composerHeight, maxHeight: 'none' } : undefined}
           aria-label="给 AI 导演发消息"
-          placeholder="描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片"
-          rows={3}
+          placeholder={composerQuestion ? '也可以直接写下你的答案…' : '描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片'}
+          rows={composerQuestion ? 2 : 3}
           value={input}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={handleKeyDown}
@@ -1143,7 +1320,7 @@ function ChatPane({
               type="submit"
               title="发送"
               aria-label="发送"
-              disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || uploading}
+              disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || uploading || Boolean(choiceFeedback)}
             >
               <ArrowUp size={16} />
             </button>
@@ -1184,6 +1361,7 @@ function ConversationHistory({ conversations, loading, error, activeId, onSelect
 export default function StudioAgentSidebar({
   auth,
   open,
+  assetsOpen,
   onClose,
   canFillPrompt,
   onFillPrompt,
@@ -1196,6 +1374,7 @@ export default function StudioAgentSidebar({
   pendingInspiration,
   onPendingInspirationTaken,
 }) {
+  const storageKey = auth?.user?.id ? CONVERSATION_STORAGE_KEY + ':' + auth.user.id : CONVERSATION_STORAGE_KEY;
   const tokenRef = useRef(auth?.token);
   useEffect(() => {
     tokenRef.current = auth?.token;
@@ -1210,15 +1389,15 @@ export default function StudioAgentSidebar({
   const selectionVersion = useRef(0);
   const lastInspiration = useRef(null);
   const panelRef = useRef(null);
-  const panelWidth = usePanelWidth(panelRef);
+  const panelWidth = usePanelWidth(panelRef, assetsOpen);
 
   const startNewConversation = useCallback((initialInspiration = null) => {
     selectionVersion.current += 1;
     const id = newConversationId();
-    writeStored(CONVERSATION_STORAGE_KEY, id);
+    writeStored(storageKey, id);
     setConversation({ id, messages: [], initialInspiration });
     setView('chat');
-  }, []);
+  }, [storageKey]);
 
   const loadConversation = useCallback(async (id) => {
     const version = ++selectionVersion.current;
@@ -1232,11 +1411,12 @@ export default function StudioAgentSidebar({
       return;
     }
     if (version !== selectionVersion.current) return;
-    writeStored(CONVERSATION_STORAGE_KEY, id);
-    setConversation({ id: data.id, messages: data.messages || [], updatedAt: data.updatedAt,
+    if (data.id !== id) throw new Error("找不到这个对话");
+    writeStored(storageKey, id);
+    setConversation({ id: data.id, messages: data.messages || [], latestPlan: data.latestPlan, updatedAt: data.updatedAt,
       reasoningEffort: data.reasoningEffort, contextUsage: data.contextUsage, before: data.before, version: data.version });
     setView('chat');
-  }, []);
+  }, [storageKey]);
 
   const refreshConversations = useCallback(async () => {
     setHistoryLoading(true);
@@ -1260,14 +1440,14 @@ export default function StudioAgentSidebar({
   useEffect(() => {
     if (!requestedConversation?.id) return;
     if (!initializedRef.current) {
-      writeStored(CONVERSATION_STORAGE_KEY, requestedConversation.id);
+      writeStored(storageKey, requestedConversation.id);
       return;
     }
     loadConversation(requestedConversation.id).catch((requestError) => {
       setView('history');
       setHistoryError(requestError.message);
     });
-  }, [requestedConversation, loadConversation]);
+  }, [requestedConversation, loadConversation, storageKey]);
 
   useEffect(() => {
     if (!open || !auth?.token || !pendingInspiration || lastInspiration.current === pendingInspiration) return;
@@ -1284,7 +1464,7 @@ export default function StudioAgentSidebar({
       .then(async () => {
         // An explicit history selection or a handoff supersedes first-open restoration.
         if (selectionVersion.current) return;
-        const storedId = readStored(CONVERSATION_STORAGE_KEY);
+        const storedId = readStored(storageKey) || readStored(CONVERSATION_STORAGE_KEY);
         if (!storedId) {
           startNewConversation();
           return;
@@ -1292,14 +1472,19 @@ export default function StudioAgentSidebar({
         try {
           await loadConversation(storedId);
         } catch {
-          // The stored conversation was deleted or never sent; start fresh.
-          startNewConversation();
+          if (selectionVersion.current > 1) return;
+          if (readDirectorDraft(directorDraftKey(auth.user.id, storedId))) {
+            setConversation({ id: storedId, messages: [] });
+            setView('chat');
+          } else {
+            startNewConversation();
+          }
         }
       })
       .catch(() => {
         if (!selectionVersion.current) startNewConversation();
       });
-  }, [auth?.token, loadConversation, open, refreshConversations, startNewConversation]);
+  }, [auth?.token, auth?.user?.id, loadConversation, open, refreshConversations, startNewConversation, storageKey]);
 
   async function openHistory() {
     setView('history');
@@ -1325,6 +1510,7 @@ export default function StudioAgentSidebar({
         method: 'DELETE',
         authToken: tokenRef.current,
       });
+      writeStored(directorDraftKey(auth.user.id, id), null);
       setConversations((current) => current.filter((item) => item.id !== id));
       if (version === selectionVersion.current && conversation?.id === id) startNewConversation();
     } catch (requestError) {
@@ -1403,7 +1589,10 @@ export default function StudioAgentSidebar({
           <ChatPane
             key={conversation.id}
             conversationId={conversation.id}
+            userId={auth?.user?.id}
             initialMessages={conversation.messages}
+            initialLatestPlan={conversation.latestPlan}
+            splitPlan={panelWidth.splitPlan}
             initialUpdatedAt={conversation.updatedAt}
             initialReasoningEffort={conversation.reasoningEffort}
             initialContextUsage={conversation.contextUsage}

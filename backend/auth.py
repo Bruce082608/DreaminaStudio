@@ -313,3 +313,30 @@ def sign_output_url(url: Optional[str]) -> Optional[str]:
     encoded_path = "/".join(quote(part) for part in Path(relative_path).parts)
     return f"/api/outputs/{encoded_path}?expires={expires_at}&signature={signature}"
 
+
+THUMB_SIGNATURE_PREFIX = "thumbs/"
+
+
+def sign_output_thumb_url(url: Optional[str]) -> Optional[str]:
+    """Cover-image link for an output URL, or None for anything not stored locally.
+
+    Unlike output links it stays identical for a whole bucket, so a history card
+    loads its cover from the browser cache on later visits. The signature covers
+    ``thumbs/<path>`` and cannot open the original file.
+    """
+    if not url:
+        return None
+    parsed = urlsplit(url)
+    prefix = next((item for item in ("/api/outputs/", "/outputs/") if parsed.path.startswith(item)), None)
+    if not prefix:
+        return None
+    try:
+        relative_path = normalize_output_relative_path(parsed.path.removeprefix(prefix))
+    except ValueError:
+        return None
+    bucket = app_config.THUMB_URL_BUCKET_SECONDS
+    expires_at = (int(time.time()) // bucket + 2) * bucket
+    signature = sign_download_path(THUMB_SIGNATURE_PREFIX + relative_path, expires_at, AUTH_SECRET)
+    encoded_path = "/".join(quote(part) for part in Path(relative_path).parts)
+    return f"/api/thumbs/{encoded_path}?expires={expires_at}&signature={signature}"
+

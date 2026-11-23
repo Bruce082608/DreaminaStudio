@@ -272,6 +272,38 @@ class StateStore:
                     ON recharge_requests(user_id, package_id)
                     WHERE status = 'pending';
 
+                CREATE TABLE IF NOT EXISTS recharge_code_batches (
+                    id TEXT PRIMARY KEY,
+                    package_id TEXT NOT NULL,
+                    package_label TEXT NOT NULL,
+                    credits INTEGER NOT NULL CHECK (credits > 0),
+                    price_fen INTEGER NOT NULL CHECK (price_fen > 0),
+                    created_at REAL NOT NULL,
+                    created_by TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS recharge_codes (
+                    id TEXT PRIMARY KEY,
+                    batch_id TEXT NOT NULL REFERENCES recharge_code_batches(id) ON DELETE RESTRICT,
+                    code_digest TEXT NOT NULL UNIQUE,
+                    redeemed_at REAL,
+                    redeemed_by TEXT,
+                    revoked_at REAL,
+                    revoked_by TEXT,
+                    CHECK (redeemed_at IS NULL OR revoked_at IS NULL)
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_recharge_codes_batch ON recharge_codes(batch_id);
+
+                CREATE TABLE IF NOT EXISTS first_trial_checkout_slots (
+                    code_id TEXT PRIMARY KEY REFERENCES recharge_codes(id) ON DELETE RESTRICT,
+                    product_url TEXT NOT NULL UNIQUE,
+                    purchase_pass TEXT NOT NULL,
+                    user_id TEXT UNIQUE REFERENCES users(id) ON DELETE RESTRICT,
+                    active_at REAL,
+                    assigned_at REAL
+                );
+
                 CREATE TABLE IF NOT EXISTS notifications (
                     id TEXT PRIMARY KEY,
                     event_key TEXT NOT NULL UNIQUE,
@@ -745,14 +777,15 @@ class StateStore:
         self, user_id: str, *, changes: Optional[Mapping[str, Any]] = None,
         increments: Sequence[str] = (), expected_password_hash: Optional[str] = None,
         require_active: bool = False,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> Dict[str, Any]:
         """Patch non-financial fields against the latest row under one write lock."""
         changes = dict(changes or {})
         allowed = {"name", "passwordHash", "lastLoginAt", "avatarUrl", "avatarUpdatedAt", "settings"}
         if set(changes) - allowed or set(increments) - {"loginCount", "tokenVersion"}:
             raise ValueError("User metadata updates cannot modify protected fields")
-        with self.transaction() as connection:
-            user = self._get_user_from_connection(connection, user_id=user_id)
+        with self._write_scope(connection) as active_connection:
+            user = self._get_user_from_connection(active_connection, user_id=user_id)
             if require_active and user.get("status") != "active":
                 raise UserUpdateConflictError("账号状态已变更，请重新登录")
             if expected_password_hash is not None and user.get("passwordHash") != expected_password_hash:
@@ -761,11 +794,11 @@ class StateStore:
             for field in set(increments):
                 user[field] = int(user.get(field) or 0) + 1
             user["updatedAt"] = time.time()
-            connection.execute(
+            active_connection.execute(
                 "UPDATE users SET payload = ?, updated_at = ? WHERE id = ?",
                 (_json_dump(user), user["updatedAt"], user_id),
             )
-            return self._get_user_from_connection(connection, user_id=user_id)
+            return self._get_user_from_connection(active_connection, user_id=user_id)
 
     def record_login_event(
         self, user_id: str, *, method: str, ip: str, user_agent: str, keep: int = 30,
@@ -1269,6 +1302,7 @@ class StateStore:
         run_id: Optional[str] = None,
         transaction_type: Optional[str] = None,
         limit: Optional[int] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         parameters: List[Any] = []
@@ -1287,8 +1321,10 @@ class StateStore:
         if limit is not None:
             sql += " LIMIT ?"
             parameters.append(max(0, int(limit)))
-        with self.connection() as connection:
+        if connection is not None:
             return [self._decode_credit_transaction(row) for row in connection.execute(sql, parameters)]
+        with self.connection() as read_connection:
+            return [self._decode_credit_transaction(row) for row in read_connection.execute(sql, parameters)]
 
 
     # Agent runs and shots
@@ -1723,6 +1759,7 @@ class StateStore:
         statuses: Optional[Sequence[str]] = None,
         conversation_id: Optional[str] = None,
         limit: Optional[int] = 200,
+        newest_first: bool = False,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         parameters: List[Any] = []
@@ -1741,7 +1778,7 @@ class StateStore:
         sql = "SELECT * FROM studio_agent_actions"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at ASC"
+        sql += " ORDER BY created_at DESC, id DESC" if newest_first else " ORDER BY created_at ASC"
         if limit is not None:
             sql += " LIMIT ?"
             parameters.append(max(1, int(limit)))

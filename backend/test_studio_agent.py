@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse, TextPart
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse, TextPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
 from backend import (
@@ -144,6 +144,43 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         )
         with model_patch:
             return self.client.post("/studio-agent/chat", json=body, headers=self.auth(user))
+
+    def test_director_defaults_are_current_account_data_in_chat(self):
+        path = "/auth/me/settings"
+        headers = self.auth(self.alice)
+        defaults = self.client.get(path, headers=headers).json()["directorDefaults"]
+        self.assertEqual(defaults["style"], "")
+        self.assertIsNone(defaults["taskType"])
+        preferences = {
+            "taskType": "image2video", "model": "seedance2.0fast", "ratio": "9:16",
+            "resolution": "720p", "duration": 8, "style": "水彩质感",
+        }
+        saved = self.client.patch(path, headers=headers, json={"directorDefaults": {
+            **preferences, "style": "  水彩质感  ",
+        }})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["directorDefaults"], preferences)
+        self.assertEqual(saved.json()["creationDefaults"]["taskType"], "text2video")
+
+        def chat_options(user, conversation_id):
+            scripted = ScriptedModel([("get_studio_options", {}), "收到"])
+            result = self.post_chat(user, chat_body(conversation_id, [user_message("帮我做一个短片")]), scripted)
+            self.assertEqual(result.status_code, 200, result.text)
+            options = [
+                part.content
+                for message in scripted.seen_messages[-1]
+                for part in message.parts
+                if isinstance(part, ToolReturnPart) and part.tool_name == "get_studio_options"
+            ]
+            self.assertTrue(options)
+            self.assertNotIn(preferences["style"], scripted.seen_instructions[0])
+            return options[-1]["directorDefaults"]
+
+        self.assertEqual(chat_options(self.alice, "conv-director-defaults"), preferences)
+        self.assertEqual(chat_options(self.bob, "conv-bob-defaults"), {})
+        cleared = self.client.patch(path, headers=headers, json={"directorDefaults": defaults})
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertEqual(chat_options(self.alice, "conv-director-defaults"), {})
 
     def test_user_reasoning_is_applied_persisted_and_isolated(self):
         for level in ("low", "high", "max"):
@@ -450,6 +487,8 @@ class StudioAgentToolTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
                 "get_run_status",
                 "get_billing_records",
                 "propose_production_plan",
+                "revise_plan_shot",
+                "ask_clarification",
                 "get_action_status",
                 "list_conversation_plans",
                 "retry_shot",
@@ -845,7 +884,11 @@ class DeepSeekModelListTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(expected, raised.exception.detail)
 
 
-class StudioAgentModelRequestTest(unittest.IsolatedAsyncioTestCase):
+class StudioAgentModelRequestTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.start_isolated_data()
+        self.addCleanup(self.stop_isolated_data)
+
     async def test_deepseek_request_disables_thinking_and_sends_tools(self):
         import httpx2
         from openai import AsyncOpenAI
@@ -884,7 +927,7 @@ class StudioAgentModelRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.output, "你好")
         url, authorization, body = captured[0]
         self.assertEqual(url, "https://api.deepseek.com/chat/completions")
-        self.assertEqual(authorization, "Bearer sk-test-key")
+        self.assertTrue(authorization == "Bearer sk-test-key", "Request did not use the test key")
         self.assertEqual(body["model"], "deepseek-v4-flash")
         self.assertEqual(body["thinking"], {"type": "disabled"})
         self.assertNotIn("reasoning_effort", body)

@@ -43,14 +43,15 @@ export default function useHistory(token, projects, pageSize) {
     }
   }, [fetchPage]);
   useEffect(() => {
-    const timer = setTimeout(refresh, 250);
+    // Only typing in the search box is debounced; opening the page loads at once.
+    const timer = setTimeout(refresh, query ? 250 : 0);
     return () => {
       clearTimeout(timer);
       request.current?.controller.abort();
       request.current = null;
       pendingRefresh.current = false;
     };
-  }, [refresh]);
+  }, [refresh, query]);
   const revision = projects.map((run) => `${run.id}:${run.status}:${Boolean(run.autoRetry?.enabled)}`).sort().join('|');
   const previousRevision = useRef(revision);
   useEffect(() => {

@@ -834,6 +834,28 @@ class CreationDefaults(BaseModel):
         return value
 
 
+class DirectorDefaults(BaseModel):
+    """Optional defaults for the director's video shots and visual style."""
+    taskType: Optional[str] = None
+    model: Optional[str] = Field(default=None, pattern=_MODEL_ID.pattern)
+    ratio: Optional[str] = Field(default=None, pattern=_RATIO.pattern)
+    resolution: Optional[str] = Field(default=None, pattern=_RESOLUTION.pattern)
+    duration: Optional[int] = Field(default=None, ge=1, le=30)
+    style: str = Field(default="", max_length=500)
+
+    @field_validator("taskType")
+    @classmethod
+    def video_task_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and (value not in CREATION_DEFAULT_TASK_TYPES or not value.endswith("video")):
+            raise ValueError("不支持的分镜生成方式")
+        return value
+
+    @field_validator("style", mode="before")
+    @classmethod
+    def trim_style(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+
 class NotificationPreferences(BaseModel):
     """Which optional notices the user receives. Announcements always arrive."""
     model_config = ConfigDict(extra="ignore")
@@ -849,6 +871,7 @@ LOW_BALANCE_DEFAULT_THRESHOLD = 100
 
 class AccountSettings(BaseModel):
     creationDefaults: CreationDefaults = Field(default_factory=CreationDefaults)
+    directorDefaults: DirectorDefaults = Field(default_factory=DirectorDefaults)
     notifications: NotificationPreferences = Field(default_factory=NotificationPreferences)
     lowBalanceThreshold: int = Field(default=LOW_BALANCE_DEFAULT_THRESHOLD, ge=0, le=1_000_000)
 
@@ -857,6 +880,7 @@ class AccountSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     creationDefaults: Optional[CreationDefaults] = None
+    directorDefaults: Optional[DirectorDefaults] = None
     notifications: Optional[NotificationPreferences] = None
     lowBalanceThreshold: Optional[int] = Field(default=None, ge=0, le=1_000_000)
 

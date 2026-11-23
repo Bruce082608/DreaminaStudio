@@ -1,0 +1,84 @@
+/* Native modal lives in the top layer, above both workspace sidebars. */
+.image-preview-dialog {
+  width: min(72rem, calc(100vw - 2rem));
+  max-width: none;
+  max-height: calc(100svh - 2rem);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: var(--studio-radius-card);
+  background: var(--studio-monitor);
+  color: var(--studio-on-media);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 35%);
+}
+
+.image-preview-dialog::backdrop {
+  background: rgb(12 12 11 / 78%);
+}
+
+.image-preview-header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.6rem 0.75rem 0.6rem 1rem;
+  border-bottom: 1px solid rgb(255 255 255 / 16%);
+}
+
+.image-preview-header h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--studio-text-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-preview-header button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--studio-radius-control);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.image-preview-header button:hover {
+  background: rgb(255 255 255 / 14%);
+}
+
+.image-preview-header button:focus-visible {
+  outline: 2px solid var(--studio-on-media);
+  outline-offset: -2px;
+}
+
+.image-preview-stage {
+  display: grid;
+  place-items: center;
+  height: min(48rem, calc(100svh - 7rem));
+  padding: 1rem;
+  background: var(--studio-monitor);
+}
+
+.image-preview-stage img {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.image-preview-stage p {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  color: var(--studio-n300);
+  font-size: var(--studio-text-md);
+}

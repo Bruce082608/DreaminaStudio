@@ -597,16 +597,6 @@
   backdrop-filter: blur(16px);
 }
 
-.admin-shell .admin-topbar strong {
-  color: var(--app-ink);
-  font-size: 0.86rem;
-}
-
-.admin-shell .admin-topbar span {
-  color: var(--app-muted);
-  font-size: 0.7rem;
-}
-
 .admin-shell .admin-topbar .ghost-button {
   border-color: #bfc1b8;
   background: #fafaf6;
@@ -1569,6 +1559,6 @@
     transition-duration: 0.01ms !important;
   }
 }
-.session-warning { position: sticky; top: 0; z-index: 300; padding: .65rem 1rem; background: #fff4d7; color: #594415; font-size: .8rem; text-align: center; }
-.session-warning button, .route-error button { border: 1px solid currentColor; background: transparent; padding: .3rem .7rem; border-radius: .5rem; }
+.session-warning { position: sticky; top: 0; z-index: 300; padding: .65rem 1rem; background: var(--studio-warm-soft); color: var(--studio-warm-ink); font-size: .8rem; text-align: center; }
+.session-warning button, .route-error button { border: 1px solid currentColor; background: transparent; color: inherit; padding: .3rem .7rem; border-radius: .5rem; }
 .route-error { padding: 3rem 1rem; max-width: 40rem; margin: auto; text-align: center; }

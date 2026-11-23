@@ -76,7 +76,7 @@ export default function AdminRechargePricing({ packages, token, onSaved }) {
       <div className="admin-billing-subhead">
         <div>
           <strong id="admin-recharge-pricing-title">充值套餐定价</strong>
-          <small>保存后更新用户充值页。已有充值申请按提交时的金额和积分审核。</small>
+          <small>保存后更新用户充值页。已有申请和已生成的兑换码按原金额和积分处理。</small>
         </div>
         <Coins size={18} />
       </div>

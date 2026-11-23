@@ -1,0 +1,364 @@
+/* Phone layout (<= 720px): bottom tabs and the 任务 progress list.
+   Desktop and tablet layouts are untouched; everything here is either
+   inside the phone media query or styles a component only phones render. */
+
+.workspace-shell {
+  --mobile-tabbar-height: 3.6rem;
+  --mobile-tabbar-space: calc(var(--mobile-tabbar-height) + env(safe-area-inset-bottom, 0px));
+}
+
+.mobile-tabbar {
+  display: none;
+}
+
+@media (max-width: 365px) {
+  /* The bottom bar already provides 创作 when the admin shortcut fills the header. */
+  .workspace-shell.has-mobile-tabbar .header-actions:has(.workspace-admin-button) .workspace-back-button {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  /* ---------- bottom tab bar ---------- */
+
+  /* :root outranks `.workspace-shell > * { position: relative }`, which the
+     production bundle orders after this file. */
+  :root .mobile-tabbar {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    /* Above drawers (60), below bottom sheets (70) and dialogs. */
+    z-index: calc(var(--studio-z-drawer) + 5);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    height: var(--mobile-tabbar-space);
+    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    border-top: 1px solid var(--studio-line);
+    background: color-mix(in srgb, var(--studio-surface) 92%, transparent);
+    backdrop-filter: blur(14px) saturate(1.4);
+    -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  }
+
+  .mobile-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.15rem;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--studio-faint);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  .mobile-tab.active {
+    color: var(--studio-ink);
+    font-weight: 600;
+  }
+
+  .mobile-tab:focus-visible {
+    outline: 2px solid var(--studio-brand);
+    outline-offset: -4px;
+    border-radius: var(--studio-radius-control);
+  }
+
+  .mobile-tab-icon {
+    position: relative;
+    display: grid;
+    place-items: center;
+  }
+
+  .mobile-tab-badge {
+    position: absolute;
+    top: -0.35rem;
+    left: calc(100% - 0.55rem);
+    min-width: 1.05rem;
+    height: 1.05rem;
+    padding: 0 0.3rem;
+    border-radius: 999px;
+    background: var(--studio-brand);
+    box-shadow: 0 0 0 2px var(--studio-surface);
+    color: var(--studio-on-brand);
+    font-size: 0.625rem;
+    font-weight: 600;
+    line-height: 1.05rem;
+    text-align: center;
+  }
+
+  /* ---------- room for the bar ---------- */
+
+  :root .workspace-shell.has-mobile-tabbar {
+    padding-bottom: var(--mobile-tabbar-space);
+  }
+
+  /* The drawers end above the bar so it stays reachable. */
+  :root .workspace-shell.has-mobile-tabbar .studio-agent-panel,
+  :root .workspace-shell.has-mobile-tabbar .asset-library-panel {
+    bottom: var(--mobile-tabbar-space);
+    padding-bottom: 0;
+  }
+
+  /* AI 导演 is a tab of its own on phones: full width. */
+  :root .workspace-shell.has-mobile-tabbar .studio-agent-panel {
+    width: 100%;
+    border-left: 0;
+    box-shadow: none;
+  }
+
+  :root .workspace-shell.has-mobile-tabbar .asset-library-backdrop,
+  :root .workspace-shell.has-mobile-tabbar .studio-agent-backdrop {
+    bottom: var(--mobile-tabbar-space);
+  }
+
+  /* The floating help button would sit on results and the submit row. */
+  :root .workspace-shell.has-mobile-tabbar .workspace-support-fab {
+    display: none;
+  }
+
+  /* The bottom bar replaces the header's AI 导演 toggle. */
+  .workspace-shell.has-mobile-tabbar .agent-header-button {
+    display: none;
+  }
+
+  /* The install banner is outside the shell, so the bar height is repeated here. */
+  body:has(.mobile-tabbar) .install-hint {
+    bottom: calc(3.6rem + env(safe-area-inset-bottom, 0px) + 0.6rem);
+  }
+
+  /* ---------- views ---------- */
+
+  .workspace-shell .single-workspace.mobile-view-tasks > .single-clip-stage,
+  .workspace-shell .single-workspace.mobile-view-tasks > .single-inspiration,
+  .workspace-shell .single-workspace.mobile-view-tasks > .single-result-panel,
+  .workspace-shell .single-workspace.mobile-view-tasks > .sample-videos,
+  .workspace-shell .single-workspace.mobile-view-create > .single-history-panel {
+    display: none;
+  }
+}
+
+/* ---------- 任务 tab ---------- */
+
+.mobile-tasks {
+  display: grid;
+  gap: 0.75rem;
+  padding-top: 1.1rem;
+}
+
+.mobile-tasks-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.35rem;
+}
+
+.mobile-tasks-heading h2 {
+  margin: 0;
+  color: var(--studio-ink);
+  font-size: var(--studio-text-lg);
+  font-weight: 600;
+}
+
+.mobile-tasks-heading span {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-sm);
+}
+
+.mobile-task-list {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mobile-task-card {
+  display: grid;
+  grid-template-columns: 3.75rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.8rem;
+  width: 100%;
+  padding: 0.7rem 0.6rem 0.7rem 0.7rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-card);
+  background: var(--studio-surface);
+  color: var(--studio-text);
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mobile-task-card:active {
+  background: var(--studio-n50);
+}
+
+.mobile-task-card.is-live {
+  border-color: var(--studio-brand-line);
+}
+
+.mobile-task-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 3.75rem;
+  height: 3.75rem;
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface-soft);
+  color: var(--studio-faint);
+}
+
+.mobile-task-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mobile-task-cover-spinner {
+  position: absolute;
+  right: 0.25rem;
+  bottom: 0.25rem;
+  color: var(--studio-brand);
+}
+
+.mobile-task-body {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.mobile-task-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--studio-ink);
+  font-size: var(--studio-text-md);
+  font-weight: 600;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.mobile-task-meta {
+  overflow: hidden;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-task-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 0.15rem;
+}
+
+.mobile-task-progress strong {
+  min-width: 2.4rem;
+  color: var(--studio-brand-ink);
+  font-size: var(--studio-text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.mobile-task-state {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-xs);
+}
+
+.mobile-task-state > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-task-state em {
+  flex: none;
+  margin-left: auto;
+  color: var(--studio-faint);
+  font-style: normal;
+}
+
+.mobile-task-card.is-completed .mobile-task-state svg {
+  color: var(--studio-success);
+}
+
+.mobile-task-state.is-danger {
+  color: var(--studio-danger-ink);
+}
+
+.mobile-task-chevron {
+  color: var(--studio-n400);
+}
+
+.mobile-tasks-empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.5rem;
+  padding: 1.6rem 1rem;
+  border: 1px dashed var(--studio-line-hover);
+  border-radius: var(--studio-radius-card);
+  color: var(--studio-faint);
+  text-align: center;
+}
+
+.mobile-tasks-empty p {
+  margin: 0;
+  font-size: var(--studio-text-md);
+}
+
+.mobile-tasks-empty button {
+  min-height: 2.5rem;
+  margin-top: 0.25rem;
+  padding: 0 1.2rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--studio-accent);
+  color: var(--studio-on-ink);
+  font-size: var(--studio-text-md);
+  font-weight: 600;
+}
+
+/* The history list sits under the task list on the 任务 tab. */
+.mobile-tasks + .single-history-panel {
+  margin-top: 1.25rem;
+}
+
+/* After a long download the share sheet needs a fresh tap. */
+.workspace-shell .single-share-ready {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding: 0.6rem 0.6rem 0.6rem 0.85rem;
+  border: 1px solid var(--studio-brand-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-brand-soft);
+  color: var(--studio-brand-ink);
+  font-size: var(--studio-text-sm);
+}
+
+.workspace-shell .single-share-ready button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.5rem;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--studio-brand);
+  color: var(--studio-on-brand);
+  font-size: var(--studio-text-sm);
+  font-weight: 600;
+}

@@ -8,13 +8,14 @@ through their owning modules at call time.
 import logging
 import os
 import secrets
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 try:
-    from .. import agent_service, app_config
+    from .. import agent_service, app_config, media_thumbs
     from ..agent_service import jimeng_account_pool
     from ..app_config import (
         ALLOW_DEGRADED_GENERATION_READINESS,
@@ -22,14 +23,14 @@ try:
         OUTPUT_URL_TTL_SECONDS,
         get_state_store,
     )
-    from ..auth import normalize_output_relative_path
+    from ..auth import THUMB_SIGNATURE_PREFIX, normalize_output_relative_path
     from ..deps import require_admin
     from ..jimeng_cli import cli_public_status
     from ..schemas import UserRecord
     from ..security_utils import verify_download_signature
     from ..settings_service import load_agent_settings
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, app_config
+    import agent_service, app_config, media_thumbs
     from agent_service import jimeng_account_pool
     from app_config import (
         ALLOW_DEGRADED_GENERATION_READINESS,
@@ -37,7 +38,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         OUTPUT_URL_TTL_SECONDS,
         get_state_store,
     )
-    from auth import normalize_output_relative_path
+    from auth import THUMB_SIGNATURE_PREFIX, normalize_output_relative_path
     from deps import require_admin
     from jimeng_cli import cli_public_status
     from schemas import UserRecord
@@ -149,6 +150,37 @@ def download_output(file_path: str, expires: int, signature: str, download: bool
         content_disposition_type="attachment",
         headers={"Cache-Control": f"private, max-age={min(OUTPUT_URL_TTL_SECONDS, 3600)}"},
     )
+
+@router.get("/thumbs/{file_path:path}", response_class=FileResponse)
+def download_output_thumbnail(file_path: str, expires: int, signature: str):
+    """Small JPEG cover of an output file for history cards (see media_thumbs)."""
+    try:
+        relative_path = normalize_output_relative_path(file_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Output file not found") from exc
+    if not verify_download_signature(THUMB_SIGNATURE_PREFIX + relative_path, expires, signature, AUTH_SECRET):
+        raise HTTPException(status_code=403, detail="Output link is invalid or expired")
+
+    output_root = app_config.OUTPUTS_DIR.resolve()
+    source = (output_root / relative_path).resolve()
+    try:
+        source.relative_to(output_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Output file not found") from exc
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="Output file not found")
+    thumbnail = media_thumbs.ensure_thumbnail(source, relative_path)
+    if thumbnail is None:
+        # The card falls back to the original file.
+        raise HTTPException(status_code=404, detail="Cover image is not available")
+    # The URL stays the same until it expires, so the cover never changes under it.
+    max_age = max(0, int(expires) - int(time.time()))
+    return FileResponse(
+        thumbnail,
+        media_type="image/jpeg",
+        headers={"Cache-Control": f"private, max-age={max_age}, immutable"},
+    )
+
 
 @router.get("/provider-media/{file_path:path}", response_class=FileResponse)
 def download_provider_media(file_path: str, expires: int, signature: str):

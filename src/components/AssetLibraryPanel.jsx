@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -20,6 +20,7 @@ import {
 import { apiRequest } from '../utils/api';
 import { forgetAsset, rememberAssetBlob } from '../utils/assetBlobs';
 import useAssetThumb from '../hooks/useAssetThumb';
+import ImagePreviewDialog from './ImagePreviewDialog';
 import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
 import {
@@ -217,51 +218,17 @@ function AssetImagePreview({ asset, token, onClose }) {
   // Card thumbnails are reduced; the modal explicitly requests original bytes.
   const { ref, url, failed } = useAssetThumb(asset.id, token, asset.previewUrl, true);
   const [imageFailed, setImageFailed] = useState(false);
-  const titleId = useId();
 
-  useEffect(() => {
-    const dialog = ref.current;
-    const previousFocus = document.activeElement;
-    const previousOverflow = document.body.style.overflow;
-    dialog.showModal();
-    document.body.style.overflow = 'hidden';
-    return () => {
-      dialog.close();
-      document.body.style.overflow = previousOverflow;
-      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
-    };
-  }, [ref]);
-
-  return createPortal(
-    <dialog
-      ref={ref}
-      className="asset-image-preview"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <header className="asset-image-preview-header">
-        <h2 id={titleId} title={asset.name}>{asset.name}</h2>
-        <button type="button" onClick={onClose} aria-label="关闭图片预览" title="关闭（Esc）" autoFocus>
-          <X size={20} />
-        </button>
-      </header>
-      <div className="asset-image-preview-stage">
-        {failed || imageFailed ? (
-          <p role="alert"><AlertTriangle size={20} />图片加载失败，请关闭后重试。</p>
-        ) : url ? (
-          <img src={url} alt={asset.name} onError={() => setImageFailed(true)} />
-        ) : (
-          <p role="status"><Loader2 className="spin" size={20} />正在加载原图…</p>
-        )}
-      </div>
-    </dialog>,
-    document.body,
+  return (
+    <ImagePreviewDialog title={asset.name} onClose={onClose} stageRef={ref}>
+      {failed || imageFailed ? (
+        <p role="alert"><AlertTriangle size={20} />图片加载失败，请关闭后重试。</p>
+      ) : url ? (
+        <img src={url} alt={asset.name} onError={() => setImageFailed(true)} />
+      ) : (
+        <p role="status"><Loader2 className="spin" size={20} />正在加载原图…</p>
+      )}
+    </ImagePreviewDialog>
   );
 }
 

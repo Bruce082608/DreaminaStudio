@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -22,6 +22,11 @@ import { formatUserError } from '../utils/userErrors';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
 import NotificationCenter from './NotificationCenter';
+import ThemeToggle from './ThemeToggle';
+import { PageMobileTabBar } from './MobileTabBar';
+import useMediaQuery from '../hooks/useMediaQuery';
+import { PHONE_QUERY } from '../utils/mobileNav';
+import { PROFILE_ROUTE, goTo } from '../config/routes';
 import '../styles/workspace.css';
 import '../styles/credits.css';
 
@@ -41,13 +46,22 @@ const requestStatus = {
 
 const QQ_TECH_GROUP = '466685111';
 const RECHARGE_CLOSED_MESSAGE = '充值功能暂时关闭，请稍后再试或联系客服。';
+const configuredTrialGate = import.meta.env.VITE_LDXP_FIRST_TRIAL_GATE_URL || '';
+const firstTrialGateUrl = /^https:\/\/wzyp\.cn\/plugin\/KlGoods\/shop\/go\?k=[A-Za-z0-9]+$/.test(configuredTrialGate)
+  ? configuredTrialGate : '';
 
 export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout }) {
+  const isPhone = useMediaQuery(PHONE_QUERY);
   const [billing, setBilling] = useState(null);
   const [requests, setRequests] = useState([]);
   const [siteControl, setSiteControl] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [rechargingPackageId, setRechargingPackageId] = useState('');
+  const [redeemCode, setRedeemCode] = useState('');
+  const [redeeming, setRedeeming] = useState(false);
+  const [trialCheckout, setTrialCheckout] = useState(null);
+  const [loadingTrial, setLoadingTrial] = useState(false);
+  const trialCheckoutRef = useRef(null);
   const [selectedPackage, setSelectedPackage] = useState(null);
   const [openingPackageId, setOpeningPackageId] = useState('');
   const [paymentSubmitted, setPaymentSubmitted] = useState(false);
@@ -56,6 +70,8 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
   const [contactError, setContactError] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [ledgerScrollable, setLedgerScrollable] = useState(false);
+  const ledgerScrollRef = useRef(null);
 
   const pendingPackageIds = useMemo(
     () => new Set(requests.filter((item) => item.status === 'pending').map((item) => item.packageId)),
@@ -63,6 +79,11 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
   );
   const rechargeEnabled = siteControl?.rechargeEnabled !== false;
   const rechargeMessage = siteControl?.rechargeMessage || RECHARGE_CLOSED_MESSAGE;
+  const redeemRechargeEnabled = billing?.redeemRechargeEnabled === true;
+
+  useEffect(() => {
+    if (trialCheckout) trialCheckoutRef.current?.focus();
+  }, [trialCheckout]);
 
   useEffect(() => {
     let isMounted = true;
@@ -90,6 +111,18 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
       isMounted = false;
     };
   }, [auth?.token]);
+
+  useEffect(() => {
+    const viewport = ledgerScrollRef.current;
+    if (!viewport || typeof ResizeObserver === 'undefined') return undefined;
+
+    const observer = new ResizeObserver(() => {
+      setLedgerScrollable(viewport.scrollHeight > viewport.clientHeight);
+    });
+    observer.observe(viewport);
+    observer.observe(viewport.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!selectedPackage && !contactOpen) return undefined;
@@ -215,8 +248,51 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
     }
   }
 
+  async function handleRedeem(event) {
+    event.preventDefault();
+    const code = redeemCode.trim();
+    if (!code || redeeming) return;
+    setRedeeming(true);
+    setMessage('');
+    setError('');
+    try {
+      const result = await apiRequest('/billing/redeem', {
+        method: 'POST',
+        authToken: auth?.token,
+        body: JSON.stringify({ code }),
+        requestPolicy: { requestLabel: '兑换积分', timeoutMs: 15000 },
+      });
+      setBilling(result.billing);
+      setRedeemCode('');
+      if (!result.billing.firstTrialCheckoutAvailable) setTrialCheckout(null);
+      const credits = formatNumber(result.transaction.amount);
+      setMessage(result.alreadyRedeemed ? `此码已为当前账号兑换 ${credits} 积分。` : `已兑换 ${credits} 积分。`);
+    } catch (cause) {
+      setError(cause.message);
+    } finally {
+      setRedeeming(false);
+    }
+  }
+
+  async function openTrialCheckout() {
+    if (loadingTrial) return;
+    setLoadingTrial(true);
+    setMessage('');
+    setError('');
+    try {
+      setTrialCheckout(await apiRequest('/billing/first-trial/checkout', {
+        method: 'POST', authToken: auth?.token,
+        requestPolicy: { requestLabel: '查看旧首充名额', timeoutMs: 15000 },
+      }));
+    } catch (cause) {
+      setError(cause.message);
+    } finally {
+      setLoadingTrial(false);
+    }
+  }
+
   return (
-    <div className="workspace-shell credits-shell">
+    <div className={`workspace-shell credits-shell ${isPhone ? 'has-mobile-tabbar' : ''}`}>
       <header className="app-header">
         <button className="brand-mark workspace-brand credits-brand" type="button" onClick={onShowCreate}>
           <img className="brand-logo-image" src="/dreamina-logo-192.png" alt="" />
@@ -226,6 +302,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
           </span>
         </button>
         <div className="header-actions">
+          <ThemeToggle />
           <NotificationCenter
             auth={auth}
             onNotification={(notification) => {
@@ -239,12 +316,12 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
             <span>剩余积分</span>
             <strong>{formatNumber(billing?.balance ?? auth?.user?.creditBalance ?? 0, '0')}</strong>
           </button>
-          <button className="icon-text-button" type="button" onClick={onShowCreate}>
+          <button className="icon-text-button workspace-back-button" type="button" onClick={onShowCreate}>
             <ArrowLeft size={16} />
             返回创作台
           </button>
           {isAdminRole(auth?.user?.role) ? (
-            <button className="icon-text-button" type="button" onClick={onShowAdmin}>
+            <button className="icon-text-button workspace-admin-button" type="button" onClick={onShowAdmin}>
               <Shield size={16} />
               管理后台
             </button>
@@ -263,7 +340,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
               积分中心
             </span>
             <h1>管理创作预算与充值记录</h1>
-            <p>积分用于视频生成任务。充值申请由管理员核对后入账，每一笔变化都会记录在流水中。</p>
+            <p>本站的积分与即梦官网的积分为1:1等量消耗，无需在即梦充值昂贵的高级会员也能在这里享受到廉价积分。</p>
           </div>
           <div className="credits-balance-display">
             <span>可用积分</span>
@@ -302,10 +379,62 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
           <div className="credits-message maintenance" role="status">
             <AlertTriangle size={16} />
             <div>
-              <strong>充值功能暂时关闭</strong>
+              <strong>{redeemRechargeEnabled ? '暂停售卖新的兑换码' : '充值功能暂时关闭'}</strong>
               <span>{rechargeMessage}</span>
             </div>
           </div>
+        ) : null}
+
+        {redeemRechargeEnabled ? (
+          <section className="credits-section credits-redeem" aria-labelledby="credit-redeem-title">
+            <div className="credits-section-heading compact">
+              <div>
+                <h2 id="credit-redeem-title">兑换积分</h2>
+                <span>粘贴链动小铺订单中的兑换码，积分即时到账。</span>
+              </div>
+            </div>
+            <form className="credits-redeem-form" onSubmit={handleRedeem}>
+              <input
+                aria-label="积分兑换码"
+                autoComplete="off"
+                disabled={redeeming}
+                maxLength={80}
+                onChange={(event) => setRedeemCode(event.target.value)}
+                placeholder="粘贴兑换码"
+                required
+                spellCheck={false}
+                value={redeemCode}
+              />
+              <button className="primary-button" type="submit" disabled={redeeming || !redeemCode.trim()}>
+                {redeeming ? <Loader2 className="spin" size={16} /> : <Check size={16} />}
+                {redeeming ? '兑换中' : '立即兑换'}
+              </button>
+            </form>
+          </section>
+        ) : null}
+
+        {redeemRechargeEnabled && billing?.firstTrialCheckoutAvailable && !trialCheckout ? (
+          <button className="ghost-button" type="button" onClick={openTrialCheckout} disabled={loadingTrial}>
+            {loadingTrial ? '正在查询' : '查看已领取的首充名额'}
+          </button>
+        ) : null}
+
+        {trialCheckout ? (
+          <section className="credits-section credits-redeem" aria-labelledby="first-trial-checkout-title" ref={trialCheckoutRef} tabIndex={-1}>
+            <div className="credits-section-heading compact">
+              <div>
+                <h2 id="first-trial-checkout-title">你的首充名额</h2>
+                <span>{formatCny(trialCheckout.priceFen / 100)}购买 {formatNumber(trialCheckout.credits)} 积分，付款后用当前账号兑换。</span>
+              </div>
+              <button className="ghost-button" type="button" onClick={() => setTrialCheckout(null)}>关闭</button>
+            </div>
+            <p>{firstTrialGateUrl ? '复制购买口令，打开链动小铺的口令页粘贴，即可进入专属商品。'
+              : '复制购买口令，在链动小铺的店铺首页点击「口令」并粘贴，即可进入专属商品。'}</p>
+            <div className="credits-redeem-form">
+              <input aria-label="首充购买口令" readOnly value={trialCheckout.purchasePass} onFocus={(event) => event.target.select()} />
+              <a className="primary-button" href={firstTrialGateUrl || trialCheckout.productUrl} target="_blank" rel="noopener noreferrer">打开链动小铺</a>
+            </div>
+          </section>
         ) : null}
 
         <section className="credits-section" aria-labelledby="credit-packages-title">
@@ -314,29 +443,48 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
               <span>充值套餐</span>
               <h2 id="credit-packages-title">选择本次需要的积分</h2>
             </div>
-            <small>{rechargeEnabled ? '提交后进入管理员审核，审核通过即到账' : '当前暂停接收新的充值申请'}</small>
+            <small>{redeemRechargeEnabled
+              ? '在链动小铺购买兑换码，再回到本页兑换。'
+              : rechargeEnabled ? '提交后进入管理员审核，审核通过即到账' : '当前暂停接收新的充值申请'}</small>
           </div>
           <div className="credit-package-grid">
-            {(billing?.packages || []).map((packageItem) => {
-              const firstUsed = packageItem.firstPurchaseOnly && !billing?.firstRechargeAvailable;
+            {(billing?.packages || []).filter((item) => !item.firstPurchaseOnly).map((packageItem) => {
               const pending = pendingPackageIds.has(packageItem.id);
-              const disabled = !rechargeEnabled || Boolean(openingPackageId || rechargingPackageId) || firstUsed || pending;
+              const disabled = !rechargeEnabled || Boolean(openingPackageId || rechargingPackageId) || pending;
+              const purchaseUrl = billing?.rechargeProductUrls?.[packageItem.id];
               return (
-                <article className={packageItem.firstPurchaseOnly ? 'featured' : ''} key={packageItem.id}>
+                <article key={packageItem.id}>
                   <div>
                     <span>{packageItem.label}</span>
-                    {packageItem.badge ? <em>{firstUsed ? '已使用' : packageItem.badge}</em> : null}
+                    {packageItem.badge ? <em>{packageItem.badge}</em> : null}
                   </div>
                   <strong>{formatNumber(packageItem.credits)}<small>积分</small></strong>
                   <p>
-                    {packageItem.originalPriceCny ? <del>{formatCny(packageItem.originalPriceCny)}</del> : null}
-                    <b>{formatCny(packageItem.priceCny)}</b>
+                    <span className="credit-package-prices">
+                      {packageItem.originalPriceCny ? <del>{formatCny(packageItem.originalPriceCny)}</del> : null}
+                      <b>{formatCny(packageItem.priceCny)}</b>
+                    </span>
+                    {packageItem.priceCny > 0 ? (
+                      <small className="credit-package-unit-price">
+                        1元={formatNumber(Math.round(packageItem.credits / packageItem.priceCny))}积分
+                      </small>
+                    ) : null}
                   </p>
-                  <button type="button" onClick={() => openPayment(packageItem)} disabled={disabled}>
-                    {openingPackageId === packageItem.id || rechargingPackageId === packageItem.id
-                      ? <Loader2 className="spin" size={16} /> : <CreditCard size={16} />}
-                    {!rechargeEnabled ? '充值暂时关闭' : pending ? '申请审核中' : firstUsed ? '首充权益已使用' : '立即充值'}
-                  </button>
+                  {redeemRechargeEnabled ? (
+                    rechargeEnabled && purchaseUrl ? (
+                      <a href={purchaseUrl} target="_blank" rel="noopener noreferrer">
+                        <CreditCard size={16} /> 去购买
+                      </a>
+                    ) : (
+                      <button type="button" disabled>暂未开放购买</button>
+                    )
+                  ) : (
+                    <button type="button" onClick={() => openPayment(packageItem)} disabled={disabled}>
+                      {openingPackageId === packageItem.id || rechargingPackageId === packageItem.id
+                        ? <Loader2 className="spin" size={16} /> : <CreditCard size={16} />}
+                      {!rechargeEnabled ? '充值暂时关闭' : pending ? '申请审核中' : '立即充值'}
+                    </button>
+                  )}
                 </article>
               );
             })}
@@ -352,24 +500,33 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
               </div>
               <History size={19} />
             </div>
-            <div className="credit-ledger-list">
-              {(billing?.transactions || []).length === 0 ? (
-                <p className="credits-empty">暂无积分流水。</p>
-              ) : (
-                billing.transactions.map((transaction) => (
-                  <article key={transaction.id}>
-                    <div>
-                      <strong>{transactionLabels[transaction.type] || transaction.type}</strong>
-                      <span>{transaction.description}</span>
-                      <small>{formatDate(transaction.createdAt)}</small>
-                    </div>
-                    <div className={transaction.amount >= 0 ? 'positive' : 'negative'}>
-                      <strong>{transaction.amount >= 0 ? '+' : ''}{formatNumber(transaction.amount)}</strong>
-                      <small>余额 {formatNumber(transaction.balanceAfter)}</small>
-                    </div>
-                  </article>
-                ))
-              )}
+            <div
+              ref={ledgerScrollRef}
+              className="credit-ledger-scroll"
+              data-scrollable={ledgerScrollable}
+              role="group"
+              aria-labelledby="credit-transactions-title"
+              tabIndex={ledgerScrollable ? 0 : undefined}
+            >
+              <div className="credit-ledger-list">
+                {(billing?.transactions || []).length === 0 ? (
+                  <p className="credits-empty">暂无积分流水。</p>
+                ) : (
+                  billing.transactions.map((transaction) => (
+                    <article key={transaction.id}>
+                      <div>
+                        <strong>{transactionLabels[transaction.type] || transaction.type}</strong>
+                        <span>{transaction.description}</span>
+                        <small>{formatDate(transaction.createdAt)}</small>
+                      </div>
+                      <div className={transaction.amount >= 0 ? 'positive' : 'negative'}>
+                        <strong>{transaction.amount >= 0 ? '+' : ''}{formatNumber(transaction.amount)}</strong>
+                        <small>余额 {formatNumber(transaction.balanceAfter)}</small>
+                      </div>
+                    </article>
+                  ))
+                )}
+              </div>
             </div>
           </section>
 
@@ -404,7 +561,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
         </div>
       </main>
 
-      {selectedPackage ? createPortal(
+      {selectedPackage && !redeemRechargeEnabled ? createPortal(
         <div className="payment-modal-backdrop studio-layer">
           <section
             aria-hidden={contactOpen || undefined}
@@ -537,6 +694,9 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
           </section>
         </div>,
         document.body,
+      ) : null}
+      {isPhone ? (
+        <PageMobileTabBar onShowCreate={onShowCreate} onShowMe={() => goTo(PROFILE_ROUTE)} />
       ) : null}
     </div>
   );

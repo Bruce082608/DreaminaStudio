@@ -406,7 +406,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         plan = self.plan()
         approved = await studio_actions.approve(plan["actionId"], self.alice)
         self.assertTrue(approved["autoFollow"])
-        self.assertEqual(approved["maxAutoRetries"], 50)
+        self.assertEqual(approved["maxAutoRetries"], 30)
         first_run, second_run = (item["run"]["id"] for item in approved["shots"])
         original_request = approved["shots"][0]["draft"]
 

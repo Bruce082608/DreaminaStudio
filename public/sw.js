@@ -1,0 +1,106 @@
+/* Dreamina Studio service worker.
+ *
+ * Only the app shell is cached, so the installed app opens fast and shows
+ * the last loaded version when the network drops. API calls, the SSE
+ * streams, uploads and media are never touched: progress, credits and
+ * results always come live from the server.
+ *
+ * - Page loads: network first, falling back to the cached index.html.
+ * - /assets/*: hashed by Vite, so cache first and keep forever (trimmed).
+ * - Icons and the manifest: served from cache, refreshed in the background.
+ */
+const VERSION = 'v1';
+const SHELL_CACHE = `ds-shell-${VERSION}`;
+const ASSET_CACHE = `ds-assets-${VERSION}`;
+const MAX_ASSET_ENTRIES = 200;
+const SHELL_URLS = ['/index.html', '/manifest.webmanifest', '/dreamina-logo-192.png'];
+const STATIC_PATHS = new Set(['/manifest.webmanifest', '/dreamina-logo-192.png']);
+// Large media (login wallpaper video etc.) stays with the HTTP cache.
+const MEDIA_PATTERN = /\.(mp4|webm|mov|m4a|mp3)$/i;
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL_URLS))
+      .catch(() => undefined)
+      .then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keep = new Set([SHELL_CACHE, ASSET_CACHE]);
+    const names = await caches.keys();
+    await Promise.all(names.filter((name) => name.startsWith('ds-') && !keep.has(name)).map((name) => caches.delete(name)));
+    await self.clients.claim();
+  })());
+});
+
+function isCacheable(response) {
+  return response && response.status === 200 && response.type === 'basic';
+}
+
+async function trimAssets() {
+  const cache = await caches.open(ASSET_CACHE);
+  const keys = await cache.keys();
+  const excess = keys.length - MAX_ASSET_ENTRIES;
+  if (excess > 0) await Promise.all(keys.slice(0, excess).map((key) => cache.delete(key)));
+}
+
+async function handleNavigation(request) {
+  const cache = await caches.open(SHELL_CACHE);
+  try {
+    const response = await fetch(request, { cache: 'no-store' });
+    const isHtml = (response.headers.get('content-type') || '').includes('text/html');
+    if (isCacheable(response) && isHtml) cache.put('/index.html', response.clone());
+    return response;
+  } catch (error) {
+    const cached = await cache.match('/index.html');
+    if (cached) return cached;
+    throw error;
+  }
+}
+
+async function handleAsset(request) {
+  const cache = await caches.open(ASSET_CACHE);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (isCacheable(response)) {
+    await cache.put(request, response.clone());
+    trimAssets().catch(() => undefined);
+  }
+  return response;
+}
+
+async function handleStatic(request, event) {
+  const cache = await caches.open(SHELL_CACHE);
+  const cached = await cache.match(request, { ignoreSearch: true });
+  const refresh = fetch(request).then((response) => {
+    if (isCacheable(response)) cache.put(new URL(request.url).pathname, response.clone());
+    return response;
+  });
+  if (cached) {
+    event.waitUntil(refresh.catch(() => undefined));
+    return cached;
+  }
+  return refresh;
+}
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  // Video and audio seek with Range requests; let the browser handle them.
+  if (request.headers.has('range')) return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
+
+  if (request.mode === 'navigate') {
+    event.respondWith(handleNavigation(request));
+  } else if (url.pathname.startsWith('/assets/') && !MEDIA_PATTERN.test(url.pathname)) {
+    event.respondWith(handleAsset(request));
+  } else if (STATIC_PATHS.has(url.pathname) || url.pathname.startsWith('/icons/')) {
+    event.respondWith(handleStatic(request, event));
+  }
+});

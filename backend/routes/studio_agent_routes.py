@@ -16,14 +16,14 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 from pydantic_ai.ui.vercel_ai.response_types import DoneChunk, FinishChunk, StartChunk, TextDeltaChunk, TextEndChunk, TextStartChunk
 
 try:
-    from .. import app_config, studio_actions, studio_agent, studio_director, conversation_view
+    from .. import account_service, app_config, studio_actions, studio_agent, studio_director, conversation_view
     from ..app_config import get_state_store
     from ..runtime_state import uploaded_references
     from ..deps import get_current_user, require_admin
@@ -45,6 +45,7 @@ try:
         update_studio_agent_settings,
     )
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
+    import account_service
     import app_config
     import studio_actions
     import studio_agent
@@ -246,6 +247,8 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             raise HTTPException(status_code=404, detail="对话不存在")
     active_conversations.add(conversation_id)
     try:
+        stored_user = await run_blocking('director_account_settings', store.get_user, user_id=current_user.id)
+        director_defaults = account_service.load_settings(stored_user).directorDefaults.model_dump(exclude_defaults=True)
         history = await run_blocking('director_history_load', load_history, conversation)
         await run_blocking('director_compact', studio_agent.compact_history, history + adapter.messages)
         await run_blocking('director_reasoning_save', store.set_studio_conversation_reasoning,
@@ -271,7 +274,9 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         stream = adapter.run_stream(
             message_history=history,
             conversation_id=conversation_id,
-            deps=studio_agent.StudioAgentDeps(user=current_user, conversation_id=conversation_id),
+            deps=studio_agent.StudioAgentDeps(
+                user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
+            ),
             model=model,
             model_settings=studio_agent.conversation_model_settings(reasoning_effort),
             usage_limits=studio_agent.usage_limits_for(reasoning_effort),
@@ -336,18 +341,29 @@ def get_conversation(conversation_id: str, current_user: UserRecord = Depends(ge
                      limit: Optional[int] = Query(None,ge=1,le=100), before: Optional[int] = Query(None,ge=0),
                      version: Optional[float] = None) -> Dict[str, Any]:
     ensure_enabled()
-    if isinstance(limit,int):
-        return conversation_view.page(conversation_id,current_user.id,limit=limit,before=before,version=version)
-    conversation = get_owned_conversation(conversation_id, current_user)
-    ui_messages = VercelAIAdapter.dump_messages(load_history(conversation), sdk_version=SDK_VERSION)
-    return {
-        "id": conversation["id"],
-        "title": conversation["title"],
-        "updatedAt": conversation["updatedAt"],
-        "messages": _ui_messages_adapter.dump_python(ui_messages, mode="json", by_alias=True),
-        "reasoningEffort": conversation["reasoningEffort"],
-        "contextUsage": studio_agent.context_usage(conversation["messages"]),
-    }
+    if isinstance(limit, int):
+        view = conversation_view.page(conversation_id, current_user.id, limit=limit, before=before, version=version)
+    else:
+        conversation = get_owned_conversation(conversation_id, current_user)
+        ui_messages = VercelAIAdapter.dump_messages(load_history(conversation), sdk_version=SDK_VERSION)
+        view = {
+            "id": conversation["id"],
+            "title": conversation["title"],
+            "updatedAt": conversation["updatedAt"],
+            "messages": _ui_messages_adapter.dump_python(ui_messages, mode="json", by_alias=True),
+            "reasoningEffort": conversation["reasoningEffort"],
+            "contextUsage": studio_agent.context_usage(conversation["messages"]),
+        }
+    plans = get_state_store().list_studio_actions(
+        user_id=current_user.id, conversation_id=conversation_id,
+        kind=studio_actions.KIND_PLAN, newest_first=True, limit=1,
+    )
+    plan = plans[0] if plans else None
+    view["latestPlan"] = {
+        "actionId": plan["id"], "kind": plan["kind"], "title": plan["payload"].get("title", ""),
+        "status": plan["status"], "createdAt": plan["createdAt"], "updatedAt": plan["updatedAt"],
+    } if plan else None
+    return view
 
 
 @router.get("/history")
@@ -411,9 +427,10 @@ async def stop_conversation_retries(
 
 
 @router.delete("/conversations/{conversation_id}")
-def delete_conversation(conversation_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, bool]:
+async def delete_conversation(conversation_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, bool]:
     ensure_enabled()
     get_owned_conversation(conversation_id, current_user)
+    await studio_actions.stop_conversation_retries(conversation_id, current_user)
     get_state_store().delete_studio_conversation(conversation_id=conversation_id, user_id=current_user.id)
     return {"deleted": True}
 
@@ -441,7 +458,9 @@ def get_action(action_id: str, current_user: UserRecord = Depends(get_current_us
 
 
 class ActionApproval(BaseModel):
-    phase: Literal["references", "video"]
+    phase: Optional[Literal["references", "video"]] = None
+    expectedCredits: Optional[int] = Field(None, ge=0)
+    reviewRetries: Optional[int] = Field(None, ge=0, le=2)
 
 
 @router.post("/actions/{action_id}/approve")
@@ -452,7 +471,61 @@ async def approve_action(
 ) -> Dict[str, Any]:
     ensure_enabled()
     check_action_rate(current_user)
-    return await studio_actions.approve(action_id, current_user, phase=approval.phase if approval else None)
+    return await studio_actions.approve(
+        action_id, current_user,
+        phase=approval.phase if approval else None,
+        expected_credits=approval.expectedCredits if approval else None,
+        review_retries=approval.reviewRetries if approval else None,
+    )
+
+
+@router.post("/actions/{action_id}/shots/{index}/edit")
+async def edit_shot(
+    action_id: str, index: int, payload: studio_actions.ShotEdit,
+    current_user: UserRecord = Depends(get_current_user),
+) -> Dict[str, Any]:
+    ensure_enabled()
+    check_action_rate(current_user)
+    return await studio_actions.edit_plan_shot(action_id, index, current_user, payload)
+
+
+class TakeRequest(BaseModel):
+    kind: Literal["video", "frame"]
+    expectedCredits: int = Field(ge=0)
+    nonce: str = Field(pattern=r"^[a-zA-Z0-9-]{8,48}$")
+
+
+@router.get("/actions/{action_id}/shots/{index}/takes/quote")
+def quote_take(
+    action_id: str, index: int, kind: Literal["video", "frame"],
+    current_user: UserRecord = Depends(get_current_user),
+) -> Dict[str, Any]:
+    ensure_enabled()
+    return studio_actions.quote_take(action_id, index, kind, current_user)
+
+
+@router.post("/actions/{action_id}/shots/{index}/takes")
+async def generate_take(
+    action_id: str, index: int, payload: TakeRequest, current_user: UserRecord = Depends(get_current_user),
+) -> Dict[str, Any]:
+    ensure_enabled()
+    check_action_rate(current_user)
+    return await studio_actions.generate_take(
+        action_id, index, payload.kind, payload.expectedCredits, payload.nonce, current_user,
+    )
+
+
+class TakeSelection(BaseModel):
+    runId: str = Field(min_length=1, max_length=100)
+
+
+@router.post("/actions/{action_id}/shots/{index}/takes/select")
+async def select_take(
+    action_id: str, index: int, payload: TakeSelection, current_user: UserRecord = Depends(get_current_user),
+) -> Dict[str, Any]:
+    ensure_enabled()
+    check_action_rate(current_user)
+    return await studio_actions.select_take(action_id, index, payload.runId, current_user)
 
 
 class AutopilotUpdate(BaseModel):

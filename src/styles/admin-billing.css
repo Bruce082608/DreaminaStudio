@@ -32,6 +32,20 @@
   align-self: center;
 }
 
+.admin-shell .admin-code-form {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+}
+
+.admin-code-form > small {
+  grid-column: 1 / -1;
+}
+
+.admin-recharge-list .admin-code-batch {
+  flex-wrap: wrap;
+  row-gap: 0.45rem;
+}
+
 @media (max-width: 720px) {
   .admin-shell .admin-recharge-price-form {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -39,6 +53,10 @@
 
   .admin-recharge-price-form > strong {
     grid-column: 1 / -1;
+  }
+
+  .admin-shell .admin-code-form {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -82,7 +100,7 @@
   white-space: nowrap;
 }
 
-.admin-pricing-config input {
+.admin-pricing-config :is(input, select) {
   width: 100%;
   min-height: 2.3rem;
   padding: 0 0.55rem;
@@ -93,7 +111,7 @@
   font-size: 0.8rem;
 }
 
-.admin-pricing-config input:focus {
+.admin-pricing-config :is(input, select):focus {
   border-color: #8f8f89;
   outline: 3px solid rgba(40, 40, 36, 0.07);
 }
