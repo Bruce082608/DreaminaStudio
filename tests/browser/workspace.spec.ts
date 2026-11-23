@@ -785,9 +785,9 @@ test('expired media preview refreshes its signed link without losing the card',a
   await page.route('**/expired.png',route=>route.fulfill({status:403,body:'expired'}));
   await page.route('**/fresh.png',route=>route.fulfill({contentType:'image/png',body:png}));
   await page.goto('/#/create');
-  const image=page.locator('.single-history-preview img');
-  await image.scrollIntoViewIfNeeded();
-  await expect(image).toHaveAttribute('src','/fresh.png');
+  const card=page.getByRole('button',{name:/^打开「未归档」/});
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.locator('img')).toHaveAttribute('src','/fresh.png');
   expect(state.requests.filter(path=>path==='/agent/runs/media')).toHaveLength(1);
   expect(state.errors).toEqual([]);
 });
