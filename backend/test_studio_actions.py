@@ -500,6 +500,75 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertEqual(self.scheduler.tasks, [])
         self.assertEqual(self.balance(self.alice), 500)
 
+    def test_chat_frame_mode_enforces_shot_type_and_queues_frames_in_order(self):
+        headers = self.auth(self.alice)
+        settings = self.client.patch("/auth/me/settings", headers=headers, json={"directorDefaults": {
+            "taskType": "text2video", "model": "local_wan2.2", "ratio": "9:16",
+        }})
+        self.assertEqual(settings.status_code, 200, settings.text)
+        first_frame = self.add_reference("ref-first-frame", self.alice)
+        args = {"title": "咖啡广告", "summary": ""}
+        frame_shot = shot(
+            task_type="frames2video", model="seedance2.0_vip", ratio="",
+            image_ids=[first_frame.id, "asset:closing"],
+        ).model_dump()
+        scripted = ScriptedModel([
+            ("propose_production_plan", {**args, "shots": [shot().model_dump()]}),
+            ("propose_production_plan", {**args, "shots": [{**frame_shot, "image_ids": [first_frame.id]}]}),
+            ("propose_production_plan", {**args, "shots": [frame_shot], "reference_images": [
+                {"key": "closing", "title": "咖啡杯尾帧", "prompt": "窗边桌上的一杯咖啡"},
+            ]}),
+            "请先确认生成尾帧。",
+        ])
+        conversation_id = "conv-first-last"
+        message = {**user_message("拍一支咖啡广告，附图作为首帧。"), "metadata": {"referenceIds": [first_frame.id]}}
+        response = self.post_chat(self.alice, {**chat_body(conversation_id, [message]), "videoMode": "frames2video"}, scripted)
+        self.assertEqual(response.status_code, 200, response.text)
+        wrong_type, missing_frame, plan = [event["output"] for event in stream_events(response.text)
+                                          if event["type"] == "tool-output-available"]
+        self.assertIn("当前对话已选择首尾帧", wrong_type["shotErrors"][0]["error"])
+        self.assertIn("首帧与尾帧两张图片", missing_frame["shotErrors"][0]["error"])
+        self.assertEqual(plan["phase"], "references")
+        self.assertEqual(plan["shots"][0]["ratio"], "9:16")
+        video_shot = plan["videoShots"][0]
+        tail_id = video_shot["references"][1]["id"]
+        self.assertEqual([(item["id"], item["pending"]) for item in video_shot["references"]],
+                         [(first_frame.id, False), (tail_id, True)])
+        self.assertEqual(self.scheduler.tasks, [])
+        self.assertEqual(self.balance(self.alice), 500)
+
+        conversation_url = f"/studio-agent/conversations/{conversation_id}"
+        self.assertEqual(self.client.get(conversation_url + "?limit=50", headers=headers).json()["videoMode"], "frames2video")
+        for options, expected in [({}, "frames2video"), ({"videoMode": "preset"}, "preset")]:
+            reply = ScriptedModel([("get_studio_options", {}), "已读取选项。"])
+            response = self.post_chat(self.alice, {**chat_body(conversation_id, [user_message("查看选项")]), **options}, reply)
+            self.assertEqual(response.status_code, 200, response.text)
+            output = next(event["output"] for event in stream_events(response.text) if event["type"] == "tool-output-available")
+            self.assertEqual(output["videoMode"], expected)
+        self.assertEqual(self.client.get(conversation_url, headers=headers).json()["videoMode"], "preset")
+
+        path = f"/studio-agent/actions/{plan['actionId']}"
+        response = self.client.post(path + "/approve", headers=headers, json={"phase": "references"})
+        self.assertEqual(response.status_code, 200, response.text)
+        image_run_id = response.json()["shots"][0]["run"]["id"]
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        image_path = app_config.OUTPUTS_DIR / image_run_id / "closing.png"
+        image_path.parent.mkdir(parents=True)
+        image_path.write_bytes(base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKhQAAAAASUVORK5CYII="
+        ))
+        main.agent_runs[image_run_id].finalVideoUrl = agent_service.local_path_to_output_url(image_path)
+        self.finish_run(image_run_id)
+        asyncio.run(studio_actions.dispatch_running_plans())
+        ready = self.client.get(path, headers=headers).json()
+        self.assertEqual((ready["phase"], ready["status"]), ("video", "pending"))
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        response = self.client.post(path + "/approve", headers=headers, json={"phase": "video"})
+        self.assertEqual(response.status_code, 200, response.text)
+        run = main.agent_runs[response.json()["shots"][0]["run"]["id"]]
+        self.assertEqual((run.taskType, run.imageIds), ("frames2video", [first_frame.id, tail_id]))
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
     def test_exact_user_duration_can_replace_the_preset_or_constrain_the_total(self):
         response = self.client.patch("/auth/me/settings", headers=self.auth(self.alice),
                                      json={"directorDefaults": {"duration": 15}})

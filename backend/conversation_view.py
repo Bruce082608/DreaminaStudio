@@ -64,5 +64,5 @@ def page(conversation_id, user_id, *, limit=50, before=None, version=None):
         messages=[json.loads(row['payload']) for row in connection.execute('''SELECT payload FROM studio_conversation_ui_messages
             WHERE conversation_id=? AND sequence>=? AND sequence<? ORDER BY sequence''', (conversation_id,start,end))]
     return {'id':metadata['id'],'title':metadata['title'],'updatedAt':metadata['updatedAt'],
-            'reasoningEffort':metadata['reasoningEffort'],'contextUsage':usage,'messages':messages,
+            'reasoningEffort':metadata['reasoningEffort'],'videoMode':metadata['videoMode'],'contextUsage':usage,'messages':messages,
             'totalMessages':total,'before':start if start else None,'version':metadata['updatedAt']}

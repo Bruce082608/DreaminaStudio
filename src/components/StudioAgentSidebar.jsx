@@ -683,6 +683,7 @@ function ChatPane({
   splitPlan,
   initialUpdatedAt,
   initialReasoningEffort,
+  initialVideoMode = 'preset',
   initialContextUsage,
   initialBefore,
   initialVersion,
@@ -716,6 +717,11 @@ function ChatPane({
   const attachmentSelection = useRef(0);
   useEffect(() => () => { attachmentSelection.current += 1; }, []);
   const [reasoningEffort, setReasoningEffort] = useState(() => normalizeReasoning(restoredDraft?.reasoningEffort ?? initialReasoningEffort));
+  const [savedVideoMode, setSavedVideoMode] = useState(initialVideoMode);
+  const [draftVideoMode, setDraftVideoMode] = useState(() =>
+    restoredDraft?.videoMode === initialVideoMode ? null : restoredDraft?.videoMode ?? null
+  );
+  const videoMode = draftVideoMode ?? savedVideoMode;
   const [attachments, setAttachments] = useState(() => (
     restoredDraft?.attachments || libraryAttachments(initialInspiration?.assets, []).accepted
   ));
@@ -728,9 +734,9 @@ function ChatPane({
     const ready = attachments.filter((item) => item.status === 'ready' && item.id).map((item) => ({
       localId: item.localId, id: item.id, name: item.name, mediaType: item.mediaType, status: 'ready',
     }));
-    writeStored(draftKey, input || inspiration || ready.length
-      ? JSON.stringify({ input, inspiration, attachments: ready, reasoningEffort }) : null);
-  }, [draftKey, input, inspiration, attachments, reasoningEffort]);
+    writeStored(draftKey, input || inspiration || ready.length || draftVideoMode
+      ? JSON.stringify({ input, inspiration, attachments: ready, reasoningEffort, videoMode: draftVideoMode }) : null);
+  }, [draftKey, input, inspiration, attachments, reasoningEffort, draftVideoMode]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
@@ -750,7 +756,10 @@ function ChatPane({
     headers: { Authorization: `Bearer ${token}` },
     // The server keeps the history; sending only the newest message keeps requests small.
     prepareSendMessagesRequest: ({ id, messages, trigger, messageId, body }) => ({
-      body: { id, trigger, messageId, messages: messages.slice(-1), reasoningEffort: normalizeReasoning(body?.reasoningEffort) },
+      body: {
+        id, trigger, messageId, messages: messages.slice(-1),
+        reasoningEffort: normalizeReasoning(body?.reasoningEffort), videoMode: body?.videoMode,
+      },
     }),
   }), [token]);
 
@@ -811,6 +820,10 @@ function ChatPane({
       const latest = await apiRequest(`${path}/activity`, { authToken: token, signal: controller.signal });
       if (controller.signal.aborted) return;
       setActivity(latest);
+      if (latest.videoMode) {
+        setSavedVideoMode(latest.videoMode);
+        setDraftVideoMode((current) => current === latest.videoMode ? null : current);
+      }
       if (!latest.exists || latest.updatedAt === serverStampRef.current) return;
       if (adopt) {
         serverStampRef.current = latest.updatedAt;
@@ -1069,9 +1082,9 @@ function ChatPane({
           // Only for showing thumbnails until the conversation is reloaded from the server.
           references: readyAttachments.map((item) => ({ id: item.id, name: item.name, mediaType: item.mediaType })),
         },
-      }, { body: { reasoningEffort } });
+      }, { body: { reasoningEffort, videoMode } });
     } else {
-      sendMessage({ text: trimmed }, { body: { reasoningEffort } });
+      sendMessage({ text: trimmed }, { body: { reasoningEffort, videoMode } });
     }
     setAttachError('');
     return true;
@@ -1237,7 +1250,9 @@ function ChatPane({
           ref={textareaRef}
           style={composerHeight ? { height: composerHeight, maxHeight: 'none' } : undefined}
           aria-label="给 AI 导演发消息"
-          placeholder={composerQuestion ? '也可以直接写下你的答案…' : '描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片'}
+          placeholder={composerQuestion ? '也可以直接写下你的答案…' : videoMode === 'frames2video'
+            ? '描述你想做的视频。可附上首尾帧，缺少的画面由导演准备。'
+            : '描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片'}
           rows={composerQuestion ? 2 : 3}
           value={input}
           onChange={(event) => setInput(event.target.value)}
@@ -1267,7 +1282,19 @@ function ChatPane({
           >
             <Paperclip size={15} />
           </button>
-          <label className="agent-thinking-select">
+          <label className="agent-composer-select">
+            <Clapperboard size={13} aria-hidden="true" />
+            <select
+              aria-label="分镜生成方式"
+              value={videoMode}
+              disabled={busy || directorWorking}
+              onChange={(event) => setDraftVideoMode(event.target.value === savedVideoMode ? null : event.target.value)}
+            >
+              <option value="preset">默认方式</option>
+              <option value="frames2video">首尾帧</option>
+            </select>
+          </label>
+          <label className="agent-composer-select">
             <Brain size={13} aria-hidden="true" />
             <span className="agent-thinking-label">思考</span>
             <select
@@ -1414,7 +1441,8 @@ export default function StudioAgentSidebar({
     if (data.id !== id) throw new Error("找不到这个对话");
     writeStored(storageKey, id);
     setConversation({ id: data.id, messages: data.messages || [], latestPlan: data.latestPlan, updatedAt: data.updatedAt,
-      reasoningEffort: data.reasoningEffort, contextUsage: data.contextUsage, before: data.before, version: data.version });
+      reasoningEffort: data.reasoningEffort, videoMode: data.videoMode, contextUsage: data.contextUsage,
+      before: data.before, version: data.version });
     setView('chat');
   }, [storageKey]);
 
@@ -1595,6 +1623,7 @@ export default function StudioAgentSidebar({
             splitPlan={panelWidth.splitPlan}
             initialUpdatedAt={conversation.updatedAt}
             initialReasoningEffort={conversation.reasoningEffort}
+            initialVideoMode={conversation.videoMode}
             initialContextUsage={conversation.contextUsage}
             initialBefore={conversation.before}
             initialVersion={conversation.version}

@@ -631,13 +631,13 @@
 
 .studio-agent-panel .agent-composer-footer {
   display: grid;
-  grid-template-columns: 2rem auto minmax(0, 1fr) 2rem;
+  grid-template-columns: 2rem auto auto minmax(0, 1fr) 2rem;
   align-items: center;
   gap: 0.4rem;
   margin-top: 0.4rem;
 }
 
-.studio-agent-panel .agent-thinking-select {
+.studio-agent-panel .agent-composer-select {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
@@ -646,7 +646,7 @@
   white-space: nowrap;
 }
 
-.studio-agent-panel .agent-thinking-select select {
+.studio-agent-panel .agent-composer-select select {
   width: auto;
   min-height: 1.65rem;
   padding: 0.15rem 0.2rem;

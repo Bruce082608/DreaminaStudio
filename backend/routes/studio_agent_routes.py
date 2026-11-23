@@ -168,6 +168,7 @@ class StudioChatAdapter(VercelAIAdapter[studio_agent.StudioAgentDeps, str]):
 
 class ChatOptions(BaseModel):
     reasoningEffort: Optional[Literal["low", "high", "max"]] = None
+    videoMode: Optional[studio_agent.DirectorVideoMode] = None
 
 
 def ensure_enabled() -> None:
@@ -235,6 +236,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         raise HTTPException(status_code=409, detail="上一条消息还在回复中，请稍候")
     model = studio_agent.prepare_model(studio_agent.build_model(), current_user)
     reasoning_effort = options.reasoningEffort or (conversation or {}).get("reasoningEffort", "high")
+    video_mode = options.videoMode or (conversation or {}).get("videoMode", "preset")
 
     if conversation is None:
         conversation = store.create_studio_conversation(
@@ -251,8 +253,9 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         director_defaults = account_service.load_settings(stored_user).directorDefaults.model_dump(exclude_defaults=True)
         history = await run_blocking('director_history_load', load_history, conversation)
         await run_blocking('director_compact', studio_agent.compact_history, history + adapter.messages)
-        await run_blocking('director_reasoning_save', store.set_studio_conversation_reasoning,
-            conversation_id=conversation_id, user_id=current_user.id, reasoning_effort=reasoning_effort)
+        await run_blocking('director_options_save', store.set_studio_conversation_options,
+            conversation_id=conversation_id, user_id=current_user.id,
+            reasoning_effort=reasoning_effort, video_mode=video_mode)
     except BaseException:
         active_conversations.discard(conversation_id)
         raise
@@ -275,7 +278,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             message_history=history,
             conversation_id=conversation_id,
             deps=studio_agent.StudioAgentDeps(
-                user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
+                user=current_user, conversation_id=conversation_id, director_defaults=director_defaults, video_mode=video_mode,
             ),
             model=model,
             model_settings=studio_agent.conversation_model_settings(reasoning_effort),
@@ -352,6 +355,7 @@ def get_conversation(conversation_id: str, current_user: UserRecord = Depends(ge
             "updatedAt": conversation["updatedAt"],
             "messages": _ui_messages_adapter.dump_python(ui_messages, mode="json", by_alias=True),
             "reasoningEffort": conversation["reasoningEffort"],
+            "videoMode": conversation["videoMode"],
             "contextUsage": studio_agent.context_usage(conversation["messages"]),
         }
     plans = get_state_store().list_studio_actions(
@@ -405,6 +409,7 @@ def get_conversation_activity(
         "uiMessageCount": ui_count,
         "messageCount": conversation["messageCount"],
         "updatedAt": conversation["updatedAt"],
+        "videoMode": conversation["videoMode"],
         "directorWorking": studio_director.is_working(conversation_id),
         "following": following,
         "contextUsage": context_usage,

@@ -400,7 +400,7 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.stop_followup()
 
     async def test_moderation_failure_retries_the_exact_approved_request_and_delivers(self):
-        main.get_state_store().set_studio_conversation_reasoning(
+        main.get_state_store().set_studio_conversation_options(
             conversation_id=self.conversation_id, user_id=self.alice.id, reasoning_effort="max",
         )
         plan = self.plan()

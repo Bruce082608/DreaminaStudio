@@ -239,17 +239,18 @@ function PlanShot({
       </button>
       {shot.references?.length ? (
         <div className="agent-plan-references">
-          {shot.references.map((reference) => reference.pending ? (
-            <span className="agent-pending-reference" key={reference.id}>待生成 · {reference.name}</span>
-          ) : (
-            <ReferenceTile
-              key={`${reference.mediaType}-${reference.id}`}
-              reference={reference}
-              token={token}
-              label={reference.role ? `@${reference.role}` : reference.name}
-              compact
-            />
-          ))}
+          {shot.references.map((reference, index) => {
+            const frame = shot.taskType === 'frames2video' && reference.mediaType === 'image'
+              ? ['首帧', '尾帧'][index] : null;
+            const key = frame || `${reference.mediaType}-${reference.id}`;
+            if (reference.pending) {
+              return <span className="agent-pending-reference" key={key}>
+                {frame ? `${frame}待生成` : '待生成'} · {reference.name}
+              </span>;
+            }
+            return <ReferenceTile key={key} reference={reference} token={token} compact
+              label={frame || (reference.role ? `@${reference.role}` : reference.name)} />;
+          })}
         </div>
       ) : null}
       {editing ? <ShotEditor shot={shot} busy={busy} onClose={() => setEditing(false)} onSave={onEdit} /> : null}

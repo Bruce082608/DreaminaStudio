@@ -69,22 +69,25 @@ class StateStoreTest(unittest.TestCase):
             }.issubset(tables)
         )
 
-    def test_existing_conversation_migrates_and_reasoning_survives_reopen(self):
+    def test_existing_conversation_migrates_and_options_survive_reopen(self):
         self.add_user()
         self.store.create_studio_conversation(conversation_id="conv-migration", user_id="user-1", title="原对话")
         # Reproduce the v8 conversation table with real history in place.
         with self.store.connection() as connection:
             connection.execute("ALTER TABLE studio_agent_conversations DROP COLUMN reasoning_effort")
+            connection.execute("ALTER TABLE studio_agent_conversations DROP COLUMN video_mode")
             connection.execute("PRAGMA user_version = 8")
         reopened = StateStore(self.database_path)
         conversation = reopened.get_studio_conversation("conv-migration")
         self.assertEqual(conversation["title"], "原对话")
         self.assertEqual(conversation["reasoningEffort"], "high")
-        self.assertFalse(reopened.set_studio_conversation_reasoning(
-            conversation_id="conv-migration", user_id="another-user", reasoning_effort="max"))
-        self.assertTrue(reopened.set_studio_conversation_reasoning(
-            conversation_id="conv-migration", user_id="user-1", reasoning_effort="max"))
-        self.assertEqual(StateStore(self.database_path).get_studio_conversation("conv-migration")["reasoningEffort"], "max")
+        self.assertEqual(conversation["videoMode"], "preset")
+        self.assertFalse(reopened.set_studio_conversation_options(
+            conversation_id="conv-migration", user_id="another-user", reasoning_effort="max", video_mode="frames2video"))
+        self.assertTrue(reopened.set_studio_conversation_options(
+            conversation_id="conv-migration", user_id="user-1", reasoning_effort="max", video_mode="frames2video"))
+        migrated = StateStore(self.database_path).get_studio_conversation("conv-migration")
+        self.assertEqual((migrated["reasoningEffort"], migrated["videoMode"]), ("max", "frames2video"))
 
     def test_count_agent_runs_can_exclude_legacy_creation_modes(self):
         self.add_user()

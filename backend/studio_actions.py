@@ -255,7 +255,7 @@ class PlanShotInput(BaseModel):
     duration: Optional[int] = Field(default=None, ge=1, le=30, description="视频时长（秒）")
     ratio: str = Field(default="", max_length=8, description="画幅，例如 16:9")
     generate_num: int = Field(default=1, ge=1, le=10, description="图片张数")
-    image_ids: List[str] = Field(default_factory=list, max_length=30, description="参考图片 id")
+    image_ids: List[str] = Field(default_factory=list, max_length=30, description="参考图片 id；首尾帧按首帧、尾帧顺序填写两项")
     image_roles: List[str] = Field(
         default_factory=list,
         max_length=30,
@@ -270,7 +270,7 @@ class PlanShotInput(BaseModel):
 class ReferenceImageInput(BaseModel):
     key: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$", description="素材代号，例如 cafe，在分镜的 image_ids 中写 asset:cafe")
     title: str = Field(min_length=1, max_length=40, description="素材名称，例如「咖啡馆背景」")
-    prompt: str = Field(min_length=1, max_length=5000, description="某一件道具、一个角色或一个场景的完整生图提示词")
+    prompt: str = Field(min_length=1, max_length=5000, description="一张参考图或首尾帧画面的完整生图提示词")
     model: str = Field(default="", max_length=80)
     resolution: str = Field(default="", max_length=16, description="生图分辨率，留空使用模型支持的最低分辨率")
     ratio: str = Field(default="", max_length=8)
@@ -446,8 +446,9 @@ def propose_plan(
         return {"error": "方案里至少需要一个镜头"}
     if len(shots) > MAX_PLAN_SHOTS:
         return {"error": f"一个方案最多 {MAX_PLAN_SHOTS} 个镜头，请拆成多个方案"}
-    if len(reference_images) > MAX_PLAN_SHOTS:
-        return {"error": f"一个方案最多生成 {MAX_PLAN_SHOTS} 张参考图"}
+    max_images = MAX_PLAN_SHOTS + sum(shot.task_type == "frames2video" for shot in shots)
+    if len(reference_images) > max_images:
+        return {"error": f"这个方案最多生成 {max_images} 张参考图"}
     reference_ids = {f"asset:{image.key}": f"ref-{secrets.token_hex(12)}" for image in reference_images}
     if len(reference_ids) != len(reference_images):
         return {"error": "待生成素材的代号不可重复"}
@@ -459,13 +460,31 @@ def propose_plan(
         if any(not image.title.strip() for image in reference_images):
             return {"error": "每张待生成素材都需要填写名称"}
 
-    image_shots = [
-        PlanShotInput(
-            **image.model_dump(exclude={"key"}),
+    frame_ratios: Dict[str, str] = {}
+    for index, shot in enumerate(shots, 1):
+        ratio = shot.ratio.strip()
+        if shot.task_type != "frames2video" or not ratio:
+            continue
+        for image_id in map(str.strip, shot.image_ids):
+            if image_id in reference_ids and frame_ratios.setdefault(image_id, ratio) != ratio:
+                return {
+                    "error": "复用同一张首尾帧图片的分镜需要使用相同画幅",
+                    "shotErrors": [{"shot": index, "error": f"{image_id} 已用于 {frame_ratios[image_id]} 画幅的分镜"}],
+                }
+
+    image_shots = []
+    for image in reference_images:
+        ratio = frame_ratios.get(f"asset:{image.key}", "")
+        if ratio and image.ratio.strip() and image.ratio.strip() != ratio:
+            return {
+                "error": "待生成的首尾帧需要与分镜画幅一致",
+                "shotErrors": [{"reference": len(image_shots) + 1, "error": f"「{image.title}」的画幅应为 {ratio}"}],
+            }
+        image_shots.append(PlanShotInput(
+            **image.model_dump(exclude={"key", "ratio"}),
+            ratio=ratio or image.ratio,
             task_type="image2image" if image.image_ids else "text2image",
-        )
-        for image in reference_images
-    ]
+        ))
     pending_image_ids = tuple(reference_ids.values())
 
     stored_shots: List[Dict[str, Any]] = []

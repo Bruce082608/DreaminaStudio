@@ -481,6 +481,8 @@ class StateStore:
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_agent_conversations)")}
             if "reasoning_effort" not in columns:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'high'")
+            if "video_mode" not in columns:
+                connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN video_mode TEXT NOT NULL DEFAULT 'preset'")
             self._mark_legacy_users_email_verified(connection)
         self._migrate_upload_metadata()
         self._migrate_history_index()
@@ -1553,6 +1555,7 @@ class StateStore:
             "title": row["title"],
             "messageCount": row["message_count"],
             "reasoningEffort": row["reasoning_effort"],
+            "videoMode": row["video_mode"],
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
@@ -1588,7 +1591,7 @@ class StateStore:
 
     def get_studio_conversation_metadata(self, conversation_id: str) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
-            row = connection.execute('''SELECT id,user_id,title,message_count,reasoning_effort,created_at,updated_at
+            row = connection.execute('''SELECT id,user_id,title,message_count,reasoning_effort,video_mode,created_at,updated_at
                 FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
             return self._decode_studio_conversation(row, include_messages=False) if row else None
 
@@ -1598,20 +1601,25 @@ class StateStore:
                 self._decode_studio_conversation(row, include_messages=False)
                 for row in connection.execute(
                     """
-                    SELECT id, user_id, title, message_count, reasoning_effort, created_at, updated_at FROM studio_agent_conversations
+                    SELECT id, user_id, title, message_count, reasoning_effort, video_mode, created_at, updated_at FROM studio_agent_conversations
                     WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?
                     """,
                     (user_id, max(1, int(limit))),
                 )
             ]
 
-    def set_studio_conversation_reasoning(self, *, conversation_id: str, user_id: str, reasoning_effort: str) -> bool:
+    def set_studio_conversation_options(
+        self, *, conversation_id: str, user_id: str, reasoning_effort: str, video_mode: Optional[str] = None,
+    ) -> bool:
         if reasoning_effort not in ("low", "high", "max"):
             raise ValueError("Invalid director reasoning level")
+        if video_mode not in (None, "preset", "frames2video"):
+            raise ValueError("Invalid director video mode")
         with self.transaction() as connection:
             cursor = connection.execute(
-                "UPDATE studio_agent_conversations SET reasoning_effort = ? WHERE id = ? AND user_id = ?",
-                (reasoning_effort, conversation_id, user_id),
+                """UPDATE studio_agent_conversations SET reasoning_effort = ?, video_mode = COALESCE(?, video_mode)
+                   WHERE id = ? AND user_id = ?""",
+                (reasoning_effort, video_mode, conversation_id, user_id),
             )
             return cursor.rowcount > 0
 

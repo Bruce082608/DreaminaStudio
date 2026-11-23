@@ -142,6 +142,7 @@ TaskTypeName = Literal[
     "multimodal2video",
     "multiframe2video",
 ]
+DirectorVideoMode = Literal["preset", "frames2video"]
 
 
 @dataclass
@@ -151,6 +152,19 @@ class StudioAgentDeps:
     automatic_followup: bool = False
     director_defaults: Optional[Dict[str, Any]] = None
     clarification_pending: bool = False
+    video_mode: DirectorVideoMode = "preset"
+
+
+FRAME_PLANNING_INSTRUCTIONS = """
+## 首尾帧分镜
+- frames2video 的 image_ids 必须正好有两项，按首帧、尾帧排列。视频提示词描述两张画面之间的动作、运镜和节奏。
+- 用户提供了明确适合当作首帧或尾帧的图片时直接复用。若用户给出的两张图是一组首尾帧且未标顺序，按上传顺序使用。
+  普通角色、场景、道具参考图用于辅助生帧，按需要在 reference_images 的 image_ids 中引用。
+- 缺少的帧放入 reference_images，每张写一段完整的静态画面提示词，注明该帧的姿态、构图和光线。
+  在分镜 image_ids 的对应位置填写 asset:代号。同一画面作为前一镜尾帧和后一镜首帧时可共用一个代号。两帧画幅保持一致，
+  分镜约定的 ratio 用于准备图片，实际视频画幅由首帧决定。一份首尾帧方案最多 10 个分镜、20 张待生成图片。
+- 补图和生成视频分开确认。用户要求改变既有方案的生成方式时，重新提交方案供确认。
+""".strip()
 
 
 RETRY_INSTRUCTIONS = f"""
@@ -281,7 +295,8 @@ def _studio_instructions(ctx: RunContext[StudioAgentDeps]) -> str:
             "- 制定新方案前调用 get_studio_options 读取当前保存的 directorDefaults。预设中已填写的参数必须落实到每个视频分镜。"
             "duration 是每镜时长。例如预设 15 秒、用户要整片 60 秒且没要求其他镜头数时，按 4 镜各 15 秒设计。"
             "对白多、节奏快或导演自己的判断都不能作为改短的理由。\n"
-            "- 用户明确提出不同参数时优先使用用户原话。在 preset_overrides 中附上原话，某镜的要求只用于该镜。"
+            "- 输入框选中首尾帧时，该选项决定视频生成方式。其他设置以用户明确提出的要求为准。"
+            "在 preset_overrides 中附上原话，某镜的要求只用于该镜。"
             "用户要求精确整片时长时填写 total_duration；确实无法同时满足预设、素材和用户要求时先调用 ask_clarification。"
             "用户要求精确总时长且无法按预设秒数整除时，保留尽可能多的预设长度，只调整必要的镜头，并在回复中说明。\n"
             "- style 是用户填写的画面风格描述。把适用的画风写进独立的分镜和配套参考图提示词。"
@@ -290,6 +305,16 @@ def _studio_instructions(ctx: RunContext[StudioAgentDeps]) -> str:
         )
     elif ctx.deps.director_defaults is not None and not ctx.deps.automatic_followup:
         instructions += "\n\n当前用户没有保存 AI 导演创作预设。忽略历史工具结果中的旧账户预设，继续遵循用户在对话中提出的创作要求。"
+    use_first_last_frames = ctx.deps.video_mode == "frames2video"
+    preset_first_last_frames = (ctx.deps.director_defaults or {}).get("taskType") == "frames2video"
+    if (use_first_last_frames or preset_first_last_frames) and not ctx.deps.automatic_followup:
+        instructions += f"\n\n{FRAME_PLANNING_INSTRUCTIONS}"
+        if use_first_last_frames:
+            instructions += (
+                "\n当前对话输入框已选择首尾帧。新方案的每个视频分镜都使用 frames2video。"
+                "用户可在输入框切换生成方式。"
+                "如果预设的视频模型不支持首尾帧，从 get_studio_options 提供的首尾帧模型中选择符合其余要求的可用模型。"
+            )
     return instructions
 
 
@@ -394,6 +419,7 @@ async def get_studio_options(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]
     return {
         "taskTypes": [task_option(task_type, availability, ctx.deps.user) for task_type in TASK_TYPES],
         **({"directorDefaults": ctx.deps.director_defaults} if ctx.deps.director_defaults is not None else {}),
+        "videoMode": ctx.deps.video_mode,
         "pricing": {
             "videoCreditsPer5SecondsByModel": pricing.videoModels,
             "videoResolutionMultipliers": pricing.videoResolutionMultipliers,
@@ -657,7 +683,7 @@ async def propose_production_plan(
         title: 方案标题，例如「咖啡品牌 15 秒广告」。
         summary: 方案概述：整体创意、风格、节奏和镜头之间的衔接。
         shots: 按播放顺序排列的镜头，每个镜头是一次生成任务，最多 10 个。
-        reference_images: 为分镜补齐的参考图，每个代号生成一张图；已有素材只需在分镜填写实际 id。
+        reference_images: 为分镜补齐的参考图（含首帧或尾帧），每个代号生成一张图；已有素材可填写实际 id。
         preset_overrides: 用户明确要求覆盖的预设及对应原话。按某镜要求更改时注明分镜序号。
         total_duration: 用户明确要求的精确整片秒数和对应原话。
     """
@@ -667,6 +693,7 @@ async def propose_production_plan(
         return {"error": "后台跟进按原方案重试。用户明确要求修改时，可在对话中提交新方案供确认"}
     shots, error = studio_plan_preferences.apply_presets(
         shots, ctx.deps.director_defaults or {}, _recent_plan_user_messages(ctx), preset_overrides or (), total_duration,
+        use_first_last_frames=ctx.deps.video_mode == "frames2video",
     )
     if error:
         return error

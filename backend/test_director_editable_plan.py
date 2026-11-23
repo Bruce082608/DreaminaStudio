@@ -50,6 +50,20 @@ class EditableDirectorPlanTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
         self.assertEqual(self.action(action_id)["payload"]["shots"][video_indexes[0]]["title"], "新标题")
         self.assertEqual(self.balance(self.user), 500)
 
+    async def test_ten_frame_shots_can_prepare_two_images_each(self):
+        frames = [studio_actions.ReferenceImageInput(
+            key=f"frame-{index}", title=f"咖啡画面 {index}", prompt="晨光中的咖啡杯",
+        ) for index in range(20)]
+        shots = [shot(
+            task_type="frames2video", model="seedance2.0_vip",
+            image_ids=[f"asset:{frame.key}" for frame in frames[index:index + 2]],
+        ) for index in range(0, len(frames), 2)]
+        plan = self.proposal(*shots, reference_images=frames)
+        self.assertNotIn("error", plan, plan)
+        self.assertEqual((plan["referenceCount"], plan["videoShotCount"]), (20, 10))
+        self.assertEqual(len({ref["id"] for shot in plan["videoShots"] for ref in shot["references"]}), 20)
+        self.assertEqual(self.scheduler.tasks, [])
+
     async def test_video_candidates_are_idempotent_and_adopted_on_the_same_card(self):
         plan = self.proposal(shot())
         action_id = plan["actionId"]

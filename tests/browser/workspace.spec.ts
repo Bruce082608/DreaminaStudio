@@ -1484,21 +1484,71 @@ test('workspace and long chat remain usable on phone with persisted state',async
   expect(state.errors).toEqual([]);
 });
 
-test('the director card waits for a separate video approval after attaching generated references', async ({ page }) => {
+test('the director composer remembers the chosen video mode and sends it with the next message', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await app(page, { chat: true });
+  let savedMode = 'preset';
+  const modes: string[] = [];
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', updatedAt: 1, videoMode: savedMode, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/conversations/conversation-test/activity', (route) => route.fulfill({
+    json: { exists: true, updatedAt: 1, videoMode: savedMode },
+  }));
+  await page.route('**/api/studio-agent/chat', (route) => {
+    savedMode = route.request().postDataJSON().videoMode;
+    modes.push(savedMode);
+    return route.fulfill({
+      contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' }, body: 'data: [DONE]\n\n',
+    });
+  });
+
+  const directorTab = page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 导演', exact: true });
+  await page.goto('/#/create');
+  await directorTab.click();
+  const composer = page.locator('.agent-composer');
+  const mode = composer.getByRole('combobox', { name: '分镜生成方式' });
+  const input = composer.getByRole('textbox', { name: '给 AI 导演发消息' });
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  await expect(mode).toHaveValue('preset');
+  await mode.selectOption('frames2video');
+  await page.reload();
+  await directorTab.click();
+  await expect(mode).toHaveValue('frames2video');
+  await expect(input).toHaveAttribute('placeholder', /缺少的画面由导演准备/);
+  await input.fill('拍一支咖啡广告');
+  await send.click();
+  await expect.poll(() => modes).toEqual(['frames2video']);
+  await expect(input).toHaveValue('');
+  await expect.poll(() => page.evaluate(() =>
+    localStorage.getItem('dreamina_director_draft:browser-user:conversation-test'))).toBeNull();
+  await page.reload();
+  await directorTab.click();
+  await expect(mode).toHaveValue('frames2video');
+  await mode.selectOption('preset');
+  await input.fill('做一个新的方案');
+  await send.click();
+  await expect.poll(() => modes).toEqual(['frames2video', 'preset']);
+});
+
+test('the director card waits for a separate video approval after attaching generated frames', async ({ page }) => {
   const state = await app(page, { chat: true });
   const image = {
     index: 0, title: '咖啡馆背景', mediaType: 'image', taskLabel: '文生图',
     prompt: '晨光中的咖啡馆', credits: 12, status: 'waiting', state: 'waiting',
   };
+  const imageRun = { id: 'image-run', status: 'generating' };
+  const tail = { id: 'generated-cafe', name: '咖啡馆背景.png', mediaType: 'image' };
+  const video = {
+    index: 1, title: '开场', mediaType: 'video', taskType: 'frames2video', taskLabel: '首尾帧',
+    prompt: '镜头从咖啡杯推向窗边', credits: 50, status: 'waiting', state: 'waiting',
+    references: [{ id: 'uploaded-cup', name: '咖啡杯.png', mediaType: 'image' }, tail],
+  };
   const pending = {
     kind: 'generation_plan', actionId: 'act-reference-test', status: 'pending', phase: 'references',
     title: '咖啡馆广告', shots: [image], videoShotCount: 1, remainingCredits: 12, creditBalance: 10000, updatedAt: 1,
-  };
-  const imageRun = { id: 'image-run', status: 'generating' };
-  const video = {
-    index: 1, title: '开场', mediaType: 'video', taskLabel: '全能参考',
-    prompt: '@店景 的窗边摆着咖啡杯', credits: 50, status: 'waiting', state: 'waiting',
-    references: [{ id: 'generated-cafe', name: '咖啡馆背景.png', mediaType: 'image', role: '店景' }],
+    videoShots: [{ ...video, references: [video.references[0], { ...tail, pending: true }] }],
+    videoDuration: 5, videoCredits: 50, projectCredits: 62,
   };
   const ready = {
     ...pending, phase: 'video', updatedAt: 3, remainingCredits: 50, shots: [video],
@@ -1526,16 +1576,19 @@ test('the director card waits for a separate video approval after attaching gene
     return route.fulfill({ json: current });
   });
   await page.route('**/api/agent/uploads/generated-cafe', (route) => route.fulfill({ contentType: 'image/png', body: png }));
+  await page.route('**/api/agent/uploads/uploaded-cup', (route) => route.fulfill({ contentType: 'image/png', body: png }));
 
   await page.goto('/#/create');
   await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
+  await expect(page.getByText('尾帧待生成 · 咖啡馆背景.png', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '确认生图（12 积分）' }).click();
   await expect.poll(() => approvals).toEqual(['references']);
   await expect(page.getByRole('button', { name: '确认生成视频（50 积分）' })).toHaveCount(0);
   current = ready;
   const approveVideo = page.getByRole('button', { name: '确认生成视频（50 积分）' });
   await expect(approveVideo).toBeVisible({ timeout: 10000 });
-  await expect(page.locator('.agent-plan-references img')).toHaveCount(1);
+  await expect(page.locator('.agent-plan-references img')).toHaveCount(2);
+  await expect(page.locator('.agent-plan-references small')).toHaveText(['首帧', '尾帧']);
   expect(approvals).toEqual(['references']);
   await approveVideo.click();
   await expect.poll(() => approvals).toEqual(['references', 'video']);

@@ -7,10 +7,10 @@ from typing import Any, Dict, List, Literal, Optional, Sequence
 from pydantic import BaseModel, Field
 
 try:
-    from .dreamina_capabilities import TASK_TYPE_LABELS, task_media_kind, task_ratios
+    from .dreamina_capabilities import TASK_TYPE_LABELS, task_media_kind, task_models, task_ratios
     from .studio_actions import MAX_PLAN_SHOTS, PlanShotInput, planned_video_duration
 except ImportError:  # pragma: no cover - flat layout fallback
-    from dreamina_capabilities import TASK_TYPE_LABELS, task_media_kind, task_ratios
+    from dreamina_capabilities import TASK_TYPE_LABELS, task_media_kind, task_models, task_ratios
     from studio_actions import MAX_PLAN_SHOTS, PlanShotInput, planned_video_duration
 
 
@@ -138,8 +138,14 @@ def apply_presets(
     user_messages: Sequence[str],
     overrides: Sequence[PresetOverride],
     total_duration: Optional[TotalDuration],
+    *,
+    use_first_last_frames: bool = False,
 ) -> tuple[List[PlanShotInput], Dict[str, Any]]:
     """Fill omitted values and reject conflicting drafts before creating a card."""
+    if use_first_last_frames:
+        defaults = {**defaults, "taskType": "frames2video"}
+        if defaults.get("model") not in task_models("frames2video"):
+            defaults.pop("model", None)
     latest = _text(user_messages[0]) if user_messages else ""
     target_total = _exact_time(_TOTAL, latest)
     if total_duration is not None and target_total is None:
@@ -177,6 +183,9 @@ def apply_presets(
             value = getattr(shot, attribute)
             if isinstance(value, str):
                 value = value.strip()
+            if field == "taskType" and use_first_last_frames and value != preferred:
+                conflicts.append("当前对话已选择首尾帧，请使用 frames2video 并为这个分镜依次安排首帧与尾帧")
+                continue
             if field == "duration":
                 if shot.task_type == "multiframe2video":
                     value = planned_video_duration(shot.task_type, 0, shot.transition_durations, len(shot.image_ids))
@@ -184,7 +193,9 @@ def apply_presets(
                     continue
             elif _quote_allows_setting(field, quote, value, number):
                 continue
-            if field == "ratio" and not task_ratios(shot.task_type):
+            # frames2video takes its aspect ratio from the images. Keep it
+            # on the storyboard so the preparation stage can size those images.
+            if field == "ratio" and shot.task_type != "frames2video" and not task_ratios(shot.task_type):
                 conflicts.append(f"{label}预设为 {preferred}，当前方式由参考图决定画幅，请选择支持指定画幅的方式或向用户确认")
             elif value is None or value == "":
                 if field == "duration" and preferred != int(preferred):
