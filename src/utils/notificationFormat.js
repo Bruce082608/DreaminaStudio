@@ -1,8 +1,24 @@
+import { CREATE_ROUTE, CREDITS_ROUTE, PROFILE_ROUTE } from '../config/routes';
+
 // Display rules for the notification panel: what kind of notice a row is, how
 // its time reads, and the day groups the list is split into.
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
+
+export const BANNER_CHANGED_EVENT = 'dreamina:notification-banner-changed';
+export const BANNER_MESSAGE_LIMIT = 160;
+
+export function bannerActionHref(path) {
+  if ([CREATE_ROUTE, CREDITS_ROUTE, PROFILE_ROUTE].includes(path)) return path;
+  if (!path || !/^https:\/\//i.test(path) || /[\\\s]/u.test(path)) return null;
+  try {
+    const url = new URL(path);
+    return url.hostname && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 // type -> [short category label, colour tone]. Tones map to the studio palette:
 // success green, warm amber (needs attention), danger red, brand indigo.

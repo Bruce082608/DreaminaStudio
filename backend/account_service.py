@@ -94,7 +94,7 @@ def notifications_enabled(user: Mapping[str, Any], category: str) -> bool:
 
 # ---------- sign-in history ----------
 
-def record_login(user_id: str, request: Request, method: str) -> None:
+def record_login(user_id: str, request: Request, method: str, logged_in_at: float) -> None:
     """Best effort: a history write must never block signing in."""
     try:
         app_config.get_state_store().record_login_event(
@@ -102,6 +102,7 @@ def record_login(user_id: str, request: Request, method: str) -> None:
             method=method,
             ip=request_client_ip(request) or "",
             user_agent=request.headers.get("user-agent", ""),
+            logged_in_at=logged_in_at,
         )
     except Exception:
         logger.warning("Could not record sign-in for user %s", user_id, exc_info=True)

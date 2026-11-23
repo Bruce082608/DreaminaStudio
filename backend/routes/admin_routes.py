@@ -50,6 +50,7 @@ try:
     )
     from ..roles import is_admin_role, is_super_admin_role
     from ..schemas import (
+        ADMIN_BANNER_TYPE,
         AdminNotificationSendPayload,
         AdminNotificationSendResult,
         AdminSelfGrantPayload,
@@ -126,6 +127,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from roles import is_admin_role, is_super_admin_role
     from schemas import (
+        ADMIN_BANNER_TYPE,
         AdminNotificationSendPayload,
         AdminNotificationSendResult,
         AdminSelfGrantPayload,
@@ -280,6 +282,7 @@ def send_admin_notification(
         f"{admin.id}:{payload.idempotencyKey}".encode("utf-8")
     ).hexdigest()[:24]
     batch_id = f"admin-message-{batch_digest}"
+    notification_type = ADMIN_BANNER_TYPE if payload.presentation == "banner" else "admin_message"
 
     with store.transaction() as connection:
         if payload.audience == "user":
@@ -307,10 +310,12 @@ def send_admin_notification(
                         "id": notification_id_for(event_key),
                         "eventKey": event_key,
                         "recipientUserId": recipient["id"],
-                        "type": "admin_message",
+                        "type": notification_type,
                         "severity": "info",
                         "title": payload.title,
                         "message": payload.message,
+                        "actionPath": payload.actionPath,
+                        "actionLabel": payload.actionLabel,
                         "entityId": batch_id,
                         "createdAt": sent_at,
                         "senderAdminId": admin.id,
@@ -318,7 +323,9 @@ def send_admin_notification(
                     connection=connection,
                 )
             created_notifications.append(created_notification)
-            publish_notification_event(created_notification)
+    for notification in created_notifications:
+        if notification.get("bannerDismissedAt") is None:
+            publish_notification_event(notification)
 
     return AdminNotificationSendResult(
         audience=payload.audience,
@@ -504,7 +511,9 @@ def get_admin_stats(_: UserRecord = Depends(require_admin)):
     users = list(load_users().values())
     transactions = load_credit_transactions()
     active_users = [user for user in users if user.status == "active"]
-    recent_logins = [user for user in users if user.lastLoginAt and time.time() - user.lastLoginAt < 86400 * 7]
+    week_ago = time.time() - 86400 * 7
+    recent_logins = sum((user.lastLoginAt or 0) > week_ago for user in users)
+    recent_active_users = sum((user.latest_activity_at or 0) > week_ago for user in users)
     active_agent_runs = [
         run for run in agent_runs.values()
         if run.status in {"queued", "generating", "reconciling"}
@@ -514,7 +523,8 @@ def get_admin_stats(_: UserRecord = Depends(require_admin)):
     return {
         "totalUsers": len(users),
         "activeUsers": len(active_users),
-        "recentLogins": len(recent_logins),
+        "recentLogins": recent_logins,
+        "recentActiveUsers": recent_active_users,
         "adminUsers": len([user for user in users if is_admin_role(user.role)]),
         "generatedShots": len(shots_db),
         "queueSize": scheduler_status["pending"],

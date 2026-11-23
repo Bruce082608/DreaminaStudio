@@ -192,6 +192,23 @@ class TokenRevocationTest(unittest.TestCase):
             200,
         )
 
+    def test_session_refresh_tracks_activity_without_a_new_login(self):
+        token = self.login(self.member.email)
+        store = app_config.get_state_store()
+        login_at = store.get_user(user_id=self.member.id)["lastLoginAt"]
+        self.assertEqual(store.list_login_events(self.member.id)[0]["createdAt"], login_at)
+        headers = self.headers_for(token)
+        with patch("backend.deps.time.time", return_value=login_at + 120):
+            status = self.client.get("/notifications", headers=headers)
+            self.assertEqual(status.status_code, 200, status.text)
+            self.assertIsNone(store.get_user(user_id=self.member.id)["lastActiveAt"])
+            refreshed = self.client.post("/auth/refresh", headers=headers)
+            self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        user = refreshed.json()["user"]
+        self.assertEqual((user["lastLoginAt"], user["loginCount"], user["lastActiveAt"]),
+                         (login_at, 1, login_at + 120))
+        self.assertEqual(len(store.list_login_events(self.member.id)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 """Pydantic models and request/response schemas for the Dreamina Studio API."""
 import re
 from typing import Annotated, Any, List, Literal, Optional
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -112,10 +113,15 @@ class UserRecord(BaseModel):
     createdAt: float
     emailVerifiedAt: Optional[float] = None
     lastLoginAt: Optional[float] = None
+    lastActiveAt: Optional[float] = None
     loginCount: int = 0
     tokenVersion: int = 0
     avatarUrl: Optional[str] = None
     avatarUpdatedAt: Optional[float] = None
+
+    @property
+    def latest_activity_at(self) -> Optional[float]:
+        return max(self.lastActiveAt or 0, self.lastLoginAt or 0) or None
 
 class PublicUser(BaseModel):
     id: str
@@ -129,6 +135,7 @@ class PublicUser(BaseModel):
     createdAt: float
     emailVerifiedAt: Optional[float] = None
     lastLoginAt: Optional[float] = None
+    lastActiveAt: Optional[float] = None
     loginCount: int = 0
     avatarUrl: Optional[str] = None
     avatarUpdatedAt: Optional[float] = None
@@ -217,6 +224,11 @@ class RechargeSubmission(BaseModel):
     request: Optional[RechargeRequestRecord] = None
 
 
+ADMIN_BANNER_TYPE = "admin_banner"
+ADMIN_BANNER_MESSAGE_LIMIT = 160
+BANNER_INTERNAL_PATHS = {"#/create", "#/credits", "#/profile"}
+
+
 class NotificationRecord(BaseModel):
     id: str
     eventKey: str
@@ -226,31 +238,48 @@ class NotificationRecord(BaseModel):
     title: str
     message: str
     actionPath: Optional[str] = None
+    actionLabel: Optional[str] = None
     entityId: Optional[str] = None
     createdAt: float
     readAt: Optional[float] = None
 
 
 class AdminNotificationSendPayload(BaseModel):
+    presentation: Literal["message", "banner"] = "message"
     audience: Literal["user", "all"] = "user"
     recipientUserId: Optional[str] = Field(default=None, max_length=128)
     title: str = Field(min_length=1, max_length=80)
     message: str = Field(min_length=1, max_length=2000)
+    actionLabel: Optional[str] = Field(default=None, min_length=1, max_length=24)
+    actionPath: Optional[str] = Field(default=None, min_length=1, max_length=2048)
     idempotencyKey: str = Field(
         min_length=8,
         max_length=128,
         pattern=r"^[A-Za-z0-9._:-]+$",
     )
 
-    @field_validator("recipientUserId", "title", "message", "idempotencyKey", mode="before")
+    @field_validator("recipientUserId", "title", "message", "idempotencyKey", "actionLabel", "actionPath", mode="before")
     @classmethod
     def strip_admin_notification_text(cls, value: Any) -> Any:
         return strip_text(value)
 
     @model_validator(mode="after")
-    def require_recipient_for_user_audience(self) -> "AdminNotificationSendPayload":
+    def validate_delivery_options(self) -> "AdminNotificationSendPayload":
         if self.audience == "user" and not self.recipientUserId:
             raise ValueError("指定用户通知必须选择接收用户")
+        if self.presentation == "banner" and len(self.message) > ADMIN_BANNER_MESSAGE_LIMIT:
+            raise ValueError(f"横幅正文最多 {ADMIN_BANNER_MESSAGE_LIMIT} 个字")
+        if self.actionLabel or self.actionPath:
+            if self.presentation != "banner" or not self.actionLabel or not self.actionPath:
+                raise ValueError("横幅按钮需要同时填写按钮文字和链接")
+            if self.actionPath not in BANNER_INTERNAL_PATHS:
+                try:
+                    parts = urlsplit(self.actionPath)
+                    valid_https = parts.scheme == "https" and parts.hostname and parts.username is None
+                except ValueError:
+                    valid_https = False
+                if not valid_https or re.search(r"[\\\s\x00-\x1f\x7f]", self.actionPath):
+                    raise ValueError("横幅链接须使用 HTTPS 地址或站内路径")
         return self
 
 

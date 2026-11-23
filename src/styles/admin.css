@@ -571,10 +571,10 @@
 .admin-shell .jimeng-pool-panel { display: grid; gap: 1rem; }
 .admin-shell .jimeng-pool-panel .section-heading { margin-bottom: 0; }
 .admin-shell .jimeng-pool-heading > div { display: flex; align-items: center; gap: 0.75rem; }
-.admin-shell :is(.jimeng-pool-heading button, .jimeng-account-actions button, .user-credit-grant-button, .admin-notification-audience button) { min-height: 2rem; padding: 0 0.7rem; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); color: var(--a-text-2); font-size: 0.75rem; font-weight: 550; box-shadow: var(--a-shadow); }
-.admin-shell :is(.jimeng-pool-heading button, .jimeng-account-actions button, .user-credit-grant-button, .admin-notification-audience button):hover:not(:disabled) { border-color: var(--a-border-strong); background: var(--a-surface); color: var(--a-text); }
-.admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary, .admin-notification-audience button.active) { border-color: var(--a-ink); background: var(--a-ink); color: var(--a-on-ink); box-shadow: var(--a-shadow); }
-.admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary, .admin-notification-audience button.active):hover:not(:disabled) { border-color: var(--a-ink-hover); background: var(--a-ink-hover); color: var(--a-on-ink); }
+.admin-shell :is(.jimeng-pool-heading button, .jimeng-account-actions button, .user-credit-grant-button) { min-height: 2rem; padding: 0 0.7rem; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); color: var(--a-text-2); font-size: 0.75rem; font-weight: 550; box-shadow: var(--a-shadow); }
+.admin-shell :is(.jimeng-pool-heading button, .jimeng-account-actions button, .user-credit-grant-button):hover:not(:disabled) { border-color: var(--a-border-strong); background: var(--a-surface); color: var(--a-text); }
+.admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary) { border-color: var(--a-ink); background: var(--a-ink); color: var(--a-on-ink); box-shadow: var(--a-shadow); }
+.admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary):hover:not(:disabled) { border-color: var(--a-ink-hover); background: var(--a-ink-hover); color: var(--a-on-ink); }
 .admin-shell .jimeng-account-actions button.danger { border-color: var(--a-bad-border); background: var(--a-surface); color: var(--a-bad); }
 .admin-shell .jimeng-account-actions button.enable { border-color: var(--a-good-border); background: var(--a-good-bg); color: var(--a-good); }
 
@@ -629,7 +629,7 @@
 .admin-shell .admin-users-panel { display: grid; gap: 1rem; }
 .admin-shell .admin-users-panel .section-heading { margin-bottom: 0; }
 .admin-shell :is(.jimeng-task-table, .jimeng-model-table, .user-table) { overflow-x: auto; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); }
-.admin-shell .admin-user-table .user-row { grid-template-columns: minmax(14rem, 1.6fr) 5.5rem 5.5rem minmax(4.5rem, 0.6fr) minmax(5rem, 0.6fr) minmax(4.5rem, 0.5fr) minmax(7rem, 0.8fr) 6.5rem; min-width: 56rem; }
+.admin-shell .admin-user-table .user-row { grid-template-columns: minmax(14rem, 1.6fr) 5.5rem 5.5rem minmax(4.5rem, 0.6fr) minmax(5rem, 0.6fr) minmax(4.5rem, 0.5fr) repeat(2, minmax(7rem, 0.8fr)) 6.5rem; min-width: 67.5rem; }
 .admin-shell :is(.jimeng-task-head, .jimeng-model-head, .user-row-head) { background: var(--a-sunken); color: var(--a-muted); }
 .admin-shell .user-row-head span { color: var(--a-muted); font-size: 0.72rem; font-weight: 550; }
 .admin-shell :is(.jimeng-task-row, .user-row) { border-color: var(--a-border); }
@@ -638,13 +638,6 @@
 .admin-shell .user-row small { color: var(--a-faint); font-size: 0.7rem; }
 .admin-shell .user-avatar { background: var(--a-selected); color: var(--a-text-2); }
 .admin-shell .user-credit-balance { color: var(--a-text); font-variant-numeric: tabular-nums; }
-
-/* ---------- Notifications ---------- */
-.admin-shell .admin-notification-preview { padding: 1rem; border: 1px solid var(--a-border); border-radius: var(--a-radius); background: var(--a-sunken); }
-.admin-shell .admin-notification-preview > div { border-color: var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); }
-.admin-shell .admin-notification-preview i { border-color: var(--a-border); background: var(--a-sunken); color: var(--a-muted); }
-.admin-shell .admin-notification-confirm input { accent-color: var(--a-ink); }
-.admin-shell .admin-notification-audience button { min-height: 2.35rem; }
 
 /* ---------- System ---------- */
 .admin-shell .admin-system-panel { display: grid; gap: 1rem; }

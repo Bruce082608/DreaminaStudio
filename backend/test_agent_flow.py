@@ -649,6 +649,33 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             192,
         )
 
+    async def test_image_submission_on_an_existing_session_updates_admin_activity(self):
+        store = main.get_state_store()
+        previous_login = main.time.time() - 3 * 86400
+        store.update_user_metadata(self.user.id, changes={"lastLoginAt": previous_login}, increments=("loginCount",))
+        admin = self.user.model_copy(update={"id": "admin", "email": "admin@example.com", "role": "admin"})
+        main.save_users({admin.email: admin})
+
+        async def accept(tasks, before_enqueue=None):
+            await before_enqueue()
+            return len(tasks)
+
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://testserver") as client:
+            with patch.object(self.scheduler, "submit_many", AsyncMock(side_effect=accept)):
+                response = await client.post(
+                    "/agent/runs",
+                    headers={"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"},
+                    json=self.payload(taskType="text2image", jimengModel="5.0", resolution="2k").model_dump(),
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+            users = await client.get("/admin/users", headers={"Authorization": f"Bearer {main.create_auth_token(admin.email)}"})
+            self.assertEqual(users.status_code, 200, users.text)
+
+        entry = next(item for item in users.json() if item["id"] == self.user.id)
+        self.assertEqual((entry["lastLoginAt"], entry["loginCount"]), (previous_login, 1))
+        self.assertGreater(entry["lastActiveAt"], previous_login)
+        self.assertEqual(entry["lastActiveAt"], store.get_user(user_id=self.user.id)["lastActiveAt"])
+
     async def test_run_is_filed_in_the_chosen_output_folder(self):
         store = main.get_state_store()
         with store.transaction() as connection:

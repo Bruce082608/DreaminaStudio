@@ -102,6 +102,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const [modelError, setModelError] = useState('');
   const [userGrantMessage, setUserGrantMessage] = useState('');
   const [userGrantError, setUserGrantError] = useState('');
+  const [userListError, setUserListError] = useState('');
   const [notificationConfig, setNotificationConfig] = useState(null);
   const [notificationConfigMessage, setNotificationConfigMessage] = useState('');
   const [notificationConfigError, setNotificationConfigError] = useState('');
@@ -282,6 +283,37 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       window.clearInterval(timer);
     };
   }, [auth?.token, currentAdminView, isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin || currentAdminView !== 'users' || !auth?.token || isLoading || billingActionKey) return undefined;
+    const controller = new AbortController();
+    let refreshing = false;
+
+    async function refreshUsers() {
+      if (refreshing || document.visibilityState !== 'visible') return;
+      refreshing = true;
+      try {
+        const nextUsers = await apiRequest('/admin/users', { authToken: auth.token, signal: controller.signal });
+        if (!controller.signal.aborted) {
+          setUsers(nextUsers);
+          setUserListError('');
+        }
+      } catch (requestError) {
+        if (!controller.signal.aborted) setUserListError(requestError.message);
+      } finally {
+        refreshing = false;
+      }
+    }
+
+    refreshUsers();
+    const timer = window.setInterval(refreshUsers, 30000);
+    document.addEventListener('visibilitychange', refreshUsers);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshUsers);
+    };
+  }, [auth?.token, billingActionKey, currentAdminView, isAdmin, isLoading]);
 
   async function runJimengPoolAction(key, request, successMessage) {
     if (jimengPoolAction) return false;
@@ -680,7 +712,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
           idempotencyKey: notificationSendAttemptRef.current.key,
         }),
       });
-      setNotificationSendMessage(`通知已发送给 ${result.notifiedUsers} 位用户。`);
+      setNotificationSendMessage(`${payload.presentation === 'banner' ? '横幅' : '通知'}已发送给 ${result.notifiedUsers} 位用户。`);
       notificationSendAttemptRef.current = { signature: '', key: '' };
       return result;
     } catch (requestError) {
@@ -858,7 +890,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       label: '注册用户',
       value: formatNumber(stats?.totalUsers, '-'),
       icon: Users,
-      detail: `活跃 ${formatNumber(stats?.activeUsers ?? 0)} · 7 日登录 ${formatNumber(stats?.recentLogins ?? 0)}`,
+      detail: `启用 ${formatNumber(stats?.activeUsers ?? 0)} · 7 日活跃 ${formatNumber(stats?.recentActiveUsers, '—')} · 7 日登录 ${formatNumber(stats?.recentLogins ?? 0)}`,
     },
     {
       label: '创作任务',
@@ -1580,7 +1612,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               canManageRoles={isSuperAdmin}
               canSelfGrant={isSuperAdmin}
               currentUserId={auth?.user?.id || ''}
-              error={error}
+              error={userListError || (users.length ? '' : error)}
               grantError={userGrantError}
               grantMessage={userGrantMessage}
               isLoading={isLoading}

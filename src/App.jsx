@@ -13,6 +13,7 @@ import {
 import useSessionRefresh from './hooks/useSessionRefresh';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
 import InstallAppHint from './components/InstallAppHint';
+import SiteNotificationBanner from './components/SiteNotificationBanner';
 import { clearMediaCache } from './utils/assetBlobs';
 import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
@@ -228,7 +229,10 @@ export default function App() {
     );
   }
 
+  const showBanner = auth?.user && ['create', 'credits', 'profile'].includes(page);
+
   return <>{auth?.user && sessionRefresh.warning ? <div className="session-warning" role="status">{sessionRefresh.warning} <button type="button" onClick={sessionRefresh.retry}>重试连接</button></div> : null}
+    {showBanner ? <SiteNotificationBanner key={auth.user.id} token={auth.token} /> : null}
     <RouteErrorBoundary key={page + ':' + (auth?.user?.id || '')}><Suspense fallback={<PageLoader />}>{renderPage()}</Suspense></RouteErrorBoundary>
     {page === 'create' && auth?.user && guideUserId !== auth.user.id ? <InstallAppHint /> : null}</>;
 }

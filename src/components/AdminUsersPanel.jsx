@@ -4,6 +4,17 @@ import { formatDate, formatNumber } from '../utils/formatters';
 import { isAdminRole, isSuperAdminRole, roleDisplayLabel } from '../utils/roles';
 import '../styles/admin-users.css';
 
+function UserAvatar({ url, name, email }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className="user-avatar" aria-hidden="true">
+      {url && !failed ? (
+        <img alt="" src={url} loading="lazy" decoding="async" onError={() => setFailed(true)} />
+      ) : (name || email).slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
 export default function AdminUsersPanel({
   actionKey,
   canManageRoles = false,
@@ -97,8 +108,9 @@ export default function AdminUsersPanel({
           <span>状态</span>
           <span>积分</span>
           <span>充值</span>
-          <span>登录次数</span>
+          <span title="累计成功登录次数，注册后自动登录计一次">登录次数</span>
           <span>最近登录</span>
+          <span title="最近一次访问会话或提交操作的记录">最近活跃</span>
           <span>操作</span>
         </div>
         {users.map((userItem) => {
@@ -108,6 +120,7 @@ export default function AdminUsersPanel({
           const canToggleRole = Boolean(canManageRoles && onRoleChange && !isTargetSuperAdmin && !isSelf);
           const nextRole = userItem.role === 'admin' ? 'user' : 'admin';
           const isRoleUpdating = actionKey === `user-role:${userItem.id}`;
+          const lastActiveAt = userItem.lastActiveAt ?? userItem.lastLoginAt;
           const roleClassName = isTargetSuperAdmin
             ? 'super-admin'
             : isAdminRole(userItem.role)
@@ -116,7 +129,12 @@ export default function AdminUsersPanel({
           return (
             <div className="user-row" key={userItem.id}>
               <span className="user-identity">
-                <span className="user-avatar">{(userItem.name || userItem.email).slice(0, 1).toUpperCase()}</span>
+                <UserAvatar
+                  key={userItem.avatarUrl}
+                  url={userItem.avatarUrl}
+                  name={userItem.name}
+                  email={userItem.email}
+                />
                 <span>
                   <strong>{userItem.name}</strong>
                   <small>{userItem.email}</small>
@@ -133,8 +151,9 @@ export default function AdminUsersPanel({
                 {formatNumber(userItem.rechargeCount ?? 0)} 次
                 <small>{formatNumber(userItem.lifetimeRechargeCny ?? 0)} 元</small>
               </em>
-              <em>{userItem.loginCount}</em>
+              <em>{formatNumber(userItem.loginCount ?? 0)}</em>
               <em>{formatDate(userItem.lastLoginAt)}</em>
+              <em>{lastActiveAt ? formatDate(lastActiveAt) : '暂无记录'}</em>
               <div className="user-row-actions">
                 {canGrantUser ? (
                   <button

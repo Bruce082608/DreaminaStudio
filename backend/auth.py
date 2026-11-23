@@ -205,7 +205,10 @@ def parse_auth_token_payload(token: str) -> dict:
 
 
 def user_to_public(user: UserRecord) -> PublicUser:
-    return PublicUser(**user.model_dump(exclude={"passwordHash"}))
+    return PublicUser(
+        **user.model_dump(exclude={"passwordHash", "lastActiveAt"}),
+        lastActiveAt=user.latest_activity_at,
+    )
 
 def request_client_ip(request: Request) -> str:
     peer_ip = request.client.host if request.client else None

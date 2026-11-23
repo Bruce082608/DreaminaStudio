@@ -323,6 +323,9 @@ class StateStore:
                     ON notifications(recipient_user_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS ix_notifications_recipient_unread
                     ON notifications(recipient_user_id, read_at, created_at DESC);
+                CREATE INDEX IF NOT EXISTS ix_notifications_recipient_banners
+                    ON notifications(recipient_user_id, created_at, id)
+                    WHERE type = 'admin_banner' AND json_extract(payload, '$.bannerDismissedAt') IS NULL;
 
                 CREATE TABLE IF NOT EXISTS notification_deliveries (
                     id TEXT PRIMARY KEY,
@@ -487,6 +490,7 @@ class StateStore:
         self._migrate_upload_metadata()
         self._migrate_history_index()
         with self.transaction() as connection:
+            self._backfill_user_activity(connection)
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_inspiration_reports)")}
             if "stage" not in columns:
                 connection.execute("ALTER TABLE studio_inspiration_reports ADD COLUMN stage TEXT NOT NULL DEFAULT ''")
@@ -775,6 +779,48 @@ class StateStore:
         with self.connection() as owned_connection:
             return self._get_user_from_connection(owned_connection, user_id=user_id, email=email)
 
+    @staticmethod
+    def _backfill_user_activity(connection: sqlite3.Connection) -> None:
+        if connection.execute("SELECT 1 FROM schema_metadata WHERE key = 'user-activity-v1'").fetchone():
+            return
+        # Direct submissions are evidence of activity. Completion times and
+        # automated retries or director plans can advance in the background.
+        connection.execute("""
+            WITH last_submissions AS MATERIALIZED (
+                SELECT id, (
+                    SELECT created_at FROM agent_run_history
+                    WHERE user_id = users.id AND action_id IS NULL AND retry_root_id IS NULL
+                    ORDER BY created_at DESC, run_id DESC LIMIT 1
+                ) AS submitted_at
+                FROM users
+            )
+            UPDATE users SET payload = json_set(payload, '$.lastActiveAt', submitted_at)
+            FROM last_submissions
+            WHERE users.id = last_submissions.id
+                AND submitted_at > MAX(
+                    COALESCE(CAST(json_extract(payload, '$.lastActiveAt') AS REAL), 0),
+                    COALESCE(CAST(json_extract(payload, '$.lastLoginAt') AS REAL), 0)
+                )
+        """)
+        connection.execute(
+            "INSERT INTO schema_metadata (key, value, updated_at) VALUES ('user-activity-v1', 'true', ?)",
+            (time.time(),),
+        )
+
+    def record_user_activity(self, user_id: str, *, observed_at: float, since: float, token_version: int) -> bool:
+        """Advance activity once per interval, without overwriting other user data."""
+        with self.connection() as connection:
+            result = connection.execute("""
+                UPDATE users SET payload = json_set(payload, '$.lastActiveAt', ?)
+                WHERE id = ? AND status = 'active'
+                    AND COALESCE(CAST(json_extract(payload, '$.tokenVersion') AS INTEGER), 0) = ?
+                    AND MAX(
+                        COALESCE(CAST(json_extract(payload, '$.lastActiveAt') AS REAL), 0),
+                        COALESCE(CAST(json_extract(payload, '$.lastLoginAt') AS REAL), 0)
+                    ) <= ?
+            """, (observed_at, user_id, token_version, since))
+            return result.rowcount == 1
+
     def update_user_metadata(
         self, user_id: str, *, changes: Optional[Mapping[str, Any]] = None,
         increments: Sequence[str] = (), expected_password_hash: Optional[str] = None,
@@ -792,6 +838,8 @@ class StateStore:
                 raise UserUpdateConflictError("账号状态已变更，请重新登录")
             if expected_password_hash is not None and user.get("passwordHash") != expected_password_hash:
                 raise UserUpdateConflictError("密码已被其他请求更新，请重新验证后重试")
+            if changes.get("lastLoginAt") is not None:
+                changes["lastLoginAt"] = max(float(user.get("lastLoginAt") or 0), changes["lastLoginAt"])
             user.update(changes)
             for field in set(increments):
                 user[field] = int(user.get(field) or 0) + 1
@@ -804,11 +852,13 @@ class StateStore:
 
     def record_login_event(
         self, user_id: str, *, method: str, ip: str, user_agent: str, keep: int = 30,
+        logged_in_at: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Store one sign-in and keep only the newest ``keep`` for the user."""
         event = {
             "id": f"login-{uuid.uuid4().hex}", "userId": user_id, "method": method[:16],
-            "ip": ip[:64], "userAgent": user_agent[:300], "createdAt": time.time(),
+            "ip": ip[:64], "userAgent": user_agent[:300],
+            "createdAt": time.time() if logged_in_at is None else logged_in_at,
         }
         with self.transaction() as connection:
             connection.execute(
@@ -2306,7 +2356,7 @@ class StateStore:
         after_created_at: Optional[float] = None,
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
-        clauses = ["recipient_user_id = ?"]
+        clauses = ["recipient_user_id = ?", "type <> 'admin_banner'"]
         parameters: List[Any] = [recipient_user_id]
         if unread_only:
             clauses.append("read_at IS NULL")
@@ -2325,6 +2375,28 @@ class StateStore:
                 for row in connection.execute(sql, parameters)
             ]
 
+    def get_pending_banner(self, recipient_user_id: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as connection:
+            row = connection.execute(
+                """SELECT * FROM notifications
+                   WHERE recipient_user_id = ? AND type = 'admin_banner'
+                     AND json_extract(payload, '$.bannerDismissedAt') IS NULL
+                   ORDER BY created_at, id LIMIT 1""",
+                (recipient_user_id,),
+            ).fetchone()
+            return self._decode_notification(row) if row is not None else None
+
+    def dismiss_banner(self, notification_id: str, recipient_user_id: str) -> None:
+        with self.transaction() as connection:
+            updated = connection.execute(
+                """UPDATE notifications SET payload = json_set(payload, '$.bannerDismissedAt',
+                       COALESCE(json_extract(payload, '$.bannerDismissedAt'), ?))
+                   WHERE id = ? AND recipient_user_id = ? AND type = 'admin_banner'""",
+                (time.time(), notification_id, recipient_user_id),
+            )
+            if updated.rowcount == 0:
+                raise RecordNotFoundError("Banner not found")
+
     def mark_notification_read(
         self,
         notification_id: str,
@@ -2334,7 +2406,7 @@ class StateStore:
     ) -> Dict[str, Any]:
         with self.transaction() as connection:
             row = connection.execute(
-                "SELECT * FROM notifications WHERE id = ? AND recipient_user_id = ?",
+                "SELECT * FROM notifications WHERE id = ? AND recipient_user_id = ? AND type <> 'admin_banner'",
                 (notification_id, recipient_user_id),
             ).fetchone()
             if row is None:
@@ -2357,7 +2429,7 @@ class StateStore:
         read_at = time.time()
         with self.transaction() as connection:
             rows = list(connection.execute(
-                "SELECT * FROM notifications WHERE recipient_user_id = ? AND read_at IS NULL",
+                "SELECT * FROM notifications WHERE recipient_user_id = ? AND read_at IS NULL AND type <> 'admin_banner'",
                 (recipient_user_id,),
             ))
             for row in rows:

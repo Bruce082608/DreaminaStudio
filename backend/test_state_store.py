@@ -89,6 +89,26 @@ class StateStoreTest(unittest.TestCase):
         migrated = StateStore(self.database_path).get_studio_conversation("conv-migration")
         self.assertEqual((migrated["reasoningEffort"], migrated["videoMode"]), ("max", "frames2video"))
 
+    def test_activity_backfill_uses_direct_submission_and_preserves_login_metadata(self):
+        self.add_user()
+        self.store.update_user_metadata("user-1", changes={"lastLoginAt": 1100}, increments=("loginCount",))
+        for run in (
+            {"id": "direct", "createdAt": 2000},
+            {"id": "retry", "createdAt": 3000, "autoRetryRootId": "direct"},
+            {"id": "director", "createdAt": 4000, "idempotencyKey": "studio-plan:plan-1:1:r1"},
+        ):
+            self.store.upsert_agent_run({**run, "userId": "user-1", "updatedAt": 5000})
+        with self.store.connection() as connection:
+            connection.execute("DELETE FROM schema_metadata WHERE key = 'user-activity-v1'")
+
+        migrated = StateStore(self.database_path)
+        user = migrated.get_user(user_id="user-1")
+        self.assertEqual((user["lastActiveAt"], user["lastLoginAt"], user["loginCount"]), (2000, 1100, 1))
+        self.assertTrue(migrated.record_user_activity("user-1", observed_at=6000, since=5940, token_version=0))
+        self.assertFalse(migrated.record_user_activity("user-1", observed_at=6020, since=5960, token_version=0))
+        self.assertFalse(migrated.record_user_activity("user-1", observed_at=6200, since=6140, token_version=1))
+        self.assertEqual(StateStore(self.database_path).get_user(user_id="user-1")["lastActiveAt"], 6000)
+
     def test_count_agent_runs_can_exclude_legacy_creation_modes(self):
         self.add_user()
         for run_id, creation_mode in (("run-single", "single"), ("run-long", "long")):

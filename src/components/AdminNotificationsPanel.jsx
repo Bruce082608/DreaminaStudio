@@ -1,17 +1,28 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  BellRing,
   Check,
   Loader2,
+  Megaphone,
+  PanelTop,
   Search,
   Send,
   UserRound,
   UsersRound,
 } from 'lucide-react';
+import { bannerActionHref, BANNER_MESSAGE_LIMIT } from '../utils/notificationFormat';
+import { NotificationBanner } from './SiteNotificationBanner';
 import '../styles/admin-notifications.css';
 
 const DEFAULT_TITLE = 'Dreamina Studio 通知';
+const AUDIENCES = [
+  { value: 'user', label: '指定用户', icon: UserRound },
+  { value: 'all', label: '全站用户', icon: UsersRound },
+];
+const PRESENTATIONS = [
+  { value: 'message', label: '站内通知', icon: Megaphone },
+  { value: 'banner', label: '顶部横幅', icon: PanelTop },
+];
 
 export default function AdminNotificationsPanel({
   error,
@@ -21,12 +32,16 @@ export default function AdminNotificationsPanel({
   users,
 }) {
   const [audience, setAudience] = useState('user');
+  const [presentation, setPresentation] = useState('message');
   const [recipientUserId, setRecipientUserId] = useState('');
   const [userQuery, setUserQuery] = useState('');
   const [title, setTitle] = useState(DEFAULT_TITLE);
   const [message, setMessage] = useState('');
+  const [actionLabel, setActionLabel] = useState('');
+  const [actionPath, setActionPath] = useState('');
   const [broadcastConfirmed, setBroadcastConfirmed] = useState(false);
   const [formError, setFormError] = useState('');
+  const [showSendFeedback, setShowSendFeedback] = useState(true);
 
   const selectedUser = useMemo(
     () => users.find((user) => user.id === recipientUserId) || null,
@@ -50,18 +65,26 @@ export default function AdminNotificationsPanel({
     () => users.filter((user) => user.status === 'active').length,
     [users],
   );
+  const normalizedTitle = title.trim();
+  const normalizedMessage = message.trim();
+  const isBanner = presentation === 'banner';
+  const messageLimit = isBanner ? BANNER_MESSAGE_LIMIT : 2000;
+  const feedbackError = formError || (showSendFeedback ? error : '');
 
   function changeAudience(nextAudience) {
     if (isSending) return;
     setAudience(nextAudience);
     setBroadcastConfirmed(false);
+  }
+
+  function dismissFeedback() {
     setFormError('');
+    setShowSendFeedback(false);
   }
 
   async function handleSubmit(event) {
     event.preventDefault();
-    const normalizedTitle = title.trim();
-    const normalizedMessage = message.trim();
+    if (isSending) return;
 
     if (audience === 'user' && !recipientUserId) {
       setFormError('请选择一位接收用户。');
@@ -75,18 +98,31 @@ export default function AdminNotificationsPanel({
       setFormError('请填写通知正文。');
       return;
     }
+    if (isBanner && normalizedMessage.length > messageLimit) {
+      setFormError(`横幅正文最多 ${messageLimit} 个字。`);
+      return;
+    }
+    const buttonLabel = actionLabel.trim();
+    const buttonPath = actionPath.trim();
+    if (isBanner && (buttonLabel || buttonPath) && (!buttonLabel || !bannerActionHref(buttonPath))) {
+      setFormError('请同时填写按钮文字和有效的 HTTPS 链接或站内路径。');
+      return;
+    }
     if (audience === 'all' && !broadcastConfirmed) {
       setFormError('发送全站通知前，请先确认接收范围。');
       return;
     }
 
     const payload = {
+      presentation,
       audience,
       recipientUserId: audience === 'user' ? recipientUserId : null,
       title: normalizedTitle,
       message: normalizedMessage,
+      ...(isBanner && buttonLabel ? { actionLabel: buttonLabel, actionPath: buttonPath } : {}),
     };
     setFormError('');
+    setShowSendFeedback(true);
     const result = await onSend(payload);
     if (!result) return;
 
@@ -95,100 +131,97 @@ export default function AdminNotificationsPanel({
   }
 
   return (
-    <section className="admin-panel admin-notifications-panel">
-      <div className="section-heading">
-        <span>
-          <BellRing size={18} />
-          发送站内通知
-        </span>
-        <small>消息会实时出现在用户的通知中心</small>
-      </div>
+    <section className="admin-card admin-notifications-panel" aria-labelledby="notification-compose-heading">
+      <header className="admin-card-head">
+        <h2 id="notification-compose-heading">{isBanner ? '编辑顶部横幅' : '编辑站内通知'}</h2>
+      </header>
 
-      {error || formError ? (
-        <div className="admin-notification-feedback error" role="alert">
-          <AlertTriangle size={16} />
-          <span>{formError || error}</span>
-        </div>
-      ) : null}
-      {successMessage ? (
-        <div className="admin-notification-feedback success" role="status">
-          <Check size={16} />
-          <span>{successMessage}</span>
-        </div>
-      ) : null}
-
-      <form className="admin-notification-compose" onSubmit={handleSubmit}>
+      <form className="admin-notification-compose" onChange={dismissFeedback} onSubmit={handleSubmit}>
         <div className="admin-notification-fields">
-          <fieldset>
-            <legend>接收范围</legend>
-            <div className="admin-notification-audience" aria-label="通知接收范围">
-              <button
-                className={audience === 'user' ? 'active' : ''}
-                disabled={isSending}
-                onClick={() => changeAudience('user')}
-                type="button"
-              >
-                <UserRound size={16} />
-                指定用户
-              </button>
-              <button
-                className={audience === 'all' ? 'active' : ''}
-                disabled={isSending}
-                onClick={() => changeAudience('all')}
-                type="button"
-              >
-                <UsersRound size={16} />
-                全站用户
-              </button>
-            </div>
-          </fieldset>
+          <div className="admin-notification-delivery">
+            <fieldset className="admin-notification-scope" disabled={isSending}>
+              <legend>通知形式</legend>
+              <div className="admin-notification-audience">
+                {PRESENTATIONS.map(({ value, label, icon: Icon }) => (
+                  <label key={value}>
+                    <input
+                      checked={presentation === value}
+                      name="notification-presentation"
+                      onChange={() => {
+                        setPresentation(value);
+                        setBroadcastConfirmed(false);
+                      }}
+                      type="radio"
+                      value={value}
+                    />
+                    <span><Icon aria-hidden="true" size={15} />{label}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
+            <fieldset className="admin-notification-scope" disabled={isSending}>
+              <legend>接收范围</legend>
+              <div className="admin-notification-audience">
+                {AUDIENCES.map(({ value, label, icon: Icon }) => (
+                  <label key={value}>
+                    <input
+                      checked={audience === value}
+                      name="notification-audience"
+                      onChange={() => changeAudience(value)}
+                      type="radio"
+                      value={value}
+                    />
+                    <span><Icon aria-hidden="true" size={15} />{label}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          </div>
 
           {audience === 'user' ? (
             <div className="admin-notification-recipient">
-              <label htmlFor="notification-user-search">查找用户</label>
-              <div className="admin-notification-search">
-                <Search size={16} />
-                <input
+              <div className="admin-notification-field">
+                <label htmlFor="notification-user-search">查找用户</label>
+                <div className="admin-notification-search">
+                  <Search aria-hidden="true" size={15} />
+                  <input
+                    disabled={isSending}
+                    id="notification-user-search"
+                    placeholder="搜索姓名或邮箱"
+                    type="search"
+                    value={userQuery}
+                    onChange={(event) => setUserQuery(event.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="admin-notification-field">
+                <label htmlFor="notification-user-select">接收用户</label>
+                <select
                   disabled={isSending}
-                  id="notification-user-search"
-                  placeholder="搜索姓名或邮箱"
-                  type="search"
-                  value={userQuery}
-                  onChange={(event) => setUserQuery(event.target.value)}
-                />
+                  id="notification-user-select"
+                  value={recipientUserId}
+                  onChange={(event) => setRecipientUserId(event.target.value)}
+                >
+                  <option value="">{filteredUsers.length ? '请选择用户' : '没有匹配的用户'}</option>
+                  {selectableUsers.map((user) => (
+                    <option key={user.id} value={user.id}>
+                      {user.name} · {user.email}{user.status === 'active' ? '' : ' · 已停用'}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <label htmlFor="notification-user-select">接收用户</label>
-              <select
-                disabled={isSending}
-                id="notification-user-select"
-                value={recipientUserId}
-                onChange={(event) => setRecipientUserId(event.target.value)}
-              >
-                <option value="">请选择用户</option>
-                {selectableUsers.map((user) => (
-                  <option key={user.id} value={user.id}>
-                    {user.name} · {user.email}{user.status === 'active' ? '' : ' · 已停用'}
-                  </option>
-                ))}
-              </select>
-              <small>
-                {filteredUsers.length
-                  ? `当前匹配 ${filteredUsers.length} 位用户`
-                  : '没有匹配的用户'}
-              </small>
+              {userQuery.trim() && filteredUsers.length === 0 && selectedUser ? (
+                <small>没有匹配的用户，已保留当前选择。</small>
+              ) : null}
             </div>
-          ) : (
-            <div className="admin-notification-broadcast-scope">
-              <UsersRound size={20} />
-              <div>
-                <strong>{activeUserCount} 位正常账号</strong>
-                <span>停用账号不会接收本次公共通知。</span>
-              </div>
-            </div>
-          )}
+          ) : null}
 
-          <label className="admin-notification-text-field" htmlFor="notification-title">
-            <span>通知标题</span>
+          <div className="admin-notification-field admin-notification-text-field">
+            <div className="admin-notification-field-head">
+              <label htmlFor="notification-title">通知标题</label>
+              <small>{title.length} / 80</small>
+            </div>
             <input
               disabled={isSending}
               id="notification-title"
@@ -196,23 +229,62 @@ export default function AdminNotificationsPanel({
               value={title}
               onChange={(event) => setTitle(event.target.value)}
             />
-            <small>{title.length} / 80</small>
-          </label>
+          </div>
 
-          <label className="admin-notification-text-field" htmlFor="notification-message">
-            <span>通知正文</span>
+          <div className="admin-notification-field admin-notification-text-field">
+            <div className="admin-notification-field-head">
+              <label htmlFor="notification-message">通知正文</label>
+              <small>{message.length} / {messageLimit}</small>
+            </div>
             <textarea
               disabled={isSending}
               id="notification-message"
-              maxLength={2000}
-              placeholder="填写要发送给用户的完整内容"
-              rows={7}
+              maxLength={messageLimit}
+              placeholder={isBanner ? '输入简短的横幅内容' : '输入通知内容'}
+              rows={isBanner ? 3 : 6}
               value={message}
               onChange={(event) => setMessage(event.target.value)}
             />
-            <small>{message.length} / 2000</small>
-          </label>
+          </div>
 
+          {isBanner ? (
+            <fieldset className="admin-notification-scope" disabled={isSending}>
+              <legend>跳转按钮（可选）</legend>
+              <div className="admin-notification-recipient">
+                <div className="admin-notification-field admin-notification-text-field">
+                  <label htmlFor="notification-action-label">按钮文字</label>
+                  <input id="notification-action-label" maxLength={24} placeholder="查看详情"
+                    value={actionLabel} onChange={(event) => setActionLabel(event.target.value)} />
+                </div>
+                <div className="admin-notification-field admin-notification-text-field">
+                  <label htmlFor="notification-action-path">跳转链接</label>
+                  <input id="notification-action-path" maxLength={2048} placeholder="https://… 或 #/credits"
+                    value={actionPath} onChange={(event) => setActionPath(event.target.value)} />
+                </div>
+              </div>
+            </fieldset>
+          ) : null}
+        </div>
+
+        <aside className="admin-notification-preview" aria-labelledby="notification-preview-heading">
+          <h3 id="notification-preview-heading">用户端预览</h3>
+          {isBanner ? (
+            <NotificationBanner title={normalizedTitle || '通知标题'} message={normalizedMessage || '通知正文'}
+              actionLabel={actionLabel.trim()} actionPath={actionPath.trim()} />
+          ) : <div className="admin-notification-preview-item">
+            <span className="admin-notification-preview-icon" aria-hidden="true"><Megaphone size={17} /></span>
+            <div>
+              <strong>{normalizedTitle || '通知标题'}</strong>
+              <p className={normalizedMessage ? undefined : 'is-placeholder'}>{normalizedMessage || '通知正文'}</p>
+              <small>公告 · 刚刚</small>
+            </div>
+          </div>}
+          {audience === 'user' && selectedUser ? (
+            <p className="admin-notification-preview-recipient">接收人：{selectedUser.name} · {selectedUser.email}</p>
+          ) : null}
+        </aside>
+
+        <footer className="admin-notification-footer">
           {audience === 'all' ? (
             <label className="admin-notification-confirm">
               <input
@@ -221,34 +293,27 @@ export default function AdminNotificationsPanel({
                 type="checkbox"
                 onChange={(event) => setBroadcastConfirmed(event.target.checked)}
               />
-              <span>我确认将此通知发送给全部 {activeUserCount} 位正常账号</span>
+              <span>确认发送给 {activeUserCount} 位正常账号</span>
             </label>
           ) : null}
 
-          <button className="primary-button admin-notification-send" disabled={isSending} type="submit">
-            {isSending ? <Loader2 className="spin" size={17} /> : <Send size={17} />}
-            {isSending ? '正在发送...' : audience === 'all' ? '发送全站通知' : '发送给指定用户'}
-          </button>
-        </div>
+          {feedbackError ? (
+            <div className="admin-notification-feedback error" role="alert">
+              <AlertTriangle aria-hidden="true" size={16} />
+              <span>{feedbackError}</span>
+            </div>
+          ) : showSendFeedback && successMessage ? (
+            <div className="admin-notification-feedback success" role="status">
+              <Check aria-hidden="true" size={16} />
+              <span>{successMessage}</span>
+            </div>
+          ) : null}
 
-        <aside className="admin-notification-preview" aria-label="通知预览">
-          <span>用户端预览</span>
-          <div>
-            <i><BellRing size={18} /></i>
-            <section>
-              <strong>{title.trim() || '通知标题'}</strong>
-              <p>{message.trim() || '通知正文将在这里显示。'}</p>
-              <small>刚刚</small>
-            </section>
-          </div>
-          <p>
-            {audience === 'all'
-              ? `将发送给 ${activeUserCount} 位正常账号`
-              : selectedUser
-                ? `接收人：${selectedUser.name} · ${selectedUser.email}`
-                : '尚未选择接收用户'}
-          </p>
-        </aside>
+          <button className="primary-button admin-notification-send" disabled={isSending} type="submit">
+            {isSending ? <Loader2 aria-hidden="true" className="spin" size={16} /> : <Send aria-hidden="true" size={16} />}
+            {isSending ? '正在发送…' : `发送${audience === 'all' ? '全站' : ''}${isBanner ? '横幅' : '通知'}`}
+          </button>
+        </footer>
       </form>
     </section>
   );

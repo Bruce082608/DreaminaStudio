@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 try:
     from .. import account_service, app_config, email_service
@@ -51,6 +51,7 @@ try:
     from ..deps import get_current_user
     from ..email_service import EmailDeliveryError
     from ..schemas import (
+        ADMIN_BANNER_TYPE,
         AccountSettings,
         AccountSettingsUpdate,
         AccountUsage,
@@ -104,6 +105,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from deps import get_current_user
     from email_service import EmailDeliveryError
     from schemas import (
+        ADMIN_BANNER_TYPE,
         AccountSettings,
         AccountSettingsUpdate,
         AccountUsage,
@@ -359,7 +361,7 @@ def register_user(payload: RegisterPayload, request: Request):
 
     if registration_error is not None or user is None:
         raise HTTPException(status_code=400, detail=registration_error or "注册失败")
-    account_service.record_login(user.id, request, "register")
+    account_service.record_login(user.id, request, "register", now)
     return AuthResponse(token=create_auth_token(email, user.tokenVersion), user=user_to_public(user))
 
 @router.post("/auth/login", response_model=AuthResponse)
@@ -377,9 +379,11 @@ def login_user(payload: AuthPayload, request: Request):
     if user.status != "active":
         record_login_failure(request, email)
         raise HTTPException(status_code=403, detail="User has been disabled")
-    changes = {"lastLoginAt": time.time()}
+    changes = {}
     if password_hash_needs_rehash(user.passwordHash):
         changes["passwordHash"] = hash_password(payload.password)
+    logged_in_at = time.time()
+    changes["lastLoginAt"] = logged_in_at
     try:
         user = UserRecord(**store.update_user_metadata(
             user.id, changes=changes, increments=("loginCount",),
@@ -388,7 +392,7 @@ def login_user(payload: AuthPayload, request: Request):
     except UserUpdateConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     clear_login_failures(request, email)
-    account_service.record_login(user.id, request, "password")
+    account_service.record_login(user.id, request, "password", logged_in_at)
 
     return AuthResponse(token=create_auth_token(email, user.tokenVersion), user=user_to_public(user))
 
@@ -554,6 +558,22 @@ def read_all_notifications(current_user: UserRecord = Depends(get_current_user))
     return {"updated": count}
 
 
+@router.get("/notifications/banner", response_model=Optional[NotificationRecord])
+def get_my_banner(response: Response, current_user: UserRecord = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    return get_state_store().get_pending_banner(current_user.id)
+
+
+@router.post("/notifications/banner/{notification_id}/dismiss", status_code=204)
+def dismiss_my_banner(notification_id: str, current_user: UserRecord = Depends(get_current_user)):
+    try:
+        get_state_store().dismiss_banner(notification_id, current_user.id)
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="横幅不存在") from exc
+    event_bus.publish(user_topic(current_user.id), {"type": "banner_changed"})
+    return Response(status_code=204)
+
+
 @router.post("/notifications/{notification_id}/read", response_model=NotificationRecord)
 def read_notification(
     notification_id: str,
@@ -595,6 +615,7 @@ async def stream_notifications(
         cursor = max(float(after), 0.0)
         try:
             yield "retry: 2000\n\n"
+            yield "event: banner\ndata: {}\n\n"
             catch_up = get_state_store().list_notifications(
                 recipient_user_id=user_id,
                 after_created_at=cursor,
@@ -609,9 +630,12 @@ async def stream_notifications(
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
                     continue
+                notification = event.get("notification") or {}
+                if event.get("type") == "banner_changed" or notification.get("type") == ADMIN_BANNER_TYPE:
+                    yield "event: banner\ndata: {}\n\n"
+                    continue
                 if event.get("type") != "notification":
                     continue
-                notification = event.get("notification") or {}
                 created_at = float(notification.get("createdAt") or 0)
                 if created_at <= cursor:
                     continue

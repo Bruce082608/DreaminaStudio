@@ -14,6 +14,7 @@ import {
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import { formatUserError } from '../utils/userErrors';
 import {
+  BANNER_CHANGED_EVENT,
   formatNotificationTime,
   formatNotificationTimestamp,
   groupNotifications,
@@ -215,8 +216,13 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
             while (boundary >= 0) {
               const block = buffer.slice(0, boundary);
               buffer = buffer.slice(boundary + 2);
-              const data = block
-                .split('\n')
+              const lines = block.split('\n');
+              if (lines.includes('event: banner')) {
+                window.dispatchEvent(new Event(BANNER_CHANGED_EVENT));
+                boundary = buffer.indexOf('\n\n');
+                continue;
+              }
+              const data = lines
                 .filter((line) => line.startsWith('data:'))
                 .map((line) => line.slice(5).trim())
                 .join('\n');

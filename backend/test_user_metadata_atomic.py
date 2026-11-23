@@ -96,6 +96,12 @@ class AtomicUserMetadataTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(UserUpdateConflictError):
             self.store.update_user_metadata('a', expected_password_hash='stale')
 
+    def test_out_of_order_logins_both_count_and_keep_the_latest_time(self):
+        for login_at in (3000, 2000):
+            self.store.update_user_metadata('a', changes={'lastLoginAt': login_at}, increments=('loginCount',))
+        user = self.store.get_user(user_id='a')
+        self.assertEqual((user['lastLoginAt'], user['loginCount']), (3000, 2))
+
     def test_authentication_never_lists_all_users(self):
         with patch.object(self.store, 'list_users', side_effect=AssertionError('full table read')), patch.object(deps, 'parse_auth_token_payload', return_value={'email': 'a@example.com', 'tv': 0}):
             self.assertEqual(deps.get_current_user('Bearer test').id, 'a')

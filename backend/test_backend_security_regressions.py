@@ -980,6 +980,54 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(len(admin_after_broadcast.json()), 1)
         self.assertEqual(ordinary_after_broadcast.json()[0]["title"], "全站服务公告")
 
+    def test_banner_delivery_and_dismissal_are_persistent_per_recipient(self):
+        admin = self.add_user(user_id="banner-admin", email="banner-admin@example.com", role="admin")
+        member = self.add_user(user_id="banner-member", email="banner-member@example.com")
+        admin_headers = self.auth_headers(admin.email)
+        member_headers = self.auth_headers(member.email)
+        payload = {
+            "presentation": "banner",
+            "audience": "all",
+            "title": "维护公告",
+            "message": "请提前保存创作内容。",
+            "actionLabel": "查看详情",
+            "actionPath": "#/create",
+            "idempotencyKey": "banner-maintenance",
+        }
+
+        for invalid in ({"actionPath": "javascript:alert(1)"}, {"actionLabel": None}, {"message": "长" * 161}):
+            response = self.client.post("/admin/notifications", json={**payload, **invalid}, headers=admin_headers)
+            self.assertEqual(response.status_code, 422, response.text)
+
+        sent = self.client.post("/admin/notifications", json=payload, headers=admin_headers)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(sent.json()["notifiedUsers"], 2)
+        banner = self.client.get("/notifications/banner", headers=member_headers).json()
+        self.assertEqual((banner["title"], banner["actionLabel"], banner["actionPath"]),
+                         ("维护公告", "查看详情", "#/create"))
+        self.assertEqual(self.client.get("/notifications", headers=member_headers).json(), [])
+        self.assertEqual(self.client.post("/notifications/read-all", headers=member_headers).json(), {"updated": 0})
+        self.assertEqual(self.client.get("/notifications/banner", headers=member_headers).json()["id"], banner["id"])
+
+        next_payload = {**payload, "audience": "user", "recipientUserId": member.id,
+                        "title": "恢复公告", "idempotencyKey": "banner-restored"}
+        self.assertEqual(self.client.post("/admin/notifications", json=next_payload, headers=admin_headers).status_code, 200)
+        self.assertEqual(self.client.get("/notifications/banner", headers=member_headers).json()["id"], banner["id"])
+
+        dismissal = f"/notifications/banner/{banner['id']}/dismiss"
+        self.assertEqual(self.client.post(dismissal, headers=admin_headers).status_code, 404)
+        self.assertEqual(self.client.post(dismissal, headers=member_headers).status_code, 204)
+        self.assertEqual(self.client.post(dismissal, headers=member_headers).status_code, 204)
+        resent = self.client.post("/admin/notifications", json=payload, headers=admin_headers)
+        self.assertEqual(resent.json()["batchId"], sent.json()["batchId"])
+        app_config._state_store_cache = None
+        fresh_headers = self.auth_headers(member.email)
+        next_banner = self.client.get("/notifications/banner", headers=fresh_headers).json()
+        self.assertEqual(next_banner["title"], "恢复公告")
+        self.assertEqual(self.client.post(f"/notifications/banner/{next_banner['id']}/dismiss", headers=fresh_headers).status_code, 204)
+        self.assertIsNone(self.client.get("/notifications/banner", headers=fresh_headers).json())
+        self.assertEqual(self.client.get("/notifications/banner", headers=admin_headers).json()["title"], "维护公告")
+
     def test_public_email_registration_creates_one_user_and_bonus(self):
         payload = {
             "name": "New Creator",

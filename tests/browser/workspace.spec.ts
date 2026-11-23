@@ -1272,6 +1272,172 @@ test('the model submenu scrolls to the bottom with the mouse wheel', async ({ pa
   await expect(page.getByRole('button', { name: /模型：.*HappyHorse/i })).toBeVisible();
 });
 
+test('an admin can preview and send a top banner with a button', async ({ page }) => {
+  const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
+  await app(page, { signedOut: true });
+  await page.addInitScript((session) => {
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
+  }, adminAuth);
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
+  await page.route(/\/api\/admin\/(agent\/runs|credit-transactions|recharge-requests)(\?|$)/,
+    (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/admin/users', (route) => route.fulfill({ json: [user] }));
+  await page.route('**/api/admin/notifications', async (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({
+      presentation: 'banner', audience: 'all', title: '维护公告', message: '今晚维护',
+      actionLabel: '查看详情', actionPath: '#/credits',
+    });
+    await route.fulfill({ json: { notifiedUsers: 1 } });
+  });
+
+  await page.goto('/#/admin');
+  await page.getByRole('button', { name: '通知发送', exact: true }).click();
+  await page.getByText('顶部横幅', { exact: true }).click();
+  await page.getByText('全站用户', { exact: true }).click();
+  await page.getByLabel('通知标题').fill('维护公告');
+  await page.getByLabel('通知正文').fill('今晚维护');
+  await page.getByLabel('按钮文字').fill('查看详情');
+  await page.getByLabel('跳转链接').fill('#/credits');
+  const preview = page.getByRole('complementary', { name: '用户端预览' });
+  await expect(preview.getByText('维护公告')).toBeVisible();
+  await expect(preview.getByText('查看详情')).toBeVisible();
+  const send = page.getByRole('button', { name: '发送全站横幅' });
+  await send.click();
+  await expect(page.getByRole('alert')).toHaveText('发送全站通知前，请先确认接收范围。');
+  await page.getByRole('checkbox', { name: '确认发送给 1 位正常账号' }).check();
+  await send.click();
+  await expect(page.getByRole('status')).toHaveText('横幅已发送给 1 位用户。');
+});
+
+test('a top banner appears live and stays dismissed on another device', async ({ page, browser, baseURL }) => {
+  const banner = { id: 'banner-1', title: '维护公告', message: '今晚维护', actionLabel: '查看详情', actionPath: '#/credits' };
+  let published = false;
+  let dismissed = false;
+  let simulateFailure = true;
+  async function mockBanner(target: Page) {
+    const { errors } = await app(target);
+    await target.route('**/api/billing/recharge-requests', (route) => route.fulfill({ json: [] }));
+    await target.route('**/api/notifications/banner', (route) =>
+      route.fulfill({ json: published && !dismissed ? banner : null }));
+    await target.route('**/api/notifications/stream?**', (route) => route.fulfill({
+      contentType: 'text/event-stream',
+      body: published ? 'event: banner\ndata: {}\n\n' : ': heartbeat\n\n',
+    }));
+    await target.route('**/api/notifications/banner/banner-1/dismiss', (route) => {
+      if (simulateFailure) return route.fulfill({ status: 503, json: { detail: 'retry' } });
+      dismissed = true;
+      return route.fulfill({ status: 204 });
+    });
+    return errors;
+  }
+  const pageErrors = await mockBanner(page);
+  const initial = page.waitForResponse('**/api/notifications/banner');
+  await page.goto('/#/create');
+  await initial;
+  const view = page.getByRole('region', { name: '横幅通知' });
+  await expect(view).toHaveCount(0);
+  published = true;
+  await expect(view.getByText('维护公告')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await view.getByRole('link', { name: '查看详情' }).click();
+  await expect(page).toHaveURL(/#\/credits$/);
+  await expect(view).toBeVisible();
+  await view.getByRole('button', { name: '关闭横幅通知' }).click();
+  await expect(view.getByRole('alert')).toHaveText('未能保存关闭状态，请重试。');
+  simulateFailure = false;
+  await view.getByRole('button', { name: '关闭横幅通知' }).click();
+  await expect(view).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+
+  const secondDevice = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 } });
+  try {
+    const otherPage = await secondDevice.newPage();
+    await mockBanner(otherPage);
+    const freshLoad = otherPage.waitForResponse('**/api/notifications/banner');
+    await otherPage.goto('/#/create');
+    expect(await (await freshLoad).json()).toBeNull();
+    await expect(otherPage.getByRole('region', { name: '横幅通知' })).toHaveCount(0);
+  } finally {
+    await secondDevice.close();
+  }
+});
+
+test('admin user activity refreshes separately from sign-in data', async ({ page }) => {
+  const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
+  const lastLoginAt = Date.UTC(2026, 10, 20, 12) / 1000;
+  const latestActivity = lastLoginAt + 3 * 86400;
+  let lastActiveAt = lastLoginAt;
+
+  await app(page, { signedOut: true });
+  await page.addInitScript((session) => {
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
+  }, adminAuth);
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
+  await page.route('**/api/admin/users', (route) => route.fulfill({
+    json: [{ ...user, loginCount: 7, lastLoginAt, lastActiveAt }],
+  }));
+  await page.route(/\/api\/admin\/(agent\/runs|credit-transactions|recharge-requests)(\?|$)/,
+    (route) => route.fulfill({ json: [] }));
+  await page.clock.install();
+  await page.goto('/#/admin');
+  await page.getByRole('button', { name: '用户管理', exact: true }).click();
+
+  const table = page.locator('.admin-user-table');
+  const row = table.locator('.user-row').filter({ hasText: user.email });
+  const [loginLabel, activityLabel] = await page.evaluate((timestamps) => timestamps.map((timestamp) => (
+    new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+      .format(new Date(timestamp * 1000))
+  )), [lastLoginAt, latestActivity]);
+  await expect(table.getByText('最近登录', { exact: true })).toBeVisible();
+  await expect(table.getByText('最近活跃', { exact: true })).toBeVisible();
+  await expect(row.getByText(loginLabel, { exact: true })).toHaveCount(2);
+  await expect(row.getByText('7', { exact: true })).toBeVisible();
+
+  lastActiveAt = latestActivity;
+  await page.clock.fastForward(30000);
+  await expect(row.getByText(activityLabel, { exact: true })).toBeVisible();
+  await expect(row.getByText(loginLabel, { exact: true })).toHaveCount(1);
+  await expect(row.getByText('7', { exact: true })).toBeVisible();
+});
+
+test('admin users show uploaded avatars and fall back to initials', async ({ page }) => {
+  const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
+  const avatarPath = `/api/auth/avatars/${user.id}`;
+  let avatarVersion = 1;
+  await app(page, { signedOut: true });
+  await page.addInitScript((session) => {
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
+  }, adminAuth);
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
+  await page.route(/\/api\/admin\/(agent\/runs|credit-transactions|recharge-requests)(\?|$)/,
+    (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/admin/users', (route) => route.fulfill({
+    json: [
+      { ...user, avatarUrl: `${avatarPath}?v=${avatarVersion}` },
+      { ...user, id: 'other-user', name: 'No Avatar', email: 'other@example.com' },
+    ],
+  }));
+  await page.route(`**${avatarPath}?*`, (route) => (
+    new URL(route.request().url()).searchParams.get('v') === '1'
+      ? route.fulfill({ status: 404 })
+      : route.fulfill({ contentType: 'image/png', body: png })
+  ));
+
+  await page.goto('/#/admin');
+  await page.getByRole('button', { name: '用户管理', exact: true }).click();
+  const row = page.locator('.admin-user-table .user-row').filter({ hasText: user.email });
+  const avatar = row.locator('.user-avatar');
+  await expect(avatar).toHaveText('B');
+  await expect(page.locator('.user-row').filter({ hasText: 'other@example.com' }).locator('.user-avatar')).toHaveText('N');
+
+  avatarVersion = 2;
+  await page.getByRole('button', { name: '同步数据' }).click();
+  const image = avatar.locator('img');
+  await expect(image).toHaveAttribute('src', `${avatarPath}?v=2`);
+  await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+});
+
 test('an admin can update recharge pricing and the payment dialog uses the saved amount', async ({ page }) => {
   const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
   const pricing = { id: 'starter_100', label: 'Standard', credits: 100, priceCny: 8, originalPriceCny: 12 };

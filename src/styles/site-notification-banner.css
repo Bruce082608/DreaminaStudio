@@ -1,0 +1,124 @@
+.site-notification-banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.45rem max(0.7rem, env(safe-area-inset-right)) 0.45rem max(0.85rem, env(safe-area-inset-left));
+  background: linear-gradient(107deg, #14275c 0%, #16224b 45%, #303b86 82%, #8a472d 100%);
+  color: #fff;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.site-notification-banner-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem 0.65rem;
+  min-width: 0;
+}
+
+.site-notification-banner-icon {
+  flex: 0 0 auto;
+  color: #d9e3ff;
+}
+
+.site-notification-banner-text {
+  min-width: 0;
+  max-width: 70rem;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.site-notification-banner-text strong {
+  margin-inline-end: 0.45rem;
+  color: #fff;
+  font-weight: 700;
+}
+
+.site-notification-banner-text span {
+  color: #eef1fc;
+}
+
+.site-notification-banner-action,
+.site-notification-banner-close {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.site-notification-banner-action {
+  min-height: 1.8rem;
+  max-width: 100%;
+  padding-inline: 0.8rem;
+  border-radius: 999px;
+  background: #f7f8ff;
+  color: #192653;
+  font-size: 0.76rem;
+  font-weight: 650;
+  text-align: center;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.site-notification-banner-action:hover {
+  background: #e5eaff;
+}
+
+.site-notification-banner-close {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.45rem;
+  background: rgb(255 255 255 / 13%);
+  color: #fff;
+}
+
+button.site-notification-banner-close {
+  cursor: pointer;
+}
+
+.site-notification-banner-close:hover:not(:disabled) {
+  background: rgb(255 255 255 / 24%);
+}
+
+.site-notification-banner-close:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.site-notification-banner :is(button, a):focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.site-notification-banner-error {
+  margin: 0;
+  padding: 0.4rem 1rem;
+  background: var(--studio-danger-soft);
+  color: var(--studio-danger);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .site-notification-banner-content {
+    justify-content: flex-start;
+  }
+
+  .site-notification-banner-text {
+    flex: 1 1 10rem;
+  }
+
+  .site-notification-banner-action {
+    min-height: 2rem;
+  }
+
+  .site-notification-banner-close {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+}
