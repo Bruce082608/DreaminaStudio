@@ -502,7 +502,12 @@ async def create_run(
                 payload.imageNames,
                 payload.imageRoles,
             )
-            scene_prompt = resolve_reference_mentions(scene_prompt, reference_slots)
+            if "@" in payload.directorStyle and payload.directorStyle in scene_prompt:
+                scene_prompt = payload.directorStyle.join(
+                    resolve_reference_mentions(part, reference_slots) for part in scene_prompt.split(payload.directorStyle)
+                )
+            else:
+                scene_prompt = resolve_reference_mentions(scene_prompt, reference_slots)
         task_label = TASK_TYPE_LABELS[task_type]
         scene = AgentRunScene(
             id=f"{run.id}-scene-1",

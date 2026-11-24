@@ -150,17 +150,18 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         headers = self.auth(self.alice)
         defaults = self.client.get(path, headers=headers).json()["directorDefaults"]
         self.assertEqual(defaults["style"], "")
+        self.assertEqual(defaults["frameImageModel"], "5.5")
         self.assertIsNone(defaults["taskType"])
         preferences = {
             "taskType": "image2video", "model": "seedance2.0fast", "ratio": "9:16",
-            "resolution": "720p", "duration": 8, "style": "水彩质感",
+            "resolution": "720p", "duration": 8, "style": "  水彩质感  ", "frameImageModel": "4.7",
         }
-        saved = self.client.patch(path, headers=headers, json={"directorDefaults": {
-            **preferences, "style": "  水彩质感  ",
-        }})
+        saved = self.client.patch(path, headers=headers, json={"directorDefaults": preferences})
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertEqual(saved.json()["directorDefaults"], preferences)
         self.assertEqual(saved.json()["creationDefaults"]["taskType"], "text2video")
+        invalid = self.client.patch(path, headers=headers, json={"directorDefaults": {"frameImageModel": "seedance2.5"}})
+        self.assertEqual(invalid.status_code, 422)
 
         def chat_options(user, conversation_id):
             scripted = ScriptedModel([("get_studio_options", {}), "收到"])
@@ -177,10 +178,10 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
             return options[-1]["directorDefaults"]
 
         self.assertEqual(chat_options(self.alice, "conv-director-defaults"), preferences)
-        self.assertEqual(chat_options(self.bob, "conv-bob-defaults"), {})
+        self.assertEqual(chat_options(self.bob, "conv-bob-defaults"), {"frameImageModel": "5.5"})
         cleared = self.client.patch(path, headers=headers, json={"directorDefaults": defaults})
         self.assertEqual(cleared.status_code, 200, cleared.text)
-        self.assertEqual(chat_options(self.alice, "conv-director-defaults"), {})
+        self.assertEqual(chat_options(self.alice, "conv-director-defaults"), {"frameImageModel": "5.5"})
 
     def test_user_reasoning_is_applied_persisted_and_isolated(self):
         for level in ("low", "high", "max"):

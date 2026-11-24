@@ -32,25 +32,21 @@ PRESET_FIELDS = (
     ("resolution", "resolution", "分辨率"),
     ("duration", "duration", "单镜头时长"),
 )
-OVERRIDE_TERMS = {
-    "taskType": r"文生|图生|首尾帧|全能参考|智能多帧|生成方式",
-    "model": r"模型|seedance|minimax|h3|即梦|方舟|wan|happyhorse|通道",
-    "ratio": r"画幅|[0-9]+:[0-9]+|横(?:屏|版)|竖(?:屏|版)|方形",
-    "resolution": r"分辨率|[0-9]+[pk]|高清|超清",
-}
 _DIGITS = "零一二三四五六七八九"
 _NUMBER = rf"[0-9]+(?:\.[0-9]+)?|[{_DIGITS}〇两十百]+"
 _TIME = rf"(?P<number>{_NUMBER})\s*(?P<unit>秒(?:钟)?|分钟)"
 _TIMES = re.compile(_TIME, re.IGNORECASE)
 # Only recognize unambiguous, exact requests here. Other phrasing can be
 # resolved by the director with a quote from the conversation.
-_ASSIGN = r"\s*(?:设为|改成|改为|为|是|要|做|:)?\s*"
+_ASSIGN = r"\s*(?:设为|改成|改为|改到|调到|调整为|缩短到|延长到|改|为|是|要|做|:)?\s*"
 _TOTAL = re.compile(rf"(?:总时长|总长|片长|全片(?:时长)?|整片(?:时长)?|整条视频(?:时长)?){_ASSIGN}{_TIME}")
 _EACH = re.compile(rf"(?:每(?:个)?镜头|每镜|单(?:个)?镜头|单镜)(?:的?时长)?{_ASSIGN}{_TIME}")
 _SHOT_COUNT = re.compile(rf"(?:拆成|分成|分为|共|要)\s*(?P<number>{_NUMBER})\s*个?镜头")
 _SINGLE_SHOT = re.compile(rf"第\s*(?P<number>{_NUMBER})\s*个?镜")
+_NUMBERED_DURATION = re.compile(rf"第\s*(?:{_NUMBER})\s*个?镜(?:头)?(?:的?时长)?{_ASSIGN}{_TIME}")
 _FLEXIBLE = re.compile(r"(?:单镜头时长不限|按总时长分配|允许调整单镜头时长|不按时长预设|不用固定单镜头时长)")
 _VAGUE_OR_LIMIT = re.compile(r"大约|大概|左右|上下|±|不超过|不少于|至少|至多|以内|约\s*[0-9]")
+_NEGATED = re.compile(r"不要|不能|不许|禁止|别改|不想|不再|不是")
 
 
 def _text(value: str) -> str:
@@ -76,7 +72,7 @@ def _seconds(match: re.Match) -> float:
 
 def _exact_time(pattern: re.Pattern, text: str) -> Optional[float]:
     for clause in reversed(re.split(r"[，。！？,!?;；\n]", text)):
-        if not _VAGUE_OR_LIMIT.search(clause):
+        if not _VAGUE_OR_LIMIT.search(clause) and not _NEGATED.search(clause):
             matches = list(pattern.finditer(clause))
             if matches:
                 return _seconds(matches[-1])
@@ -86,6 +82,17 @@ def _exact_time(pattern: re.Pattern, text: str) -> Optional[float]:
 def verified_quote(quote: str, user_messages: Sequence[str]) -> str:
     value = _text(quote)
     return value if value and any(value in _text(message) for message in user_messages) else ""
+
+
+def override_clause(quote: str, user_messages: Sequence[str]) -> str:
+    # Keep scope and negation even when the tool quotes just the value.
+    value = _text(quote).strip("，。！？,!?;； ")
+    if value:
+        for message in user_messages:
+            for clause in re.split(r"[，。！？,!?;；\n]", unicodedata.normalize("NFKC", message)):
+                if value in _text(clause):
+                    return _text(clause)
+    return ""
 
 
 def _same_duration(actual: float, expected: float) -> bool:
@@ -98,26 +105,36 @@ def _matches_shot(quote: str, shot_number: int) -> bool:
 
 
 def quote_allows_duration(quote: str, actual: float, shot_number: int) -> bool:
-    if not _matches_shot(quote, shot_number):
+    if not _matches_shot(quote, shot_number) or _NEGATED.search(quote):
         return False
     if _FLEXIBLE.search(quote):
         return True
     if _VAGUE_OR_LIMIT.search(quote) or _TOTAL.search(quote) and not _EACH.search(quote):
         return False
-    times = list(_TIMES.finditer(quote))
-    return bool(times) and _same_duration(_seconds(times[-1]), actual)
+    seconds = _exact_time(_NUMBERED_DURATION, quote)
+    if seconds is None:
+        seconds = _exact_time(_EACH, quote)
+    return seconds is not None and _same_duration(seconds, actual)
 
 
 def _quote_allows_setting(field: str, quote: str, value: str, shot_number: int) -> bool:
-    if not value or not _matches_shot(quote, shot_number) or not re.search(OVERRIDE_TERMS[field], quote, re.IGNORECASE):
+    if not value or not quote or not _matches_shot(quote, shot_number) or _NEGATED.search(quote):
         return False
     if field == "ratio":
         ratios = re.findall(r"[0-9]+\s*:\s*[0-9]+", quote)
-        return not ratios or value in [re.sub(r"\s+", "", ratio) for ratio in ratios]
+        if ratios:
+            return value in [re.sub(r"\s+", "", ratio) for ratio in ratios]
+        orientation = {"16:9": r"横屏|横版", "9:16": r"竖屏|竖版", "1:1": r"方形|方图"}
+        return value in orientation and bool(re.search(orientation[value], quote))
     if field == "resolution":
         resolutions = re.findall(r"[0-9]+\s*[pk]", quote.lower())
-        return not resolutions or value in [re.sub(r"\s+", "", resolution) for resolution in resolutions]
-    return True
+        return value in [re.sub(r"\s+", "", resolution) for resolution in resolutions]
+    if field == "taskType":
+        return value in quote or bool(TASK_TYPE_LABELS.get(value) and TASK_TYPE_LABELS[value] in quote)
+    # Ignore spacing in display names, but distinguish e.g. Seedance 2.0 and 2.0 Fast.
+    model = re.sub(r"[\s_-]", "", value.casefold())
+    requested = re.sub(r"[\s_-]", "", quote.casefold().replace("方舟", "ark"))
+    return bool(re.search(r"(?<![a-z0-9])" + re.escape(model) + r"(?![a-z0-9.])", requested))
 
 
 def _quoted_total(quote: str) -> Optional[float]:
@@ -158,12 +175,7 @@ def apply_presets(
     each = _exact_time(_EACH, latest)
     count_match = _SHOT_COUNT.search(latest)
     target_count = _number(count_match["number"]) if count_match else None
-    timing_conflict = bool(target_total and defaults.get("duration") and (
-        target_total % defaults["duration"]
-        or target_total / defaults["duration"] > MAX_PLAN_SHOTS
-        or target_count is not None and target_total != target_count * defaults["duration"]
-    ))
-    evidence = {(item.field, item.shot_number): verified_quote(item.user_quote, user_messages) for item in overrides}
+    evidence = {(item.field, item.shot_number): override_clause(item.user_quote, user_messages) for item in overrides}
     prepared = []
     shot_errors = []
     actual_total = 0.0
@@ -189,7 +201,7 @@ def apply_presets(
             if field == "duration":
                 if shot.task_type == "multiframe2video":
                     value = planned_video_duration(shot.task_type, 0, shot.transition_durations, len(shot.image_ids))
-                if value is not None and each is None and (timing_conflict or quote_allows_duration(quote, value, number)):
+                if value is not None and each is None and quote_allows_duration(quote, value, number):
                     continue
             elif _quote_allows_setting(field, quote, value, number):
                 continue

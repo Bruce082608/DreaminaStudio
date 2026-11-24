@@ -2042,10 +2042,15 @@ test('the director preset has its own optional visual style and saves independen
   const save = creation.getByRole('button', { name: '保存', exact: true });
   await directorTab.click();
   await expect(style).toHaveValue('');
+  const frameModel = creation.getByLabel('首尾帧生图模型');
+  await expect(frameModel).toHaveValue('5.5');
   await expect(save).toBeDisabled();
+  await frameModel.selectOption('4.7');
   await creation.getByLabel('分镜生成方式').selectOption('text2video');
   await creation.getByLabel('画幅').selectOption('9:16');
   await creation.getByLabel('单镜头时长').selectOption('15');
+  await creation.getByLabel('分镜生成方式').selectOption('frames2video');
+  await expect(creation.getByLabel('画幅')).toHaveValue('9:16');
   await style.fill('水彩质感，柔和自然光');
   await workspaceTab.click();
   await expect(creation.getByLabel('画幅')).toHaveValue('16:9');
@@ -2054,12 +2059,13 @@ test('the director preset has its own optional visual style and saves independen
   await save.click();
   await expect(creation.getByText('AI 导演预设已保存')).toBeVisible();
   expect(settingsCalls[0].body).toEqual({ directorDefaults: {
-    taskType: 'text2video', model: null, ratio: '9:16', resolution: null, duration: 15, style: '水彩质感，柔和自然光',
+    taskType: 'frames2video', model: null, ratio: '9:16', resolution: null, duration: 15, style: '水彩质感，柔和自然光', frameImageModel: '4.7',
   } });
 
   await page.reload();
   await directorTab.click();
   await expect(creation.getByLabel('单镜头时长')).toHaveValue('15');
+  await expect(frameModel).toHaveValue('4.7');
   await expect(style).toHaveValue('水彩质感，柔和自然光');
   await style.clear();
   await save.click();

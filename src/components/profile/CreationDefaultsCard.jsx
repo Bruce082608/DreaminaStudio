@@ -6,6 +6,8 @@ import {
   getTaskModels,
   getTaskRatios,
   getTaskResolutions,
+  isModelAvailable,
+  isModelVisibleTo,
   modelDisplayName,
   taskMediaKind,
   taskTypeOptions,
@@ -21,7 +23,7 @@ import { ProfileSection, SaveFooter, SettingRow } from './ProfileParts';
 import { resolutionLabel } from './profileFormat';
 
 const UNFILED = 'folder:unfiled';
-const DEFAULT_DIRECTOR = { taskType: null, model: null, ratio: null, resolution: null, duration: null, style: '' };
+const DEFAULT_DIRECTOR = { taskType: null, model: null, ratio: null, resolution: null, duration: null, style: '', frameImageModel: '5.5' };
 const DIRECTOR_TASK_TYPES = taskTypeOptions.filter((option) => option.kind === 'video');
 
 function directorDurationRange(taskType, model, availability, isAdmin) {
@@ -35,12 +37,17 @@ function directorDurationRange(taskType, model, availability, isAdmin) {
   ] : null;
 }
 
+function presetRatios(taskType, model, isDirector) {
+  // For first/last-frame plans the ratio sizes the generated images.
+  return isDirector && taskType === 'frames2video' ? getTaskRatios('text2image') : getTaskRatios(taskType, model);
+}
+
 // Keeps model, ratio, resolution and duration valid for the chosen task type.
 function normalize(form, availability, isAdmin, isDirector) {
   const taskType = form.taskType || DEFAULT_CREATION.taskType;
   const model = selectableTaskModels(taskType, availability, isAdmin).includes(form.model) ? form.model : null;
   const effective = getSelectedTaskModel(taskType, model, availability);
-  const ratios = getTaskRatios(taskType, effective);
+  const ratios = presetRatios(taskType, effective, isDirector);
   const resolutions = getTaskResolutions(taskType, effective);
   const range = getTaskDurationRange(taskType, effective);
   if (isDirector) {
@@ -81,7 +88,7 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
   const effectiveModel = getSelectedTaskModel(taskType, form.model, availability);
   const hasModels = getTaskModels(taskType).length > 0;
   const models = selectableTaskModels(taskType, availability, isAdmin);
-  const ratios = getTaskRatios(taskType, effectiveModel);
+  const ratios = presetRatios(taskType, effectiveModel, isDirector);
   const resolutions = getTaskResolutions(taskType, effectiveModel);
   const range = isDirector
     ? directorDurationRange(form.taskType, form.model, availability, isAdmin)
@@ -107,7 +114,7 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
     setBusy(true);
     setStatus(null);
     try {
-      const values = isDirector ? { ...form, style: form.style.trim() } : { ...form, folderKey };
+      const values = isDirector ? form : { ...form, folderKey };
       await onSave({ [settingsKey]: values });
       setDrafts((current) => current[settingsKey] === draft ? { ...current, [settingsKey]: null } : current);
       setStatus({ tone: 'success', text: isDirector ? 'AI 导演预设已保存' : '创作偏好已保存' });
@@ -121,7 +128,7 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
   const ids = {
     task: `${fieldId}-task`, model: `${fieldId}-model`, ratio: `${fieldId}-ratio`,
     resolution: `${fieldId}-resolution`, duration: `${fieldId}-duration`, folder: `${fieldId}-folder`,
-    style: `${fieldId}-style`,
+    style: `${fieldId}-style`, frameModel: `${fieldId}-frame-model`,
   };
 
   return (
@@ -157,6 +164,16 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
           </select>
         ) : <Placeholder>该创作方式无需选择模型</Placeholder>}
       </SettingRow>
+      {isDirector && (
+        <SettingRow htmlFor={ids.frameModel} label="首尾帧生图模型" hint="补生成首帧或尾帧时优先使用。首选不可用时，方案会显示实际使用的模型。">
+          <select id={ids.frameModel} onChange={(event) => update('frameImageModel', event.target.value)} value={form.frameImageModel}>
+            {getTaskModels('text2image').filter((model) => isModelVisibleTo(model, isAdmin)).map((model) => {
+              const listed = isModelAvailable('text2image', model, availability);
+              return <option key={model} value={model}>{modelDisplayName('text2image', model)}{listed ? '' : '（已下架）'}</option>;
+            })}
+          </select>
+        </SettingRow>
+      )}
       <SettingRow htmlFor={ratios.length ? ids.ratio : undefined} label="画幅">
         {ratios.length ? (
           <select id={ids.ratio} onChange={(event) => update('ratio', event.target.value || null)} value={form.ratio || ''}>
@@ -187,7 +204,7 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
         ) : <Placeholder>{taskMediaKind(taskType) === 'image' ? '图片不需要设置' : '按上传的图片计算'}</Placeholder>}
       </SettingRow>
       {isDirector ? (
-        <SettingRow htmlFor={ids.style} label="画风预设" hint="可选">
+        <SettingRow htmlFor={ids.style} label="画风预设" hint="填写后，导演会在分镜和参考图提示词中原样使用。">
           <textarea id={ids.style} maxLength={500} onChange={(event) => update('style', event.target.value)} rows={3} value={form.style} />
         </SettingRow>
       ) : (

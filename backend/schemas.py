@@ -13,8 +13,10 @@ from pydantic import (
 
 try:
     from .billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS
+    from .dreamina_capabilities import task_models
 except ImportError:  # pragma: no cover - flat layout fallback
     from billing import BillingOverview, CreditTransaction, FIRST_REGISTER_BONUS_CREDITS
+    from dreamina_capabilities import task_models
 
 # ==========================================
 # Models & Schemas
@@ -549,6 +551,7 @@ class AgentCreatePayload(BaseModel):
     # multimodal2video when imageIds is non-empty and text2video otherwise.
     taskType: AgentTaskType = ""
     idea: str = Field(default="", max_length=5000)
+    directorStyle: str = Field(default="", max_length=500)
     duration: int = Field(default=5, ge=1, le=30)
     style: AgentStyle = "电影感"
     ratio: AgentRatio = "16:9"
@@ -888,6 +891,9 @@ class CreationDefaults(BaseModel):
         return value
 
 
+DEFAULT_FRAME_IMAGE_MODEL = "5.5"
+
+
 class DirectorDefaults(BaseModel):
     """Optional defaults for the director's video shots and visual style."""
     taskType: Optional[str] = None
@@ -895,6 +901,7 @@ class DirectorDefaults(BaseModel):
     ratio: Optional[str] = Field(default=None, pattern=_RATIO.pattern)
     resolution: Optional[str] = Field(default=None, pattern=_RESOLUTION.pattern)
     duration: Optional[int] = Field(default=None, ge=1, le=30)
+    frameImageModel: str = DEFAULT_FRAME_IMAGE_MODEL
     style: str = Field(default="", max_length=500)
 
     @field_validator("taskType")
@@ -904,10 +911,12 @@ class DirectorDefaults(BaseModel):
             raise ValueError("不支持的分镜生成方式")
         return value
 
-    @field_validator("style", mode="before")
+    @field_validator("frameImageModel")
     @classmethod
-    def trim_style(cls, value: Any) -> Any:
-        return value.strip() if isinstance(value, str) else value
+    def frame_image_model(cls, value: str) -> str:
+        if value not in task_models("text2image") or value not in task_models("image2image"):
+            raise ValueError("不支持的首尾帧生图模型")
+        return value
 
 
 class NotificationPreferences(BaseModel):

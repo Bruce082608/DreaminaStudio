@@ -43,16 +43,19 @@ try:
     from .agent_service import load_agent_run_from_store
     from .app_config import get_state_store
     from .auth import sign_output_url
+    from .generation_providers import model_visible_to_user, provider_configured
+    from .model_availability import generation_is_available, load_model_availability
     from .billing_service import calculate_generation_credit_cost
     from .dreamina_capabilities import (
         MULTIFRAME_DEFAULT_SEGMENT_DURATION,
         TASK_TYPE_LABELS,
         task_media_kind,
+        task_models,
         task_ratios,
         task_resolutions,
     )
     from .runtime_state import agent_runs, event_bus, uploaded_references
-    from .schemas import AgentCreatePayload, AgentRun, UserRecord
+    from .schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, UserRecord
     from .settings_service import assert_task_submission_allowed, default_generation_model
     from .generation_errors import failure_allows_auto_retry, failure_kind, public_generation_error
     from .performance import finish_before_cancel
@@ -66,16 +69,19 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from agent_service import load_agent_run_from_store
     from app_config import get_state_store
     from auth import sign_output_url
+    from generation_providers import model_visible_to_user, provider_configured
+    from model_availability import generation_is_available, load_model_availability
     from billing_service import calculate_generation_credit_cost
     from dreamina_capabilities import (
         MULTIFRAME_DEFAULT_SEGMENT_DURATION,
         TASK_TYPE_LABELS,
         task_media_kind,
+        task_models,
         task_ratios,
         task_resolutions,
     )
     from runtime_state import agent_runs, event_bus, uploaded_references
-    from schemas import AgentCreatePayload, AgentRun, UserRecord
+    from schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, UserRecord
     from settings_service import assert_task_submission_allowed, default_generation_model
     from generation_errors import failure_allows_auto_retry, failure_kind, public_generation_error
     from performance import finish_before_cancel
@@ -333,6 +339,34 @@ def cross_shot_error(phrase: str) -> str:
     )
 
 
+STYLE_SLOT = "{{画风预设}}"
+STYLE_DECLARATION = re.compile(r"(?:画风|画面风格|视觉风格|渲染风格|美术风格)\s*(?:[:：]|采用|使用|设为|改为|为)")
+
+
+def director_prompt(prompt: str, style: str) -> str:
+    if not style.strip():
+        if prompt.startswith(f"画风：{STYLE_SLOT}\n"):
+            raise HTTPException(status_code=400, detail="当前没有画风预设，请移除占位行并直接描述画面")
+        return prompt
+    for header in (f"画风：{STYLE_SLOT}\n", f"画风：{style}\n"):
+        if prompt.startswith(header) and (scene := prompt[len(header):].strip()):
+            if STYLE_DECLARATION.search(scene) or STYLE_SLOT in scene:
+                raise HTTPException(status_code=400, detail="已有画风预设，请删除镜头描述中重复指定的画风")
+            return f"画风：{style}\n{scene}"
+    # An existing complete prompt can already contain the exact style sentence.
+    # Require word boundaries so e.g. a preset of “写实” cannot match “超写实主义”.
+    left = r"(?<!\w)" if style[0].isalnum() else ""
+    right = r"(?!\w)" if style[-1].isalnum() else ""
+    other_content = prompt.replace(f"画风：{style}", "").replace(style, "")
+    if (not STYLE_DECLARATION.search(other_content) and STYLE_SLOT not in other_content
+            and re.search(left + re.escape(style) + right, prompt.strip())):
+        return prompt
+    raise HTTPException(status_code=400, detail=(
+        "画风必须与个人中心预设逐字一致。请用「画风：{{画风预设}}」作为首行，"
+        "换行后只写主体、动作、构图和光线等画面内容，删除自行改写的画风。"
+    ))
+
+
 def _new_action_id() -> str:
     return f"act-{secrets.token_hex(10)}"
 
@@ -369,7 +403,7 @@ def _request_duration(request: Dict[str, Any]) -> float:
     )
 
 
-def build_shot_payload(shot: PlanShotInput) -> AgentCreatePayload:
+def build_shot_payload(shot: PlanShotInput, *, style: str = "") -> AgentCreatePayload:
     """Translate the assistant's shot into the workspace's run payload."""
     if shot.task_type not in TASK_TYPE_LABELS:
         raise HTTPException(status_code=400, detail=f"不支持的任务类型：{shot.task_type}")
@@ -386,6 +420,7 @@ def build_shot_payload(shot: PlanShotInput) -> AgentCreatePayload:
         return AgentCreatePayload(
             taskType=shot.task_type,
             idea=shot.prompt,
+            directorStyle=style,
             duration=shot.duration or 5,
             ratio=_default_ratio(shot.task_type, shot.ratio.strip()),
             jimengModel=shot.model.strip() or default_generation_model(shot.task_type),
@@ -440,6 +475,8 @@ def propose_plan(
     *,
     autopilot: bool = True,
     reference_images: Sequence[ReferenceImageInput] = (),
+    style: str = "",
+    frame_image_model: str = DEFAULT_FRAME_IMAGE_MODEL,
 ) -> Dict[str, Any]:
     """Validate and price a plan; store it as pending. Errors come back per shot."""
     if not shots:
@@ -463,28 +500,43 @@ def propose_plan(
     frame_ratios: Dict[str, str] = {}
     for index, shot in enumerate(shots, 1):
         ratio = shot.ratio.strip()
-        if shot.task_type != "frames2video" or not ratio:
+        if shot.task_type != "frames2video":
             continue
         for image_id in map(str.strip, shot.image_ids):
-            if image_id in reference_ids and frame_ratios.setdefault(image_id, ratio) != ratio:
+            if image_id not in reference_ids:
+                continue
+            previous_ratio = frame_ratios.get(image_id)
+            if previous_ratio and ratio and previous_ratio != ratio:
                 return {
                     "error": "复用同一张首尾帧图片的分镜需要使用相同画幅",
                     "shotErrors": [{"shot": index, "error": f"{image_id} 已用于 {frame_ratios[image_id]} 画幅的分镜"}],
                 }
+            frame_ratios[image_id] = ratio or previous_ratio or ""
 
+    availability = load_model_availability() if frame_ratios else None
     image_shots = []
     for image in reference_images:
-        ratio = frame_ratios.get(f"asset:{image.key}", "")
+        asset_id = f"asset:{image.key}"
+        ratio = frame_ratios.get(asset_id, "")
         if ratio and image.ratio.strip() and image.ratio.strip() != ratio:
             return {
                 "error": "待生成的首尾帧需要与分镜画幅一致",
                 "shotErrors": [{"reference": len(image_shots) + 1, "error": f"「{image.title}」的画幅应为 {ratio}"}],
             }
-        image_shots.append(PlanShotInput(
-            **image.model_dump(exclude={"key", "ratio"}),
-            ratio=ratio or image.ratio,
-            task_type="image2image" if image.image_ids else "text2image",
-        ))
+        ratio = ratio or image.ratio.strip()
+        task_type = "image2image" if image.image_ids else "text2image"
+        model = image.model
+        if asset_id in frame_ratios:
+            candidates = (frame_image_model, default_generation_model(task_type), *task_models(task_type))
+            model = next((candidate for candidate in dict.fromkeys(candidates)
+                          if candidate in task_models(task_type)
+                          and generation_is_available(task_type, candidate, availability)
+                          and model_visible_to_user(candidate, user) and provider_configured(candidate)
+                          and (not ratio or ratio in task_ratios(task_type, candidate))), "")
+            if not model:
+                return {"error": f"「{image.title}」没有可用且支持所选画幅的首尾帧生图模型"}
+        image_shots.append(PlanShotInput(**image.model_dump(exclude={"key", "ratio", "model"}),
+                                         ratio=ratio, task_type=task_type, model=model))
     pending_image_ids = tuple(reference_ids.values())
 
     stored_shots: List[Dict[str, Any]] = []
@@ -492,11 +544,16 @@ def propose_plan(
     for index, shot in enumerate([*image_shots, *shots]):
         is_reference = index < len(image_shots)
         error_location = {"reference": index + 1} if is_reference else {"shot": index - len(image_shots) + 1}
-        phrase = cross_shot_reference(shot.prompt)
+        phrase = cross_shot_reference(shot.prompt.replace(style, "") if style else shot.prompt)
         if phrase:
             shot_errors.append({**error_location, "error": cross_shot_error(phrase)})
             continue
         try:
+            if shot.task_type != "image_upscale":
+                shot = shot.model_copy(update={
+                    "prompt": director_prompt(shot.prompt, style),
+                    "transition_prompts": [director_prompt(prompt, style) for prompt in shot.transition_prompts],
+                })
             if is_reference and not shot.resolution.strip():
                 resolutions = task_resolutions(shot.task_type, shot.model.strip())
                 if resolutions:
@@ -507,7 +564,7 @@ def propose_plan(
                 shot = shot.model_copy(update={
                     "image_ids": [reference_ids.get(image_id.strip(), image_id) for image_id in shot.image_ids],
                 })
-            payload = build_shot_payload(shot)
+            payload = build_shot_payload(shot, style=style)
             credits = price_shot(
                 payload, user, pending_image_ids=() if is_reference else pending_image_ids,
             )
@@ -735,7 +792,9 @@ def _pending_reference_names(payload: Dict[str, Any]) -> Dict[str, str]:
     return {shot["generatedReferenceId"]: shot["title"] for shot in _phase_shots(payload)}
 
 
-async def edit_plan_shot(action_id: str, index: int, user: UserRecord, edit: ShotEdit) -> Dict[str, Any]:
+async def edit_plan_shot(
+    action_id: str, index: int, user: UserRecord, edit: ShotEdit, *, director_style: Optional[str] = None,
+) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
         payload = action["payload"]
@@ -747,11 +806,17 @@ async def edit_plan_shot(action_id: str, index: int, user: UserRecord, edit: Sho
         status = action["status"]
         request = dict(shot["request"])
         if edit.prompt is not None:
+            if director_style is not None:
+                request["directorStyle"] = director_style
+                edit = edit.model_copy(update={"prompt": director_prompt(edit.prompt, director_style)})
             request["idea"] = edit.prompt.strip()
             if not request["idea"]:
                 raise HTTPException(status_code=400, detail="请输入生成提示词")
-            if phrase := cross_shot_reference(request["idea"]):
+            style = request.get("directorStyle") or ""
+            if phrase := cross_shot_reference(request["idea"].replace(style, "") if style else request["idea"]):
                 raise HTTPException(status_code=400, detail=cross_shot_error(phrase))
+            if len(request["idea"]) > 5000:
+                raise HTTPException(status_code=400, detail="含画风的提示词不能超过 5000 字，请缩短镜头描述")
         if edit.duration is not None and request.get("taskType") == "multiframe2video":
             raise HTTPException(status_code=400, detail="智能多帧的时长由各段转场决定")
         if edit.duration is not None:
@@ -799,10 +864,9 @@ def _take_request(payload: Dict[str, Any], shot: Dict[str, Any], kind: str) -> A
     model = default_generation_model(task_type)
     resolutions = task_resolutions(task_type, model)
     composition = shot.get("composition") or ""
-    prompt = (
-        "绘制一张单独的视频分镜画面，表现预期构图、主体站位与光线。不要文字、边框或拼图。\n"
-        f"{composition}\n{request.idea}"
-    )[:5000]
+    preview_instruction = "绘制一张单独的视频分镜画面，表现预期构图、主体站位与光线。不要文字、边框或拼图。\n"
+    prefix = preview_instruction + composition + "\n"
+    prompt = prefix[:5000 - len(request.idea)] + request.idea
     return build_shot_payload(PlanShotInput(
         task_type=task_type, model=model, prompt=prompt,
         image_ids=images, ratio=request.ratio,

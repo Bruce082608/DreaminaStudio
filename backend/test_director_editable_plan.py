@@ -4,6 +4,8 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
+
 from backend import agent_service, main, studio_actions, studio_media_review
 from backend.test_studio_actions import StudioActionTestBase, shot
 
@@ -63,6 +65,24 @@ class EditableDirectorPlanTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
         self.assertEqual((plan["referenceCount"], plan["videoShotCount"]), (20, 10))
         self.assertEqual(len({ref["id"] for shot in plan["videoShots"] for ref in shot["references"]}), 20)
         self.assertEqual(self.scheduler.tasks, [])
+
+    async def test_director_revision_preserves_style_and_resolves_only_scene_mentions(self):
+        image = self.add_reference("ref-style-character", self.user)
+        style = "虚拟现实写实风格，@主角 的三维渲染。"
+        plan = self.proposal(shot(task_type="multimodal2video", image_ids=[image.id], image_roles=["主角"],
+                                  prompt="画风：{{画风预设}}\n@主角 走入庭院"), style=style)
+        action_id = plan["actionId"]
+        for changed in ("CG 写实风格", "画风：{{画风预设}}\n画风：次世代 3D 游戏 CG。"):
+            with self.assertRaises(HTTPException):
+                await studio_actions.edit_plan_shot(action_id, 0, self.user, studio_actions.ShotEdit(prompt=changed),
+                                                    director_style=style)
+        revised = await studio_actions.edit_plan_shot(
+            action_id, 0, self.user, studio_actions.ShotEdit(prompt="画风：{{画风预设}}\n@主角 推开木门"),
+            director_style=style,
+        )
+        approved = await studio_actions.approve(action_id, self.user, expected_credits=revised["remainingCredits"])
+        run = main.agent_runs[approved["shots"][0]["run"]["id"]]
+        self.assertEqual(run.scenes[0].prompt, f"画风：{style}\n主角@image_file_1 推开木门")
 
     async def test_video_candidates_are_idempotent_and_adopted_on_the_same_card(self):
         plan = self.proposal(shot())

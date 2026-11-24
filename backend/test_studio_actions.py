@@ -12,7 +12,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import agent_service, app_config, main, studio_actions, studio_agent
+from backend import agent_service, app_config, main, model_availability, studio_actions, studio_agent
 from backend.routes import studio_agent_routes
 from backend.test_studio_agent import (
     IsolatedDataMixin,
@@ -138,6 +138,19 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         return studio_actions.propose_plan(
             user or self.alice, conversation, "咖啡广告", "三个镜头", shots, autopilot=autopilot
         )
+
+    async def test_generated_frames_prefer_seedream_55_only_when_available(self):
+        images = [studio_actions.ReferenceImageInput(key=key, title=key, prompt="木桌上的花", model="4.7")
+                  for key in ("opening", "closing")]
+        shots = [shot(task_type="frames2video", model="seedance2.0_vip", ratio="",
+                      image_ids=["asset:opening", "asset:closing"])]
+        with patch.object(studio_actions, "provider_configured", return_value=True):
+            for listed, expected in [(True, "5.5"), (False, studio_actions.default_generation_model("text2image"))]:
+                model_availability.set_model_availability("5.5", listed)
+                plan = studio_actions.propose_plan(self.alice, "conv-image-pref", "花店", "", shots, reference_images=images)
+                self.assertNotIn("error", plan, plan)
+                self.assertEqual([item["model"] for item in plan["shots"]], [expected, expected])
+                self.assertEqual(plan["videoShots"][0]["model"], "seedance2.0_vip")
 
     async def test_invalid_shots_are_reported_and_nothing_is_stored(self):
         self.add_reference("ref-bob", self.bob)
@@ -502,21 +515,27 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
 
     def test_chat_frame_mode_enforces_shot_type_and_queues_frames_in_order(self):
         headers = self.auth(self.alice)
+        style = "  虚拟现实写实风格，\n写实三维虚拟角色渲染。  "
         settings = self.client.patch("/auth/me/settings", headers=headers, json={"directorDefaults": {
-            "taskType": "text2video", "model": "local_wan2.2", "ratio": "9:16",
+            "taskType": "text2video", "model": "local_wan2.2", "ratio": "9:16", "duration": 12,
+            "style": style, "frameImageModel": "4.7",
         }})
         self.assertEqual(settings.status_code, 200, settings.text)
         first_frame = self.add_reference("ref-first-frame", self.alice)
         args = {"title": "咖啡广告", "summary": ""}
         frame_shot = shot(
             task_type="frames2video", model="seedance2.0_vip", ratio="",
-            image_ids=[first_frame.id, "asset:closing"],
+            image_ids=[first_frame.id, "asset:closing"], duration=None, prompt="画风：{{画风预设}}\n镜头推向窗边的咖啡杯",
         ).model_dump()
         scripted = ScriptedModel([
             ("propose_production_plan", {**args, "shots": [shot().model_dump()]}),
             ("propose_production_plan", {**args, "shots": [{**frame_shot, "image_ids": [first_frame.id]}]}),
             ("propose_production_plan", {**args, "shots": [frame_shot], "reference_images": [
-                {"key": "closing", "title": "咖啡杯尾帧", "prompt": "窗边桌上的一杯咖啡"},
+                {"key": "closing", "title": "咖啡杯尾帧", "prompt": "次世代 3D 游戏 CG 写实虚拟角色渲染风格，窗边桌上的咖啡"},
+            ]}),
+            ("propose_production_plan", {**args, "shots": [frame_shot], "reference_images": [
+                {"key": "closing", "title": "咖啡杯尾帧", "prompt": "画风：{{画风预设}}\n窗边桌上的一杯咖啡",
+                 "model": "4.6", "image_ids": [first_frame.id]},
             ]}),
             "请先确认生成尾帧。",
         ])
@@ -524,10 +543,11 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         message = {**user_message("拍一支咖啡广告，附图作为首帧。"), "metadata": {"referenceIds": [first_frame.id]}}
         response = self.post_chat(self.alice, {**chat_body(conversation_id, [message]), "videoMode": "frames2video"}, scripted)
         self.assertEqual(response.status_code, 200, response.text)
-        wrong_type, missing_frame, plan = [event["output"] for event in stream_events(response.text)
+        wrong_type, missing_frame, wrong_style, plan = [event["output"] for event in stream_events(response.text)
                                           if event["type"] == "tool-output-available"]
         self.assertIn("当前对话已选择首尾帧", wrong_type["shotErrors"][0]["error"])
         self.assertIn("首帧与尾帧两张图片", missing_frame["shotErrors"][0]["error"])
+        self.assertIn("画风必须与个人中心预设逐字一致", wrong_style["shotErrors"][0]["error"])
         self.assertEqual(plan["phase"], "references")
         self.assertEqual(plan["shots"][0]["ratio"], "9:16")
         video_shot = plan["videoShots"][0]
@@ -551,6 +571,9 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         response = self.client.post(path + "/approve", headers=headers, json={"phase": "references"})
         self.assertEqual(response.status_code, 200, response.text)
         image_run_id = response.json()["shots"][0]["run"]["id"]
+        image_run = main.agent_runs[image_run_id]
+        self.assertEqual((image_run.taskType, image_run.jimengModel, image_run.scenes[0].prompt),
+                         ("image2image", "4.7", f"画风：{style}\n窗边桌上的一杯咖啡"))
         self.assertEqual(len(self.scheduler.tasks), 1)
         image_path = app_config.OUTPUTS_DIR / image_run_id / "closing.png"
         image_path.parent.mkdir(parents=True)
@@ -567,23 +590,26 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         run = main.agent_runs[response.json()["shots"][0]["run"]["id"]]
         self.assertEqual((run.taskType, run.imageIds), ("frames2video", [first_frame.id, tail_id]))
+        self.assertEqual((run.duration, run.scenes[0].prompt), (12, f"画风：{style}\n镜头推向窗边的咖啡杯"))
         self.assertEqual(len(self.scheduler.tasks), 2)
 
-    def test_exact_user_duration_can_replace_the_preset_or_constrain_the_total(self):
+    def test_only_explicit_shot_duration_can_override_the_preset(self):
         response = self.client.patch("/auth/me/settings", headers=self.auth(self.alice),
                                      json={"directorDefaults": {"duration": 15}})
         self.assertEqual(response.status_code, 200, response.text)
         base_shot = {"task_type": "text2video", "model": "seedance2.0fast", "prompt": "窗边的咖啡杯"}
         cases = [
             ("这次每镜十秒。", [10, 10], 20),
-            ("总时长 22 秒。", [15, 7], 22),
-            ("全片60秒，分成6个镜头。", [10] * 6, 60),
+            ("总时长 22 秒。", [15, 7], None),
+            ("全片60秒，分成6个镜头。", [10] * 6, None),
+            ("前五秒出现字幕。", [5], None),
         ]
         for index, (user_text, durations, total) in enumerate(cases):
             with self.subTest(user_text=user_text):
                 scripted = ScriptedModel([
                     ("propose_production_plan", {"title": "咖啡广告", "summary": "",
-                                                 "shots": [{**base_shot, "duration": value} for value in durations]}),
+                                                 "shots": [{**base_shot, "duration": value} for value in durations],
+                                                 "preset_overrides": [{"field": "duration", "user_quote": user_text.rstrip("。")}]}),
                     "方案已提交。",
                 ])
                 response = self.post_chat(
@@ -592,9 +618,13 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 plan = next(event["output"] for event in stream_events(response.text)
                             if event["type"] == "tool-output-available")
-                self.assertNotIn("error", plan, plan)
-                self.assertEqual(plan["videoDuration"], total)
-                self.assertEqual([item["duration"] for item in plan["shots"]], durations)
+                if total is None:
+                    self.assertIn("单镜头时长应为 15 秒", plan["shotErrors"][0]["error"])
+                    self.assertNotIn("actionId", plan)
+                else:
+                    self.assertNotIn("error", plan, plan)
+                    self.assertEqual(plan["videoDuration"], total)
+                    self.assertEqual([item["duration"] for item in plan["shots"]], durations)
 
     def test_duration_override_applies_only_to_the_requested_shot(self):
         headers = self.auth(self.alice)
@@ -617,12 +647,13 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertEqual([item["duration"] for item in plan["shots"]], [15, 8])
 
     def test_multiframe_plan_uses_transition_durations_for_the_preset_and_card(self):
+        style = "虚拟现实写实风格，写实三维虚拟角色渲染。"
         settings = self.client.patch("/auth/me/settings", headers=self.auth(self.alice),
-                                    json={"directorDefaults": {"duration": 12}})
+                                    json={"directorDefaults": {"duration": 12, "style": style}})
         self.assertEqual(settings.status_code, 200, settings.text)
         images = [self.add_reference(f"ref-frame-{index}", self.alice).id for index in range(3)]
-        base = {"task_type": "multiframe2video", "image_ids": images, "prompt": "庭院的晨雾",
-                "transition_prompts": ["雾气逐渐散开", "镜头推向树下的小径"]}
+        base = {"task_type": "multiframe2video", "image_ids": images, "prompt": style + "庭院的晨雾",
+                "transition_prompts": ["画风：{{画风预设}}\n雾气逐渐散开", "画风：{{画风预设}}\n镜头推向树下的小径"]}
         scripted = ScriptedModel([
             ("propose_production_plan", {
                 "title": "庭院", "summary": "", "shots": [{**base, "duration": 12, "transition_durations": [4, 4]}],
@@ -640,6 +671,9 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertNotIn("error", plan, plan)
         self.assertEqual(plan["shots"][0]["duration"], 12)
         self.assertEqual(plan["videoDuration"], 12)
+        stored = main.get_state_store().get_studio_action(plan["actionId"])["payload"]["shots"][0]["request"]
+        self.assertEqual(stored["idea"], base["prompt"])
+        self.assertEqual(stored["transitionPrompts"], [f"画风：{style}\n雾气逐渐散开", f"画风：{style}\n镜头推向树下的小径"])
 
     def test_generated_reference_is_shared_by_shots_after_two_separate_approvals(self):
         uploaded = self.add_reference("ref-product", self.alice, name="产品.png")
