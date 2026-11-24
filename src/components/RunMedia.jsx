@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Film } from 'lucide-react';
 import { apiRequest, apiRequestPolicies } from '../utils/api';
 
@@ -88,6 +88,26 @@ function MediaSource({ runId, token, src, kind, index, alt = '', controls = fals
   const refreshing = useRef(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  // Full results focus in once decoded (motion.css studio-focus-in); media
+  // already in the browser cache shows at once.
+  const [reveal, setReveal] = useState('pending');
+  const showIfCached = useCallback((node) => {
+    if (!node) return;
+    const ready = node.tagName === 'VIDEO' ? node.readyState >= 1 : node.complete && node.naturalWidth > 0;
+    if (ready) setReveal((current) => (current === 'pending' ? 'instant' : current));
+  }, []);
+  const focusIn = useCallback((event) => {
+    const node = event.currentTarget;
+    const decoded = node.tagName === 'IMG' && node.decode ? node.decode().catch(() => {}) : Promise.resolve();
+    decoded.then(() => setReveal((current) => (current === 'pending' ? 'focus' : current)));
+  }, []);
+  // A slow network or a browser that never reports metadata still shows the media.
+  useEffect(() => {
+    if (preview || reveal !== 'pending') return undefined;
+    const timer = setTimeout(() => setReveal((current) => (current === 'pending' ? 'focus' : current)), 2500);
+    return () => clearTimeout(timer);
+  }, [preview, reveal]);
+  const revealProps = preview ? {} : { className: `media-reveal motion-fade is-${reveal}`, ref: showIfCached };
 
   if (source.failed && source.offered !== src) setSource(initialSource(src));
 
@@ -116,21 +136,23 @@ function MediaSource({ runId, token, src, kind, index, alt = '', controls = fals
     : <div className="media-retry" role="status"><span>媒体暂时无法加载</span><button type="button" onClick={() => refresh(true)}>重试预览</button></div>;
   const { retries, url } = source;
   if (kind === 'image') {
-    const image = <img key={retries} src={url} alt={alt} loading="lazy" onError={() => refresh()} />;
+    const image = <img key={retries} src={url} alt={alt} loading="lazy" onError={() => refresh()}
+      onLoad={preview ? undefined : focusIn} {...revealProps} />;
     return onOpenImage ? (
       <button
         type="button"
         className="single-image-open"
         aria-label={`查看大图：${alt}`}
         aria-haspopup="dialog"
-        onClick={() => onOpenImage(url)}
+        onClick={(event) => onOpenImage(url, event.currentTarget.querySelector('img'))}
       >
         {image}
       </button>
     ) : image;
   }
   if (preview) return <VideoFrame key={retries} url={url} onError={() => refresh()} iconSize={iconSize} />;
-  return <video key={retries} src={url} controls={controls} playsInline muted={!controls} preload="metadata" onError={() => refresh()} />;
+  return <video key={retries} src={url} controls={controls} playsInline muted={!controls} preload="metadata" onError={() => refresh()}
+    onLoadedMetadata={focusIn} {...revealProps} />;
 }
 
 export default function RunMedia({ runId, src, kind = 'video', index = 0, preview = false, iconSize = 26, ...props }) {

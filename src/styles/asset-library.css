@@ -163,10 +163,8 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .workspace-shell {
-    --sidebar-duration: 0ms;
-  }
+:root[data-motion='reduce'] .workspace-shell {
+  --sidebar-duration: 0ms;
 }
 
 /* ---------- resize handle (right edge) ---------- */

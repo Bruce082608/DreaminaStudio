@@ -1550,15 +1550,7 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .auth-shell *,
-  .workspace-shell *,
-  .admin-shell * {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
-}
+/* Reduced motion for every shell lives in motion.css (html[data-motion='reduce']). */
 .session-warning { position: sticky; top: 0; z-index: 300; padding: .65rem 1rem; background: var(--studio-warm-soft); color: var(--studio-warm-ink); font-size: .8rem; text-align: center; }
 .session-warning button, .route-error button { border: 1px solid currentColor; background: transparent; color: inherit; padding: .3rem .7rem; border-radius: .5rem; }
 .route-error { padding: 3rem 1rem; max-width: 40rem; margin: auto; text-align: center; }

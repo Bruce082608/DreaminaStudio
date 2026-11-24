@@ -112,8 +112,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .install-hint {
-    animation: none;
-  }
+:root[data-motion='reduce'] .install-hint {
+  animation: none;
 }

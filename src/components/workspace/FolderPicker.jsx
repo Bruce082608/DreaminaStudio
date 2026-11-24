@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, ChevronDown, Folder, FolderPlus, Inbox, Loader2, Search } from 'lucide-react';
 import { formatUserError } from '../../utils/userErrors';
+import usePresence from '../../hooks/usePresence';
 
 const SEARCH_THRESHOLD = 8;
 
@@ -33,6 +34,8 @@ export default function FolderPicker({
   const triggerRef = useRef(null);
   const nameRef = useRef(null);
   const menuId = useId();
+  const menuRef = useRef(null);
+  const menu = usePresence(isOpen, menuRef);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -126,9 +129,10 @@ export default function FolderPicker({
           </>
         )}
       </button>
-      {isOpen ? <div aria-hidden="true" className="single-dropdown-sheet-backdrop" onClick={() => setIsOpen(false)} /> : null}
-      {isOpen ? (
-        <div aria-label={menuTitle} className={`single-dropdown-menu folder-picker-menu align-${align}`} id={menuId} role="dialog">
+      {menu.rendered ? <div aria-hidden="true" className="single-dropdown-sheet-backdrop" data-state={menu.state} onClick={() => setIsOpen(false)} /> : null}
+      {menu.rendered ? (
+        <div aria-label={menuTitle} className={`single-dropdown-menu folder-picker-menu align-${align}`} data-state={menu.state}
+          id={menuId} inert={menu.closing} ref={menuRef} role="dialog">
           <div className="single-dropdown-sheet-title" aria-hidden="true">{menuTitle}</div>
           {folders.length > SEARCH_THRESHOLD ? (
             <label className="folder-picker-search">

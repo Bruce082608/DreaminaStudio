@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Pause, Play, Sparkles, WandSparkles } from 'lucide-react';
 import { SAMPLE_VIDEOS } from '../../config/sampleVideos';
 import '../../styles/sample-videos.css';
+import { motionReduced } from '../../utils/motionPreference';
 
 function prefersReducedMotion() {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  return motionReduced();
 }
 
 // Plays muted while on screen, unless the viewer paused it or prefers less motion.

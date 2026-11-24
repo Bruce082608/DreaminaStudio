@@ -63,15 +63,15 @@ function isFolderKey(key) {
 // original output; any load error falls back to the original file.
 function CoverImage({ src, fallback }) {
   const [state, setState] = useState('loading');
-  // Covers already in the browser cache show at once, without the fade.
+  // Covers already in the browser cache show at once; fresh ones focus in.
   const showIfCached = useCallback((node) => {
-    if (node?.complete && node.naturalWidth) setState((current) => (current === 'loading' ? 'loaded' : current));
+    if (node?.complete && node.naturalWidth) setState((current) => (current === 'loading' ? 'cached' : current));
   }, []);
   if (state === 'failed') return fallback;
   return (
     <img
       alt=""
-      className={`history-cover ${state === 'loaded' ? 'is-loaded' : ''}`}
+      className={`history-cover motion-fade ${state === 'loaded' ? 'is-loaded is-focusing' : state === 'cached' ? 'is-loaded' : ''}`}
       decoding="async"
       loading="lazy"
       onError={() => setState('failed')}

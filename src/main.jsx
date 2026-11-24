@@ -4,8 +4,10 @@ import './index.css'
 import App from './App.jsx'
 import { ThemeProvider } from './components/ThemeToggle.jsx'
 import { registerServiceWorker } from './utils/pwa.js'
+import { initMotionPreference } from './utils/motionPreference.js'
 import './styles/pwa.css'
 
+initMotionPreference()
 registerServiceWorker()
 
 createRoot(document.getElementById('root')).render(

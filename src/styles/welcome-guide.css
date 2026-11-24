@@ -283,10 +283,8 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .welcome-guide-arrow,
-  .welcome-guide-step,
-  .welcome-guide-spotlight::after {
-    animation: none;
-  }
+:root[data-motion='reduce'] .welcome-guide-arrow,
+:root[data-motion='reduce'] .welcome-guide-step,
+:root[data-motion='reduce'] .welcome-guide-spotlight::after {
+  animation: none;
 }

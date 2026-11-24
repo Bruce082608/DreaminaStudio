@@ -505,11 +505,9 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .studio-agent-panel .agent-typing i {
-    animation: none;
-    opacity: 0.7;
-  }
+:root[data-motion='reduce'] .studio-agent-panel .agent-typing i {
+  animation: none;
+  opacity: 0.7;
 }
 
 .studio-agent-panel .agent-error {

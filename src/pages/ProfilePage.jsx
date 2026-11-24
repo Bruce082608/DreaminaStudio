@@ -32,6 +32,7 @@ import { PHONE_QUERY } from '../utils/mobileNav';
 import { apiRequest } from '../utils/api';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole, roleDisplayLabel } from '../utils/roles';
+import { motionReduced } from '../utils/motionPreference';
 import '../styles/workspace.css';
 import '../styles/profile.css';
 
@@ -201,7 +202,7 @@ export default function ProfilePage({
     setActiveSection(sectionId);
     const target = document.getElementById(sectionId);
     if (!target) return;
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const reduced = motionReduced();
     target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
   }
 

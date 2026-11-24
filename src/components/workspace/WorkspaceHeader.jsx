@@ -1,5 +1,6 @@
 import { Bot, Coins, Images, Lightbulb } from 'lucide-react';
 import BrandLogo from '../BrandLogo';
+import CountUpNumber from '../CountUpNumber';
 import NotificationCenter from '../NotificationCenter';
 import ThemeToggle from '../ThemeToggle';
 import useMediaQuery from '../../hooks/useMediaQuery';
@@ -85,7 +86,7 @@ export default function WorkspaceHeader({
           type="button"
         >
           <Coins size={16} />
-          <strong>{formatNumber(creditBalance, '0')}</strong>
+          <strong><CountUpNumber value={creditBalance} /></strong>
           <span>积分</span>
         </button>
         <WorkspaceAccountMenu

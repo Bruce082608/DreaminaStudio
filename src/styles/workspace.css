@@ -309,6 +309,9 @@
   border-radius: var(--studio-radius-card);
   background: var(--studio-surface);
   box-shadow: var(--studio-shadow);
+  --menu-shift: calc(-0.66 * var(--studio-rise));
+  transform-origin: top right;
+  animation: studio-menu-in var(--studio-base) var(--studio-ease-out) both;
 }
 
 .workspace-account-menu button {
@@ -470,6 +473,49 @@
 
 .workspace-shell .task-kind-toggle button:disabled {
   opacity: 0.5;
+}
+
+/* One pill slides to the chosen kind and task (useSlidingIndicator). Until it
+   has been measured, the active button keeps its own background. */
+.workspace-shell :is(.task-kind-toggle, .single-task-tabs) {
+  position: relative;
+  isolation: isolate;
+}
+
+.workspace-shell :is(.task-kind-toggle, .single-task-tabs)[data-indicator]::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: var(--indicator-w);
+  height: var(--indicator-h);
+  border-radius: 999px;
+  background: var(--studio-surface);
+  box-shadow: var(--studio-shadow-soft);
+  translate: var(--indicator-x) var(--indicator-y);
+  pointer-events: none;
+}
+
+.workspace-shell .single-task-tabs[data-indicator]::before {
+  border: 1px solid var(--studio-line-hover);
+}
+
+.workspace-shell :is(.task-kind-toggle, .single-task-tabs)[data-indicator='ready']::before {
+  transition: translate var(--studio-slow) var(--studio-ease-spring),
+    width var(--studio-slow) var(--studio-ease-spring), height var(--studio-base) var(--studio-ease-out);
+}
+
+.workspace-shell .task-kind-toggle[data-indicator] button.active,
+.workspace-shell .single-task-tabs[data-indicator] .single-task-tab.active {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Switching between 视频 and 图片 brings in the other set of tasks. */
+.workspace-shell .single-task-tabs {
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
 }
 
 .workspace-shell .single-task-tabs {
@@ -1309,7 +1355,29 @@ body.is-resizing-prompt * {
   border-radius: var(--studio-radius-card);
   background: var(--studio-surface);
   box-shadow: var(--studio-shadow);
-  animation: workspace-dropdown-enter var(--studio-base) ease-out both;
+  /* Grows out of its trigger: down-left by default, flipped by placement and alignment. */
+  --menu-shift: calc(-0.66 * var(--studio-rise));
+  transform-origin: top left;
+  animation: studio-menu-in var(--studio-base) var(--studio-ease-out) both;
+}
+
+.workspace-shell .single-dropdown-menu[data-placement='above'] {
+  --menu-shift: calc(0.66 * var(--studio-rise));
+  transform-origin: bottom left;
+}
+
+.workspace-shell .single-dropdown-menu[data-state='closing'],
+.workspace-account-menu[data-state='closing'] {
+  pointer-events: none;
+  animation: studio-menu-out 130ms var(--studio-ease-in) both;
+}
+
+@keyframes studio-menu-in {
+  from { opacity: 0; scale: var(--studio-scale-from); translate: 0 var(--menu-shift, 0); }
+}
+
+@keyframes studio-menu-out {
+  to { opacity: 0; scale: var(--studio-scale-from); translate: 0 var(--menu-shift, 0); }
 }
 
 .workspace-shell .single-dropdown-menu.model {
@@ -1347,6 +1415,11 @@ body.is-resizing-prompt * {
 .workspace-shell .single-dropdown-menu.align-end {
   left: auto;
   right: 0;
+  transform-origin: top right;
+}
+
+.workspace-shell .single-dropdown-menu.align-end[data-placement='above'] {
+  transform-origin: bottom right;
 }
 
 .workspace-shell .single-params-panel {
@@ -1778,6 +1851,26 @@ body.is-resizing-prompt * {
   color: var(--studio-on-ink);
   box-shadow: 0 6px 16px rgba(22, 22, 20, 0.14);
   cursor: pointer;
+  transition: background var(--studio-fast) ease, box-shadow var(--studio-base) ease,
+    scale var(--studio-instant) var(--studio-ease-out);
+}
+
+/* Pressing gives way a little; the label and icon swap with a short fade. */
+.workspace-shell .single-submit-button:active:not(:disabled) {
+  scale: 0.97;
+}
+
+.workspace-shell .single-submit-button strong {
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
+}
+
+.workspace-shell .single-submit-icon > svg:not(.spin) {
+  animation: studio-pop-in var(--studio-base) var(--studio-ease-spring) both;
+}
+
+.workspace-shell .single-submit-button.is-submitted .single-submit-icon {
+  background: var(--studio-success-soft);
+  color: var(--studio-success);
 }
 
 .workspace-shell .single-submit-cost {
@@ -1802,6 +1895,7 @@ body.is-resizing-prompt * {
   border-radius: 50%;
   background: var(--studio-surface);
   color: var(--studio-n900);
+  transition: background var(--studio-base) ease, color var(--studio-base) ease;
 }
 
 .workspace-shell .single-submit-icon > svg {
@@ -1913,17 +2007,6 @@ body.is-resizing-prompt * {
 .workspace-shell .single-api-message > button:hover {
   background: rgba(22, 22, 20, 0.07);
   opacity: 1;
-}
-
-@keyframes workspace-dropdown-enter {
-  from {
-    opacity: 0;
-    transform: translateY(-0.3rem);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 /* Inspiration */
@@ -2046,6 +2129,7 @@ body.is-resizing-prompt * {
   font-style: normal;
   font-weight: 500;
   white-space: nowrap;
+  transition: background-color var(--studio-base) ease, color var(--studio-base) ease;
 }
 
 .workspace-shell .single-run-status.completed {
@@ -2162,20 +2246,32 @@ body.is-resizing-prompt * {
   text-align: center;
 }
 
-/* Empty tiles while generating show where the images will land. */
+/* Empty tiles while generating show where the images will land; a slow
+   band of light crosses each one, a beat apart. */
 .workspace-shell .single-image-result.is-pending {
   background: rgba(255, 255, 255, 0.05);
-  animation: single-image-pending 1.6s ease-in-out infinite;
 }
 
-@keyframes single-image-pending {
-  50% { background: rgba(255, 255, 255, 0.09); }
+.workspace-shell .single-image-result.is-pending::after,
+.workspace-shell .single-result-preview:has(> .single-result-placeholder.is-generating)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 30%, rgb(255 255 255 / 7%) 50%, transparent 70%);
+  pointer-events: none;
+  animation: studio-sweep 2.2s var(--studio-ease-in-out) infinite;
+  animation-delay: calc(var(--i, 0) * 140ms);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .workspace-shell .single-image-result.is-pending {
-    animation: none;
-  }
+/* Finished images and clips focus in like a lens, one after another; media
+   the browser already had shows at once (RunMedia, .media-reveal). */
+.workspace-shell :is(.single-image-result, .single-result-preview) .media-reveal.is-pending {
+  opacity: 0;
+}
+
+.workspace-shell :is(.single-image-result, .single-result-preview) .media-reveal.is-focus {
+  animation: studio-focus-in var(--studio-reveal) var(--studio-ease-focus) both;
+  animation-delay: calc(min(var(--i, 0), 8) * 60ms);
 }
 
 .workspace-shell .single-image-overlay {
@@ -2377,9 +2473,25 @@ body.is-resizing-prompt * {
 }
 
 .workspace-shell .progress-track.is-active span {
+  position: relative;
   background: linear-gradient(90deg, var(--studio-brand), var(--studio-brand-line), var(--studio-brand));
   background-size: 200% 100%;
   animation: workspace-progress 1.4s linear infinite;
+}
+
+/* A soft glow rides the leading edge of a live bar. */
+.workspace-shell .progress-track.is-active span::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--studio-brand) 55%, white) 0%, transparent 65%);
+  opacity: 0.85;
+  translate: 50% -50%;
+  pointer-events: none;
 }
 
 .workspace-shell .progress-track.is-failed span {
@@ -2571,13 +2683,7 @@ body.is-resizing-prompt * {
   font-size: var(--studio-text-xs);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .workspace-shell * {
-    scroll-behavior: auto !important;
-    animation: none !important;
-    transition: none !important;
-  }
-}
+/* Reduced motion: see motion.css (html[data-motion='reduce']). */
 
 @media (max-width: 960px) {
   .workspace-shell .single-workspace {
@@ -2735,7 +2841,7 @@ body.is-resizing-prompt * {
     z-index: calc(var(--studio-z-menu) - 1);
     display: block;
     background: rgba(20, 20, 19, 0.32);
-    animation: workspace-sheet-fade var(--studio-base) ease-out both;
+    animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
   }
 
   .workspace-shell .single-toolbar-options .single-dropdown-menu,
@@ -2755,7 +2861,16 @@ body.is-resizing-prompt * {
     border-width: 1px 0 0;
     border-radius: var(--studio-radius-card) var(--studio-radius-card) 0 0;
     box-shadow: 0 -12px 40px rgba(22, 22, 20, 0.16);
-    animation: workspace-sheet-enter var(--studio-slow) var(--studio-ease) both;
+    animation: studio-sheet-up var(--studio-slow) var(--studio-ease) both;
+  }
+
+  .workspace-shell .single-dropdown-menu[data-state='closing'] {
+    animation: studio-sheet-down 220ms var(--studio-ease-in) both;
+  }
+
+  .workspace-shell .single-dropdown-sheet-backdrop[data-state='closing'] {
+    pointer-events: none;
+    animation: studio-fade-out 220ms var(--studio-ease-in) both;
   }
 
   .workspace-shell .folder-picker-menu {
@@ -2886,20 +3001,3 @@ body.is-resizing-prompt * {
   }
 }
 
-@keyframes workspace-sheet-enter {
-  from {
-    transform: translateY(100%);
-  }
-  to {
-    transform: none;
-  }
-}
-
-@keyframes workspace-sheet-fade {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Bot, Crown, Lightbulb, RotateCcw, TrendingUp, X, Zap } from 'lucide-react';
 import { findVisibleTarget, placeBubble } from '../../utils/coachMark';
+import { motionReduced } from '../../utils/motionPreference';
 import '../../styles/welcome-guide.css';
 
 const SPOTLIGHT_PADDING = 6;
@@ -39,7 +40,7 @@ const steps = [
 ];
 
 function prefersReducedMotion() {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  return motionReduced();
 }
 
 // Follows the target and the bubble every frame, so scrolling, panels sliding

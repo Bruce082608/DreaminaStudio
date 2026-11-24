@@ -1,6 +1,7 @@
 import '../styles/workspace.css';
 import '../styles/reference-mentions.css';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, ImagePlus, Info, Loader2, Music, RotateCcw, Trash2, X, Zap } from 'lucide-react';
 import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, getTaskRatios, getTaskResolutions, getTaskTypeOption, imageCreditPricesPerImage, imageUpscaleCreditPrices, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft, videoModelCreditPrices, videoResolutionCreditMultipliers } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
@@ -38,6 +39,8 @@ import WorkspaceHeader from '../components/workspace/WorkspaceHeader';
 import MobileTabBar from '../components/MobileTabBar';
 import MobileTaskList from '../components/MobileTaskList';
 import { DOCKED_QUERY } from '../utils/panelWidth';
+import { motionReduced } from '../utils/motionPreference';
+import { canViewTransition, imageReady, runViewTransition } from '../utils/motion';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { PHONE_QUERY, takeMobileViewRequest } from '../utils/mobileNav';
 import '../styles/mobile.css';
@@ -197,7 +200,14 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   const uploads = useUploads(auth?.token);
   const uploadSelectionVersion = useRef(0);
   const submission = useSubmission();
-  const { inFlight: submissionInFlightRef, controller: submissionController, isSubmitting } = submission;
+  const { inFlight: submissionInFlightRef, controller: submissionController, isSubmitting, setPhase: setSubmissionPhase } = submission;
+  const submitAccepted = submission.phase === 'accepted';
+  // The button reads 已提交 for a moment after a task is accepted.
+  useEffect(() => {
+    if (!submitAccepted) return undefined;
+    const timer = setTimeout(() => setSubmissionPhase((phase) => (phase === 'accepted' ? 'idle' : phase)), 1400);
+    return () => clearTimeout(timer);
+  }, [submitAccepted, setSubmissionPhase]);
   useEffect(() => () => {
     uploadSelectionVersion.current += 1;
     submissionController.current?.abort();
@@ -231,6 +241,38 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   const [resultDownloads, setResultDownloads] = useState(() => new Set());
   const [resultDownloadStatus, setResultDownloadStatus] = useState(null);
   const [resultImagePreview, setResultImagePreview] = useState(null);
+  const [previewMorphed, setPreviewMorphed] = useState(false);
+
+  // The picked image grows from its tile into the preview and shrinks back
+  // into it on close (motion.css, studio-preview).
+  function openResultPreview(preview, image) {
+    if (!canViewTransition() || !image) {
+      setPreviewMorphed(false);
+      setResultImagePreview(preview);
+      return;
+    }
+    runViewTransition(async () => {
+      image.style.viewTransitionName = '';
+      flushSync(() => {
+        setPreviewMorphed(true);
+        setResultImagePreview(preview);
+      });
+      await imageReady('.image-preview-stage img');
+    }, { kind: 'preview', before: () => { image.style.viewTransitionName = 'studio-preview'; } });
+  }
+
+  function closeResultPreview() {
+    const tile = document.querySelector(`.single-image-result[data-result-index="${resultImagePreview?.index}"] img`);
+    if (!canViewTransition() || !tile) {
+      setResultImagePreview(null);
+      return;
+    }
+    const transition = runViewTransition(() => {
+      flushSync(() => setResultImagePreview(null));
+      if (tile.isConnected) tile.style.viewTransitionName = 'studio-preview';
+    }, { kind: 'preview' });
+    transition?.finished.catch(() => {}).finally(() => { tile.style.viewTransitionName = ''; });
+  }
   const [apiStatus, setApiStatus] = useState('正在连接创作服务...');
   const [apiError, setApiError] = useState('');
   const [finalVideoUrl, setFinalVideoUrl] = useState('');
@@ -674,6 +716,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       : '创作服务在线';
   const submitLabel = isSubmitting
     ? '提交中'
+    : submitAccepted
+      ? '已提交'
     : submissionPaused
       ? '已暂停'
       : !modelAvailable
@@ -1142,7 +1186,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     const { top } = panel.getBoundingClientRect();
     const headerHeight = document.querySelector('.workspace-shell .app-header')?.offsetHeight || 0;
     if (top >= headerHeight && top < window.innerHeight * 0.6) return;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduceMotion = motionReduced();
     panel.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
   }, [activeRunId, runStatus, revealRequest, mobileView]);
 
@@ -2039,16 +2083,17 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
 
                 <button
                   aria-label={submitLabel}
-                  className={`single-submit-button ${!hasEnoughCredits && !isSubmitting ? 'is-warning' : ''}`}
+                  className={`single-submit-button ${!hasEnoughCredits && !isSubmitting ? 'is-warning' : ''} ${submitAccepted ? 'is-submitted' : ''}`}
                   disabled={runLocked || submissionPaused || Boolean(draftError) || Boolean(availabilityError)}
                   onClick={handlePrimaryAction}
                   title={submitBlocker || `提交${taskOption.label}任务`}
                   type="button"
                 >
                   <span className="single-submit-cost" title={perVideoPriceLabel || undefined}>{estimatedCreditCost} 积分</span>
-                  <strong>{submitLabel}</strong>
+                  <strong key={submitLabel}>{submitLabel}</strong>
                   <span className="single-submit-icon" aria-hidden="true">
-                    {isSubmitting ? <Loader2 className="spin" size={16} /> : <ArrowUp size={16} />}
+                    {isSubmitting ? <Loader2 className="spin" size={16} />
+                      : submitAccepted ? <Check key="done" size={16} /> : <ArrowUp key="ready" size={16} />}
                   </span>
                 </button>
               </div>
@@ -2129,7 +2174,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                     count={activeImageTileCount}
                     ratio={activeImageRatio}
                     overlay={activeMediaUrls.length > 0 ? null : (
-                      <div className="single-result-placeholder">
+                      <div className={`single-result-placeholder ${isGenerating ? 'is-generating' : ''}`}>
                         {isGenerating ? <Loader2 className="spin" size={28} /> : <ImagePlus size={28} />}
                         <span>
                           {runStatus === 'failed'
@@ -2143,7 +2188,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                       activeMediaUrls.map((url, index) => {
                         const downloading = resultDownloads.has(resultDownloadKey(index));
                         return (
-                          <figure className="single-image-result" key={`${url}-${index}`}>
+                          <figure className="single-image-result" data-result-index={index} key={`${url}-${index}`} style={{ '--i': index }}>
                             <RunMedia
                               runId={activeRunId}
                               token={auth?.token}
@@ -2151,7 +2196,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                               index={index}
                               src={url}
                               alt={`生成结果 ${index + 1}`}
-                              onOpenImage={(src) => setResultImagePreview({ runId: activeRunId, index, src })}
+                              onOpenImage={(src, image) => openResultPreview({ runId: activeRunId, index, src }, image)}
                             />
                             <button
                               className="single-image-download"
@@ -2168,7 +2213,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                       })
                     ) : runStatus === 'failed' ? null : (
                       Array.from({ length: activeImageTileCount }, (_, index) => (
-                        <div className="single-image-result is-pending" key={`pending-${index}`} aria-hidden="true" />
+                        <div className="single-image-result is-pending" key={`pending-${index}`} aria-hidden="true" style={{ '--i': index }} />
                       ))
                     )}
                   </ImageResultGrid>
@@ -2180,7 +2225,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                     {finalVideoUrl ? (
                       <RunMedia runId={activeRunId} token={auth?.token} src={finalVideoUrl} controls />
                     ) : (
-                      <div className="single-result-placeholder">
+                      <div className={`single-result-placeholder ${isGenerating ? 'is-generating' : ''}`}>
                         {isGenerating ? <Loader2 className="spin" size={28} /> : <Film size={28} />}
                         <span>
                           {runStatus === 'failed'
@@ -2324,7 +2369,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
           {resultImagePreview ? (
             <ImagePreviewDialog
               title={`生成结果 ${resultImagePreview.index + 1}`}
-              onClose={() => setResultImagePreview(null)}
+              onClose={closeResultPreview}
+              morphed={previewMorphed}
             >
               <RunMedia
                 {...resultImagePreview}

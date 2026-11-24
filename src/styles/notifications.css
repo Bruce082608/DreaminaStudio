@@ -549,13 +549,11 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .notification-toast,
-  .notification-panel {
-    animation: none;
-  }
+:root[data-motion='reduce'] .notification-toast,
+:root[data-motion='reduce'] .notification-panel {
+  animation-duration: var(--studio-fast);
+}
 
-  .notification-item {
-    transition: none;
-  }
+:root[data-motion='reduce'] .notification-item {
+  transition: none;
 }

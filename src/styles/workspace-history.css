@@ -493,20 +493,17 @@
   object-fit: cover;
 }
 
-/* Server covers fade in over the tile's neutral background. */
+/* Server covers focus in over the tile's neutral background. */
 .workspace-shell .history-cover {
   opacity: 0;
-  transition: opacity 0.2s ease;
 }
 
 .workspace-shell .history-cover.is-loaded {
   opacity: 1;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .workspace-shell .history-cover {
-    transition: none;
-  }
+.workspace-shell .history-cover.is-focusing {
+  animation: studio-focus-in var(--studio-slow) var(--studio-ease-focus) both;
 }
 
 .workspace-shell .history-folder-blank {

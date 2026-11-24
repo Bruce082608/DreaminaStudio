@@ -3,6 +3,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, LogOut, Shield, UserRoun
 import { formatQueueEta, formatQueueNumber, isOfficialQueueInfo, providerQueueLabels } from '../../utils/queueFormat';
 import { isAdminRole } from '../../utils/roles';
 import ThemeToggle from '../ThemeToggle';
+import usePresence from '../../hooks/usePresence';
 import { providerLogos } from './providerLogos';
 
 export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowProfile, onLogout, showThemeToggle }) {
@@ -12,6 +13,8 @@ export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowProfile, onLogou
   const menuId = useId();
   const displayName = auth?.user?.name || '账户';
   const initial = Array.from(displayName)[0] || 'D';
+  const accountMenuRef = useRef(null);
+  const menu = usePresence(isOpen, accountMenuRef);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -50,8 +53,8 @@ export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowProfile, onLogou
         <span className="workspace-account-name">{displayName}</span>
         <ChevronDown size={14} />
       </button>
-      {isOpen ? (
-        <div className="workspace-account-menu" id={menuId} role="menu">
+      {menu.rendered ? (
+        <div className="workspace-account-menu" data-state={menu.state} id={menuId} inert={menu.closing} ref={accountMenuRef} role="menu">
           {isAdminRole(auth?.user?.role) ? (
             <button
               onClick={() => {
@@ -175,6 +178,7 @@ export function SingleDropdownControl({
   const optionRefs = useRef([]);
   const listRef = useRef(null);
   const menuId = useId();
+  const menu = usePresence(isOpen, menuRef);
   const selectedIndex = Math.max(options.findIndex((option) => option.value === value), 0);
   const selectedOption = options[selectedIndex] || options[0];
   // Only groups that hold options are shown; a single group renders as a flat list.
@@ -348,16 +352,18 @@ export function SingleDropdownControl({
         <ChevronDown className="single-dropdown-chevron" size={14} />
       </button>
 
-      {isOpen ? (
+      {menu.rendered ? (
         // Shown only when the menu is a bottom sheet on phones. It lives inside
         // the control, so a tap on it closes the menu without reaching the page.
-        <div aria-hidden="true" className="single-dropdown-sheet-backdrop" onClick={() => setIsOpen(false)} />
+        <div aria-hidden="true" className="single-dropdown-sheet-backdrop" data-state={menu.state} onClick={() => setIsOpen(false)} />
       ) : null}
-      {isOpen ? (
+      {menu.rendered ? (
         <div
           aria-label={menuTitle}
           className={`single-dropdown-menu single-choice-menu ${type} align-${align} ${grouped ? 'is-grouped' : ''}`}
+          data-state={menu.state}
           id={menuId}
+          inert={menu.closing}
           onKeyDown={handleMenuKeyDown}
           ref={menuRef}
           role={grouped && !activeGroup ? 'menu' : 'listbox'}

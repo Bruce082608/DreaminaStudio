@@ -1,0 +1,160 @@
+/* Motion language 「镜头感」.
+   Results focus in like a lens pulling focus, pages cut softly, panels move
+   like a dolly: quick, quiet, and always answering what the user just did.
+
+   Enter with --studio-ease-out, leave with --studio-ease-in at about two
+   thirds of the enter time, move drawers and sheets with --studio-ease.
+   Animate transform, opacity, filter and clip-path only. */
+:root {
+  --studio-instant: 90ms;
+  --studio-reveal: 560ms;
+  --studio-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --studio-ease-in: cubic-bezier(0.5, 0, 0.75, 0);
+  --studio-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  /* Even enough that the blur is still visibly resolving at the halfway mark. */
+  --studio-ease-focus: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  /* About 2% overshoot: selection pills and badges settle, never bounce. */
+  --studio-ease-spring: linear(0, 0.006, 0.025 2.8%, 0.101 6.1%, 0.539 18.9%, 0.721 25.3%, 0.849 31.5%,
+    0.937 38.1%, 0.968 41.8%, 0.991 45.7%, 1.006 50.1%, 1.015 55%, 1.017 63.9%, 1.001 85.9%, 1);
+
+  /* Distances. html[data-motion='reduce'] zeroes them, leaving fades only. */
+  --studio-rise: 6px;
+  --studio-rise-far: 12px;
+  --studio-scale-from: 0.97;
+  --studio-focus-blur: 12px;
+  --studio-focus-scale: 1.02;
+  --studio-stagger: 30ms;
+}
+
+:root[data-motion='reduce'] {
+  --studio-rise: 0px;
+  --studio-rise-far: 0px;
+  --studio-scale-from: 1;
+  --studio-focus-blur: 0px;
+  --studio-focus-scale: 1;
+  --studio-stagger: 0ms;
+  --studio-reveal: var(--studio-fast);
+}
+
+@keyframes studio-fade-in { from { opacity: 0; } }
+@keyframes studio-fade-out { to { opacity: 0; } }
+@keyframes studio-rise-in { from { opacity: 0; translate: 0 var(--studio-rise); } }
+@keyframes studio-drop-in { from { opacity: 0; translate: 0 calc(-1 * var(--studio-rise)); } }
+@keyframes studio-drop-out { to { opacity: 0; translate: 0 calc(-1 * var(--studio-rise)); } }
+@keyframes studio-pop-in { from { opacity: 0; scale: var(--studio-scale-from); } }
+@keyframes studio-pop-out { to { opacity: 0; scale: var(--studio-scale-from); } }
+@keyframes studio-focus-in {
+  from { opacity: 0; filter: blur(var(--studio-focus-blur)); scale: var(--studio-focus-scale); }
+  35% { opacity: 1; }
+}
+@keyframes studio-sheet-up { from { translate: 0 100%; } }
+@keyframes studio-sheet-down { to { translate: 0 100%; } }
+@keyframes studio-sweep { from { translate: -100% 0; } to { translate: 100% 0; } }
+@keyframes studio-badge-pop { from { scale: 0.4; opacity: 0; } }
+@keyframes studio-nudge {
+  20% { translate: -3px 0; }
+  45% { translate: 2px 0; }
+  70% { translate: -1px 0; }
+}
+
+/* Children of .motion-stagger rise in one after another; set --i on each. */
+.motion-stagger > * {
+  animation: studio-rise-in var(--studio-slow) var(--studio-ease-out) both;
+  animation-delay: calc(min(var(--i, 0), 8) * var(--studio-stagger));
+}
+
+/* ---------- reduced motion ----------
+   html[data-motion='reduce'] follows the system setting or the 个人中心 choice
+   (src/utils/motionPreference.js). Spatial motion, loops and transitions stop;
+   animations on .motion-fade elements keep a short duration, since with the
+   distance tokens above at zero they only fade. */
+:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell) *:not(.motion-fade),
+:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell) *::before,
+:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell) *::after,
+:root[data-motion='reduce'] .motion-scope *:not(.motion-fade) {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  /* none, not a tiny duration: a duration alone would switch on transitions of
+     every property (transition-property defaults to all), and code that sets a
+     height and measures it at once would read the old value. */
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-motion='reduce'] .motion-fade {
+  animation-duration: var(--studio-fast) !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+}
+
+/* ---------- page and shared-element transitions ----------
+   src/utils/motion.js starts them and marks html[data-transition] while one runs. */
+::view-transition-group(root) {
+  animation-duration: var(--studio-slow);
+  animation-timing-function: var(--studio-ease-out);
+}
+
+::view-transition-old(root) {
+  animation: studio-fade-out var(--studio-base) var(--studio-ease-in) both;
+}
+
+::view-transition-new(root) {
+  animation: studio-rise-in var(--studio-slow) var(--studio-ease-out) both;
+}
+
+/* The header stays put while the page under it changes. */
+:root[data-transition='route'] .app-header {
+  view-transition-name: studio-header;
+}
+
+::view-transition-group(studio-header) {
+  animation-duration: 0s;
+}
+
+::view-transition-old(studio-header) {
+  display: none;
+}
+
+::view-transition-new(studio-header) {
+  animation: none;
+}
+
+/* An image grows from its thumbnail into the preview and back. */
+::view-transition-group(studio-preview) {
+  animation-duration: var(--studio-slow);
+  animation-timing-function: var(--studio-ease);
+}
+
+::view-transition-old(studio-preview),
+::view-transition-new(studio-preview) {
+  height: 100%;
+  object-fit: contain;
+  animation-duration: var(--studio-slow);
+}
+
+:root[data-transition='preview']::view-transition-old(root) {
+  animation: studio-fade-out var(--studio-slow) var(--studio-ease-out) both;
+}
+
+:root[data-transition='preview']::view-transition-new(root) {
+  animation: studio-fade-in var(--studio-slow) var(--studio-ease-out) both;
+}
+
+/* Theme switch: the new theme spreads out from the toggle as a circle. */
+:root[data-transition='theme']::view-transition-old(root) {
+  animation: none;
+}
+
+:root[data-transition='theme']::view-transition-new(root) {
+  animation: studio-theme-reveal 520ms var(--studio-ease-in-out) both;
+}
+
+:root[data-transition='theme'] .app-header {
+  view-transition-name: none;
+}
+
+@keyframes studio-theme-reveal {
+  from { clip-path: circle(0 at var(--theme-x, 100%) var(--theme-y, 0)); }
+  to { clip-path: circle(var(--theme-r, 150vmax) at var(--theme-x, 100%) var(--theme-y, 0)); }
+}

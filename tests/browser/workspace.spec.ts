@@ -1363,6 +1363,8 @@ test('a top banner appears live and stays dismissed on another device', async ({
     return errors;
   }
   const pageErrors = await mockBanner(page);
+  // This test checks the sheen and that reduced motion turns it off.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   const initial = page.waitForResponse('**/api/notifications/banner');
   await page.goto('/#/create');
   await initial;
@@ -2223,6 +2225,8 @@ test('director exposes the full estimate and edits a video shot before paying fo
 });
 
 test('the composer presents director choices with selected feedback and sends an answer', async ({ page }) => {
+  // The selected choice confirms itself with an animation, which this test checks.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await app(page, { chat: true });
   await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
     json: { id: 'conversation-test', messages: [{ id: 'choice', role: 'assistant', parts: [{

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Pause, Play, WandSparkles } from 'lucide-react';
+import { motionReduced, subscribeMotion } from '../utils/motionPreference';
 
 const examples = [
   {
@@ -26,7 +27,7 @@ const examples = [
 
 const ROTATION_MS = 7000;
 const CHARACTER_MS = 55;
-const MOTION_QUERY = '(prefers-reduced-motion: no-preference) and (min-width: 681px)';
+const WIDE_QUERY = '(min-width: 681px)';
 
 function PreviewPrompt({ text, animate }) {
   const [length, setLength] = useState(0);
@@ -54,17 +55,19 @@ export default function AuthStudioPreview() {
   const [autoPlay, setAutoPlay] = useState(true);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [animate, setAnimate] = useState(() => !document.hidden && window.matchMedia(MOTION_QUERY).matches);
+  const [animate, setAnimate] = useState(() => !document.hidden && !motionReduced() && window.matchMedia(WIDE_QUERY).matches);
   const example = examples[index];
   const rotating = animate && autoPlay && !hovered && !focused;
 
   useEffect(() => {
-    const motion = window.matchMedia(MOTION_QUERY);
-    const update = () => setAnimate(!document.hidden && motion.matches);
-    motion.addEventListener('change', update);
+    const wide = window.matchMedia(WIDE_QUERY);
+    const update = () => setAnimate(!document.hidden && !motionReduced() && wide.matches);
+    wide.addEventListener('change', update);
+    const unsubscribe = subscribeMotion(update);
     document.addEventListener('visibilitychange', update);
     return () => {
-      motion.removeEventListener('change', update);
+      wide.removeEventListener('change', update);
+      unsubscribe();
       document.removeEventListener('visibilitychange', update);
     };
   }, []);

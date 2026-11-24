@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { Clapperboard, Image as ImageIcon } from 'lucide-react';
+import useSlidingIndicator from '../../hooks/useSlidingIndicator';
 
 const KINDS = [
   { key: 'video', label: '视频', icon: Clapperboard },
@@ -15,7 +16,11 @@ export default function TaskTypeSwitch({ disabled, isAvailable, onChange, option
   // Returning to a kind restores the task type last used there.
   const lastByKind = useRef({});
   const tabRefs = useRef({});
+  const kindRef = useRef(null);
+  const tabsRef = useRef(null);
   const visible = options.filter((option) => option.kind === activeKind);
+  useSlidingIndicator(kindRef, activeKind);
+  useSlidingIndicator(tabsRef, value);
 
   function selectKind(kind) {
     if (disabled || kind === activeKind) return;
@@ -42,13 +47,14 @@ export default function TaskTypeSwitch({ disabled, isAvailable, onChange, option
 
   return (
     <div className="task-switch">
-      <div className="task-kind-toggle" role="radiogroup" aria-label="生成类型">
+      <div className="task-kind-toggle" role="radiogroup" aria-label="生成类型" ref={kindRef}>
         {KINDS.map(({ key, label, icon: Icon }) => {
           const kindAvailable = options.some((option) => option.kind === key && isAvailable(option.value));
           return (
             <button
               aria-checked={activeKind === key}
               className={activeKind === key ? 'active' : ''}
+              data-indicator-active={activeKind === key}
               disabled={disabled || !kindAvailable}
               key={key}
               onClick={() => selectKind(key)}
@@ -61,7 +67,7 @@ export default function TaskTypeSwitch({ disabled, isAvailable, onChange, option
           );
         })}
       </div>
-      <div className="single-task-tabs" role="tablist" aria-label="选择任务类型" onKeyDown={handleKeyDown}>
+      <div className="single-task-tabs" role="tablist" aria-label="选择任务类型" onKeyDown={handleKeyDown} ref={tabsRef} key={activeKind}>
         {visible.map((option) => {
           const available = isAvailable(option.value);
           const selected = value === option.value;
@@ -69,6 +75,7 @@ export default function TaskTypeSwitch({ disabled, isAvailable, onChange, option
             <button
               aria-selected={selected}
               className={`single-task-tab ${selected ? 'active' : ''}`}
+              data-indicator-active={selected}
               disabled={disabled || !available}
               key={option.value}
               onClick={() => onChange(option.value)}

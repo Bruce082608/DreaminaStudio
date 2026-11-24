@@ -1108,12 +1108,10 @@ body.agent-composer-resizing * {
   to { opacity: 1; transform: scale(1); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .studio-agent-panel :is(.agent-clarification, .agent-clarification-option, .agent-clarification-mark) {
-    animation: none !important;
-    transition: none;
-    transform: none !important;
-  }
+:root[data-motion='reduce'] .studio-agent-panel :is(.agent-clarification, .agent-clarification-option, .agent-clarification-mark) {
+  animation: none !important;
+  transition: none;
+  transform: none !important;
 }
 
 /* ---------- pinned conversation plan ---------- */
@@ -1483,9 +1481,7 @@ body.agent-composer-resizing * {
   .workspace-body:has(.agent-plan-host:not([hidden]) .agent-floating-plan) .single-clip-title h1 { margin-top: 2.75rem; }
   .workspace-body:has(.agent-plan-host:not([hidden]) .agent-floating-plan) .is-compact .single-clip-title h1 { margin-top: 4rem; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .agent-floating-toggle, .agent-plan-sheet, .agent-plan-sheet > *,
-  .workspace-body:has(.agent-plan-host:not([hidden]) .is-reviewing) > .workspace-main-area {
-    transition: none;
-  }
+:root[data-motion='reduce'] .agent-floating-toggle, :root[data-motion='reduce'] .agent-plan-sheet, :root[data-motion='reduce'] .agent-plan-sheet > *,
+:root[data-motion='reduce'] .workspace-body:has(.agent-plan-host:not([hidden]) .is-reviewing) > .workspace-main-area {
+  transition: none;
 }

@@ -76,6 +76,4 @@
 :root[data-theme='dark'] :is(.auth-shell, .admin-shell) .api-error { border-color: var(--studio-danger-line); background: var(--studio-danger-soft); color: var(--studio-danger-ink); }
 :root[data-theme='dark'] :is(.auth-shell, .admin-shell) .api-success { border-color: var(--studio-line); background: var(--studio-success-soft); color: var(--studio-success); }
 
-@media (prefers-reduced-motion: reduce) {
-  :is(.auth-shell, .admin-shell) *, :is(.auth-shell, .admin-shell) *::before, :is(.auth-shell, .admin-shell) *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
-}
+/* Reduced motion: see motion.css (html[data-motion='reduce']). */

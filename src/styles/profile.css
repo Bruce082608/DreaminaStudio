@@ -1042,10 +1042,8 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .profile-shell .profile-switch,
-  .profile-shell .profile-switch > span,
-  .profile-shell .profile-meter > span {
-    transition: none;
-  }
+:root[data-motion='reduce'] .profile-shell .profile-switch,
+:root[data-motion='reduce'] .profile-shell .profile-switch > span,
+:root[data-motion='reduce'] .profile-shell .profile-meter > span {
+  transition: none;
 }

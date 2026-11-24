@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, SlidersHorizontal } from 'lucide-react';
 import { formatNumber } from '../../utils/formatters';
 import { ratioBox } from '../../utils/ratioBox';
+import usePresence from '../../hooks/usePresence';
 
 /**
  * One toolbar button for every output parameter (画幅 / 分辨率 / 时长 / 张数 /
@@ -13,6 +14,8 @@ export default function ParamsPopover({ count, customSize, disabled, duration, r
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
   const panelId = useId();
+  const panelRef = useRef(null);
+  const panel = usePresence(isOpen, panelRef);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -64,9 +67,10 @@ export default function ParamsPopover({ count, customSize, disabled, duration, r
         <ChevronDown className="single-dropdown-chevron" size={14} />
       </button>
 
-      {isOpen ? <div aria-hidden="true" className="single-dropdown-sheet-backdrop" onClick={() => setIsOpen(false)} /> : null}
-      {isOpen ? (
-        <div aria-label="生成参数" className="single-dropdown-menu single-params-panel align-start" id={panelId} role="dialog">
+      {panel.rendered ? <div aria-hidden="true" className="single-dropdown-sheet-backdrop" data-state={panel.state} onClick={() => setIsOpen(false)} /> : null}
+      {panel.rendered ? (
+        <div aria-label="生成参数" className="single-dropdown-menu single-params-panel align-start" data-state={panel.state}
+          id={panelId} inert={panel.closing} ref={panelRef} role="dialog">
           <div className="single-dropdown-sheet-title" aria-hidden="true">生成参数</div>
           <div className="single-params-body">
             {ratio ? (

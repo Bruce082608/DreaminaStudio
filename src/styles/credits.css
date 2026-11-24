@@ -1011,13 +1011,11 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .payment-modal-backdrop,
-  .contact-modal-backdrop,
-  .payment-modal,
-  .contact-modal {
-    animation: none;
-  }
+:root[data-motion='reduce'] .payment-modal-backdrop,
+:root[data-motion='reduce'] .contact-modal-backdrop,
+:root[data-motion='reduce'] .payment-modal,
+:root[data-motion='reduce'] .contact-modal {
+  animation-duration: var(--studio-fast);
 }
 
 /* ---------- responsive ---------- */
