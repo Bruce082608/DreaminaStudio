@@ -170,3 +170,18 @@
 }
 
 :root[data-motion='reduce'] .auth-wallpaper-video, :root[data-motion='reduce'] .auth-preview-rotation { display: none; }
+
+/* The page arrives in a short cascade: the copy column, then the form rows. */
+.auth-shell :is(.auth-copy, .auth-card) > * {
+  animation: studio-rise-in var(--studio-slow) var(--studio-ease-out) backwards;
+}
+.auth-shell .auth-card { animation: studio-pop-in var(--studio-slow) var(--studio-ease-out) backwards; }
+.auth-shell :is(.auth-copy, .auth-card) > :nth-child(2) { animation-delay: 40ms; }
+.auth-shell :is(.auth-copy, .auth-card) > :nth-child(3) { animation-delay: 80ms; }
+.auth-shell :is(.auth-copy, .auth-card) > :nth-child(4) { animation-delay: 120ms; }
+.auth-shell :is(.auth-copy, .auth-card) > :nth-child(5) { animation-delay: 160ms; }
+.auth-shell :is(.auth-copy, .auth-card) > :nth-child(n + 6) { animation-delay: 200ms; }
+/* A refused sign-in shakes its head once, gently. */
+.auth-shell .auth-card .api-error.is-refusal {
+  animation: studio-fade-in var(--studio-fast) ease-out backwards, studio-nudge 420ms var(--studio-ease-out) 60ms;
+}

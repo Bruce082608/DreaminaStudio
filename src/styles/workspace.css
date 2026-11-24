@@ -575,7 +575,8 @@
   border-radius: var(--studio-radius-card);
   background: var(--studio-surface);
   box-shadow: var(--studio-shadow);
-  transition: border-color var(--studio-fast) ease, box-shadow var(--studio-fast) ease;
+  /* The focus ring grows out from the border rather than snapping on. */
+  transition: border-color var(--studio-base) ease, box-shadow var(--studio-base) var(--studio-ease-out);
 }
 
 .workspace-shell .single-composer:focus-within {
@@ -924,6 +925,8 @@ body.is-resizing-prompt * {
   border: 1px solid var(--studio-line);
   border-radius: var(--studio-radius-card);
   background: var(--studio-n50);
+  /* Dropped, uploaded or picked references settle into place. */
+  animation: studio-land var(--studio-slow) var(--studio-ease-spring) backwards;
 }
 
 .workspace-shell .single-reference-item img,

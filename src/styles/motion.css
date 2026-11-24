@@ -23,6 +23,7 @@
   --studio-scale-from: 0.97;
   --studio-focus-blur: 12px;
   --studio-focus-scale: 1.02;
+  --studio-land-scale: 1.06;
   --studio-stagger: 30ms;
 }
 
@@ -32,6 +33,7 @@
   --studio-scale-from: 1;
   --studio-focus-blur: 0px;
   --studio-focus-scale: 1;
+  --studio-land-scale: 1;
   --studio-stagger: 0ms;
   --studio-reveal: var(--studio-fast);
 }
@@ -55,6 +57,8 @@
 @keyframes studio-sweep { from { translate: -100% 0; } to { translate: 100% 0; } }
 @keyframes studio-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 @keyframes studio-badge-pop { from { scale: 0.4; opacity: 0; } }
+/* Something dropped or picked settles into place. */
+@keyframes studio-land { from { opacity: 0; scale: var(--studio-land-scale); } }
 @keyframes studio-nudge {
   20% { translate: -3px 0; }
   45% { translate: 2px 0; }
@@ -65,6 +69,27 @@
 .motion-stagger > * {
   animation: studio-rise-in var(--studio-slow) var(--studio-ease-out) backwards;
   animation-delay: calc(min(var(--i, 0), 8) * var(--studio-stagger));
+}
+
+/* AI 导演 disclosures (镜头详情, 画风原文, 思考过程…) open and close smoothly
+   where ::details-content is supported; elsewhere they toggle at once. Kept
+   to the director, whose disclosures hold no popovers that clipping would cut. */
+.studio-agent-panel details {
+  interpolate-size: allow-keywords;
+}
+
+.studio-agent-panel details::details-content {
+  block-size: 0;
+  overflow-y: clip;
+  transition: block-size var(--studio-slow) var(--studio-ease), content-visibility var(--studio-slow) allow-discrete;
+}
+
+.studio-agent-panel details[open]::details-content {
+  block-size: auto;
+}
+
+:root[data-motion='reduce'] .studio-agent-panel details::details-content {
+  transition: none;
 }
 
 /* ---------- reduced motion ----------

@@ -1974,7 +1974,7 @@ test('the profile page shows usage and saves each setting group on its own', asy
   const content = (await page.locator('.profile-content').boundingBox())!;
   expect(aside.x + aside.width).toBeLessThanOrEqual(content.x);
   const profileNav = page.getByRole('navigation', { name: '个人中心分区' });
-  await expect(profileNav.getByRole('button')).toHaveCount(7);
+  await expect(profileNav.getByRole('button')).toHaveCount(8);
   await expect(profileNav.getByRole('button', { name: '下载位置' })).toBeVisible();
   const downloads = page.getByRole('region', { name: '下载位置' });
   await expect(downloads.getByText('浏览器默认')).toBeVisible();
@@ -2425,4 +2425,103 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('.agent-floating-plan')).toHaveCount(0);
   await expect(page.locator('.agent-chat .agent-pinned-toggle')).toBeVisible();
+});
+
+// The rest of the suite runs with reduced motion (playwright.config.ts); these
+// check the motion itself and that every animated element ends where it should.
+test.describe('motion', () => {
+  test.use({ reducedMotion: 'no-preference' });
+
+  test('menus grow out of their trigger and animate out before unmounting', async ({ page }) => {
+    await app(page);
+    await page.goto('/#/create');
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion)).toBe('full');
+    const trigger = page.getByRole('button', { name: /^模型：/ });
+    await trigger.click();
+    const menu = page.locator('.single-dropdown-menu');
+    await expect(menu).toBeVisible();
+    expect(await menu.evaluate((node) => node.getAnimations().map((animation) => (animation as CSSAnimation).animationName)))
+      .toContain('studio-menu-in');
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveAttribute('data-state', 'closing');
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
+  test('one pill slides between task kinds and lands on the chosen one', async ({ page }) => {
+    await app(page);
+    await page.goto('/#/create');
+    const kinds = page.getByRole('radiogroup', { name: '生成类型' });
+    await expect(kinds).toHaveAttribute('data-indicator', 'ready');
+    const image = kinds.getByRole('radio', { name: '图片' });
+    await image.click();
+    await expect.poll(() => kinds.evaluate((node) => node.getAnimations({ subtree: true })
+      .some((animation) => (animation as CSSTransition).transitionProperty === 'translate'))).toBe(true);
+    const target = await image.evaluate((node: HTMLElement) => `${node.offsetLeft}px`);
+    await expect.poll(() => kinds.evaluate((node) => getComputedStyle(node, '::before').translate.split(' ')[0])).toBe(target);
+    await expect(page.getByRole('tablist', { name: '选择任务类型' })).toHaveAttribute('data-indicator', 'ready');
+  });
+
+  test('result images end fully visible and the preview closes back into its tile', async ({ page }) => {
+    await app(page);
+    const images = ['/api/outputs/motion-1.png', '/api/outputs/motion-2.png'];
+    const run = {
+      id: 'motion-run', idea: '动效预览', creationMode: 'single',
+      taskType: 'text2image', mediaType: 'image', status: 'completed', ratio: '1:1',
+      generateNum: 2, createdAt: Date.now() / 1000,
+      scenes: [{ status: 'completed', mediaUrls: images }],
+    };
+    const folder = {
+      kind: 'folder', id: 'folder:unfiled', title: '未归档', system: true, time: run.createdAt,
+      shotCount: 1, counts: { completed: 1, active: 0, failed: 0 }, downloadCount: 1,
+      covers: [run], runs: [run], plans: [],
+    };
+    await page.route('**/api/agent/history?*', (route) => route.fulfill({ json: {
+      items: [folder], nextCursor: null, total: 1, counts: { all: 1, single: 1, director: 0, failed: 0 },
+    } }));
+    await page.route('**/api/agent/history/group?*', (route) => route.fulfill({ json: { ...folder, total: 1 } }));
+    await page.route('**/api/agent/runs/motion-run', (route) => route.fulfill({ json: run }));
+    await page.route('**/api/outputs/motion-*.png', (route) => route.fulfill({ contentType: 'image/png', body: png }));
+
+    await page.goto('/#/create');
+    await page.getByRole('button', { name: /打开「未归档」/ }).click();
+    await page.getByRole('button', { name: '查看动效预览' }).click();
+    const results = page.locator('.single-image-result img');
+    await expect(results).toHaveCount(2);
+    for (const image of await results.all()) {
+      await expect(image).toHaveClass(/is-(focus|instant)/);
+      await expect.poll(() => image.evaluate((node) => getComputedStyle(node).opacity)).toBe('1');
+    }
+    const tileImage = page.locator('.single-image-result').nth(1).getByRole('img', { name: '生成结果 2' });
+    await tileImage.click();
+    const dialog = page.getByRole('dialog', { name: '生成结果 2' });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.transition ?? '')).toBe('');
+    await expect.poll(() => tileImage.evaluate((node: HTMLElement) => node.style.viewTransitionName)).toBe('');
+  });
+
+  test('reduced motion stops movement, and the 个人中心 choice overrides the system', async ({ page }) => {
+    await app(page);
+    await page.goto('/#/profile');
+    const motionCard = page.getByRole('region', { name: '界面动效' });
+    const setting = motionCard.getByRole('combobox', { name: '动态效果' });
+    await expect(setting).toHaveValue('system');
+    const state = () => page.evaluate(() => ({
+      motion: document.documentElement.dataset.motion,
+      rise: getComputedStyle(document.documentElement).getPropertyValue('--studio-rise').trim(),
+    }));
+    await expect.poll(state).toEqual({ motion: 'full', rise: '6px' });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect.poll(state).toEqual({ motion: 'reduce', rise: '0px' });
+    await setting.selectOption('full');
+    await expect.poll(state).toEqual({ motion: 'full', rise: '6px' });
+    await page.reload();
+    await expect(page.getByRole('region', { name: '界面动效' }).getByRole('combobox', { name: '动态效果' })).toHaveValue('full');
+    await expect.poll(state).toEqual({ motion: 'full', rise: '6px' });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.getByRole('region', { name: '界面动效' }).getByRole('combobox', { name: '动态效果' }).selectOption('reduce');
+    await expect.poll(state).toEqual({ motion: 'reduce', rise: '0px' });
+  });
 });

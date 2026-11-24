@@ -372,7 +372,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
           ) : null}
 
           {error ? (
-            <div className="api-error" role="alert" aria-live="polite">
+            <div className="api-error is-refusal" key={error} role="alert" aria-live="polite">
               <AlertTriangle size={15} />
               <span>{formatUserError(error)}</span>
             </div>

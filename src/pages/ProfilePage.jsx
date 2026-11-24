@@ -13,6 +13,7 @@ import {
   MonitorSmartphone,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   UserRound,
 } from 'lucide-react';
 import NotificationCenter from '../components/NotificationCenter';
@@ -20,6 +21,7 @@ import ThemeToggle from '../components/ThemeToggle';
 import CreationDefaultsCard from '../components/profile/CreationDefaultsCard';
 import DevicesCard from '../components/profile/DevicesCard';
 import DownloadLocationCard from '../components/profile/DownloadLocationCard';
+import MotionSettingCard from '../components/profile/MotionSettingCard';
 import NotificationSettingsCard from '../components/profile/NotificationSettingsCard';
 import PasswordCard from '../components/profile/PasswordCard';
 import { ProfileSection, SaveFooter, SettingRow, StatusLine } from '../components/profile/ProfileParts';
@@ -45,6 +47,7 @@ const SECTIONS = [
   { id: 'profile-basic', label: '基本资料', icon: UserRound },
   { id: 'profile-creation', label: '创作偏好', icon: SlidersHorizontal },
   { id: 'profile-downloads', label: '下载位置', icon: Download },
+  { id: 'profile-motion', label: '界面动效', icon: Sparkles },
   { id: 'profile-notifications', label: '通知设置', icon: Bell },
   { id: 'profile-password', label: '登录密码', icon: KeyRound },
   { id: 'profile-devices', label: '登录设备', icon: MonitorSmartphone },
@@ -362,6 +365,7 @@ export default function ProfilePage({
             </ProfileSection>
           )}
           <DownloadLocationCard id="profile-downloads" key={user?.id} userId={user?.id} />
+          <MotionSettingCard id="profile-motion" />
           {settings ? (
             <NotificationSettingsCard id="profile-notifications" onSave={saveSettings} settings={settings} />
           ) : (

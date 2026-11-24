@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Moon, Sun } from 'lucide-react';
+import { runViewTransition } from '../utils/motion';
 
 const STORAGE_KEY = 'dreamina_studio_theme';
 const ThemeContext = createContext(null);
@@ -29,14 +31,26 @@ export function ThemeProvider({ children }) {
     return () => window.removeEventListener('storage', syncTheme);
   }, []);
 
-  function toggleTheme() {
+  // The new theme spreads out as a circle from `origin` (the toggle), see
+  // motion.css studio-theme-reveal; without View Transitions it switches at once.
+  function toggleTheme(origin) {
     const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
     try {
       localStorage.setItem(STORAGE_KEY, next);
     } catch {
       // Switching still works for this visit without storage.
     }
+    const root = document.documentElement;
+    runViewTransition(() => flushSync(() => setTheme(next)), {
+      kind: 'theme',
+      before: () => {
+        const x = origin?.x ?? window.innerWidth;
+        const y = origin?.y ?? 0;
+        root.style.setProperty('--theme-x', `${x}px`);
+        root.style.setProperty('--theme-y', `${y}px`);
+        root.style.setProperty('--theme-r', `${Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y))}px`);
+      },
+    });
   }
 
   return <ThemeContext value={{ theme, toggleTheme }}>{children}</ThemeContext>;
@@ -52,7 +66,10 @@ export default function ThemeToggle({ menuItem = false }) {
       aria-label="深色模式"
       aria-pressed={menuItem ? undefined : dark}
       className={menuItem ? undefined : 'theme-toggle'}
-      onClick={toggleTheme}
+      onClick={(event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        toggleTheme({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
+      }}
       role={menuItem ? 'menuitemcheckbox' : undefined}
       title={dark ? '切换到浅色模式' : '切换到深色模式'}
       type="button"
