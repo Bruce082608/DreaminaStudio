@@ -316,6 +316,16 @@ sudo nginx -t
 - `src/utils/{appConstants,queueFormat}.js`：共享常量与格式化函数（`routes/formatters/session` 已迁移为 TypeScript，`npm run typecheck` 严格检查）
 - `src/components/`：跨页面复用组件
 
+## 界面动效
+
+动效语言是「镜头感」：生成结果像镜头对焦一样由模糊变清晰，页面之间柔切，抽屉和底部弹层沿用侧栏的减速曲线。
+
+- 时长、缓动、位移等 token 和共用关键帧在 `src/styles/motion.css`。进入用 `--studio-ease-out`，离开用 `--studio-ease-in`，离开时长约为进入的三分之二。只给 transform、opacity、filter、clip-path 做动画。
+- `html[data-motion]` 决定完整动效还是减弱动效，由 `src/utils/motionPreference.js` 根据系统设置和「个人中心 → 界面动效」写入。样式和脚本都读这个属性，不直接读 `prefers-reduced-motion`。减弱模式下位移 token 归零，位移、循环动画和过渡停止，带 `.motion-fade` 的元素只保留简短淡入淡出。
+- `src/utils/motion.js` 负责发起 View Transition（换页柔切、结果图放大、主题圆形扩散），浏览器不支持或用户选择减弱动效时直接切换。
+- 退场动画用 `usePresence`（元素在 `data-state="closing"` 的动画播完后才卸载）。滑动指示条用 `useSlidingIndicator`，列表重排用 `useFlip`，数字滚动用 `useCountUp` / `CountUpNumber`。
+- Playwright 默认以减弱动效运行，保证结果稳定。专门检查动效的用例（`motion` 分组等）会切回完整动效。
+
 ## 开发引导与验证
 
 第三阶段新增本机草稿恢复、类型化工作台 hooks、后端生成的能力契约、导演消息分页与媒体缓存优化，详见 [第三阶段优化说明](docs/phase3-optimization.md)。SQLite schema 升至 12，按“后端迁移 → 前端发布”顺序上线；新增 npm run test:browser 与 npm run contract:check 验证入口，VIP／图片生成并发保持原样。
