@@ -62,6 +62,32 @@
     font-weight: 600;
   }
 
+  /* A short line on the bar's top edge slides to the current tab; the icon
+     gives a little under the thumb and settles when it becomes current. */
+  .mobile-tabbar[style*='--tab-index']::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: calc((var(--tab-index) + 0.5) * 25% - 0.9rem);
+    width: 1.8rem;
+    height: 2px;
+    border-radius: 0 0 2px 2px;
+    background: var(--studio-ink);
+    transition: left var(--studio-slow) var(--studio-ease-spring);
+  }
+
+  .mobile-tab-icon {
+    transition: scale var(--studio-instant) var(--studio-ease-out);
+  }
+
+  .mobile-tab:active .mobile-tab-icon {
+    scale: 0.88;
+  }
+
+  .mobile-tab.active .mobile-tab-icon {
+    animation: studio-pop-in var(--studio-slow) var(--studio-ease-spring);
+  }
+
   .mobile-tab:focus-visible {
     outline: 2px solid var(--studio-brand);
     outline-offset: -4px;
@@ -89,6 +115,7 @@
     font-weight: 600;
     line-height: 1.05rem;
     text-align: center;
+    animation: studio-badge-pop var(--studio-slow) var(--studio-ease-spring) both;
   }
 
   /* ---------- room for the bar ---------- */

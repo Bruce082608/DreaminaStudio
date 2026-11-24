@@ -201,9 +201,27 @@
 /* ---------- cards ---------- */
 
 .workspace-shell .single-history-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
   gap: 0.85rem;
+}
+
+/* Folders rise in one after another (again on returning from a folder);
+   moved and remaining cards glide to their new places (useFlip). */
+.workspace-shell .history-folder-grid > .history-folder-card {
+  /* backwards: once in place the card's own translate (hover lift) applies again. */
+  animation: studio-rise-in var(--studio-slow) var(--studio-ease-out) backwards;
+  animation-delay: calc(min(var(--i, 0), 8) * var(--studio-stagger));
+}
+
+.workspace-shell .history-folder-browser,
+.workspace-shell .history-folder-view {
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
+}
+
+.workspace-shell .history-folder-view {
+  animation-name: studio-rise-in;
 }
 
 .workspace-shell .history-folder-grid {
@@ -220,12 +238,19 @@
   border-radius: var(--studio-radius-card);
   background: var(--studio-surface);
   box-shadow: var(--studio-shadow-soft);
-  transition: border-color var(--studio-base) ease, box-shadow var(--studio-base) ease;
+  transition: border-color var(--studio-base) ease, box-shadow var(--studio-base) ease,
+    translate var(--studio-base) var(--studio-ease-out);
 }
 
 .workspace-shell .single-history-card:hover {
   border-color: var(--studio-line-hover);
   box-shadow: var(--studio-shadow);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .workspace-shell .single-history-card:hover {
+    translate: 0 -2px;
+  }
 }
 
 .workspace-shell .single-history-card.active {

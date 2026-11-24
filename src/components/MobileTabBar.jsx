@@ -34,8 +34,9 @@ export function PageMobileTabBar({ onShowCreate, onShowMe }) {
  * number of runs still queued or generating.
  */
 export default function MobileTabBar({ active, taskCount = 0, onSelect, onPreloadAgent }) {
+  const activeIndex = TABS.findIndex(({ id }) => id === active);
   return (
-    <nav className="mobile-tabbar" aria-label="主导航">
+    <nav className="mobile-tabbar" aria-label="主导航" style={activeIndex >= 0 ? { '--tab-index': activeIndex } : undefined}>
       {TABS.map(({ id, label, icon: Icon }) => {
         const selected = active === id;
         const badge = id === 'tasks' && taskCount > 0 ? taskCount : 0;

@@ -47,9 +47,13 @@
   from { opacity: 0; filter: blur(var(--studio-focus-blur)); scale: var(--studio-focus-scale); }
   35% { opacity: 1; }
 }
+/* Menus and popovers: set --menu-shift to the direction they open in. */
+@keyframes studio-menu-in { from { opacity: 0; scale: var(--studio-scale-from); translate: 0 var(--menu-shift, 0); } }
+@keyframes studio-menu-out { to { opacity: 0; scale: var(--studio-scale-from); translate: 0 var(--menu-shift, 0); } }
 @keyframes studio-sheet-up { from { translate: 0 100%; } }
 @keyframes studio-sheet-down { to { translate: 0 100%; } }
 @keyframes studio-sweep { from { translate: -100% 0; } to { translate: 100% 0; } }
+@keyframes studio-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 @keyframes studio-badge-pop { from { scale: 0.4; opacity: 0; } }
 @keyframes studio-nudge {
   20% { translate: -3px 0; }
@@ -59,7 +63,7 @@
 
 /* Children of .motion-stagger rise in one after another; set --i on each. */
 .motion-stagger > * {
-  animation: studio-rise-in var(--studio-slow) var(--studio-ease-out) both;
+  animation: studio-rise-in var(--studio-slow) var(--studio-ease-out) backwards;
   animation-delay: calc(min(var(--i, 0), 8) * var(--studio-stagger));
 }
 
@@ -103,20 +107,27 @@
   animation: studio-rise-in var(--studio-slow) var(--studio-ease-out) both;
 }
 
-/* The header stays put while the page under it changes. */
-:root[data-transition='route'] .app-header {
+/* The header and the phone tab bar stay put while the page under them changes. */
+:root:is([data-transition='route'], [data-transition='tab']) .app-header {
   view-transition-name: studio-header;
 }
 
-::view-transition-group(studio-header) {
+:root:is([data-transition='route'], [data-transition='tab']) .mobile-tabbar {
+  view-transition-name: studio-tabbar;
+}
+
+::view-transition-group(studio-header),
+::view-transition-group(studio-tabbar) {
   animation-duration: 0s;
 }
 
-::view-transition-old(studio-header) {
+::view-transition-old(studio-header),
+::view-transition-old(studio-tabbar) {
   display: none;
 }
 
-::view-transition-new(studio-header) {
+::view-transition-new(studio-header),
+::view-transition-new(studio-tabbar) {
   animation: none;
 }
 

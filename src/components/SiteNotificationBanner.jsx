@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Megaphone, X } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import usePresence from '../hooks/usePresence';
 import { bannerActionHref, BANNER_CHANGED_EVENT } from '../utils/notificationFormat';
 import '../styles/site-notification-banner.css';
 
@@ -41,6 +42,12 @@ export default function SiteNotificationBanner({ token }) {
   const [revision, setRevision] = useState(0);
   const [failedId, setFailedId] = useState(null);
   const dismissedIds = useRef(new Set());
+  // The banner folds open when it arrives and folds shut when dismissed,
+  // showing the last banner while it closes.
+  const shellRef = useRef(null);
+  const presence = usePresence(Boolean(banner), shellRef);
+  const [shownBanner, setShownBanner] = useState(null);
+  if (banner && banner !== shownBanner) setShownBanner(banner);
 
   useEffect(() => {
     function reload() {
@@ -94,11 +101,14 @@ export default function SiteNotificationBanner({ token }) {
     }
   }
 
-  if (!banner) return null;
+  if (!presence.rendered || !shownBanner) return null;
   return (
-    <section aria-label="横幅通知">
-      <NotificationBanner {...banner} onDismiss={dismiss} />
-      {failedId === banner.id ? <p className="site-notification-banner-error" role="alert">未能保存关闭状态，请重试。</p> : null}
+    <section aria-label="横幅通知" className="site-notification-banner-shell" data-state={presence.state}
+      inert={presence.closing} ref={shellRef}>
+      <div className="site-notification-banner-fold">
+        <NotificationBanner {...shownBanner} onDismiss={dismiss} />
+        {failedId === shownBanner.id ? <p className="site-notification-banner-error" role="alert">未能保存关闭状态，请重试。</p> : null}
+      </div>
     </section>
   );
 }

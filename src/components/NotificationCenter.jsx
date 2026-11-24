@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
+import usePresence from '../hooks/usePresence';
 import { formatUserError } from '../utils/userErrors';
 import {
   BANNER_CHANGED_EVENT,
@@ -110,6 +111,14 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
     [auth?.token, notifications, streamReadyToken],
   );
   const visibleToast = streamReadyToken === auth?.token ? toast : null;
+  // The panel and the toast animate out before unmounting; the toast keeps
+  // showing the last notification while it leaves.
+  const panelRef = useRef(null);
+  const panel = usePresence(isOpen, panelRef);
+  const toastRef = useRef(null);
+  const toastPresence = usePresence(Boolean(visibleToast), toastRef);
+  const [shownToast, setShownToast] = useState(null);
+  if (visibleToast && visibleToast !== shownToast) setShownToast(visibleToast);
   const unreadCount = useMemo(
     () => visibleNotifications.filter((item) => !item.readAt).length,
     [visibleNotifications],
@@ -304,7 +313,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
     setIsOpen((current) => !current);
   }
 
-  const toastKind = visibleToast ? notificationKind(visibleToast) : null;
+  const toastKind = shownToast ? notificationKind(shownToast) : null;
 
   return (
     <div className="notification-center" ref={centerRef}>
@@ -318,11 +327,11 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
         type="button"
       >
         <Bell size={18} />
-        {unreadCount ? <span>{unreadCount > 99 ? '99+' : unreadCount}</span> : null}
+        {unreadCount ? <span key={unreadCount > 99 ? '99+' : unreadCount}>{unreadCount > 99 ? '99+' : unreadCount}</span> : null}
       </button>
 
-      {isOpen ? (
-        <div className="notification-panel" role="dialog" aria-label="通知">
+      {panel.rendered ? (
+        <div className="notification-panel" data-state={panel.state} inert={panel.closing} ref={panelRef} role="dialog" aria-label="通知">
           <div className="notification-panel-head">
             <div className="notification-panel-title">
               <strong>通知</strong>
@@ -370,13 +379,14 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
         </div>
       ) : null}
 
-      {visibleToast ? (
-        <div className={`notification-toast tone-${toastKind.tone}`} role="alert" aria-live="assertive">
-          <NotificationIcon type={visibleToast.type} size={18} />
+      {toastPresence.rendered && shownToast ? (
+        <div className={`notification-toast tone-${toastKind.tone}`} data-state={toastPresence.state} inert={toastPresence.closing}
+          ref={toastRef} role="alert" aria-live="assertive">
+          <NotificationIcon type={shownToast.type} size={18} />
           <div>
-            <strong>{visibleToast.title}</strong>
-            {visibleToast.message ? <p>{visibleToast.message}</p> : null}
-            <button onClick={() => markRead(visibleToast)} type="button">立即查看</button>
+            <strong>{shownToast.title}</strong>
+            {shownToast.message ? <p>{shownToast.message}</p> : null}
+            <button onClick={() => markRead(shownToast)} type="button">立即查看</button>
           </div>
           <button className="notification-close" aria-label="关闭通知" onClick={() => setToast(null)} type="button">
             <X size={15} />

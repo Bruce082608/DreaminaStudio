@@ -25,6 +25,8 @@ import NotificationCenter from './NotificationCenter';
 import ThemeToggle from './ThemeToggle';
 import { PageMobileTabBar } from './MobileTabBar';
 import useMediaQuery from '../hooks/useMediaQuery';
+import usePresence from '../hooks/usePresence';
+import CountUpNumber from './CountUpNumber';
 import { PHONE_QUERY } from '../utils/mobileNav';
 import { PROFILE_ROUTE, goTo } from '../config/routes';
 import '../styles/workspace.css';
@@ -80,6 +82,13 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
   const rechargeEnabled = siteControl?.rechargeEnabled !== false;
   const rechargeMessage = siteControl?.rechargeMessage || RECHARGE_CLOSED_MESSAGE;
   const redeemRechargeEnabled = billing?.redeemRechargeEnabled === true;
+  // Both dialogs animate out; the payment dialog keeps its package while it leaves.
+  const paymentRef = useRef(null);
+  const contactRef = useRef(null);
+  const payment = usePresence(Boolean(selectedPackage && !redeemRechargeEnabled), paymentRef);
+  const contact = usePresence(contactOpen, contactRef);
+  const [shownPackage, setShownPackage] = useState(null);
+  if (selectedPackage && selectedPackage !== shownPackage) setShownPackage(selectedPackage);
 
   useEffect(() => {
     if (trialCheckout) trialCheckoutRef.current?.focus();
@@ -314,7 +323,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
           <button className="credit-header-button" type="button" disabled>
             <Coins size={16} />
             <span>剩余积分</span>
-            <strong>{formatNumber(billing?.balance ?? auth?.user?.creditBalance ?? 0, '0')}</strong>
+            <strong><CountUpNumber value={billing?.balance ?? auth?.user?.creditBalance ?? 0} /></strong>
           </button>
           <button className="icon-text-button workspace-back-button" type="button" onClick={onShowCreate}>
             <ArrowLeft size={16} />
@@ -344,7 +353,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
           </div>
           <div className="credits-balance-display">
             <span>可用积分</span>
-            <strong>{isLoading ? '...' : formatNumber(billing?.balance ?? 0, '0')}</strong>
+            <strong>{isLoading ? '...' : <CountUpNumber value={billing?.balance ?? 0} duration={900} />}</strong>
             <small>{billing?.transactions?.length ?? 0} 条近期积分流水</small>
           </div>
         </section>
@@ -561,20 +570,21 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
         </div>
       </main>
 
-      {selectedPackage && !redeemRechargeEnabled ? createPortal(
-        <div className="payment-modal-backdrop studio-layer">
+      {payment.rendered && shownPackage ? createPortal(
+        <div className="payment-modal-backdrop studio-layer" data-state={payment.state} inert={payment.closing}>
           <section
             aria-hidden={contactOpen || undefined}
             aria-labelledby="payment-modal-title"
             aria-modal="true"
             className="payment-modal"
+            ref={paymentRef}
             role="dialog"
           >
             <header>
               <div>
                 <span>支付宝扫码支付</span>
                 <h2 id="payment-modal-title">
-                  {paymentSubmitted ? '管理员正在审核中' : `确认充值 ${selectedPackage.label}`}
+                  {paymentSubmitted ? '管理员正在审核中' : `确认充值 ${shownPackage.label}`}
                 </h2>
               </div>
               <button
@@ -592,7 +602,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
               <div className="payment-review-state" role="status">
                 <span><Check size={26} /></span>
                 <strong>付款确认已提交</strong>
-                <p>管理员正在核对本次付款，审核通过后 {formatNumber(selectedPackage.credits)} 积分将自动计入余额。</p>
+                <p>管理员正在核对本次付款，审核通过后 {formatNumber(shownPackage.credits)} 积分将自动计入余额。</p>
                 <div className="payment-review-actions">
                   <button className="payment-support-button" type="button" onClick={openContact}>
                     <Headphones size={17} />
@@ -611,15 +621,15 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
                 </div>
                 <div className="payment-order-panel">
                   <span>本次充值</span>
-                  <strong>{formatNumber(selectedPackage.credits)}<small> 积分</small></strong>
+                  <strong>{formatNumber(shownPackage.credits)}<small> 积分</small></strong>
                   <dl>
                     <div>
                       <dt>充值套餐</dt>
-                      <dd>{selectedPackage.label}</dd>
+                      <dd>{shownPackage.label}</dd>
                     </div>
                     <div>
                       <dt>实际支付</dt>
-                      <dd>{formatCny(selectedPackage.priceCny)}</dd>
+                      <dd>{formatCny(shownPackage.priceCny)}</dd>
                     </div>
                     <div>
                       <dt>到账方式</dt>
@@ -659,12 +669,13 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
         document.body,
       ) : null}
 
-      {contactOpen ? createPortal(
-        <div className="contact-modal-backdrop studio-layer">
+      {contact.rendered ? createPortal(
+        <div className="contact-modal-backdrop studio-layer" data-state={contact.state} inert={contact.closing}>
           <section
             aria-labelledby="contact-modal-title"
             aria-modal="true"
             className="contact-modal"
+            ref={contactRef}
             role="dialog"
           >
             <header>

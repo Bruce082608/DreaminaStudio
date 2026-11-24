@@ -40,7 +40,7 @@ import MobileTabBar from '../components/MobileTabBar';
 import MobileTaskList from '../components/MobileTaskList';
 import { DOCKED_QUERY } from '../utils/panelWidth';
 import { motionReduced } from '../utils/motionPreference';
-import { canViewTransition, imageReady, runViewTransition } from '../utils/motion';
+import { canViewTransition, imageReady, runViewTransition, transitionState } from '../utils/motion';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { PHONE_QUERY, takeMobileViewRequest } from '../utils/mobileNav';
 import '../styles/mobile.css';
@@ -482,9 +482,16 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     if (agentOpenRef.current) updateAgentOpen(false);
     setAssetsOpen(false);
     const sameTab = tab === mobileView;
-    setMobileView(tab);
-    // Tapping the current tab again scrolls back to its top.
-    window.scrollTo({ top: 0, behavior: sameTab ? 'smooth' : 'auto' });
+    if (sameTab) {
+      // Tapping the current tab again scrolls back to its top.
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    // 创作 and 任务 swap in a soft cut; the header and tab bar stay put.
+    transitionState(() => {
+      setMobileView(tab);
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }, { kind: 'tab' });
   }
 
   // ---------- asset library ----------

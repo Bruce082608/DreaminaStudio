@@ -37,6 +37,7 @@ import { formatProjectDuration, formatProjectTime } from '../utils/queueFormat';
 import { downloadHistoryItem, downloadLocationMessage, getHistoryDownloadFiles } from '../utils/historyDownloads';
 import { formatUserError } from '../utils/userErrors';
 import useHistory from '../hooks/useHistory';
+import useFlip from '../hooks/useFlip';
 import RunMedia from './RunMedia';
 import FolderPicker from './workspace/FolderPicker';
 import '../styles/workspace-history.css';
@@ -316,7 +317,8 @@ function RunCard({ run, shot, actions, selection, children }) {
   const selecting = Boolean(selection?.active);
   const selected = selecting && selection.ids.has(run.id);
   return (
-    <article className={`single-history-card ${activeRunId === run.id ? 'active' : ''} ${shot ? 'shot' : ''} ${selected ? 'selected' : ''}`}>
+    <article className={`single-history-card ${activeRunId === run.id ? 'active' : ''} ${shot ? 'shot' : ''} ${selected ? 'selected' : ''}`}
+      data-flip-key={run.id}>
       <button
         aria-label={selecting ? `${selected ? '取消选择' : '选择'}${title}` : `查看${title}`}
         aria-pressed={selecting ? selected : undefined}
@@ -419,12 +421,13 @@ function GroupKind({ group }) {
   return <span className="history-folder-kind"><Folder size={12} />文件夹</span>;
 }
 
-function FolderCard({ group, active, isOutput, token, userId, renaming, confirmingDelete, handlers }) {
+function FolderCard({ group, active, isOutput, token, userId, renaming, confirmingDelete, handlers, index = 0 }) {
   const covers = coverRuns(group);
   const status = groupStatus(group);
   const isUserFolder = group.kind === 'folder' && !group.system;
   return (
-    <article className={`single-history-card history-folder-card ${active ? 'active' : ''} ${isOutput ? 'is-output' : ''}`}>
+    <article className={`single-history-card history-folder-card ${active ? 'active' : ''} ${isOutput ? 'is-output' : ''}`}
+      data-flip-key={group.id} style={{ '--i': index }}>
       <button
         className="single-history-preview history-folder-cover"
         onClick={handlers.onOpen}
@@ -523,6 +526,8 @@ function FolderView({ group, actions, folders, handlers, renaming, isOutput, loa
   const confirming = deleteConfirmation === JSON.stringify(selectedHere);
   const selectedActive = selectedRuns.some((run) => activeRunStatuses.has(run.status));
   const allSelected = selectedHere.length === displayedRuns.length;
+  const runGridRef = useRef(null);
+  useFlip(runGridRef, isFolder ? group.runs.map((run) => run.id) : []);
 
   function stopSelecting() {
     setSelecting(false);
@@ -675,7 +680,7 @@ function FolderView({ group, actions, folders, handlers, renaming, isOutput, loa
       {isFolder ? (
         group.runs.length ? (
           <>
-            <div className="single-history-grid">
+            <div className="single-history-grid" ref={runGridRef}>
               {group.runs.map((run) => <RunCard key={run.id} run={run} actions={actions} selection={selection} />)}
             </div>
             {group.runs.length < group.total ? (
@@ -748,6 +753,8 @@ export default function WorkspaceHistory({
 }) {
   const history = useHistory(token, projects, pageSize);
   const { items, counts, category, query, changeFilter, refresh } = history;
+  const folderGridRef = useRef(null);
+  useFlip(folderGridRef, items.map((item) => item.id));
   useEffect(() => {
     if (!query && counts.all !== undefined) onTotalChanged?.(counts.all);
   }, [query, counts.all, onTotalChanged]);
@@ -948,7 +955,7 @@ export default function WorkspaceHistory({
               <button type="button" onClick={closeFolder}>返回全部文件夹</button>
             </div>
           ) : null}
-          <div hidden={Boolean(openGroupId)}>
+          <div className="history-folder-browser" hidden={Boolean(openGroupId)}>
             <div className="single-section-heading">
               <div>
                 <strong>历史记录</strong>
@@ -988,9 +995,10 @@ export default function WorkspaceHistory({
                 ) : null}
               </label>
             </div>
-            <div className="single-history-grid history-folder-grid" aria-busy={history.loading}>
-              {items.map((item) => (
+            <div className="single-history-grid history-folder-grid" aria-busy={history.loading} ref={folderGridRef}>
+              {items.map((item, index) => (
                 <FolderCard
+                  index={index}
                   active={item.runs.some((run) => run.id === activeRunId)}
                   confirmingDelete={deleteFolderId === item.id}
                   group={item}

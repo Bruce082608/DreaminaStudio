@@ -1372,14 +1372,6 @@ body.is-resizing-prompt * {
   animation: studio-menu-out 130ms var(--studio-ease-in) both;
 }
 
-@keyframes studio-menu-in {
-  from { opacity: 0; scale: var(--studio-scale-from); translate: 0 var(--menu-shift, 0); }
-}
-
-@keyframes studio-menu-out {
-  to { opacity: 0; scale: var(--studio-scale-from); translate: 0 var(--menu-shift, 0); }
-}
-
 .workspace-shell .single-dropdown-menu.model {
   width: 20rem;
 }

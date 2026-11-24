@@ -1551,6 +1551,53 @@
 }
 
 /* Reduced motion for every shell lives in motion.css (html[data-motion='reduce']). */
+
+/* Route loading placeholder: a quiet outline of the page, shown only when
+   loading takes longer than 300 ms. */
+.page-loader {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 1.25rem;
+  min-height: 100vh;
+  padding: 0 1.25rem 2rem;
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) 300ms both;
+}
+
+.page-loader-bar {
+  justify-self: stretch;
+  height: var(--studio-header-height);
+  margin: 0 -1.25rem;
+  border-bottom: 1px solid var(--studio-line);
+  background: var(--studio-header);
+}
+
+.page-loader-block {
+  width: min(52rem, 100%);
+  border-radius: var(--studio-radius-card);
+  background: linear-gradient(90deg, var(--studio-n150) 25%, var(--studio-n100) 37%, var(--studio-n150) 63%);
+  background-size: 400% 100%;
+  animation: studio-shimmer 1.6s ease infinite;
+}
+
+.page-loader-block.is-title {
+  width: min(18rem, 60%);
+  height: 2rem;
+  margin-top: 3rem;
+}
+
+.page-loader-block.is-card {
+  height: 14rem;
+}
+
+.page-loader-label {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-sm);
+}
+
+:root[data-motion='reduce'] .page-loader-block {
+  animation: none;
+}
 .session-warning { position: sticky; top: 0; z-index: 300; padding: .65rem 1rem; background: var(--studio-warm-soft); color: var(--studio-warm-ink); font-size: .8rem; text-align: center; }
 .session-warning button, .route-error button { border: 1px solid currentColor; background: transparent; color: inherit; padding: .3rem .7rem; border-radius: .5rem; }
 .route-error { padding: 3rem 1rem; max-width: 40rem; margin: auto; text-align: center; }

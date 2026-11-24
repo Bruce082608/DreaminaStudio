@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ADMIN_ROUTE,
   CREDITS_ROUTE,
@@ -17,14 +18,31 @@ import SiteNotificationBanner from './components/SiteNotificationBanner';
 import { clearMediaCache } from './utils/assetBlobs';
 import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
+import { runViewTransition } from './utils/motion';
 import './styles/legacy-app.css';
 import './styles/application.css';
 
-const AuthPage = lazy(() => import('./pages/AuthPage'));
-const AdminPage = lazy(() => import('./pages/AdminPage'));
-const CreditsPage = lazy(() => import('./components/CreditsPage'));
-const Workspace = lazy(() => import('./pages/WorkspacePage'));
-const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+// A lazy page whose code can be fetched ahead of navigation. Once loaded it
+// renders without suspending, so a page change inside a View Transition shows
+// the new page rather than the loading fallback.
+function lazyPage(load) {
+  let loaded = null;
+  let pending = null;
+  const preload = () => {
+    pending ??= load().then((module) => { loaded = module; return module; }, (error) => { pending = null; throw error; });
+    return pending;
+  };
+  const Page = lazy(() => (loaded ? { then: (resolve) => resolve(loaded) } : preload()));
+  Page.preload = preload;
+  return Page;
+}
+
+const AuthPage = lazyPage(() => import('./pages/AuthPage'));
+const AdminPage = lazyPage(() => import('./pages/AdminPage'));
+const CreditsPage = lazyPage(() => import('./components/CreditsPage'));
+const Workspace = lazyPage(() => import('./pages/WorkspacePage'));
+const ProfilePage = lazyPage(() => import('./pages/ProfilePage'));
+const PAGE_CODE = { login: AuthPage, register: AuthPage, admin: AdminPage, credits: CreditsPage, create: Workspace, profile: ProfilePage };
 const GUIDE_USER_KEY = 'dreamina_studio_pending_guide_user';
 
 function readGuideUser() {
@@ -35,19 +53,14 @@ function readGuideUser() {
   }
 }
 
+// Fades in only after 300 ms (application.css), so quick loads never flash it.
 function PageLoader() {
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        color: 'var(--studio-faint)',
-        fontSize: '14px',
-      }}
-    >
-      页面加载中…
+    <div className="page-loader" role="status">
+      <span className="page-loader-bar" aria-hidden="true" />
+      <span className="page-loader-block is-title" aria-hidden="true" />
+      <span className="page-loader-block is-card" aria-hidden="true" />
+      <span className="page-loader-label">页面加载中…</span>
     </div>
   );
 }
@@ -67,11 +80,20 @@ export default function App() {
   const [guideUserId, setGuideUserId] = useState(readGuideUser);
 
   useEffect(() => {
+    let navigation = 0;
+    // The next page's code loads first, then the page changes in a soft cut
+    // (motion.css, ::view-transition-*(root)); the header stays in place.
     const handleHashChange = () => {
-      setPage(getPageFromHash());
-      if (window.location.hash.startsWith('#/')) {
-        window.requestAnimationFrame(() => window.scrollTo({ top: 0, left: 0 }));
-      }
+      const next = getPageFromHash();
+      const id = ++navigation;
+      const show = () => {
+        if (id !== navigation) return;
+        runViewTransition(() => {
+          flushSync(() => setPage(next));
+          if (window.location.hash.startsWith('#/')) window.scrollTo({ top: 0, left: 0 });
+        });
+      };
+      Promise.resolve(PAGE_CODE[next]?.preload()).then(show, show);
     };
 
     window.addEventListener('hashchange', handleHashChange);

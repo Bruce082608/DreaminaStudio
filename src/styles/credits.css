@@ -998,6 +998,17 @@
   background: var(--studio-n700);
 }
 
+.payment-modal-backdrop[data-state='closing'],
+.contact-modal-backdrop[data-state='closing'] {
+  pointer-events: none;
+  animation: studio-fade-out var(--studio-base) var(--studio-ease-in) both;
+}
+
+.payment-modal-backdrop[data-state='closing'] .payment-modal,
+.contact-modal-backdrop[data-state='closing'] .contact-modal {
+  animation: studio-pop-out var(--studio-base) var(--studio-ease-in) both;
+}
+
 @keyframes credits-fade-in {
   from {
     opacity: 0;

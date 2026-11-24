@@ -441,6 +441,7 @@ body.agent-panel-resizing * {
   min-width: 0;
   color: var(--studio-faint);
   font-size: var(--studio-text-xs);
+  transition: color var(--studio-base) ease;
 }
 
 .studio-agent-panel .agent-plan-shot-status.completed {
@@ -1484,4 +1485,21 @@ body.agent-composer-resizing * {
 :root[data-motion='reduce'] .agent-floating-toggle, :root[data-motion='reduce'] .agent-plan-sheet, :root[data-motion='reduce'] .agent-plan-sheet > *,
 :root[data-motion='reduce'] .workspace-body:has(.agent-plan-host:not([hidden]) .is-reviewing) > .workspace-main-area {
   transition: none;
+}
+
+/* A plan that has just arrived settles in and glows once in the brand colour. */
+.agent-floating-toggle {
+  animation: studio-pop-in var(--studio-slow) var(--studio-ease-spring) backwards,
+    studio-plan-arrive 1.4s var(--studio-ease-out) backwards;
+}
+
+.studio-agent-panel .agent-pinned-plan {
+  animation: studio-rise-in var(--studio-slow) var(--studio-ease-out) backwards;
+}
+
+@keyframes studio-plan-arrive {
+  from {
+    border-color: var(--studio-brand);
+    box-shadow: 0 0 0 4px var(--studio-brand-soft), var(--studio-shadow);
+  }
 }

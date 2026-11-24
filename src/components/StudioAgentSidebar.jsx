@@ -708,6 +708,13 @@ function ChatPane({
   const [olderView, setOlderView] = useState(false);
   const [lastPlan, setLastPlan] = useState(() => newerPlan(initialLatestPlan, latestPlanInMessages(initialMessages)));
   const [pageLoading, setPageLoading] = useState(false);
+  // Messages that arrive after the chat has opened slide in (studio-agent.css);
+  // the history it opens with, and pages of older messages, appear as they are.
+  const [liveList, setLiveList] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLiveList(true), 400);
+    return () => clearTimeout(timer);
+  }, []);
   const [pageError, setPageError] = useState('');
   const olderViewRef = useRef(false);
   const pageRequestRef = useRef(null);
@@ -1160,7 +1167,7 @@ function ChatPane({
   return (
     <>
       {floatingPlan && planHost ? createPortal(pinnedCard, planHost) : pinnedCard}
-      <div className="agent-message-list" ref={listRef} onScroll={handleScroll}>
+      <div className={`agent-message-list ${liveList && !olderView && !pageLoading ? 'is-live' : ''}`} ref={listRef} onScroll={handleScroll}>
         {desktopReview && reviewId && reviewId === pinnedPlan?.actionId && <h2 className="agent-discussion-title">方案讨论</h2>}
         {(before !== null || olderView) ? <div className="agent-history-paging">
           {before !== null ? <button type="button" disabled={pageLoading || busy || directorWorking} onClick={() => changeMessagePage(true)}>查看更早消息</button> : null}
