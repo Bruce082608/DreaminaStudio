@@ -149,7 +149,7 @@ test('new registration opens the four-step guide and its inspiration shortcut on
   expect(await guide.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
   await guide.getByRole('button', { name: '打开找灵感' }).click();
   await expect(guide).toHaveCount(0);
-  await expect(page.getByRole('dialog', { name: '找灵感' })).toBeVisible();
+  await expect(page.getByRole('region', { name: '找灵感' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('button', { name: '找灵感', exact: true })).toBeVisible();
   await expect(guide).toHaveCount(0);
@@ -170,40 +170,46 @@ test('returning users see the workspace without a guide or website menu entry', 
   await expect(page.getByRole('dialog', { name: '新手引导' })).toHaveCount(0);
 });
 
-test('inspiration keeps wheel scrolling inside the open dialog and restores the workspace on close', async ({ page }) => {
+test('inspiration unfolds inline above the title and composer and folds back on close', async ({ page }) => {
   await app(page);
-  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.route('**/api/inspiration/**', (route) => route.fulfill({
     json: route.request().url().endsWith('/reports') ? [] : { videoAvailable: true, maxVideoBytes: 104857600, maxVideoSeconds: 120 },
   }));
   await page.goto('/#/create');
-  await page.addStyleTag({ content: 'body { min-height: 2400px; }' });
+  const toggle = page.getByRole('button', { name: '找灵感', exact: true });
+  const title = page.getByRole('heading', { name: '你好，想创作什么？' });
+  const titleTop = (await title.boundingBox())!.y;
   await page.evaluate(() => window.scrollTo(0, 200));
-  await page.getByRole('button', { name: '找灵感', exact: true }).click();
-  const panel = page.getByRole('dialog', { name: '找灵感' });
+  await toggle.click();
+  const panel = page.getByRole('region', { name: '找灵感' });
   await expect(panel).toBeVisible();
-  const workspaceScroll = await page.evaluate(() => window.scrollY);
-  const initialPanelY = (await panel.boundingBox())?.y;
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  // Part of the page, not a modal: no dialog, the page scrolled to it, focus on its title.
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  await expect(panel.getByRole('heading', { name: '找灵感' })).toBeFocused();
+  const box = (await panel.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual((await title.boundingBox())!.y);
+  expect((await page.locator('.single-composer').boundingBox())!.y).toBeGreaterThan(box.y + box.height);
+  // Its panes scroll on their own, inside the panel.
   const content = panel.getByRole('region', { name: '参考素材' });
   const bounds = (await content.boundingBox())!;
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.wheel(0, 600);
   await expect.poll(() => content.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
-  await page.mouse.wheel(0, 600);
-  // Wheel over the title and backdrop also hits the dialog's top layer.
-  await panel.getByRole('heading', { name: '找灵感' }).hover();
-  await page.mouse.wheel(0, 500);
-  await page.mouse.move(10, 200);
-  await page.mouse.wheel(0, 500);
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  expect(await page.evaluate(() => window.scrollY)).toBe(workspaceScroll);
-  expect((await panel.boundingBox())?.y).toBe(initialPanelY);
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
-  const closedScroll = await page.evaluate(() => window.scrollY);
-  await page.mouse.move(600, 300);
-  await page.mouse.wheel(0, 400);
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(closedScroll);
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toBeFocused();
+  await expect.poll(async () => Math.round((await title.boundingBox())!.y)).toBe(Math.round(titleTop));
+  // Reopening keeps what was typed.
+  await toggle.click();
+  await panel.getByLabel('本次创作的角色').fill('菲欧妮');
+  await toggle.click();
+  await expect(panel).toBeHidden();
+  await toggle.click();
+  await expect(panel.getByLabel('本次创作的角色')).toHaveValue('菲欧妮');
 });
 
 test('inspiration edits a brief and stages character and scene references for the director', async ({ page }) => {
@@ -288,7 +294,7 @@ test('inspiration edits a brief and stages character and scene references for th
   await page.getByRole('button', { name: /^Long chat/ }).click();
   const oldRequest = await oldLoad;
   await page.getByRole('button', { name: '找灵感', exact: true }).click();
-  const panel = page.getByRole('dialog', { name: '找灵感' });
+  const panel = page.getByRole('region', { name: '找灵感' });
   const directionInput = panel.getByRole('textbox', { name: '创作方向（可选）' });
   await directionInput.fill(creativeDirection);
   await panel.getByRole('textbox', { name: '角色或关键词' }).fill('菲欧妮');
@@ -426,7 +432,7 @@ for (const downloaded of [true, false]) {
     });
     await page.goto('/#/create');
     await page.getByRole('button', { name: '找灵感', exact: true }).click();
-    const panel = page.getByRole('dialog', { name: '找灵感' });
+    const panel = page.getByRole('region', { name: '找灵感' });
     await panel.getByLabel('视频来源（可选）').fill(sourceUrl);
     await expect(panel.getByText('系统会自动下载 B 站的画面和音轨', { exact: false })).toBeVisible();
     await panel.getByRole('button', { name: '读取链接并拆解' }).click();
@@ -1936,6 +1942,8 @@ test('the site theme persists across routes and styles dialogs mounted outside t
   await expect(contact).toHaveCount(0);
 
   await page.goto('/#/register');
+  // Pages switch once their code has loaded; wait for the sign-up form itself.
+  await expect(page.getByRole('heading', { name: '开启你的创作之旅' })).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await toggle.press('Space');
   await expect(root).toHaveAttribute('data-theme', 'light');

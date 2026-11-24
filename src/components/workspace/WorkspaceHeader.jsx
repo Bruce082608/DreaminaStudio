@@ -21,7 +21,9 @@ export default function WorkspaceHeader({
   onShowProfile,
   onToggleAgent,
   onToggleAssets,
-  onOpenInspiration,
+  inspirationOpen,
+  onPreloadInspiration,
+  onToggleInspiration,
   serviceState,
   serviceStateLabel,
 }) {
@@ -46,7 +48,16 @@ export default function WorkspaceHeader({
       </div>
       <div className="header-actions">
         <div className="header-panel-toggles" role="group" aria-label="侧边面板">
-          <button aria-label="找灵感" className="header-toggle" onClick={onOpenInspiration} title="找灵感" type="button">
+          <button
+            aria-label="找灵感"
+            aria-pressed={inspirationOpen}
+            className={`header-toggle ${inspirationOpen ? 'active' : ''}`}
+            onClick={onToggleInspiration}
+            onFocus={onPreloadInspiration}
+            onPointerEnter={onPreloadInspiration}
+            title={inspirationOpen ? '收起找灵感' : '找灵感'}
+            type="button"
+          >
             <Lightbulb size={16} />
             <span>找灵感</span>
           </button>

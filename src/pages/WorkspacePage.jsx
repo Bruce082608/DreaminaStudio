@@ -2,7 +2,7 @@ import '../styles/workspace.css';
 import '../styles/reference-mentions.css';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, ImagePlus, Info, Loader2, Music, RotateCcw, Trash2, X, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, ImagePlus, Info, Lightbulb, Loader2, Music, RotateCcw, Trash2, X, Zap } from 'lucide-react';
 import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, getTaskRatios, getTaskResolutions, getTaskTypeOption, imageCreditPricesPerImage, imageUpscaleCreditPrices, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft, videoModelCreditPrices, videoResolutionCreditMultipliers } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
@@ -41,6 +41,7 @@ import MobileTaskList from '../components/MobileTaskList';
 import { DOCKED_QUERY } from '../utils/panelWidth';
 import { motionReduced } from '../utils/motionPreference';
 import { canViewTransition, imageReady, runViewTransition, transitionState } from '../utils/motion';
+import lazyPreload from '../utils/lazyPreload';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { PHONE_QUERY, takeMobileViewRequest } from '../utils/mobileNav';
 import '../styles/mobile.css';
@@ -59,7 +60,21 @@ import turntablePoster from '../assets/shot-templates/turntable.webp';
 // Loaded on first open: the chat SDK and markdown renderer are large and many visits never use them.
 const loadStudioAgentSidebar = () => import('../components/StudioAgentSidebar');
 const StudioAgentSidebar = lazy(loadStudioAgentSidebar);
-const InspirationPanel = lazy(() => import('../components/workspace/InspirationPanel'));
+const InspirationPanel = lazyPreload(() => import('../components/workspace/InspirationPanel'));
+const preloadInspiration = () => InspirationPanel.preload().catch(() => {});
+
+// Stands in for 找灵感 while its code finishes loading, at the same size.
+function InspirationLoading() {
+  return (
+    <section className="inspiration-inline is-loading" aria-busy="true" aria-label="找灵感">
+      <header className="inspiration-header">
+        <div><Lightbulb size={20} /><h2>找灵感</h2></div>
+      </header>
+      <span className="inspiration-skeleton" aria-hidden="true" />
+      <span className="inspiration-skeleton" aria-hidden="true" />
+    </section>
+  );
+}
 const AGENT_OPEN_STORAGE_KEY = 'dreamina_studio_agent_open';
 
 
@@ -446,9 +461,54 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     agentOpenRef.current = agentOpen;
   }, [agentOpen]);
 
+  // 找灵感 is fetched in the background soon after the workspace loads (at once
+  // for new users, whose welcome guide ends by opening it), so the first open
+  // does not wait on the network.
+  useEffect(() => {
+    if (showWelcomeGuide) {
+      preloadInspiration();
+      return undefined;
+    }
+    const idle = window.requestIdleCallback
+      ? window.requestIdleCallback(preloadInspiration, { timeout: 4000 })
+      : window.setTimeout(preloadInspiration, 2500);
+    return () => (window.cancelIdleCallback ? window.cancelIdleCallback(idle) : window.clearTimeout(idle));
+  }, [showWelcomeGuide]);
+
+  // 找灵感 unfolds inline above the title and composer, which glide down to
+  // make room (motion.css, studio-inspiration); closing reverses it.
+  function setInspiration(next) {
+    if (next === inspirationOpen) return;
+    const focusInside = !next && document.activeElement?.closest?.('.inspiration-inline');
+    const apply = () => {
+      flushSync(() => {
+        if (next) {
+          setInspirationMounted(true);
+          if (isPhoneRef.current) setMobileView('create');
+        }
+        setInspirationOpen(next);
+      });
+      if (next) window.scrollTo({ top: 0, left: 0 });
+      else if (focusInside) document.querySelector('.header-toggle[aria-label="找灵感"]')?.focus({ preventScroll: true });
+    };
+    const run = () => runViewTransition(apply, { kind: 'inspiration' });
+    if (!next) {
+      run();
+      return;
+    }
+    // Drawers overlap the column below the docked layout.
+    if (!isDockedLayout()) {
+      if (agentOpenRef.current) updateAgentOpen(false);
+      setAssetsOpen(false);
+    }
+    // Wait briefly for the code so the panel itself unfolds; a slow network
+    // shows the loading card instead of nothing.
+    if (InspirationPanel.isLoaded()) run();
+    else Promise.race([preloadInspiration(), new Promise((resolve) => setTimeout(resolve, 250))]).then(run);
+  }
+
   function openInspiration() {
-    setInspirationMounted(true);
-    setInspirationOpen(true);
+    setInspiration(true);
   }
 
   function updateAgentOpen(nextOpen) {
@@ -584,7 +644,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
 
   function sendInspirationToAgent(brief, assets) {
     setAgentInspiration({ brief, assets });
-    setInspirationOpen(false);
+    setInspiration(false);
     updateAgentOpen(true);
   }
 
@@ -1757,16 +1817,13 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         onShowProfile={onShowProfile}
         onToggleAgent={() => updateAgentOpen(!agentOpen)}
         onToggleAssets={() => updateAssetsOpen(!assetsOpen)}
-        onOpenInspiration={openInspiration}
+        inspirationOpen={inspirationOpen}
+        onPreloadInspiration={preloadInspiration}
+        onToggleInspiration={() => setInspiration(!inspirationOpen)}
         serviceState={serviceState}
         serviceStateLabel={serviceStateLabel}
       />
       {showWelcomeGuide ? <WelcomeGuide onDismiss={onDismissWelcomeGuide} onOpenInspiration={openInspiration} /> : null}
-      {inspirationMounted ? (
-        <Suspense fallback={null}>
-          <InspirationPanel auth={auth} open={inspirationOpen} onClose={() => setInspirationOpen(false)} onHandoff={sendInspirationToAgent} onLibraryChange={refreshAssetLibrary} />
-        </Suspense>
-      ) : null}
 
       {submissionPaused ? (
         <div className="workspace-submission-pause" role="alert">
@@ -1801,6 +1858,11 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       <div className="workspace-main-area">
         <main className={`single-workspace ${isPhone ? `mobile-view-${mobileView}` : ''}`}>
           <p className="sr-only" aria-live="polite">{apiStatus}</p>
+          {inspirationMounted ? (
+            <Suspense fallback={inspirationOpen ? <InspirationLoading /> : null}>
+              <InspirationPanel auth={auth} open={inspirationOpen} onClose={() => setInspiration(false)} onHandoff={sendInspirationToAgent} onLibraryChange={refreshAssetLibrary} />
+            </Suspense>
+          ) : null}
           <section className={`single-clip-stage ${heroCompact ? 'is-compact' : ''}`}>
             <div className="single-clip-title">
               <h1>你好，想创作什么？</h1>

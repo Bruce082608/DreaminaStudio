@@ -133,11 +133,11 @@
 }
 
 /* The header and the phone tab bar stay put while the page under them changes. */
-:root:is([data-transition='route'], [data-transition='tab']) .app-header {
+:root:is([data-transition='route'], [data-transition='tab'], [data-transition='inspiration']) .app-header {
   view-transition-name: studio-header;
 }
 
-:root:is([data-transition='route'], [data-transition='tab']) .mobile-tabbar {
+:root:is([data-transition='route'], [data-transition='tab'], [data-transition='inspiration']) .mobile-tabbar {
   view-transition-name: studio-tabbar;
 }
 
@@ -175,6 +175,57 @@
 
 :root[data-transition='preview']::view-transition-new(root) {
   animation: studio-fade-in var(--studio-slow) var(--studio-ease-out) both;
+}
+
+/* 找灵感 unfolds from the top of the creation column while the title, composer
+   and current result glide down to make room; closing folds it back up. */
+:root[data-transition='inspiration'] .inspiration-inline:not([hidden]) {
+  view-transition-name: studio-inspiration;
+}
+
+:root[data-transition='inspiration'] .single-clip-stage {
+  view-transition-name: studio-stage;
+}
+
+:root[data-transition='inspiration'] .single-result-panel {
+  view-transition-name: studio-results;
+}
+
+:root[data-transition='inspiration'] .single-history-panel {
+  view-transition-name: studio-history;
+}
+
+::view-transition-group(studio-stage),
+::view-transition-group(studio-results),
+::view-transition-group(studio-history) {
+  animation-duration: 460ms;
+  animation-timing-function: var(--studio-ease);
+}
+
+::view-transition-new(studio-inspiration) {
+  animation: studio-unfold 460ms var(--studio-ease) both;
+}
+
+::view-transition-old(studio-inspiration) {
+  animation: studio-fold 300ms var(--studio-ease-in) both;
+}
+
+:root[data-transition='inspiration']::view-transition-old(root) {
+  animation: studio-fade-out var(--studio-base) var(--studio-ease-out) both;
+}
+
+:root[data-transition='inspiration']::view-transition-new(root) {
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
+}
+
+@keyframes studio-unfold {
+  from { opacity: 0; translate: 0 calc(-1 * var(--studio-rise-far)); clip-path: inset(0 0 100% 0 round 1rem); }
+  40% { opacity: 1; }
+  to { clip-path: inset(0 0 0 0 round 1rem); }
+}
+
+@keyframes studio-fold {
+  to { opacity: 0; translate: 0 calc(-1 * var(--studio-rise-far)); clip-path: inset(0 0 100% 0 round 1rem); }
 }
 
 /* Theme switch: the new theme spreads out from the toggle as a circle. */

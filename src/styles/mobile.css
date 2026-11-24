@@ -162,6 +162,7 @@
 
   .workspace-shell .single-workspace.mobile-view-tasks > .single-clip-stage,
   .workspace-shell .single-workspace.mobile-view-tasks > .single-inspiration,
+  .workspace-shell .single-workspace.mobile-view-tasks > .inspiration-inline,
   .workspace-shell .single-workspace.mobile-view-tasks > .single-result-panel,
   .workspace-shell .single-workspace.mobile-view-tasks > .sample-videos,
   .workspace-shell .single-workspace.mobile-view-create > .single-history-panel {

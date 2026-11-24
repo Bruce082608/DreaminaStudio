@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, FileVideo, Lightbulb, Loader2, Pencil, Search, X } from 'lucide-react';
 import { apiBlobRequest, apiRequest } from '../../utils/api';
 import useUploads from '../../hooks/useUploads';
@@ -81,7 +81,7 @@ function ReportView({ item, token, draft, upload, showIdeas, updateDraft, onLibr
     }
   }
 
-  if (pending(item)) return <div className="inspiration-empty" role="status"><Loader2 className="spin" size={20} />{stages[item.stage] || statuses[item.status]}。可以关闭窗口，稍后回来查看。</div>;
+  if (pending(item)) return <div className="inspiration-empty" role="status"><Loader2 className="spin" size={20} />{stages[item.stage] || statuses[item.status]}。可以先收起找灵感，稍后回来查看。</div>;
   if (item.status === 'failed') return <p className="inspiration-error" role="alert">{item.error || '拆解失败，请重新提交。'}</p>;
   const report = item.report;
   if (!report) return null;
@@ -178,9 +178,15 @@ function ReportView({ item, token, draft, upload, showIdeas, updateDraft, onLibr
   );
 }
 
+/**
+ * 找灵感 sits inline at the top of the creation column, above the title and
+ * composer. WorkspacePage opens and closes it inside a View Transition (motion.css,
+ * studio-inspiration); while closed it stays mounted but hidden, keeping the form,
+ * search and drafts.
+ */
 export default function InspirationPanel({ auth, open, onClose, onHandoff, onLibraryChange }) {
   const titleId = useId();
-  const dialog = useRef(null);
+  const heading = useRef(null);
   const linkInput = useRef(null);
   const fileInput = useRef(null);
   const reportScroll = useRef(null);
@@ -225,10 +231,10 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
   const candidates = searchResult?.videos || null;
   const poll = reports.some(pending) || pending(focusedReport);
 
-  useEffect(() => {
-    const node = dialog.current;
-    if (open && !node.open) node.showModal();
-    if (!open && node.open) node.close();
+  // Opening moves focus to the title, so keyboard and screen-reader users land
+  // in the panel; the page itself is scrolled by WorkspacePage.
+  useLayoutEffect(() => {
+    if (open) heading.current?.focus({ preventScroll: true });
   }, [open]);
 
   useEffect(() => {
@@ -253,7 +259,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
           activeId ? apiRequest(`/inspiration/reports/${encodeURIComponent(activeId)}`, options) : null,
         ]);
         if (controller.signal.aborted) return;
-        setReports(list);
+        setReports(Array.isArray(list) ? list : []);
         if (detail) setItem(detail);
         setReportError('');
       } catch (error) {
@@ -348,14 +354,13 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
   }
 
   return (
-    <dialog ref={dialog} className="inspiration-dialog" aria-labelledby={titleId} onCancel={(event) => {
-      // A file input also dispatches a bubbling cancel event when its picker closes.
-      if (event.target !== event.currentTarget) return;
+    <section className="inspiration-inline" aria-labelledby={titleId} hidden={!open} onKeyDown={(event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
       onClose();
     }}>
       <header className="inspiration-header">
-        <div><Lightbulb size={20} /><h2 id={titleId}>找灵感</h2></div>
+        <div><Lightbulb size={20} /><h2 id={titleId} ref={heading} tabIndex={-1}>找灵感</h2></div>
         <button className="inspiration-icon" type="button" aria-label="关闭找灵感" onClick={onClose}><X size={19} /></button>
       </header>
       <div className="inspiration-pane-switch inspiration-segments" role="group" aria-label="找灵感页面">
@@ -458,6 +463,6 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
           </div>
         </section>
       </div>
-    </dialog>
+    </section>
   );
 }

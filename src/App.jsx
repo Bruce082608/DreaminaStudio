@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   ADMIN_ROUTE,
@@ -19,29 +19,17 @@ import { clearMediaCache } from './utils/assetBlobs';
 import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import { runViewTransition } from './utils/motion';
+import lazyPreload from './utils/lazyPreload';
 import './styles/legacy-app.css';
 import './styles/application.css';
 
-// A lazy page whose code can be fetched ahead of navigation. Once loaded it
-// renders without suspending, so a page change inside a View Transition shows
-// the new page rather than the loading fallback.
-function lazyPage(load) {
-  let loaded = null;
-  let pending = null;
-  const preload = () => {
-    pending ??= load().then((module) => { loaded = module; return module; }, (error) => { pending = null; throw error; });
-    return pending;
-  };
-  const Page = lazy(() => (loaded ? { then: (resolve) => resolve(loaded) } : preload()));
-  Page.preload = preload;
-  return Page;
-}
-
-const AuthPage = lazyPage(() => import('./pages/AuthPage'));
-const AdminPage = lazyPage(() => import('./pages/AdminPage'));
-const CreditsPage = lazyPage(() => import('./components/CreditsPage'));
-const Workspace = lazyPage(() => import('./pages/WorkspacePage'));
-const ProfilePage = lazyPage(() => import('./pages/ProfilePage'));
+// Pages load their code ahead of navigation, so a page change inside a View
+// Transition shows the new page rather than the loading fallback.
+const AuthPage = lazyPreload(() => import('./pages/AuthPage'));
+const AdminPage = lazyPreload(() => import('./pages/AdminPage'));
+const CreditsPage = lazyPreload(() => import('./components/CreditsPage'));
+const Workspace = lazyPreload(() => import('./pages/WorkspacePage'));
+const ProfilePage = lazyPreload(() => import('./pages/ProfilePage'));
 const PAGE_CODE = { login: AuthPage, register: AuthPage, admin: AdminPage, credits: CreditsPage, create: Workspace, profile: ProfilePage };
 const GUIDE_USER_KEY = 'dreamina_studio_pending_guide_user';
 
@@ -93,7 +81,10 @@ export default function App() {
           if (window.location.hash.startsWith('#/')) window.scrollTo({ top: 0, left: 0 });
         });
       };
-      Promise.resolve(PAGE_CODE[next]?.preload()).then(show, show);
+      // Pages whose code is already here switch at once; others switch as soon as it arrives.
+      const code = PAGE_CODE[next];
+      if (!code || code.isLoaded()) show();
+      else code.preload().then(show, show);
     };
 
     window.addEventListener('hashchange', handleHashChange);
