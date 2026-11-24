@@ -1725,7 +1725,10 @@ test('the director composer remembers the chosen video mode and sends it with th
   const input = composer.getByRole('textbox', { name: '给 AI 导演发消息' });
   const send = composer.getByRole('button', { name: '发送', exact: true });
   await expect(mode).toHaveValue('preset');
-  await mode.selectOption('frames2video');
+  await page.getByRole('button', { name: '用参考图做首尾帧' }).click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(/首帧和尾帧/);
+  expect(modes).toEqual([]);
   await page.reload();
   await directorTab.click();
   await expect(mode).toHaveValue('frames2video');
@@ -2212,6 +2215,7 @@ test('director exposes the full estimate and edits a video shot before paying fo
   await first.getByRole('button', { name: '编辑', exact: true }).click();
   await first.getByRole('textbox', { name: '生成提示词' }).fill('暖色咖啡杯和清晰的水汽');
   await first.getByRole('button', { name: '保存分镜' }).click();
+  await first.getByText('镜头详情', { exact: true }).click();
   await expect(first.getByText('暖色咖啡杯和清晰的水汽')).toBeVisible();
   await expect(upcoming.getByRole('button', { name: /^(上移|下移) / })).toHaveCount(0);
   await expect(page.getByText('每项最多 30 次。', { exact: false })).toBeVisible();
@@ -2282,6 +2286,7 @@ test('director quotes a single video take and lets the user adopt the result', a
   });
   await page.goto('/#/create');
   await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
+  await page.getByText('镜头详情', { exact: true }).click();
   await page.getByRole('button', { name: '出构图', exact: true }).click();
   const quote = page.getByRole('group', { name: '试生成报价' });
   await expect(quote.getByText('构图预览 3 积分')).toBeVisible();
@@ -2340,9 +2345,8 @@ test('the latest director plan stays pinned across message pages and a new plan 
   await page.getByRole('button', { name: '查看更早消息' }).click();
   await expect(page.locator('.agent-message-list').getByText('旧版咖啡方案')).toBeVisible();
   await expect(page.locator('.agent-message-list').getByText('当前咖啡方案')).toHaveCount(0);
-  await expect(toggle).toHaveText(/当前咖啡方案/);
   await expect(pinned.getByText('镜头一', { exact: true })).toBeVisible();
-  await toggle.click();
+  await pinned.getByRole('button', { name: '收起方案' }).click();
   await expect(pinned.getByText('镜头一', { exact: true })).toBeHidden();
 
   await page.getByRole('button', { name: '返回最新消息' }).click();
@@ -2354,7 +2358,7 @@ test('the latest director plan stays pinned across message pages and a new plan 
   await expect(page.locator('.agent-message-list').getByText('新版咖啡方案')).toHaveCount(0);
 });
 
-test('dragging the director to its widest position gives the plan and chat independent columns', async ({ page }) => {
+test('desktop plan floats outside chat, expands over the composer and folds back without losing either draft', async ({ page }) => {
   await app(page, { chat: true });
   const plan = { kind: 'generation_plan', actionId: 'wide-plan', title: '宽屏制作方案', status: 'pending', updatedAt: 1,
     remainingCredits: 80, shots: Array.from({ length: 8 }, (_, index) => ({
@@ -2374,39 +2378,47 @@ test('dragging the director to its widest position gives the plan and chat indep
   const splitter = page.getByRole('separator', { name: '拖动调整 AI 导演宽度' });
   const chat = page.locator('.agent-message-list');
   const planScroll = pinned.locator('.agent-pinned-body');
+  const draft = page.getByRole('textbox', { name: '给 AI 导演发消息' });
+  const assets = page.getByRole('complementary', { name: '资产库' });
+  const workspace = page.locator('.workspace-main-area');
+  await page.getByRole('button', { name: '打开资产库' }).click();
+  await expect(assets).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  const handle = await splitter.boundingBox();
-  expect(handle).not.toBeNull();
-  const y = handle!.y + 100;
-  await page.mouse.move(handle!.x + handle!.width / 2, y);
-  await page.mouse.down();
-  await page.mouse.move(250, y, { steps: 8 });
-  await page.mouse.up();
-
-  await expect(pinned.getByRole('heading', { name: '最新方案' })).toBeVisible();
-  await expect(splitter).toHaveAttribute('aria-valuenow', (await splitter.getAttribute('aria-valuemax'))!);
-  await expect(pinned.getByText('分镜 1', { exact: true })).toBeVisible();
-  await expect(pinned.getByRole('button', { name: /^(上移|下移) / })).toHaveCount(0);
-  const [left, right, composer] = await Promise.all([pinned.boundingBox(), chat.boundingBox(), page.locator('.agent-composer').boundingBox()]);
-  expect(left!.x + left!.width).toBeLessThanOrEqual(right!.x + 1);
-  expect(composer!.x).toBeGreaterThanOrEqual(right!.x);
-  expect(Math.abs(left!.y - right!.y)).toBeLessThan(2);
-  await planScroll.evaluate((element) => { element.scrollTop = 200; });
-  const planTop = await planScroll.evaluate((element) => element.scrollTop);
+  await expect(workspace).toBeVisible();
+  await draft.fill('请保留这段未发送的修改意见');
+  const floating = (await toggle.boundingBox())!;
+  const sidebar = (await page.getByRole('complementary', { name: 'AI 导演' }).boundingBox())!;
+  expect(floating.x + floating.width).toBeLessThan(sidebar.x);
+  await toggle.press('Enter');
+  const collapse = pinned.getByRole('button', { name: '收起方案' });
+  await expect(collapse).toBeFocused();
+  await expect(workspace).toBeHidden();
+  await expect(assets).toBeVisible();
+  await expect(chat).toBeVisible();
+  await expect(pinned.getByRole('button', { name: '确认并生成（80 积分）' })).toBeInViewport();
+  await expect(pinned.getByRole('region', { name: '本方案生成参数' })).toContainText('5 秒');
+  const sheet = (await planScroll.boundingBox())!;
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(sidebar.x + 1);
+  await planScroll.evaluate(element => { element.scrollTop = 200; });
+  const planTop = await planScroll.evaluate(element => element.scrollTop);
   expect(planTop).toBeGreaterThan(0);
-  await chat.evaluate((element) => { element.scrollTop = 0; });
-  expect(await planScroll.evaluate((element) => element.scrollTop)).toBe(planTop);
-
-  await splitter.press('ArrowRight');
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await expect(planScroll).toBeHidden();
-  await toggle.click();
+  await chat.evaluate(element => { element.scrollTop = 0; });
+  expect(await planScroll.evaluate(element => element.scrollTop)).toBe(planTop);
   await pinned.locator('.agent-plan-shot').first().getByRole('button', { name: '编辑', exact: true }).click();
   const draftTitle = pinned.getByRole('textbox', { name: '镜头标题' });
   await draftTitle.fill('未保存的分镜标题');
+  await collapse.press('Space');
+  await expect(toggle).toBeFocused();
+  await expect(planScroll).toBeHidden();
+  await expect(workspace).toBeVisible();
+  await expect(assets).toBeVisible();
+  await expect(draft).toHaveValue('请保留这段未发送的修改意见');
+  await expect.poll(async () => Math.round((await toggle.boundingBox())!.x)).toBe(Math.round(floating.x));
   await splitter.press('End');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
   await expect(draftTitle).toHaveValue('未保存的分镜标题');
-  await splitter.press('ArrowRight');
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  await expect(draftTitle).toHaveValue('未保存的分镜标题');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.agent-floating-plan')).toHaveCount(0);
+  await expect(page.locator('.agent-chat .agent-pinned-toggle')).toBeVisible();
 });

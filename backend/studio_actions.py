@@ -588,6 +588,8 @@ def propose_plan(
                 "attempt": 0,
                 "autoRetries": 0,
                 **({"generatedReferenceId": reference_ids[f"asset:{reference_images[index].key}"]} if is_reference else {}),
+                **({"preferredFrameImageModel": frame_image_model}
+                   if is_reference and f"asset:{reference_images[index].key}" in frame_ratios else {}),
             }
         )
     if shot_errors:
@@ -1903,6 +1905,7 @@ def _shot_view(
         "duration": _request_duration(request) if media == "video" else None,
         "ratio": request.get("ratio", ""),
         "generateNum": request.get("generateNum", 1),
+        **{key: shot[key] for key in ("generatedReferenceId", "preferredFrameImageModel") if key in shot},
         "references": references,
         # Everything the workspace needs to open this shot as an editable draft.
         "draft": request,

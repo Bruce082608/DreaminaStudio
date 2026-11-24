@@ -144,6 +144,7 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
         <button aria-pressed={!isDirector} disabled={busy} onClick={() => selectPreset(false)} type="button">创作台</button>
         <button aria-pressed={isDirector} disabled={busy} onClick={() => selectPreset(true)} type="button">AI 导演</button>
       </div>
+      <div className={isDirector ? 'profile-director-fields' : undefined}>
       <SettingRow htmlFor={ids.task} label={isDirector ? '分镜生成方式' : '创作方式'}>
         <select id={ids.task} onChange={(event) => update('taskType', event.target.value || null)} value={form.taskType || ''}>
           {automaticOption}
@@ -152,7 +153,7 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
           ))}
         </select>
       </SettingRow>
-      <SettingRow htmlFor={hasModels ? ids.model : undefined} label="模型">
+      <SettingRow htmlFor={hasModels ? ids.model : undefined} label={isDirector ? '视频模型' : '模型'}>
         {hasModels ? (
           <select id={ids.model} onChange={(event) => update('model', event.target.value || null)} value={form.model || ''}>
             {automaticOption || (
@@ -164,16 +165,6 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
           </select>
         ) : <Placeholder>该创作方式无需选择模型</Placeholder>}
       </SettingRow>
-      {isDirector && (
-        <SettingRow htmlFor={ids.frameModel} label="首尾帧生图模型" hint="补生成首帧或尾帧时优先使用。首选不可用时，方案会显示实际使用的模型。">
-          <select id={ids.frameModel} onChange={(event) => update('frameImageModel', event.target.value)} value={form.frameImageModel}>
-            {getTaskModels('text2image').filter((model) => isModelVisibleTo(model, isAdmin)).map((model) => {
-              const listed = isModelAvailable('text2image', model, availability);
-              return <option key={model} value={model}>{modelDisplayName('text2image', model)}{listed ? '' : '（已下架）'}</option>;
-            })}
-          </select>
-        </SettingRow>
-      )}
       <SettingRow htmlFor={ratios.length ? ids.ratio : undefined} label="画幅">
         {ratios.length ? (
           <select id={ids.ratio} onChange={(event) => update('ratio', event.target.value || null)} value={form.ratio || ''}>
@@ -204,9 +195,19 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
         ) : <Placeholder>{taskMediaKind(taskType) === 'image' ? '图片不需要设置' : '按上传的图片计算'}</Placeholder>}
       </SettingRow>
       {isDirector ? (
+        <>
+        <SettingRow htmlFor={ids.frameModel} label="首尾帧生图模型" hint="补帧时优先使用，实际模型见方案。">
+          <select id={ids.frameModel} onChange={(event) => update('frameImageModel', event.target.value)} value={form.frameImageModel}>
+            {getTaskModels('text2image').filter((model) => isModelVisibleTo(model, isAdmin)).map((model) => {
+              const listed = isModelAvailable('text2image', model, availability);
+              return <option key={model} value={model}>{modelDisplayName('text2image', model)}{listed ? '' : '（已下架）'}</option>;
+            })}
+          </select>
+        </SettingRow>
         <SettingRow htmlFor={ids.style} label="画风预设" hint="填写后，导演会在分镜和参考图提示词中原样使用。">
           <textarea id={ids.style} maxLength={500} onChange={(event) => update('style', event.target.value)} rows={3} value={form.style} />
         </SettingRow>
+        </>
       ) : (
         <SettingRow htmlFor={ids.folder} label="输出文件夹">
           <select id={ids.folder} onChange={(event) => update('folderKey', event.target.value)} value={folderKey}>
@@ -214,6 +215,7 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
           </select>
         </SettingRow>
       )}
+      </div>
       <SaveFooter busy={busy} disabled={durationOutsideRange || (!changed && (isDirector || folderKey === saved.folderKey))} status={status} />
     </ProfileSection>
   );

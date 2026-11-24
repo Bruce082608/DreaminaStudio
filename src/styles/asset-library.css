@@ -10,8 +10,8 @@
 /* ---------- workspace sidebars: layout and open/close motion ----------
    Shared by 资产库 (left) and AI 导演 (right). This file always loads with the
    workspace, so the docked layout lives here rather than in the lazily loaded
-   studio-agent.css. Below 1180px both are drawers that slide over the page.
-   From 1180px they dock as grid columns: --asset-col / --agent-col animate
+   studio-agent.css. Wide or mouse-driven desktop layouts dock the sidebars.
+   In the docked grid, --asset-col / --agent-col animate
    between 0 and the panel width, and each panel keeps its full width and
    slides with its column, so its contents never squash mid-animation. */
 
@@ -78,7 +78,7 @@
   pointer-events: auto;
 }
 
-@media (min-width: 1180px) {
+@media (min-width: 1180px), (min-width: 900px) and (hover: hover) and (pointer: fine) {
   .workspace-shell .workspace-body {
     --asset-col: 0px;
     --agent-col: 0px;

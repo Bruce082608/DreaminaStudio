@@ -16,7 +16,7 @@
 
 /* Phones and tablets only: the docked desktop layout moves this button
    beside the AI 导演 panel, and desktops have no safe-area insets. */
-@media (max-width: 1179px) {
+@media (max-width: 899px), (max-width: 1179px) and (hover: none), (max-width: 1179px) and (pointer: coarse) {
   :root .workspace-shell .workspace-support-fab {
     right: calc(1.2rem + env(safe-area-inset-right, 0px));
     bottom: calc(1.2rem + env(safe-area-inset-bottom, 0px));

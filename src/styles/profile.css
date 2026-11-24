@@ -409,6 +409,31 @@
   cursor: pointer;
 }
 
+.profile-shell .profile-director-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: start;
+  gap: 1rem 1.4rem;
+  padding: 1.3rem 0;
+}
+.profile-shell .profile-director-fields .profile-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: .4rem;
+  padding: 0;
+  border: 0;
+}
+.profile-director-fields .profile-row-label { display: contents; }
+.profile-director-fields .profile-row-label small { order: 1; }
+.profile-shell .profile-director-fields :is(select, textarea) { max-width: none; background-color: var(--studio-surface); }
+.profile-director-fields .profile-row:has(textarea) { grid-column: 1 / -1; }
+.profile-shell .profile-director-fields textarea {
+  min-height: 5.5rem;
+  background-color: var(--studio-n50);
+  border-left: 3px solid var(--studio-brand-line);
+}
+
 .profile-shell .profile-row-control input:hover,
 .profile-shell .profile-row-control select:hover,
 .profile-shell .profile-row-control textarea:hover {

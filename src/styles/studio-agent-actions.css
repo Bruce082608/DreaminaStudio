@@ -1251,3 +1251,241 @@ body.agent-composer-resizing * {
   padding: 0 0.65rem 0.75rem;
   scrollbar-gutter: stable;
 }
+
+.agent-discussion-title { margin: 0; padding-bottom: .65rem; border-bottom: 1px solid var(--studio-line); font-size: .88rem; font-weight: 600; }
+.agent-prep-images { padding: .6rem .75rem; border: 1px solid var(--studio-line); border-radius: .55rem; }
+.studio-agent-panel .agent-prep-images > summary { color: var(--studio-text); }
+.agent-pinned-bar { display: flex; align-items: center; gap: .45rem; }
+.agent-pinned-bar .agent-pinned-toggle { flex: 1; }
+.agent-pinned-bar .agent-pinned-heading { flex: 1; }
+.agent-review-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: .38rem;
+  min-height: 2.35rem;
+  padding: 0 .7rem;
+  border: 1px solid var(--studio-brand-line);
+  border-radius: .6rem;
+  background: var(--studio-brand-soft);
+  color: var(--studio-brand-ink);
+  font-family: inherit;
+  font-size: .8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.is-side-pane .agent-pinned-bar { padding-right: .7rem; }
+.studio-agent-panel .plan > header .agent-action-title strong { font-size: 1.08rem; }
+.studio-agent-panel .plan .agent-plan-shot { background: var(--studio-surface); padding: .75rem; gap: .55rem; }
+.studio-agent-panel .agent-plan-shot-index {
+  display: grid;
+  place-items: center;
+  min-width: 1.8rem;
+  height: 1.8rem;
+  border-radius: .45rem;
+  background: var(--studio-brand-soft);
+  color: var(--studio-brand-ink);
+  font-weight: 600;
+}
+.studio-agent-panel .agent-plan-shot-title strong { font-size: .9rem; }
+.agent-shot-scene {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: .86rem;
+  line-height: 1.65;
+}
+.agent-shot-details { border-top: 1px solid var(--studio-line-soft); padding-top: .4rem; }
+.agent-shot-details summary, .agent-plan-parameters summary { cursor: pointer; color: var(--studio-brand-ink); font-size: .8rem; }
+.agent-shot-details > small { display: block; margin: .65rem 0 .4rem; color: var(--studio-muted); }
+.agent-full-prompt, .agent-plan-parameters details p { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
+.agent-full-prompt { margin: .5rem 0; }
+.agent-plan-parameters { padding: .75rem .9rem; background: var(--studio-n50); border: 1px solid var(--studio-line); border-radius: .7rem; }
+.agent-plan-parameters dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit,minmax(7rem,1fr)); gap: .65rem .8rem; }
+.agent-plan-parameters dt { color: var(--studio-muted); font-size: .73rem; }
+.agent-plan-parameters dd { margin: .2rem 0 0; color: var(--studio-ink); font-size: .86rem; font-weight: 600; overflow-wrap: anywhere; }
+.agent-plan-parameters details { margin-top: .65rem; padding-top: .55rem; border-top: 1px solid var(--studio-line); }
+.agent-plan-parameters details p { margin: .5rem 0 0; font-size: .87rem; }
+.studio-agent-panel .agent-frame-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: .55rem;
+  align-items: stretch;
+}
+.studio-agent-panel .agent-frame-pair .agent-reference-tile,
+.studio-agent-panel .agent-frame-pair .agent-pending-reference {
+  display: grid;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  height: 5rem;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: .48rem;
+}
+.studio-agent-panel .agent-frame-pair .agent-reference-tile { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+.studio-agent-panel .agent-frame-pair .agent-reference-tile .agent-reference-visual { width: 100%; height: 100%; border: 0; border-radius: 0; }
+.studio-agent-panel .agent-frame-pair .agent-reference-visual img { width: 100%; height: 100%; object-fit: contain; background: var(--studio-monitor); }
+.studio-agent-panel .agent-frame-pair .agent-reference-tile small {
+  position: absolute; bottom: .3rem; left: .3rem; width: auto; max-width: 90%; padding: .1rem .35rem;
+  border-radius: .25rem; background: #191a1ecc; color: white; font-size: .72rem;
+}
+.studio-agent-panel .agent-frame-pair .agent-pending-reference {
+  place-content: center; justify-items: center; gap: .22rem; padding: .25rem;
+  background: var(--studio-n50); border: 1px dashed var(--studio-line-hover);
+  color: var(--studio-muted); font-size: .73rem; overflow-wrap: anywhere; text-align: center;
+}
+.agent-pinned-body { scroll-padding-bottom: 6rem; }
+.studio-agent-panel .agent-pinned-body .plan > footer {
+  position: sticky; bottom: 0; z-index: 2;
+  max-width: none;
+  margin: 0 -.75rem -.75rem; padding: .65rem .75rem;
+  border-radius: 0 0 .85rem .85rem;
+  background: var(--studio-surface); box-shadow: 0 -5px 14px rgb(0 0 0 / 5%);
+}
+.studio-agent-panel .plan .agent-action-total { align-items: start; flex-direction: column; gap: .12rem; }
+.studio-agent-panel .plan .agent-action-total small { margin: 0; }
+
+@media (min-width: 900px) {
+  .workspace-shell .workspace-body.agent-open:has(.agent-chat:not([hidden]) .is-reviewing) {
+    grid-template-columns: var(--asset-col) 0 minmax(0,1fr);
+  }
+  .workspace-body.agent-open:has(.agent-chat:not([hidden]) .is-reviewing) > .workspace-main-area,
+  .workspace-body.agent-open:has(.is-reviewing) ~ .workspace-support-fab,
+  .studio-agent-panel:has(.agent-chat:not([hidden]) .is-reviewing) > .agent-resize-handle { display: none; }
+  .workspace-shell .workspace-body .studio-agent-panel.open:has(.agent-chat:not([hidden]) .is-reviewing) { width: 100%; }
+  .studio-agent-panel .agent-chat:not([hidden]):has(> .agent-pinned-plan.is-reviewing) {
+    grid-template-columns: minmax(0,1fr) clamp(19rem,31%,33rem);
+  }
+  .studio-agent-panel .is-side-pane.is-reviewing { background: var(--studio-bg); }
+  .studio-agent-panel .is-reviewing .agent-pinned-bar { padding: .45rem clamp(.8rem,2vw,2rem); }
+  .studio-agent-panel .is-reviewing .agent-pinned-heading { padding: .45rem 0; }
+  .studio-agent-panel .is-reviewing .agent-pinned-body { padding: 0 clamp(.8rem,2vw,2rem) .7rem; }
+  .studio-agent-panel :is(.is-reviewing, .agent-plan-sheet) .plan {
+    max-width: 78rem; margin-inline: auto; gap: .95rem; padding: 1.2rem;
+    box-shadow: var(--studio-shadow-soft);
+  }
+  .studio-agent-panel :is(.is-reviewing, .agent-plan-sheet) .plan > header .agent-action-title strong { font-size: 1.5rem; letter-spacing: -.03em; }
+  .studio-agent-panel :is(.is-reviewing, .agent-plan-sheet) .agent-plan-shots { grid-template-columns: repeat(auto-fit,minmax(min(100%,19rem),1fr)); gap: .75rem; align-items: start; }
+  .studio-agent-panel :is(.is-reviewing, .agent-plan-sheet) .agent-video-estimate { background: transparent; padding: .85rem 0 0; }
+  .studio-agent-panel :is(.is-reviewing, .agent-plan-sheet) .plan > footer { margin: 0 -1.2rem -1.2rem; padding: .85rem 1.2rem; }
+  .studio-agent-panel :is(.is-reviewing, .agent-plan-sheet) .agent-frame-pair .agent-reference-tile,
+  .studio-agent-panel :is(.is-reviewing, .agent-plan-sheet) .agent-frame-pair .agent-pending-reference { height: 5.75rem; }
+}
+
+/* The plan sits over the composer column. Only its visible controls receive clicks. */
+.agent-floating-plan {
+  --plan-edge: 1rem;
+  --plan-top: 1.4rem;
+  --card-width: min(13rem, calc(100% - 2 * var(--plan-edge)));
+  --card-height: 3.5rem;
+  --plan-motion: 360ms;
+  position: fixed;
+  inset: var(--studio-header-height) var(--agent-col) 0 var(--asset-col);
+  pointer-events: none;
+}
+.agent-floating-toggle {
+  position: absolute;
+  z-index: 1;
+  top: var(--plan-top);
+  right: var(--plan-edge);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .6rem;
+  width: var(--card-width);
+  height: var(--card-height);
+  padding: 0 .75rem;
+  border: 1px solid var(--studio-line-hover);
+  border-radius: .85rem;
+  background: var(--studio-surface);
+  box-shadow: var(--studio-shadow);
+  color: var(--studio-ink);
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: width var(--plan-motion) var(--sidebar-ease), height var(--plan-motion) var(--sidebar-ease),
+    top var(--plan-motion) var(--sidebar-ease), border-radius var(--plan-motion), box-shadow .18s, border-color .18s;
+}
+.agent-floating-toggle:hover { border-color: var(--studio-brand-line); box-shadow: var(--studio-shadow-pop); }
+.agent-floating-toggle > svg { flex: none; color: var(--studio-muted); }
+.agent-floating-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: .6rem;
+  background: var(--studio-brand-soft);
+  color: var(--studio-brand-ink);
+}
+.agent-floating-toggle .agent-pinned-title { gap: .2rem; }
+.agent-floating-toggle .agent-pinned-title small { font-size: .7rem; white-space: nowrap; }
+.agent-floating-toggle[aria-expanded="true"] {
+  top: .62rem;
+  width: 6.1rem;
+  height: 2.1rem;
+  border-radius: .55rem;
+  box-shadow: var(--studio-shadow-soft);
+  font-size: var(--studio-text-sm);
+  white-space: nowrap;
+}
+.agent-plan-sheet {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--studio-bg);
+  visibility: hidden;
+  clip-path: inset(var(--plan-top) var(--plan-edge) calc(100% - var(--plan-top) - var(--card-height))
+    calc(100% - var(--plan-edge) - var(--card-width)) round .85rem);
+  transition: clip-path var(--plan-motion) var(--sidebar-ease), visibility 0s linear var(--plan-motion);
+}
+.agent-floating-plan.is-reviewing .agent-plan-sheet {
+  visibility: visible;
+  pointer-events: auto;
+  clip-path: inset(0 round 0);
+  transition-delay: 0s;
+}
+.studio-agent-panel .agent-plan-sheet .agent-pinned-heading {
+  min-height: 3.4rem;
+  padding: 0 clamp(1rem,2vw,2rem);
+}
+.studio-agent-panel .agent-plan-sheet .agent-pinned-body {
+  flex: 1;
+  min-height: 0;
+  max-block-size: none;
+  margin: 0;
+  padding: 0 clamp(.8rem,2vw,2rem) 1rem;
+  scrollbar-gutter: stable;
+}
+.agent-plan-sheet > * {
+  opacity: 0;
+  transform: translateX(.7rem);
+  transition: opacity .16s ease, transform var(--plan-motion) var(--sidebar-ease);
+}
+.is-reviewing .agent-plan-sheet > * { opacity: 1; transform: none; transition-delay: 70ms; }
+.workspace-body:has(.agent-plan-host:not([hidden]) .is-reviewing) > .workspace-main-area {
+  visibility: hidden;
+  transition: visibility 0s linear 360ms;
+}
+.workspace-body:has(.agent-plan-host:not([hidden]) .is-reviewing) ~ .workspace-support-fab { visibility: hidden; }
+
+.workspace-body:has(.agent-plan-host:not([hidden]) .agent-floating-plan) .single-clip-title {
+  container: plan-greeting / inline-size;
+}
+@container plan-greeting (max-width: 49rem) {
+  .workspace-body:has(.agent-plan-host:not([hidden]) .agent-floating-plan) .single-clip-title h1 { margin-top: 2.75rem; }
+  .workspace-body:has(.agent-plan-host:not([hidden]) .agent-floating-plan) .is-compact .single-clip-title h1 { margin-top: 4rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-floating-toggle, .agent-plan-sheet, .agent-plan-sheet > *,
+  .workspace-body:has(.agent-plan-host:not([hidden]) .is-reviewing) > .workspace-main-area {
+    transition: none;
+  }
+}

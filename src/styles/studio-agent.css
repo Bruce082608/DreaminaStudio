@@ -38,7 +38,7 @@
   transition: transform var(--sidebar-duration) var(--sidebar-ease);
 }
 
-@media (max-width: 1179px) {
+@media (max-width: 899px), (max-width: 1179px) and (hover: none), (max-width: 1179px) and (pointer: coarse) {
   /* The drawer covers the support button's corner; it would sit on the send button. */
   .workspace-shell .workspace-body.agent-open ~ .workspace-support-fab {
     display: none;
@@ -539,19 +539,11 @@
   padding: 0.6rem 0.1rem;
 }
 
-.studio-agent-panel .agent-welcome-icon {
-  display: grid;
-  place-items: center;
-  width: 2.6rem;
-  height: 2.6rem;
-  border-radius: var(--studio-radius-card);
-  background: var(--studio-ink);
-  color: var(--studio-on-ink);
-}
-
-.studio-agent-panel .agent-welcome strong {
+.studio-agent-panel .agent-welcome h2 {
+  margin: .55rem 0 0;
   color: var(--studio-ink);
-  font-size: var(--studio-text-lg);
+  font-size: 1.55rem;
+  letter-spacing: -.045em;
   font-weight: 600;
 }
 
@@ -562,30 +554,43 @@
   line-height: 1.7;
 }
 
-.studio-agent-panel .agent-suggestions {
+.studio-agent-panel .agent-starters {
   display: grid;
-  gap: 0.4rem;
+  gap: .65rem;
   width: 100%;
-  margin-top: 0.4rem;
+  margin-top: .65rem;
 }
 
-.studio-agent-panel .agent-suggestions button {
+.studio-agent-panel .agent-starters button {
+  position: relative;
+  overflow: hidden;
   width: 100%;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--studio-line);
-  border-radius: var(--studio-radius-control);
-  background: var(--studio-surface);
-  color: var(--studio-text);
-  box-shadow: var(--studio-shadow-soft);
-  font-size: var(--studio-text-xs);
+  height: clamp(6.75rem, 15vh, 9rem);
+  padding: 0;
+  border: 0;
+  border-radius: .85rem;
+  background: var(--studio-monitor);
+  color: white;
+  font: inherit;
+  font-size: .96rem;
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
 }
-
-.studio-agent-panel .agent-suggestions button:hover {
-  border-color: var(--studio-line-hover);
-  background: var(--studio-n50);
+.agent-starters img { width: 100%; height: 100%; object-fit: cover; }
+.agent-starters button > span {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  padding: .85rem 1rem;
+  background: linear-gradient(0deg, rgb(10 13 19 / 83%), transparent 74%);
 }
+.agent-starters button:hover > span { text-decoration: underline; text-underline-offset: .2em; }
+.agent-quick-queries { display: flex; gap: .9rem; margin: .25rem 0 0; }
+.agent-quick-queries button { border: 0; padding: .3rem .1rem; background: transparent; color: var(--studio-muted); font-size: .8rem; cursor: pointer; }
+.agent-quick-queries button:hover { color: var(--studio-brand-ink); text-decoration: underline; }
 
 /* composer */
 

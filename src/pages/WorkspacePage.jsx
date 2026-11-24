@@ -37,6 +37,7 @@ import { SingleDropdownControl, TaskStatusNote } from '../components/workspace/W
 import WorkspaceHeader from '../components/workspace/WorkspaceHeader';
 import MobileTabBar from '../components/MobileTabBar';
 import MobileTaskList from '../components/MobileTaskList';
+import { DOCKED_QUERY } from '../utils/panelWidth';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { PHONE_QUERY, takeMobileViewRequest } from '../utils/mobileNav';
 import '../styles/mobile.css';
@@ -57,13 +58,12 @@ const loadStudioAgentSidebar = () => import('../components/StudioAgentSidebar');
 const StudioAgentSidebar = lazy(loadStudioAgentSidebar);
 const InspirationPanel = lazy(() => import('../components/workspace/InspirationPanel'));
 const AGENT_OPEN_STORAGE_KEY = 'dreamina_studio_agent_open';
-// Keep in sync with the docking breakpoint in styles/studio-agent.css.
-const AGENT_DOCKED_QUERY = '(min-width: 1180px)';
+
 
 const ASSETS_OPEN_STORAGE_KEY = 'dreamina_asset_library_open';
 
 function isDockedLayout() {
-  return window.matchMedia(AGENT_DOCKED_QUERY).matches;
+  return window.matchMedia(DOCKED_QUERY).matches;
 }
 
 function readInitialAssetsOpen() {
@@ -451,7 +451,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   // Leaving the docked layout (window resize, tablet rotation) turns both
   // panels into overlapping drawers; keep the AI director and close the library.
   useEffect(() => {
-    const query = window.matchMedia(AGENT_DOCKED_QUERY);
+    const query = window.matchMedia(DOCKED_QUERY);
     const handleChange = (event) => {
       if (!event.matches) setAssetsOpen((open) => (open && agentOpenRef.current ? false : open));
     };

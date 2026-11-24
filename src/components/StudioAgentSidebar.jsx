@@ -1,4 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useChat } from '@ai-sdk/react';
 import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
@@ -34,7 +35,8 @@ import { createUploadKey } from '../utils/uploads';
 import StudioAgentActionCard from './StudioAgentActionCard';
 import { ReferenceTile } from './StudioAgentMedia';
 import { assetCategory, isAssetDrag, readDraggedAsset } from '../utils/assetLibrary';
-import { clampWidth, dockedSidebarWidth } from '../utils/panelWidth';
+import { clampWidth, dockedSidebarWidth, DOCKED_QUERY } from '../utils/panelWidth';
+import useMediaQuery from '../hooks/useMediaQuery';
 import { ATTACHMENT_ACCEPT, MAX_DIRECTOR_ATTACHMENTS as MAX_ATTACHMENTS, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
 import { REASONING_LEVELS, normalizeReasoning, composerContext, contextTitle, formatContextTokens } from '../utils/studioContext';
 import '../styles/studio-agent.css';
@@ -55,8 +57,6 @@ const MIN_SPLIT_PANEL_WIDTH = 620;
 const KEYBOARD_RESIZE_STEP = 24;
 // While a plan is being followed up, check for the director's new messages this often.
 const ACTIVITY_POLL_MS = 4000;
-// Must match the docked breakpoint in studio-agent.css / WorkspacePage.
-const DOCKED_QUERY = '(min-width: 1180px)';
 
 function maxPanelWidth() {
   const viewport = window.innerWidth;
@@ -275,11 +275,9 @@ const RUN_STATUS_LABELS = {
   cancelled: '已取消',
 };
 
-const SUGGESTIONS = [
-  '帮我做一条 15 秒的咖啡品牌广告，分 3 个镜头',
-  '我上传一张产品图，帮我出一套图生视频方案',
-  '我还有多少积分？最近都花在哪了？',
-  '我最近的生成任务进度怎么样？',
+const DIRECTOR_STARTERS = [
+  { title: '从想法拆分镜', image: '/samples/water-town.jpg', text: '我想拍一支关于江南水乡的短片，请按我的预设设计分镜。' },
+  { title: '用参考图做首尾帧', image: '/samples/iced-coffee.jpg', text: '我想用产品参考图拍一支广告，请为每个镜头设计首帧和尾帧。', mode: 'frames2video' },
 ];
 
 function readStored(key) {
@@ -680,6 +678,7 @@ function ChatPane({
   userId,
   initialMessages,
   initialLatestPlan,
+  planHost,
   splitPlan,
   initialUpdatedAt,
   initialReasoningEffort,
@@ -700,6 +699,9 @@ function ChatPane({
   const draftKey = directorDraftKey(userId, conversationId);
   const [restoredDraft] = useState(() => readDirectorDraft(draftKey));
   const [input, setInput] = useState(restoredDraft?.input || '');
+  const floatingPlan = useMediaQuery('(min-width: 900px) and (hover: hover) and (pointer: fine)');
+  const desktopReview = useMediaQuery('(min-width: 900px)');
+  const [reviewId, setReviewId] = useState(null);
   const [inspiration, setInspiration] = useState(initialInspiration || restoredDraft?.inspiration || null);
   const [before, setBefore] = useState(initialBefore ?? null);
   const [historyVersion, setHistoryVersion] = useState(initialVersion ?? initialUpdatedAt);
@@ -882,7 +884,7 @@ function ChatPane({
   }
 
   const promptFill = useMemo(
-    () => ({ canFill: canFillPrompt, onFill: onFillPrompt }),
+    () => ({ canFill: canFillPrompt, onFill: (text) => { setReviewId(null); return onFillPrompt(text); } }),
     [canFillPrompt, onFillPrompt],
   );
   const onPlanChanged = useCallback(() => {
@@ -890,7 +892,7 @@ function ChatPane({
     checkActivity({ adopt: true });
   }, [checkActivity]);
   const actionCards = useMemo(
-    () => ({ token, canOpenShot: canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged }),
+    () => ({ token, canOpenShot: canFillPrompt, onOpenShot: (shot) => { setReviewId(null); onOpenShot(shot); }, onCreditsChanged, onPlanChanged }),
     [token, canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged],
   );
   const lastMessage = messages.at(-1);
@@ -1136,13 +1138,30 @@ function ChatPane({
     : uploading ? '素材上传中…' : directorWorking ? '跟进中，可发送「停止重试」' : '';
   const context = composerContext(contextUsage, draftText);
 
+  function fillStarter(starter) {
+    setInput((current) => current.trim() ? current.trimEnd() + '\n' + starter.text : starter.text);
+    if (starter.mode) setDraftVideoMode(starter.mode);
+    textareaRef.current?.focus();
+  }
+
+  const openResult = useCallback((runId) => {
+    setReviewId(null);
+    onOpenRun(runId);
+  }, [onOpenRun]);
+
+  const pinnedCard = pinnedPlan && (
+    <StudioAgentActionCard key={pinnedPlan.actionId} initial={pinnedPlan} pinned
+      floating={floatingPlan} sidePane={!floatingPlan && splitPlan}
+      reviewing={desktopReview && reviewId === pinnedPlan.actionId}
+      onReview={desktopReview ? () => setReviewId(current => current === pinnedPlan.actionId ? null : pinnedPlan.actionId) : undefined}
+      {...actionCards} onOpenRun={openResult} />
+  );
+
   return (
     <>
-      {pinnedPlan ? (
-        <StudioAgentActionCard key={pinnedPlan.actionId} initial={pinnedPlan} pinned sidePane={splitPlan}
-          {...actionCards} onOpenRun={onOpenRun} />
-      ) : null}
+      {floatingPlan && planHost ? createPortal(pinnedCard, planHost) : pinnedCard}
       <div className="agent-message-list" ref={listRef} onScroll={handleScroll}>
+        {desktopReview && reviewId && reviewId === pinnedPlan?.actionId && <h2 className="agent-discussion-title">方案讨论</h2>}
         {(before !== null || olderView) ? <div className="agent-history-paging">
           {before !== null ? <button type="button" disabled={pageLoading || busy || directorWorking} onClick={() => changeMessagePage(true)}>查看更早消息</button> : null}
           {olderView ? <button type="button" disabled={pageLoading} onClick={() => changeMessagePage(false)}>返回最新消息</button> : null}
@@ -1151,20 +1170,26 @@ function ChatPane({
         {pageError ? <p role="alert" className="agent-error">{pageError} <button type="button" onClick={() => changeMessagePage(false)}>读取最新消息</button></p> : null}
         {messages.length === 0 ? (
           <div className="agent-welcome">
-            <span className="agent-welcome-icon"><Bot size={22} /></span>
-            <strong>你好，我是 AI 导演</strong>
-            <p>告诉我你想拍什么，我会拆好分镜、写好提示词、算好积分，出一份制作方案。你确认后我直接帮你生成，失败的镜头可以按原提示词自动重试，全部完成后在这里交付。也可以上传参考图、视频或音频。</p>
-            <div className="agent-suggestions">
-              {SUGGESTIONS.map((suggestion) => (
-                <button key={suggestion} type="button" onClick={() => submit(suggestion)}>{suggestion}</button>
+            <h2>你想拍什么？</h2>
+            <p>写下想法或放入参考图，先看分镜和预算。</p>
+            <div className="agent-starters">
+              {DIRECTOR_STARTERS.map((starter) => (
+                <button key={starter.title} type="button" onClick={() => fillStarter(starter)}>
+                  <img src={starter.image} alt="" />
+                  <span>{starter.title}<ArrowRight size={16} /></span>
+                </button>
               ))}
+            </div>
+            <div className="agent-quick-queries">
+              <button type="button" onClick={() => fillStarter({ text: '我还有多少积分？最近都花在哪了？' })}>查积分</button>
+              <button type="button" onClick={() => fillStarter({ text: '我最近的生成任务进度怎么样？' })}>查任务进度</button>
             </div>
           </div>
         ) : null}
         <PromptFillContext.Provider value={promptFill}>
           <ActionCardContext.Provider value={actionCards}>
             {messages.slice(-60).map((message) => (
-              <MessageItem key={message.id} message={message} onOpenRun={onOpenRun}
+              <MessageItem key={message.id} message={message} onOpenRun={openResult}
                 pinnedActionId={pinnedPlan?.actionId}
                 composerQuestionId={composerQuestion?.id} />
             ))}
@@ -1290,7 +1315,7 @@ function ChatPane({
               disabled={busy || directorWorking}
               onChange={(event) => setDraftVideoMode(event.target.value === savedVideoMode ? null : event.target.value)}
             >
-              <option value="preset">默认方式</option>
+              <option value="preset">跟随预设</option>
               <option value="frames2video">首尾帧</option>
             </select>
           </label>
@@ -1417,6 +1442,7 @@ export default function StudioAgentSidebar({
   const lastInspiration = useRef(null);
   const panelRef = useRef(null);
   const panelWidth = usePanelWidth(panelRef, assetsOpen);
+  const [planHost, setPlanHost] = useState(null);
 
   const startNewConversation = useCallback((initialInspiration = null) => {
     selectionVersion.current += 1;
@@ -1548,6 +1574,7 @@ export default function StudioAgentSidebar({
 
   return (
     <aside ref={panelRef} className={`studio-agent-panel ${open ? 'open' : ''}`} aria-label="AI 导演" aria-hidden={!open}>
+      <div className="agent-plan-host" ref={setPlanHost} hidden={!open || view !== 'chat'} />
       <PanelResizeHandle panelRef={panelRef} {...panelWidth} />
       <header className="agent-panel-header">
         {view === 'history' ? (
@@ -1620,6 +1647,7 @@ export default function StudioAgentSidebar({
             userId={auth?.user?.id}
             initialMessages={conversation.messages}
             initialLatestPlan={conversation.latestPlan}
+            planHost={planHost}
             splitPlan={panelWidth.splitPlan}
             initialUpdatedAt={conversation.updatedAt}
             initialReasoningEffort={conversation.reasoningEffort}

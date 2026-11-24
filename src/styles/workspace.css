@@ -2590,7 +2590,7 @@ body.is-resizing-prompt * {
 }
 
 /* The drawers cover the support button's corner below the docked layout. */
-@media (max-width: 1179px) {
+@media (max-width: 899px), (max-width: 1179px) and (hover: none), (max-width: 1179px) and (pointer: coarse) {
   .workspace-shell .workspace-body.assets-open ~ .workspace-support-fab {
     display: none;
   }

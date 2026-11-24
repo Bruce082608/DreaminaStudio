@@ -1,7 +1,7 @@
 // Width limits shared by the two docked workspace sidebars (资产库 left, AI 导演 right).
 
 // Must match the docked breakpoint in studio-agent.css / asset-library.css.
-export const DOCKED_QUERY = '(min-width: 1180px)';
+export const DOCKED_QUERY = '(min-width: 1180px), (min-width: 900px) and (hover: hover) and (pointer: fine)';
 // The composer column never gets narrower than this while both sidebars are docked.
 export const MIN_COMPOSER_WIDTH = 480;
 
