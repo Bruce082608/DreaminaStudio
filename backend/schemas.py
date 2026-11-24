@@ -244,6 +244,28 @@ class NotificationRecord(BaseModel):
     readAt: Optional[float] = None
 
 
+class SiteBannerRecord(NotificationRecord):
+    bannerColor: Optional[str] = None
+
+
+class AdminSentBanner(BaseModel):
+    batchId: str
+    title: str
+    message: str
+    actionPath: Optional[str] = None
+    actionLabel: Optional[str] = None
+    bannerColor: Optional[str] = None
+    recipientUserId: Optional[str] = None
+    sentAt: float
+    notifiedUsers: int
+    pendingUsers: int
+
+
+class AdminSentBannerPage(BaseModel):
+    items: List[AdminSentBanner]
+    hasMore: bool
+
+
 class AdminNotificationSendPayload(BaseModel):
     presentation: Literal["message", "banner"] = "message"
     audience: Literal["user", "all"] = "user"
@@ -252,6 +274,7 @@ class AdminNotificationSendPayload(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     actionLabel: Optional[str] = Field(default=None, min_length=1, max_length=24)
     actionPath: Optional[str] = Field(default=None, min_length=1, max_length=2048)
+    bannerColor: Optional[str] = Field(default=None, max_length=7, pattern=r"^#[0-9a-fA-F]{6}$")
     idempotencyKey: str = Field(
         min_length=8,
         max_length=128,
@@ -269,6 +292,8 @@ class AdminNotificationSendPayload(BaseModel):
             raise ValueError("指定用户通知必须选择接收用户")
         if self.presentation == "banner" and len(self.message) > ADMIN_BANNER_MESSAGE_LIMIT:
             raise ValueError(f"横幅正文最多 {ADMIN_BANNER_MESSAGE_LIMIT} 个字")
+        if self.bannerColor and self.presentation != "banner":
+            raise ValueError("仅顶部横幅支持配置颜色")
         if self.actionLabel or self.actionPath:
             if self.presentation != "banner" or not self.actionLabel or not self.actionPath:
                 raise ValueError("横幅按钮需要同时填写按钮文字和链接")

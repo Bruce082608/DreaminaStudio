@@ -61,6 +61,7 @@ try:
         EmailVerificationResponse,
         LoginEvent,
         NotificationRecord,
+        SiteBannerRecord,
         ProfileUpdatePayload,
         PublicUser,
         RegisterPayload,
@@ -115,6 +116,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         EmailVerificationResponse,
         LoginEvent,
         NotificationRecord,
+        SiteBannerRecord,
         ProfileUpdatePayload,
         PublicUser,
         RegisterPayload,
@@ -558,7 +560,7 @@ def read_all_notifications(current_user: UserRecord = Depends(get_current_user))
     return {"updated": count}
 
 
-@router.get("/notifications/banner", response_model=Optional[NotificationRecord])
+@router.get("/notifications/banner", response_model=Optional[SiteBannerRecord])
 def get_my_banner(response: Response, current_user: UserRecord = Depends(get_current_user)):
     response.headers["Cache-Control"] = "no-store"
     return get_state_store().get_pending_banner(current_user.id)

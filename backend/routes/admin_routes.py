@@ -10,7 +10,7 @@ import logging
 import time
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 
 try:
@@ -53,6 +53,7 @@ try:
         ADMIN_BANNER_TYPE,
         AdminNotificationSendPayload,
         AdminNotificationSendResult,
+        AdminSentBannerPage,
         AdminSelfGrantPayload,
         AdminSelfGrantResult,
         AdminUserGrantResult,
@@ -130,6 +131,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         ADMIN_BANNER_TYPE,
         AdminNotificationSendPayload,
         AdminNotificationSendResult,
+        AdminSentBannerPage,
         AdminSelfGrantPayload,
         AdminSelfGrantResult,
         AdminUserGrantResult,
@@ -272,6 +274,18 @@ def get_users(_: UserRecord = Depends(require_admin)):
     )
 
 
+@router.get("/admin/notifications/banners", response_model=AdminSentBannerPage)
+def get_sent_banners(
+    response: Response,
+    limit: int = Query(default=10, ge=1, le=50),
+    offset: int = Query(default=0, ge=0, le=2**63 - 1),
+    _: UserRecord = Depends(require_admin),
+):
+    response.headers["Cache-Control"] = "no-store"
+    banners = get_state_store().list_sent_banners(limit=limit + 1, offset=offset)
+    return {"items": banners[:limit], "hasMore": len(banners) > limit}
+
+
 @router.post("/admin/notifications", response_model=AdminNotificationSendResult)
 def send_admin_notification(
     payload: AdminNotificationSendPayload,
@@ -316,6 +330,7 @@ def send_admin_notification(
                         "message": payload.message,
                         "actionPath": payload.actionPath,
                         "actionLabel": payload.actionLabel,
+                        "bannerColor": payload.bannerColor,
                         "entityId": batch_id,
                         "createdAt": sent_at,
                         "senderAdminId": admin.id,

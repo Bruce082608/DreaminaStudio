@@ -248,7 +248,7 @@
 
 .admin-shell :is(
   .admin-task-filters input, .admin-task-filters select, .admin-credit-summary input, .admin-pricing-config input, .admin-code-form :is(input, select),
-  .jimeng-account-create input, .jimeng-account-create select, .admin-notification-search input, .admin-notification-recipient select,
+  .jimeng-account-create input, .jimeng-account-create select, .admin-notification-search input, .admin-notification-recipient select, .admin-sent-banner-select select,
   .admin-notification-text-field input, .admin-notification-text-field textarea, .admin-notification-config > form input[type='text'],
   .admin-notification-config > form input[type='password'], .studio-agent-config input[type='text'], .studio-agent-config input[type='password'],
   .studio-agent-config input[type='url'], .studio-agent-config select, .studio-agent-config textarea, .admin-user-grant-dialog form input
@@ -265,7 +265,7 @@
 }
 .admin-shell :is(
   .admin-task-filters input, .admin-task-filters select, .admin-credit-summary input, .admin-pricing-config input, .admin-code-form :is(input, select),
-  .jimeng-account-create input, .jimeng-account-create select, .admin-notification-search input, .admin-notification-recipient select,
+  .jimeng-account-create input, .jimeng-account-create select, .admin-notification-search input, .admin-notification-recipient select, .admin-sent-banner-select select,
   .admin-notification-text-field input, .admin-notification-text-field textarea, .admin-notification-config > form input,
   .studio-agent-config input, .studio-agent-config select, .studio-agent-config textarea, .admin-user-grant-dialog form input
 ):focus { border-color: var(--a-border-strong); outline: 0; box-shadow: var(--a-ring); }

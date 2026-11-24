@@ -992,10 +992,15 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             "message": "请提前保存创作内容。",
             "actionLabel": "查看详情",
             "actionPath": "#/create",
+            "bannerColor": "#8b3589",
             "idempotencyKey": "banner-maintenance",
         }
 
-        for invalid in ({"actionPath": "javascript:alert(1)"}, {"actionLabel": None}, {"message": "长" * 161}):
+        for invalid in (
+            {"actionPath": "javascript:alert(1)"}, {"actionLabel": None}, {"message": "长" * 161},
+            {"bannerColor": "red"}, {"bannerColor": "#abc"},
+            {"presentation": "message", "actionLabel": None, "actionPath": None},
+        ):
             response = self.client.post("/admin/notifications", json={**payload, **invalid}, headers=admin_headers)
             self.assertEqual(response.status_code, 422, response.text)
 
@@ -1005,13 +1010,16 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         banner = self.client.get("/notifications/banner", headers=member_headers).json()
         self.assertEqual((banner["title"], banner["actionLabel"], banner["actionPath"]),
                          ("维护公告", "查看详情", "#/create"))
+        self.assertEqual(banner["bannerColor"], "#8b3589")
         self.assertEqual(self.client.get("/notifications", headers=member_headers).json(), [])
         self.assertEqual(self.client.post("/notifications/read-all", headers=member_headers).json(), {"updated": 0})
         self.assertEqual(self.client.get("/notifications/banner", headers=member_headers).json()["id"], banner["id"])
 
         next_payload = {**payload, "audience": "user", "recipientUserId": member.id,
                         "title": "恢复公告", "idempotencyKey": "banner-restored"}
-        self.assertEqual(self.client.post("/admin/notifications", json=next_payload, headers=admin_headers).status_code, 200)
+        next_payload.pop("bannerColor")
+        next_sent = self.client.post("/admin/notifications", json=next_payload, headers=admin_headers)
+        self.assertEqual(next_sent.status_code, 200, next_sent.text)
         self.assertEqual(self.client.get("/notifications/banner", headers=member_headers).json()["id"], banner["id"])
 
         dismissal = f"/notifications/banner/{banner['id']}/dismiss"
@@ -1024,9 +1032,28 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         fresh_headers = self.auth_headers(member.email)
         next_banner = self.client.get("/notifications/banner", headers=fresh_headers).json()
         self.assertEqual(next_banner["title"], "恢复公告")
+        self.assertIsNone(next_banner["bannerColor"])
         self.assertEqual(self.client.post(f"/notifications/banner/{next_banner['id']}/dismiss", headers=fresh_headers).status_code, 204)
         self.assertIsNone(self.client.get("/notifications/banner", headers=fresh_headers).json())
         self.assertEqual(self.client.get("/notifications/banner", headers=admin_headers).json()["title"], "维护公告")
+
+        history_path = "/admin/notifications/banners"
+        self.assertEqual(self.client.get(history_path, headers=member_headers).status_code, 403)
+        latest = self.client.get(history_path, params={"limit": 1}, headers=admin_headers).json()
+        self.assertTrue(latest["hasMore"])
+        self.assertEqual(len(latest["items"]), 1)
+        targeted = latest["items"][0]
+        self.assertEqual(targeted["batchId"], next_sent.json()["batchId"])
+        self.assertEqual(targeted["recipientUserId"], member.id)
+        self.assertEqual((targeted["notifiedUsers"], targeted["pendingUsers"], targeted["bannerColor"]), (1, 0, None))
+        older = self.client.get(history_path, params={"limit": 1, "offset": 1}, headers=admin_headers).json()
+        self.assertFalse(older["hasMore"])
+        self.assertEqual(len(older["items"]), 1)
+        broadcast = older["items"][0]
+        self.assertEqual(broadcast["batchId"], sent.json()["batchId"])
+        self.assertEqual((broadcast["notifiedUsers"], broadcast["pendingUsers"]), (2, 1))
+        self.assertEqual((broadcast["bannerColor"], broadcast["actionLabel"], broadcast["actionPath"]),
+                         ("#8b3589", "查看详情", "#/create"))
 
     def test_public_email_registration_creates_one_user_and_bonus(self):
         payload = {

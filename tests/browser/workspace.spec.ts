@@ -1272,8 +1272,13 @@ test('the model submenu scrolls to the bottom with the mouse wheel', async ({ pa
   await expect(page.getByRole('button', { name: /模型：.*HappyHorse/i })).toBeVisible();
 });
 
-test('an admin can preview and send a top banner with a button', async ({ page }) => {
+test('an admin can preview, color, send and review a top banner below the editor', async ({ page }) => {
   const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
+  const previousBanner = {
+    batchId: 'previous', title: '已发送公告', message: '上一条横幅正文',
+    notifiedUsers: 1, pendingUsers: 0, recipientUserId: user.id, sentAt: 1,
+  };
+  const sentBanners = [previousBanner];
   await app(page, { signedOut: true });
   await page.addInitScript((session) => {
     localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
@@ -1282,11 +1287,15 @@ test('an admin can preview and send a top banner with a button', async ({ page }
   await page.route(/\/api\/admin\/(agent\/runs|credit-transactions|recharge-requests)(\?|$)/,
     (route) => route.fulfill({ json: [] }));
   await page.route('**/api/admin/users', (route) => route.fulfill({ json: [user] }));
+  await page.route('**/api/admin/notifications/banners?*', (route) =>
+    route.fulfill({ json: { items: sentBanners, hasMore: false } }));
   await page.route('**/api/admin/notifications', async (route) => {
-    expect(route.request().postDataJSON()).toMatchObject({
+    const payload = route.request().postDataJSON();
+    expect(payload).toMatchObject({
       presentation: 'banner', audience: 'all', title: '维护公告', message: '今晚维护',
-      actionLabel: '查看详情', actionPath: '#/credits',
+      actionLabel: '查看详情', actionPath: '#/credits', bannerColor: '#8b3589',
     });
+    sentBanners.unshift({ ...payload, batchId: 'new', notifiedUsers: 1, pendingUsers: 1, sentAt: 2 });
     await route.fulfill({ json: { notifiedUsers: 1 } });
   });
 
@@ -1298,22 +1307,44 @@ test('an admin can preview and send a top banner with a button', async ({ page }
   await page.getByLabel('通知正文').fill('今晚维护');
   await page.getByLabel('按钮文字').fill('查看详情');
   await page.getByLabel('跳转链接').fill('#/credits');
+  const color = page.getByLabel('横幅颜色');
+  await color.fill('#327a3b');
+  await page.getByRole('button', { name: '恢复默认' }).click();
+  await expect(page.getByText('默认渐变')).toBeVisible();
+  await color.fill('#8b3589');
   const preview = page.getByRole('complementary', { name: '用户端预览' });
   await expect(preview.getByText('维护公告')).toBeVisible();
   await expect(preview.getByText('查看详情')).toBeVisible();
+  await expect(preview.locator('.site-notification-banner')).toHaveCSS('background-color', 'rgb(139, 53, 137)');
+  const editorBounds = await page.getByRole('region', { name: '编辑顶部横幅' }).boundingBox();
+  const previewBounds = await preview.boundingBox();
+  expect(previewBounds!.y).toBeGreaterThan(editorBounds!.y + editorBounds!.height);
+  expect(previewBounds!.width).toBeGreaterThan(editorBounds!.width - 80);
+  const history = page.getByRole('region', { name: '已发送横幅' });
+  await expect(history.getByText('上一条横幅正文')).toBeVisible();
+  expect((await history.boundingBox())!.y).toBeGreaterThan(previewBounds!.y + previewBounds!.height);
   const send = page.getByRole('button', { name: '发送全站横幅' });
   await send.click();
   await expect(page.getByRole('alert')).toHaveText('发送全站通知前，请先确认接收范围。');
   await page.getByRole('checkbox', { name: '确认发送给 1 位正常账号' }).check();
   await send.click();
   await expect(page.getByRole('status')).toHaveText('横幅已发送给 1 位用户。');
+  await expect(history.getByText('今晚维护')).toBeVisible();
+  await expect(history.locator('.site-notification-banner')).toHaveCSS('background-color', 'rgb(139, 53, 137)');
+  await history.getByRole('combobox', { name: '选择已发送横幅' }).selectOption('previous');
+  await expect(history.getByText('上一条横幅正文')).toBeVisible();
+  await expect(history.getByText(/0 位未关闭/)).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
 test('a top banner appears live and stays dismissed on another device', async ({ page, browser, baseURL }) => {
-  const banner = { id: 'banner-1', title: '维护公告', message: '今晚维护', actionLabel: '查看详情', actionPath: '#/credits' };
+  const banner = { id: 'banner-1', title: '维护公告', message: '今晚维护', actionLabel: '查看详情', actionPath: '#/credits', bannerColor: '#8b3589' };
   let published = false;
   let dismissed = false;
   let simulateFailure = true;
+  let finishDismissal: () => void;
+  const dismissalGate = new Promise<void>((resolve) => { finishDismissal = resolve; });
   async function mockBanner(target: Page) {
     const { errors } = await app(target);
     await target.route('**/api/billing/recharge-requests', (route) => route.fulfill({ json: [] }));
@@ -1323,8 +1354,9 @@ test('a top banner appears live and stays dismissed on another device', async ({
       contentType: 'text/event-stream',
       body: published ? 'event: banner\ndata: {}\n\n' : ': heartbeat\n\n',
     }));
-    await target.route('**/api/notifications/banner/banner-1/dismiss', (route) => {
+    await target.route('**/api/notifications/banner/banner-1/dismiss', async (route) => {
       if (simulateFailure) return route.fulfill({ status: 503, json: { detail: 'retry' } });
+      await dismissalGate;
       dismissed = true;
       return route.fulfill({ status: 204 });
     });
@@ -1338,6 +1370,12 @@ test('a top banner appears live and stays dismissed on another device', async ({
   await expect(view).toHaveCount(0);
   published = true;
   await expect(view.getByText('维护公告')).toBeVisible();
+  const renderedBanner = view.locator('.site-notification-banner');
+  await expect(renderedBanner).toHaveCSS('background-color', 'rgb(139, 53, 137)');
+  const animationName = () => renderedBanner.evaluate((element) => getComputedStyle(element, '::before').animationName);
+  await expect.poll(animationName).toBe('site-notification-banner-sheen');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(animationName).toBe('none');
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await view.getByRole('link', { name: '查看详情' }).click();
@@ -1346,8 +1384,18 @@ test('a top banner appears live and stays dismissed on another device', async ({
   await view.getByRole('button', { name: '关闭横幅通知' }).click();
   await expect(view.getByRole('alert')).toHaveText('未能保存关闭状态，请重试。');
   simulateFailure = false;
-  await view.getByRole('button', { name: '关闭横幅通知' }).click();
-  await expect(view).toHaveCount(0);
+  const saved = page.waitForResponse('**/api/notifications/banner/banner-1/dismiss');
+  try {
+    await view.getByRole('button', { name: '关闭横幅通知' }).click();
+    await expect(view).toHaveCount(0);
+    const refresh = page.waitForResponse('**/api/notifications/banner');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    expect(await (await refresh).json()).toMatchObject({ id: banner.id });
+    await expect(view).toHaveCount(0);
+  } finally {
+    finishDismissal!();
+  }
+  expect((await saved).status()).toBe(204);
   expect(pageErrors).toEqual([]);
 
   const secondDevice = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 } });

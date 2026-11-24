@@ -12,6 +12,11 @@
   gap: 1rem 1.5rem;
 }
 
+.admin-notification-compose.is-banner {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'fields' 'footer';
+}
+
 .admin-notification-fields {
   grid-area: fields;
   display: grid;
@@ -142,6 +147,29 @@
   font-family: inherit;
 }
 
+.admin-notification-color,
+.admin-sent-banners-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.admin-notification-color input {
+  width: 2.75rem;
+  height: 2.25rem;
+  padding: 0.2rem;
+  border: 1px solid var(--a-border);
+  border-radius: var(--a-radius-sm);
+  background: var(--a-surface);
+  cursor: pointer;
+}
+
+.admin-notification-color span {
+  color: var(--a-muted);
+  font-size: 0.75rem;
+}
+
 .admin-notification-field select {
   text-overflow: ellipsis;
 }
@@ -185,6 +213,28 @@
   color: var(--a-text);
   font-size: 0.85rem;
   font-weight: 600;
+}
+
+.admin-banner-previews {
+  display: grid;
+  gap: 1rem;
+}
+
+.admin-banner-previews .admin-notification-preview {
+  grid-area: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.admin-banner-previews .admin-sent-banners {
+  padding-top: 1rem;
+  border-top: 1px solid var(--a-border);
+}
+
+.admin-sent-banner-select {
+  width: min(100%, 30rem);
 }
 
 .admin-notification-preview-item {
@@ -288,7 +338,7 @@
 }
 
 @container notification-composer (max-width: 44rem) {
-  .admin-notification-compose {
+  .admin-notification-compose:not(.is-banner) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "fields" "preview" "footer";
   }

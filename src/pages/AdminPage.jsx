@@ -110,6 +110,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const [notificationSendAction, setNotificationSendAction] = useState('');
   const [notificationSendMessage, setNotificationSendMessage] = useState('');
   const [notificationSendError, setNotificationSendError] = useState('');
+  const [bannerListRevision, setBannerListRevision] = useState(0);
   const [agentRuns, setAgentRuns] = useState([]);
   const [submissionControl, setSubmissionControl] = useState(null);
   const [taskUserFilter, setTaskUserFilter] = useState('all');
@@ -457,6 +458,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   async function refreshAdminData() {
     setIsLoading(true);
     setError('');
+    setBannerListRevision((current) => current + 1);
 
     try {
       const [
@@ -713,6 +715,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         }),
       });
       setNotificationSendMessage(`${payload.presentation === 'banner' ? '横幅' : '通知'}已发送给 ${result.notifiedUsers} 位用户。`);
+      if (payload.presentation === 'banner') setBannerListRevision((current) => current + 1);
       notificationSendAttemptRef.current = { signature: '', key: '' };
       return result;
     } catch (requestError) {
@@ -1624,6 +1627,8 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
 
           {currentAdminView === 'notifications' ? (
             <AdminNotificationsPanel
+              authToken={auth?.token}
+              bannerListRevision={bannerListRevision}
               error={notificationSendError}
               isSending={notificationSendAction === 'send'}
               message={notificationSendMessage}

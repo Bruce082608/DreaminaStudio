@@ -11,10 +11,12 @@ import {
   UsersRound,
 } from 'lucide-react';
 import { bannerActionHref, BANNER_MESSAGE_LIMIT } from '../utils/notificationFormat';
+import AdminSentBanners from './AdminSentBanners';
 import { NotificationBanner } from './SiteNotificationBanner';
 import '../styles/admin-notifications.css';
 
 const DEFAULT_TITLE = 'Dreamina Studio 通知';
+const DEFAULT_BANNER_COLOR = '#303b86';
 const AUDIENCES = [
   { value: 'user', label: '指定用户', icon: UserRound },
   { value: 'all', label: '全站用户', icon: UsersRound },
@@ -25,6 +27,8 @@ const PRESENTATIONS = [
 ];
 
 export default function AdminNotificationsPanel({
+  authToken,
+  bannerListRevision,
   error,
   isSending,
   message: successMessage,
@@ -39,6 +43,7 @@ export default function AdminNotificationsPanel({
   const [message, setMessage] = useState('');
   const [actionLabel, setActionLabel] = useState('');
   const [actionPath, setActionPath] = useState('');
+  const [bannerColor, setBannerColor] = useState('');
   const [broadcastConfirmed, setBroadcastConfirmed] = useState(false);
   const [formError, setFormError] = useState('');
   const [showSendFeedback, setShowSendFeedback] = useState(true);
@@ -120,6 +125,7 @@ export default function AdminNotificationsPanel({
       title: normalizedTitle,
       message: normalizedMessage,
       ...(isBanner && buttonLabel ? { actionLabel: buttonLabel, actionPath: buttonPath } : {}),
+      ...(isBanner && bannerColor ? { bannerColor } : {}),
     };
     setFormError('');
     setShowSendFeedback(true);
@@ -130,13 +136,17 @@ export default function AdminNotificationsPanel({
     setBroadcastConfirmed(false);
   }
 
-  return (
+  const previewRecipient = audience === 'user' && selectedUser ? (
+    <p className="admin-notification-preview-recipient">接收人：{selectedUser.name} · {selectedUser.email}</p>
+  ) : null;
+
+  const composer = (
     <section className="admin-card admin-notifications-panel" aria-labelledby="notification-compose-heading">
       <header className="admin-card-head">
         <h2 id="notification-compose-heading">{isBanner ? '编辑顶部横幅' : '编辑站内通知'}</h2>
       </header>
 
-      <form className="admin-notification-compose" onChange={dismissFeedback} onSubmit={handleSubmit}>
+      <form className={`admin-notification-compose${isBanner ? ' is-banner' : ''}`} onChange={dismissFeedback} onSubmit={handleSubmit}>
         <div className="admin-notification-fields">
           <div className="admin-notification-delivery">
             <fieldset className="admin-notification-scope" disabled={isSending}>
@@ -248,6 +258,23 @@ export default function AdminNotificationsPanel({
           </div>
 
           {isBanner ? (
+            <div className="admin-notification-field">
+              <label htmlFor="notification-banner-color">横幅颜色</label>
+              <div className="admin-notification-color">
+                <input id="notification-banner-color" type="color" disabled={isSending}
+                  value={bannerColor || DEFAULT_BANNER_COLOR} onChange={(event) => setBannerColor(event.target.value)} />
+                <span>{bannerColor.toUpperCase() || '默认渐变'}</span>
+                {bannerColor ? (
+                  <button className="admin-link-button" type="button" disabled={isSending} onClick={() => {
+                    setBannerColor('');
+                    dismissFeedback();
+                  }}>恢复默认</button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {isBanner ? (
             <fieldset className="admin-notification-scope" disabled={isSending}>
               <legend>跳转按钮（可选）</legend>
               <div className="admin-notification-recipient">
@@ -266,23 +293,20 @@ export default function AdminNotificationsPanel({
           ) : null}
         </div>
 
-        <aside className="admin-notification-preview" aria-labelledby="notification-preview-heading">
-          <h3 id="notification-preview-heading">用户端预览</h3>
-          {isBanner ? (
-            <NotificationBanner title={normalizedTitle || '通知标题'} message={normalizedMessage || '通知正文'}
-              actionLabel={actionLabel.trim()} actionPath={actionPath.trim()} />
-          ) : <div className="admin-notification-preview-item">
-            <span className="admin-notification-preview-icon" aria-hidden="true"><Megaphone size={17} /></span>
-            <div>
-              <strong>{normalizedTitle || '通知标题'}</strong>
-              <p className={normalizedMessage ? undefined : 'is-placeholder'}>{normalizedMessage || '通知正文'}</p>
-              <small>公告 · 刚刚</small>
+        {!isBanner ? (
+          <aside className="admin-notification-preview" aria-labelledby="notification-preview-heading">
+            <h3 id="notification-preview-heading">用户端预览</h3>
+            <div className="admin-notification-preview-item">
+              <span className="admin-notification-preview-icon" aria-hidden="true"><Megaphone size={17} /></span>
+              <div>
+                <strong>{normalizedTitle || '通知标题'}</strong>
+                <p className={normalizedMessage ? undefined : 'is-placeholder'}>{normalizedMessage || '通知正文'}</p>
+                <small>公告 · 刚刚</small>
+              </div>
             </div>
-          </div>}
-          {audience === 'user' && selectedUser ? (
-            <p className="admin-notification-preview-recipient">接收人：{selectedUser.name} · {selectedUser.email}</p>
-          ) : null}
-        </aside>
+            {previewRecipient}
+          </aside>
+        ) : null}
 
         <footer className="admin-notification-footer">
           {audience === 'all' ? (
@@ -316,5 +340,22 @@ export default function AdminNotificationsPanel({
         </footer>
       </form>
     </section>
+  );
+
+  return (
+    <>
+      {composer}
+      {isBanner ? (
+        <div className="admin-card admin-banner-previews">
+          <aside className="admin-notification-preview" aria-labelledby="notification-preview-heading">
+            <h3 id="notification-preview-heading">用户端预览</h3>
+            <NotificationBanner title={normalizedTitle || '通知标题'} message={normalizedMessage || '通知正文'}
+              actionLabel={actionLabel.trim()} actionPath={actionPath.trim()} bannerColor={bannerColor} />
+            {previewRecipient}
+          </aside>
+          <AdminSentBanners key={bannerListRevision} authToken={authToken} users={users} />
+        </div>
+      ) : null}
+    </>
   );
 }

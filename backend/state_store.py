@@ -326,6 +326,9 @@ class StateStore:
                 CREATE INDEX IF NOT EXISTS ix_notifications_recipient_banners
                     ON notifications(recipient_user_id, created_at, id)
                     WHERE type = 'admin_banner' AND json_extract(payload, '$.bannerDismissedAt') IS NULL;
+                CREATE INDEX IF NOT EXISTS ix_notifications_banner_batch
+                    ON notifications(COALESCE(entity_id, id), created_at, id)
+                    WHERE type = 'admin_banner';
 
                 CREATE TABLE IF NOT EXISTS notification_deliveries (
                     id TEXT PRIMARY KEY,
@@ -2374,6 +2377,46 @@ class StateStore:
                 self._decode_notification(row)
                 for row in connection.execute(sql, parameters)
             ]
+
+    def list_sent_banners(self, *, limit: int, offset: int) -> List[Dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                """WITH batches AS (
+                       SELECT COALESCE(entity_id, id) AS batch_id, MIN(created_at) AS sent_at,
+                              COUNT(*) AS notified_users,
+                              COUNT(*) FILTER (WHERE json_extract(payload, '$.bannerDismissedAt') IS NULL)
+                                  AS pending_users
+                       FROM notifications
+                       WHERE type = 'admin_banner'
+                       GROUP BY COALESCE(entity_id, id)
+                       ORDER BY sent_at DESC, batch_id DESC LIMIT ? OFFSET ?
+                   )
+                   SELECT batches.*, notifications.* FROM batches
+                   JOIN notifications ON notifications.id = (
+                       SELECT id FROM notifications
+                       WHERE type = 'admin_banner' AND COALESCE(entity_id, id) = batches.batch_id
+                       ORDER BY created_at, id LIMIT 1
+                   )
+                   ORDER BY sent_at DESC, batch_id DESC""",
+                (limit, offset),
+            ).fetchall()
+
+        banners = []
+        for row in rows:
+            notification = self._decode_notification(row)
+            banners.append({
+                "batchId": row["batch_id"],
+                "title": notification["title"],
+                "message": notification["message"],
+                "actionPath": notification["actionPath"],
+                "actionLabel": notification.get("actionLabel"),
+                "bannerColor": notification.get("bannerColor"),
+                "recipientUserId": notification["recipientUserId"] if row["notified_users"] == 1 else None,
+                "sentAt": row["sent_at"],
+                "notifiedUsers": row["notified_users"],
+                "pendingUsers": row["pending_users"],
+            })
+        return banners
 
     def get_pending_banner(self, recipient_user_id: str) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:

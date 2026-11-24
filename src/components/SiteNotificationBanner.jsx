@@ -4,11 +4,13 @@ import { apiRequest } from '../utils/api';
 import { bannerActionHref, BANNER_CHANGED_EVENT } from '../utils/notificationFormat';
 import '../styles/site-notification-banner.css';
 
-export function NotificationBanner({ title, message, actionLabel, actionPath, onDismiss, isDismissing }) {
+export function NotificationBanner({ title, message, actionLabel, actionPath, bannerColor, onDismiss }) {
   const actionHref = bannerActionHref(actionPath);
   const isExternal = actionHref?.startsWith('https:');
+  const hasCustomColor = /^#[0-9a-f]{6}$/i.test(bannerColor);
   return (
-    <div className="site-notification-banner">
+    <div className={`site-notification-banner${hasCustomColor ? ' has-custom-color' : ''}`}
+      style={hasCustomColor ? { '--site-notification-banner-color': bannerColor } : undefined}>
       <div className="site-notification-banner-content">
         <Megaphone className="site-notification-banner-icon" aria-hidden="true" size={17} />
         <div className="site-notification-banner-text" role={onDismiss ? 'status' : undefined}>
@@ -26,7 +28,7 @@ export function NotificationBanner({ title, message, actionLabel, actionPath, on
       </div>
       {onDismiss ? (
         <button className="site-notification-banner-close" type="button" aria-label="关闭横幅通知"
-          disabled={isDismissing} onClick={onDismiss}>
+          onClick={onDismiss}>
           <X aria-hidden="true" size={18} />
         </button>
       ) : <span className="site-notification-banner-close" aria-hidden="true"><X size={18} /></span>}
@@ -37,7 +39,6 @@ export function NotificationBanner({ title, message, actionLabel, actionPath, on
 export default function SiteNotificationBanner({ token }) {
   const [banner, setBanner] = useState(null);
   const [revision, setRevision] = useState(0);
-  const [isDismissing, setIsDismissing] = useState(false);
   const [failedId, setFailedId] = useState(null);
   const dismissedIds = useRef(new Set());
 
@@ -70,29 +71,33 @@ export default function SiteNotificationBanner({ token }) {
   }, [token, revision]);
 
   async function dismiss() {
-    const id = banner.id;
-    setIsDismissing(true);
+    const closingBanner = banner;
+    const { id } = closingBanner;
+    if (dismissedIds.current.has(id)) return;
+
+    // Hide immediately and ignore stale fetches while the dismissal is being saved.
+    dismissedIds.current.add(id);
+    setBanner(null);
     setFailedId(null);
     try {
       await apiRequest(`/notifications/banner/${encodeURIComponent(id)}/dismiss`, {
         authToken: token,
         method: 'POST',
         keepalive: true,
+        requestPolicy: { timeoutMs: 10000 },
       });
-      dismissedIds.current.add(id);
-      setBanner((current) => (current?.id === id ? null : current));
       setRevision((current) => current + 1);
     } catch {
+      dismissedIds.current.delete(id);
+      setBanner((current) => current || closingBanner);
       setFailedId(id);
-    } finally {
-      setIsDismissing(false);
     }
   }
 
   if (!banner) return null;
   return (
     <section aria-label="横幅通知">
-      <NotificationBanner {...banner} onDismiss={dismiss} isDismissing={isDismissing} />
+      <NotificationBanner {...banner} onDismiss={dismiss} />
       {failedId === banner.id ? <p className="site-notification-banner-error" role="alert">未能保存关闭状态，请重试。</p> : null}
     </section>
   );
