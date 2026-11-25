@@ -340,6 +340,7 @@ def cleanup_orphaned_references(
     user_id: Optional[str] = None,
     grace_seconds: Optional[float] = None,
     now: Optional[float] = None,
+    generated_without_grace: bool = False,
 ) -> int:
     """Delete uploaded references that no generation task references anymore.
 
@@ -347,6 +348,10 @@ def cleanup_orphaned_references(
     (any run status counts, because failed/cancelled tasks can be restored as
     drafts). Uploads younger than the grace period are always kept, so a
     composer draft that has not been submitted yet is never swept.
+
+    ``generated_without_grace`` (used when an upload hits a quota) also
+    removes young AI 导演 generated references: they are never composer
+    drafts, and an unfinished plan that generated them already keeps them.
 
     Returns the number of references removed.
     """
@@ -364,7 +369,8 @@ def cleanup_orphaned_references(
         if reference_id in referenced_ids:
             continue
         created_at = float(record.get("createdAt") or 0.0)
-        if created_at >= cutoff:
+        skip_grace = generated_without_grace and record.get("uploadScope") == "studio-generated"
+        if created_at >= cutoff and not skip_grace:
             continue
         if not store.delete_uploaded_reference(reference_id):
             continue

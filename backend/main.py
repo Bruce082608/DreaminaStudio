@@ -66,7 +66,7 @@ configure_logging()
 logger = logging.getLogger("dreamina_backend")
 
 try:
-    from . import agent_service, billing_service, notification_service, run_retries, runtime_state, studio_actions, studio_director, studio_inspiration, upload_service
+    from . import agent_service, billing_service, notification_service, run_retries, runtime_state, studio_actions, studio_conversations, studio_director, studio_inspiration, upload_service
     from .app_config import CORS_ALLOWED_ORIGINS
     from .routes import admin_routes, agent_routes, auth_routes, billing_routes, inspiration_routes, ops_routes, studio_agent_routes, worker_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
@@ -76,6 +76,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import run_retries
     import runtime_state
     import studio_actions
+    import studio_conversations
     import studio_director
     import studio_inspiration
     import upload_service
@@ -151,6 +152,9 @@ async def startup_event():
     ))
     runtime_state.active_workers.append(asyncio.create_task(
         studio_inspiration.worker(), name="studio-inspiration",
+    ))
+    runtime_state.active_workers.append(asyncio.create_task(
+        studio_conversations.startup_sweep(), name="studio-conversation-retention",
     ))
 
 

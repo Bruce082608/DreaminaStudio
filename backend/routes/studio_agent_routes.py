@@ -23,7 +23,7 @@ from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 from pydantic_ai.ui.vercel_ai.response_types import DoneChunk, FinishChunk, StartChunk, TextDeltaChunk, TextEndChunk, TextStartChunk
 
 try:
-    from .. import account_service, app_config, studio_actions, studio_agent, studio_director, conversation_view
+    from .. import account_service, app_config, studio_actions, studio_agent, studio_conversations, studio_director, conversation_view
     from ..app_config import get_state_store
     from ..runtime_state import uploaded_references
     from ..deps import get_current_user, require_admin
@@ -49,6 +49,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import app_config
     import studio_actions
     import studio_agent
+    import studio_conversations
     import studio_director
     import conversation_view
     from app_config import get_state_store
@@ -247,6 +248,10 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         if conversation["userId"] != current_user.id:
             # Another user created this id between the read and the insert.
             raise HTTPException(status_code=404, detail="对话不存在")
+        try:
+            await studio_conversations.prune_conversations(current_user)
+        except Exception:
+            logger.exception("Could not trim old AI director conversations for user %s", current_user.id)
     active_conversations.add(conversation_id)
     try:
         stored_user = await run_blocking('director_account_settings', store.get_user, user_id=current_user.id)
@@ -435,8 +440,7 @@ async def stop_conversation_retries(
 async def delete_conversation(conversation_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, bool]:
     ensure_enabled()
     get_owned_conversation(conversation_id, current_user)
-    await studio_actions.stop_conversation_retries(conversation_id, current_user)
-    get_state_store().delete_studio_conversation(conversation_id=conversation_id, user_id=current_user.id)
+    await studio_conversations.delete_conversation(conversation_id, current_user)
     return {"deleted": True}
 
 

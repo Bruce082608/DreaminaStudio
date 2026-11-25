@@ -259,7 +259,9 @@ Light（`starter_50`）为 50 积分常规档，可重复购买。旧首充名�
 
 若有已领取并仍可用的旧首充名额，持有人可在积分页查看原购买口令。前端构建变量 `VITE_LDXP_FIRST_TRIAL_GATE_URL` 仅用于该旧名额的口令页入口。
 
-参考素材配额（`DREAMINA_MAX_UPLOADS_PER_USER`，默认 60，需高于单任务最大素材数：seedance2.5 全能参考 50 个）之外，系统会自动清理孤儿素材：未被任何任务引用且超过宽限期（`DREAMINA_REFERENCE_CLEANUP_GRACE_SECONDS`，默认 24 小时，用于保护尚未提交的草稿素材）的上传会被定期清扫（`DREAMINA_REFERENCE_CLEANUP_INTERVAL_SECONDS`，默认 12 小时）；上传触顶时也会先为该用户即时清理一次再判定。删除历史任务会立即回收其专属素材。官方即梦平台不存在账号级素材数量限制，此配额纯属站内存储保护。
+参考素材配额（`DREAMINA_MAX_UPLOADS_PER_USER`，默认 60，需高于单任务最大素材数：seedance2.5 全能参考 50 个）只统计还没用到任何任务或未结束 AI 导演方案里的普通上传（草稿）。已被任务使用的素材和 AI 导演生成后转成的参考图不占这个名额，只计入账号总空间（`DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER`，默认 500 MB），删除历史任务即可回收。同一用户再次上传内容完全相同的文件会直接复用已有那份，并刷新它的上传时间。系统会自动清理孤儿素材：未被任何任务引用且超过宽限期（`DREAMINA_REFERENCE_CLEANUP_GRACE_SECONDS`，默认 24 小时，用于保护尚未提交的草稿素材）的上传会被定期清扫（`DREAMINA_REFERENCE_CLEANUP_INTERVAL_SECONDS`，默认 12 小时）；上传触顶时也会先为该用户即时清理一次再判定，这次清理中已结束或被替换的方案生成、且没有任务在用的参考图不受宽限期保护。删除历史任务会立即回收其专属素材。官方即梦平台不存在账号级素材数量限制，此配额纯属站内存储保护。
+
+AI 导演每个用户只保留最近 20 个对话（`DREAMINA_STUDIO_AGENT_MAX_CONVERSATIONS`，按最后活动时间）。新建对话时和后端启动时会删除更早的对话；正在回复、AI 导演正在跟进或方案仍在提交镜头的对话会先跳过，空闲后再删。删除对话会停止其方案的自动跟进，并关闭只能在该对话里确认的待确认方案；已生成的任务仍留在历史记录里。
 
 Compose 默认限制容器使用 2 个 CPU、1 GiB 内存和 256 个进程，并轮转 JSON 日志。可在 `.env` 中用 `DREAMINA_CPU_LIMIT`、`DREAMINA_MEMORY_LIMIT`、`DREAMINA_PIDS_LIMIT`、`DREAMINA_LOG_MAX_SIZE` 和 `DREAMINA_LOG_MAX_FILES` 调整。容器根文件系统只读，只有上述持久化目录和内存中的 `/tmp` 可写。
 

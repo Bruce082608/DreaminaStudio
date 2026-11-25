@@ -42,7 +42,11 @@ class UserUpdateConflictError(StateStoreError):
 
 
 class UploadQuotaError(StateStoreError):
-    pass
+    """``kind`` is ``reference_count``, ``library_count``, ``bytes`` or ``library_bytes``."""
+
+    def __init__(self, message: str, *, kind: str = "bytes"):
+        super().__init__(message)
+        self.kind = kind
 
 
 def _pick(payload: Mapping[str, Any], *keys: str, default: Any = None) -> Any:
@@ -1648,16 +1652,29 @@ class StateStore:
                 FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
             return self._decode_studio_conversation(row, include_messages=False) if row else None
 
-    def list_studio_conversations(self, *, user_id: str, limit: int = 30) -> List[Dict[str, Any]]:
+    def list_studio_conversations(
+        self, *, user_id: str, limit: Optional[int] = 30, offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """Newest first; ``limit=None`` returns every row after ``offset``."""
         with self.connection() as connection:
             return [
                 self._decode_studio_conversation(row, include_messages=False)
                 for row in connection.execute(
                     """
                     SELECT id, user_id, title, message_count, reasoning_effort, video_mode, created_at, updated_at FROM studio_agent_conversations
-                    WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?
+                    WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?
                     """,
-                    (user_id, max(1, int(limit))),
+                    (user_id, -1 if limit is None else max(1, int(limit)), max(0, int(offset))),
+                )
+            ]
+
+    def list_users_with_more_conversations_than(self, count: int) -> List[str]:
+        with self.connection() as connection:
+            return [
+                row["user_id"]
+                for row in connection.execute(
+                    "SELECT user_id FROM studio_agent_conversations GROUP BY user_id HAVING COUNT(*) > ?",
+                    (max(0, int(count)),),
                 )
             ]
 
@@ -2673,11 +2690,67 @@ class StateStore:
             )
             return normalized
 
+    def _reusable_reference_upload(self, connection: sqlite3.Connection, payload: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """The user's earlier ordinary upload of the same file, if it is still on disk.
+
+        Re-uploading refreshes its upload time, so the orphan sweep gives it a
+        new grace period like a fresh upload.
+        """
+        if payload.get("inLibrary") or payload.get("uploadScope") != "reference" or not payload.get("contentSha256"):
+            return None
+        rows = connection.execute(
+            """
+            SELECT * FROM uploaded_references
+            WHERE user_id = ? AND content_sha256 = ? AND size_bytes = ?
+              AND COALESCE(json_extract(payload, '$.inLibrary'), 0) = 0
+              AND COALESCE(upload_scope, 'reference') = 'reference'
+            ORDER BY created_at DESC
+            """,
+            (payload["userId"], payload["contentSha256"], int(payload["sizeBytes"])),
+        ).fetchall()
+        for row in rows:
+            existing = self._decode_uploaded_reference(row)
+            if not Path(existing["path"]).is_file():
+                continue
+            now = time.time()
+            connection.execute(
+                "UPDATE uploaded_references SET created_at = ?, payload = json_set(payload, '$.createdAt', ?) WHERE id = ?",
+                (now, now, existing["id"]),
+            )
+            existing["createdAt"] = now
+            return existing
+        return None
+
+    def _count_unused_reference_uploads(self, connection: sqlite3.Connection, user_id: str) -> int:
+        """Ordinary uploads no task or unfinished plan uses yet (drafts).
+
+        Uploads already used by a generation task are bounded by the byte cap
+        and freed when their history is deleted; AI 导演 generated references
+        are paid outputs, bounded by the byte cap only.
+        """
+        used = self._referenced_upload_ids(connection, user_id=user_id)
+        return sum(
+            1
+            for row in connection.execute(
+                """
+                SELECT id FROM uploaded_references
+                WHERE user_id = ? AND COALESCE(json_extract(payload, '$.inLibrary'), 0) = 0
+                  AND COALESCE(upload_scope, '') <> 'studio-generated'
+                """,
+                (user_id,),
+            )
+            if row["id"] not in used
+        )
+
     def accept_uploaded_reference(
-        self, payload: Mapping[str, Any], *, staged_path: Path, count_limit: int, total_limit: int,
+        self, payload: Mapping[str, Any], *, staged_path: Path, count_limit: Optional[int], total_limit: int,
         library_bytes_limit: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Atomically admit an upload; file move is compensated if commit fails."""
+        """Atomically admit an upload; file move is compensated if commit fails.
+
+        ``count_limit`` caps library images for library uploads and unused
+        drafts for ordinary uploads; ``None`` skips the count cap.
+        """
         destination = Path(str(payload["path"]))
         moved = False
         try:
@@ -2694,15 +2767,27 @@ class StateStore:
                         if not Path(existing["path"]).is_file():
                             raise IdempotencyConflictError("此前上传的文件已不可用，请重新选择文件")
                         return existing
-                counts = connection.execute(
-                    "SELECT COALESCE(SUM(size_bytes),0), COALESCE(SUM(CASE WHEN COALESCE(json_extract(payload, '$.inLibrary'),0) = ? THEN 1 ELSE 0 END),0) FROM uploaded_references WHERE user_id = ?",
-                    (int(bool(payload.get("inLibrary"))), payload["userId"]),
-                ).fetchone()
-                if counts[1] >= count_limit:
-                    detail = (f"资产库最多保存 {count_limit} 张图片" if payload.get("inLibrary")
-                              else f"参考素材数量已达账号上限（最多 {count_limit} 个）")
-                    raise UploadQuotaError(detail)
-                if counts[0] + int(payload["sizeBytes"]) > total_limit:
+                reusable = self._reusable_reference_upload(connection, payload)
+                if reusable is not None:
+                    return reusable
+                if count_limit is not None:
+                    if payload.get("inLibrary"):
+                        library_count = connection.execute(
+                            "SELECT COUNT(*) FROM uploaded_references "
+                            "WHERE user_id = ? AND COALESCE(json_extract(payload, '$.inLibrary'),0) = 1",
+                            (payload["userId"],),
+                        ).fetchone()[0]
+                        if library_count >= count_limit:
+                            raise UploadQuotaError(f"资产库最多保存 {count_limit} 张图片", kind="library_count")
+                    elif self._count_unused_reference_uploads(connection, payload["userId"]) >= count_limit:
+                        raise UploadQuotaError(
+                            f"还没用到任务里的参考素材已达上限（最多 {count_limit} 个）", kind="reference_count",
+                        )
+                total_bytes = connection.execute(
+                    "SELECT COALESCE(SUM(size_bytes),0) FROM uploaded_references WHERE user_id = ?",
+                    (payload["userId"],),
+                ).fetchone()[0]
+                if total_bytes + int(payload["sizeBytes"]) > total_limit:
                     raise UploadQuotaError("参考素材存储空间已达到账号上限，请删除不再需要的历史记录或资产库图片后重试")
                 if payload.get("inLibrary") and library_bytes_limit is not None:
                     library_bytes = connection.execute(
@@ -2712,7 +2797,8 @@ class StateStore:
                     ).fetchone()[0]
                     if library_bytes + int(payload["sizeBytes"]) > library_bytes_limit:
                         raise UploadQuotaError(
-                            f"资产库空间已满（上限 {library_bytes_limit / 1048576:g} MB），请删除不再需要的图片后重试"
+                            f"资产库空间已满（上限 {library_bytes_limit / 1048576:g} MB），请删除不再需要的图片后重试",
+                            kind="library_bytes",
                         )
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 staged_path.replace(destination)
@@ -2746,49 +2832,62 @@ class StateStore:
                 for row in connection.execute(sql, parameters)
             ]
 
-    def list_referenced_upload_ids(self) -> set[str]:
+    def list_referenced_upload_ids(self, *, user_id: Optional[str] = None) -> set[str]:
         """Upload ids still in use: referenced by any agent run payload
-        (image/video/audio slots) or saved in a user's asset library.
+        (image/video/audio slots), saved in a user's asset library, read by a
+        running inspiration report, or named by an unfinished AI 导演 plan.
 
         Runs of every status count: a failed or cancelled task can still be
         restored as an editable draft, so its reference inputs stay protected.
         """
-        sql = """
+        with self.connection() as connection:
+            return self._referenced_upload_ids(connection, user_id=user_id)
+
+    @staticmethod
+    def _referenced_upload_ids(connection: sqlite3.Connection, *, user_id: Optional[str] = None) -> set[str]:
+        run_filter = "WHERE agent_runs.user_id = ?" if user_id else ""
+        owner_filter = "AND user_id = ?" if user_id else ""
+        sql = f"""
             SELECT DISTINCT j.value AS ref_id
-            FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.imageIds'), '[]')) AS j
+            FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.imageIds'), '[]')) AS j {run_filter}
             UNION
             SELECT DISTINCT j.value AS ref_id
-            FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.videoIds'), '[]')) AS j
+            FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.videoIds'), '[]')) AS j {run_filter}
             UNION
             SELECT DISTINCT j.value AS ref_id
-            FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.audioIds'), '[]')) AS j
+            FROM agent_runs, json_each(COALESCE(json_extract(agent_runs.payload, '$.audioIds'), '[]')) AS j {run_filter}
             UNION
             SELECT id AS ref_id
             FROM uploaded_references
-            WHERE json_extract(payload, '$.inLibrary') = 1
+            WHERE json_extract(payload, '$.inLibrary') = 1 {owner_filter}
             UNION
             SELECT reference_id AS ref_id FROM studio_inspiration_reports
-            WHERE status IN ('queued', 'running') AND reference_id <> ''
+            WHERE status IN ('queued', 'running') AND reference_id <> '' {owner_filter}
         """
-        with self.connection() as connection:
-            referenced = {row["ref_id"] for row in connection.execute(sql) if row["ref_id"]}
-            # Uploads named in an assistant plan that has not finished yet are
-            # in use too, even before any run exists for them.
-            for row in connection.execute(
-                """
-                SELECT payload FROM studio_agent_actions
-                WHERE kind = 'generation_plan' AND status IN ('pending', 'running', 'partial')
-                """
-            ):
-                try:
-                    shots = json.loads(row["payload"]).get("shots") or []
-                except (ValueError, AttributeError):
-                    continue
-                for shot in shots:
-                    request = (shot or {}).get("request") or {}
-                    for key in ("imageIds", "videoIds", "audioIds"):
-                        referenced.update(str(item) for item in request.get(key) or [] if item)
-            return referenced
+        parameters = [user_id] * 5 if user_id else []
+        referenced = {row["ref_id"] for row in connection.execute(sql, parameters) if row["ref_id"]}
+        # Uploads named in an assistant plan that has not finished yet are
+        # in use too, even before any run exists for them, and so are the
+        # references such a plan generated for its later shots.
+        for row in connection.execute(
+            f"""
+            SELECT payload FROM studio_agent_actions
+            WHERE kind = 'generation_plan' AND status IN ('pending', 'running', 'partial') {owner_filter}
+            """,
+            [user_id] if user_id else [],
+        ):
+            try:
+                shots = json.loads(row["payload"]).get("shots") or []
+            except (ValueError, AttributeError):
+                continue
+            for shot in shots:
+                shot = shot or {}
+                request = shot.get("request") or {}
+                for key in ("imageIds", "videoIds", "audioIds"):
+                    referenced.update(str(item) for item in request.get(key) or [] if item)
+                if shot.get("generatedReferenceId"):
+                    referenced.add(str(shot["generatedReferenceId"]))
+        return referenced
 
     def delete_uploaded_reference(self, reference_id: str) -> bool:
         with self.transaction() as connection:

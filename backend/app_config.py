@@ -143,6 +143,8 @@ MAX_AUDIO_UPLOAD_BYTES = max(
 )
 # multiframe2video accepts up to 20 images and seedance2.5 multimodal up to 50
 # reference assets, so the per-user upload cap must stay above those numbers.
+# It counts unused drafts only: uploads already used by a task or an unfinished
+# AI 导演 plan, and generated plan references, are bounded by the byte cap.
 MAX_UPLOADS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_UPLOADS_PER_USER", "60")))
 MAX_UPLOAD_TOTAL_BYTES_PER_USER = max(
     1,
@@ -199,6 +201,11 @@ STUDIO_AGENT_MAX_MESSAGES_PER_HOUR = max(
 )
 STUDIO_AGENT_MAX_STORED_MESSAGES = max(
     20, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_STORED_MESSAGES", "10000"))
+)
+# Each user keeps only this many AI 导演 conversations (newest first); older
+# ones are deleted when a new conversation starts and once at startup.
+STUDIO_AGENT_MAX_CONVERSATIONS = max(
+    1, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_CONVERSATIONS", "20"))
 )
 # Public https origin of this site (for example https://example.com). Used to
 # build short-lived signed URLs that external providers fetch reference

@@ -122,6 +122,16 @@ UPLOAD_QUOTA_HINT = (
     "系统已自动清理未被任何任务引用的旧素材；"
     "如仍超限，请手动删除不再需要的历史记录或资产库图片后重试。"
 )
+
+
+def upload_quota_detail(error: UploadQuotaError) -> str:
+    if error.kind == "reference_count":
+        hours = max(1, round(app_config.REFERENCE_CLEANUP_GRACE_SECONDS / 3600))
+        return (
+            f"{error}。已用在任务里的素材不占这个名额；上传后 {hours} 小时仍没用到任务里的素材会自动清理，"
+            "请先提交已上传的素材或稍后再试。"
+        )
+    return f"{error}。{UPLOAD_QUOTA_HINT}"
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -216,10 +226,12 @@ async def _store_upload(
             try:
                 reference = await accept()
             except UploadQuotaError:
-                await upload_service.disk_operation(agent_service.cleanup_orphaned_references, user_id=current_user.id)
+                await upload_service.disk_operation(
+                    agent_service.cleanup_orphaned_references, user_id=current_user.id, generated_without_grace=True,
+                )
                 reference = await accept()
         except UploadQuotaError as exc:
-            raise HTTPException(status_code=429, detail=f"{exc}。{UPLOAD_QUOTA_HINT}") from exc
+            raise HTTPException(status_code=429, detail=upload_quota_detail(exc)) from exc
         except IdempotencyConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return reference

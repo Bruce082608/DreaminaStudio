@@ -168,15 +168,16 @@ def register_generated_image(run: AgentRun, reference_id: str, title: str) -> Up
             }
 
             def accept():
+                # Generated references are paid outputs: only the byte cap applies.
                 return store.accept_uploaded_reference(
-                    payload, staged_path=staged_path, count_limit=app_config.MAX_UPLOADS_PER_USER,
+                    payload, staged_path=staged_path, count_limit=None,
                     total_limit=app_config.MAX_UPLOAD_TOTAL_BYTES_PER_USER,
                 )
 
             try:
                 record = accept()
             except UploadQuotaError:
-                agent_service.cleanup_orphaned_references(user_id=run.userId)
+                agent_service.cleanup_orphaned_references(user_id=run.userId, generated_without_grace=True)
                 record = accept()
         except UploadQuotaError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc

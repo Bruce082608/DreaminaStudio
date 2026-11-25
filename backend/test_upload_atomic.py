@@ -53,7 +53,8 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_atomic_count_and_byte_admission(self):
         with patch.object(agent_routes, 'MAX_UPLOADS_PER_USER', 1):
-            results = await asyncio.gather(self.upload(), self.upload(), return_exceptions=True)
+            # Different files: the same file would reuse the first upload.
+            results = await asyncio.gather(self.upload(), self.upload(PNG + b'2'), return_exceptions=True)
         self.assertEqual(sum(not isinstance(item, Exception) for item in results), 1)
         self.assertEqual(next(item for item in results if isinstance(item, HTTPException)).status_code, 429)
         self.assertEqual(len(self.store.list_uploaded_references()), 1)
@@ -160,7 +161,7 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
     async def test_lower_quota_keeps_existing_uploads(self):
         reference = await self.upload()
         with patch.object(agent_routes, 'MAX_UPLOAD_TOTAL_BYTES_PER_USER', 1):
-            with self.assertRaises(HTTPException): await self.upload()
+            with self.assertRaises(HTTPException): await self.upload(PNG + b'new')
         self.assertEqual(self.store.get_uploaded_reference(reference.id)['sizeBytes'], len(PNG))
         self.assertTrue(Path(reference.path).is_file())
 

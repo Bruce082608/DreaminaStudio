@@ -719,8 +719,10 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         run.finalVideoUrl = agent_service.local_path_to_output_url(image_path)
         self.finish_run(image_run_id)
         main.agent_runs.pop(image_run_id)
-        asyncio.run(studio_actions.dispatch_running_plans())
-        asyncio.run(studio_actions.dispatch_running_plans())
+        # Generated references are paid outputs: the draft count cap never blocks them.
+        with patch.object(app_config, "MAX_UPLOADS_PER_USER", 1):
+            asyncio.run(studio_actions.dispatch_running_plans())
+            asyncio.run(studio_actions.dispatch_running_plans())
         video = self.client.get(path, headers=headers).json()
         self.assertEqual((video["phase"], video["status"]), ("video", "pending"))
         self.assertEqual(video["referenceShots"][0]["run"]["id"], image_run_id)
@@ -731,7 +733,7 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertEqual(len(self.scheduler.tasks), 1)
         self.assertEqual(self.balance(self.alice), 500 - plan["totalCredits"])
 
-        agent_service.cleanup_orphaned_references(user_id=self.alice.id, grace_seconds=0)
+        agent_service.cleanup_orphaned_references(user_id=self.alice.id, grace_seconds=0, generated_without_grace=True)
         image_path.unlink()
         ref_path = f"/agent/uploads/{generated_id}"
         self.assertEqual(self.client.get(ref_path, headers=headers).content, image_bytes)

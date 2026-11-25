@@ -1560,6 +1560,30 @@ async def stop_conversation_retries(conversation_id: str, user: UserRecord) -> i
     return await finish_before_cancel(_disable_autopilot([action["id"] for action in actions], user))
 
 
+async def dismiss_conversation_proposals(conversation_id: str, user: UserRecord) -> int:
+    """Close the proposals still waiting for approval in a conversation being deleted.
+
+    Their cards only live in that conversation, so nobody could approve them
+    afterwards, and a waiting plan would keep its reference uploads pinned.
+    """
+    store = get_state_store()
+    dismissed = 0
+    for action in store.list_studio_actions(
+        user_id=user.id, conversation_id=conversation_id, statuses=[STATUS_PENDING], limit=None,
+    ):
+        async with plan_lock(action["id"]):
+            dismissed += store.update_studio_action(
+                action["id"], status=STATUS_DISMISSED, expected_statuses=[STATUS_PENDING],
+            )
+    return dismissed
+
+
+def conversation_has_running_plan(conversation_id: str, user: UserRecord) -> bool:
+    return bool(get_state_store().list_studio_actions(
+        user_id=user.id, kind=KIND_PLAN, conversation_id=conversation_id, statuses=[STATUS_RUNNING], limit=1,
+    ))
+
+
 async def set_autopilot(action_id: str, user: UserRecord, enabled: bool) -> Dict[str, Any]:
     """The user's switch for automatic follow-up on a plan."""
     action = get_owned_action(action_id, user)

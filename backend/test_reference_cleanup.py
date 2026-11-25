@@ -173,20 +173,107 @@ class ReferenceCleanupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(remaining, {response.id})
         self.assertEqual(len(main.uploaded_references), 1)
 
-    async def test_upload_guides_user_to_delete_history_when_cap_exhausted(self):
+    def add_plan(self, action_id, status, shots):
+        self.store.create_studio_action(
+            action_id=action_id, user_id=self.user.id, conversation_id="conv-plan",
+            kind="generation_plan", status=status, payload={"shots": shots},
+        )
+
+    async def test_materials_used_by_tasks_or_unfinished_plans_do_not_count(self):
         self.add_reference("ref-used-a", age_seconds=TEN_DAYS)
         self.add_reference("ref-used-b", age_seconds=TEN_DAYS)
+        self.add_reference("ref-planned", age_seconds=0)
         self.add_run_referencing("run-keeps-refs", ["ref-used-a", "ref-used-b"])
+        self.add_plan("act-waiting", "pending", [{"request": {"imageIds": ["ref-planned"]}}])
+
+        with patch.object(agent_routes, "MAX_UPLOADS_PER_USER", 1):
+            response = await self.upload_png()
+
+        self.assertEqual(
+            {record["id"] for record in self.store.list_uploaded_references()},
+            {"ref-used-a", "ref-used-b", "ref-planned", response.id},
+        )
+
+    async def test_unused_drafts_fill_the_count_cap(self):
+        self.add_reference("ref-draft-a", age_seconds=0)
+        self.add_reference("ref-draft-b", age_seconds=0)
+        # A plan that ended no longer keeps its uploads in use.
+        self.add_plan("act-ended", "dismissed", [{"request": {"imageIds": ["ref-draft-b"]}}])
 
         with patch.object(agent_routes, "MAX_UPLOADS_PER_USER", 2):
             with self.assertRaises(HTTPException) as caught:
                 await self.upload_png()
 
         self.assertEqual(caught.exception.status_code, 429)
-        self.assertIn("已达账号上限", str(caught.exception.detail))
-        self.assertIn("手动删除不再需要的历史记录", str(caught.exception.detail))
-        # Both referenced materials survive the auto-cleanup attempt.
+        detail = str(caught.exception.detail)
+        self.assertIn("还没用到任务里的参考素材已达上限（最多 2 个）", detail)
+        self.assertIn("已用在任务里的素材不占这个名额", detail)
+        self.assertIn("24 小时", detail)
+        # Fresh drafts survive the auto-cleanup attempt.
         self.assertEqual(len(self.store.list_uploaded_references()), 2)
+
+    async def test_same_file_reuses_the_earlier_upload(self):
+        first = await self.upload_png("first.png")
+        with self.store.transaction() as connection:
+            connection.execute(
+                "UPDATE uploaded_references SET created_at = ? WHERE id = ?", (time.time() - TEN_DAYS, first.id),
+            )
+
+        with patch.object(agent_routes, "MAX_UPLOADS_PER_USER", 1):
+            second = await self.upload_png("again.png")
+
+        self.assertEqual(second.id, first.id)
+        records = self.store.list_uploaded_references()
+        self.assertEqual([record["id"] for record in records], [first.id])
+        # Reusing refreshes the upload time, so the sweep treats it as a fresh draft.
+        self.assertGreater(records[0]["createdAt"], time.time() - 60)
+        self.assertEqual(agent_service.cleanup_orphaned_references(), 0)
+        self.assertEqual(len(list((app_config.UPLOADS_DIR / self.user.id).iterdir())), 1)
+
+        different = await self.upload_png_bytes(PNG_BYTES + b"-other")
+        self.assertNotEqual(different.id, first.id)
+
+    async def upload_png_bytes(self, data):
+        return await upload_agent_reference(
+            image=UploadFile(filename="other.png", file=io.BytesIO(data)), current_user=self.user,
+        )
+
+    def test_generated_references_skip_the_grace_only_on_request(self):
+        self.add_reference("ref-generated-old-plan")
+        self.add_reference("ref-generated-live-plan")
+        self.add_reference("ref-fresh-draft")
+        with self.store.transaction() as connection:
+            connection.execute(
+                "UPDATE uploaded_references SET upload_scope = 'studio-generated' WHERE id LIKE 'ref-generated-%'"
+            )
+        self.add_plan("act-replaced", "superseded", [{"generatedReferenceId": "ref-generated-old-plan"}])
+        self.add_plan("act-live", "partial", [{"generatedReferenceId": "ref-generated-live-plan"}])
+
+        self.assertEqual(agent_service.cleanup_orphaned_references(user_id=self.user.id), 0)
+        removed = agent_service.cleanup_orphaned_references(user_id=self.user.id, generated_without_grace=True)
+
+        self.assertEqual(removed, 1)
+        self.assertEqual(
+            {record["id"] for record in self.store.list_uploaded_references()},
+            {"ref-generated-live-plan", "ref-fresh-draft"},
+        )
+
+    def test_generated_references_are_not_capped_by_count(self):
+        for index in range(3):
+            self.add_reference(f"ref-draft-{index}")
+        staged = self.data_dir / "staged.png"
+        staged.write_bytes(PNG_BYTES)
+        payload = {
+            "id": "ref-generated", "userId": self.user.id, "name": "设定图.png",
+            "path": str(app_config.UPLOADS_DIR / self.user.id / "ref-generated.png"),
+            "mediaType": "image", "sizeBytes": len(PNG_BYTES), "contentSha256": "generated",
+            "uploadKey": "ref-generated", "uploadScope": "studio-generated",
+        }
+
+        record = self.store.accept_uploaded_reference(payload, staged_path=staged, count_limit=None, total_limit=10_000)
+
+        self.assertEqual(record["id"], "ref-generated")
+        self.assertEqual(len(self.store.list_uploaded_references()), 4)
 
     async def test_run_deletion_immediately_frees_orphaned_materials(self):
         material_path = self.add_reference("ref-only-used-by-run", age_seconds=TEN_DAYS)
