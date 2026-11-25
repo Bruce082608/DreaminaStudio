@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Ban,
   Check,
   ChevronDown,
+  ChevronRight,
   CirclePause,
   Clapperboard,
+  Copy,
   ExternalLink,
   Maximize2,
   Minimize2,
@@ -101,7 +104,7 @@ function ShotHistory({ history }) {
   );
 }
 
-function shotMeta(shot) {
+function shotSpecs(shot) {
   return [
     shot.taskLabel,
     shot.model && modelDisplayName(shot.taskType || (shot.mediaType === 'image' ? 'text2image' : 'text2video'), shot.model),
@@ -109,7 +112,52 @@ function shotMeta(shot) {
     shot.mediaType === 'image' && shot.generateNum > 1 ? `${shot.generateNum} 张` : '',
     shot.ratio,
     shot.resolution,
-  ].filter(Boolean).join(' · ');
+  ].filter(Boolean);
+}
+
+function shotMeta(shot) {
+  return shotSpecs(shot).join(' · ');
+}
+
+// Tags in the details: the output size (画幅 · 分辨率) reads as one value.
+function detailSpecs(shot) {
+  const output = [shot.ratio, shot.resolution].filter(Boolean).join(' · ');
+  return [...shotSpecs(shot).filter((item) => item !== shot.ratio && item !== shot.resolution), output].filter(Boolean);
+}
+
+// The full prompt in a reading box: card-sized type, eight lines until 展开全文,
+// and a copy button so it can be reused elsewhere.
+function ShotPrompt({ prompt }) {
+  const [full, setFull] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const text = prompt || '';
+  const long = text.length > 160 || text.split('\n').length > 6;
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Without clipboard access the text can still be selected by hand.
+    }
+  }
+  return (
+    <section className="agent-shot-prompt" aria-label="完整提示词">
+      <header>
+        <span>完整提示词</span>
+        <button type="button" onClick={copy}>
+          {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+          {copied ? '已复制' : '复制'}
+        </button>
+      </header>
+      <p className={`agent-full-prompt ${long && !full ? 'is-clamped' : ''}`}>{text}</p>
+      {long ? (
+        <button type="button" className="agent-prompt-toggle" aria-expanded={full} onClick={() => setFull((value) => !value)}>
+          {full ? '收起' : '展开全文'}<ChevronDown size={13} aria-hidden="true" />
+        </button>
+      ) : null}
+    </section>
+  );
 }
 
 function PlanParameters({ view, videoShots }) {
@@ -286,15 +334,23 @@ function PlanShot({
       ) : null}
       {editing ? <ShotEditor shot={shot} busy={busy} onClose={() => setEditing(false)} onSave={onEdit} /> : null}
       <details className="agent-shot-details">
-        <summary>镜头详情</summary>
-        <small>{shotMeta(shot)}</small>
-        {shot.cut ? <p className="agent-shot-note"><strong>镜头衔接</strong> {shot.cut}</p> : null}
-        <p className="agent-full-prompt">{shot.prompt}</p>
-        <ShotHistory history={shot.history} />
-        {shot.mediaType === 'video' && (editable || shot.takes?.length) ? (
-          <ShotTakes shot={shot} token={token} busy={busy} editable={editable}
-            onQuote={onQuoteTake} onGenerate={onGenerateTake} onSelect={onSelectTake} />
-        ) : null}
+        <summary>
+          <ChevronRight size={14} aria-hidden="true" />
+          <span className="agent-details-closed">镜头详情</span>
+          <span className="agent-details-open">收起详情</span>
+        </summary>
+        <div className="agent-shot-detail-body">
+          <ul className="agent-shot-specs" aria-label="生成参数">
+            {detailSpecs(shot).map((item, index) => <li key={index + item}>{item}</li>)}
+          </ul>
+          {shot.cut ? <p className="agent-shot-cut"><span>镜头衔接</span>{shot.cut}</p> : null}
+          <ShotPrompt key={shot.prompt} prompt={shot.prompt} />
+          <ShotHistory history={shot.history} />
+          {shot.mediaType === 'video' && (editable || shot.takes?.length) ? (
+            <ShotTakes shot={shot} token={token} busy={busy} editable={editable}
+              onQuote={onQuoteTake} onGenerate={onGenerateTake} onSelect={onSelectTake} />
+          ) : null}
+        </div>
       </details>
       <div className="agent-plan-shot-foot">
         <span className={`agent-plan-shot-status ${runState}`}>
@@ -572,6 +628,8 @@ export default function StudioAgentActionCard({
   sidePane = false,
   reviewing = false,
   onReview,
+  announce = false,
+  reviewHost = null,
 }) {
   const panelBodyId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -628,6 +686,25 @@ export default function StudioAgentActionCard({
     const timer = window.setInterval(refresh, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [polling, refresh]);
+
+  // A pinned plan that the AI 导演 revises (its shots, wording or status, not a
+  // shot's progress) or that has just replaced the previous one flashes and is
+  // marked 已更新 until it is opened. The first load is the baseline.
+  const planSignature = view.kind === 'generation_plan' && view.shots ? JSON.stringify([
+    view.status, view.phase, view.title, view.summary,
+    shots.map((shot) => [shot.title, shot.prompt, shot.duration, shot.model, shot.ratio, shot.mediaType]),
+  ]) : null;
+  const [planWatch, setPlanWatch] = useState(() => ({ last: planSignature, unseen: announce, flashes: announce ? 1 : 0 }));
+  if (planSignature && planSignature !== planWatch.last) {
+    setPlanWatch((watch) => (watch.last === null
+      ? { ...watch, last: planSignature }
+      : { last: planSignature, unseen: true, flashes: watch.flashes + 1 }));
+  }
+  const looking = reviewing || sidePane || expanded;
+  if (looking && planWatch.unseen) setPlanWatch((watch) => ({ ...watch, unseen: false }));
+  const planUpdated = planWatch.unseen && !looking;
+  const planFlash = planWatch.flashes > 0 && !looking
+    ? <span className="agent-plan-flash" key={planWatch.flashes} aria-hidden="true" /> : null;
 
   async function decide(verb, body) {
     setBusy(true);
@@ -695,22 +772,36 @@ export default function StudioAgentActionCard({
       : <p className="agent-pinned-loading" role="status">正在加载方案…</p>);
 
     if (floating) {
-      return (
-        <section className={'agent-floating-plan' + (reviewing ? ' is-reviewing' : '')} aria-label="最新方案">
-          <button type="button" className="agent-floating-toggle" aria-expanded={reviewing} aria-controls={panelBodyId}
-            title={reviewing ? '收起方案' : '展开方案'}
-            onClick={() => { if (!reviewing && loadError) refresh(); onReview(); }}>
-            {reviewing ? <><Minimize2 size={15} />收起方案</> : <>
-              <span className="agent-floating-icon"><Clapperboard size={17} /></span>
-              <span className="agent-pinned-title"><small>最新方案 · {status.label}</small><strong>{view.title || '制作方案'}</strong></span>
-              <Maximize2 size={14} aria-hidden="true" />
-            </>}
-          </button>
-          <div className="agent-plan-sheet" id={panelBodyId} inert={!reviewing}>
+      // Opened, the plan sits in the creation column above the title and
+      // composer (reviewHost, at the top of WorkspacePage's main column), so
+      // the page under it still scrolls; it stays mounted while folded to keep
+      // unsaved shot edits.
+      const sheet = (
+        <section className="agent-plan-portal" hidden={!reviewing} aria-label="方案详情">
+          <div className="agent-plan-sheet" id={panelBodyId}>
             <h2 className="agent-pinned-heading"><Clapperboard size={16} />最新方案</h2>
             <div className="agent-pinned-body">{body}</div>
           </div>
         </section>
+      );
+      return (
+        <>
+          <section className={'agent-floating-plan' + (reviewing ? ' is-reviewing' : '')} aria-label="最新方案">
+            <button type="button" className={'agent-floating-toggle' + (planUpdated ? ' has-update' : '')}
+              aria-expanded={reviewing} aria-controls={panelBodyId}
+              title={reviewing ? '收起方案' : planUpdated ? '方案已更新，点击查看' : '展开方案'}
+              onClick={() => { if (!reviewing && loadError) refresh(); onReview(); }}>
+              {reviewing ? <><Minimize2 size={15} />收起方案</> : <>
+                <span className="agent-floating-icon"><Clapperboard size={17} /></span>
+                <span className="agent-pinned-title"><small>最新方案 · {planUpdated ? '已更新' : status.label}</small><strong>{view.title || '制作方案'}</strong></span>
+                <Maximize2 size={14} aria-hidden="true" />
+              </>}
+              {planFlash}
+            </button>
+            <span className="sr-only" aria-live="polite">{planUpdated ? '方案已更新' : ''}</span>
+          </section>
+          {reviewHost ? createPortal(sheet, reviewHost) : null}
+        </>
       );
     }
     return (
@@ -719,7 +810,7 @@ export default function StudioAgentActionCard({
         {sidePane || reviewing ? (
           <h2 className="agent-pinned-heading"><Pin size={14} aria-hidden="true" />最新方案</h2>
         ) : (
-          <button type="button" className="agent-pinned-toggle" aria-expanded={expanded} aria-controls={panelBodyId}
+          <button type="button" className={'agent-pinned-toggle' + (planUpdated ? ' has-update' : '')} aria-expanded={expanded} aria-controls={panelBodyId}
             onClick={() => {
               if (!expanded && loadError) refresh();
               setExpanded(!expanded);
@@ -729,8 +820,9 @@ export default function StudioAgentActionCard({
               <small>最新方案</small>
               <strong>{view.title || '制作方案'}</strong>
             </span>
-            <span className="agent-pinned-status">{status.label}</span>
+            <span className="agent-pinned-status">{planUpdated ? '已更新' : status.label}</span>
             <ChevronDown className="agent-pinned-chevron" size={15} aria-hidden="true" />
+            {planFlash}
           </button>
         )}
         {onReview && <button type="button" className="agent-review-toggle" aria-pressed={reviewing}

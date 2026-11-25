@@ -1,5 +1,6 @@
 import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
+import { runViewTransition } from '../utils/motion';
 import { useChat } from '@ai-sdk/react';
 import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
@@ -679,6 +680,8 @@ function ChatPane({
   initialMessages,
   initialLatestPlan,
   planHost,
+  planVisible = true,
+  reviewHost = null,
   splitPlan,
   initialUpdatedAt,
   initialReasoningEffort,
@@ -1156,11 +1159,31 @@ function ChatPane({
     onOpenRun(runId);
   }, [onOpenRun]);
 
+  // A plan that replaces the pinned one while the chat is open is announced
+  // (it flashes and reads 已更新); the plan a conversation opens with is not.
+  const pinnedId = pinnedPlan?.actionId ?? null;
+  const [planArrival, setPlanArrival] = useState({ seen: pinnedId, arrived: null });
+  if (pinnedId !== planArrival.seen) {
+    setPlanArrival({ seen: pinnedId, arrived: planArrival.seen && pinnedId ? pinnedId : planArrival.arrived });
+  }
+
+  // Opening the plan unfolds it in the creation column above the title and
+  // composer; the column glides down and keeps scrolling (motion.css, unfold).
+  function toggleReview(actionId) {
+    const opening = reviewId !== actionId;
+    runViewTransition(() => {
+      flushSync(() => setReviewId((current) => (current === actionId ? null : actionId)));
+      if (opening && floatingPlan) window.scrollTo({ top: 0, left: 0 });
+    }, { kind: 'unfold' });
+  }
+
   const pinnedCard = pinnedPlan && (
     <StudioAgentActionCard key={pinnedPlan.actionId} initial={pinnedPlan} pinned
       floating={floatingPlan} sidePane={!floatingPlan && splitPlan}
-      reviewing={desktopReview && reviewId === pinnedPlan.actionId}
-      onReview={desktopReview ? () => setReviewId(current => current === pinnedPlan.actionId ? null : pinnedPlan.actionId) : undefined}
+      reviewing={desktopReview && planVisible && reviewId === pinnedPlan.actionId}
+      onReview={desktopReview ? () => toggleReview(pinnedPlan.actionId) : undefined}
+      announce={planArrival.arrived === pinnedPlan.actionId}
+      reviewHost={reviewHost}
       {...actionCards} onOpenRun={openResult} />
   );
 
@@ -1432,6 +1455,7 @@ export default function StudioAgentSidebar({
   onPendingAssetsTaken,
   pendingInspiration,
   onPendingInspirationTaken,
+  reviewHost = null,
 }) {
   const storageKey = auth?.user?.id ? CONVERSATION_STORAGE_KEY + ':' + auth.user.id : CONVERSATION_STORAGE_KEY;
   const tokenRef = useRef(auth?.token);
@@ -1655,6 +1679,8 @@ export default function StudioAgentSidebar({
             initialMessages={conversation.messages}
             initialLatestPlan={conversation.latestPlan}
             planHost={planHost}
+            planVisible={open && view === 'chat'}
+            reviewHost={reviewHost}
             splitPlan={panelWidth.splitPlan}
             initialUpdatedAt={conversation.updatedAt}
             initialReasoningEffort={conversation.reasoningEffort}

@@ -133,11 +133,11 @@
 }
 
 /* The header and the phone tab bar stay put while the page under them changes. */
-:root:is([data-transition='route'], [data-transition='tab'], [data-transition='inspiration']) .app-header {
+:root:is([data-transition='route'], [data-transition='tab'], [data-transition='unfold']) .app-header {
   view-transition-name: studio-header;
 }
 
-:root:is([data-transition='route'], [data-transition='tab'], [data-transition='inspiration']) .mobile-tabbar {
+:root:is([data-transition='route'], [data-transition='tab'], [data-transition='unfold']) .mobile-tabbar {
   view-transition-name: studio-tabbar;
 }
 
@@ -177,21 +177,26 @@
   animation: studio-fade-in var(--studio-slow) var(--studio-ease-out) both;
 }
 
-/* 找灵感 unfolds from the top of the creation column while the title, composer
-   and current result glide down to make room; closing folds it back up. */
-:root[data-transition='inspiration'] .inspiration-inline:not([hidden]) {
+/* 找灵感 and the AI 导演's opened plan unfold from the top of the creation
+   column while the title, composer, result and history glide down to make
+   room; closing folds them back up (kind 'unfold'). */
+:root[data-transition='unfold'] .inspiration-inline:not([hidden]) {
   view-transition-name: studio-inspiration;
 }
 
-:root[data-transition='inspiration'] .single-clip-stage {
+:root[data-transition='unfold'] .agent-plan-portal:not([hidden]) {
+  view-transition-name: studio-plan-sheet;
+}
+
+:root[data-transition='unfold'] .single-clip-stage {
   view-transition-name: studio-stage;
 }
 
-:root[data-transition='inspiration'] .single-result-panel {
+:root[data-transition='unfold'] .single-result-panel {
   view-transition-name: studio-results;
 }
 
-:root[data-transition='inspiration'] .single-history-panel {
+:root[data-transition='unfold'] .single-history-panel {
   view-transition-name: studio-history;
 }
 
@@ -202,19 +207,29 @@
   animation-timing-function: var(--studio-ease);
 }
 
-::view-transition-new(studio-inspiration) {
+/* Only while appearing or leaving: when one of them merely moves because the
+   other opened above it, it glides like the rest. */
+::view-transition-new(studio-inspiration):only-child,
+::view-transition-new(studio-plan-sheet):only-child {
   animation: studio-unfold 460ms var(--studio-ease) both;
 }
 
-::view-transition-old(studio-inspiration) {
+::view-transition-old(studio-inspiration):only-child,
+::view-transition-old(studio-plan-sheet):only-child {
   animation: studio-fold 300ms var(--studio-ease-in) both;
 }
 
-:root[data-transition='inspiration']::view-transition-old(root) {
+::view-transition-group(studio-inspiration),
+::view-transition-group(studio-plan-sheet) {
+  animation-duration: 460ms;
+  animation-timing-function: var(--studio-ease);
+}
+
+:root[data-transition='unfold']::view-transition-old(root) {
   animation: studio-fade-out var(--studio-base) var(--studio-ease-out) both;
 }
 
-:root[data-transition='inspiration']::view-transition-new(root) {
+:root[data-transition='unfold']::view-transition-new(root) {
   animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
 }
 

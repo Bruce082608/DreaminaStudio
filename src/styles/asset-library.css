@@ -13,17 +13,22 @@
    studio-agent.css. Wide or mouse-driven desktop layouts dock the sidebars.
    In the docked grid, --asset-col / --agent-col animate
    between 0 and the panel width, and each panel keeps its full width and
-   slides with its column, so its contents never squash mid-animation. */
+   slides with its column, so its contents never squash mid-animation.
+
+   They do not inherit: an inherited value changing every frame would make
+   the browser restyle every element in the workspace for the whole slide.
+   Only .workspace-body reads them; anything else that has to follow a column
+   uses --asset-width / --agent-width with its own transition. */
 
 @property --asset-col {
   syntax: "<length>";
-  inherits: true;
+  inherits: false;
   initial-value: 0px;
 }
 
 @property --agent-col {
   syntax: "<length>";
-  inherits: true;
+  inherits: false;
   initial-value: 0px;
 }
 
@@ -123,8 +128,10 @@
   .workspace-shell .workspace-body .asset-library-panel {
     grid-column: 1;
     width: var(--asset-width);
-    /* Right edge rides on the column edge, so the panel slides in from the left. */
-    transform: translateX(calc(var(--asset-col) - var(--asset-width)));
+    /* Slides in from the left in step with its column (same duration and curve),
+       so its right edge stays on the column edge. */
+    transform: translateX(calc(-1 * var(--asset-width)));
+    transition: transform var(--sidebar-duration) var(--sidebar-ease), visibility 0s linear var(--sidebar-duration);
   }
 
   .workspace-shell .workspace-body .studio-agent-panel {
@@ -138,6 +145,11 @@
   .workspace-shell .workspace-body .studio-agent-panel.open {
     visibility: visible;
     transition: none;
+  }
+
+  .workspace-shell .workspace-body .asset-library-panel.open {
+    transform: none;
+    transition: transform var(--sidebar-duration) var(--sidebar-ease);
   }
 
   .workspace-shell .workspace-body .asset-library-backdrop,

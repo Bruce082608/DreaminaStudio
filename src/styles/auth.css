@@ -45,7 +45,7 @@
 .auth-preview-rotation { flex: none; margin-left: auto; background: #fafaf9; color: #4c4853; }
 .auth-preview-rotation:hover { background: #f2edfc; color: #7046b4; }
 
-:root[data-motion='full'] .auth-preview-composer { transform-origin: left center; animation: auth-preview-turn .42s cubic-bezier(.2, .72, .25, 1) both; }
+:root[data-motion='full'] .auth-preview-composer { transform-origin: left center; animation: auth-preview-turn .42s cubic-bezier(.2, .72, .25, 1) backwards; }
 :root[data-motion='full'] .auth-preview-caret:not(.is-typing) { animation: auth-preview-blink .85s step-end 3 forwards; }
 
 @keyframes auth-preview-turn {

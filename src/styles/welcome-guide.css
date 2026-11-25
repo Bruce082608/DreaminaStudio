@@ -154,7 +154,7 @@
 
 .welcome-guide-step {
   margin-top: 0.7rem;
-  animation: welcome-guide-step-in var(--studio-base) ease both;
+  animation: welcome-guide-step-in var(--studio-base) ease backwards;
 }
 
 @keyframes welcome-guide-step-in {

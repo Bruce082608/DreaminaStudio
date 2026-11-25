@@ -2,7 +2,7 @@
 .site-notification-banner-shell {
   display: grid;
   grid-template-rows: 1fr;
-  animation: studio-fold-open var(--studio-slow) var(--studio-ease) both;
+  animation: studio-fold-open var(--studio-slow) var(--studio-ease) backwards;
 }
 
 .site-notification-banner-shell[data-state='closing'] {

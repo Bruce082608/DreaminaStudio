@@ -217,7 +217,7 @@
 
 .workspace-shell .history-folder-browser,
 .workspace-shell .history-folder-view {
-  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) backwards;
 }
 
 .workspace-shell .history-folder-view {
@@ -528,7 +528,7 @@
 }
 
 .workspace-shell .history-cover.is-focusing {
-  animation: studio-focus-in var(--studio-slow) var(--studio-ease-focus) both;
+  animation: studio-focus-in var(--studio-slow) var(--studio-ease-focus) backwards;
 }
 
 .workspace-shell .history-folder-blank {

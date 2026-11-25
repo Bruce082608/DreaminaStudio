@@ -192,17 +192,17 @@ test('inspiration unfolds inline above the title and composer and folds back on 
   const box = (await panel.boundingBox())!;
   expect(box.y + box.height).toBeLessThanOrEqual((await title.boundingBox())!.y);
   expect((await page.locator('.single-composer').boundingBox())!.y).toBeGreaterThan(box.y + box.height);
-  // Its panes scroll on their own, inside the panel.
-  const content = panel.getByRole('region', { name: '参考素材' });
-  const bounds = (await content.boundingBox())!;
-  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-  await page.mouse.wheel(0, 600);
-  await expect.poll(() => content.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  // It has no scroll areas of its own: the wheel over it scrolls the page down to the composer.
+  await page.mouse.move(box.x + box.width / 2, Math.min(box.y + box.height / 2, 600));
+  await page.mouse.wheel(0, 900);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await expect(page.locator('.single-composer')).toBeInViewport();
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await expect(toggle).toBeFocused();
-  await expect.poll(async () => Math.round((await title.boundingBox())!.y)).toBe(Math.round(titleTop));
+  // Back in its place on the page (the page itself may still be scrolled).
+  await expect.poll(async () => Math.round((await title.boundingBox())!.y + await page.evaluate(() => window.scrollY))).toBe(Math.round(titleTop));
   // Reopening keeps what was typed.
   await toggle.click();
   await panel.getByLabel('本次创作的角色').fill('菲欧妮');
@@ -2350,23 +2350,23 @@ test('the latest director plan stays pinned across message pages and a new plan 
   const pinned = page.getByRole('region', { name: '最新方案' });
   const toggle = pinned.getByRole('button', { name: /^最新方案/ });
   await expect(toggle).toHaveText(/当前咖啡方案/);
-  await expect(pinned.getByText('镜头一', { exact: true })).toBeHidden();
+  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeHidden();
   await toggle.click();
-  await expect(pinned.getByText('镜头一', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: '查看更早消息' }).click();
   await expect(page.locator('.agent-message-list').getByText('旧版咖啡方案')).toBeVisible();
   await expect(page.locator('.agent-message-list').getByText('当前咖啡方案')).toHaveCount(0);
-  await expect(pinned.getByText('镜头一', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeVisible();
   await pinned.getByRole('button', { name: '收起方案' }).click();
-  await expect(pinned.getByText('镜头一', { exact: true })).toBeHidden();
+  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeHidden();
 
   await page.getByRole('button', { name: '返回最新消息' }).click();
   await toggle.click();
   await page.getByRole('textbox', { name: '给 AI 导演发消息' }).fill('再来一个新版');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(toggle).toHaveText(/新版咖啡方案/);
-  await expect(pinned.getByText('镜头一', { exact: true })).toBeHidden();
+  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeHidden();
   await expect(page.locator('.agent-message-list').getByText('新版咖啡方案')).toHaveCount(0);
 });
 
@@ -2387,15 +2387,17 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   await page.goto('/#/create');
   const pinned = page.getByRole('region', { name: '最新方案' });
   const toggle = pinned.getByRole('button', { name: /^最新方案/ });
+  const opened = page.getByRole('region', { name: '方案详情' });
   const splitter = page.getByRole('separator', { name: '拖动调整 AI 导演宽度' });
   const chat = page.locator('.agent-message-list');
-  const planScroll = pinned.locator('.agent-pinned-body');
   const draft = page.getByRole('textbox', { name: '给 AI 导演发消息' });
   const assets = page.getByRole('complementary', { name: '资产库' });
   const workspace = page.locator('.workspace-main-area');
+  const greeting = page.getByRole('heading', { name: '你好，想创作什么？' });
   await page.getByRole('button', { name: '打开资产库' }).click();
   await expect(assets).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(opened).toHaveCount(0);
   await expect(workspace).toBeVisible();
   await draft.fill('请保留这段未发送的修改意见');
   const floating = (await toggle.boundingBox())!;
@@ -2404,24 +2406,27 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   await toggle.press('Enter');
   const collapse = pinned.getByRole('button', { name: '收起方案' });
   await expect(collapse).toBeFocused();
-  await expect(workspace).toBeHidden();
+  // The plan opens in the creation column above the title and composer, which stay on the page.
+  await expect(opened).toBeVisible();
+  await expect(workspace).toBeVisible();
   await expect(assets).toBeVisible();
   await expect(chat).toBeVisible();
-  await expect(pinned.getByRole('button', { name: '确认并生成（80 积分）' })).toBeInViewport();
-  await expect(pinned.getByRole('region', { name: '本方案生成参数' })).toContainText('5 秒');
-  const sheet = (await planScroll.boundingBox())!;
+  await expect(opened.getByRole('button', { name: '确认并生成（80 积分）' })).toBeInViewport();
+  await expect(opened.getByRole('region', { name: '本方案生成参数' })).toContainText('5 秒');
+  const sheet = (await opened.boundingBox())!;
   expect(sheet.x + sheet.width).toBeLessThanOrEqual(sidebar.x + 1);
-  await planScroll.evaluate(element => { element.scrollTop = 200; });
-  const planTop = await planScroll.evaluate(element => element.scrollTop);
-  expect(planTop).toBeGreaterThan(0);
-  await chat.evaluate(element => { element.scrollTop = 0; });
-  expect(await planScroll.evaluate(element => element.scrollTop)).toBe(planTop);
-  await pinned.locator('.agent-plan-shot').first().getByRole('button', { name: '编辑', exact: true }).click();
-  const draftTitle = pinned.getByRole('textbox', { name: '镜头标题' });
+  expect(sheet.y + sheet.height).toBeLessThanOrEqual((await greeting.boundingBox())!.y);
+  // The wheel over the plan scrolls the page on towards the composer.
+  await page.mouse.move(sheet.x + sheet.width / 2, 500);
+  await page.mouse.wheel(0, 800);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await opened.locator('.agent-plan-shot').first().getByRole('button', { name: '编辑', exact: true }).click();
+  const draftTitle = opened.getByRole('textbox', { name: '镜头标题' });
   await draftTitle.fill('未保存的分镜标题');
   await collapse.press('Space');
   await expect(toggle).toBeFocused();
-  await expect(planScroll).toBeHidden();
+  await expect(opened).toHaveCount(0);
   await expect(workspace).toBeVisible();
   await expect(assets).toBeVisible();
   await expect(draft).toHaveValue('请保留这段未发送的修改意见');
@@ -2433,6 +2438,101 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('.agent-floating-plan')).toHaveCount(0);
   await expect(page.locator('.agent-chat .agent-pinned-toggle')).toBeVisible();
+});
+
+test('a revised plan makes the floating card flash and read 已更新 until it is opened', async ({ page }) => {
+  await app(page, { chat: true });
+  let revised = false;
+  const base = { kind: 'generation_plan', actionId: 'live-plan', title: '雨夜咖啡馆', status: 'running', updatedAt: 1,
+    remainingCredits: 0, shots: [{ index: 0, title: '镜头一', mediaType: 'video', duration: 5, credits: 10, prompt: '雨夜窗边的咖啡杯。', state: 'generating' }] };
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: { ...base, shots: undefined }, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/live-plan', (route) => route.fulfill({ json: revised
+    ? { ...base, updatedAt: 3, shots: [...base.shots, { index: 1, title: '镜头二', mediaType: 'video', duration: 5, credits: 10, prompt: '咖啡杯里的倒影。', state: 'waiting' }] }
+    : { ...base, updatedAt: 2, shots: [{ ...base.shots[0], attempt: 2 }] } }));
+
+  await page.goto('/#/create');
+  const pinned = page.getByRole('region', { name: '最新方案' });
+  const toggle = pinned.getByRole('button', { name: /^最新方案/ });
+  await expect(toggle).toContainText('雨夜咖啡馆');
+  // Loading the plan and a shot's progress are not updates.
+  await expect(toggle).not.toHaveClass(/has-update/);
+  revised = true;
+  await expect(toggle).toHaveClass(/has-update/, { timeout: 10000 });
+  await expect(toggle).toContainText('已更新');
+  await expect(toggle.locator('.agent-plan-flash')).toHaveCount(1);
+  await toggle.click();
+  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头二', { exact: true })).toBeVisible();
+  await pinned.getByRole('button', { name: '收起方案' }).click();
+  await expect(toggle).not.toHaveClass(/has-update/);
+  await expect(toggle).not.toContainText('已更新');
+});
+
+test('the image preview zooms with the wheel around the pointer and pans while zoomed', async ({ page }) => {
+  await app(page);
+  const images = ['/api/outputs/zoom-1.png'];
+  const run = {
+    id: 'zoom-run', idea: '缩放预览', creationMode: 'single', taskType: 'text2image', mediaType: 'image', status: 'completed',
+    ratio: '1:1', generateNum: 1, createdAt: Date.now() / 1000, scenes: [{ status: 'completed', mediaUrls: images }],
+  };
+  const folder = {
+    kind: 'folder', id: 'folder:unfiled', title: '未归档', system: true, time: run.createdAt,
+    shotCount: 1, counts: { completed: 1, active: 0, failed: 0 }, downloadCount: 1, covers: [run], runs: [run], plans: [],
+  };
+  const picture = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 600;
+    canvas.height = 600;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = '#4f56d3';
+    context.fillRect(0, 0, 600, 600);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  await page.route('**/api/agent/history?*', (route) => route.fulfill({ json: {
+    items: [folder], nextCursor: null, total: 1, counts: { all: 1, single: 1, director: 0, failed: 0 },
+  } }));
+  await page.route('**/api/agent/history/group?*', (route) => route.fulfill({ json: { ...folder, total: 1 } }));
+  await page.route('**/api/agent/runs/zoom-run', (route) => route.fulfill({ json: run }));
+  await page.route('**/api/outputs/zoom-*.png', (route) => route.fulfill({ contentType: 'image/png', body: Buffer.from(picture, 'base64') }));
+
+  await page.goto('/#/create');
+  await page.getByRole('button', { name: /打开「未归档」/ }).click();
+  await page.getByRole('button', { name: '查看缩放预览' }).click();
+  await page.locator('.single-image-result').getByRole('img', { name: '生成结果 1' }).click();
+  const dialog = page.getByRole('dialog', { name: '生成结果 1' });
+  const image = dialog.getByRole('img', { name: '生成结果 1' });
+  await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  const reset = dialog.getByRole('button', { name: /^适应窗口/ });
+  await expect(reset).toHaveText('100%');
+  const before = (await image.boundingBox())!;
+  const point = { x: before.x + before.width * 0.25, y: before.y + before.height * 0.25 };
+  const pageScroll = await page.evaluate(() => window.scrollY);
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.wheel(0, -400);
+  await expect(reset).not.toHaveText('100%');
+  const zoomed = (await image.boundingBox())!;
+  expect(zoomed.width).toBeGreaterThan(before.width * 1.5);
+  // The point under the pointer stays under it.
+  expect(Math.abs((point.x - zoomed.x) / zoomed.width - 0.25)).toBeLessThan(0.02);
+  expect(Math.abs((point.y - zoomed.y) / zoomed.height - 0.25)).toBeLessThan(0.02);
+  // The page behind did not scroll.
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+  await page.mouse.down();
+  await page.mouse.move(point.x + 60, point.y + 40, { steps: 4 });
+  await page.mouse.up();
+  const panned = (await image.boundingBox())!;
+  expect(panned.x).toBeGreaterThan(zoomed.x + 30);
+  await page.keyboard.press('0');
+  await expect(reset).toHaveText('100%');
+  await dialog.getByRole('button', { name: '放大' }).click();
+  await expect(reset).toHaveText('140%');
+  await image.dblclick();
+  await expect(reset).toHaveText('100%');
+  await image.dblclick();
+  await expect(reset).toHaveText('250%');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
 });
 
 // The rest of the suite runs with reduced motion (playwright.config.ts); these
@@ -2532,4 +2632,51 @@ test.describe('motion', () => {
     await page.getByRole('region', { name: '界面动效' }).getByRole('combobox', { name: '动态效果' }).selectOption('reduce');
     await expect.poll(state).toEqual({ motion: 'reduce', rise: '0px' });
   });
+});
+
+test('an opened shot shows its details compactly inside the review grid', async ({ page }) => {
+  await app(page, { chat: true });
+  const prompt = [
+    '虚拟现实写实风格，写实三维虚拟角色渲染，柔和暖光，浅景深。参考 @小挽昼 还原银发少女的面部、发型与服装，参考 @菲欧妮 还原金发少女的手与服装细节，参考 @沙发场景 还原房间与沙发。',
+    '房间是红色暗花壁纸配深色木护墙板，午后柔光从左侧窗户斜洒进来，背景是红色菱格绗缝天鹅绒沙发和一只橙黄色花纹方枕。',
+    '画面是大特写。银白色蓬松短卷发的少女侧脸占据画面左侧：金色的琥珀色大眼睛，睫毛纤长，皮肤白皙，鬓边垂着一缕卷发，头顶戴着白色蕾丝荷叶边女仆风头饰，两侧别着黑色三角猫耳状发夹和深蓝缎带蝴蝶结。',
+    '画面右侧伸进一只戴白色波点眼罩的金发少女的手：手指修长白皙，袖口是白色海军领短款外套的藏蓝滚边宽袖。',
+  ].join('\n\n');
+  const plan = { kind: 'generation_plan', actionId: 'detail-plan', title: '耳语与指尖', status: 'pending', updatedAt: 1,
+    remainingCredits: 270, shots: ['镜头一：凑近耳畔', '镜头二：指尖拨开鬓边发丝', '镜头三：颈后系紧丝带'].map((title, index) => ({
+      index, title, mediaType: 'video', taskType: 'omni_reference', taskLabel: '全能参考', model: 'seedance2.0fast_vip',
+      duration: 15, ratio: '16:9', resolution: '720p', credits: 90, prompt,
+      composition: '大特写，浅景深，焦点锁定在手指与银色发丝；手从画面右侧缘入画，镜头极缓推近。',
+      cut: index === 1 ? '指尖拨开耳侧，切到过肩视角。' : '',
+    })) };
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: { ...plan, shots: undefined }, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/detail-plan', (route) => route.fulfill({ json: plan }));
+
+  await page.goto('/#/create');
+  const pinned = page.getByRole('region', { name: '最新方案' });
+  await pinned.getByRole('button', { name: /^最新方案/ }).click();
+  const shots = page.getByRole('region', { name: '方案详情' }).locator('.agent-plan-shot');
+  await expect(shots).toHaveCount(3);
+  const second = shots.nth(1);
+  await second.getByText('镜头详情', { exact: true }).click();
+  await expect(second.getByText('收起详情', { exact: true })).toBeVisible();
+  await expect(second.getByRole('list', { name: '生成参数' }).getByRole('listitem')).toHaveText(
+    ['全能参考', 'Seedance 2.0 Fast VIP', '15 秒', '16:9 · 720p']);
+  await expect(second.getByText('指尖拨开耳侧，切到过肩视角。')).toBeVisible();
+
+  // The prompt reads at card size and stops at eight lines until it is expanded.
+  const box = second.getByRole('region', { name: '完整提示词' });
+  const text = box.locator('.agent-full-prompt');
+  const size = () => text.evaluate((node) => ({ font: getComputedStyle(node).fontSize, shown: node.clientHeight, full: node.scrollHeight }));
+  const clamped = await size();
+  expect(clamped.font).toBe('13px');
+  expect(clamped.shown).toBeLessThanOrEqual(Math.ceil(13 * 1.75 * 8) + 1);
+  expect(clamped.full).toBeGreaterThan(clamped.shown);
+  const more = box.getByRole('button', { name: '展开全文' });
+  await more.click();
+  await expect(box.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(async () => { const now = await size(); return now.shown >= now.full; }).toBe(true);
+  await expect(box.getByRole('button', { name: '复制' })).toBeVisible();
 });

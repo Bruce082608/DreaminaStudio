@@ -449,6 +449,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   const [agentConversationRequest, setAgentConversationRequest] = useState(null);
   const [inspirationOpen, setInspirationOpen] = useState(false);
   const [inspirationMounted, setInspirationMounted] = useState(false);
+  const [planReviewHost, setPlanReviewHost] = useState(null);
   const [agentInspiration, setAgentInspiration] = useState(null);
   const clearAgentInspiration = useCallback((brief) => setAgentInspiration((current) => current === brief ? null : current), []);
   const [assetLibraryRevision, setAssetLibraryRevision] = useState(0);
@@ -491,7 +492,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       if (next) window.scrollTo({ top: 0, left: 0 });
       else if (focusInside) document.querySelector('.header-toggle[aria-label="找灵感"]')?.focus({ preventScroll: true });
     };
-    const run = () => runViewTransition(apply, { kind: 'inspiration' });
+    const run = () => runViewTransition(apply, { kind: 'unfold' });
     if (!next) {
       run();
       return;
@@ -1863,6 +1864,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
               <InspirationPanel auth={auth} open={inspirationOpen} onClose={() => setInspiration(false)} onHandoff={sendInspirationToAgent} onLibraryChange={refreshAssetLibrary} />
             </Suspense>
           ) : null}
+          {/* The AI 导演's opened plan is placed here (StudioAgentActionCard). */}
+          <div className="agent-review-host" ref={setPlanReviewHost} />
           <section className={`single-clip-stage ${heroCompact ? 'is-compact' : ''}`}>
             <div className="single-clip-title">
               <h1>你好，想创作什么？</h1>
@@ -2521,6 +2524,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
             onPendingInspirationTaken={clearAgentInspiration}
             onOpenShot={openShotFromAgent}
             onCreditsChanged={() => refreshBilling().catch(() => {})}
+            reviewHost={planReviewHost}
           />
         </Suspense>
       ) : null}

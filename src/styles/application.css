@@ -1561,7 +1561,7 @@
   gap: 1.25rem;
   min-height: 100vh;
   padding: 0 1.25rem 2rem;
-  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) 300ms both;
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) 300ms backwards;
 }
 
 .page-loader-bar {

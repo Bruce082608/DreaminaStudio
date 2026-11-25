@@ -1,11 +1,12 @@
 /* 找灵感 lives inline at the top of the creation column (InspirationPanel).
+   It grows with its content and has no scroll areas of its own, so the wheel
+   always moves the page and the composer below stays a scroll away.
    It is a size container: two columns when there is room, one column with a
    页面 switch when the column is narrow (both sidebars docked, phones). */
 .inspiration-inline {
   container: inspiration / inline-size;
   display: flex;
   flex-direction: column;
-  height: clamp(30rem, calc(100svh - var(--studio-header-height) - 8rem), 46rem);
   margin: 1.4rem 0 0;
   color: var(--studio-text);
   background: var(--studio-surface);
@@ -29,7 +30,7 @@
   animation: studio-shimmer 1.6s var(--studio-ease-in-out) infinite;
 }
 .inspiration-inline.is-loading .inspiration-skeleton:first-of-type { height: 2.4rem; width: 40%; }
-.inspiration-inline.is-loading .inspiration-skeleton:last-of-type { flex: 1; }
+.inspiration-inline.is-loading .inspiration-skeleton:last-of-type { height: 24rem; }
 .inspiration-inline :where(h2, h3, h4, p, ul, ol, dl, dd) { margin: 0; }
 .inspiration-inline a { color: var(--studio-brand-ink); text-underline-offset: .16em; }
 .inspiration-inline a svg { vertical-align: text-bottom; }
@@ -81,8 +82,6 @@
 .inspiration-inputs {
   min-width: 0;
   padding: 1.15rem;
-  overflow: auto;
-  overscroll-behavior: contain;
   background: var(--studio-bg);
   border-right: 1px solid var(--studio-line);
 }
@@ -94,10 +93,8 @@
 }
 .inspiration-results-content {
   flex: 1;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
   padding: 1.15rem 1.3rem;
+  scroll-margin-top: calc(var(--studio-header-height) + 1rem);
 }
 .inspiration-layout h3 { font-size: var(--studio-text-lg); font-weight: 600; }
 .inspiration-layout h4 { font-size: var(--studio-text-md); font-weight: 600; }

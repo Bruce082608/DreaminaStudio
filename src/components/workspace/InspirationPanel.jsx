@@ -5,6 +5,7 @@ import useUploads from '../../hooks/useUploads';
 import { createUploadKey } from '../../utils/uploads';
 import { formatUserError } from '../../utils/userErrors';
 import DirectorBriefEditor from './DirectorBriefEditor';
+import { motionReduced } from '../../utils/motionPreference';
 import '../../styles/inspiration.css';
 
 const statuses = { queued: '等待拆解', running: '正在拆解', completed: '已完成', failed: '拆解失败' };
@@ -311,14 +312,25 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
     setBriefDrafts((current) => ({ ...current, [activeId]: update(current[activeId] || {}) }));
   }
 
+  // The panel scrolls with the page: bring the report's top back into view
+  // when it has scrolled above the header.
+  function revealReport() {
+    const node = reportScroll.current;
+    if (!node) return;
+    const header = document.querySelector('.app-header')?.offsetHeight || 0;
+    if (node.getBoundingClientRect().top < header) {
+      node.scrollIntoView({ block: 'start', behavior: motionReduced() ? 'auto' : 'smooth' });
+    }
+  }
+
   function selectReport(id) {
     setActiveId(id);
-    reportScroll.current?.scrollTo(0, 0);
+    revealReport();
   }
 
   function selectReportView(view) {
     updateDraft((current) => ({ ...current, view }));
-    reportScroll.current?.scrollTo(0, 0);
+    revealReport();
   }
 
   async function submit(event) {

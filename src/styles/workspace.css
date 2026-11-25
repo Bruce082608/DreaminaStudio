@@ -311,7 +311,7 @@
   box-shadow: var(--studio-shadow);
   --menu-shift: calc(-0.66 * var(--studio-rise));
   transform-origin: top right;
-  animation: studio-menu-in var(--studio-base) var(--studio-ease-out) both;
+  animation: studio-menu-in var(--studio-base) var(--studio-ease-out) backwards;
 }
 
 .workspace-account-menu button {
@@ -515,7 +515,7 @@
 
 /* Switching between 视频 and 图片 brings in the other set of tasks. */
 .workspace-shell .single-task-tabs {
-  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) backwards;
 }
 
 .workspace-shell .single-task-tabs {
@@ -1361,7 +1361,7 @@ body.is-resizing-prompt * {
   /* Grows out of its trigger: down-left by default, flipped by placement and alignment. */
   --menu-shift: calc(-0.66 * var(--studio-rise));
   transform-origin: top left;
-  animation: studio-menu-in var(--studio-base) var(--studio-ease-out) both;
+  animation: studio-menu-in var(--studio-base) var(--studio-ease-out) backwards;
 }
 
 .workspace-shell .single-dropdown-menu[data-placement='above'] {
@@ -1856,11 +1856,11 @@ body.is-resizing-prompt * {
 }
 
 .workspace-shell .single-submit-button strong {
-  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) backwards;
 }
 
 .workspace-shell .single-submit-icon > svg:not(.spin) {
-  animation: studio-pop-in var(--studio-base) var(--studio-ease-spring) both;
+  animation: studio-pop-in var(--studio-base) var(--studio-ease-spring) backwards;
 }
 
 .workspace-shell .single-submit-button.is-submitted .single-submit-icon {
@@ -2265,7 +2265,7 @@ body.is-resizing-prompt * {
 }
 
 .workspace-shell :is(.single-image-result, .single-result-preview) .media-reveal.is-focus {
-  animation: studio-focus-in var(--studio-reveal) var(--studio-ease-focus) both;
+  animation: studio-focus-in var(--studio-reveal) var(--studio-ease-focus) backwards;
   animation-delay: calc(min(var(--i, 0), 8) * 60ms);
 }
 
@@ -2836,7 +2836,7 @@ body.is-resizing-prompt * {
     z-index: calc(var(--studio-z-menu) - 1);
     display: block;
     background: rgba(20, 20, 19, 0.32);
-    animation: studio-fade-in var(--studio-base) var(--studio-ease-out) both;
+    animation: studio-fade-in var(--studio-base) var(--studio-ease-out) backwards;
   }
 
   .workspace-shell .single-toolbar-options .single-dropdown-menu,
@@ -2856,7 +2856,7 @@ body.is-resizing-prompt * {
     border-width: 1px 0 0;
     border-radius: var(--studio-radius-card) var(--studio-radius-card) 0 0;
     box-shadow: 0 -12px 40px rgba(22, 22, 20, 0.16);
-    animation: studio-sheet-up var(--studio-slow) var(--studio-ease) both;
+    animation: studio-sheet-up var(--studio-slow) var(--studio-ease) backwards;
   }
 
   .workspace-shell .single-dropdown-menu[data-state='closing'] {

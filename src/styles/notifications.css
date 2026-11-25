@@ -46,7 +46,7 @@
 }
 
 .notification-bell > span {
-  animation: studio-badge-pop var(--studio-slow) var(--studio-ease-spring) both;
+  animation: studio-badge-pop var(--studio-slow) var(--studio-ease-spring) backwards;
   position: absolute;
   top: -0.35rem;
   right: -0.35rem;
@@ -97,7 +97,7 @@
   box-shadow: var(--nc-shadow);
   text-align: left;
   transform-origin: top right;
-  animation: studio-menu-in var(--studio-base) var(--studio-ease-out) both;
+  animation: studio-menu-in var(--studio-base) var(--studio-ease-out) backwards;
   --menu-shift: calc(-0.66 * var(--studio-rise));
 }
 
@@ -456,7 +456,7 @@
   color: var(--nc-ink);
   box-shadow: var(--nc-shadow);
   text-align: left;
-  animation: studio-toast-in var(--studio-slow) var(--studio-ease-out) both;
+  animation: studio-toast-in var(--studio-slow) var(--studio-ease-out) backwards;
 }
 
 .notification-toast[data-state='closing'] {
