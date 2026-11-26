@@ -3266,6 +3266,49 @@ class StateStore:
             )
             return payload
 
+    def delete_jimeng_account(self, account_id: str) -> bool:
+        """Remove an account record; its events and leases go with it."""
+        with self.transaction() as connection:
+            connection.execute("DELETE FROM jimeng_account_leases WHERE account_id = ?", (account_id,))
+            cursor = connection.execute("DELETE FROM jimeng_accounts WHERE id = ?", (account_id,))
+            return cursor.rowcount > 0
+
+    def renew_jimeng_account_lease(
+        self,
+        lease_id: str,
+        *,
+        ttl_seconds: float,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Extend a live lease; False when it was already released."""
+        renewed_at = time.time() if now is None else float(now)
+        expires_at = renewed_at + max(1.0, float(ttl_seconds))
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                "UPDATE jimeng_account_leases "
+                "SET expires_at = ?, payload = json_set(payload, '$.expiresAt', ?) "
+                "WHERE id = ?",
+                (expires_at, expires_at, lease_id),
+            )
+            return cursor.rowcount > 0
+
+    def has_jimeng_scene_lease(
+        self,
+        run_id: str,
+        scene_id: str,
+        *,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Whether a live lease already owns this scene (on any account)."""
+        checked_at = time.time() if now is None else float(now)
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM jimeng_account_leases "
+                "WHERE run_id = ? AND scene_id = ? AND expires_at > ? LIMIT 1",
+                (run_id, scene_id, checked_at),
+            ).fetchone()
+            return row is not None
+
     @staticmethod
     def _decode_jimeng_account_lease(row: sqlite3.Row) -> Dict[str, Any]:
         payload = _json_load(row["payload"])

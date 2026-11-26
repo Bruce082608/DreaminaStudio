@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   ToggleLeft,
   ToggleRight,
+  Trash2,
   Workflow,
 } from 'lucide-react';
 import { apiBlobRequest } from '../utils/api';
@@ -60,6 +61,17 @@ function formatPoolTime(value) {
   }).format(new Date(Number(value) * 1000));
 }
 
+// Unfinished VIP-video / image tasks one account may hold upstream at once.
+// The server lowers it after an upstream 1310 and restores it once quiet.
+function formatParallelLimit(account) {
+  const configured = account.parallelLimit;
+  const learned = account.parallelLimits || {};
+  if (configured == null && learned.video == null && learned.image == null) return '不限';
+  const video = learned.video ?? configured ?? '不限';
+  const image = learned.image ?? configured ?? '不限';
+  return video === image ? String(video) : `视频 ${video} · 图片 ${image}`;
+}
+
 function SummaryCard({ icon: Icon, label, value, tone = '' }) {
   return (
     <article className={`jimeng-pool-summary-card ${tone}`}>
@@ -75,6 +87,7 @@ export default function JimengAccountsPanel({
   error,
   message,
   onCreate,
+  onDelete,
   onHealth,
   onLogin,
   onNovelLogin,
@@ -147,6 +160,14 @@ export default function JimengAccountsPanel({
     if (!name) return;
     const created = await onCreate({ displayName: name, region });
     if (created) setDisplayName('');
+  }
+
+  function handleDelete(account) {
+    const confirmed = window.confirm(
+      `确认删除账号「${account.displayName}」？\n\n`
+      + '删除后该栏位会从号池移除，服务器上保存的官方 CLI、短剧 CLI 与旧版登录凭证也会一并清除，无法恢复。',
+    );
+    if (confirmed) onDelete(account.id);
   }
 
   return (
@@ -239,6 +260,8 @@ export default function JimengAccountsPanel({
           const novelState = account.novelLoginState || 'not_logged_in';
           const healthAction = actionKey === `${account.id}:health`;
           const toggleAction = actionKey === `${account.id}:toggle`;
+          const deleteAction = actionKey === `${account.id}:delete`;
+          const accountBusy = Number(account.active) > 0;
           const qrEntry = qrUrls[account.id];
           const currentQrUrl = qrEntry?.sessionKey === String(account.login?.startedAt || 0)
             ? qrEntry.url
@@ -270,6 +293,10 @@ export default function JimengAccountsPanel({
                 <div className="jimeng-account-metrics">
                   <span><small>普通模型</small><strong>{account.serialActive ?? 0}/1</strong></span>
                   <span><small>VIP / 图片并发</small><strong>{account.parallelActive ?? 0}</strong></span>
+                  <span title="每个账号同时在即梦官方未完成的 VIP 视频 / 图片任务上限。官方返回并发已满时会自动降低，空闲一段时间后逐步恢复。">
+                    <small>VIP / 图片上限</small>
+                    <strong>{formatParallelLimit(account)}</strong>
+                  </span>
                   <span><small>旧版令牌</small><strong>{account.tokenCount ?? 0}</strong></span>
                   <span><small>官方积分</small><strong>{account.officialCredit ?? '待同步'}</strong></span>
                   <span>
@@ -343,15 +370,33 @@ export default function JimengAccountsPanel({
                     <RefreshCw className={healthAction ? 'spin' : ''} size={15} />
                     检测
                   </button>
+                  {/* A switch: green while the account takes work, red once stopped. */}
                   <button
-                    className={account.enabled ? 'danger' : 'enable'}
+                    aria-checked={Boolean(account.enabled)}
+                    className={`account-switch ${account.enabled ? 'on' : 'off'}`}
                     disabled={toggleAction}
                     onClick={() => onToggle(account.id, !account.enabled)}
+                    role="switch"
+                    title={account.enabled ? '点击停用：不再接收新任务' : '点击启用：重新参与任务调度'}
                     type="button"
                   >
-                    {account.enabled ? <ToggleRight size={17} /> : <ToggleLeft size={17} />}
-                    {account.enabled ? '停用' : '启用'}
+                    {toggleAction
+                      ? <Loader2 className="spin" size={15} />
+                      : account.enabled ? <ToggleRight size={17} /> : <ToggleLeft size={17} />}
+                    {account.enabled ? '已启用' : '已停用'}
                   </button>
+                  {!account.enabled && onDelete && account.source !== 'environment' ? (
+                    <button
+                      className="danger"
+                      disabled={deleteAction || accountBusy}
+                      onClick={() => handleDelete(account)}
+                      title={accountBusy ? '等该账号当前的任务结束后才能删除' : '删除账号栏位并清除服务器上保存的登录凭证'}
+                      type="button"
+                    >
+                      {deleteAction ? <Loader2 className="spin" size={15} /> : <Trash2 size={15} />}
+                      删除
+                    </button>
+                  ) : null}
                 </div>
               </div>
 

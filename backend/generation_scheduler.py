@@ -1,4 +1,6 @@
 import asyncio
+import bisect
+import collections
 import inspect
 import json
 import logging
@@ -56,6 +58,10 @@ def account_provider(account: GenerationAccount) -> str:
     return "jimeng" if backend in JIMENG_ACCOUNT_BACKENDS else backend
 
 
+# (provider, parallel): one dispatch lane per provider and mode.
+LaneKey = tuple
+
+
 @dataclass
 class _ScheduledTask:
     task: GenerationTask
@@ -63,6 +69,9 @@ class _ScheduledTask:
     state: str = "queued"
     queue_order: int = 0
     started_at: Optional[float] = None
+    # Capacity group on the parallel lane ("video" / "image"): the upstream
+    # quota is counted separately per media kind.
+    group: str = ""
 
 
 def _positive_int(value: Any, default: int, maximum: int) -> int:
@@ -140,6 +149,25 @@ async def _call_maybe_async(callback: Optional[Callable[..., Any]], *args: Any) 
 
 
 class GenerationScheduler:
+    """Dispatches generation tasks to accounts, one lane per provider and mode.
+
+    A single dispatcher keeps every lane's pending tasks in queue order and
+    hands each one to the account with the most free upstream capacity:
+
+    * Jimeng ordinary lane: one task per account.
+    * Jimeng parallel lane (VIP video / images): at most
+      ``parallel_account_limit`` unfinished upstream tasks per account and
+      capacity group, tightened automatically when the upstream answers 1310
+      and relaxed again after a quiet period.
+    * Provider lanes: ``max_concurrency`` per virtual account; administrator
+      tasks on a provider's parallel lane are not limited.
+
+    A task that already holds an upstream slot (``task_slot_holder``: it was
+    submitted on that account) only ever runs on that account, needs no new
+    slot, and is not delayed by submission cooldowns. Tasks that no account
+    can take yet are skipped without blocking the tasks behind them.
+    """
+
     def __init__(
         self,
         *,
@@ -159,6 +187,12 @@ class GenerationScheduler:
         task_availability_predicate: Optional[
             Callable[[GenerationTask, GenerationAccount], bool]
         ] = None,
+        parallel_account_limit: Optional[int] = None,
+        capacity_probe_seconds: float = 120.0,
+        task_slot_holder: Optional[Callable[[GenerationTask], Optional[str]]] = None,
+        capacity_group: Optional[Callable[[GenerationTask], str]] = None,
+        task_compat_key: Optional[Callable[[GenerationTask], Any]] = None,
+        dispatch_interval_seconds: float = 0.5,
     ) -> None:
         self.accounts = list(accounts)
         if not self.accounts:
@@ -174,23 +208,42 @@ class GenerationScheduler:
         self._estimated_task_seconds = max(1.0, float(estimated_task_seconds))
         self.availability_predicate = availability_predicate or (lambda _: True)
         self.task_availability_predicate = task_availability_predicate or (lambda _task, _account: True)
+        self.parallel_account_limit = (
+            None if parallel_account_limit is None else max(1, int(parallel_account_limit))
+        )
+        self.capacity_probe_seconds = max(0.0, float(capacity_probe_seconds))
+        self.task_slot_holder = task_slot_holder or (lambda _task: None)
+        self.capacity_group = capacity_group or (lambda _task: "")
+        # Tasks with the same non-None key are compatible with the same
+        # accounts, so one dispatch pass checks each key once per account.
+        self.task_compat_key = task_compat_key or (lambda _task: None)
+        self.dispatch_interval_seconds = max(0.05, float(dispatch_interval_seconds))
 
-        # Admission is bounded by logical pending work, not queue storage:
-        # cancelled entries can remain in a queue until a worker skips them.
-        self._queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue()
-        self._parallel_queue: asyncio.Queue[_ScheduledTask] = asyncio.Queue()
-        self._provider_queues: dict[str, asyncio.Queue[_ScheduledTask]] = {}
-        self._provider_parallel_queues: dict[str, asyncio.Queue[_ScheduledTask]] = {}
+        # Pending work per lane in queue order. Admission is bounded by logical
+        # pending work; cancelled entries are pruned by the dispatcher.
+        self._lanes: dict[LaneKey, list[_ScheduledTask]] = {}
+        # Executing tasks per (account id, lane, capacity group).
+        self._lane_active: dict[tuple[str, LaneKey, str], int] = {}
+        self._running_launches: set[tuple[int, int]] = set()
+        self._launch_counter = 0
+        # Parallel-lane limits learned from upstream 1310 rejections.
+        self._parallel_limits: dict[tuple[str, str], int] = {}
+        self._limit_hit_at: dict[tuple[str, str], float] = {}
+        self._limit_raised_at: dict[tuple[str, str], float] = {}
+        self._last_dispatch: dict[str, float] = {}
         self._provider_task_seconds: dict[str, float] = dict(DEFAULT_PROVIDER_TASK_SECONDS)
         self._submit_lock = asyncio.Lock()
         self._idle = asyncio.Event()
         self._idle.set()
+        # Dispatcher wake-up: a flag plus the future it currently awaits.
+        self._wake_pending = False
+        self._waiter: Optional[asyncio.Future] = None
         self._workers: list[asyncio.Task] = []
         self._execution_tasks: set[asyncio.Task] = set()
         self._retry_tasks: set[asyncio.Task] = set()
         self._started = False
-        # The loop the workers run on; set by start(). Registering an account
-        # from a sync route (a thread-pool thread) schedules its workers here.
+        # The loop the dispatcher runs on; set by start(). Registering an
+        # account from a sync route (a thread-pool thread) wakes it there.
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._pending = 0
         self._active = 0
@@ -199,19 +252,20 @@ class GenerationScheduler:
         self._retried = 0
         self._queue_order = 0
         self._scheduled_tasks: dict[int, _ScheduledTask] = {}
-        self._account_state = {
-            account.id: {
-                "active": 0,
-                "serialActive": 0,
-                "parallelActive": 0,
-                "completed": 0,
-                "failed": 0,
-                "consecutiveFailures": 0,
-                "parallelConsecutiveFailures": 0,
-                "parallelCooldownUntil": 0.0,
-                "cooldownUntil": 0.0,
-            }
-            for account in self.accounts
+        self._account_state = {account.id: self._new_account_state() for account in self.accounts}
+
+    @staticmethod
+    def _new_account_state() -> dict[str, Any]:
+        return {
+            "active": 0,
+            "serialActive": 0,
+            "parallelActive": 0,
+            "completed": 0,
+            "failed": 0,
+            "consecutiveFailures": 0,
+            "parallelConsecutiveFailures": 0,
+            "parallelCooldownUntil": 0.0,
+            "cooldownUntil": 0.0,
         }
 
     @property
@@ -240,20 +294,6 @@ class GenerationScheduler:
             if self._is_account_available(account)
         )
 
-    def _provider_queue(self, provider: str) -> asyncio.Queue:
-        queue = self._provider_queues.get(provider)
-        if queue is None:
-            queue = asyncio.Queue()
-            self._provider_queues[provider] = queue
-        return queue
-
-    def _provider_parallel_queue(self, provider: str) -> asyncio.Queue:
-        queue = self._provider_parallel_queues.get(provider)
-        if queue is None:
-            queue = asyncio.Queue()
-            self._provider_parallel_queues[provider] = queue
-        return queue
-
     def _is_account_available(self, account: GenerationAccount) -> bool:
         try:
             return bool(self.availability_predicate(account))
@@ -272,53 +312,28 @@ class GenerationScheduler:
             )
             return False
 
-    def _spawn_account_workers(self, account: GenerationAccount) -> None:
-        provider = account_provider(account)
-        if provider != "jimeng":
-            # Virtual provider accounts: N serial workers on the provider's
-            # own FIFO queue, plus one direct-dispatch parallel worker for
-            # administrator tasks that bypass concurrency queueing.
-            for index in range(max(1, int(account.max_concurrency or 1))):
-                worker = asyncio.create_task(
-                    self._worker(account, queue=self._provider_queue(provider), provider_lane=True),
-                    name=f"dreamina-{account.id}-{index + 1}",
-                )
-                self._workers.append(worker)
-            parallel_worker = asyncio.create_task(
-                self._worker(
-                    account,
-                    parallel=True,
-                    queue=self._provider_parallel_queue(provider),
-                    provider_lane=True,
-                ),
-                name=f"dreamina-{account.id}-parallel",
-            )
-            self._workers.append(parallel_worker)
-            return
-        for parallel in (False, True):
-            worker = asyncio.create_task(
-                self._worker(account, parallel=parallel),
-                name=f"dreamina-{account.id}-{'parallel' if parallel else 'serial'}",
-            )
-            self._workers.append(worker)
+    def _slot_holder(self, task: GenerationTask) -> Optional[str]:
+        try:
+            holder = self.task_slot_holder(task)
+        except Exception:
+            logger.exception("Generation slot-holder lookup failed for scene %s.", task.scene_id)
+            return None
+        return str(holder) if holder else None
+
+    def _task_group(self, task: GenerationTask) -> str:
+        try:
+            return str(self.capacity_group(task) or "")
+        except Exception:
+            logger.exception("Generation capacity-group lookup failed for scene %s.", task.scene_id)
+            return ""
 
     def register_account(self, account: GenerationAccount) -> bool:
         if any(existing.id == account.id for existing in self.accounts):
             return False
+        # State first: the dispatcher may pick the account as soon as it is listed.
+        self._account_state[account.id] = self._new_account_state()
         self.accounts.append(account)
-        self._account_state[account.id] = {
-            "active": 0,
-            "serialActive": 0,
-            "parallelActive": 0,
-            "completed": 0,
-            "failed": 0,
-            "consecutiveFailures": 0,
-            "parallelConsecutiveFailures": 0,
-            "parallelCooldownUntil": 0.0,
-            "cooldownUntil": 0.0,
-        }
-        if self._started:
-            self._spawn_workers_on_loop(account)
+        self._wake_dispatcher()
         logger.info(
             "Generation account %s registered with %s slot(s).",
             account.id,
@@ -326,69 +341,82 @@ class GenerationScheduler:
         )
         return True
 
-    def _spawn_workers_on_loop(self, account: GenerationAccount) -> None:
-        """Start ``account``'s workers on the scheduler loop from any thread.
+    def unregister_account(self, account_id: str) -> bool:
+        """Forget an idle account (an administrator deleted it).
 
-        Admin routes such as "add Jimeng account" are sync and run in a
-        thread-pool thread with no event loop; creating the tasks there
-        failed and left the account registered with no workers, so tasks
-        routed to it stayed queued until the next restart.
+        Call on the scheduler's loop. Raises RuntimeError while the account
+        still executes work.
         """
-        try:
-            running = asyncio.get_running_loop()
-        except RuntimeError:
-            running = None
-        if running is not None and (self._loop is None or running is self._loop):
-            self._spawn_account_workers(account)
-        elif self._loop is not None and not self._loop.is_closed():
-            self._loop.call_soon_threadsafe(self._spawn_account_workers, account)
-        else:
-            raise RuntimeError("generation scheduler loop is not running")
+        state = self._account_state.get(account_id)
+        if state is None:
+            return False
+        if state["active"]:
+            raise RuntimeError(f"Generation account {account_id} still has running tasks")
+        self.accounts = [account for account in self.accounts if account.id != account_id]
+        self._account_state.pop(account_id, None)
+        for learned in (self._parallel_limits, self._limit_hit_at, self._limit_raised_at):
+            for key in [key for key in learned if key[0] == account_id]:
+                learned.pop(key, None)
+        self._last_dispatch.pop(account_id, None)
+        self._wake_dispatcher()
+        logger.info("Generation account %s unregistered.", account_id)
+        return True
+
+    def _signal_wake(self) -> None:
+        """Loop thread only: request a dispatch pass."""
+        self._wake_pending = True
+        waiter = self._waiter
+        if waiter is not None and not waiter.done():
+            waiter.set_result(None)
+
+    def _wake_dispatcher(self) -> None:
+        """Ask the dispatcher for a pass; safe to call from any thread."""
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not loop:
+                loop.call_soon_threadsafe(self._signal_wake)
+                return
+        self._signal_wake()
+
+    def _schedule_wake(self, delay: float) -> None:
+        if self._loop is not None and not self._loop.is_closed() and delay > 0:
+            self._loop.call_later(delay + 0.01, self._signal_wake)
 
     async def start(self) -> None:
         if self._started:
             return
         self._loop = asyncio.get_running_loop()
         self._started = True
-        for account in self.accounts:
-            self._spawn_account_workers(account)
+        self._wake_pending = True
+        self._workers.append(asyncio.create_task(self._dispatch_loop(), name="dreamina-dispatcher"))
         logger.info(
-            "Generation scheduler started with %s account(s), %s slot(s), max pending %s.",
+            "Generation scheduler started with %s account(s), %s slot(s), max pending %s, "
+            "parallel limit %s per account.",
             len(self.accounts),
             self.total_concurrency,
             self.max_pending,
+            self.parallel_account_limit or "unlimited",
         )
 
     async def stop(self) -> None:
         self._started = False
-        for task in list(self._retry_tasks):
+        tasks = [*self._retry_tasks, *self._workers, *self._execution_tasks]
+        for task in tasks:
             task.cancel()
-        for worker in self._workers:
-            worker.cancel()
-        for task in list(self._execution_tasks):
-            task.cancel()
-        await asyncio.gather(
-            *self._retry_tasks, *self._workers, *self._execution_tasks,
-            return_exceptions=True,
-        )
+        await asyncio.gather(*tasks, return_exceptions=True)
         self._retry_tasks.clear()
         self._workers.clear()
         self._execution_tasks.clear()
-        for queue in (
-            self._queue,
-            self._parallel_queue,
-            *self._provider_queues.values(),
-            *self._provider_parallel_queues.values(),
-        ):
-            while True:
-                try:
-                    scheduled_task = queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
+        for pending in self._lanes.values():
+            for scheduled_task in pending:
                 self._settle(scheduled_task, succeeded=False)
-                queue.task_done()
-        # A parallel execution may have been cancelled before its coroutine
-        # entered; it has no finally block to settle that claimed task.
+        self._lanes.clear()
+        # An execution may have been cancelled before its coroutine entered;
+        # it has no finally block to settle that claimed task.
         for scheduled_task in list(self._scheduled_tasks.values()):
             self._settle(scheduled_task, succeeded=False)
 
@@ -414,10 +442,9 @@ class GenerationScheduler:
             self._pending += len(pending_tasks)
             self._idle.clear()
             for task in pending_tasks:
-                scheduled_task = _ScheduledTask(task=task)
+                scheduled_task = _ScheduledTask(task=task, group=self._task_group(task))
                 self._scheduled_tasks[id(scheduled_task)] = scheduled_task
-                self._mark_queued(scheduled_task)
-                self._task_queue(task).put_nowait(scheduled_task)
+                self._enqueue(scheduled_task, keep_order=False)
             return self._pending
 
     async def wait_idle(self, timeout: Optional[float] = None) -> None:
@@ -429,9 +456,8 @@ class GenerationScheduler:
     def cancel_run(self, run_id: str) -> bool:
         """Cancel queued work for one run without disturbing other queue items.
 
-        Queue entries remain in ``asyncio.Queue`` until a worker consumes them;
-        settled entries are skipped there. This preserves FIFO ordering for the
-        remaining tasks while avoiding unsafe direct mutation of the queue.
+        Settled entries stay in their lane until the dispatcher prunes them,
+        so the remaining tasks keep their order.
         """
         cancelled = False
         for scheduled_task in list(self._scheduled_tasks.values()):
@@ -463,9 +489,8 @@ class GenerationScheduler:
             "availableConcurrency": self.available_concurrency,
             "maxPending": self.max_pending,
             "pending": self._pending,
-            # Count logical queue entries rather than raw asyncio.Queue size;
-            # cancelled entries stay in the queue until a worker consumes and
-            # skips them.
+            # Count logical queue entries; cancelled entries stay in a lane
+            # until the dispatcher prunes them.
             "queued": sum(
                 1
                 for scheduled_task in self._scheduled_tasks.values()
@@ -521,6 +546,16 @@ class GenerationScheduler:
                         max(self._account_state[account.id]["cooldownUntil"] - now, 0),
                         1,
                     ),
+                    # Parallel lane: configured limit per capacity group and
+                    # any lower limit learned from upstream 1310 answers.
+                    "parallelLimit": (
+                        self.parallel_account_limit if account_provider(account) == "jimeng" else None
+                    ),
+                    "parallelLimits": {
+                        group: limit
+                        for (account_id, group), limit in self._parallel_limits.items()
+                        if account_id == account.id
+                    },
                 }
                 for account in self.accounts
             ],
@@ -681,86 +716,267 @@ class GenerationScheduler:
         )
         scheduled_task.started_at = None
 
-    def _task_queue(self, task: GenerationTask) -> asyncio.Queue:
+    @staticmethod
+    def _lane_key(task: GenerationTask) -> LaneKey:
         provider = task.provider or "jimeng"
         if provider != "jimeng":
-            return (
-                self._provider_parallel_queue(provider)
-                if task.bypass_concurrency
-                else self._provider_queue(provider)
-            )
-        return self._parallel_queue if task.bypass_queue else self._queue
+            return (provider, bool(task.bypass_concurrency))
+        return ("jimeng", bool(task.bypass_queue))
 
-    async def _worker(
-        self,
-        account: GenerationAccount,
-        *,
-        parallel: bool = False,
-        queue: Optional[asyncio.Queue] = None,
-        provider_lane: bool = False,
-    ) -> None:
-        state = self._account_state[account.id]
-        if queue is None:
-            queue = self._parallel_queue if parallel else self._queue
-        # Provider-lane tasks are marked bypass_queue, so their failures and
-        # retry delays are tracked under the parallel cooldown key.
-        cooldown_key = "parallelCooldownUntil" if (parallel or provider_lane) else "cooldownUntil"
+    def _enqueue(self, scheduled_task: _ScheduledTask, *, keep_order: bool) -> None:
+        """Put a task in its lane; ``keep_order`` keeps its original position."""
+        if keep_order:
+            scheduled_task.state = "queued"
+            scheduled_task.started_at = None
+        else:
+            self._mark_queued(scheduled_task)
+        pending = self._lanes.setdefault(self._lane_key(scheduled_task.task), [])
+        bisect.insort(pending, scheduled_task, key=lambda item: item.queue_order)
+        self._wake_dispatcher()
+
+    def _capacity(self, account: GenerationAccount, lane: LaneKey, group: str) -> float:
+        provider, parallel = lane
+        if provider != "jimeng":
+            return math.inf if parallel else max(1, int(account.max_concurrency or 1))
+        if not parallel:
+            return 1
+        learned = self._parallel_limits.get((account.id, group))
+        if learned is not None:
+            return learned
+        return math.inf if self.parallel_account_limit is None else self.parallel_account_limit
+
+    def _upstream_occupancy(self, account_id: str, lane: LaneKey, group: str) -> int:
+        """Executing tasks plus waiting tasks that already hold an upstream slot."""
+        executing = self._lane_active.get((account_id, lane, group), 0)
+        waiting = sum(
+            1
+            for item in self._lanes.get(lane, ())
+            if not item.settled and item.group == group and self._slot_holder(item.task) == account_id
+        )
+        return executing + waiting
+
+    def account_capacity(self, account_id: str, group: str = "") -> Optional[int]:
+        """Current parallel-lane limit of one Jimeng account (None = unlimited)."""
+        learned = self._parallel_limits.get((account_id, group))
+        return learned if learned is not None else self.parallel_account_limit
+
+    def _shrink_parallel_limit(self, account_id: str, lane: LaneKey, group: str) -> None:
+        # The rejected task is still counted as executing; everything else the
+        # account holds right now was accepted.
+        key = (account_id, group)
+        accepted = max(1, self._upstream_occupancy(account_id, lane, group) - 1)
+        current = self.account_capacity(account_id, group)
+        self._limit_hit_at[key] = time.time()
+        if current is None or accepted < current:
+            self._parallel_limits[key] = accepted
+            logger.info(
+                "Jimeng account %s accepted %s unfinished %s task(s) before 1310; capping it there.",
+                account_id,
+                accepted,
+                group or "parallel",
+            )
+
+    def _maybe_raise_parallel_limit(self, account_id: str, group: str) -> None:
+        key = (account_id, group)
+        limit = self._parallel_limits.get(key)
+        if limit is None:
+            return
+        now = time.time()
+        if now - self._limit_hit_at.get(key, 0.0) < self.capacity_probe_seconds:
+            return
+        if now - self._limit_raised_at.get(key, 0.0) < self.capacity_probe_seconds:
+            return
+        self._limit_raised_at[key] = now
+        if self.parallel_account_limit is not None and limit + 1 >= self.parallel_account_limit:
+            self._parallel_limits.pop(key, None)
+        else:
+            self._parallel_limits[key] = limit + 1
+
+    async def _dispatch_loop(self) -> None:
+        loop = asyncio.get_running_loop()
         while True:
             try:
-                if not self._is_account_available(account):
-                    await asyncio.sleep(0.5)
-                    continue
-                cooldown = max(state[cooldown_key] - time.time(), 0)
-                if cooldown:
-                    await asyncio.sleep(cooldown)
-                scheduled_task = await queue.get()
-                if scheduled_task.settled:
-                    queue.task_done()
-                    continue
-                if not self._is_account_available(account) or not self._can_account_run_task(
-                    scheduled_task.task, account
-                ):
-                    # Preserve FIFO position while another compatible account
-                    # or a refreshed login becomes available.
-                    queue.put_nowait(scheduled_task)
-                    queue.task_done()
-                    await asyncio.sleep(0.5)
-                    continue
-                scheduled_task.state = "active"
-                if parallel:
-                    execution = asyncio.create_task(
-                        self._execute_scheduled(scheduled_task, account, queue),
-                        name=f"dreamina-parallel-{scheduled_task.task.scene_id}",
-                    )
-                    self._execution_tasks.add(execution)
-                    execution.add_done_callback(self._execution_tasks.discard)
-                    # Let other accounts claim work and observe failures or
-                    # shutdown before dispatching another parallel task.
-                    await asyncio.sleep(0)
-                else:
-                    await self._execute_scheduled(scheduled_task, account, queue)
+                if not self._wake_pending:
+                    # Await a plain future rather than asyncio.wait_for on an
+                    # Event: on Python 3.10/3.11 wait_for can swallow a
+                    # cancellation that races with the wake-up, and stop()
+                    # would then wait forever. The timer adds a periodic pass
+                    # for logins, enable toggles and provider availability.
+                    waiter = loop.create_future()
+                    self._waiter = waiter
+                    timer = loop.call_later(self.dispatch_interval_seconds, self._signal_wake)
+                    try:
+                        await waiter
+                    finally:
+                        timer.cancel()
+                        self._waiter = None
+                self._wake_pending = False
+                if self._started:
+                    self._dispatch_pass()
             except asyncio.CancelledError:
-                break
+                raise
             except Exception:
-                logger.exception("Generation scheduler worker %s failed unexpectedly.", account.id)
+                logger.exception("Generation dispatcher pass failed unexpectedly.")
                 await asyncio.sleep(0.2)
 
+    def _dispatch_pass(self) -> None:
+        now = time.time()
+        availability: dict[str, bool] = {}
+        compat_memo: dict[tuple[str, Any], bool] = {}
+
+        def available(account: GenerationAccount) -> bool:
+            if account.id not in availability:
+                availability[account.id] = self._is_account_available(account)
+            return availability[account.id]
+
+        def compatible(task: GenerationTask, account: GenerationAccount) -> bool:
+            try:
+                key = self.task_compat_key(task)
+            except Exception:
+                key = None
+            if key is None:
+                return self._can_account_run_task(task, account)
+            memo_key = (account.id, key)
+            if memo_key not in compat_memo:
+                compat_memo[memo_key] = self._can_account_run_task(task, account)
+            return compat_memo[memo_key]
+
+        for lane, pending in list(self._lanes.items()):
+            pending[:] = [item for item in pending if not item.settled]
+            if not pending:
+                continue
+            provider, parallel = lane
+            accounts = [account for account in self.accounts if account_provider(account) == provider]
+            if not accounts:
+                continue
+            accounts_by_id = {account.id: account for account in accounts}
+            cooldown_key = "parallelCooldownUntil" if (parallel or provider != "jimeng") else "cooldownUntil"
+            holders = {id(item): self._slot_holder(item.task) for item in pending}
+            waiting_holders = collections.Counter(
+                (holders[id(item)], item.group) for item in pending if holders[id(item)]
+            )
+            free: dict[tuple[str, str], float] = {}
+
+            def remaining(account: GenerationAccount, group: str) -> float:
+                key = (account.id, group)
+                if key not in free:
+                    free[key] = (
+                        self._capacity(account, lane, group)
+                        - self._lane_active.get((account.id, lane, group), 0)
+                        - waiting_holders.get(key, 0)
+                    )
+                return free[key]
+
+            dispatched: set[int] = set()
+            for item in pending:
+                holder = holders[id(item)]
+                holder_account = accounts_by_id.get(holder) if holder else None
+                target = None
+                if holder_account is not None and available(holder_account):
+                    # Resuming a submitted task needs no new upstream slot and
+                    # is not delayed by submission cooldowns.
+                    if compatible(item.task, holder_account):
+                        # Waiting becomes executing: the account's free
+                        # capacity does not change.
+                        target = holder_account
+                        waiting_holders[(holder, item.group)] -= 1
+                elif holder_account is None or not available(holder_account):
+                    candidates = [
+                        account
+                        for account in accounts
+                        if available(account)
+                        and self._account_state[account.id][cooldown_key] <= now
+                        and remaining(account, item.group) > 0
+                    ]
+                    candidates.sort(key=lambda account: (
+                        -remaining(account, item.group),
+                        self._account_state[account.id]["active"],
+                        self._last_dispatch.get(account.id, 0.0),
+                    ))
+                    for account in candidates:
+                        if compatible(item.task, account):
+                            target = account
+                            break
+                if target is None:
+                    continue
+                if target is not holder_account:
+                    free[(target.id, item.group)] = remaining(target, item.group) - 1
+                dispatched.add(id(item))
+                self._launch(item, target, lane)
+            if dispatched:
+                pending[:] = [item for item in pending if id(item) not in dispatched]
+
+    def _launch(self, scheduled_task: _ScheduledTask, account: GenerationAccount, lane: LaneKey) -> None:
+        self._launch_counter += 1
+        launch = (id(scheduled_task), self._launch_counter)
+        self._running_launches.add(launch)
+        state = self._account_state[account.id]
+        scheduled_task.state = "active"
+        scheduled_task.started_at = time.monotonic()
+        self._active += 1
+        state["active"] += 1
+        state["parallelActive" if scheduled_task.task.bypass_queue else "serialActive"] += 1
+        key = (account.id, lane, scheduled_task.group)
+        self._lane_active[key] = self._lane_active.get(key, 0) + 1
+        self._last_dispatch[account.id] = time.monotonic()
+        execution = asyncio.create_task(
+            self._execute_scheduled(scheduled_task, account, lane, launch),
+            name=f"dreamina-{account.id}-{scheduled_task.task.scene_id}",
+        )
+        self._execution_tasks.add(execution)
+        execution.add_done_callback(self._execution_tasks.discard)
+        # Covers an execution cancelled before its coroutine started.
+        execution.add_done_callback(
+            lambda _done: self._release(scheduled_task, account.id, lane, launch)
+        )
+
+    def _release(
+        self,
+        scheduled_task: _ScheduledTask,
+        account_id: str,
+        lane: LaneKey,
+        launch: tuple[int, int],
+    ) -> None:
+        if launch not in self._running_launches:
+            return
+        self._running_launches.discard(launch)
+        self._active -= 1
+        state = self._account_state.get(account_id)
+        if state is not None:
+            state["active"] -= 1
+            state["parallelActive" if scheduled_task.task.bypass_queue else "serialActive"] -= 1
+        key = (account_id, lane, scheduled_task.group)
+        left = self._lane_active.get(key, 0) - 1
+        if left > 0:
+            self._lane_active[key] = left
+        else:
+            self._lane_active.pop(key, None)
+        self._wake_dispatcher()
+
     async def _execute_scheduled(
-        self, scheduled_task: _ScheduledTask, account: GenerationAccount, queue: asyncio.Queue
+        self,
+        scheduled_task: _ScheduledTask,
+        account: GenerationAccount,
+        lane: LaneKey,
+        launch: tuple[int, int],
     ) -> None:
         task = scheduled_task.task
         state = self._account_state[account.id]
         failure_key = "parallelConsecutiveFailures" if task.bypass_queue else "consecutiveFailures"
         cooldown_key = "parallelCooldownUntil" if task.bypass_queue else "cooldownUntil"
-        scheduled_task.started_at = time.monotonic()
-        self._active += 1
-        state["active"] += 1
-        state["parallelActive" if task.bypass_queue else "serialActive"] += 1
         try:
             try:
                 await self.executor(task, account)
             except Exception as exc:
-                state[failure_key] += 1
+                # Exceptions may opt out of account-level consequences:
+                # back-pressure (1310) and lease waits are not account faults.
+                counts_as_failure = bool(getattr(exc, "counts_as_account_failure", True))
+                cooldown_account = bool(getattr(exc, "cooldown_account", True))
+                preserve_position = bool(getattr(exc, "preserve_queue_position", False))
+                if getattr(exc, "shrinks_account_capacity", False) and lane == ("jimeng", True):
+                    self._shrink_parallel_limit(account.id, lane, scheduled_task.group)
+                if counts_as_failure:
+                    state[failure_key] += 1
                 retryable = self.retry_predicate(exc)
                 retry_without_attempt_limit = bool(
                     getattr(exc, "retry_without_attempt_limit", False)
@@ -778,16 +994,17 @@ class GenerationScheduler:
                 will_retry = retryable and (
                     retry_without_attempt_limit or task.attempt < self.max_attempts
                 )
-                if will_retry and retry_delay_seconds:
+                if will_retry and retry_delay_seconds and cooldown_account:
                     state[cooldown_key] = max(
                         state[cooldown_key],
                         time.time() + retry_delay_seconds,
                     )
-                if state[failure_key] >= self.circuit_breaker_failures:
+                if counts_as_failure and state[failure_key] >= self.circuit_breaker_failures:
                     state[cooldown_key] = max(
                         state[cooldown_key],
                         time.time() + self.circuit_breaker_cooldown_seconds,
                     )
+                self._schedule_wake(state[cooldown_key] - time.time())
                 try:
                     await _call_maybe_async(
                         self.failure_handler,
@@ -816,11 +1033,18 @@ class GenerationScheduler:
                     )
                     scheduled_task.task = next_task
                     if requeue_immediately:
-                        self._mark_queued(scheduled_task)
-                        self._task_queue(task).put_nowait(scheduled_task)
+                        # preserve_position keeps the original queue order, so
+                        # the task stays ahead of everything submitted after it.
+                        self._enqueue(scheduled_task, keep_order=preserve_position)
                     else:
                         retry_task = asyncio.create_task(
-                            self._retry_later(scheduled_task),
+                            self._retry_later(
+                                scheduled_task,
+                                # Without an account cooldown the delay is the
+                                # task's own wait before it is queued again.
+                                delay=None if cooldown_account else (retry_delay_seconds or None),
+                                keep_order=preserve_position,
+                            ),
                             name=f"dreamina-retry-{task.scene_id}-{next_task.attempt}",
                         )
                         retry_task.scheduled_task_id = id(scheduled_task)
@@ -832,6 +1056,8 @@ class GenerationScheduler:
             else:
                 state[failure_key] = 0
                 state[cooldown_key] = 0.0
+                if lane == ("jimeng", True):
+                    self._maybe_raise_parallel_limit(account.id, scheduled_task.group)
                 self._settle(scheduled_task, succeeded=True, account=account)
         except asyncio.CancelledError:
             self._settle(scheduled_task, succeeded=False, account=account)
@@ -843,20 +1069,22 @@ class GenerationScheduler:
             )
             self._settle(scheduled_task, succeeded=False, account=account)
         finally:
-            self._active -= 1
-            state["active"] -= 1
-            state["parallelActive" if task.bypass_queue else "serialActive"] -= 1
-            queue.task_done()
+            self._release(scheduled_task, account.id, lane, launch)
 
-    async def _retry_later(self, scheduled_task: _ScheduledTask) -> None:
+    async def _retry_later(
+        self,
+        scheduled_task: _ScheduledTask,
+        delay: Optional[float] = None,
+        keep_order: bool = False,
+    ) -> None:
         task = scheduled_task.task
-        delay = self.retry_base_seconds * (2 ** max(task.attempt - 2, 0))
+        if delay is None:
+            delay = self.retry_base_seconds * (2 ** max(task.attempt - 2, 0))
         delay += random.uniform(0, delay * 0.2)
         try:
             await asyncio.sleep(delay)
             if self._started:
-                self._mark_queued(scheduled_task)
-                await self._task_queue(task).put(scheduled_task)
+                self._enqueue(scheduled_task, keep_order=keep_order)
             else:
                 self._settle(scheduled_task, succeeded=False)
         except asyncio.CancelledError:
@@ -879,14 +1107,15 @@ class GenerationScheduler:
         scheduled_task.settled = True
         scheduled_task.state = "settled"
         self._scheduled_tasks.pop(id(scheduled_task), None)
+        account_state = self._account_state.get(account.id) if account else None
         if succeeded:
             self._completed += 1
-            if account:
-                self._account_state[account.id]["completed"] += 1
+            if account_state is not None:
+                account_state["completed"] += 1
         else:
             self._failed += 1
-            if account:
-                self._account_state[account.id]["failed"] += 1
+            if account_state is not None:
+                account_state["failed"] += 1
         self._pending -= 1
         if self._pending == 0:
             self._idle.set()

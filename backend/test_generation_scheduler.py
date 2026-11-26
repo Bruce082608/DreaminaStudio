@@ -9,6 +9,7 @@ from backend.dreamina_capabilities import (
 from backend.generation_scheduler import (
     GenerationAccount, GenerationScheduler, GenerationTask, QueueCapacityError,
 )
+from backend.jimeng_cli import JimengAccountLeaseBusy, JimengCliConcurrencyLimited
 
 
 class GenerationConcurrencyPolicyTest(unittest.TestCase):
@@ -306,16 +307,256 @@ class GenerationSchedulerAccountRegistrationTest(unittest.IsolatedAsyncioTestCas
                 scheduler.register_account, GenerationAccount(id="added", max_concurrency=1),
             )
             self.assertTrue(added)
-            await asyncio.sleep(0)
-            names = {worker.get_name() for worker in scheduler._workers}
-            self.assertIn("dreamina-added-serial", names)
-            self.assertIn("dreamina-added-parallel", names)
+            self.assertIn("added", {account.id for account in scheduler.accounts})
 
             await scheduler.submit_many([GenerationTask(run_id="run", scene_id="scene", owner_id="user")])
             await asyncio.wait_for(done.wait(), timeout=2)
             self.assertEqual(ran, ["added"])
         finally:
             await scheduler.stop()
+
+
+class GenerationSchedulerBackPressureTest(unittest.IsolatedAsyncioTestCase):
+    """Upstream 1310 and lease waits are back-pressure, not account faults."""
+
+    async def asyncSetUp(self):
+        self.scheduler = None
+
+    async def asyncTearDown(self):
+        if self.scheduler:
+            await self.scheduler.stop()
+
+    def task(self, name, *, parallel=False):
+        return GenerationTask(run_id=name, scene_id=name, owner_id="user", bypass_queue=parallel)
+
+    async def test_upstream_rejection_keeps_queue_position_and_skips_circuit_breaker(self):
+        order, queue_orders, observed = [], [], []
+        remaining_rejections = {"first": 3}
+
+        async def executor(task, account):
+            order.append(task.run_id)
+            queue_orders.append(next(
+                item.queue_order for item in self.scheduler._scheduled_tasks.values()
+                if item.task.run_id == task.run_id
+            ))
+            if remaining_rejections.get(task.run_id):
+                remaining_rejections[task.run_id] -= 1
+                raise JimengCliConcurrencyLimited("ret=1310 ExceedConcurrencyLimit", retry_delay_seconds=0.01)
+
+        def on_failure(task, account, exc, will_retry):
+            state = self.scheduler._account_state[account.id]
+            observed.append((state["consecutiveFailures"], state["cooldownUntil"] > time.time(), will_retry))
+
+        # A breaker after two failures would park the account for 30 s and
+        # time out wait_idle if back-pressure still counted as a failure.
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="account")],
+            executor=executor,
+            failure_handler=on_failure,
+            retry_predicate=lambda exc: isinstance(exc, JimengCliConcurrencyLimited),
+            circuit_breaker_failures=2,
+            circuit_breaker_cooldown_seconds=30,
+        )
+        await self.scheduler.submit_many([self.task("first"), self.task("second"), self.task("third")])
+        await self.scheduler.wait_idle(timeout=5)
+
+        self.assertEqual(order, ["first"] * 4 + ["second", "third"])
+        self.assertEqual(queue_orders[:4], [queue_orders[0]] * 4)
+        # Each rejection cools the account down but never counts as a failure.
+        self.assertEqual(observed, [(0, True, True)] * 3)
+
+    async def test_account_cooled_down_while_waiting_hands_task_to_another_account(self):
+        ran_on = []
+
+        async def executor(task, account):
+            ran_on.append(account.id)
+
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="cooling"), GenerationAccount(id="ready")],
+            executor=executor,
+        )
+        await self.scheduler.start()
+        await asyncio.sleep(0.05)  # both parallel workers now wait on queue.get()
+        # The cooldown lands after "cooling" is already waiting, as when one
+        # of its own submissions is rejected with 1310.
+        self.scheduler._account_state["cooling"]["parallelCooldownUntil"] = time.time() + 30
+        await self.scheduler.submit_many([self.task(f"vip-{index}", parallel=True) for index in range(4)])
+        await self.scheduler.wait_idle(timeout=5)
+
+        self.assertEqual(ran_on, ["ready"] * 4)
+
+    async def test_lease_wait_retries_the_task_without_cooling_the_account(self):
+        calls, observed = [], []
+
+        async def executor(task, account):
+            calls.append(task.run_id)
+            if task.run_id == "leased" and calls.count("leased") == 1:
+                raise JimengAccountLeaseBusy("leased/leased", retry_delay_seconds=0.05)
+
+        def on_failure(task, account, exc, will_retry):
+            state = self.scheduler._account_state[account.id]
+            observed.append((state["parallelConsecutiveFailures"], state["parallelCooldownUntil"], will_retry))
+
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="account")],
+            executor=executor,
+            failure_handler=on_failure,
+            retry_predicate=lambda exc: isinstance(exc, JimengAccountLeaseBusy),
+            circuit_breaker_failures=1,
+            circuit_breaker_cooldown_seconds=30,
+        )
+        await self.scheduler.submit_many([self.task("leased", parallel=True)])
+        await self.scheduler.wait_idle(timeout=5)
+
+        self.assertEqual(calls, ["leased", "leased"])
+        self.assertEqual(observed, [(0, 0.0, True)])
+
+
+class GenerationDispatcherCapacityTest(unittest.IsolatedAsyncioTestCase):
+    """Per-account upstream limits, pinned resumes and non-blocking dispatch."""
+
+    async def asyncSetUp(self):
+        self.scheduler = None
+        self.release = asyncio.Event()
+        self.running = {}
+
+    async def asyncTearDown(self):
+        self.release.set()
+        if self.scheduler:
+            await self.scheduler.stop()
+
+    async def blocking_executor(self, task, account):
+        self.running.setdefault(account.id, []).append(task.run_id)
+        await self.release.wait()
+
+    def task(self, name, *, parallel=True):
+        return GenerationTask(run_id=name, scene_id=name, owner_id="user", bypass_queue=parallel)
+
+    async def settle(self):
+        for _ in range(5):
+            await asyncio.sleep(0.02)
+
+    async def test_parallel_lane_respects_the_account_limit_and_balances_accounts(self):
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="a"), GenerationAccount(id="b")],
+            executor=self.blocking_executor,
+            parallel_account_limit=2,
+            dispatch_interval_seconds=0.05,
+        )
+        await self.scheduler.submit_many([self.task(f"vip-{index}") for index in range(6)])
+        await self.settle()
+
+        self.assertEqual({key: len(value) for key, value in self.running.items()}, {"a": 2, "b": 2})
+        self.assertEqual(self.scheduler.queue_details("vip-4")["runQueued"], 1)
+        # Dispatch kept queue order: the first four started, the last two wait.
+        started = sorted(name for names in self.running.values() for name in names)
+        self.assertEqual(started, ["vip-0", "vip-1", "vip-2", "vip-3"])
+
+    async def test_upstream_1310_lowers_the_limit_and_a_quiet_period_raises_it(self):
+        attempts = {}
+
+        async def executor(task, account):
+            attempts[task.run_id] = attempts.get(task.run_id, 0) + 1
+            if task.run_id == "vip-3" and attempts[task.run_id] == 1:
+                raise JimengCliConcurrencyLimited("ret=1310", retry_delay_seconds=0.01)
+            await self.release.wait()
+
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="a")],
+            executor=executor,
+            retry_predicate=lambda exc: isinstance(exc, JimengCliConcurrencyLimited),
+            parallel_account_limit=5,
+            capacity_probe_seconds=0.2,
+            dispatch_interval_seconds=0.05,
+        )
+        await self.scheduler.submit_many([self.task(f"vip-{index}") for index in range(4)])
+        await self.settle()
+
+        # Three tasks were accepted before the fourth was rejected.
+        self.assertEqual(self.scheduler.account_capacity("a"), 3)
+        self.assertEqual(attempts["vip-3"], 1)
+        self.assertEqual(self.scheduler.snapshot()["accounts"][0]["parallelLimits"], {"": 3})
+
+        await asyncio.sleep(0.25)  # quiet period after the rejection
+        self.release.set()
+        await self.scheduler.wait_idle(timeout=5)
+        self.assertEqual(attempts["vip-3"], 2)
+        self.assertEqual(self.scheduler.account_capacity("a"), 4)
+
+    async def test_submitted_task_resumes_only_on_its_account_without_a_new_slot(self):
+        available = {"a": False, "b": True}
+        holder = lambda task: "a" if task.run_id == "resumed" else None  # noqa: E731
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="a"), GenerationAccount(id="b")],
+            executor=self.blocking_executor,
+            availability_predicate=lambda account: available[account.id],
+            # As in production, compatibility pins a submitted task to its account.
+            task_availability_predicate=lambda task, account: holder(task) in (None, account.id),
+            task_slot_holder=holder,
+            parallel_account_limit=1,
+            dispatch_interval_seconds=0.05,
+        )
+        await self.scheduler.submit_many([self.task("resumed"), self.task("fresh")])
+        await self.settle()
+        self.assertEqual(self.running, {"b": ["fresh"]})
+
+        available["a"] = True
+        await self.settle()
+        # "a" is at its limit only because of the resumed task itself.
+        self.assertEqual(self.running, {"b": ["fresh"], "a": ["resumed"]})
+
+    async def test_a_task_no_account_can_take_does_not_block_later_tasks(self):
+        ran = []
+
+        async def executor(task, account):
+            ran.append(task.run_id)
+
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="a")],
+            executor=executor,
+            task_availability_predicate=lambda task, account: task.run_id != "needs-official",
+            dispatch_interval_seconds=0.05,
+        )
+        await self.scheduler.submit_many([
+            self.task("needs-official", parallel=False),
+            self.task("next", parallel=False),
+        ])
+        await self.settle()
+
+        self.assertEqual(ran, ["next"])
+        self.assertEqual(self.scheduler.queue_details("needs-official")["position"], 1)
+        self.assertTrue(self.scheduler.cancel_run("needs-official"))
+
+    async def test_video_and_image_limits_are_counted_separately(self):
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="a")],
+            executor=self.blocking_executor,
+            capacity_group=lambda task: task.run_id.split("-")[0],
+            parallel_account_limit=1,
+            dispatch_interval_seconds=0.05,
+        )
+        await self.scheduler.submit_many([self.task("video-1"), self.task("video-2"), self.task("image-1")])
+        await self.settle()
+
+        self.assertEqual(sorted(self.running["a"]), ["image-1", "video-1"])
+
+    async def test_only_idle_accounts_can_be_unregistered(self):
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="busy"), GenerationAccount(id="idle")],
+            executor=self.blocking_executor,
+            parallel_account_limit=1,
+            dispatch_interval_seconds=0.05,
+        )
+        await self.scheduler.submit_many([self.task("vip")])
+        await self.settle()
+        busy = next(iter(self.running))
+        idle = "idle" if busy == "busy" else "busy"
+
+        with self.assertRaises(RuntimeError):
+            self.scheduler.unregister_account(busy)
+        self.assertTrue(self.scheduler.unregister_account(idle))
+        self.assertEqual([account.id for account in self.scheduler.accounts], [busy])
+        self.assertFalse(self.scheduler.unregister_account(idle))
 
 
 if __name__ == "__main__":

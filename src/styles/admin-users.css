@@ -12,6 +12,53 @@
   overflow: hidden;
 }
 
+.user-sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  margin: -0.25rem -0.4rem;
+  padding: 0.25rem 0.4rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.user-sort-button svg {
+  flex: none;
+  opacity: 0.45;
+}
+
+.user-sort-button:hover,
+.user-sort-button.active {
+  color: var(--a-text, #1f271f);
+}
+
+.user-sort-button:hover svg,
+.user-sort-button.active svg {
+  opacity: 1;
+}
+
+.user-sort-button:hover {
+  background: var(--a-border, rgba(0, 0, 0, 0.06));
+}
+
+.user-sort-button:focus-visible {
+  outline: 2px solid var(--a-info, #2c5ea6);
+  outline-offset: 1px;
+}
+
+.user-sort-button .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 .admin-user-table .user-avatar img {
   display: block;
   width: 100%;

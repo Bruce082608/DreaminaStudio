@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend import agent_service, app_config, main
-from backend.jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
+from backend.jimeng_account_pool import JimengAccountInUse, JimengAccountPoolError, JimengLoginAlreadyRunning
 from backend.state_store import RecordNotFoundError
 
 
@@ -146,6 +146,38 @@ class AdminAgentEndpointsTest(unittest.TestCase):
                     headers=self.headers_for(self.super_admin.email),
                 )
             self.assertEqual(response.status_code, expected_status, response.text)
+
+    def test_delete_account_endpoint_maps_errors_and_requires_super_admin(self):
+        cases = [
+            (RecordNotFoundError("账号不存在"), 404),
+            (JimengAccountInUse("请先停用该账号"), 409),
+            (JimengAccountPoolError("该账号来自服务器环境变量"), 400),
+        ]
+        for error, expected_status in cases:
+            with patch.object(agent_service, "delete_jimeng_account", AsyncMock(side_effect=error)):
+                response = self.client.delete(
+                    "/admin/jimeng/accounts/pool-account-1",
+                    headers=self.headers_for(self.super_admin.email),
+                )
+            self.assertEqual(response.status_code, expected_status, response.text)
+
+        with patch.object(agent_service, "delete_jimeng_account", AsyncMock()) as delete:
+            response = self.client.delete(
+                "/admin/jimeng/accounts/pool-account-1",
+                headers=self.headers_for(self.super_admin.email),
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        delete.assert_awaited_once_with("pool-account-1", actor=self.super_admin.email)
+        self.assertIn("accounts", response.json())
+
+        for forbidden_email in (self.member.email, self.admin.email):
+            with patch.object(agent_service, "delete_jimeng_account", AsyncMock()) as delete:
+                response = self.client.delete(
+                    "/admin/jimeng/accounts/pool-account-1",
+                    headers=self.headers_for(forbidden_email),
+                )
+            self.assertEqual(response.status_code, 403)
+            delete.assert_not_awaited()
 
     def test_official_login_endpoints_require_super_admin(self):
         for path in (

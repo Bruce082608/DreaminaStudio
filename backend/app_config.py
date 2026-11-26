@@ -336,6 +336,29 @@ GENERATION_RUN_TIMEOUT_SECONDS = max(
     60,
     int(os.getenv("DREAMINA_GENERATION_RUN_TIMEOUT_SECONDS", "21600")),
 )
+# An executing task renews its account lease every heartbeat; a lease left by
+# a killed process therefore expires within one TTL instead of blocking its
+# scene until the whole delivery deadline has passed.
+GENERATION_LEASE_TTL_SECONDS = max(
+    30.0,
+    float(os.getenv("DREAMINA_GENERATION_LEASE_TTL_SECONDS", "180")),
+)
+GENERATION_LEASE_HEARTBEAT_SECONDS = max(
+    5.0,
+    min(
+        float(os.getenv("DREAMINA_GENERATION_LEASE_HEARTBEAT_SECONDS", "60")),
+        GENERATION_LEASE_TTL_SECONDS / 3,
+    ),
+)
+# Unfinished VIP-video (and, separately, image) tasks one Jimeng account may
+# hold upstream at once. An upstream 1310 lowers it per account until the
+# account has been quiet for a while; 0 removes the limit.
+JIMENG_PARALLEL_ACCOUNT_LIMIT = max(0, int(os.getenv("DREAMINA_VIP_ACCOUNT_CONCURRENCY", "10")))
+# Periodic official-login check for every enabled Jimeng account (0 disables).
+JIMENG_ACCOUNT_HEALTH_INTERVAL_SECONDS = max(
+    0,
+    int(os.getenv("DREAMINA_ACCOUNT_HEALTH_INTERVAL_SECONDS", "1800")),
+)
 LATE_RECONCILIATION_INTERVAL_SECONDS = max(
     10,
     int(os.getenv("DREAMINA_LATE_RECONCILIATION_INTERVAL_SECONDS", "60")),

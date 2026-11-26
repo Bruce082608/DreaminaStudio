@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import secrets
@@ -40,12 +41,19 @@ except ImportError:
     import novel_provider
 
 
+logger = logging.getLogger(__name__)
+
+
 class JimengAccountPoolError(RuntimeError):
     pass
 
 
 class JimengLoginAlreadyRunning(JimengAccountPoolError):
     pass
+
+
+class JimengAccountInUse(JimengAccountPoolError):
+    """The account still has work or a login in progress."""
 
 
 def _safe_directory_name(account_id: str) -> str:
@@ -298,6 +306,96 @@ class JimengAccountPoolService:
             actor=actor,
         )
         return record
+
+    def check_deletable(self, account_id: str) -> dict[str, Any]:
+        """Raise unless an administrator may delete this account now."""
+        record = self.store.get_jimeng_account(account_id)
+        if account_id in self.configured_accounts or record.get("source") == "environment":
+            raise JimengAccountPoolError(
+                "该账号由服务器配置提供（DREAMINA_ACCOUNTS_JSON 或默认主账号），无法在后台删除，"
+                "否则重启后会重新出现；可以停用它"
+            )
+        if record.get("enabled"):
+            raise JimengAccountInUse("请先停用该账号，等它的任务全部结束后再删除")
+        if (
+            self.login_running(account_id)
+            or self.official_login_running(account_id)
+            or self.novel_login_running(account_id)
+        ):
+            raise JimengAccountInUse("该账号正在登录或授权，请等待完成后再删除")
+        if self.store.list_jimeng_account_leases(account_id=account_id):
+            raise JimengAccountInUse("该账号还有正在执行的任务，请等任务结束后再删除")
+        return record
+
+    def delete_account(self, account_id: str, *, actor: str) -> None:
+        """Delete a disabled, idle account together with its saved logins.
+
+        The account's directory holds the official CLI, jimeng-novel and
+        legacy logins; it is removed only when it lies inside the pool's own
+        accounts directory.
+        """
+        record = self.check_deletable(account_id)
+        self.store.delete_jimeng_account(account_id)
+        self._runtime_accounts.pop(account_id, None)
+        for state in (
+            self._login_tasks,
+            self._login_processes,
+            self._login_started_at,
+            self._account_locks,
+            self._official_login_tasks,
+            self._official_login_sessions,
+            self._novel_login_tasks,
+            self._novel_login_sessions,
+        ):
+            state.pop(account_id, None)
+        home_dir = Path(str(record.get("homeDir") or "")).expanduser()
+        removed_files = False
+        try:
+            resolved = home_dir.resolve()
+            if record.get("homeDir") and resolved != self.accounts_dir and resolved.is_relative_to(self.accounts_dir):
+                shutil.rmtree(resolved, ignore_errors=True)
+                removed_files = True
+        except OSError:
+            logger.warning("Could not remove the directory of deleted Jimeng account %s.", account_id, exc_info=True)
+        # The account's events are removed with it (ON DELETE CASCADE), so the
+        # deletion itself is recorded in the server log.
+        logger.warning(
+            "Jimeng account %s (%s) deleted by %s; saved logins removed: %s.",
+            account_id,
+            record.get("displayName") or account_id,
+            actor,
+            removed_files,
+        )
+
+    def mark_official_login_expired(self, account_id: str, detail: str = "") -> bool:
+        """Take an account out of rotation after the server rejected its login.
+
+        Reading the local token file cannot detect a login the server revoked,
+        so generation reports it here. Returns True only when this call changed
+        the state, so callers alert administrators once.
+        """
+        try:
+            record = self.store.get_jimeng_account(account_id)
+        except RecordNotFoundError:
+            return False
+        if record.get("officialLoginState") == "expired" and record.get("healthState") == "unhealthy":
+            return False
+        self.store.update_jimeng_account(
+            account_id,
+            {
+                "officialLoginState": "expired",
+                "healthState": "unhealthy",
+                "lastError": "官方 CLI 授权已过期，请重新完成官方授权",
+                "lastHealthAt": time.time(),
+            },
+        )
+        self._append_event(
+            account_id,
+            "official_login_expired",
+            f"生成时发现官方 CLI 授权已失效，已停止派发新任务：{(detail or '')[:200]}",
+            actor="system",
+        )
+        return True
 
     def is_available(
         self,
@@ -1353,6 +1451,10 @@ class JimengAccountPoolService:
                 "parallelActive": max(
                     int(runtime.get("parallelActive") or 0), parallel_lease_counts.get(record["id"], 0)
                 ),
+                # VIP / image limit per capacity group (None = unlimited) and
+                # any lower limit learned from upstream 1310 answers.
+                "parallelLimit": runtime.get("parallelLimit"),
+                "parallelLimits": dict(runtime.get("parallelLimits") or {}),
                 "completed": int(runtime.get("completed") or 0),
                 "failed": int(runtime.get("failed") or 0),
                 "consecutiveFailures": int(runtime.get("consecutiveFailures") or 0),

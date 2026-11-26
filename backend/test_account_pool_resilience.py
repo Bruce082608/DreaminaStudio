@@ -1,0 +1,309 @@
+"""Account-pool resilience: restarts, pinned submissions and expired logins."""
+import asyncio
+import inspect
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
+from backend import agent_service, app_config, main
+from backend.generation_scheduler import GenerationAccount, GenerationScheduler
+from backend.jimeng_account_pool import JimengAccountInUse, JimengAccountPoolError
+from backend.jimeng_cli import (
+    JimengAccountLeaseBusy,
+    JimengAccountUnavailable,
+    JimengCliConcurrencyLimited,
+    JimengCliOfficialLoginRequired,
+    JimengCliResult,
+    JimengCliSpawnError,
+    JimengCliTaskPending,
+)
+
+
+class AccountPoolResilienceTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.temp_dir.name)
+        self.patches = [
+            patch.object(app_config, "DATA_DIR", self.data_dir),
+            patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
+            patch.object(app_config, "SETTINGS_FILE", self.data_dir / "agent_settings.json"),
+            patch.object(app_config, "TRANSACTIONS_FILE", self.data_dir / "credit_transactions.json"),
+            patch.object(app_config, "UPLOADS_DIR", self.data_dir / "uploads"),
+            patch.object(app_config, "OUTPUTS_DIR", self.data_dir / "outputs"),
+            patch.object(agent_service, "assert_account_pool_supports_task_type", lambda task_type: None),
+        ]
+        for item in self.patches:
+            item.start()
+        app_config._state_store_cache = None
+        app_config._migrated_store_paths.clear()
+        main.agent_runs.clear()
+        main.agent_run_idempotency.clear()
+        main.shots_db.clear()
+        main.uploaded_references.clear()
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="acct-a"), GenerationAccount(id="acct-b")],
+            executor=main.execute_generation_task,
+            failure_handler=main.handle_generation_failure,
+            retry_predicate=main.is_retryable_generation_error,
+        )
+        self.scheduler_patch = patch.object(agent_service, "generation_scheduler", self.scheduler)
+        self.scheduler_patch.start()
+        self.store = main.get_state_store()
+        for account_id in ("acct-a", "acct-b"):
+            self.store.create_jimeng_account({
+                "id": account_id, "displayName": account_id,
+                "tokenPoolFile": str(self.data_dir / f"{account_id}.json"),
+                "homeDir": str(self.data_dir / account_id),
+            })
+            self.store.update_jimeng_account(
+                account_id, {"officialLoginState": "logged_in", "healthState": "healthy"},
+            )
+        self.acct_a = GenerationAccount(id="acct-a")
+        self.acct_b = GenerationAccount(id="acct-b")
+        self.user = main.UserRecord(
+            id="pool-user", name="账号池用户", email="pool@example.com",
+            passwordHash="not-used", creditBalance=1000, createdAt=main.time.time(),
+        )
+        main.save_users({self.user.email: self.user})
+
+    async def asyncTearDown(self):
+        await self.scheduler.stop()
+        self.scheduler_patch.stop()
+        for item in reversed(self.patches):
+            item.stop()
+        app_config._state_store_cache = None
+        app_config._migrated_store_paths.clear()
+        self.temp_dir.cleanup()
+
+    async def vip_task(self):
+        queued = []
+
+        async def accept(tasks, before_enqueue=None):
+            if before_enqueue:
+                result = before_enqueue()
+                if inspect.isawaitable(result):
+                    await result
+            queued.extend(tasks)
+            return len(queued)
+
+        payload = main.AgentCreatePayload(
+            creationMode="single", idea="白猫在窗台上眨眼。", duration=5,
+            style="电影感", ratio="16:9", jimengModel="seedance2.0_vip",
+        )
+        with patch.object(self.scheduler, "submit_many", accept):
+            await main.create_agent_run(payload, self.user, f"vip-{len(main.agent_runs)}")
+        task = queued[0]
+        return task, main.shots_db[task.scene_id], main.agent_runs[task.run_id]
+
+    def mark_submitted(self, shot, run, account_id="acct-a", submit_id="official-submit-1"):
+        shot.externalTaskId = submit_id
+        shot.externalStatus = "querying"
+        shot.accountId = account_id
+        shot.status = "generating"
+        run.status = "generating"
+        run.generationStartedAt = main.time.time()
+        agent_service.persist_runtime_state(run)
+
+    # --- restarts ---------------------------------------------------------
+
+    async def test_stale_lease_after_restart_waits_and_keeps_the_submit_id(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run)
+        # The process polling this task was killed and left its lease behind.
+        self.assertIsNotNone(self.store.acquire_jimeng_account_lease(
+            lease_id="lease-from-dead-process", account_id="acct-a", run_id=run.id,
+            scene_id=shot.id, max_concurrency=1, ttl_seconds=180, bypass_queue=True,
+        ))
+        self.assertEqual(self.store.release_stale_jimeng_account_leases(), [])
+
+        with self.assertRaises(JimengAccountLeaseBusy) as caught:
+            await main.execute_generation_task(task, self.acct_a)
+        self.assertTrue(main.is_retryable_generation_error(caught.exception))
+        await main.handle_generation_failure(task, self.acct_a, caught.exception, True)
+        self.assertEqual(shot.externalTaskId, "official-submit-1")
+        self.assertEqual(shot.accountId, "acct-a")
+
+        # Once the abandoned lease is gone the same submit id is resumed.
+        self.store.release_jimeng_account_lease("lease-from-dead-process")
+        resume = AsyncMock(return_value=JimengCliResult(
+            video_url="https://media.example/clip.mp4", files=[], submit_id="official-submit-1",
+        ))
+        with patch.object(agent_service, "resume_dreamina_video", resume), \
+                patch.object(agent_service, "generate_media", AsyncMock()) as submit:
+            await main.execute_generation_task(task, self.acct_a)
+        self.assertEqual(resume.await_args.kwargs["submit_id"], "official-submit-1")
+        submit.assert_not_awaited()
+        self.assertEqual(shot.status, "completed")
+        self.assertEqual(self.store.list_jimeng_account_leases(), [])
+
+    async def test_heartbeat_renews_the_lease_while_the_task_runs(self):
+        task, shot, run = await self.vip_task()
+        expiries = []
+
+        async def slow_execution(_task, _account):
+            for _ in range(2):
+                expiries.append(self.store.list_jimeng_account_leases()[0]["expiresAt"])
+                await asyncio.sleep(0.15)
+
+        with patch.object(app_config, "GENERATION_LEASE_HEARTBEAT_SECONDS", 0.05), \
+                patch.object(agent_service, "_execute_generation_task", slow_execution):
+            await main.execute_generation_task(task, self.acct_a)
+
+        self.assertGreater(expiries[1], expiries[0])
+        self.assertEqual(self.store.list_jimeng_account_leases(), [])
+
+    # --- pinning ----------------------------------------------------------
+
+    async def test_submitted_task_only_runs_on_the_account_that_submitted_it(self):
+        task, shot, run = await self.vip_task()
+        self.assertTrue(agent_service.can_account_run_generation_task(task, self.acct_b))
+
+        self.mark_submitted(shot, run, account_id="acct-a")
+        self.assertFalse(agent_service.can_account_run_generation_task(task, self.acct_b))
+        self.assertTrue(agent_service.can_account_run_generation_task(task, self.acct_a))
+
+    async def test_overdue_pinned_task_expires_on_any_account_without_querying(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, account_id="acct-a")
+        # acct-a never comes back (its login expired and nobody re-authorized).
+        run.generationStartedAt = main.time.time() - app_config.GENERATION_RUN_TIMEOUT_SECONDS - 10
+        self.assertTrue(agent_service.can_account_run_generation_task(task, self.acct_b))
+
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as resume, \
+                patch.object(agent_service, "generate_media", AsyncMock()) as submit:
+            await main.execute_generation_task(task, self.acct_b)
+
+        resume.assert_not_awaited()
+        submit.assert_not_awaited()
+        self.assertEqual(run.status, "reconciling")
+        self.assertIsNotNone(run.creditRefundedAt)
+        # Late reconciliation later queries the same submit id on acct-a.
+        self.assertEqual((shot.externalTaskId, shot.accountId), ("official-submit-1", "acct-a"))
+        self.assertEqual(shot.externalReconciliationState, "pending")
+
+    async def test_failures_never_move_or_clear_a_submitted_task(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, account_id="acct-a")
+
+        await main.handle_generation_failure(task, self.acct_a, JimengCliConcurrencyLimited("ret=1310"), True)
+        self.assertEqual((shot.externalTaskId, shot.accountId), ("official-submit-1", "acct-a"))
+        self.assertEqual(run.status, "generating")
+
+        await main.handle_generation_failure(task, self.acct_b, JimengCliTaskPending("official-submit-1"), True)
+        self.assertEqual(shot.accountId, "acct-a")
+
+    # --- expired official logins ------------------------------------------
+
+    async def test_expired_login_before_submission_moves_the_task_to_another_account(self):
+        task, shot, run = await self.vip_task()
+        expired = JimengCliOfficialLoginRequired("官方 dreamina CLI 登录已失效", detail="未检测到有效登录态")
+        notify = Mock()
+        with patch.object(agent_service, "generate_media", AsyncMock(side_effect=expired)), \
+                patch.object(agent_service, "notify_jimeng_login_expired", notify):
+            with self.assertRaises(JimengAccountUnavailable) as caught:
+                await main.execute_generation_task(task, self.acct_a)
+
+        record = self.store.get_jimeng_account("acct-a")
+        self.assertEqual((record["officialLoginState"], record["healthState"]), ("expired", "unhealthy"))
+        notify.assert_called_once_with("acct-a")
+        self.assertFalse(agent_service.jimeng_account_pool.is_available("acct-a"))
+        self.assertTrue(agent_service.jimeng_account_pool.is_available("acct-b"))
+        self.assertTrue(main.is_retryable_generation_error(caught.exception))
+
+        await main.handle_generation_failure(task, self.acct_a, caught.exception, True)
+        self.assertEqual((shot.status, shot.externalTaskId, run.status), ("waiting", None, "queued"))
+
+    async def test_expired_login_with_no_other_account_fails_the_task(self):
+        task, shot, run = await self.vip_task()
+        self.store.update_jimeng_account("acct-b", {"enabled": False})
+        expired = JimengCliOfficialLoginRequired("官方 dreamina CLI 登录已失效")
+        with patch.object(agent_service, "generate_media", AsyncMock(side_effect=expired)), \
+                patch.object(agent_service, "notify_jimeng_login_expired", Mock()):
+            with self.assertRaises(JimengCliOfficialLoginRequired) as caught:
+                await main.execute_generation_task(task, self.acct_a)
+
+        self.assertFalse(main.is_retryable_generation_error(caught.exception))
+
+    async def test_expired_login_while_polling_keeps_the_task_on_its_account(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, account_id="acct-a")
+        expired = JimengCliOfficialLoginRequired("官方 dreamina CLI 登录已失效")
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock(side_effect=expired)), \
+                patch.object(agent_service, "notify_jimeng_login_expired", Mock()):
+            with self.assertRaises(JimengCliTaskPending) as caught:
+                await main.execute_generation_task(task, self.acct_a)
+
+        self.assertEqual(caught.exception.submit_id, "official-submit-1")
+        self.assertEqual(self.store.get_jimeng_account("acct-a")["officialLoginState"], "expired")
+        await main.handle_generation_failure(task, self.acct_a, caught.exception, True)
+        self.assertEqual((shot.externalTaskId, shot.accountId), ("official-submit-1", "acct-a"))
+
+    async def test_periodic_check_alerts_once_per_newly_expired_account(self):
+        async def refresh(account_id, **kwargs):
+            self.assertTrue(kwargs["fetch_credit"])
+            state = "expired" if account_id == "acct-a" else "logged_in"
+            return {"id": account_id, "officialLoginState": state}
+
+        notify = Mock()
+        with patch.object(agent_service.jimeng_account_pool, "refresh_account", AsyncMock(side_effect=refresh)) as refresh_mock, \
+                patch.object(agent_service, "notify_jimeng_login_expired", notify):
+            expired = await agent_service.check_jimeng_account_logins()
+
+        self.assertEqual(expired, 1)
+        self.assertEqual(refresh_mock.await_count, 2)
+        notify.assert_called_once_with("acct-a")
+
+    async def test_cli_spawn_failure_is_retryable(self):
+        self.assertTrue(main.is_retryable_generation_error(JimengCliSpawnError("即梦 CLI 进程暂时无法启动")))
+
+    # --- deleting a pool account -------------------------------------------
+
+    async def test_deleting_an_account_requires_it_disabled_and_idle(self):
+        pool = agent_service.jimeng_account_pool
+        with self.assertRaises(JimengAccountInUse):
+            await agent_service.delete_jimeng_account("acct-b", actor="admin@example.com")
+
+        # A submitted task can only be queried on acct-b: deletion must wait.
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, account_id="acct-b")
+        self.store.update_jimeng_account("acct-b", {"enabled": False})
+        with self.assertRaises(JimengAccountInUse) as caught:
+            await agent_service.delete_jimeng_account("acct-b", actor="admin@example.com")
+        self.assertIn("1 个已提交的任务", str(caught.exception))
+
+        # So must an expired run whose result is still being recovered.
+        shot.status = "reconciling"
+        shot.externalReconciliationState = "pending"
+        with self.assertRaises(JimengAccountInUse):
+            await agent_service.delete_jimeng_account("acct-b", actor="admin@example.com")
+        self.assertEqual(pool.store.get_jimeng_account("acct-b")["id"], "acct-b")
+
+    async def test_deleting_an_idle_account_removes_it_and_its_saved_logins(self):
+        home = self.data_dir / "acct-b"
+        (home / ".dreamina").mkdir(parents=True)
+        (home / ".dreamina" / "token.json").write_text("{}", encoding="utf-8")
+        self.store.update_jimeng_account("acct-b", {"enabled": False, "homeDir": str(home)})
+        self.scheduler.register_account(agent_service.novel_lane_account("acct-b"))
+
+        with patch.object(agent_service.jimeng_account_pool, "accounts_dir", self.data_dir.resolve()):
+            await agent_service.delete_jimeng_account("acct-b", actor="admin@example.com")
+
+        with self.assertRaises(main.RecordNotFoundError):
+            self.store.get_jimeng_account("acct-b")
+        self.assertFalse(home.exists())
+        self.assertEqual([account.id for account in self.scheduler.accounts], ["acct-a"])
+        self.assertEqual(self.store.list_jimeng_account_events(account_id="acct-b"), [])
+
+    async def test_server_configured_accounts_cannot_be_deleted(self):
+        self.store.update_jimeng_account("acct-b", {"enabled": False})
+        pool = agent_service.jimeng_account_pool
+        with patch.dict(pool.configured_accounts, {"acct-b": GenerationAccount(id="acct-b")}):
+            with self.assertRaises(JimengAccountPoolError) as caught:
+                await agent_service.delete_jimeng_account("acct-b", actor="admin@example.com")
+        self.assertNotIsInstance(caught.exception, JimengAccountInUse)
+        self.assertEqual(self.store.get_jimeng_account("acct-b")["id"], "acct-b")
+
+
+if __name__ == "__main__":
+    unittest.main()

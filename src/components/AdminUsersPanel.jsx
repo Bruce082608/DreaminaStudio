@@ -1,8 +1,43 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { AlertTriangle, Check, Coins, Loader2, Plus, Shield, Users, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Check,
+  Coins,
+  Loader2,
+  Plus,
+  Shield,
+  Users,
+  X,
+} from 'lucide-react';
+import { DEFAULT_USER_SORT, nextUserSort, sortAdminUsers } from '../utils/adminUserSort';
 import { formatDate, formatNumber } from '../utils/formatters';
 import { isAdminRole, isSuperAdminRole, roleDisplayLabel } from '../utils/roles';
 import '../styles/admin-users.css';
+
+function SortableHeader({ field, label, sort, onSort, title }) {
+  const active = sort.key === field;
+  const ascending = active && sort.direction === 'asc';
+  const Icon = active ? (ascending ? ArrowUp : ArrowDown) : ArrowUpDown;
+  return (
+    <span aria-sort={active ? (ascending ? 'ascending' : 'descending') : 'none'} role="columnheader">
+      <button
+        className={`user-sort-button ${active ? 'active' : ''}`}
+        title={title}
+        type="button"
+        onClick={() => onSort(field)}
+      >
+        {label}
+        <Icon aria-hidden="true" size={13} />
+        <span className="visually-hidden">
+          {active ? (ascending ? '，当前升序，点击改为降序' : '，当前降序，点击改为升序') : '，点击按此列排序'}
+        </span>
+      </button>
+    </span>
+  );
+}
 
 function UserAvatar({ url, name, email }) {
   const [failed, setFailed] = useState(false);
@@ -32,6 +67,9 @@ export default function AdminUsersPanel({
   const [amount, setAmount] = useState('100');
   const [reason, setReason] = useState('管理员手动加分');
   const [formError, setFormError] = useState('');
+  const [sort, setSort] = useState(DEFAULT_USER_SORT);
+  const sortedUsers = useMemo(() => sortAdminUsers(users, sort), [users, sort]);
+  const handleSort = (field) => setSort((current) => nextUserSort(current, field));
   const amountId = useId();
   const reasonId = useId();
   const amountInputRef = useRef(null);
@@ -106,14 +144,20 @@ export default function AdminUsersPanel({
           <span>用户</span>
           <span>角色</span>
           <span>状态</span>
-          <span>积分</span>
-          <span>充值</span>
+          <SortableHeader field="credits" label="积分" sort={sort} onSort={handleSort} />
+          <SortableHeader field="recharge" label="充值" sort={sort} onSort={handleSort} title="按累计充值金额排序，金额相同时按次数" />
           <span title="累计成功登录次数，注册后自动登录计一次">登录次数</span>
-          <span>最近登录</span>
-          <span title="最近一次访问会话或提交操作的记录">最近活跃</span>
+          <SortableHeader field="createdAt" label="注册时间" sort={sort} onSort={handleSort} />
+          <SortableHeader
+            field="lastActive"
+            label="最近活跃"
+            sort={sort}
+            onSort={handleSort}
+            title="最近一次访问会话或提交操作的记录"
+          />
           <span>操作</span>
         </div>
-        {users.map((userItem) => {
+        {sortedUsers.map((userItem) => {
           const isSelf = Boolean(currentUserId && userItem.id === currentUserId);
           const isTargetSuperAdmin = isSuperAdminRole(userItem.role);
           const canGrantUser = canSelfGrant || !isSelf;
@@ -152,7 +196,7 @@ export default function AdminUsersPanel({
                 <small>{formatNumber(userItem.lifetimeRechargeCny ?? 0)} 元</small>
               </em>
               <em>{formatNumber(userItem.loginCount ?? 0)}</em>
-              <em>{formatDate(userItem.lastLoginAt)}</em>
+              <em>{formatDate(userItem.createdAt)}</em>
               <em>{lastActiveAt ? formatDate(lastActiveAt) : '暂无记录'}</em>
               <div className="user-row-actions">
                 {canGrantUser ? (

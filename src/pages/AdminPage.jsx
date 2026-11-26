@@ -416,6 +416,17 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     );
   }
 
+  function handleJimengAccountDelete(accountId) {
+    return runJimengPoolAction(
+      `${accountId}:delete`,
+      () => apiRequest(`/admin/jimeng/accounts/${encodeURIComponent(accountId)}`, {
+        method: 'DELETE',
+        authToken: auth?.token,
+      }),
+      '账号已删除，保存的登录凭证已清除。',
+    );
+  }
+
   async function handleAgentConfigSubmit(event) {
     event.preventDefault();
     if (isSavingAgentConfig) return;
@@ -1500,6 +1511,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               error={jimengPoolError}
               message={jimengPoolMessage}
               onCreate={handleJimengAccountCreate}
+              onDelete={handleJimengAccountDelete}
               onHealth={handleJimengAccountHealth}
               onLogin={handleJimengAccountLogin}
               onNovelLogin={handleJimengNovelLogin}

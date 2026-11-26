@@ -49,6 +49,21 @@ class GenerationLeaseConcurrencyTest(unittest.TestCase):
         self.assertEqual(sum(result is not None for result in results[:8]), 8)
         self.assertEqual(sum(result is not None for result in results[8:]), 1)
 
+    def test_heartbeat_keeps_a_lease_alive_and_an_abandoned_one_expires(self):
+        self.assertIsNotNone(self.acquire("vip", parallel=True))  # expires at 1060
+        self.assertTrue(self.store.renew_jimeng_account_lease("lease-vip", ttl_seconds=60, now=1050))
+        self.assertTrue(self.store.has_jimeng_scene_lease("vip", "vip", now=1100))
+        self.assertEqual(self.store.list_jimeng_account_leases(now=1100)[0]["expiresAt"], 1110)
+
+        # The owner stops renewing (its process died): one TTL later the
+        # scene can be claimed again and the old lease cannot come back.
+        self.assertFalse(self.store.has_jimeng_scene_lease("vip", "vip", now=1111))
+        self.assertIsNotNone(self.store.acquire_jimeng_account_lease(
+            lease_id="lease-after-restart", account_id="account", run_id="vip", scene_id="vip",
+            max_concurrency=1, ttl_seconds=60, now=1111, bypass_queue=True,
+        ))
+        self.assertFalse(self.store.renew_jimeng_account_lease("lease-vip", ttl_seconds=60, now=1112))
+
     def test_legacy_lease_without_lane_flag_remains_serial(self):
         self.assertIsNotNone(self.acquire("old"))
         with self.store.transaction() as connection:

@@ -40,7 +40,7 @@ try:
         update_user_role,
     )
     from ..deps import require_admin, require_super_admin
-    from ..jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
+    from ..jimeng_account_pool import JimengAccountInUse, JimengAccountPoolError, JimengLoginAlreadyRunning
     from ..jimeng_cli import get_account_snapshot
     from ..notification_service import (
         get_qq_bot_access_token,
@@ -118,7 +118,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         update_user_role,
     )
     from deps import require_admin, require_super_admin
-    from jimeng_account_pool import JimengAccountPoolError, JimengLoginAlreadyRunning
+    from jimeng_account_pool import JimengAccountInUse, JimengAccountPoolError, JimengLoginAlreadyRunning
     from jimeng_cli import get_account_snapshot
     from notification_service import (
         get_qq_bot_access_token,
@@ -810,6 +810,23 @@ def update_jimeng_account_enabled(
         )
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
+
+
+@router.delete("/admin/jimeng/accounts/{account_id}")
+async def delete_jimeng_account(
+    account_id: str,
+    current_user: UserRecord = Depends(require_super_admin),
+):
+    """Delete a disabled account that no task depends on, with its saved logins."""
+    try:
+        await agent_service.delete_jimeng_account(account_id, actor=current_user.email)
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="账号不存在或已被删除") from exc
+    except JimengAccountInUse as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except JimengAccountPoolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
 
 

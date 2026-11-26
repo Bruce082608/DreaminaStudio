@@ -577,6 +577,10 @@
 .admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary):hover:not(:disabled) { border-color: var(--a-ink-hover); background: var(--a-ink-hover); color: var(--a-on-ink); }
 .admin-shell .jimeng-account-actions button.danger { border-color: var(--a-bad-border); background: var(--a-surface); color: var(--a-bad); }
 .admin-shell .jimeng-account-actions button.enable { border-color: var(--a-good-border); background: var(--a-good-bg); color: var(--a-good); }
+.admin-shell .jimeng-account-actions button.account-switch.on,
+.admin-shell .jimeng-account-actions button.account-switch.on:hover:not(:disabled) { border-color: var(--a-good-border); background: var(--a-good-bg); color: var(--a-good); }
+.admin-shell .jimeng-account-actions button.account-switch.off,
+.admin-shell .jimeng-account-actions button.account-switch.off:hover:not(:disabled) { border-color: var(--a-bad-border); background: var(--a-bad-bg); color: var(--a-bad); }
 
 .admin-shell .jimeng-pool-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; overflow: hidden; border: 1px solid var(--a-border); border-radius: var(--a-radius); background: var(--a-sunken); }
 .admin-shell .jimeng-pool-summary-card { display: grid; gap: 0.3rem; min-height: 0; padding: 0.85rem 1rem; border: 0; border-radius: 0; background: none; box-shadow: inset -1px -1px 0 var(--a-border); }

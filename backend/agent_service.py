@@ -47,7 +47,7 @@ try:
         account_provider,
         load_generation_accounts,
     )
-    from .jimeng_account_pool import JimengAccountPoolService
+    from .jimeng_account_pool import JimengAccountInUse, JimengAccountPoolService
     from .dreamina_capabilities import (
         ARK_PROVIDER,
         COMFYUI_PROVIDER,
@@ -63,11 +63,15 @@ try:
     from .provider_errors import ExternalProviderError
     from . import ark_provider, comfy_provider, minimax_provider, novel_provider
     from .jimeng_cli import (
+        JimengAccountLeaseBusy,
+        JimengAccountUnavailable,
         JimengCliComplianceConfirmationRequired,
         JimengCliConcurrencyLimited,
         JimengCliError,
         JimengCliGenerationFailed,
+        JimengCliOfficialLoginRequired,
         JimengCliResult,
+        JimengCliSpawnError,
         JimengCliSubmissionUncertain,
         JimengCliTaskPending,
         JimengCliTaskUpdate,
@@ -133,7 +137,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         account_provider,
         load_generation_accounts,
     )
-    from jimeng_account_pool import JimengAccountPoolService
+    from jimeng_account_pool import JimengAccountInUse, JimengAccountPoolService
     from dreamina_capabilities import (
         ARK_PROVIDER,
         COMFYUI_PROVIDER,
@@ -152,11 +156,15 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import minimax_provider
     import novel_provider
     from jimeng_cli import (
+        JimengAccountLeaseBusy,
+        JimengAccountUnavailable,
         JimengCliComplianceConfirmationRequired,
         JimengCliConcurrencyLimited,
         JimengCliError,
         JimengCliGenerationFailed,
+        JimengCliOfficialLoginRequired,
         JimengCliResult,
+        JimengCliSpawnError,
         JimengCliSubmissionUncertain,
         JimengCliTaskPending,
         JimengCliTaskUpdate,
@@ -980,7 +988,10 @@ def generation_error_detail(exc: Exception) -> str:
 def is_retryable_generation_error(exc: Exception) -> bool:
     if isinstance(exc, JimengCliComplianceConfirmationRequired):
         return False
-    if isinstance(exc, JimengCliConcurrencyLimited):
+    if isinstance(exc, (JimengCliConcurrencyLimited, JimengAccountLeaseBusy, JimengAccountUnavailable)):
+        return True
+    if isinstance(exc, JimengCliSpawnError):
+        # The process never started, so nothing reached the upstream service.
         return True
     if isinstance(exc, JimengCliTaskPending):
         return True
@@ -1473,6 +1484,119 @@ async def late_result_reconciliation_worker() -> None:
         await asyncio.sleep(LATE_RECONCILIATION_INTERVAL_SECONDS)
 
 
+def bind_shot_account(shot: Shot, account: GenerationAccount, provider: str) -> None:
+    """Record the executing account without ever moving a submitted Jimeng task.
+
+    The official CLI can only query a submit id on the account that created
+    it, so once a Jimeng shot has an upstream task its account is fixed; late
+    reconciliation relies on the same field.
+    """
+    if (
+        provider == JIMENG_PROVIDER
+        and shot.externalTaskId
+        and shot.accountId
+        and shot.accountId != account.id
+    ):
+        logger.error(
+            "Jimeng scene %s was submitted on account %s; keeping it instead of %s.",
+            shot.id,
+            shot.accountId,
+            account.id,
+        )
+        return
+    shot.accountId = account.id
+
+
+def notify_jimeng_login_expired(account_id: str) -> None:
+    try:
+        try:
+            from .notification_service import notify_admins_provider_alert
+        except ImportError:  # pragma: no cover - flat layout fallback
+            from notification_service import notify_admins_provider_alert
+        notify_admins_provider_alert(
+            f"provider:jimeng:login-expired:{account_id}:{int(time.time() // 3600)}",
+            "即梦官方 CLI 授权已失效",
+            f"账号 {account_id} 的官方 dreamina CLI 授权已失效，已停止向它派发新任务。"
+            "请在后台【即梦账号】页重新完成「官方 CLI 授权」。",
+        )
+    except Exception:  # pragma: no cover - alerts are best effort
+        logger.exception("Could not send the Jimeng login-expired alert for %s", account_id)
+
+
+async def on_official_login_expired(
+    task: GenerationTask,
+    account: GenerationAccount,
+    shot: Shot,
+    exc: JimengCliOfficialLoginRequired,
+) -> Optional[Exception]:
+    """Take an account with a revoked official login out of rotation.
+
+    Returns what the scheduler should see instead: a submitted task waits to
+    be queried on its own account once it is re-authorized; an unsubmitted one
+    moves to another account without spending an attempt. None means no
+    account can run the task, so it fails and is refunded.
+    """
+    detail = str(getattr(exc, "detail", None) or exc)
+    changed = await run_blocking(
+        'jimeng_login_expired', jimeng_account_pool.mark_official_login_expired, account.id, detail,
+    )
+    if changed:
+        logger.error("Official dreamina login of account %s expired: %s", account.id, detail[:200])
+        await run_blocking('jimeng_login_expired_alert', notify_jimeng_login_expired, account.id)
+    if shot.externalTaskId:
+        return JimengCliTaskPending(
+            shot.externalTaskId,
+            shot.externalStatus or "querying",
+            detail="生成账号官方 CLI 授权已失效，重新授权后继续查询原任务",
+        )
+    has_other_account = await run_blocking(
+        'jimeng_account_lookup',
+        jimeng_account_pool.has_account_for_task,
+        requires_official=bool(task.requires_official),
+    )
+    if has_other_account:
+        return JimengAccountUnavailable(detail)
+    return None
+
+
+async def check_jimeng_account_logins() -> int:
+    """Ask the server whether each enabled account's official login is valid.
+
+    The local token file cannot show a revoked login; ``refresh_account``
+    with ``fetch_credit`` calls ``dreamina user_credit``, which can.
+    Returns how many accounts were found expired.
+    """
+    if load_agent_settings().jimengMode != "cli":
+        return 0
+    records = await run_blocking('jimeng_accounts_list', get_state_store().list_jimeng_accounts)
+    expired = 0
+    for record in records:
+        if not record.get("enabled") or record.get("officialLoginState") != "logged_in":
+            continue
+        refreshed = await jimeng_account_pool.refresh_account(
+            record["id"], record_event=False, fetch_credit=True,
+        )
+        if refreshed.get("officialLoginState") == "expired":
+            expired += 1
+            logger.error("Periodic check found the official login of account %s expired.", record["id"])
+            await run_blocking('jimeng_login_expired_alert', notify_jimeng_login_expired, record["id"])
+    return expired
+
+
+async def jimeng_account_health_worker() -> None:
+    interval = app_config.JIMENG_ACCOUNT_HEALTH_INTERVAL_SECONDS
+    if interval <= 0:
+        return
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await check_jimeng_account_logins()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Periodic Jimeng account login check failed")
+
+
 async def _execute_generation_task(task: GenerationTask, account: GenerationAccount) -> None:
     run = agent_runs.get(task.run_id)
     shot = shots_db.get(task.scene_id)
@@ -1503,7 +1627,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     shot.progress = max(int(shot.progress or 0), 5)
     shot.error = None
     shot.attempts = task.attempt
-    shot.accountId = account.id
+    bind_shot_account(shot, account, provider)
     run.status = "generating"
     run.stage = PROVIDER_GENERATING_STAGES.get(provider, "jimeng_generating")
     if not run.generationStartedAt:
@@ -1692,45 +1816,51 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 "每次出现人物姓名或角色称呼时，后面必须立刻紧接对应 @image_file_N。"
             )
 
-        if shot.externalTaskId:
-            result = await resume_dreamina_video(
-                submit_id=shot.externalTaskId,
-                output_dir=scene_output_dir,
-                public_root=app_config.OUTPUTS_DIR,
-                public_url_prefix="/api/outputs",
-                command_override=account.command,
-                env_overrides=account.env,
-                on_update=record_external_update,
-                timeout_seconds=command_timeout_seconds,
-                media_kind=media_kind,
-            )
-        else:
-            result = await generate_media(
-                task_type=task_type,
-                prompt=f"{reference_instruction}{scene.prompt}",
-                model=run.jimengModel or (settings.jimengModel if media_kind == "video" else ""),
-                ratio=run.ratio,
-                resolution=run.resolution,
-                duration=scene.duration if media_kind == "video" else None,
-                generate_num=run.generateNum,
-                width=run.width,
-                height=run.height,
-                image_paths=image_paths,
-                video_paths=video_paths,
-                audio_paths=audio_paths,
-                transition_prompts=run.transitionPrompts,
-                transition_durations=run.transitionDurations,
-                region=settings.jimengRegion,
-                output_dir=scene_output_dir,
-                public_root=app_config.OUTPUTS_DIR,
-                public_url_prefix="/api/outputs",
-                cli_backend=account.backend,
-                command_override=account.command,
-                env_overrides=account.env,
-                on_submit=record_external_task,
-                on_update=record_external_update,
-                timeout_seconds=command_timeout_seconds,
-            )
+        try:
+            if shot.externalTaskId:
+                result = await resume_dreamina_video(
+                    submit_id=shot.externalTaskId,
+                    output_dir=scene_output_dir,
+                    public_root=app_config.OUTPUTS_DIR,
+                    public_url_prefix="/api/outputs",
+                    command_override=account.command,
+                    env_overrides=account.env,
+                    on_update=record_external_update,
+                    timeout_seconds=command_timeout_seconds,
+                    media_kind=media_kind,
+                )
+            else:
+                result = await generate_media(
+                    task_type=task_type,
+                    prompt=f"{reference_instruction}{scene.prompt}",
+                    model=run.jimengModel or (settings.jimengModel if media_kind == "video" else ""),
+                    ratio=run.ratio,
+                    resolution=run.resolution,
+                    duration=scene.duration if media_kind == "video" else None,
+                    generate_num=run.generateNum,
+                    width=run.width,
+                    height=run.height,
+                    image_paths=image_paths,
+                    video_paths=video_paths,
+                    audio_paths=audio_paths,
+                    transition_prompts=run.transitionPrompts,
+                    transition_durations=run.transitionDurations,
+                    region=settings.jimengRegion,
+                    output_dir=scene_output_dir,
+                    public_root=app_config.OUTPUTS_DIR,
+                    public_url_prefix="/api/outputs",
+                    cli_backend=account.backend,
+                    command_override=account.command,
+                    env_overrides=account.env,
+                    on_submit=record_external_task,
+                    on_update=record_external_update,
+                    timeout_seconds=command_timeout_seconds,
+                )
+        except JimengCliOfficialLoginRequired as exc:
+            replacement = await on_official_login_expired(task, account, shot, exc)
+            if replacement is None:
+                raise
+            raise replacement from exc
         apply_dreamina_result_to_shot(shot, result, scene_output_dir, media_kind)
     else:
         raise RuntimeError(f"不支持的即梦接入模式：{settings.jimengMode}")
@@ -1783,21 +1913,59 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
     claimed = {}
     bypass_queue = bool(task.bypass_queue) or run_allows_parallel(run)
     def claim():
-        lease = get_state_store().acquire_jimeng_account_lease(
+        store = get_state_store()
+        lease = store.acquire_jimeng_account_lease(
             lease_id=lease_id, account_id=account.id, run_id=task.run_id, scene_id=task.scene_id,
             max_concurrency=1, bypass_queue=bypass_queue,
-            ttl_seconds=max(GENERATION_RUN_TIMEOUT_SECONDS + 300, 900),
+            ttl_seconds=app_config.GENERATION_LEASE_TTL_SECONDS,
         )
         if lease is None:
+            if store.has_jimeng_scene_lease(task.run_id, task.scene_id):
+                # Usually left by a process that was killed mid-task; with the
+                # heartbeat it expires within one TTL. This is not an upstream
+                # rejection, so the shot keeps its submit id.
+                raise JimengAccountLeaseBusy(
+                    f"{task.run_id}/{task.scene_id}",
+                    retry_delay_seconds=min(30.0, app_config.GENERATION_LEASE_TTL_SECONDS / 3),
+                )
             raise JimengCliConcurrencyLimited('该即梦账号已由另一个执行进程占用')
         claimed.update(lease)
-        get_state_store().update_jimeng_account(account.id, {'lastUsedAt': time.time(), 'lastError': None})
+        store.update_jimeng_account(account.id, {'lastUsedAt': time.time(), 'lastError': None})
+    heartbeat: Optional[asyncio.Task] = None
     try:
         await run_blocking('generation_lease_claim', claim)
+        heartbeat = asyncio.create_task(
+            renew_generation_lease(lease_id),
+            name=f"dreamina-lease-{task.scene_id}",
+        )
         await _execute_generation_task(task, account)
     finally:
+        if heartbeat is not None:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
         if claimed:
             await run_blocking('generation_lease_release', get_state_store().release_jimeng_account_lease, str(claimed['id']))
+
+
+async def renew_generation_lease(lease_id: str) -> None:
+    """Keep an executing task's lease alive until the task finishes."""
+    while True:
+        await asyncio.sleep(app_config.GENERATION_LEASE_HEARTBEAT_SECONDS)
+        try:
+            renewed = await run_blocking(
+                'generation_lease_renew',
+                get_state_store().renew_jimeng_account_lease,
+                lease_id,
+                ttl_seconds=app_config.GENERATION_LEASE_TTL_SECONDS,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Could not renew Jimeng account lease %s.", lease_id, exc_info=True)
+            continue
+        if not renewed:
+            # Released elsewhere (the run reached a terminal state).
+            return
 
 
 async def handle_generation_failure(
@@ -1810,31 +1978,50 @@ async def handle_generation_failure(
     shot = shots_db.get(task.scene_id)
     if not run or not shot:
         return
-    if isinstance(exc, JimengCliConcurrencyLimited):
+    provider = task.provider or JIMENG_PROVIDER
+    if isinstance(exc, JimengAccountLeaseBusy):
+        # Nothing ran: the scene is still leased by another (usually dead)
+        # executor. Leave the shot exactly as it is, submit id included.
+        logger.warning(
+            "Scene %s is still leased by another executor; it will run once that lease is released or expires.",
+            task.scene_id,
+        )
+        return
+    if isinstance(exc, (JimengCliConcurrencyLimited, JimengAccountUnavailable)):
+        # A submitted shot must keep its upstream task: clearing the submit id
+        # would lose the official result and later submit a second paid task.
+        submitted = bool(shot.externalTaskId)
         shot.status = "waiting"
-        shot.progress = 0
         shot.attempts = task.attempt
-        shot.accountId = account.id
-        shot.externalTaskId = None
-        shot.externalStatus = None
-        shot.externalQueueAhead = None
-        shot.externalQueuePosition = None
-        shot.externalQueueTotal = None
-        shot.externalEstimatedWaitSeconds = None
-        shot.externalQueueUpdatedAt = None
-        shot.externalSubmissionUncertain = False
+        bind_shot_account(shot, account, provider)
         shot.error = None
+        if not submitted:
+            shot.progress = 0
+            shot.externalStatus = None
+            shot.externalQueueAhead = None
+            shot.externalQueuePosition = None
+            shot.externalQueueTotal = None
+            shot.externalEstimatedWaitSeconds = None
+            shot.externalQueueUpdatedAt = None
+            shot.externalSubmissionUncertain = False
         sync_run_from_shots(run, persist=False)
-        run.status = "queued"
-        run.stage = "jimeng_queued"
+        run.status = "generating" if submitted else "queued"
+        run.stage = "jimeng_waiting_external" if submitted else "jimeng_queued"
         run.error = None
         run.updatedAt = time.time()
         await persist_runtime_state_async(run)
-        logger.info(
-            "Jimeng account %s reached its upstream concurrency limit; scene %s returned to the studio queue.",
-            account.id,
-            task.scene_id,
-        )
+        if isinstance(exc, JimengAccountUnavailable):
+            logger.warning(
+                "Jimeng account %s is unavailable; scene %s returned to the head of the studio queue.",
+                account.id,
+                task.scene_id,
+            )
+        else:
+            logger.info(
+                "Jimeng account %s reached its upstream concurrency limit; scene %s returned to the studio queue.",
+                account.id,
+                task.scene_id,
+            )
         return
     if isinstance(exc, JimengCliTaskPending):
         if generation_run_remaining_seconds(run) <= 0:
@@ -1843,7 +2030,7 @@ async def handle_generation_failure(
         shot.status = "waiting"
         shot.progress = max(shot.progress, 5)
         shot.attempts = task.attempt
-        shot.accountId = account.id
+        bind_shot_account(shot, account, provider)
         shot.externalTaskId = exc.submit_id
         shot.externalStatus = exc.status
         if exc.queue_info:
@@ -1868,7 +2055,7 @@ async def handle_generation_failure(
         shot.status = "waiting"
         shot.progress = max(shot.progress, 5)
         shot.attempts = task.attempt
-        shot.accountId = account.id
+        bind_shot_account(shot, account, provider)
         shot.externalSubmissionUncertain = True
         shot.externalStatus = "submission_uncertain"
         shot.error = generation_error_detail(exc)
@@ -1885,7 +2072,7 @@ async def handle_generation_failure(
         return
     shot.progress = 0
     shot.attempts = task.attempt
-    shot.accountId = account.id
+    bind_shot_account(shot, account, provider)
     shot.error = generation_error_detail(exc)
     if will_retry:
         if isinstance(exc, JimengCliGenerationFailed):
@@ -1977,11 +2164,92 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
         return required_account is None or required_account == account.id
     if account_lane != JIMENG_PROVIDER:
         return True
+    shot = shots_db.get(task.scene_id)
+    if shot and shot.externalTaskId and shot.accountId and shot.accountId != account.id:
+        # The official CLI can only query a submit id on the account that
+        # created it; another account would see an error or a false failure.
+        # Past its delivery deadline the task only needs to expire (refund and
+        # hand over to late reconciliation on its own account), which
+        # execute_generation_task does before any lease or CLI call.
+        run = agent_runs.get(task.run_id)
+        return bool(run and run.status != "queued" and generation_run_remaining_seconds(run) <= 0)
     return jimeng_account_pool.can_run_task(
         account.id,
         requires_official=bool(task.requires_official),
         allow_mock=load_agent_settings().jimengMode == "mock",
     )
+
+
+def jimeng_account_unfinished_shots(account_id: str) -> List[Shot]:
+    """Submitted shots that still need this account to be queried or recovered."""
+    owned_ids = {account_id, novel_provider.lane_account_id(account_id)}
+    return [
+        shot
+        for shot in list(shots_db.values())
+        if shot.externalTaskId
+        and shot.accountId in owned_ids
+        and (
+            shot.status not in {"completed", "failed"}
+            or (shot.externalReconciliationState or "").strip().lower() == "pending"
+        )
+    ]
+
+
+async def delete_jimeng_account(account_id: str, *, actor: str) -> None:
+    """Delete a disabled pool account that no task depends on any more.
+
+    Raises RecordNotFoundError, JimengAccountInUse (work or logins still
+    depend on it) or JimengAccountPoolError (configured on the server).
+    """
+    await run_blocking('jimeng_account_check_delete', jimeng_account_pool.check_deletable, account_id)
+    lane_ids = (account_id, novel_provider.lane_account_id(account_id))
+    running = sum(
+        int(account.get("active") or 0)
+        for account in generation_scheduler.snapshot()["accounts"]
+        if account["id"] in lane_ids
+    )
+    if running:
+        raise JimengAccountInUse(f"该账号还有 {running} 个任务正在执行，请等任务结束后再删除")
+    unfinished = jimeng_account_unfinished_shots(account_id)
+    if unfinished:
+        raise JimengAccountInUse(
+            f"该账号上还有 {len(unfinished)} 个已提交的任务未完成或正在回收结果，"
+            "只能用这个账号查询，请等它们结束后再删除"
+        )
+    await run_blocking('jimeng_account_delete', jimeng_account_pool.delete_account, account_id, actor=actor)
+    for lane_id in lane_ids:
+        generation_scheduler.unregister_account(lane_id)
+    novel_provider.resume_account(account_id)
+
+
+def generation_task_slot_holder(task: GenerationTask) -> Optional[str]:
+    """Account whose upstream slot a submitted task already occupies.
+
+    Such a task can only be queried on that account and counts against its
+    limit while it waits to be resumed.
+    """
+    if (task.provider or JIMENG_PROVIDER) not in {JIMENG_PROVIDER, NOVEL_PROVIDER}:
+        return None
+    shot = shots_db.get(task.scene_id)
+    if shot is None or not shot.externalTaskId or not shot.accountId:
+        return None
+    return shot.accountId
+
+
+def generation_task_capacity_group(task: GenerationTask) -> str:
+    """Upstream quota group: Jimeng counts video and image tasks separately."""
+    run = agent_runs.get(task.run_id)
+    return run_media_kind(run) if run else "video"
+
+
+def generation_task_compat_key(task: GenerationTask) -> Optional[tuple]:
+    """Fresh Jimeng tasks fit the same accounts when they share this key."""
+    if (task.provider or JIMENG_PROVIDER) != JIMENG_PROVIDER:
+        return None
+    shot = shots_db.get(task.scene_id)
+    if shot is not None and shot.externalTaskId:
+        return None
+    return (JIMENG_PROVIDER, bool(task.requires_official))
 
 
 generation_scheduler = GenerationScheduler(
@@ -1995,6 +2263,10 @@ generation_scheduler = GenerationScheduler(
     estimated_task_seconds=GENERATION_ESTIMATED_TASK_SECONDS,
     availability_predicate=is_generation_account_available,
     task_availability_predicate=can_account_run_generation_task,
+    parallel_account_limit=app_config.JIMENG_PARALLEL_ACCOUNT_LIMIT or None,
+    task_slot_holder=generation_task_slot_holder,
+    capacity_group=generation_task_capacity_group,
+    task_compat_key=generation_task_compat_key,
 )
 
 

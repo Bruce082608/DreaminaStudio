@@ -454,6 +454,9 @@ def update_me(
         stored = UserRecord(**get_state_store().update_user_metadata(
             current_user.id, changes=changes, require_active=True,
             expected_password_hash=current_user.passwordHash if wants_password_change else None,
+            # A new password signs out every other device; the response
+            # carries a fresh token for this one.
+            increments=("tokenVersion",) if wants_password_change else (),
         ))
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="用户不存在") from exc

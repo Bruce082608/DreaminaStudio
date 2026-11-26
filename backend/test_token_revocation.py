@@ -177,6 +177,38 @@ class TokenRevocationTest(unittest.TestCase):
             200,
         )
 
+    def test_password_change_signs_out_every_other_device(self):
+        other_device = self.login(self.member.email)
+        this_device = self.login(self.member.email)
+
+        changed = self.client.patch(
+            "/auth/me",
+            headers=self.headers_for(this_device),
+            json={"currentPassword": "CorrectPassword123", "newPassword": "NewPassword456"},
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        fresh_token = changed.json()["token"]
+
+        for stale in (other_device, this_device):
+            self.assertEqual(
+                self.client.get("/auth/me", headers=self.headers_for(stale)).status_code, 401,
+            )
+        self.assertEqual(
+            self.client.get("/auth/me", headers=self.headers_for(fresh_token)).status_code, 200,
+        )
+
+    def test_name_change_keeps_other_sessions(self):
+        other_device = self.login(self.member.email)
+        this_device = self.login(self.member.email)
+
+        renamed = self.client.patch(
+            "/auth/me", headers=self.headers_for(this_device), json={"name": "Renamed User"},
+        )
+        self.assertEqual(renamed.status_code, 200, renamed.text)
+        self.assertEqual(
+            self.client.get("/auth/me", headers=self.headers_for(other_device)).status_code, 200,
+        )
+
     def test_refresh_keeps_current_token_version(self):
         self.client.post(
             f"/admin/users/{self.member.id}/revoke-sessions",

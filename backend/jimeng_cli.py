@@ -69,11 +69,57 @@ class JimengCliComplianceConfirmationRequired(JimengCliError):
 class JimengCliConcurrencyLimited(JimengCliError):
     retry_without_attempt_limit = True
     requeue_immediately = True
+    # A full upstream quota is normal back-pressure, not an account fault: it
+    # cools the account down but never trips the circuit breaker, and the task
+    # keeps its place at the head of the studio queue.
+    counts_as_account_failure = False
+    preserve_queue_position = True
+    # On the parallel lane the scheduler lowers this account's limit to what
+    # it had already accepted.
+    shrinks_account_capacity = True
 
     def __init__(self, detail: str, retry_delay_seconds: float = 15.0) -> None:
         super().__init__("即梦官方当前并发已满，任务已进入站内排队")
         self.detail = detail.strip()
         self.retry_delay_seconds = max(float(retry_delay_seconds), 0.1)
+
+
+class JimengAccountLeaseBusy(JimengCliError):
+    """Another (possibly dead) executor still holds this scene's lease.
+
+    Nothing about the task is wrong: wait for the lease to be released or to
+    expire, keep every upstream reference, and do not cool the account down.
+    """
+
+    retry_without_attempt_limit = True
+    counts_as_account_failure = False
+    cooldown_account = False
+
+    def __init__(self, detail: str = "", retry_delay_seconds: float = 30.0) -> None:
+        super().__init__("该任务仍由另一个执行进程持有，稍后自动继续")
+        self.detail = detail.strip()
+        self.retry_delay_seconds = max(float(retry_delay_seconds), 0.1)
+
+
+class JimengAccountUnavailable(JimengCliError):
+    """The account turned out unusable before submission; try another one."""
+
+    retry_without_attempt_limit = True
+    requeue_immediately = True
+    counts_as_account_failure = False
+    preserve_queue_position = True
+
+    def __init__(self, detail: str = "") -> None:
+        super().__init__("生成账号暂时不可用，任务已回到站内排队并改用其他账号")
+        self.detail = detail.strip()
+
+
+class JimengCliSpawnError(JimengCliError):
+    """The CLI process could not be started (EAGAIN, ENOMEM, missing binary).
+
+    The command never ran, so nothing was submitted upstream and the step is
+    safe to retry.
+    """
 
 
 class JimengCliGenerationFailed(JimengCliError):
@@ -971,14 +1017,18 @@ async def run_cli_json(
     env_overrides: Optional[dict[str, str]] = None,
 ) -> Any:
     creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    process = await asyncio.create_subprocess_exec(
-        *command,
-        cwd=str(cli_working_directory()),
-        env=build_process_env(env_overrides),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        creationflags=creation_flags,
-    )
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=str(cli_working_directory()),
+            env=build_process_env(env_overrides),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=creation_flags,
+        )
+    except OSError as exc:
+        # Container pid/memory limits surface here as EAGAIN/ENOMEM.
+        raise JimengCliSpawnError(f"即梦 CLI 进程暂时无法启动：{exc}") from exc
 
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout_seconds)
@@ -1364,6 +1414,17 @@ async def generate_video_with_dreamina(
     )
 
 
+# Transient query_result failures are retried in place, on the account that
+# owns the submit id, before the task goes back to the scheduler (about 2.5
+# minutes of back-off in total).
+QUERY_RETRY_ATTEMPTS = 8
+QUERY_RETRY_MAX_DELAY_SECONDS = 30.0
+
+
+def query_retry_delay(failures: int) -> float:
+    return min(5.0 * (2 ** max(failures - 1, 0)), QUERY_RETRY_MAX_DELAY_SECONDS)
+
+
 async def wait_for_dreamina_result(
     *,
     command: list[str],
@@ -1432,28 +1493,48 @@ async def wait_for_dreamina_result(
             # briefly so repeated query_result calls never become a busy loop.
             await asyncio.sleep(min(2, remaining))
             remaining = deadline - asyncio.get_running_loop().time()
-        query_timeout = max(1, min(60, int(max(remaining, 1))))
-        try:
-            result = await run_cli_json(
-                [
-                    *command,
-                    "query_result",
-                    f"--submit_id={submit_id}",
-                    "--download_dir",
-                    str(output_dir.resolve()),
-                ],
-                timeout_seconds=query_timeout,
-                env_overrides=env_overrides,
-            )
-        except JimengCliComplianceConfirmationRequired:
-            raise
-        except JimengCliError as exc:
-            raise JimengCliTaskPending(
-                submit_id,
-                status,
-                latest_update.queue_info if latest_update else None,
-                detail=str(exc),
-            ) from exc
+        transient_failures = 0
+        while True:
+            query_timeout = max(1, min(60, int(max(remaining, 1))))
+            try:
+                result = await run_cli_json(
+                    [
+                        *command,
+                        "query_result",
+                        f"--submit_id={submit_id}",
+                        "--download_dir",
+                        str(output_dir.resolve()),
+                    ],
+                    timeout_seconds=query_timeout,
+                    env_overrides=env_overrides,
+                )
+                break
+            except (JimengCliComplianceConfirmationRequired, JimengCliOfficialLoginRequired):
+                raise
+            except JimengCliError as exc:
+                # A network blip, command timeout or failed spawn must not
+                # hand the task back to the shared queue: retry the same
+                # submit id on the same account first.
+                transient_failures += 1
+                delay = query_retry_delay(transient_failures)
+                remaining = deadline - asyncio.get_running_loop().time()
+                if transient_failures >= QUERY_RETRY_ATTEMPTS or remaining <= delay:
+                    raise JimengCliTaskPending(
+                        submit_id,
+                        status,
+                        latest_update.queue_info if latest_update else None,
+                        detail=str(exc),
+                    ) from exc
+                logger.warning(
+                    "query_result for %s failed (%s/%s); retrying in %.0fs: %s",
+                    submit_id,
+                    transient_failures,
+                    QUERY_RETRY_ATTEMPTS,
+                    delay,
+                    exc,
+                )
+                await asyncio.sleep(delay)
+                remaining = deadline - asyncio.get_running_loop().time()
         queried_result = True
 
     if status in {"fail", "failed", "error"}:

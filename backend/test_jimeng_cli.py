@@ -1870,5 +1870,64 @@ class DreaminaImageResultTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(command[command.index("--image") + 1], str(source.resolve()))
 
 
+class DreaminaQueryResilienceTest(unittest.IsolatedAsyncioTestCase):
+    """Transient query failures stay on the owning account instead of requeueing."""
+
+    async def wait(self, temp_dir, run_cli, sleep):
+        with patch.object(jimeng_cli, "run_cli_json", run_cli), patch.object(jimeng_cli.asyncio, "sleep", sleep):
+            return await jimeng_cli.wait_for_dreamina_result(
+                command=["dreamina"],
+                initial_result={"submit_id": "submit-owned", "gen_status": "querying"},
+                output_dir=Path(temp_dir),
+                public_root=Path(temp_dir),
+                public_url_prefix="/api/outputs",
+                timeout_seconds=600,
+            )
+
+    async def test_transient_query_errors_are_retried_in_place_with_backoff(self):
+        run_cli = AsyncMock(side_effect=[
+            jimeng_cli.JimengCliError("即梦 CLI 命令超时"),
+            jimeng_cli.JimengCliSpawnError("即梦 CLI 进程暂时无法启动：[Errno 11]"),
+            {"submit_id": "submit-owned", "gen_status": "success", "video_url": "https://media.example/clip.mp4"},
+        ])
+        sleep = AsyncMock()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result = await self.wait(temp_dir, run_cli, sleep)
+
+        self.assertEqual(result.submit_id, "submit-owned")
+        self.assertEqual(result.video_url, "https://media.example/clip.mp4")
+        self.assertEqual(run_cli.await_count, 3)
+        delays = [call.args[0] for call in sleep.await_args_list]
+        self.assertEqual(delays[-2:], [5.0, 10.0])
+
+    async def test_in_place_retries_are_bounded_before_returning_to_the_scheduler(self):
+        run_cli = AsyncMock(side_effect=jimeng_cli.JimengCliError("即梦 CLI 命令失败：connection reset"))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaises(jimeng_cli.JimengCliTaskPending) as raised:
+                await self.wait(temp_dir, run_cli, AsyncMock())
+
+        self.assertEqual(raised.exception.submit_id, "submit-owned")
+        self.assertEqual(run_cli.await_count, jimeng_cli.QUERY_RETRY_ATTEMPTS)
+        self.assertEqual(jimeng_cli.query_retry_delay(1), 5.0)
+        self.assertEqual(jimeng_cli.query_retry_delay(10), jimeng_cli.QUERY_RETRY_MAX_DELAY_SECONDS)
+
+    async def test_expired_login_while_polling_is_reported_not_retried(self):
+        run_cli = AsyncMock(side_effect=jimeng_cli.JimengCliOfficialLoginRequired("官方 dreamina CLI 登录已失效"))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaises(jimeng_cli.JimengCliOfficialLoginRequired):
+                await self.wait(temp_dir, run_cli, AsyncMock())
+
+        self.assertEqual(run_cli.await_count, 1)
+
+    async def test_process_spawn_failure_is_a_cli_error(self):
+        spawn = AsyncMock(side_effect=BlockingIOError(11, "Resource temporarily unavailable"))
+        with patch.object(jimeng_cli.asyncio, "create_subprocess_exec", spawn):
+            with self.assertRaises(jimeng_cli.JimengCliSpawnError) as raised:
+                await jimeng_cli.run_cli_json(["dreamina", "query_result"], timeout_seconds=5)
+
+        self.assertIn("暂时无法启动", str(raised.exception))
+        self.assertIsInstance(raised.exception.__cause__, BlockingIOError)
+
+
 if __name__ == "__main__":
     unittest.main()

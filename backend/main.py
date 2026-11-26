@@ -135,6 +135,10 @@ async def startup_event():
         name="late-result-reconciliation",
     ))
     runtime_state.active_workers.append(asyncio.create_task(
+        agent_service.jimeng_account_health_worker(),
+        name="jimeng-account-health",
+    ))
+    runtime_state.active_workers.append(asyncio.create_task(
         notification_service.qq_notification_delivery_worker(),
         name="qq-notification-delivery",
     ))

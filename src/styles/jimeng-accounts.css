@@ -234,6 +234,11 @@
   box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.13);
 }
 
+.jimeng-dispatch-dot.disabled {
+  background: #dc2626;
+  box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.13);
+}
+
 .jimeng-dispatch-dot.busy,
 .jimeng-dispatch-dot.logging_in {
   background: #38bdf8;
@@ -298,6 +303,7 @@
   color: #17677a;
 }
 
+.jimeng-state-pill.disabled,
 .jimeng-state-pill.login-login_failed,
 .jimeng-state-pill.offline {
   border-color: #d8aaa5;
@@ -358,6 +364,7 @@
 
 .jimeng-account-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
 }
 
@@ -378,6 +385,19 @@
   border-color: #d6aaa4;
   background: #fff5f3;
   color: #96372f;
+}
+
+/* Enable switch: the colour is the account's state, not the next action. */
+.jimeng-account-actions button.account-switch.on {
+  border-color: #9eb87e;
+  background: #edf6e4;
+  color: #376313;
+}
+
+.jimeng-account-actions button.account-switch.off {
+  border-color: #d6aaa4;
+  background: #faecea;
+  color: #9a372e;
 }
 
 .jimeng-account-actions button.enable {
