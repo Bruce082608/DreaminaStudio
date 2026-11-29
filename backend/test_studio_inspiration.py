@@ -85,12 +85,13 @@ class InspirationTest(IsolatedDataMixin, unittest.TestCase):
 
     def test_link_only_report_uses_public_transcript_when_available(self):
         self.configure_deepseek()
-        link = "https://www.bilibili.com/video/BVlink/"
+        link = "https://v.douyin.com/ShareAb12/"
         response = self.client.post("/inspiration/reports", headers=self.alice, json={
-            "sourceUrl": f"{link}?spm_id_from=example", "allowAnalysis": True,
+            "sourceUrl": f"3.21 复制打开抖音，看看这条作品\n【{link}?share=example】\n复制此链接打开抖音", "allowAnalysis": True,
         })
         self.assertEqual(response.status_code, 202, response.text)
         self.assertEqual(response.json()["referenceId"], "")
+        self.assertEqual(response.json()["sourceUrl"], link)
         row, lease = inspiration._claim()
         calls = []
 
@@ -112,6 +113,24 @@ class InspirationTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(calls, ["/v1/tools/fetch", "/chat/completions"])
         self.assertEqual(result["coverage"], "link_transcript")
         self.assertEqual(len(result["timeline"]), 1)
+
+    def test_share_source_keeps_the_first_supported_video_and_bilibili_part(self):
+        cases = (
+            ("分享给你：https://www.douyin.com/video/7450000000000000000复制打开抖音",
+             "https://www.douyin.com/video/7450000000000000000"),
+            ("标题很长" * 150 + "\nhttps://example.test/other 备用网址：（https://v.douyin.com/Ab123xy/）。",
+             "https://v.douyin.com/Ab123xy/"),
+            ("【哔哩哔哩】https://www.bilibili.com/video/BVshare/?p=2&share_source=copy。https://v.douyin.com/Ab123xy/",
+             "https://www.bilibili.com/video/BVshare/?p=2"),
+            ("https://www.bilibili.com/video/BVshare/?title=【原片】&p=2",
+             "https://www.bilibili.com/video/BVshare/?p=2"),
+            ("复制打开抖音，没有视频链接", ""),
+            ("仿冒链接 https://v.douyin.com.example.test/Ab123xy/", ""),
+            ("查看账号 https://www.douyin.com/user/123", ""),
+        )
+        for share_text, expected in cases:
+            with self.subTest(share_text=share_text):
+                self.assertEqual(inspiration.source_url_from_share(share_text), expected)
 
     def test_link_only_falls_back_to_exact_index_entry_without_inventing_timecodes(self):
         self.configure_deepseek()

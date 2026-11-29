@@ -16,6 +16,8 @@ import asyncio
 import logging
 import time
 from typing import Dict
+
+from fastapi import HTTPException
 try:
     from .performance import run_blocking
 except ImportError:  # pragma: no cover
@@ -115,17 +117,24 @@ async def run_director(action_id: str, conversation_id: str) -> None:
 
         notice = studio_actions.describe_events(action, events)
         reasoning_effort = conversation.get("reasoningEffort", "high")
-        model = studio_agent.prepare_model(studio_agent.build_model(), user)
-        result = await studio_agent.studio_agent.run(
-            notice,
-            message_history=await run_blocking('director_history_load', studio_agent.load_history, conversation),
-            deps=studio_agent.StudioAgentDeps(
-                user=user, conversation_id=conversation_id, automatic_followup=True,
-            ),
-            model=model,
-            model_settings=studio_agent.conversation_model_settings(reasoning_effort),
-            usage_limits=studio_agent.usage_limits_for(reasoning_effort),
-        )
+        model_choice = conversation["modelChoice"]
+        try:
+            async with studio_agent.select_model(user, model_choice) as model:
+                result = await studio_agent.studio_agent.run(
+                    notice,
+                    message_history=await run_blocking('director_history_load', studio_agent.load_history, conversation),
+                    deps=studio_agent.StudioAgentDeps(
+                        user=user, conversation_id=conversation_id, automatic_followup=True,
+                    ),
+                    model=model,
+                    model_settings=model.reply_settings(reasoning_effort),
+                    usage_limits=studio_agent.usage_limits_for(reasoning_effort),
+                )
+        except HTTPException as exc:
+            if model_choice != "uncensored" or exc.status_code not in {403, 503}:
+                raise
+            await studio_actions.record_director_failure(action_id)
+            return
         messages = result.new_messages()
         studio_agent.record_request_estimates(messages, model)
         async with studio_actions.plan_lock(action_id):

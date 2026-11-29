@@ -276,6 +276,24 @@ def user_has_purchased_package(
         )
     )
 
+
+def user_has_paid_director_tier(user_id: str) -> bool:
+    """Require a completed Plus, Pro or Max purchase through a verified recharge route."""
+    eligible_packages = ("creator_500", "studio_1000", "team_3000")
+    with get_state_store().connection() as connection:
+        return connection.execute(
+            """SELECT 1 FROM recharge_requests
+               WHERE user_id = ? AND status = 'approved' AND price_cny > 0
+                 AND package_id IN (?, ?, ?)
+               UNION ALL
+               SELECT 1 FROM recharge_codes code JOIN recharge_code_batches batch ON batch.id = code.batch_id
+               WHERE code.redeemed_by = ? AND code.redeemed_at IS NOT NULL
+                 AND batch.package_id IN (?, ?, ?)
+               LIMIT 1""",
+            (user_id, *eligible_packages, user_id, *eligible_packages),
+        ).fetchone() is not None
+
+
 def create_credit_transaction(
     user: UserRecord,
     transaction_type: str,

@@ -2,14 +2,18 @@
 import json
 from fastapi import HTTPException
 from pydantic_ai.messages import ModelMessagesTypeAdapter
-from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 
 try:
     from .app_config import get_state_store
     from . import studio_agent
+    from .studio_director_identity import public_messages
 except ImportError:
     from app_config import get_state_store
     import studio_agent
+    from studio_director_identity import public_messages
+
+
+UI_VIEW_VERSION = 1
 
 
 def ensure_view(conversation_id, user_id):
@@ -23,20 +27,19 @@ def ensure_view(conversation_id, user_id):
                                         (conversation_id, metadata['updatedAt'])).fetchone()
             if cached:
                 usage = json.loads(cached['context_usage'])
-                if usage.get('maxTokens') == studio_agent.history_budget():
+                if usage.pop('_uiViewVersion', None) == UI_VIEW_VERSION and usage.get('maxTokens') == studio_agent.history_budget(metadata['modelChoice']):
                     return metadata, cached['message_count'], usage
         conversation = store.get_studio_conversation(conversation_id)
         if not conversation or conversation['userId'] != user_id:
             raise HTTPException(status_code=404, detail='对话不存在')
         history = list(ModelMessagesTypeAdapter.validate_json(conversation['messages']))
-        messages = VercelAIAdapter.dump_messages(history, sdk_version=6)
-        serialized = [message.model_dump_json(by_alias=True) for message in messages]
-        usage = studio_agent.context_usage(conversation['messages'])
+        serialized = [json.dumps(message, ensure_ascii=False) for message in public_messages(history, sdk_version=6)]
+        usage = studio_agent.context_usage(conversation['messages'], conversation['modelChoice'])
         with store.transaction() as connection:
-            current = connection.execute('SELECT updated_at FROM studio_agent_conversations WHERE id=? AND user_id=?', (conversation_id,user_id)).fetchone()
+            current = connection.execute('SELECT updated_at,model_choice FROM studio_agent_conversations WHERE id=? AND user_id=?', (conversation_id,user_id)).fetchone()
             if not current:
                 raise HTTPException(status_code=404, detail='对话不存在')
-            if current['updated_at'] != conversation['updatedAt']:
+            if current['updated_at'] != conversation['updatedAt'] or current['model_choice'] != conversation['modelChoice']:
                 continue
             connection.execute('DELETE FROM studio_conversation_ui_messages WHERE conversation_id=?', (conversation_id,))
             connection.executemany('INSERT INTO studio_conversation_ui_messages(conversation_id,sequence,payload) VALUES(?,?,?)',
@@ -44,7 +47,7 @@ def ensure_view(conversation_id, user_id):
             connection.execute('''INSERT INTO studio_conversation_views(conversation_id,source_updated_at,message_count,context_usage)
                 VALUES(?,?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET source_updated_at=excluded.source_updated_at,
                 message_count=excluded.message_count,context_usage=excluded.context_usage''',
-                (conversation_id,conversation['updatedAt'],len(serialized),json.dumps(usage)))
+                (conversation_id,conversation['updatedAt'],len(serialized),json.dumps({**usage, '_uiViewVersion': UI_VIEW_VERSION})))
         return {key:value for key,value in conversation.items() if key!='messages'},len(serialized),usage
     raise HTTPException(status_code=409, detail='对话正在更新，请重试')
 
@@ -64,5 +67,6 @@ def page(conversation_id, user_id, *, limit=50, before=None, version=None):
         messages=[json.loads(row['payload']) for row in connection.execute('''SELECT payload FROM studio_conversation_ui_messages
             WHERE conversation_id=? AND sequence>=? AND sequence<? ORDER BY sequence''', (conversation_id,start,end))]
     return {'id':metadata['id'],'title':metadata['title'],'updatedAt':metadata['updatedAt'],
-            'reasoningEffort':metadata['reasoningEffort'],'videoMode':metadata['videoMode'],'contextUsage':usage,'messages':messages,
+            'reasoningEffort':metadata['reasoningEffort'],'videoMode':metadata['videoMode'],'modelChoice':metadata['modelChoice'],
+            'contextUsage':usage,'messages':messages,
             'totalMessages':total,'before':start if start else None,'version':metadata['updatedAt']}

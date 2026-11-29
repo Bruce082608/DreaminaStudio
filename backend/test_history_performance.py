@@ -168,7 +168,7 @@ class HistoryPerformanceTest(unittest.TestCase):
         restored = StateStore(restored.database_path)
         with restored.connection() as conn:
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM agent_run_history').fetchone()[0], 1)
-        self.assertEqual(restored.database_info()['user_version'], 13)
+        self.assertEqual(restored.database_info()['user_version'], 15)
 
     def test_live_snapshot_wins_and_read_does_not_write(self):
         run = self.run_record(1, status='queued')

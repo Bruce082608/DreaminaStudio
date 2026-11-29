@@ -7,8 +7,8 @@ import '../styles/admin-studio-agent.css';
 const EMPTY_FORM = {
   enabled: false,
   deepseekApiKey: '',
-  deepseekBaseUrl: 'https://api.deepseek.com',
-  deepseekModel: 'deepseek-v4-flash',
+  deepseekBaseUrl: '',
+  deepseekModel: '',
 };
 
 const KEY_SOURCE_LABELS = {
@@ -111,7 +111,7 @@ export default function AdminStudioAgentPanel({ auth }) {
       <div className="admin-billing-subhead">
         <div>
           <span>创作台 AI 助手</span>
-          <strong>AI 导演 · DeepSeek</strong>
+          <strong>AI 导演 · 正常</strong>
         </div>
         <Bot size={18} />
       </div>
@@ -133,7 +133,7 @@ export default function AdminStudioAgentPanel({ auth }) {
             <strong>在创作台开放 AI 导演</strong>
           </label>
           <label>
-            <span>DeepSeek API Key</span>
+            <span>正常模型 API Key</span>
             <input
               type="password"
               value={form.deepseekApiKey}
@@ -150,7 +150,7 @@ export default function AdminStudioAgentPanel({ auth }) {
               type="text"
               value={form.deepseekBaseUrl}
               onChange={(event) => updateForm('deepseekBaseUrl', event.target.value)}
-              placeholder="https://api.deepseek.com"
+              placeholder="填写接口地址"
               maxLength="300"
               autoComplete="off"
               spellCheck="false"
@@ -162,7 +162,7 @@ export default function AdminStudioAgentPanel({ auth }) {
               type="text"
               value={form.deepseekModel}
               onChange={(event) => updateForm('deepseekModel', event.target.value)}
-              placeholder="deepseek-v4-flash"
+              placeholder="填写模型 ID"
               maxLength="80"
               autoComplete="off"
               spellCheck="false"
@@ -173,7 +173,7 @@ export default function AdminStudioAgentPanel({ auth }) {
           </p>
           <p className="studio-agent-config-note">
             当前密钥来源：{KEY_SOURCE_LABELS[config.apiKeySource] || '未配置'}。
-            保存时会先用该密钥向 DeepSeek 验证，验证通过才会生效；密钥保存后不会再显示。
+            保存时会向服务商验证配置。验证通过后立即生效，密钥仅可写入。
           </p>
           <div className="admin-notification-actions">
             <button className="primary-button" disabled={busy} type="submit">

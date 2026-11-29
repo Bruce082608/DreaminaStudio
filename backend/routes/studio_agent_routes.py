@@ -7,6 +7,7 @@ so a client cannot rewrite what the model saw earlier.
 
 import logging
 import re
+from contextlib import AsyncExitStack
 try:
     from ..performance import run_blocking
 except ImportError:  # pragma: no cover
@@ -16,18 +17,20 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 from pydantic_ai.ui.vercel_ai.response_types import DoneChunk, FinishChunk, StartChunk, TextDeltaChunk, TextEndChunk, TextStartChunk
 
 try:
-    from .. import account_service, app_config, studio_actions, studio_agent, studio_conversations, studio_director, conversation_view
+    from .. import account_service, app_config, studio_actions, studio_agent, studio_conversations, studio_director, conversation_view, studio_gateway
     from ..app_config import get_state_store
     from ..runtime_state import uploaded_references
+    from ..studio_director_identity import DirectorIdentity, public_messages
     from ..deps import get_current_user, require_admin
     from ..schemas import (
+        DirectorModelChoice,
         StudioAgentInstructionsPublic,
         StudioAgentInstructionsUpdate,
         StudioAgentSettingsPublic,
@@ -52,10 +55,13 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_conversations
     import studio_director
     import conversation_view
+    import studio_gateway
     from app_config import get_state_store
     from runtime_state import uploaded_references
+    from studio_director_identity import DirectorIdentity, public_messages
     from deps import get_current_user, require_admin
     from schemas import (
+        DirectorModelChoice,
         StudioAgentInstructionsPublic,
         StudioAgentInstructionsUpdate,
         StudioAgentSettingsPublic,
@@ -105,7 +111,6 @@ action_limiter = BoundedFailureLimiter(window_seconds=3600, max_attempts=120)
 # (a chat stream, or the director following up on a plan) at once.
 active_conversations = studio_agent.active_conversations
 load_history = studio_agent.load_history
-_ui_messages_adapter = TypeAdapter(List[UIMessage])
 
 
 def latest_user_text(messages: List[UIMessage]) -> str:
@@ -170,11 +175,21 @@ class StudioChatAdapter(VercelAIAdapter[studio_agent.StudioAgentDeps, str]):
 class ChatOptions(BaseModel):
     reasoningEffort: Optional[Literal["low", "high", "max"]] = None
     videoMode: Optional[studio_agent.DirectorVideoMode] = None
+    modelChoice: Optional[DirectorModelChoice] = None
 
 
 def ensure_enabled() -> None:
     if not effective_studio_agent_config().enabled:
         raise HTTPException(status_code=503, detail="AI 导演暂未开放")
+
+
+@router.get("/models")
+def model_availability(current_user: UserRecord = Depends(get_current_user)) -> Dict[str, bool]:
+    ensure_enabled()
+    access = studio_gateway.load_settings().access_for(current_user)
+    if access == "setup_required":
+        return {"uncensoredEnabled": False, "uncensoredEligible": False, "uncensoredSetupRequired": True}
+    return {"uncensoredEnabled": access != "closed", "uncensoredEligible": access == "available"}
 
 
 def get_owned_conversation(conversation_id: str, user: UserRecord) -> Dict[str, Any]:
@@ -235,34 +250,36 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         if studio_director.is_working(conversation_id):
             raise HTTPException(status_code=409, detail="AI 导演正在根据生成结果处理方案，请稍候再发消息")
         raise HTTPException(status_code=409, detail="上一条消息还在回复中，请稍候")
-    model = studio_agent.prepare_model(studio_agent.build_model(), current_user)
     reasoning_effort = options.reasoningEffort or (conversation or {}).get("reasoningEffort", "high")
     video_mode = options.videoMode or (conversation or {}).get("videoMode", "preset")
+    model_choice = options.modelChoice or (conversation or {}).get("modelChoice", "normal")
 
-    if conversation is None:
-        conversation = store.create_studio_conversation(
-            conversation_id=conversation_id,
-            user_id=current_user.id,
-            title=DEFAULT_CONVERSATION_TITLE,
-        )
-        if conversation["userId"] != current_user.id:
-            # Another user created this id between the read and the insert.
-            raise HTTPException(status_code=404, detail="对话不存在")
-        try:
-            await studio_conversations.prune_conversations(current_user)
-        except Exception:
-            logger.exception("Could not trim old AI director conversations for user %s", current_user.id)
+    resources = AsyncExitStack()
     active_conversations.add(conversation_id)
     try:
+        model = await resources.enter_async_context(studio_agent.select_model(current_user, model_choice))
+        if conversation is None:
+            conversation = store.create_studio_conversation(
+                conversation_id=conversation_id,
+                user_id=current_user.id,
+                title=DEFAULT_CONVERSATION_TITLE,
+            )
+            if conversation["userId"] != current_user.id:
+                raise HTTPException(status_code=404, detail="对话不存在")
+            try:
+                await studio_conversations.prune_conversations(current_user)
+            except Exception:
+                logger.exception("Could not trim old AI director conversations for user %s", current_user.id)
         stored_user = await run_blocking('director_account_settings', store.get_user, user_id=current_user.id)
         director_defaults = account_service.load_settings(stored_user).directorDefaults.model_dump(exclude_defaults=True)
         history = await run_blocking('director_history_load', load_history, conversation)
-        await run_blocking('director_compact', studio_agent.compact_history, history + adapter.messages)
+        await run_blocking('director_compact', studio_agent.compact_history, history + adapter.messages, model_choice)
         await run_blocking('director_options_save', store.set_studio_conversation_options,
             conversation_id=conversation_id, user_id=current_user.id,
-            reasoning_effort=reasoning_effort, video_mode=video_mode)
+            reasoning_effort=reasoning_effort, video_mode=video_mode, model_choice=model_choice)
     except BaseException:
         active_conversations.discard(conversation_id)
+        await resources.aclose()
         raise
     message_limiter.record_failure(current_user.id)
 
@@ -279,6 +296,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         )
 
     try:
+        identity = DirectorIdentity(history)
         stream = adapter.run_stream(
             message_history=history,
             conversation_id=conversation_id,
@@ -286,20 +304,22 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
                 user=current_user, conversation_id=conversation_id, director_defaults=director_defaults, video_mode=video_mode,
             ),
             model=model,
-            model_settings=studio_agent.conversation_model_settings(reasoning_effort),
+            model_settings=model.reply_settings(reasoning_effort),
             usage_limits=studio_agent.usage_limits_for(reasoning_effort),
             on_complete=save_result,
         )
     except BaseException:
         active_conversations.discard(conversation_id)
+        await resources.aclose()
         raise
 
     async def release_when_done():
         try:
-            async for event in stream:
+            async for event in identity.stream(stream):
                 yield event
         finally:
             active_conversations.discard(conversation_id)
+            await resources.aclose()
 
     return adapter.streaming_response(release_when_done())
 
@@ -353,15 +373,15 @@ def get_conversation(conversation_id: str, current_user: UserRecord = Depends(ge
         view = conversation_view.page(conversation_id, current_user.id, limit=limit, before=before, version=version)
     else:
         conversation = get_owned_conversation(conversation_id, current_user)
-        ui_messages = VercelAIAdapter.dump_messages(load_history(conversation), sdk_version=SDK_VERSION)
         view = {
             "id": conversation["id"],
             "title": conversation["title"],
             "updatedAt": conversation["updatedAt"],
-            "messages": _ui_messages_adapter.dump_python(ui_messages, mode="json", by_alias=True),
+            "messages": public_messages(load_history(conversation), sdk_version=SDK_VERSION),
             "reasoningEffort": conversation["reasoningEffort"],
             "videoMode": conversation["videoMode"],
-            "contextUsage": studio_agent.context_usage(conversation["messages"]),
+            "modelChoice": conversation["modelChoice"],
+            "contextUsage": studio_agent.context_usage(conversation["messages"], conversation["modelChoice"]),
         }
     plans = get_state_store().list_studio_actions(
         user_id=current_user.id, conversation_id=conversation_id,
@@ -415,6 +435,7 @@ def get_conversation_activity(
         "messageCount": conversation["messageCount"],
         "updatedAt": conversation["updatedAt"],
         "videoMode": conversation["videoMode"],
+        "modelChoice": conversation["modelChoice"],
         "directorWorking": studio_director.is_working(conversation_id),
         "following": following,
         "contextUsage": context_usage,
@@ -584,6 +605,43 @@ async def test_studio_agent_config(_: UserRecord = Depends(require_admin)) -> Di
         raise HTTPException(status_code=400, detail="还没有配置 DeepSeek API Key")
     models = await fetch_deepseek_models(config.base_url, config.api_key)
     return {"ok": config.model in models, "model": config.model, "models": models}
+
+
+@admin_router.get("/gateway")
+def get_gateway_settings(_: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+    return studio_gateway.load_settings().public()
+
+
+@admin_router.put("/gateway")
+async def put_gateway_settings(request: Request, _: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+    try:
+        payload = studio_gateway.GatewayUpdate.model_validate(await request.json())
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="无审查模型配置格式无效") from exc
+    return (await studio_gateway.update_settings(payload)).public()
+
+
+@admin_router.post("/gateway/test")
+async def test_gateway_settings(request: Request, _: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+    settings = studio_gateway.load_settings()
+    if await request.body():
+        try:
+            credentials = studio_gateway.GatewayCredentials.model_validate(await request.json())
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="无审查模型配置格式无效") from exc
+        settings = credentials.connection(settings)
+    protocol = await studio_gateway.verify_connection(settings)
+    return {"model": settings.model, "protocol": studio_gateway.PROTOCOL_LABELS[protocol]}
+
+
+@admin_router.post("/gateway/models")
+async def list_gateway_models(request: Request, _: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+    try:
+        credentials = studio_gateway.GatewayKey.model_validate(await request.json())
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="无审查模型配置格式无效") from exc
+    api_key = credentials.resolve_key(studio_gateway.load_settings())
+    return {"models": await studio_gateway.discover_models(api_key)}
 
 # ------------------------------------------------------------------
 # Admin: the AI 导演's system prompt

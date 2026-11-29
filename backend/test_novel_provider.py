@@ -118,6 +118,10 @@ if args[:2] == ["credit", "get"]:
 if args[:2] == ["canvas", "create"]:
     out("success", {"projectId": "900001", "name": opt("--name"), "team_id": "0"})
 if args[:2] == ["node", "create"]:
+    create_fault = home / "mock-node-create-failed"
+    if "[create-pipe-closed]" in opt("--prompt") and not create_fault.exists():
+        create_fault.touch()
+        fail("COMMAND_FAILED", "canvas runtime pipe closed; inspect canvas before retrying")
     state["nodes"][key] = {"status": "idle", "polls": 0, "prompt": opt("--prompt"), "type": opt("--type")}
     save(state)
     out("success", {"key": key, "nodeId": "n1", "created": True, "saved": True, "state": {"status": "ready"}})
@@ -144,6 +148,8 @@ if args[:2] == ["node", "run"]:
         fail("SUBMIT_REJECTED", "积分不足，请充值后重试", False)
     node["status"] = "running"
     save(state)
+    if "[submit-response-timeout]" in node["prompt"]:
+        fail("COMMAND_FAILED", "request failed or timed out; outcome may be unknown; do not resubmit generation")
     out("success", {"items": [{"key": key, "nodeId": "n1", "runId": "r1", "threadId": "t1", "status": "submitted"}]})
 if args[:2] == ["node", "result"]:
     node = state["nodes"].get(key)
@@ -413,6 +419,32 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         await self.generate(run, scene, shot)
         self.assertEqual(self.commands().count("node run"), 1)
         self.assertNotIn("node create", self.commands())
+
+    async def test_canvas_pipe_closure_while_creating_node_retries_before_charging(self):
+        run, scene, shot = self.job(prompt="[create-pipe-closed] 海边")
+        with self.assertRaises(ExternalProviderError) as raised:
+            await self.generate(run, scene, shot)
+        self.assertTrue(agent_service.is_retryable_generation_error(raised.exception))
+        self.assertEqual(raised.exception.code, "COMMAND_FAILED")
+        self.assertGreaterEqual(raised.exception.retry_delay_seconds, 15)
+        self.assertIsNone(shot.externalTaskId)
+        self.assertNotIn("node run", self.commands())
+
+        await self.generate(run, scene, shot)
+        self.assertEqual(self.commands().count("node create"), 2)
+        self.assertEqual(self.commands().count("node run"), 1)
+
+    async def test_unknown_node_run_outcome_queries_the_accepted_node_without_resubmitting(self):
+        run, scene, shot = self.job(prompt="[submit-response-timeout] 海边")
+        with self.assertRaises(ExternalTaskPending) as raised:
+            await self.generate(run, scene, shot)
+        self.assertEqual(raised.exception.submit_id, shot.externalTaskId)
+        self.assertTrue(agent_service.is_retryable_generation_error(raised.exception))
+
+        result = await self.generate(run, scene, shot)
+        self.assertEqual(result.submit_id, raised.exception.submit_id)
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(self.commands().count("node create"), 1)
 
     async def test_image_batch_uses_upper_case_resolution_and_one_image_per_node(self):
         run, scene, shot = self.job(model="5.5", resolution="1.5k")

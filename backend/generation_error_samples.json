@@ -88,6 +88,10 @@
     "kind": "timeout"
   },
   {
+    "input": "即梦短剧 CLI 执行失败：canvas runtime pipe closed; inspect canvas before retrying（COMMAND_FAILED）",
+    "kind": "novel_canvas_interrupted"
+  },
+  {
     "input": "Too many requests",
     "kind": "rate_limit"
   },

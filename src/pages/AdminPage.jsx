@@ -22,6 +22,7 @@ import {
   Settings2,
   Shield,
   ShieldCheck,
+  TrendingUp,
   UserPlus,
   Users,
   WandSparkles,
@@ -32,12 +33,14 @@ import { jimengCliDocs, jimengModelOptions, modelDisplayName } from '../config/c
 import { formatNumber } from '../utils/formatters';
 import { LOGIN_ROUTE, goTo } from '../config/routes';
 import { API_BASE_URL, apiRequest } from '../utils/api';
-import { RECHARGE_CLOSED_MESSAGE, REGISTRATION_CLOSED_MESSAGE, runStatusLabels } from '../utils/appConstants';
+import { RECHARGE_CLOSED_MESSAGE, REGISTRATION_CLOSED_MESSAGE, activeRunStatuses, runStatusLabels } from '../utils/appConstants';
 import { formatProjectDuration, formatQueueEta, formatQueueNumber, formatQueuePosition, formatTaskSubmitTime, isOfficialQueueInfo } from '../utils/queueFormat';
 import { isAdminRole, isSuperAdminRole, roleDisplayLabel } from '../utils/roles';
 import AdminBillingPanel from '../components/AdminBillingPanel';
 import AdminNotificationsPanel from '../components/AdminNotificationsPanel';
+import AdminOperatingPanel from '../components/AdminOperatingPanel';
 import AdminStudioAgentPanel from '../components/AdminStudioAgentPanel';
+import AdminStudioGatewayPanel from '../components/AdminStudioGatewayPanel';
 import AdminStudioAgentPromptPanel from '../components/AdminStudioAgentPromptPanel';
 import AdminProvidersPanel from '../components/AdminProvidersPanel';
 import AdminSubTabs, { AdminTabPanel } from '../components/AdminSubTabs';
@@ -49,6 +52,8 @@ import BrandLogo from '../components/BrandLogo';
 import useModelAvailability from '../hooks/useModelAvailability';
 import '../styles/studio-surfaces.css';
 import '../styles/admin.css';
+
+const TASK_GROUP_MIN_SIZE = 3;
 
 function runStatusTone(status) {
   if (status === 'failed') return 'failed';
@@ -111,6 +116,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const [notificationSendMessage, setNotificationSendMessage] = useState('');
   const [notificationSendError, setNotificationSendError] = useState('');
   const [bannerListRevision, setBannerListRevision] = useState(0);
+  const [operatingRevision, setOperatingRevision] = useState(0);
   const [agentRuns, setAgentRuns] = useState([]);
   const [submissionControl, setSubmissionControl] = useState(null);
   const [taskUserFilter, setTaskUserFilter] = useState('all');
@@ -470,6 +476,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     setIsLoading(true);
     setError('');
     setBannerListRevision((current) => current + 1);
+    if (currentAdminView === 'operating') setOperatingRevision((current) => current + 1);
 
     try {
       const [
@@ -981,6 +988,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     { id: 'tasks', label: '任务管理', icon: Workflow, description: '用户提交记录、生成进度与全站提交开关' },
     { id: 'users', label: '用户管理', icon: Users, description: '账号、角色、积分与登录状态' },
     { id: 'billing', label: '积分与充值', icon: CreditCard, description: '充值审核、套餐与模型定价、充值通知' },
+    { id: 'operating', label: '营业分析', icon: TrendingUp, description: '充值收入、成本开销和每日及每月收支' },
     { id: 'notifications', label: '通知发送', icon: Megaphone, description: '向指定用户或全站发送站内通知' },
     { id: 'agent', label: '服务配置', icon: Bot, description: '即梦生成服务、AI 导演与第三方模型通道' },
     { id: 'jimeng', label: '即梦账号', icon: Clapperboard, description: '账号池、授权状态与调度并发' },
@@ -988,7 +996,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     { id: 'system', label: '系统配置', icon: Settings2, description: '注册、充值开关与运行环境信息' },
   ];
   const adminMenuGroups = [
-    { label: '运营', items: ['overview', 'tasks', 'users', 'billing', 'notifications'] },
+    { label: '运营', items: ['overview', 'tasks', 'users', 'billing', 'operating', 'notifications'] },
     { label: '服务', items: isSuperAdmin ? ['agent', 'jimeng', 'jimengDocs'] : ['agent', 'jimengDocs'] },
     { label: '系统', items: ['system'] },
   ];
@@ -1238,7 +1246,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                 <div className="admin-card-head">
                   <div>
                     <h2 id="admin-task-title">用户任务记录</h2>
-                    <p>最近 {agentRuns.length} 条持久化任务，按提交时间倒序排列</p>
+                    <p>最近 {agentRuns.length} 条任务 · 同一用户有 {TASK_GROUP_MIN_SIZE} 条及以上匹配记录时默认折叠</p>
                   </div>
                   <span className="admin-count">{filteredAgentRuns.length} 条</span>
                 </div>
@@ -1282,70 +1290,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                     <span>{agentRuns.length ? '没有符合当前筛选条件的任务。' : '还没有用户提交任务。'}</span>
                   </div>
                 ) : (
-                  <div className="admin-task-list">
-                    {filteredAgentRuns.map((run) => {
-                      const runUser = usersById.get(run.userId);
-                      return (
-                        <article className="admin-task-row" key={run.id}>
-                          <div className="admin-task-row-main">
-                            <span className="admin-avatar" aria-hidden="true">{(runUser?.name || run.userEmail || '?').slice(0, 1).toUpperCase()}</span>
-                            <div className="admin-task-body">
-                              <p className="admin-task-idea">{run.idea || '（无提交内容）'}</p>
-                              <div className="admin-task-meta">
-                                <span className="admin-task-author" title={run.userEmail}>{runUser?.name || '未知用户'}</span>
-                                <span>{run.userEmail}</span>
-                                <span>{modelDisplayName(run.taskType || 'text2video', run.jimengModel)}</span>
-                                <span>{formatProjectDuration(run.duration)}</span>
-                                <span>{run.imageIds?.length || 0} 张参考图</span>
-                                <span className="admin-task-id" title={run.id}>{run.id}</span>
-                              </div>
-                              <AdminTaskQueueSummary run={run} />
-                              <details className="admin-task-details">
-                                <summary>查看完整提交内容</summary>
-                                <div className="admin-task-detail-grid">
-                                  <div>
-                                    <strong>创作参数</strong>
-                                    <p>画幅：{run.ratio} · 时长：{run.duration} 秒</p>
-                                  </div>
-                                  <div>
-                                    <strong>参考图片与名称</strong>
-                                    {(run.imageNames || []).length ? (
-                                      <ul>
-                                        {run.imageNames.map((name, index) => (
-                                          <li key={`${run.id}-${name}-${index}`}>{name}：{run.imageRoles?.[index] || '未填写名称'}</li>
-                                        ))}
-                                      </ul>
-                                    ) : <p>未提交参考图片。</p>}
-                                  </div>
-                                </div>
-                                {(run.scenes || []).length ? (
-                                  <div className="admin-task-scenes">
-                                    <strong>生成提示词</strong>
-                                    {run.scenes.map((scene) => (
-                                      <div key={scene.id}>
-                                        <span>{scene.number} · {scene.title} · {scene.duration} 秒</span>
-                                        <p>{scene.prompt}</p>
-                                      </div>
-                                    ))}
-                                  </div>
-                                ) : null}
-                                {run.error ? <p className="admin-task-error">失败原因：{run.error}</p> : null}
-                                {(run.scenes || []).filter((scene) => scene.error && scene.error !== run.error).map((scene) => (
-                                  <p className="admin-task-error" key={scene.id}>
-                                    镜头 {scene.number} · 账号 {scene.accountId || '未分配'}：{scene.error}
-                                  </p>
-                                ))}
-                              </details>
-                            </div>
-                            <div className="admin-task-side">
-                              <em className={`status-pill ${runStatusTone(run.status)}`}>{runStatusLabels[run.status] || run.status}</em>
-                              <time>{formatTaskSubmitTime(run.createdAt)}</time>
-                            </div>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
+                  <AdminTaskList runs={filteredAgentRuns} usersById={usersById} />
                 )}
               </section>
             </div>
@@ -1458,6 +1403,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
 
               <AdminTabPanel id="agent-director" active={agentSection} className="admin-page-stack">
                 <AdminStudioAgentPanel auth={auth} />
+                <AdminStudioGatewayPanel auth={auth} />
                 <AdminStudioAgentPromptPanel auth={auth} />
               </AdminTabPanel>
 
@@ -1502,6 +1448,10 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               rechargeRequests={rechargeRequests}
               transactions={creditTransactions}
             />
+          ) : null}
+
+          {currentAdminView === 'operating' ? (
+            <AdminOperatingPanel authToken={auth.token} refreshVersion={operatingRevision} />
           ) : null}
 
           {isSuperAdmin && currentAdminView === 'jimeng' ? (
@@ -1760,6 +1710,123 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   );
 }
 
+
+function AdminTaskList({ runs, usersById }) {
+  const runsByUser = new Map();
+  for (const run of runs) {
+    if (!run.userId) continue;
+    const userRuns = runsByUser.get(run.userId) || [];
+    userRuns.push(run);
+    runsByUser.set(run.userId, userRuns);
+  }
+
+  return (
+    <div className="admin-task-list">
+      {runs.map((run) => {
+        const runUser = usersById.get(run.userId);
+        const userRuns = runsByUser.get(run.userId);
+        if (userRuns?.length >= TASK_GROUP_MIN_SIZE) {
+          return userRuns[0] === run ? <AdminTaskGroup key={`user:${run.userId}`} runs={userRuns} runUser={runUser} /> : null;
+        }
+        return <AdminTaskRow key={`run:${run.id}`} run={run} runUser={runUser} />;
+      })}
+    </div>
+  );
+}
+
+function AdminTaskGroup({ runs, runUser }) {
+  const [hasOpened, setHasOpened] = useState(false);
+  const latestRun = runs[0];
+  const email = runUser?.email || latestRun.userEmail;
+  const activeCount = runs.filter((run) => activeRunStatuses.has(run.status)).length;
+  const failedCount = runs.filter((run) => run.status === 'failed').length;
+
+  return (
+    <details className="admin-task-group" onToggle={(event) => {
+      if (event.target === event.currentTarget && event.currentTarget.open) setHasOpened(true);
+    }}>
+      <summary>
+        <span className="admin-avatar" aria-hidden="true">{(runUser?.name || email || '?').slice(0, 1).toUpperCase()}</span>
+        <span className="admin-task-group-user">
+          <strong>{runUser?.name || '未知用户'}</strong>
+          {email ? <small title={email}>{email}</small> : null}
+        </span>
+        <span className="admin-task-group-meta">
+          <span className="admin-count">{runs.length} 条任务</span>
+          {activeCount ? <span>进行中 {activeCount}</span> : null}
+          {failedCount ? <span className="admin-task-group-failed">失败 {failedCount}</span> : null}
+          <time>最近提交 {formatTaskSubmitTime(latestRun.createdAt)}</time>
+        </span>
+        <ChevronRight className="admin-task-group-chevron" size={16} aria-hidden="true" />
+      </summary>
+      {hasOpened ? runs.map((run) => <AdminTaskRow key={run.id} run={run} grouped />) : null}
+    </details>
+  );
+}
+
+function AdminTaskRow({ run, runUser, grouped = false }) {
+  return (
+    <article className="admin-task-row">
+      <div className={`admin-task-row-main${grouped ? ' grouped' : ''}`}>
+        {grouped ? null : <span className="admin-avatar" aria-hidden="true">{(runUser?.name || run.userEmail || '?').slice(0, 1).toUpperCase()}</span>}
+        <div className="admin-task-body">
+          <p className="admin-task-idea">{run.idea || '（无提交内容）'}</p>
+          <div className="admin-task-meta">
+            {grouped ? null : <>
+              <span className="admin-task-author" title={run.userEmail}>{runUser?.name || '未知用户'}</span>
+              <span className="admin-task-email">{run.userEmail}</span>
+            </>}
+            <span>{modelDisplayName(run.taskType || 'text2video', run.jimengModel)}</span>
+            <span>{formatProjectDuration(run.duration)}</span>
+            <span>{run.imageIds?.length || 0} 张参考图</span>
+            <span className="admin-task-id" title={run.id}>{run.id}</span>
+          </div>
+          <AdminTaskQueueSummary run={run} />
+          <details className="admin-task-details">
+            <summary>查看完整提交内容</summary>
+            <div className="admin-task-detail-grid">
+              <div>
+                <strong>创作参数</strong>
+                <p>画幅：{run.ratio} · 时长：{run.duration} 秒</p>
+              </div>
+              <div>
+                <strong>参考图片与名称</strong>
+                {(run.imageNames || []).length ? (
+                  <ul>
+                    {run.imageNames.map((name, index) => (
+                      <li key={`${run.id}-${name}-${index}`}>{name}：{run.imageRoles?.[index] || '未填写名称'}</li>
+                    ))}
+                  </ul>
+                ) : <p>未提交参考图片。</p>}
+              </div>
+            </div>
+            {(run.scenes || []).length ? (
+              <div className="admin-task-scenes">
+                <strong>生成提示词</strong>
+                {run.scenes.map((scene) => (
+                  <div key={scene.id}>
+                    <span>{scene.number} · {scene.title} · {scene.duration} 秒</span>
+                    <p>{scene.prompt}</p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {run.error ? <p className="admin-task-error">失败原因：{run.error}</p> : null}
+            {(run.scenes || []).filter((scene) => scene.error && scene.error !== run.error).map((scene) => (
+              <p className="admin-task-error" key={scene.id}>
+                镜头 {scene.number} · 账号 {scene.accountId || '未分配'}：{scene.error}
+              </p>
+            ))}
+          </details>
+        </div>
+        <div className="admin-task-side">
+          <em className={`status-pill ${runStatusTone(run.status)}`}>{runStatusLabels[run.status] || run.status}</em>
+          <time>{formatTaskSubmitTime(run.createdAt)}</time>
+        </div>
+      </div>
+    </article>
+  );
+}
 
 function AdminTaskQueueSummary({ run }) {
   const reportedQueue = run?.queue || null;

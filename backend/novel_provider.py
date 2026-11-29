@@ -98,6 +98,8 @@ CONTENT_MARKERS = (
     "sensitive", "moderation", "policy", "risk", "tns", "ipblock", "violat",
 )
 BUSY_MARKERS = ("并发", "排队", "繁忙", "稍后重试", "稍后再试", "限流", "concurren", "too many", "rate limit", "busy")
+CANVAS_PIPE_CLOSED = "canvas runtime pipe closed"
+UNKNOWN_COMMAND_OUTCOME_MARKERS = (CANVAS_PIPE_CLOSED, "outcome may be unknown", "do not resubmit generation")
 
 _account_pauses: Dict[str, float] = {}
 _lane_state: Dict[str, Any] = {"lastError": None, "lastErrorAt": None}
@@ -489,12 +491,14 @@ def raise_for_error(
     account_id: str,
     task_ref: Optional[str] = None,
     submitted: bool = False,
+    creating_node: bool = False,
 ) -> None:
     """Raise the mapped exception for an ``error`` envelope; no-op otherwise.
 
     ``submitted`` tells whether a generation may already be running upstream:
     in that case transient / unknown errors must keep the task reference and
     query the same node again instead of creating a second paid generation.
+    ``creating_node`` is only set for the non-billing node creation command.
     """
     if envelope.payload is None:
         detail = envelope.raw_detail() or f"exit code {envelope.returncode}"
@@ -516,11 +520,19 @@ def raise_for_error(
     detail = f"{code}: {message}".strip(": ")
     if is_login_expired(code, f"{message} {hint}"):
         _raise_login_expired(account_id, detail, task_ref if submitted else None)
-    if code == "SUBMISSION_UNKNOWN" or error.get("submitted") is True:
+    uncertain_command = code == "COMMAND_FAILED" and _contains(message, UNKNOWN_COMMAND_OUTCOME_MARKERS)
+    if code == "SUBMISSION_UNKNOWN" or error.get("submitted") is True or (task_ref and uncertain_command):
         if task_ref:
             raise ExternalTaskPending(task_ref, "即梦提交结果待确认，将继续查询原任务", detail=detail[:300])
         raise ExternalProviderError(
             "即梦提交结果不确定，稍后自动核对", reason=detail, code=code,
+            retryable=True, retry_delay_seconds=15.0,
+        )
+    if creating_node and uncertain_command:
+        # node create saves configuration only. Retrying here cannot resubmit a paid generation.
+        public_message = "即梦画布运行暂时中断" if CANVAS_PIPE_CLOSED in message.lower() else "即梦画布节点创建超时"
+        raise ExternalProviderError(
+            public_message, reason=detail, code=code, result=envelope.payload,
             retryable=True, retry_delay_seconds=15.0,
         )
     if code in {"RESULT_READ_FAILED", "DOWNLOAD_FAILED", "SAVE_UNCONFIRMED", "REVISION_CONFLICT"} or error.get("retryable") is True:
@@ -972,7 +984,7 @@ async def _generate_novel_node(
         # GUARD_REJECTED: this exact node already has a generation in flight
         # (a previous attempt crashed after submitting); just follow it.
         if str((envelope.error or {}).get("code") or "") != "GUARD_REJECTED":
-            raise_for_error(envelope, account_id=context.account_id)
+            raise_for_error(envelope, account_id=context.account_id, creating_node=True)
             fresh = True
         task_ref = encode_task_ref(project_id, key)
         logger.info("jimeng-novel node %s saved on account %s.", key, context.account_id)

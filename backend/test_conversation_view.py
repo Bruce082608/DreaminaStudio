@@ -67,7 +67,7 @@ class ConversationViewTest(unittest.TestCase):
         with self.assertRaises(HTTPException) as caught: conversation_view.page('conversation-view','other')
         self.assertEqual(caught.exception.status_code,404)
         conversation_view.page('conversation-view','user')
-        self.assertEqual(StateStore(self.store.database_path).database_info()['user_version'],13)
+        self.assertEqual(StateStore(self.store.database_path).database_info()['user_version'],15)
         self.store.delete_studio_conversation(conversation_id='conversation-view',user_id='user')
         with self.store.connection() as conn:
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM studio_conversation_ui_messages').fetchone()[0],0)

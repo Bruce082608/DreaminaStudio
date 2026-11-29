@@ -449,9 +449,35 @@
 .admin-shell .admin-search-field input { width: 100%; padding: 0 0.7rem 0 2.1rem; }
 
 .admin-shell .admin-task-list { display: grid; gap: 0; margin: 0 -1.25rem; }
+.admin-shell .admin-task-group { min-width: 0; }
+.admin-shell .admin-task-group > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1.25rem;
+  border-top: 1px solid var(--a-border);
+  background: var(--a-sunken);
+  cursor: pointer;
+  list-style: none;
+}
+.admin-shell .admin-task-group > summary::-webkit-details-marker { display: none; }
+.admin-shell .admin-task-group > summary:hover { background: var(--a-hover); }
+.admin-shell .admin-task-group > summary:focus-visible { outline: 2px solid var(--a-info); outline-offset: -2px; }
+.admin-task-group-user { display: grid; gap: 0.12rem; min-width: 0; }
+.admin-task-group-user :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-task-group-user strong { color: var(--a-text); font-size: 0.8125rem; font-weight: 600; }
+.admin-task-group-user small { color: var(--a-muted); font-size: 0.72rem; }
+.admin-task-group-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.65rem; color: var(--a-muted); font-size: 0.72rem; }
+.admin-task-group-meta time { font-variant-numeric: tabular-nums; }
+.admin-task-group-failed { color: var(--a-bad); }
+.admin-task-group-chevron { color: var(--a-muted); }
+.admin-task-group[open] > summary .admin-task-group-chevron { transform: rotate(90deg); }
 .admin-task-row { min-width: 0; padding: 0.9rem 1.25rem; border-top: 1px solid var(--a-border); transition: background 140ms ease; }
+.admin-task-group > .admin-task-row { padding-inline-start: 4rem; }
 .admin-task-row:hover { background: var(--a-sunken); }
 .admin-task-row-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 0.8rem; }
+.admin-task-row-main.grouped { grid-template-columns: minmax(0, 1fr) auto; }
 .admin-task-body { display: grid; gap: 0.3rem; min-width: 0; }
 .admin-shell .admin-task-idea { display: -webkit-box; margin: 0; padding: 0; overflow: hidden; border: 0; background: none; color: var(--a-text); font-size: 0.8125rem; font-weight: 500; line-height: 1.6; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: break-word; }
 .admin-shell .admin-task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem 0; margin: 0; padding: 0; color: var(--a-faint); font-size: 0.72rem; }
@@ -760,11 +786,15 @@
   .admin-shell .admin-task-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-shell .admin-task-filters .admin-search-field { grid-column: 1 / -1; }
   .admin-shell .admin-task-list { margin: 0 -1rem; }
+  .admin-shell .admin-task-group > summary { grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.35rem 0.6rem; padding-inline: 1rem; }
+  .admin-task-group-meta { grid-column: 2; }
+  .admin-task-group-chevron { grid-area: 1 / 3 / span 2; }
   .admin-task-row { padding: 0.85rem 1rem; }
-  .admin-task-row-main { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; }
+  .admin-task-group > .admin-task-row { padding-inline-start: 1.25rem; }
+  .admin-task-row-main, .admin-task-row-main.grouped { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; }
   .admin-task-row-main > .admin-avatar { display: none; }
   .admin-task-side { display: flex; align-items: center; justify-content: space-between; order: -1; }
-  .admin-shell .admin-task-meta > span:nth-child(2) { display: none; }
+  .admin-shell .admin-task-meta > .admin-task-email { display: none; }
   .admin-shell .admin-task-detail-grid { grid-template-columns: minmax(0, 1fr); }
   .admin-shell .admin-credit-summary form { grid-template-columns: minmax(0, 1fr); }
   .admin-shell .admin-credit-summary form .primary-button { justify-content: center; }

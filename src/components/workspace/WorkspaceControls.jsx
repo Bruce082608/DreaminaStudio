@@ -150,15 +150,18 @@ function SingleDropdownVisual({ type, option }) {
     );
   }
 
+  const Icon = option.icon || Zap;
   return (
     <span className={`single-dropdown-option-visual ${type}`} aria-hidden="true">
-      <Zap size={15} />
+      <Icon size={15} />
     </span>
   );
 }
 
 export function SingleDropdownControl({
   align = 'start',
+  compact = false,
+  describedBy,
   disabled,
   groups = null,
   icon: Icon,
@@ -181,6 +184,8 @@ export function SingleDropdownControl({
   const menu = usePresence(isOpen, menuRef);
   const selectedIndex = Math.max(options.findIndex((option) => option.value === value), 0);
   const selectedOption = options[selectedIndex] || options[0];
+  // Compact triggers have no label, so the choice's own icon says what it is.
+  const TriggerIcon = (compact && selectedOption?.icon) || Icon;
   // Only groups that hold options are shown; a single group renders as a flat list.
   const visibleGroups = (groups || []).filter((group) => options.some((option) => option.group === group.key));
   const grouped = visibleGroups.length > 1;
@@ -331,11 +336,13 @@ export function SingleDropdownControl({
 
   return (
     <div
-      className={`single-toolbar-control single-dropdown-control is-${type} ${isOpen ? 'is-open' : ''}`}
+      className={`single-toolbar-control single-dropdown-control is-${type}${compact ? ' is-compact' : ''}${isOpen ? ' is-open' : ''}`}
+      data-value={compact ? selectedOption?.value : undefined}
       ref={controlRef}
     >
       <button
         aria-controls={menuId}
+        aria-describedby={describedBy}
         aria-expanded={isOpen}
         aria-haspopup={grouped ? 'menu' : 'listbox'}
         aria-label={`${label}：${selectedOption?.label || ''}`}
@@ -344,10 +351,11 @@ export function SingleDropdownControl({
         onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
         ref={triggerRef}
+        title={compact ? label : undefined}
         type="button"
       >
-        <Icon className="single-dropdown-trigger-icon" size={15} />
-        <span>{label}</span>
+        <TriggerIcon className="single-dropdown-trigger-icon" size={15} aria-hidden="true" />
+        {!compact ? <span>{label}</span> : null}
         <strong>{selectedOption?.label}</strong>
         <ChevronDown className="single-dropdown-chevron" size={14} />
       </button>
@@ -413,8 +421,15 @@ export function SingleDropdownControl({
               }
               const { option } = item;
               const isSelected = option.value === value;
+              const MetaIcon = option.metaIcon;
+              const optionLabel = (
+                <strong className="single-dropdown-option-label">{activeGroup ? option.menuLabel || option.label : option.label}</strong>
+              );
+              const descriptionId = option.description ? `${menuId}-description-${index}` : undefined;
               return (
                 <button
+                  aria-describedby={descriptionId}
+                  aria-label={option.description ? [option.label, option.meta].filter(Boolean).join(' ') : undefined}
                   aria-selected={isSelected}
                   aria-disabled={option.disabled || undefined}
                   className={`single-dropdown-option ${isSelected ? 'selected' : ''}`}
@@ -427,8 +442,13 @@ export function SingleDropdownControl({
                   type="button"
                 >
                   <SingleDropdownVisual option={option} type={type} />
-                  <strong className="single-dropdown-option-label">{activeGroup ? option.menuLabel || option.label : option.label}</strong>
-                  {option.meta ? <em>{option.meta}</em> : null}
+                  {option.description ? (
+                    <span className="single-dropdown-option-copy">
+                      {optionLabel}
+                      <small id={descriptionId}>{option.description}</small>
+                    </span>
+                  ) : optionLabel}
+                  {option.meta ? <em>{MetaIcon ? <MetaIcon size={11} aria-hidden="true" /> : null}{option.meta}</em> : null}
                   {isSelected ? <Check className="single-dropdown-check" size={15} /> : null}
                 </button>
               );

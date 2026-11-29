@@ -46,6 +46,8 @@ BRAVE_KEY = os.getenv("DREAMINA_BRAVE_SEARCH_KEY", "").strip()
 QWEN_KEY = os.getenv("DREAMINA_INSPIRATION_API_KEY", "").strip()
 QWEN_BASE = os.getenv("DREAMINA_INSPIRATION_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1").rstrip("/")
 QWEN_MODEL = os.getenv("DREAMINA_INSPIRATION_MODEL", "qwen3.8-omni-flash").strip()
+SHARE_URL = re.compile(r'''https?://[^\s<>"'`()\[\]{}（）【】《》〈〉「」『』“”‘’，。！？；：、]+''', re.IGNORECASE)
+SHARE_URL_SUFFIX = re.compile(r"^(https?://[^/?#]+/[a-z0-9/_-]+)[\u3400-\u9fff\U0001f000-\U0001faff].*$", re.IGNORECASE)
 
 
 class AnalysisError(Exception):
@@ -56,7 +58,7 @@ class AnalysisInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     referenceId: str = Field(default="", max_length=96)
-    sourceUrl: str = Field(default="", max_length=500)
+    sourceUrl: str = Field(default="", max_length=4000)
     characters: str = Field(default="", max_length=100)
     creativeDirection: str = Field(default="", max_length=200)
     transcript: str = Field(default="", max_length=8000)
@@ -143,6 +145,19 @@ def source_url(value: str) -> str:
         return f"https://www.bilibili.com{url.path.rstrip('/')}/" + (f"?p={part}" if part.isascii() and part.isdigit() else "")
     if host.endswith("douyin.com") and re.fullmatch(r"/video/\d+/?", url.path):
         return f"https://www.douyin.com{url.path.rstrip('/')}"
+    return ""
+
+
+def source_url_from_share(value: str) -> str:
+    """Extract the first supported video URL from a pasted share message."""
+    if not re.search(r"\s", value) and (link := source_url(value)):
+        return link
+    for match in SHARE_URL.finditer(value):
+        candidate = match[0].rstrip(".,;!")
+        # Some apps append the copy instructions directly after the video path.
+        candidate = SHARE_URL_SUFFIX.sub(r"\1", candidate)
+        if link := source_url(candidate):
+            return link
     return ""
 
 
@@ -249,9 +264,9 @@ def create_report(user_id: str, request: AnalysisInput) -> dict:
     # Existing jobs without an explicit provider belong to Qwen.
     if provider == "deepseek":
         payload["analysisProvider"] = provider
-    payload["sourceUrl"] = source_url(request.sourceUrl)
+    payload["sourceUrl"] = source_url_from_share(request.sourceUrl)
     if request.sourceUrl and not payload["sourceUrl"]:
-        raise HTTPException(400, "来源链接请使用 B 站或抖音视频链接")
+        raise HTTPException(400, "未识别到 B 站或抖音视频链接，请粘贴作品链接或完整分享文案")
     if not (request.referenceId or request.transcript or payload["sourceUrl"]):
         raise HTTPException(400, "请填写视频链接、上传参考视频或填写字幕稿")
     payload["title"] = "字幕稿拆解"

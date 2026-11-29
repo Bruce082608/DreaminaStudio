@@ -24,7 +24,7 @@ npm run dev
 
 - 官方 DeepSeek 配置优先，复用「后台 → 服务配置 → AI 导演」的密钥，或同一套 `DEEPSEEK_API_KEY` 环境配置。Base URL 使用 `https://api.deepseek.com`（可带 `/v1`），搜索调用官方 Search API，拆解使用 `deepseek-flash`。B 站搜索来自网页索引，B 站和抖音原链接可以作为报告出处。
 - 粘贴可用于分析的 B 站普通视频或 `b23.tv` 分享短链接后，后端通过 yt-dlp 获取公开音画和字幕，支持链接指定的分 P，自动合并并拆解。Linux amd64 镜像内置 BBDown Next，当 yt-dlp 无法读取时会自动尝试备用下载器。下载临时文件在分析素材准备完毕后自动清理。音画不可用时会提示原因，并使用能取得的字幕或网页资料。
-- 抖音链接可通过 DeepSeek Fetch 读取公开页面与可见字幕。可选的 `DREAMINA_INSPIRATION_SNAPANY_API_KEY` 支持通过素材服务获取抖音和 B 站音画。也可手动提供本地视频或字幕。
+- 视频来源支持粘贴 B 站或抖音的完整分享文案，系统会提取其中第一个受支持的作品链接。抖音链接可通过 DeepSeek Fetch 读取公开页面与可见字幕。配置 `DREAMINA_INSPIRATION_SNAPANY_API_KEY` 后，系统也会尝试通过素材服务获取抖音和 B 站音画。也可手动提供本地视频或字幕。
 - 视频输入需要 FFmpeg 和 FFprobe（Docker 镜像已包含），最长 120 秒、最大 100 MB。DeepSeek 路线在本地抽取带时间的关键帧，优先使用可取得的字幕，否则用同一密钥分段转写音轨。转写时间以音频段为准。默认每账号近 24 小时可拆解 8 次，由 `DREAMINA_INSPIRATION_DAILY_LIMIT` 配置。
 - 没有可用的官方 DeepSeek 配置时，可以继续用 `DREAMINA_BRAVE_SEARCH_KEY` 搜索，或用 `DREAMINA_INSPIRATION_API_KEY` 走百炼整段音画分析。百炼的默认模型是 `qwen3.8-omni-flash`，接入端点可用 `DREAMINA_INSPIRATION_BASE_URL` 配置。
 - 分析任务和结果保存到 SQLite。参考视频沿用上传配额和素材清理机制。关闭面板后分析继续，之后可以从「最近拆解」打开报告。
@@ -109,6 +109,10 @@ npm run dev
 - **Wan2.2 · 本地**（`local_wan2.2`，仅管理员）：管理员电脑上的 ComfyUI 通过 `tools/comfy_worker` 主动拉取任务（服务器不连入家庭网络），480p、固定 5 秒、单路排队，每条固定积分。Worker 离线时提交返回 409，长时间无进度自动失败退款。配置 `DREAMINA_COMFY_WORKER_TOKEN`，Worker 部署见 `tools/comfy_worker/README.md`；Nginx 需包含 `/api/worker/jobs/*/result` 的 110m 上传配置。
 
 ## AI 导演上下文与思考强度
+
+AI 导演输入框可选择「正常」和「无审查」，新对话默认使用正常模型。选择随消息保存在当前会话，后台自动跟进使用同一选择。无审查模型向通过管理员确认充值或兑付套餐码的 Plus、Pro、Max 用户开放。管理员无需充值，保存网关配置后即可使用，不受「向付费用户开放」开关影响。
+
+在「后台 → 服务配置 → AI 导演」填写无审查模型的网关 API Key，点击「读取可用模型」选择该密钥下的模型 ID。可先测试当前配置，再开启并保存。启用时验证流式工具调用。若网关不支持 Responses，系统会验证并改用 Chat Completions。密钥只可写入。
 
 - 自动跟进在单镜任务失败并结算退款后，按原始提示词和参数重提，无需等待同组镜头。失败重提受原报价、队列和现有重试上限限制。
 - 补参考图前，方案卡展示全部视频分镜和整案估价。可以在卡片编辑分镜，付费生成构图预览或视频候选并采用版本。生成视频前仍需独立确认。

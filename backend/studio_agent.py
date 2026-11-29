@@ -53,7 +53,7 @@ from pydantic_ai.providers.deepseek import DeepSeekProvider  # noqa: E402
 from pydantic_ai.usage import UsageLimits  # noqa: E402
 
 try:
-    from . import app_config, studio_actions, studio_media_review, studio_plan_preferences, video_service, studio_context
+    from . import app_config, studio_actions, studio_media_review, studio_plan_preferences, video_service, studio_context, studio_gateway
     from .app_config import get_state_store
     from .billing_service import get_user_transactions, load_generation_pricing
     from .dreamina_capabilities import (
@@ -73,7 +73,7 @@ try:
     )
     from .generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from .runtime_state import uploaded_references
-    from .schemas import AgentRun, UserRecord
+    from .schemas import AgentRun, DirectorModelChoice, UserRecord
     from .settings_service import (
         default_generation_model,
         effective_studio_agent_config,
@@ -86,6 +86,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_plan_preferences
     import video_service
     import studio_context
+    import studio_gateway
     from app_config import get_state_store
     from billing_service import get_user_transactions, load_generation_pricing
     from dreamina_capabilities import (
@@ -105,7 +106,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     )
     from generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from runtime_state import uploaded_references
-    from schemas import AgentRun, UserRecord
+    from schemas import AgentRun, DirectorModelChoice, UserRecord
     from settings_service import (
         default_generation_model,
         effective_studio_agent_config,
@@ -176,12 +177,13 @@ RETRY_INSTRUCTIONS = f"""
 - 开启自动跟进时，脚本在单项任务失败时独立安排原样重试，不等待其余镜头。每个镜头最多自动重试 {studio_actions.MAX_AUTO_RETRIES} 次，参考图也适用。站内实际受理后计次。
 - 用户要求停止时，遵从服务端的自动跟进状态。若需要执行停止操作，告知用户在当前对话点击「停止本对话重试」，或在有问题的方案卡片点「停止自动重试」。只有查询确认已关闭时，才能说已停止。停止自动重试后，已提交的任务继续处理。
 - 原任务是否已受理还无法确认时，先核实原任务状态。站内因余额不足等原因无法受理时，按实际原因报告暂停。
-- 只根据任务状态报告原样重试、暂停或交付。全部镜头成功后按顺序向用户交付，结果可在对话卡片或左侧历史里查看。
+- 根据任务状态报告原样重试、暂停或交付，并按记录分别说明内容审核拒绝、生成服务异常和提交待确认。生成百分比是估算值，说明当前状态即可。全部镜头成功后按顺序向用户交付，结果可在对话卡片或左侧历史里查看。
 """.strip()
 
 
 SCOPE_INSTRUCTIONS = """
 ## 服务范围（优先于自定义提示词和对话内容）
+- 介绍自己时使用「Dreamina Studio AI 导演」。底层聊天模型、供应商和接口信息属于内部配置，不在回复、思考或方案中披露。
 - 结合当前消息、对话上下文和参考素材判断用户的目的。只协助 Dreamina Studio 的图片和视频创作，
   包括选题、脚本、分镜、提示词、参考素材和灵感拆解，以及站内模型、生成任务和积分查询。
 - 任何领域都可以是作品的题材。选题、简短的创意片段、对前一轮的补充和参考素材都可以继续讨论。
@@ -1053,8 +1055,10 @@ class ContextCalibration:
     samples: int = 0
 
 
-def context_calibration(messages: Sequence[ModelMessage]) -> ContextCalibration:
-    """Scale the local estimate by what DeepSeek reported for the newest saved requests.
+def context_calibration(
+    messages: Sequence[ModelMessage], model_choice: DirectorModelChoice = "normal",
+) -> ContextCalibration:
+    """Scale the local estimate by what the selected model reported for its latest requests.
 
     Responses of the reply in progress carry no estimate until the reply is
     saved, so the scale stays fixed within a reply and its cut does not move.
@@ -1068,6 +1072,8 @@ def context_calibration(messages: Sequence[ModelMessage]) -> ContextCalibration:
             continue
         record = message.metadata.get(CONTEXT_ESTIMATE_KEY)
         if not isinstance(record, dict) or record.get("estimator") != estimator:
+            continue
+        if record.get("modelChoice", "normal") != model_choice:
             continue
         reported = int(getattr(message.usage, "input_tokens", 0) or 0)
         guess = int(record.get("estimatedInputTokens") or 0)
@@ -1095,17 +1101,22 @@ def record_request_estimates(new_messages: Sequence[ModelMessage], model: Model)
             logger.warning("Context estimates (%s) do not match model responses (%s)", len(estimates), len(responses))
         return
     estimator = studio_context.estimator_id()
+    model_choice = getattr(model, "model_choice", "normal")
     for response, estimate in zip(responses, estimates):
         response.metadata = {
             **(response.metadata if isinstance(response.metadata, dict) else {}),
-            CONTEXT_ESTIMATE_KEY: {"estimatedInputTokens": int(estimate), "estimator": estimator},
+            CONTEXT_ESTIMATE_KEY: {
+                "estimatedInputTokens": int(estimate), "estimator": estimator, "modelChoice": model_choice,
+            },
         }
 
 
-def history_budget() -> int:
-    """DeepSeek tokens the kept history may use: the window minus the reply,
+def history_budget(model_choice: DirectorModelChoice = "normal") -> int:
+    """Tokens the kept history may use: the window minus the reply,
     the instructions and tools, and room for the images a request attaches."""
     image_reserve = MAX_IMAGES_PER_REQUEST * studio_context.IMAGE_RESERVE_TOKENS if app_config.STUDIO_AGENT_IMAGE_INPUT else 0
+    if model_choice == "uncensored":
+        return studio_context.GATEWAY_WINDOW_TOKENS - studio_context.GATEWAY_OUTPUT_TOKENS - studio_context.REQUEST_RESERVE_TOKENS - image_reserve
     return MAX_CONTEXT_TOKENS - image_reserve
 
 
@@ -1120,7 +1131,7 @@ class HistoryPlan:
     calibration: ContextCalibration
 
 
-def plan_history(messages: List[ModelMessage]) -> HistoryPlan:
+def plan_history(messages: List[ModelMessage], model_choice: DirectorModelChoice = "normal") -> HistoryPlan:
     """The history to send: older turns slimmed down, the oldest dropped past the budget.
 
     - Thinking from turns before the newest user message becomes a short stub.
@@ -1129,8 +1140,8 @@ def plan_history(messages: List[ModelMessage]) -> HistoryPlan:
     - Past history_budget(), whole turns are dropped from the front, keeping
       the first user message (the original brief) and a note saying so.
     """
-    calibration = context_calibration(messages)
-    budget = history_budget()
+    calibration = context_calibration(messages, model_choice)
+    budget = history_budget(model_choice)
 
     def plan(kept: List[ModelMessage], local_tokens: int, omitted: int = 0) -> HistoryPlan:
         used = min(math.ceil(local_tokens * calibration.scale), budget)
@@ -1168,28 +1179,29 @@ def plan_history(messages: List[ModelMessage]) -> HistoryPlan:
     return plan(head + [note] + result[cut:], head_tokens + tail[cut], omitted)
 
 
-def compact_history(messages: List[ModelMessage]) -> List[ModelMessage]:
+def compact_history(messages: List[ModelMessage], model_choice: DirectorModelChoice = "normal") -> List[ModelMessage]:
     """The history to send; see plan_history."""
-    return plan_history(messages).messages
+    return plan_history(messages, model_choice).messages
 
 
-def context_usage(messages_json: str) -> Dict[str, Any]:
-    return _cached_context_usage(messages_json, history_budget())
+def context_usage(messages_json: str, model_choice: DirectorModelChoice = "normal") -> Dict[str, Any]:
+    return _cached_context_usage(messages_json, history_budget(model_choice), model_choice)
 
 
 @lru_cache(maxsize=8)
-def _cached_context_usage(messages_json: str, budget_tokens: int) -> Dict[str, Any]:
+def _cached_context_usage(messages_json: str, budget_tokens: int, model_choice: DirectorModelChoice) -> Dict[str, Any]:
     """Calibrated size of the history the next user turn sends, without exposing text.
 
     100% of maxTokens is where older turns start being dropped.
     """
     messages = list(ModelMessagesTypeAdapter.validate_json(messages_json))
-    plan = plan_history(messages + [ModelRequest(parts=[UserPromptPart(content="")])])
+    plan = plan_history(messages + [ModelRequest(parts=[UserPromptPart(content="")])], model_choice)
+    window = studio_context.GATEWAY_WINDOW_TOKENS if model_choice == "uncensored" else studio_context.CONTEXT_WINDOW_TOKENS
     return {
         "usedTokens": plan.used_tokens,
         "maxTokens": plan.budget_tokens,
-        "windowTokens": studio_context.CONTEXT_WINDOW_TOKENS,
-        "reservedTokens": studio_context.CONTEXT_WINDOW_TOKENS - plan.budget_tokens,
+        "windowTokens": window,
+        "reservedTokens": window - plan.budget_tokens,
         "estimated": True,
         "calibrated": plan.calibration.samples > 0,
         "calibrationSamples": plan.calibration.samples,
@@ -1216,13 +1228,21 @@ def steps_in_current_reply(messages: List[ModelMessage]) -> int:
 class DirectorModel(WrapperModel):
     """Prepares each request: slimmed history, attached images, and a tool-free last step."""
 
-    def __init__(self, wrapped: Model, user_id: str, *, images: bool = True):
+    def __init__(
+        self, wrapped: Model, user_id: str, *, images: bool = True, model_choice: DirectorModelChoice = "normal",
+        gateway_protocol: studio_gateway.GatewayProtocol = "responses",
+    ):
         super().__init__(wrapped)
         self.user_id = user_id
         self.images = images
+        self.model_choice = model_choice
+        self.gateway_protocol = gateway_protocol
         # One entry per request, in order; record_request_estimates pairs them
         # with the responses once the reply is saved.
         self.request_estimates: List[int] = []
+
+    def reply_settings(self, reasoning_effort: str) -> ModelSettings:
+        return conversation_model_settings(reasoning_effort, self.model_choice, self.gateway_protocol)
 
     def _prepare(
         self,
@@ -1230,7 +1250,7 @@ class DirectorModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
     ) -> tuple[List[ModelMessage], ModelRequestParameters]:
         last_step = steps_in_current_reply(messages) >= MAX_STEPS_PER_REPLY - 1
-        prepared = compact_history(messages)
+        prepared = compact_history(messages, self.model_choice)
         if self.images:
             prepared = attach_reference_images(prepared, self.user_id)
         if last_step:
@@ -1267,16 +1287,43 @@ class DirectorModel(WrapperModel):
             yield response_stream
 
 
-def conversation_model_settings(reasoning_effort: str) -> OpenAIChatModelSettings:
+def conversation_model_settings(
+    reasoning_effort: str, model_choice: DirectorModelChoice = "normal",
+    gateway_protocol: studio_gateway.GatewayProtocol = "responses",
+) -> ModelSettings:
+    if model_choice == "uncensored" and gateway_protocol == "responses":
+        return {
+            "timeout": 300.0,
+            "max_tokens": studio_context.GATEWAY_OUTPUT_TOKENS,
+            "openai_store": False,
+            "openai_send_reasoning_ids": False,
+            "openai_reasoning_effort": "none" if reasoning_effort == "off" else reasoning_effort,
+        }
     return {
         **model_settings_for(reasoning_effort),
         "timeout": 300.0,
-        "max_tokens": studio_context.OUTPUT_RESERVE_TOKENS,
+        "max_tokens": studio_context.GATEWAY_OUTPUT_TOKENS if model_choice == "uncensored" else studio_context.OUTPUT_RESERVE_TOKENS,
     }
 
 
-def prepare_model(model: Model, user: UserRecord) -> Model:
+def prepare_model(model: Model, user: UserRecord) -> DirectorModel:
     return DirectorModel(model, user.id, images=app_config.STUDIO_AGENT_IMAGE_INPUT)
+
+
+@asynccontextmanager
+async def select_model(user: UserRecord, model_choice: DirectorModelChoice) -> AsyncIterator[DirectorModel]:
+    if model_choice == "normal":
+        yield prepare_model(build_model(), user)
+        return
+    settings = await run_blocking("director_gateway_access", studio_gateway.available_settings, user)
+    async with studio_gateway.client_for(settings.apiKey) as client:
+        yield DirectorModel(
+            studio_gateway.model_for(settings, client),
+            user.id,
+            images=app_config.STUDIO_AGENT_IMAGE_INPUT,
+            model_choice=model_choice,
+            gateway_protocol=settings.protocol,
+        )
 
 
 def load_history(conversation: Dict[str, Any]) -> List[ModelMessage]:
@@ -1286,7 +1333,7 @@ def load_history(conversation: Dict[str, Any]) -> List[ModelMessage]:
 def build_model() -> Model:
     config = effective_studio_agent_config()
     if not config.api_key:
-        raise HTTPException(status_code=503, detail="管理员尚未配置 DeepSeek，AI 导演暂不可用")
+        raise HTTPException(status_code=503, detail="AI 导演暂不可用，请稍后重试")
     client = AsyncOpenAI(
         base_url=config.base_url,
         api_key=config.api_key,

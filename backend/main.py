@@ -66,13 +66,14 @@ configure_logging()
 logger = logging.getLogger("dreamina_backend")
 
 try:
-    from . import agent_service, billing_service, notification_service, run_retries, runtime_state, studio_actions, studio_conversations, studio_director, studio_inspiration, upload_service
+    from . import agent_service, billing_service, notification_service, operating_expenses, run_retries, runtime_state, studio_actions, studio_conversations, studio_director, studio_inspiration, upload_service
     from .app_config import CORS_ALLOWED_ORIGINS
-    from .routes import admin_routes, agent_routes, auth_routes, billing_routes, inspiration_routes, ops_routes, studio_agent_routes, worker_routes
+    from .routes import admin_routes, agent_routes, auth_routes, billing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import billing_service
     import notification_service
+    import operating_expenses
     import run_retries
     import runtime_state
     import studio_actions
@@ -81,7 +82,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_inspiration
     import upload_service
     from app_config import CORS_ALLOWED_ORIGINS
-    from routes import admin_routes, agent_routes, auth_routes, billing_routes, inspiration_routes, ops_routes, studio_agent_routes, worker_routes
+    from routes import admin_routes, agent_routes, auth_routes, billing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
 
 
 app = FastAPI(
@@ -102,6 +103,7 @@ app.add_middleware(
 app.include_router(auth_routes.router)
 app.include_router(billing_routes.router)
 app.include_router(admin_routes.router)
+app.include_router(operating_routes.router)
 app.include_router(agent_routes.router)
 app.include_router(ops_routes.router)
 app.include_router(studio_agent_routes.router)
@@ -114,6 +116,7 @@ app.include_router(worker_routes.router)
 async def startup_event():
     await asyncio.to_thread(upload_service.configure_multipart_directory)
     await asyncio.to_thread(upload_service.cleanup_staging_files)
+    await asyncio.to_thread(operating_expenses.post_due_monthly_expenses)
     runtime_state.active_workers.append(asyncio.create_task(event_loop_monitor(), name='event-loop-monitor'))
     await asyncio.to_thread(billing_service.ensure_default_admin)
     await asyncio.to_thread(agent_service.restore_persistent_state)
@@ -156,6 +159,9 @@ async def startup_event():
     ))
     runtime_state.active_workers.append(asyncio.create_task(
         studio_inspiration.worker(), name="studio-inspiration",
+    ))
+    runtime_state.active_workers.append(asyncio.create_task(
+        operating_expenses.recurring_expense_worker(), name="operating-monthly-expenses",
     ))
     runtime_state.active_workers.append(asyncio.create_task(
         studio_conversations.startup_sweep(), name="studio-conversation-retention",

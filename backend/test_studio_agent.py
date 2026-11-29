@@ -265,7 +265,7 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         with patch.object(app_config, "DEEPSEEK_API_KEY", ""):
             response = self.post_chat(self.alice, chat_body("conv-nokey-1", [user_message("做个短片")]))
         self.assertEqual(response.status_code, 503)
-        self.assertIn("DeepSeek", response.json()["detail"])
+        self.assertEqual(response.json()["detail"], "AI 导演暂不可用，请稍后重试")
         self.assertIsNone(main.get_state_store().get_studio_conversation("conv-nokey-1"))
 
     def test_tool_call_streams_reply_and_persists_history(self):

@@ -33,6 +33,7 @@
   {"id":"upload_commit","pattern":"commit phase,|素材上传提交阶段失败","message":"即梦素材上传提交阶段失败，请稍后重试。"},
   {"id":"upload","pattern":"upload (?:resource|image|video|audio)|upload phase|素材上传失败","message":"参考素材上传至即梦失败，请检查素材后重试。"},
   {"id":"submission_uncertain","pattern":"提交响应不确定|避免重复扣费","message":"即梦提交响应超时，暂时无法确认是否提交成功；已停止自动重试以避免重复扣费。"},
+  {"id":"novel_canvas_interrupted","pattern":"canvas runtime pipe closed|即梦画布运行暂时中断","message":"即梦短剧生成组件运行中断，请稍后重试。"},
   {"id":"query","pattern":"状态查询暂时异常|状态查询异常|failed to query|query.*failed","message":"即梦任务状态查询失败，尚未获取最终生成结果。"},
   {"id":"output_missing","pattern":"结果中没有.*(?:地址|下载文件)|未返回媒体|没有可下载.*(?:视频|图片)","message":"即梦未返回生成文件或下载地址，无法交付结果。"},
   {"id":"model_unavailable","pattern":"无 token 支持模型|no token.*support.*model|model.*(?:not available|unavailable)|模型.*不可用","message":"当前即梦账号没有可用的所选模型，请更换模型或联系管理员。"},

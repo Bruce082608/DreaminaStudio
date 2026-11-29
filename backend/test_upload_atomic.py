@@ -189,7 +189,7 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
         restored = StateStore(self.store.database_path)
         self.assertEqual(restored.get_uploaded_reference('legacy')['sizeBytes'], len(PNG))
         self.assertEqual(StateStore(self.store.database_path).get_uploaded_reference('legacy')['sizeBytes'], len(PNG))
-        self.assertEqual(restored.database_info()['user_version'], 13)
+        self.assertEqual(restored.database_info()['user_version'], 15)
 
     async def test_http_retries_and_asset_rename_keep_idempotency(self):
         client = TestClient(main.app)

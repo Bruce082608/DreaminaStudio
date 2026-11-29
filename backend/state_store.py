@@ -298,6 +298,8 @@ class StateStore:
                 );
 
                 CREATE INDEX IF NOT EXISTS ix_recharge_codes_batch ON recharge_codes(batch_id);
+                CREATE INDEX IF NOT EXISTS ix_recharge_codes_redeemed_by
+                    ON recharge_codes(redeemed_by) WHERE redeemed_at IS NOT NULL;
 
                 CREATE TABLE IF NOT EXISTS first_trial_checkout_slots (
                     code_id TEXT PRIMARY KEY REFERENCES recharge_codes(id) ON DELETE RESTRICT,
@@ -493,6 +495,8 @@ class StateStore:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'high'")
             if "video_mode" not in columns:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN video_mode TEXT NOT NULL DEFAULT 'preset'")
+            if "model_choice" not in columns:
+                connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN model_choice TEXT NOT NULL DEFAULT 'normal'")
             self._mark_legacy_users_email_verified(connection)
         self._migrate_upload_metadata()
         self._migrate_history_index()
@@ -537,8 +541,37 @@ class StateStore:
                 'CREATE INDEX IF NOT EXISTS ix_worker_jobs_provider_status ON worker_jobs(provider, status, created_at)'
             )
             connection.execute('CREATE INDEX IF NOT EXISTS ix_worker_jobs_scene ON worker_jobs(run_id, scene_id)')
-            if connection.execute('PRAGMA user_version').fetchone()[0] < 13:
-                connection.execute('PRAGMA user_version=13')
+            connection.execute('''CREATE TABLE IF NOT EXISTS operating_expenses (
+                id TEXT PRIMARY KEY,
+                expense_date TEXT NOT NULL,
+                category TEXT NOT NULL,
+                title TEXT NOT NULL,
+                amount_fen INTEGER NOT NULL CHECK (amount_fen > 0),
+                created_at REAL NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1,
+                voided_at REAL
+            )''')
+            connection.execute('''CREATE INDEX IF NOT EXISTS ix_operating_expenses_date
+                ON operating_expenses(expense_date, created_at) WHERE voided_at IS NULL''')
+            connection.execute('''CREATE INDEX IF NOT EXISTS ix_credit_transactions_recharge_created
+                ON credit_transactions(created_at) WHERE type = 'recharge' ''')
+            connection.execute('''CREATE TABLE IF NOT EXISTS operating_expense_rules (
+                id TEXT PRIMARY KEY,
+                first_date TEXT NOT NULL,
+                next_date TEXT,
+                category TEXT NOT NULL,
+                title TEXT NOT NULL,
+                amount_fen INTEGER NOT NULL CHECK (amount_fen > 0),
+                stopped_at REAL
+            )''')
+            connection.execute('''CREATE INDEX IF NOT EXISTS ix_operating_expense_rules_due
+                ON operating_expense_rules(next_date) WHERE stopped_at IS NULL''')
+            columns = {row['name'] for row in connection.execute('PRAGMA table_info(operating_expenses)')}
+            if 'recurring_rule_id' not in columns:
+                connection.execute('''ALTER TABLE operating_expenses ADD COLUMN recurring_rule_id TEXT
+                    REFERENCES operating_expense_rules(id)''')
+            if connection.execute('PRAGMA user_version').fetchone()[0] < 15:
+                connection.execute('PRAGMA user_version=15')
 
     def _migrate_history_index(self) -> None:
         with self.transaction() as connection:
@@ -1613,6 +1646,7 @@ class StateStore:
             "messageCount": row["message_count"],
             "reasoningEffort": row["reasoning_effort"],
             "videoMode": row["video_mode"],
+            "modelChoice": row["model_choice"],
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
@@ -1648,7 +1682,7 @@ class StateStore:
 
     def get_studio_conversation_metadata(self, conversation_id: str) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
-            row = connection.execute('''SELECT id,user_id,title,message_count,reasoning_effort,video_mode,created_at,updated_at
+            row = connection.execute('''SELECT id,user_id,title,message_count,reasoning_effort,video_mode,model_choice,created_at,updated_at
                 FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
             return self._decode_studio_conversation(row, include_messages=False) if row else None
 
@@ -1661,7 +1695,8 @@ class StateStore:
                 self._decode_studio_conversation(row, include_messages=False)
                 for row in connection.execute(
                     """
-                    SELECT id, user_id, title, message_count, reasoning_effort, video_mode, created_at, updated_at FROM studio_agent_conversations
+                    SELECT id, user_id, title, message_count, reasoning_effort, video_mode, model_choice, created_at, updated_at
+                    FROM studio_agent_conversations
                     WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?
                     """,
                     (user_id, -1 if limit is None else max(1, int(limit)), max(0, int(offset))),
@@ -1680,16 +1715,20 @@ class StateStore:
 
     def set_studio_conversation_options(
         self, *, conversation_id: str, user_id: str, reasoning_effort: str, video_mode: Optional[str] = None,
+        model_choice: Optional[str] = None,
     ) -> bool:
         if reasoning_effort not in ("low", "high", "max"):
             raise ValueError("Invalid director reasoning level")
         if video_mode not in (None, "preset", "frames2video"):
             raise ValueError("Invalid director video mode")
+        if model_choice not in (None, "normal", "uncensored"):
+            raise ValueError("Invalid director model choice")
         with self.transaction() as connection:
             cursor = connection.execute(
-                """UPDATE studio_agent_conversations SET reasoning_effort = ?, video_mode = COALESCE(?, video_mode)
+                """UPDATE studio_agent_conversations SET reasoning_effort = ?, video_mode = COALESCE(?, video_mode),
+                          model_choice = COALESCE(?, model_choice)
                    WHERE id = ? AND user_id = ?""",
-                (reasoning_effort, video_mode, conversation_id, user_id),
+                (reasoning_effort, video_mode, model_choice, conversation_id, user_id),
             )
             return cursor.rowcount > 0
 

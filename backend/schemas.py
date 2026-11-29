@@ -465,6 +465,7 @@ class AgentSettingsPublic(BaseModel):
     updatedAt: Optional[float] = None
 
 ReasoningEffortLevel = Literal["off", "low", "high", "max"]
+DirectorModelChoice = Literal["normal", "uncensored"]
 
 
 class StudioAgentSettings(BaseModel):

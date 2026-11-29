@@ -14,26 +14,33 @@ import {
   BellRing,
   Bot,
   Brain,
+  BrainCircuit,
   Check,
   ChevronLeft,
   Clapperboard,
   Copy,
+  Film,
   History,
   ImageIcon,
   Loader2,
+  LockKeyhole,
   MessageCircleQuestionMark,
   MessageSquarePlus,
   PanelRightClose,
   Paperclip,
   RotateCcw,
+  ShieldCheck,
+  ShieldOff,
   Square,
   Trash2,
   WandSparkles,
+  Zap,
 } from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
 import StudioAgentActionCard from './StudioAgentActionCard';
+import { SingleDropdownControl } from './workspace/WorkspaceControls';
 import { ReferenceTile } from './StudioAgentMedia';
 import { assetCategory, isAssetDrag, readDraggedAsset } from '../utils/assetLibrary';
 import { clampWidth, dockedSidebarWidth, DOCKED_QUERY } from '../utils/panelWidth';
@@ -45,8 +52,18 @@ import '../styles/studio-agent-actions.css';
 
 const MAX_MESSAGE_CHARS = 4000;
 const CHOICE_FEEDBACK_MS = 240;
+const PAID_MODEL_REQUIREMENT = '由于成本原因，无审查模型的使用仅开放给plus充值档位及以上用户。';
 // The stored values stay low / high / max; people pick by what each costs them.
 const REASONING_LABELS = { low: '快速', high: '标准', max: '深入' };
+const REASONING_ICONS = { low: Zap, high: Brain, max: BrainCircuit };
+const REASONING_DESCRIPTIONS = { low: '尽快回复，思考较少', high: '速度与质量均衡', max: '思考更充分，等待更久' };
+const REASONING_OPTIONS = REASONING_LEVELS.map((value) => ({
+  value, label: REASONING_LABELS[value], description: REASONING_DESCRIPTIONS[value], icon: REASONING_ICONS[value],
+}));
+const VIDEO_MODE_OPTIONS = [
+  { value: 'preset', label: '跟随预设', description: '按创作预设生成分镜', icon: Clapperboard },
+  { value: 'frames2video', label: '首尾帧', description: '用首帧和尾帧控制镜头', icon: Film },
+];
 // Below this share of the context window the usage numbers are not shown.
 const CONTEXT_QUIET_BELOW = 70;
 const ACTION_TOOLS = new Set(['propose_production_plan', 'revise_plan_shot', 'propose_cancel_runs', 'propose_delete_runs']);
@@ -686,6 +703,9 @@ function ChatPane({
   initialUpdatedAt,
   initialReasoningEffort,
   initialVideoMode = 'preset',
+  initialModelChoice = 'normal',
+  modelAccess,
+  refreshModelAccess,
   initialContextUsage,
   initialBefore,
   initialVersion,
@@ -729,6 +749,24 @@ function ChatPane({
   const attachmentSelection = useRef(0);
   useEffect(() => () => { attachmentSelection.current += 1; }, []);
   const [reasoningEffort, setReasoningEffort] = useState(() => normalizeReasoning(restoredDraft?.reasoningEffort ?? initialReasoningEffort));
+  const [activity, setActivity] = useState(null);
+  const savedModelChoice = activity?.modelChoice || initialModelChoice;
+  const [draftModelChoice, setDraftModelChoice] = useState(() => restoredDraft?.modelChoice ?? null);
+  const [showModelRequirement, setShowModelRequirement] = useState(false);
+  const modelNoticeId = useId();
+  const requestedModelChoice = draftModelChoice ?? savedModelChoice;
+  const waitingForModelAccess = requestedModelChoice === 'uncensored' && modelAccess === null;
+  const modelChoice = requestedModelChoice === 'uncensored' && modelAccess?.uncensoredEligible ? 'uncensored' : 'normal';
+  const showModelNotice = !modelAccess?.uncensoredEligible && (showModelRequirement || requestedModelChoice === 'uncensored');
+  const modelNotice = modelAccess === null ? '正在检查无审查模型的使用权限。'
+    : modelAccess.uncensoredSetupRequired ? '请先在管理后台保存无审查模型的连接配置。'
+      : modelAccess.uncensoredEnabled ? PAID_MODEL_REQUIREMENT
+      : `无审查模型暂未开放。${PAID_MODEL_REQUIREMENT}`;
+  let uncensoredStatus;
+  if (modelAccess === null) uncensoredStatus = '检查中';
+  else if (modelAccess.uncensoredSetupRequired) uncensoredStatus = '待配置';
+  else if (!modelAccess.uncensoredEnabled) uncensoredStatus = '未开放';
+  else if (!modelAccess.uncensoredEligible) uncensoredStatus = '需充值';
   const [savedVideoMode, setSavedVideoMode] = useState(initialVideoMode);
   const [draftVideoMode, setDraftVideoMode] = useState(() =>
     restoredDraft?.videoMode === initialVideoMode ? null : restoredDraft?.videoMode ?? null
@@ -746,9 +784,11 @@ function ChatPane({
     const ready = attachments.filter((item) => item.status === 'ready' && item.id).map((item) => ({
       localId: item.localId, id: item.id, name: item.name, mediaType: item.mediaType, status: 'ready',
     }));
-    writeStored(draftKey, input || inspiration || ready.length || draftVideoMode
-      ? JSON.stringify({ input, inspiration, attachments: ready, reasoningEffort, videoMode: draftVideoMode }) : null);
-  }, [draftKey, input, inspiration, attachments, reasoningEffort, draftVideoMode]);
+    writeStored(draftKey, input || inspiration || ready.length || draftVideoMode || draftModelChoice
+      ? JSON.stringify({
+        input, inspiration, attachments: ready, reasoningEffort, videoMode: draftVideoMode, modelChoice: draftModelChoice,
+      }) : null);
+  }, [draftKey, input, inspiration, attachments, reasoningEffort, draftVideoMode, draftModelChoice]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
@@ -771,6 +811,7 @@ function ChatPane({
       body: {
         id, trigger, messageId, messages: messages.slice(-1),
         reasoningEffort: normalizeReasoning(body?.reasoningEffort), videoMode: body?.videoMode,
+        modelChoice: body?.modelChoice,
       },
     }),
   }), [token]);
@@ -779,7 +820,6 @@ function ChatPane({
   // AI 导演 wrote something on its own (following up on a plan) and we reload.
   const serverStampRef = useRef(initialUpdatedAt ?? null);
   const busyRef = useRef(false);
-  const [activity, setActivity] = useState(null);
   const [stoppingRetries, setStoppingRetries] = useState(false);
   const [retryStopResult, setRetryStopResult] = useState(null);
   const contextUsage = activity?.contextUsage || initialContextUsage;
@@ -794,6 +834,7 @@ function ChatPane({
       const question = pendingSend.current?.question;
       if (question) setRetryQuestion(question);
       pendingSend.current = null;
+      if (modelChoice === 'uncensored') refreshModelAccess();
     },
     onFinish: ({ isError, isAbort, isDisconnect, messages: finishedMessages }) => {
       const latestPlan = latestPlanInMessages(finishedMessages);
@@ -835,6 +876,9 @@ function ChatPane({
       if (latest.videoMode) {
         setSavedVideoMode(latest.videoMode);
         setDraftVideoMode((current) => current === latest.videoMode ? null : current);
+      }
+      if (latest.modelChoice) {
+        setDraftModelChoice((current) => current === latest.modelChoice ? null : current);
       }
       if (!latest.exists || latest.updatedAt === serverStampRef.current) return;
       if (adopt) {
@@ -1076,7 +1120,7 @@ function ChatPane({
   function submit(text, question = null) {
     const trimmed = [inspirationText, text.trim()].filter(Boolean).join('\n\n');
     if (olderView || pageLoading) { setPageError('请先返回最新消息后继续对话'); return; }
-    if (busy || uploading || pendingSend.current || trimmed.length > MAX_MESSAGE_CHARS) return;
+    if (busy || uploading || waitingForModelAccess || pendingSend.current || trimmed.length > MAX_MESSAGE_CHARS) return;
     if (attachments.some((item) => item.status === 'error')) {
       setAttachError('请先重试或移除上传失败的素材，再发送消息。');
       return;
@@ -1086,6 +1130,7 @@ function ChatPane({
     stickToBottomRef.current = true;
     setRetryQuestion(null);
     pendingSend.current = { input, inspiration, question, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
+    const body = { reasoningEffort, videoMode, modelChoice };
     if (readyAttachments.length) {
       sendMessage({
         text: trimmed,
@@ -1094,9 +1139,9 @@ function ChatPane({
           // Only for showing thumbnails until the conversation is reloaded from the server.
           references: readyAttachments.map((item) => ({ id: item.id, name: item.name, mediaType: item.mediaType })),
         },
-      }, { body: { reasoningEffort, videoMode } });
+      }, { body });
     } else {
-      sendMessage({ text: trimmed }, { body: { reasoningEffort, videoMode } });
+      sendMessage({ text: trimmed }, { body });
     }
     setAttachError('');
     return true;
@@ -1146,7 +1191,7 @@ function ChatPane({
   const composerStatus = draftText.length > MAX_MESSAGE_CHARS * 0.8
     ? `${draftText.length} / ${MAX_MESSAGE_CHARS}`
     : uploading ? '素材上传中…' : directorWorking ? '跟进中，可发送「停止重试」' : '';
-  const context = composerContext(contextUsage, draftText);
+  const context = modelChoice === savedModelChoice ? composerContext(contextUsage, draftText) : null;
 
   function fillStarter(starter) {
     setInput((current) => current.trim() ? current.trimEnd() + '\n' + starter.text : starter.text);
@@ -1315,6 +1360,14 @@ function ChatPane({
           onPaste={handlePaste}
         />
         {composerStatus ? <p className={overLimit ? 'agent-composer-status over' : 'agent-composer-status'} role="status">{composerStatus}</p> : null}
+        <div id={modelNoticeId} role="status" aria-atomic="true">
+          {showModelNotice ? (
+            <p className={modelAccess === null ? 'agent-model-notice is-pending' : 'agent-model-notice'}>
+              {modelAccess === null ? <Loader2 className="spin" size={13} /> : <LockKeyhole size={13} />}
+              <span>{modelNotice}</span>
+            </p>
+          ) : null}
+        </div>
         <div className="agent-composer-footer">
           <input
             ref={fileInputRef}
@@ -1337,33 +1390,30 @@ function ChatPane({
           >
             <Paperclip size={15} />
           </button>
-          <label className="agent-composer-select">
-            <Clapperboard size={13} aria-hidden="true" />
-            <select
-              aria-label="分镜生成方式"
-              value={videoMode}
+          <div className="agent-composer-tools">
+            <SingleDropdownControl compact type="director" label="导演模型" icon={ShieldCheck}
+              value={waitingForModelAccess ? 'uncensored' : modelChoice}
               disabled={busy || directorWorking}
-              onChange={(event) => setDraftVideoMode(event.target.value === savedVideoMode ? null : event.target.value)}
-            >
-              <option value="preset">跟随预设</option>
-              <option value="frames2video">首尾帧</option>
-            </select>
-          </label>
-          <label className="agent-composer-select">
-            <Brain size={13} aria-hidden="true" />
-            <span className="agent-thinking-label">思考</span>
-            <select
-              aria-label="思考强度"
-              value={reasoningEffort}
-              disabled={busy || directorWorking}
-              onChange={(event) => {
-                const level = normalizeReasoning(event.target.value);
-                setReasoningEffort(level);
-              }}
-            >
-              {REASONING_LEVELS.map((level) => <option key={level} value={level}>{REASONING_LABELS[level] || level}</option>)}
-            </select>
-          </label>
+              describedBy={showModelNotice ? modelNoticeId : undefined}
+              options={[
+                { value: 'normal', label: '正常', description: '默认模型，适合日常创作', icon: ShieldCheck },
+                {
+                  value: 'uncensored', label: '无审查', description: '对话限制更少', icon: ShieldOff,
+                  meta: uncensoredStatus, metaIcon: modelAccess ? LockKeyhole : undefined,
+                },
+              ]}
+              onChange={(choice) => {
+                const blocked = choice === 'uncensored' && !modelAccess?.uncensoredEligible;
+                setShowModelRequirement(blocked);
+                if (!blocked) setDraftModelChoice(choice === savedModelChoice ? null : choice);
+              }} />
+            <SingleDropdownControl compact type="director" label="分镜生成方式" icon={Clapperboard}
+              value={videoMode} options={VIDEO_MODE_OPTIONS} disabled={busy || directorWorking}
+              onChange={(choice) => setDraftVideoMode(choice === savedVideoMode ? null : choice)} />
+            <SingleDropdownControl compact align="end" type="director" label="思考强度" icon={Brain}
+              value={reasoningEffort} options={REASONING_OPTIONS} disabled={busy || directorWorking}
+              onChange={setReasoningEffort} />
+          </div>
           <div
             // Plenty of room left: only the thin bar shows, the numbers stay in the tooltip.
             className={context?.omittedTurns > 0
@@ -1402,7 +1452,7 @@ function ChatPane({
               type="submit"
               title="发送"
               aria-label="发送"
-              disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || uploading || Boolean(choiceFeedback)}
+              disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || uploading || waitingForModelAccess || Boolean(choiceFeedback)}
             >
               <ArrowUp size={16} />
             </button>
@@ -1463,6 +1513,20 @@ export default function StudioAgentSidebar({
     tokenRef.current = auth?.token;
   }, [auth?.token]);
   const [conversation, setConversation] = useState(null);
+  const [modelAccess, setModelAccess] = useState(null);
+  const refreshModelAccess = useCallback((signal) => {
+    apiRequest('/studio-agent/models', { authToken: auth?.token, signal })
+      .then((access) => { if (!signal?.aborted) setModelAccess(access); })
+      .catch(() => {
+        if (!signal?.aborted) setModelAccess({ uncensoredEnabled: false, uncensoredEligible: false });
+      });
+  }, [auth?.token]);
+  useEffect(() => {
+    if (!open || !auth?.token) return undefined;
+    const controller = new AbortController();
+    refreshModelAccess(controller.signal);
+    return () => controller.abort();
+  }, [auth?.token, open, refreshModelAccess]);
   const [view, setView] = useState('chat');
   const [unavailable, setUnavailable] = useState('');
   const [conversations, setConversations] = useState([]);
@@ -1498,7 +1562,7 @@ export default function StudioAgentSidebar({
     if (data.id !== id) throw new Error("找不到这个对话");
     writeStored(storageKey, id);
     setConversation({ id: data.id, messages: data.messages || [], latestPlan: data.latestPlan, updatedAt: data.updatedAt,
-      reasoningEffort: data.reasoningEffort, videoMode: data.videoMode, contextUsage: data.contextUsage,
+      reasoningEffort: data.reasoningEffort, videoMode: data.videoMode, modelChoice: data.modelChoice, contextUsage: data.contextUsage,
       before: data.before, version: data.version });
     setView('chat');
   }, [storageKey]);
@@ -1685,6 +1749,9 @@ export default function StudioAgentSidebar({
             initialUpdatedAt={conversation.updatedAt}
             initialReasoningEffort={conversation.reasoningEffort}
             initialVideoMode={conversation.videoMode}
+            initialModelChoice={conversation.modelChoice}
+            modelAccess={modelAccess}
+            refreshModelAccess={refreshModelAccess}
             initialContextUsage={conversation.contextUsage}
             initialBefore={conversation.before}
             initialVersion={conversation.version}

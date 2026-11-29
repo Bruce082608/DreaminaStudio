@@ -34,12 +34,12 @@ test('context adds the unsent draft through the calibration scale', () => {
 test('the tooltip explains calibration, the 100% point and omitted turns', () => {
   const calibrated = composerContext({ usedTokens: 9900, maxTokens: 10000, scale: 0.5, calibrated: true, calibrationSamples: 6, omittedTurns: 4 }, '');
   const title = contextTitle(calibrated);
-  assert.match(title, /最近 6 次 DeepSeek 实际用量校准/);
+  assert.match(title, /最近 6 次实际用量校准/);
   assert.match(title, /100% 后会自动省略较早的对话/);
   assert.match(title, /已省略较早的 4 轮对话/);
 
   const fresh = contextTitle(composerContext({ usedTokens: 10, maxTokens: 10000 }, ''));
-  assert.match(fresh, /还没有 DeepSeek 实际用量/);
+  assert.match(fresh, /暂无实际用量数据/);
   assert.doesNotMatch(fresh, /已省略/);
   assert.equal(contextTitle(null), '正在读取上下文占用');
 });

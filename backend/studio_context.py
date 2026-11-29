@@ -8,6 +8,9 @@ import tiktoken
 # DeepSeek's 1M window includes input, reasoning and the final response.
 CONTEXT_WINDOW_TOKENS = 1_048_576
 OUTPUT_RESERVE_TOKENS = 131_072
+# The gateway does not advertise context limits for the configured model.
+GATEWAY_WINDOW_TOKENS = 131_072
+GATEWAY_OUTPUT_TOKENS = 32_768
 REQUEST_RESERVE_TOKENS = 32_768
 MAX_CONTEXT_TOKENS = CONTEXT_WINDOW_TOKENS - OUTPUT_RESERVE_TOKENS - REQUEST_RESERVE_TOKENS
 IMAGE_RESERVE_TOKENS = 2_048

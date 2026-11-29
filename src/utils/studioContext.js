@@ -34,8 +34,8 @@ export function contextTitle(context) {
   if (!context) return '正在读取上下文占用';
   const lines = [
     context.calibrated
-      ? `已按最近 ${context.samples} 次 DeepSeek 实际用量校准，并留出 10% 余量。`
-      : '还没有 DeepSeek 实际用量可参考，暂按通用分词估算，数值偏高；回复一次后自动校准。',
+      ? `已按最近 ${context.samples} 次实际用量校准，并留出 10% 余量。`
+      : '暂无实际用量数据，当前按通用分词估算。回复一次后自动校准。',
     '达到 100% 后会自动省略较早的对话，最初的需求始终保留。',
   ];
   if (context.omittedTurns > 0) {

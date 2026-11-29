@@ -18,6 +18,7 @@ const speechNotes = {
 const pending = (item) => item?.status === 'queued' || item?.status === 'running';
 const REFRESH_MS = 24 * 60 * 60 * 1000;
 const MAX_DIRECTION_LENGTH = 200;
+const MAX_SOURCE_LENGTH = 4000;
 
 function readFollowing(key) {
   try { return localStorage.getItem(key) || ''; } catch { return ''; }
@@ -355,6 +356,9 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
           transcript, audienceNotes, allowAnalysis: true, analysisProvider: config.analysisProvider,
         }),
       });
+      if (value.sourceUrl) {
+        setSourceUrl((current) => current === sourceUrl ? value.sourceUrl : current);
+      }
       setItem(value);
       selectReport(value.id);
       setPane('report');
@@ -383,7 +387,11 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
         <section className="inspiration-inputs" aria-label="参考素材">
           <form className="inspiration-form" onSubmit={submit}>
             <h3>拆解视频</h3>
-            <label>视频来源（可选）<input ref={linkInput} type="url" maxLength={500} placeholder="粘贴 B 站或抖音视频链接" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} /></label>
+            <label>视频来源（可选）
+              <textarea ref={linkInput} rows={2} maxLength={MAX_SOURCE_LENGTH} spellCheck={false}
+                placeholder="粘贴 B 站或抖音视频链接，也可粘贴完整分享文案"
+                value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} />
+            </label>
             {useLink ? <p className="inspiration-note">{downloadFromBilibili
               ? `系统会自动下载 B 站的画面和音轨，再开始拆解。视频需在 ${config.maxVideoSeconds} 秒以内。`
               : '直接提交链接，系统会尝试读取可用的音画、字幕或网页资料。'}</p> : null}

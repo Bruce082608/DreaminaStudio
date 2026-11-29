@@ -400,6 +400,38 @@ test('inspiration edits a brief and stages character and scene references for th
   expect(errors).toEqual([]);
 });
 
+test('inspiration submits multiline Douyin share text and displays the extracted source', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const sourceUrl = 'https://v.douyin.com/ShareAb12/';
+  const shareText = `3.21 复制打开抖音，看看这条作品\n【${sourceUrl}?share=example】\n复制此链接打开抖音`;
+  const report = { id: 'douyin-share', title: '抖音链接拆解', status: 'queued', sourceUrl };
+  await page.route('**/api/inspiration/**', (route) => {
+    const request = route.request();
+    if (request.url().endsWith('/config')) return route.fulfill({ json: {
+      analysisAvailable: true, analysisProvider: 'deepseek', linkAvailable: true,
+    } });
+    if (request.method() === 'POST') {
+      expect(request.postDataJSON()).toMatchObject({ sourceUrl: shareText, referenceId: '', allowAnalysis: true });
+      return route.fulfill({ status: 202, json: report });
+    }
+    if (request.url().endsWith('/reports')) return route.fulfill({ json: [] });
+    return route.fulfill({ json: { ...report, status: 'completed', report: {
+      title: '抖音链接拆解', coverage: 'link_page', summary: '已读取作品简介。', timeline: [], insights: [], ideas: [],
+    } } });
+  });
+
+  await page.goto('/#/create');
+  await page.getByRole('button', { name: '找灵感', exact: true }).click();
+  const panel = page.getByRole('region', { name: '找灵感' });
+  const source = panel.getByLabel('视频来源（可选）');
+  await source.fill(shareText);
+  await panel.getByRole('button', { name: '读取链接并拆解' }).click();
+  await expect(panel.getByRole('link', { name: '打开来源' })).toHaveAttribute('href', sourceUrl);
+  await panel.getByRole('button', { name: '参考素材', exact: true }).click();
+  await expect(source).toHaveValue(sourceUrl);
+});
+
 for (const downloaded of [true, false]) {
   test(`inspiration analyzes a pasted video link without uploading (${downloaded ? 'downloaded video' : 'page fallback'})`, async ({ page }) => {
     const { uploads } = await app(page);
@@ -1445,16 +1477,58 @@ test('admin user activity refreshes separately from sign-in data', async ({ page
     new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
       .format(new Date(timestamp * 1000))
   )), [lastLoginAt, latestActivity]);
-  await expect(table.getByText('最近登录', { exact: true })).toBeVisible();
-  await expect(table.getByText('最近活跃', { exact: true })).toBeVisible();
-  await expect(row.getByText(loginLabel, { exact: true })).toHaveCount(2);
+  await expect(table.getByRole('columnheader', { name: /^最近活跃/ })).toBeVisible();
+  await expect(row.getByText(loginLabel, { exact: true })).toHaveCount(1);
   await expect(row.getByText('7', { exact: true })).toBeVisible();
 
   lastActiveAt = latestActivity;
   await page.clock.fastForward(30000);
   await expect(row.getByText(activityLabel, { exact: true })).toBeVisible();
-  await expect(row.getByText(loginLabel, { exact: true })).toHaveCount(1);
+  await expect(row.getByText(loginLabel, { exact: true })).toHaveCount(0);
   await expect(row.getByText('7', { exact: true })).toBeVisible();
+});
+
+test('the director admin can choose an exact model ID discovered for a draft API key', async ({ page }) => {
+  const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
+  const apiKey = 'sk-test-catalog-key';
+  const model = 'deepseek/Pro-Alternate';
+  const path = '**/api/admin/studio-agent/gateway';
+  await app(page, { signedOut: true });
+  await page.addInitScript((session) => {
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
+  }, adminAuth);
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
+  await page.route(/\/api\/admin\/(users|agent\/runs|credit-transactions|recharge-requests)(\?|$)/,
+    (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/admin/providers/status', (route) => route.fulfill({
+    json: { minimax: {}, ark: {}, comfyui: { queued: 0, running: [] } },
+  }));
+  await page.route('**/api/admin/studio-agent/instructions', (route) => route.fulfill({
+    json: { instructions: 'AI 导演的测试提示词', isCustom: false },
+  }));
+  await page.route(path, (route) => route.fulfill({
+    json: { enabled: false, model: 'deepseek-v4-pro', apiKeySet: false, baseUrl: 'https://example.test/v1' },
+  }));
+  await page.route(path + '/models', (route) => {
+    expect(route.request().postDataJSON()).toEqual({ apiKey });
+    return route.fulfill({ json: { models: [model, 'deepseek-v4-flash'] } });
+  });
+  await page.route(path + '/test', (route) => {
+    expect(route.request().postDataJSON()).toEqual({ apiKey, model });
+    return route.fulfill({ json: { model, protocol: 'Chat Completions' } });
+  });
+  await page.goto('/#/admin');
+  await page.getByRole('button', { name: '服务配置', exact: true }).click();
+  await page.getByRole('tab', { name: 'AI 导演', exact: true }).click();
+  const gateway = page.locator('section').filter({ has: page.getByText('AI 导演 · 无审查', { exact: true }) }).last();
+  const catalog = gateway.getByRole('button', { name: '读取可用模型' });
+  await expect(catalog).toBeDisabled();
+  await gateway.getByLabel('无审查模型 API Key').fill(apiKey);
+  await catalog.click();
+  await gateway.getByLabel('当前密钥可用的模型').selectOption(model);
+  await expect(gateway.getByLabel('无审查模型 ID')).toHaveValue(model);
+  await gateway.getByRole('button', { name: '测试连接' }).click();
+  await expect(gateway.getByRole('status')).toContainText('Chat Completions');
 });
 
 test('admin users show uploaded avatars and fall back to initials', async ({ page }) => {
@@ -1492,6 +1566,59 @@ test('admin users show uploaded avatars and fall back to initials', async ({ pag
   const image = avatar.locator('img');
   await expect(image).toHaveAttribute('src', `${avatarPath}?v=2`);
   await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+});
+
+test('admin tasks collapse frequent submitters and keep expanded tasks visible through refreshes', async ({ page }) => {
+  const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
+  const busyUser = { ...user, id: 'busy-user', name: '频繁提交用户', email: 'busy@example.com' };
+  const otherUser = { ...user, id: 'other-user', name: '其他用户', email: 'other@example.com' };
+  const run = (owner: typeof user, order: number, status: string) => ({
+    id: `${owner.id}-${order}`, userId: owner.id, userEmail: owner.email, status,
+    idea: `${owner.name}任务 ${order}`, createdAt: 1_760_000_000 + order * 60,
+    jimengModel: 'seedance2.0fast', taskType: 'text2video', ratio: '16:9', duration: 5,
+    error: status === 'failed' ? '测试生成错误' : null,
+  });
+  let runs = [
+    run(busyUser, 5, 'generating'), run(otherUser, 4, 'completed'),
+    run(busyUser, 3, 'failed'), run(otherUser, 2, 'completed'), run(busyUser, 1, 'completed'),
+  ];
+  await app(page, { signedOut: true });
+  await page.addInitScript((session) => {
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
+  }, adminAuth);
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
+  await page.route('**/api/admin/users', (route) => route.fulfill({ json: [busyUser, otherUser] }));
+  await page.route(/\/api\/admin\/(credit-transactions|recharge-requests)(\?|$)/,
+    (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/admin/agent/runs?*', (route) => route.fulfill({ json: runs }));
+
+  await page.goto('/#/admin');
+  await page.getByRole('button', { name: '任务管理', exact: true }).click();
+  const panel = page.getByRole('region', { name: '用户任务记录' });
+  const group = panel.locator('.admin-task-group');
+  const summary = group.locator(':scope > summary');
+  await expect(summary).toContainText('3 条任务');
+  await expect(summary).toContainText('进行中 1');
+  await expect(summary).toContainText('失败 1');
+  await expect(group).toHaveJSProperty('open', false);
+  await expect(panel.getByText('频繁提交用户任务 5', { exact: true })).not.toBeVisible();
+  await expect(panel.locator('.admin-task-list > article .admin-task-idea')).toHaveText(['其他用户任务 4', '其他用户任务 2']);
+
+  await summary.press('Enter');
+  await expect(group.locator('.admin-task-idea')).toHaveText(['频繁提交用户任务 5', '频繁提交用户任务 3', '频繁提交用户任务 1']);
+  await group.getByRole('article').filter({ hasText: '频繁提交用户任务 3' }).getByText('查看完整提交内容').click();
+  await expect(group.getByText('失败原因：测试生成错误')).toBeVisible();
+  runs = [run(busyUser, 6, 'queued'), ...runs];
+  await expect(summary).toContainText('4 条任务', { timeout: 10_000 });
+  await expect(group.getByText('频繁提交用户任务 6')).toBeVisible();
+  await expect(group.getByText('失败原因：测试生成错误')).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await summary.click();
+  await expect(group.getByText('频繁提交用户任务 6')).not.toBeVisible();
+  await panel.getByRole('combobox', { name: '筛选任务状态' }).selectOption('failed');
+  await expect(group).toHaveCount(0);
+  await expect(panel.getByText('频繁提交用户任务 3')).toBeVisible();
 });
 
 test('an admin can update recharge pricing and the payment dialog uses the saved amount', async ({ page }) => {
@@ -1706,6 +1833,110 @@ test('workspace and long chat remain usable on phone with persisted state',async
   expect(state.errors).toEqual([]);
 });
 
+test('the director explains the paid model requirements and restores it for eligible users', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await app(page, { chat: true });
+  let enabled = false;
+  let eligible = false;
+  let savedModel = 'normal';
+  const selections: string[] = [];
+  await page.route('**/api/studio-agent/models', (route) => route.fulfill({
+    json: { uncensoredEnabled: enabled, uncensoredEligible: eligible },
+  }));
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', updatedAt: 1, modelChoice: savedModel, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/conversations/conversation-test/activity', (route) => route.fulfill({
+    json: { exists: true, updatedAt: 1, modelChoice: savedModel },
+  }));
+  await page.route('**/api/studio-agent/chat', (route) => {
+    savedModel = route.request().postDataJSON().modelChoice;
+    selections.push(savedModel);
+    return route.fulfill({
+      contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' }, body: 'data: [DONE]\n\n',
+    });
+  });
+
+  const directorTab = page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 导演', exact: true });
+  const composer = page.locator('.agent-composer');
+  const model = composer.getByRole('button', { name: /^导演模型/ });
+  const models = composer.getByRole('listbox', { name: '选择导演模型' });
+  const requirement = '由于成本原因，无审查模型的使用仅开放给plus充值档位及以上用户。';
+  await page.goto('/#/create');
+  await directorTab.click();
+  await expect(model).toHaveText('正常');
+  await model.click();
+  await models.getByRole('option', { name: '无审查 未开放' }).click();
+  await expect(model).toHaveText('正常');
+  await expect(composer.getByText(`无审查模型暂未开放。${requirement}`, { exact: true })).toBeVisible();
+
+  enabled = true;
+  await page.reload();
+  await directorTab.click();
+  await model.click();
+  await models.getByRole('option', { name: '无审查 需充值' }).click();
+  await expect(model).toHaveText('正常');
+  await expect(composer.getByText(requirement, { exact: true })).toBeVisible();
+  expect(selections).toEqual([]);
+
+  eligible = true;
+  await page.reload();
+  await directorTab.click();
+  await model.click();
+  await models.getByRole('option', { name: '无审查', exact: true }).click();
+  await expect(model).toHaveText('无审查');
+  await composer.getByRole('textbox', { name: '给 AI 导演发消息' }).fill('写一个咖啡广告的分镜');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  expect((await send.boundingBox())!.x + (await send.boundingBox())!.width).toBeLessThanOrEqual(320);
+  await send.click();
+  await expect.poll(() => selections).toEqual(['uncensored']);
+  await expect(composer.getByRole('textbox', { name: '给 AI 导演发消息' })).toHaveValue('');
+
+  await page.reload();
+  await directorTab.click();
+  await expect(model).toHaveText('无审查');
+});
+
+test('the director choices keep clear of each other and open inside the screen', async ({ page }) => {
+  await app(page, { chat: true });
+  await page.route('**/api/studio-agent/models', (route) => route.fulfill({
+    json: { uncensoredEnabled: true, uncensoredEligible: true },
+  }));
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', updatedAt: 1, modelChoice: 'uncensored', messages: [] },
+  }));
+  const directorTab = page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 导演', exact: true });
+  const composer = page.locator('.agent-composer');
+  const choices = composer.locator('.agent-composer-tools button[aria-haspopup="listbox"]');
+  for (const [width, height] of [[320, 640], [390, 844], [1280, 800], [1920, 1000]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/#/create');
+    await page.reload();
+    if (width < 721) await directorTab.click();
+    await expect(choices).toHaveCount(3);
+    await expect(choices.first()).toHaveText('无审查');
+    const row = [composer.getByRole('button', { name: '上传参考素材' }), ...await choices.all(), composer.getByRole('button', { name: '发送' })];
+    const boxes = await Promise.all(row.map(async (button) => (await button.boundingBox())!));
+    for (let i = 1; i < boxes.length; i += 1) {
+      expect(boxes[i].x, `${width}px, button ${i}`).toBeGreaterThanOrEqual(boxes[i - 1].x + boxes[i - 1].width);
+    }
+    for (const choice of await choices.all()) {
+      // The value is shown in full, not cut to an ellipsis.
+      expect(await choice.locator('strong').evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await choice.click();
+      const menu = composer.getByRole('listbox');
+      await expect(menu).toBeVisible();
+      const box = (await menu.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      expect(box.y + box.height).toBeLessThanOrEqual(height);
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+    }
+  }
+});
+
 test('the director composer remembers the chosen video mode and sends it with the next message', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await app(page, { chat: true });
@@ -1729,17 +1960,17 @@ test('the director composer remembers the chosen video mode and sends it with th
   await page.goto('/#/create');
   await directorTab.click();
   const composer = page.locator('.agent-composer');
-  const mode = composer.getByRole('combobox', { name: '分镜生成方式' });
+  const mode = composer.getByRole('button', { name: /^分镜生成方式/ });
   const input = composer.getByRole('textbox', { name: '给 AI 导演发消息' });
   const send = composer.getByRole('button', { name: '发送', exact: true });
-  await expect(mode).toHaveValue('preset');
+  await expect(mode).toHaveText('跟随预设');
   await page.getByRole('button', { name: '用参考图做首尾帧' }).click();
   await expect(input).toBeFocused();
   await expect(input).toHaveValue(/首帧和尾帧/);
   expect(modes).toEqual([]);
   await page.reload();
   await directorTab.click();
-  await expect(mode).toHaveValue('frames2video');
+  await expect(mode).toHaveText('首尾帧');
   await expect(input).toHaveAttribute('placeholder', /缺少的画面由导演准备/);
   await input.fill('拍一支咖啡广告');
   await send.click();
@@ -1749,8 +1980,24 @@ test('the director composer remembers the chosen video mode and sends it with th
     localStorage.getItem('dreamina_director_draft:browser-user:conversation-test'))).toBeNull();
   await page.reload();
   await directorTab.click();
-  await expect(mode).toHaveValue('frames2video');
-  await mode.selectOption('preset');
+  await expect(mode).toHaveText('首尾帧');
+  await mode.press('ArrowDown');
+  const modesMenu = composer.getByRole('listbox', { name: '选择分镜生成方式' });
+  const preset = modesMenu.getByRole('option', { name: '跟随预设' });
+  await expect(preset).toBeFocused();
+  await preset.press('Enter');
+  await expect(mode).toHaveText('跟随预设');
+  await expect(mode).toBeFocused();
+  const reasoning = composer.getByRole('button', { name: /^思考强度/ });
+  await reasoning.click();
+  const reasoningMenu = composer.getByRole('listbox', { name: '选择思考强度' });
+  const lastLevel = reasoningMenu.getByRole('option', { name: '深入' });
+  await expect(reasoningMenu.getByRole('option', { selected: true })).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(lastLevel).toBeFocused();
+  await lastLevel.press('Escape');
+  await expect(reasoning).toBeFocused();
+  await expect(reasoningMenu).toBeHidden();
   await input.fill('做一个新的方案');
   await send.click();
   await expect.poll(() => modes).toEqual(['frames2video', 'preset']);
