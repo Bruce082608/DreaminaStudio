@@ -36,3 +36,42 @@ def run_state_lock(run_id: str):
 
 # Realtime fan-out: SSE streams subscribe per-user instead of polling the DB.
 event_bus = EventBus()
+
+ACTIVE_CACHE_RUN_STATUSES = frozenset({"queued", "generating", "reconciling"})
+MAX_CACHED_TERMINAL_RUNS = 200
+MAX_CACHED_IDEMPOTENCY_KEYS = 2000
+
+
+def evict_terminal_run_cache(
+    *,
+    protected_run_ids=None,
+    max_terminal_runs: int | None = None,
+    max_idempotency_keys: int | None = None,
+) -> int:
+    """Bound in-memory terminal runs, shots, and idempotency keys (SQLite is source of truth)."""
+    with _data_lock:
+        limit_runs = MAX_CACHED_TERMINAL_RUNS if max_terminal_runs is None else max(0, int(max_terminal_runs))
+        limit_keys = MAX_CACHED_IDEMPOTENCY_KEYS if max_idempotency_keys is None else max(0, int(max_idempotency_keys))
+        protected = set(protected_run_ids or ())
+        terminal = [
+            (run_id, run)
+            for run_id, run in agent_runs.items()
+            if getattr(run, "status", None) not in ACTIVE_CACHE_RUN_STATUSES and run_id not in protected
+        ]
+        evicted = 0
+        if len(terminal) > limit_runs:
+            terminal.sort(key=lambda item: (float(getattr(item[1], "updatedAt", 0) or 0), item[0]))
+            for run_id, run in terminal[: len(terminal) - limit_runs]:
+                agent_runs.pop(run_id, None)
+                for scene in getattr(run, "scenes", ()) or ():
+                    shots_db.pop(scene.id, None)
+                if getattr(run, "idempotencyKey", None):
+                    agent_run_idempotency.pop(f"{run.userId}:{run.idempotencyKey}", None)
+                evicted += 1
+        if len(agent_run_idempotency) > limit_keys:
+            for key, target_run_id in list(agent_run_idempotency.items()):
+                if len(agent_run_idempotency) <= limit_keys:
+                    break
+                if target_run_id not in agent_runs:
+                    agent_run_idempotency.pop(key, None)
+        return evicted

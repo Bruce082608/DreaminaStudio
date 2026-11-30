@@ -60,7 +60,7 @@ try:
         assert_provider_ready,
     )
     from .generation_scheduler import GenerationTask, QueueCapacityError
-    from .roles import is_admin_role
+    from .roles import is_admin_role, is_super_admin_role
     from .runtime_state import (
         agent_run_idempotency,
         agent_runs,
@@ -110,7 +110,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         assert_provider_ready,
     )
     from generation_scheduler import GenerationTask, QueueCapacityError
-    from roles import is_admin_role
+    from roles import is_admin_role, is_super_admin_role
     from runtime_state import (
         agent_run_idempotency,
         agent_runs,
@@ -594,8 +594,8 @@ def get_run(run_id: str, user: UserRecord) -> AgentRun:
     run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Agent run not found")
-    if not is_admin_role(user.role) and run.userId != user.id:
-        raise HTTPException(status_code=403, detail="You cannot view this Agent run")
+    if not is_super_admin_role(user.role) and run.userId != user.id:
+        raise HTTPException(status_code=404, detail="Agent run not found")
     return agent_run_with_queue_info(run)
 
 
@@ -603,7 +603,7 @@ def _load_run_for_change(run_id: str, user: UserRecord, own_only: bool, verb: st
     run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Agent run not found")
-    if run.userId != user.id and (own_only or not is_admin_role(user.role)):
+    if run.userId != user.id and (own_only or not is_super_admin_role(user.role)):
         raise HTTPException(status_code=403, detail=f"You cannot {verb} this Agent run")
     return run
 
@@ -668,6 +668,8 @@ def _assert_run_deletable(run: AgentRun, active_ids) -> None:
 def _remove_run_outputs(run: AgentRun) -> None:
     run_id = run.id
     agent_runs.pop(run_id, None)
+    if run.idempotencyKey:
+        agent_run_idempotency.pop(f"{run.userId}:{run.idempotencyKey}", None)
     for scene in run.scenes:
         shots_db.pop(scene.id, None)
 

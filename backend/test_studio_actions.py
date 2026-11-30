@@ -884,7 +884,7 @@ class ReasoningAdminConfigTest(IsolatedDataMixin, unittest.TestCase):
     def setUp(self):
         self.start_isolated_data()
         self.client = TestClient(main.app)
-        self.admin = self.add_user("think-admin", "think-admin@example.com", role="admin")
+        self.admin = self.add_user("think-admin", "think-admin@example.com", role="super_admin")
 
     def tearDown(self):
         self.client.close()

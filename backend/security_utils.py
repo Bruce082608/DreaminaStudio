@@ -4,7 +4,27 @@ import ipaddress
 import threading
 import time
 from collections import OrderedDict
-from typing import Optional
+from typing import Optional, Union
+
+_HKDF_SALT = b"dreamina-studio-hkdf-v1"
+
+
+def derive_subkey(master_secret: str, purpose: str, *, length: int = 32) -> bytes:
+    """Derive a domain-separated subkey using RFC 5869 HKDF-SHA256."""
+    if not master_secret:
+        raise ValueError("master_secret must not be empty")
+    if length <= 0 or length > 255 * 32:
+        raise ValueError("Invalid derived key length")
+    prk = hmac.new(_HKDF_SALT, master_secret.encode("utf-8"), hashlib.sha256).digest()
+    info = purpose.encode("utf-8")
+    blocks: list[bytes] = []
+    previous = b""
+    counter = 1
+    while sum(len(block) for block in blocks) < length:
+        previous = hmac.new(prk, previous + info + bytes([counter]), hashlib.sha256).digest()
+        blocks.append(previous)
+        counter += 1
+    return b"".join(blocks)[:length]
 
 
 def parse_bool(value: Optional[str], default: bool = False) -> bool:
@@ -57,6 +77,16 @@ class BoundedFailureLimiter:
             retry_after = max(1, int(attempts[0] + self.window_seconds - current))
             return False, retry_after
 
+    def _prune_expired(self, now: float) -> None:
+        cutoff = now - self.window_seconds
+        expired = [
+            key
+            for key, timestamps in self._entries.items()
+            if not any(timestamp >= cutoff for timestamp in timestamps)
+        ]
+        for key in expired:
+            self._entries.pop(key, None)
+
     def record_failure(self, key: str, *, now: Optional[float] = None) -> None:
         current = time.time() if now is None else now
         with self._lock:
@@ -64,12 +94,29 @@ class BoundedFailureLimiter:
             attempts.append(current)
             self._entries[key] = attempts
             self._entries.move_to_end(key)
+            if len(self._entries) > self.max_keys:
+                self._prune_expired(current)
             while len(self._entries) > self.max_keys:
-                self._entries.popitem(last=False)
+                evict_key = next(
+                    (
+                        candidate
+                        for candidate, candidate_attempts in self._entries.items()
+                        if candidate != key and len(candidate_attempts) < self.max_attempts
+                    ),
+                    None,
+                )
+                if evict_key is not None:
+                    self._entries.pop(evict_key, None)
+                else:
+                    self._entries.popitem(last=False)
 
     def clear(self, key: str) -> None:
         with self._lock:
             self._entries.pop(key, None)
+
+    def clear_all(self) -> None:
+        with self._lock:
+            self._entries.clear()
 
     @property
     def key_count(self) -> int:
@@ -77,12 +124,23 @@ class BoundedFailureLimiter:
             return len(self._entries)
 
 
-def sign_download_path(path: str, expires_at: int, secret: str) -> str:
+def _secret_bytes(secret: Union[str, bytes, bytearray]) -> bytes:
+    if isinstance(secret, (bytes, bytearray)):
+        return bytes(secret)
+    return secret.encode("utf-8")
+
+
+def sign_download_path(path: str, expires_at: int, secret: Union[str, bytes, bytearray]) -> str:
     message = f"{path}\n{int(expires_at)}".encode("utf-8")
-    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return hmac.new(_secret_bytes(secret), message, hashlib.sha256).hexdigest()
 
 
-def verify_download_signature(path: str, expires_at: int, signature: str, secret: str) -> bool:
+def verify_download_signature(
+    path: str,
+    expires_at: int,
+    signature: str,
+    secret: Union[str, bytes, bytearray],
+) -> bool:
     if int(expires_at) < int(time.time()):
         return False
     expected = sign_download_path(path, expires_at, secret)

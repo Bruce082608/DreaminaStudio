@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../utils/api';
+import { sameModelAvailability } from '../utils/modelAvailability';
 
 // The server checks every submission. Refresh open pages as well, including
 // when returning from the administrator console in another tab.
@@ -12,7 +13,7 @@ export default function useModelAvailability(authToken, admin = false) {
     try {
       const result = await apiRequest(admin ? '/admin/models/availability' : '/models/availability', { authToken, cache: 'no-store' });
       if (requestVersion.current === version) {
-        setAvailability(result);
+        setAvailability((current) => (sameModelAvailability(current, result) ? current : result));
         setError('');
       }
       return result;
@@ -46,5 +47,8 @@ export default function useModelAvailability(authToken, admin = false) {
     }));
   }, []);
 
-  return { availability, error, refresh, mergeSaved };
+  return useMemo(
+    () => ({ availability, error, refresh, mergeSaved }),
+    [availability, error, refresh, mergeSaved],
+  );
 }

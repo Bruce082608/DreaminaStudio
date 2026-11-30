@@ -5,13 +5,16 @@ module imports the domain layers with wildcards to keep bare-name references
 resolving exactly as before. Patchable singletons and constants are referenced
 through their owning modules at call time.
 """
+import ipaddress
 import logging
 import os
 import secrets
+import threading
 import time
 from pathlib import Path
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 try:
@@ -19,11 +22,16 @@ try:
     from ..agent_service import jimeng_account_pool
     from ..app_config import (
         ALLOW_DEGRADED_GENERATION_READINESS,
-        AUTH_SECRET,
         OUTPUT_URL_TTL_SECONDS,
         get_state_store,
     )
-    from ..auth import THUMB_SIGNATURE_PREFIX, normalize_output_relative_path
+    from ..auth import (
+        THUMB_SIGNATURE_PREFIX,
+        normalize_output_relative_path,
+        output_url_signing_key,
+        provider_media_signing_key,
+        thumb_url_signing_key,
+    )
     from ..deps import require_admin
     from ..jimeng_cli import cli_public_status
     from ..schemas import UserRecord
@@ -34,11 +42,16 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from agent_service import jimeng_account_pool
     from app_config import (
         ALLOW_DEGRADED_GENERATION_READINESS,
-        AUTH_SECRET,
         OUTPUT_URL_TTL_SECONDS,
         get_state_store,
     )
-    from auth import THUMB_SIGNATURE_PREFIX, normalize_output_relative_path
+    from auth import (
+        THUMB_SIGNATURE_PREFIX,
+        normalize_output_relative_path,
+        output_url_signing_key,
+        provider_media_signing_key,
+        thumb_url_signing_key,
+    )
     from deps import require_admin
     from jimeng_cli import cli_public_status
     from schemas import UserRecord
@@ -55,27 +68,70 @@ def health_check():
     return {"status": "alive", "service": "dreamina-backend"}
 
 
+_READINESS_CACHE_TTL_SECONDS = 15.0
+_readiness_probe_cache: dict[str, tuple[float, bool]] = {}
+_readiness_probe_lock = threading.Lock()
+
+
+def clear_readiness_probe_cache() -> None:
+    with _readiness_probe_lock:
+        _readiness_probe_cache.clear()
+
+
+def _is_loopback_host(host: Optional[str]) -> bool:
+    if not host:
+        return False
+    cleaned = host.strip()
+    if cleaned == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
 def probe_writable_directory(path: Path) -> bool:
+    cache_key = str(path)
+    now = time.monotonic()
+    with _readiness_probe_lock:
+        cached = _readiness_probe_cache.get(cache_key)
+        if cached is not None and (now - cached[0]) < _READINESS_CACHE_TTL_SECONDS:
+            return cached[1]
+
     marker = path / f".readiness-{secrets.token_hex(6)}"
+    ok = False
     try:
         path.mkdir(parents=True, exist_ok=True)
         with marker.open("xb") as file:
             file.write(b"ready")
             file.flush()
             os.fsync(file.fileno())
-        return True
+        ok = True
     except OSError:
         logger.exception("Readiness write probe failed for %s", path)
-        return False
+        ok = False
     finally:
         try:
             marker.unlink(missing_ok=True)
         except OSError:
             logger.warning("Could not remove readiness probe %s", marker)
+    with _readiness_probe_lock:
+        _readiness_probe_cache[cache_key] = (time.monotonic(), ok)
+    return ok
 
 
 @router.get("/health/ready")
-def readiness_check():
+def readiness_check(request: Request):
+    if app_config.IS_PRODUCTION:
+        real_ip = request.headers.get("x-real-ip")
+        forwarded_for = request.headers.get("x-forwarded-for")
+        client_host = request.client.host if request.client else None
+        if real_ip and not _is_loopback_host(real_ip):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if forwarded_for and any(not _is_loopback_host(part) for part in forwarded_for.split(",") if part.strip()):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if client_host and client_host != "testclient" and not _is_loopback_host(client_host):
+            raise HTTPException(status_code=404, detail="Not Found")
     scheduler_status = agent_service.generation_scheduler.snapshot()
     database_ready = False
     try:
@@ -133,7 +189,7 @@ def download_output(file_path: str, expires: int, signature: str, download: bool
         relative_path = normalize_output_relative_path(file_path)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="Output file not found") from exc
-    if not verify_download_signature(relative_path, expires, signature, AUTH_SECRET):
+    if not verify_download_signature(relative_path, expires, signature, output_url_signing_key()):
         raise HTTPException(status_code=403, detail="Output link is invalid or expired")
 
     output_root = app_config.OUTPUTS_DIR.resolve()
@@ -148,7 +204,10 @@ def download_output(file_path: str, expires: int, signature: str, download: bool
         target,
         filename=target.name if download else None,
         content_disposition_type="attachment",
-        headers={"Cache-Control": f"private, max-age={min(OUTPUT_URL_TTL_SECONDS, 3600)}"},
+        headers={
+            "Cache-Control": f"private, max-age={min(OUTPUT_URL_TTL_SECONDS, 3600)}",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 @router.get("/thumbs/{file_path:path}", response_class=FileResponse)
@@ -158,7 +217,7 @@ def download_output_thumbnail(file_path: str, expires: int, signature: str):
         relative_path = normalize_output_relative_path(file_path)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="Output file not found") from exc
-    if not verify_download_signature(THUMB_SIGNATURE_PREFIX + relative_path, expires, signature, AUTH_SECRET):
+    if not verify_download_signature(THUMB_SIGNATURE_PREFIX + relative_path, expires, signature, thumb_url_signing_key()):
         raise HTTPException(status_code=403, detail="Output link is invalid or expired")
 
     output_root = app_config.OUTPUTS_DIR.resolve()
@@ -178,7 +237,10 @@ def download_output_thumbnail(file_path: str, expires: int, signature: str):
     return FileResponse(
         thumbnail,
         media_type="image/jpeg",
-        headers={"Cache-Control": f"private, max-age={max_age}, immutable"},
+        headers={
+            "Cache-Control": f"private, max-age={max_age}, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -189,7 +251,7 @@ def download_provider_media(file_path: str, expires: int, signature: str):
         relative_path = normalize_output_relative_path(file_path)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="Reference file not found") from exc
-    if not verify_download_signature(f"provider-media/{relative_path}", expires, signature, AUTH_SECRET):
+    if not verify_download_signature(f"provider-media/{relative_path}", expires, signature, provider_media_signing_key()):
         raise HTTPException(status_code=403, detail="Reference link is invalid or expired")
     uploads_root = app_config.UPLOADS_DIR.resolve()
     target = (uploads_root / relative_path).resolve()
@@ -199,7 +261,13 @@ def download_provider_media(file_path: str, expires: int, signature: str):
         raise HTTPException(status_code=404, detail="Reference file not found") from exc
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Reference file not found")
-    return FileResponse(target, headers={"Cache-Control": "private, max-age=600"})
+    return FileResponse(
+        target,
+        headers={
+            "Cache-Control": "private, max-age=600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/metrics")

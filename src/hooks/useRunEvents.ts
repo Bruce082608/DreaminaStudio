@@ -9,7 +9,8 @@ const IN_FLIGHT_RECONCILE_HEALTHY_INTERVAL = 45000;
 interface Options {
   authToken: string; projects: RunSummary[]; activeRunIdRef: RefObject<string>; sseHealthyRef: RefObject<boolean>;
   timers: RefObject<ReturnType<typeof setTimeout>[]>; poll: (id: string) => void; remove: (id: string) => void;
-  merge: (run: RunSummary) => void; refreshBilling: () => Promise<unknown>; billingError: (message: string) => void;
+  merge: (run: RunSummary) => void; syncActive?: (run: RunSummary) => void;
+  refreshBilling: () => Promise<unknown>; billingError: (message: string) => void;
 }
 export default function useRunEvents(options: Options) {
   const { authToken, activeRunIdRef, sseHealthyRef, timers } = options;
@@ -32,6 +33,18 @@ export default function useRunEvents(options: Options) {
       if (payload.id === activeRunIdRef.current) {
         timers.current.forEach((timer) => clearTimeout(timer));
         timers.current = [];
+        const hasScenes = Array.isArray((payload as RunSummary & { scenes?: unknown[] }).scenes);
+        if (
+          callbacks.current.syncActive
+          && hasScenes
+          && ['generating', 'reconciling', 'completed', 'cancelled'].includes(payload.status)
+        ) {
+          callbacks.current.syncActive(payload);
+          if (['completed', 'cancelled'].includes(payload.status)) {
+            callbacks.current.refreshBilling().catch((error: Error) => callbacks.current.billingError(error.message));
+          }
+          return;
+        }
         callbacks.current.poll(payload.id);
         return;
       }

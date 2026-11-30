@@ -615,10 +615,6 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
               </div>
             ) : (
               <div className="payment-modal-grid">
-                <div className="payment-qr-panel">
-                  <img src="/alipay-payment-qr.jpg" alt="支付宝收款码" />
-                  <small>请使用支付宝扫码付款，并在付款时备注注册邮箱。</small>
-                </div>
                 <div className="payment-order-panel">
                   <span>本次充值</span>
                   <strong>{formatNumber(shownPackage.credits)}<small> 积分</small></strong>
@@ -636,7 +632,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
                       <dd>管理员审核后到账</dd>
                     </div>
                   </dl>
-                  <p>请先完成扫码付款，再点击下方确认按钮。确认后本次申请会进入管理员审核。</p>
+                  <p>请先联系客服确认付款方式并完成付款，再点击下方确认按钮提交管理员审核。</p>
                   {error ? (
                     <div className="payment-modal-error" role="alert">
                       <AlertTriangle size={16} />

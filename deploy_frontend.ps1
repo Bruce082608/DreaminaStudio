@@ -1,12 +1,11 @@
 # Dreamina Studio - one-command frontend deployment
 # Usage:
-#   .\deploy_frontend.ps1
-#   .\deploy_frontend.ps1 -ServerIp 43.129.24.162 -SshUser root
-#   .\deploy_frontend.ps1 -SshKey C:\path\to\key.pem
+#   .\deploy_frontend.ps1 -ServerIp 203.0.113.10 -SshUser root
+#   .\deploy_frontend.ps1 -SshKey C:\path\to\key.pem   (with DREAMINA_SERVER_IP set)
 
 [CmdletBinding()]
 param(
-    [string]$ServerIp = "43.129.24.162",
+    [string]$ServerIp = $env:DREAMINA_SERVER_IP,
     [string]$SshUser = "root",
     [string]$RemoteDir = "/var/www/dreamina_studio",
     [string]$ReleaseDir = "/var/www/dreamina_studio_releases",
@@ -20,6 +19,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $ServerIp -or -not $ServerIp.Trim()) {
+    throw "ServerIp is required. Pass -ServerIp <host> or set `$env:DREAMINA_SERVER_IP."
+}
+$ServerIp = $ServerIp.Trim()
 $repoRoot = $PSScriptRoot
 $timestamp = Get-Date -Format "yyyyMMddHHmmss"
 $archiveName = "dreamina_studio_frontend_$timestamp.tgz"
@@ -51,7 +54,7 @@ function ConvertTo-UnixScript {
 }
 
 $sshOptions = @(
-    "-o", "StrictHostKeyChecking=no",
+    "-o", "StrictHostKeyChecking=accept-new",
     "-o", "ConnectTimeout=15"
 )
 

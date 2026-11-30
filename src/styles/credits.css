@@ -689,36 +689,7 @@
 
 .payment-modal-grid {
   display: grid;
-  grid-template-columns: minmax(14rem, 0.8fr) minmax(0, 1fr);
-}
-
-.payment-qr-panel {
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  gap: 0.8rem;
-  min-width: 0;
-  padding: 1.25rem;
-  border-right: 1px solid var(--studio-line);
-  background: var(--studio-n100);
-}
-
-.payment-qr-panel img {
-  display: block;
-  width: min(100%, 16rem);
-  max-height: 27rem;
-  border: 1px solid var(--studio-line);
-  border-radius: var(--studio-radius-control);
-  background: var(--studio-surface);
-  object-fit: contain;
-}
-
-.payment-qr-panel small {
-  max-width: 18rem;
-  color: var(--studio-muted);
-  font-size: var(--studio-text-xs);
-  line-height: 1.6;
-  text-align: center;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .payment-order-panel {
@@ -1149,17 +1120,6 @@
 
   .payment-modal-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .payment-qr-panel {
-    padding: 1rem;
-    border-right: 0;
-    border-bottom: 1px solid var(--studio-line);
-  }
-
-  .payment-qr-panel img {
-    width: min(100%, 13rem);
-    max-height: 21rem;
   }
 
   .payment-order-panel {

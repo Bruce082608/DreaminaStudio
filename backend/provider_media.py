@@ -15,16 +15,16 @@ import httpx
 
 try:
     from . import app_config
-    from .app_config import AUTH_SECRET
+    from .auth import provider_media_signing_key
     from .provider_errors import ExternalProviderError
     from .security_utils import sign_download_path
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
-    from app_config import AUTH_SECRET
+    from auth import provider_media_signing_key
     from provider_errors import ExternalProviderError
     from security_utils import sign_download_path
 
-PROVIDER_MEDIA_TTL_SECONDS = 2 * 3600
+PROVIDER_MEDIA_TTL_SECONDS = 1800
 INLINE_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 INLINE_TOTAL_MAX_BYTES = 40 * 1024 * 1024
 DOWNLOAD_TIMEOUT = httpx.Timeout(180.0, connect=15.0)
@@ -50,7 +50,7 @@ def signed_provider_media_url(path: Path, *, now: Optional[float] = None) -> str
         )
     relative_path = provider_media_relative_path(path)
     expires_at = int((now if now is not None else time.time()) + PROVIDER_MEDIA_TTL_SECONDS)
-    signature = sign_download_path(f"provider-media/{relative_path}", expires_at, AUTH_SECRET)
+    signature = sign_download_path(f"provider-media/{relative_path}", expires_at, provider_media_signing_key())
     encoded = "/".join(quote(part) for part in relative_path.split("/"))
     return f"{base_url}/api/provider-media/{encoded}?expires={expires_at}&signature={signature}"
 

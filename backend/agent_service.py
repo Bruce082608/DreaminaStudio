@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 
 try:
-    from . import app_config
+    from . import app_config, runtime_state
     from . import generation_timing
     from .runtime_state import run_state_lock
     from .performance import run_blocking
@@ -104,7 +104,7 @@ try:
     from .state_store import RecordNotFoundError
     from . import account_service
 except ImportError:  # pragma: no cover - flat layout fallback
-    import app_config
+    import app_config, runtime_state
     import generation_timing
     from runtime_state import run_state_lock
     from performance import run_blocking
@@ -266,6 +266,12 @@ def _publish_studio_plan_settled(payload: Dict[str, Any], previous_status: Optio
         event_bus.publish("studio-plan-terminal", {"actionId": action_id})
 
 
+def _trim_terminal_run_cache() -> None:
+    runtime_state.evict_terminal_run_cache(
+        protected_run_ids=generation_scheduler.active_run_ids(),
+    )
+
+
 def persist_agent_run(run: AgentRun) -> bool:
     store = get_state_store()
     try:
@@ -281,6 +287,8 @@ def persist_agent_run(run: AgentRun) -> bool:
     publish_run_event(payload)
     _publish_studio_plan_settled(payload, previous_status)
     account_service.publish_created(notice)
+    if payload.get("status") not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
+        _trim_terminal_run_cache()
     return True
 
 
@@ -307,6 +315,8 @@ def _persist_snapshot(payload, shots, *, expected_run=None):
         if expected_run is not None and agent_runs.get(payload['id']) is not expected_run:
             return
         _write_runtime_snapshot(payload, shots)
+    if payload.get('status') not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
+        _trim_terminal_run_cache()
 
 
 def _write_runtime_snapshot(payload, shots):
@@ -428,6 +438,8 @@ def load_agent_run_from_store(run_id: str) -> Optional[AgentRun]:
     for shot_payload in get_state_store().list_shots(run_id=run.id):
         shot = Shot(**shot_payload)
         shots_db[shot.id] = shot
+    if run.status not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
+        _trim_terminal_run_cache()
     return run
 
 
@@ -435,7 +447,7 @@ def restore_persistent_state() -> None:
     store = get_state_store()
     persisted_runs_by_id = {
         payload["id"]: payload
-        for payload in store.list_agent_runs(limit=500)
+        for payload in store.list_agent_runs(limit=runtime_state.MAX_CACHED_TERMINAL_RUNS)
     }
     for payload in store.list_agent_runs_for_recovery():
         persisted_runs_by_id[payload["id"]] = payload
@@ -463,6 +475,7 @@ def restore_persistent_state() -> None:
         if Path(reference.path).is_file():
             uploaded_references[reference.id] = reference
 
+    _trim_terminal_run_cache()
     logger.info(
         "Restored %s run(s), %s shot(s), and %s upload reference(s) from SQLite.",
         len(agent_runs),
@@ -1259,11 +1272,70 @@ def apply_dreamina_result_to_shot(
     shot.error = None
 
 
+def _reconciliation_started_at(run: AgentRun) -> float:
+    if run.creditRefundedAt:
+        return float(run.creditRefundedAt)
+    if run.generationStartedAt:
+        return float(run.generationStartedAt) + float(app_config.GENERATION_RUN_TIMEOUT_SECONDS)
+    return float(run.createdAt)
+
+
+def _settle_reconciling_failure(
+    run: AgentRun,
+    reason: str,
+    *,
+    now: Optional[float] = None,
+    reconciliation_state: str = "expired",
+) -> None:
+    settled_at = time.time() if now is None else now
+    for scene in run.scenes:
+        shot = shots_db.get(scene.id)
+        if not shot or shot.status == "completed":
+            continue
+        shot.status = "failed"
+        shot.progress = 0
+        shot.externalStatus = "failed"
+        shot.externalReconciliationState = reconciliation_state
+        shot.externalQueueAhead = None
+        shot.externalQueuePosition = None
+        shot.externalQueueTotal = None
+        shot.externalEstimatedWaitSeconds = None
+        shot.externalQueueUpdatedAt = settled_at
+        shot.error = reason
+    run.status = "failed"
+    run.stage = "failed"
+    run.progress = 0
+    run.error = reason
+    run.updatedAt = settled_at
+    sync_run_from_shots(run)
+    maybe_refund_failed_run(run)
+
+
+def stop_reconciling_run(run_id: str, *, reason: Optional[str] = None) -> AgentRun:
+    run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+    if run.status != "reconciling":
+        raise HTTPException(status_code=409, detail="仅处于结果回收中的任务可手动终止回收")
+    _settle_reconciling_failure(
+        run,
+        reason or "管理员已手动终止结果回收",
+        reconciliation_state="expired",
+    )
+    return agent_run_with_queue_info(run)
+
+
 def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple[AgentRun, Shot]]:
     checked_at = time.time() if now is None else now
+    retention_seconds = float(app_config.LATE_RECONCILIATION_RETENTION_SECONDS)
+    batch_limit = int(app_config.LATE_RECONCILIATION_BATCH_SIZE)
     candidates: List[tuple[AgentRun, Shot]] = []
     for run in list(agent_runs.values()):
-        if run.status not in {"failed", "reconciling"} or not run.scenes:
+        if run.status not in {"failed", "reconciling"}:
+            continue
+        if not run.scenes:
+            if run.status == "reconciling":
+                _settle_reconciling_failure(run, "后台结果回收记录异常，已自动结束回收", now=checked_at)
             continue
         run_candidates: List[Shot] = []
         fully_recoverable = True
@@ -1279,33 +1351,40 @@ def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple
                 continue
             fully_recoverable = False
             break
-        if not fully_recoverable or not run_candidates:
+        if not fully_recoverable:
+            if run.status == "reconciling":
+                _settle_reconciling_failure(
+                    run,
+                    "任务缺少可回收的外部记录，已自动结束后台回收",
+                    now=checked_at,
+                )
             continue
-        reconciliation_started_at = run.creditRefundedAt or run.updatedAt or run.createdAt
-        if checked_at - reconciliation_started_at > LATE_RECONCILIATION_RETENTION_SECONDS:
+        if not run_candidates:
+            if run.status == "reconciling":
+                run.status = "generating"
+                run.stage = "result_ready"
+                run.error = None
+                run.updatedAt = checked_at
+                sync_run_from_shots(run)
+            continue
+        reconciliation_started_at = _reconciliation_started_at(run)
+        if checked_at - reconciliation_started_at > retention_seconds:
+            provider_label = PROVIDER_LABELS.get(run_provider(run), "即梦")
+            reason = f"{provider_label}任务超过后台回收期限，未能取得生成结果"
+            _settle_reconciling_failure(run, reason, now=checked_at, reconciliation_state="expired")
+            continue
+        if len(candidates) < batch_limit:
             for shot in run_candidates:
-                shot.status = "failed"
-                shot.externalReconciliationState = "expired"
-                shot.externalStatus = "failed"
-                shot.error = "即梦官方任务超过后台回收期限，未能取得生成结果"
-            run.status = "failed"
-            run.stage = "failed"
-            run.error = "即梦官方任务超过后台回收期限，未能取得生成结果"
-            run.updatedAt = checked_at
-            sync_run_from_shots(run)
-            continue
-        candidates.extend((run, shot) for shot in run_candidates)
-        if len(candidates) >= LATE_RECONCILIATION_BATCH_SIZE:
-            break
-    return candidates[:LATE_RECONCILIATION_BATCH_SIZE]
+                if len(candidates) >= batch_limit:
+                    break
+                candidates.append((run, shot))
+    return candidates
 
 
 def late_reconciliation_account(shot: Shot) -> Optional[GenerationAccount]:
     accounts = jimeng_account_pool.runtime_accounts()
     if shot.accountId:
-        matched = next((account for account in accounts if account.id == shot.accountId), None)
-        if matched:
-            return matched
+        return next((account for account in accounts if account.id == shot.accountId), None)
     return accounts[0] if len(accounts) == 1 else None
 
 
@@ -1316,6 +1395,7 @@ def fail_late_reconciliation_run(
     *,
     reconciliation_state: str,
 ) -> None:
+    now = time.time()
     for scene in run.scenes:
         shot = shots_db.get(scene.id)
         if not shot or shot.status == "completed":
@@ -1326,7 +1406,7 @@ def fail_late_reconciliation_run(
         shot.externalQueuePosition = None
         shot.externalQueueTotal = None
         shot.externalEstimatedWaitSeconds = None
-        shot.externalQueueUpdatedAt = time.time()
+        shot.externalQueueUpdatedAt = now
         if shot.id == failed_shot.id:
             shot.externalStatus = "failed"
             shot.externalReconciliationState = reconciliation_state
@@ -1337,13 +1417,20 @@ def fail_late_reconciliation_run(
     run.status = "failed"
     run.stage = "failed"
     run.error = reason
-    run.updatedAt = time.time()
+    run.updatedAt = now
     sync_run_from_shots(run)
+    maybe_refund_failed_run(run)
 
 
 async def reconcile_late_official_results() -> int:
     recovered = 0
-    for run, shot in late_reconciliation_candidates():
+    candidates = late_reconciliation_candidates()
+    for ready_run in list(agent_runs.values()):
+        if ready_run.status == "generating" and ready_run.stage == "result_ready":
+            await finalize_single_run(ready_run)
+            if ready_run.status == "completed":
+                recovered += 1
+    for run, shot in candidates:
         provider = run_provider(run)
         if provider == NOVEL_PROVIDER and not (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
             # Without the account that owns the canvas the node cannot be read.
@@ -1353,20 +1440,33 @@ async def reconcile_late_official_results() -> int:
             continue
         account = late_reconciliation_account(shot) if provider == JIMENG_PROVIDER else None
         if provider == JIMENG_PROVIDER and not account:
+            if shot.accountId:
+                try:
+                    get_state_store().get_jimeng_account(shot.accountId)
+                except RecordNotFoundError:
+                    fail_late_reconciliation_run(
+                        run, shot, "找不到提交该任务的即梦账号，无法回收结果", reconciliation_state="failed",
+                    )
+                    continue
             logger.warning(
                 "Late reconciliation for scene %s is waiting for its original account %s.",
                 shot.id,
                 shot.accountId,
             )
             continue
-        shot.status = "reconciling"
-        shot.error = None
-        shot.externalReconciliationState = "pending"
-        run.status = "reconciling"
-        run.stage = "late_reconciliation"
-        run.error = f"积分已退回；正在后台回收{PROVIDER_LABELS.get(provider, '即梦')}生成结果"
-        run.updatedAt = time.time()
-        await persist_runtime_state_async(run)
+        if (
+            shot.status != "reconciling"
+            or shot.externalReconciliationState != "pending"
+            or run.status != "reconciling"
+        ):
+            shot.status = "reconciling"
+            shot.error = None
+            shot.externalReconciliationState = "pending"
+            run.status = "reconciling"
+            run.stage = "late_reconciliation"
+            run.error = f"积分已退回；正在后台回收{PROVIDER_LABELS.get(provider, '即梦')}生成结果"
+            run.updatedAt = time.time()
+            await persist_runtime_state_async(run)
 
         async def record_late_update(update: JimengCliTaskUpdate) -> None:
             updated_at = time.time()

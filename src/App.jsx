@@ -16,6 +16,7 @@ import RouteErrorBoundary from './components/RouteErrorBoundary';
 import InstallAppHint from './components/InstallAppHint';
 import SiteNotificationBanner from './components/SiteNotificationBanner';
 import { clearMediaCache } from './utils/assetBlobs';
+import { clearUserDrafts } from './utils/draftStorage';
 import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import { runViewTransition } from './utils/motion';
@@ -132,6 +133,7 @@ export default function App() {
 
   function handleLogout() {
     clearMediaCache();
+    void clearUserDrafts();
     updateGuideUser(null);
     setAuth(null);
     clearStoredAuth();

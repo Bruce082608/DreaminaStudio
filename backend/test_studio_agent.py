@@ -613,6 +613,7 @@ class StudioAgentAdminConfigTest(IsolatedDataMixin, unittest.TestCase):
         self.routes_fetch_patch = patch.object(studio_agent_routes, "fetch_deepseek_models", fake_fetch_models)
         self.routes_fetch_patch.start()
         self.client = TestClient(main.app)
+        self.super_admin = self.add_user("config-super-admin", "config-super-admin@example.com", role="super_admin")
         self.admin = self.add_user("config-admin", "config-admin@example.com", role="admin")
         self.member = self.add_user("config-member", "config-member@example.com")
 
@@ -636,7 +637,7 @@ class StudioAgentAdminConfigTest(IsolatedDataMixin, unittest.TestCase):
             "deepseekModel": "deepseek-v4-flash",
             **overrides,
         }
-        return self.client.put("/admin/studio-agent/config", json=body, headers=self.auth(self.admin))
+        return self.client.put("/admin/studio-agent/config", json=body, headers=self.auth(self.super_admin))
 
     def test_only_admins_can_read_or_change_the_config(self):
         for method, path in [
@@ -648,10 +649,12 @@ class StudioAgentAdminConfigTest(IsolatedDataMixin, unittest.TestCase):
                 body = {} if method != "get" else None
                 response = self.client.request(method.upper(), path, headers=self.auth(self.member), json=body)
                 self.assertEqual(response.status_code, 403)
+                admin_response = self.client.request(method.upper(), path, headers=self.auth(self.admin), json=body)
+                self.assertEqual(admin_response.status_code, 403)
                 self.assertEqual(self.client.request(method.upper(), path, json=body).status_code, 401)
 
     def test_defaults_follow_the_environment(self):
-        response = self.client.get("/admin/studio-agent/config", headers=self.auth(self.admin))
+        response = self.client.get("/admin/studio-agent/config", headers=self.auth(self.super_admin))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
@@ -677,7 +680,7 @@ class StudioAgentAdminConfigTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(body["apiKeyHint"], self.ADMIN_KEY[-4:])
         self.assertEqual(self.verified, [("https://api.deepseek.com", self.ADMIN_KEY)])
         self.assertNotIn(self.ADMIN_KEY, response.text)
-        read_back = self.client.get("/admin/studio-agent/config", headers=self.auth(self.admin))
+        read_back = self.client.get("/admin/studio-agent/config", headers=self.auth(self.super_admin))
         self.assertNotIn(self.ADMIN_KEY, read_back.text)
 
         config = settings_service.effective_studio_agent_config()
@@ -741,10 +744,10 @@ class StudioAgentAdminConfigTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(self.verified[-1], ("https://api.deepseek.com", self.ENV_KEY))
 
     def test_connection_test_reports_model_availability(self):
-        no_key = self.client.post("/admin/studio-agent/config/test", headers=self.auth(self.admin))
+        no_key = self.client.post("/admin/studio-agent/config/test", headers=self.auth(self.super_admin))
         self.assertEqual(no_key.status_code, 400)
         self.assertEqual(self.put_config().status_code, 200)
-        result = self.client.post("/admin/studio-agent/config/test", headers=self.auth(self.admin)).json()
+        result = self.client.post("/admin/studio-agent/config/test", headers=self.auth(self.super_admin)).json()
         self.assertEqual(result["ok"], True)
         self.assertEqual(result["model"], "deepseek-v4-flash")
 
@@ -756,6 +759,7 @@ class StudioAgentInstructionsAdminTest(IsolatedDataMixin, unittest.TestCase):
     def setUp(self):
         self.start_isolated_data()
         self.client = TestClient(main.app)
+        self.super_admin = self.add_user("prompt-super-admin", "prompt-super-admin@example.com", role="super_admin")
         self.admin = self.add_user("prompt-admin", "prompt-admin@example.com", role="admin")
         self.member = self.add_user("prompt-member", "prompt-member@example.com")
 
@@ -768,7 +772,7 @@ class StudioAgentInstructionsAdminTest(IsolatedDataMixin, unittest.TestCase):
         return {"Authorization": f"Bearer {main.create_auth_token(user.email)}"}
 
     def put(self, text, user=None):
-        return self.client.put(self.PATH, json={"instructions": text}, headers=self.auth(user or self.admin))
+        return self.client.put(self.PATH, json={"instructions": text}, headers=self.auth(user or self.super_admin))
 
     def prompt_seen_by_model(self):
         seen = []
@@ -790,11 +794,13 @@ class StudioAgentInstructionsAdminTest(IsolatedDataMixin, unittest.TestCase):
                 body = {"instructions": self.CUSTOM} if method == "PUT" else None
                 response = self.client.request(method, self.PATH, headers=self.auth(self.member), json=body)
                 self.assertEqual(response.status_code, 403)
+                admin_response = self.client.request(method, self.PATH, headers=self.auth(self.admin), json=body)
+                self.assertEqual(admin_response.status_code, 403)
                 self.assertEqual(self.client.request(method, self.PATH, json=body).status_code, 401)
         self.assertEqual(studio_agent.current_instructions(), studio_agent.DEFAULT_INSTRUCTIONS)
 
     def test_default_prompt_is_shown_until_an_admin_saves_one(self):
-        response = self.client.get(self.PATH, headers=self.auth(self.admin))
+        response = self.client.get(self.PATH, headers=self.auth(self.super_admin))
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertFalse(body["isCustom"])
@@ -814,7 +820,7 @@ class StudioAgentInstructionsAdminTest(IsolatedDataMixin, unittest.TestCase):
             "\n\n".join((self.CUSTOM, studio_agent.RETRY_INSTRUCTIONS, studio_agent.SCOPE_INSTRUCTIONS)),
         )
 
-        reset = self.client.delete(self.PATH, headers=self.auth(self.admin))
+        reset = self.client.delete(self.PATH, headers=self.auth(self.super_admin))
         self.assertEqual(reset.status_code, 200)
         self.assertFalse(reset.json()["isCustom"])
         self.assertEqual(self.prompt_seen_by_model(), studio_agent.DEFAULT_INSTRUCTIONS)
@@ -829,7 +835,7 @@ class StudioAgentInstructionsAdminTest(IsolatedDataMixin, unittest.TestCase):
     def test_admin_is_told_when_the_built_in_prompt_changed_after_saving(self):
         self.assertEqual(self.put(self.CUSTOM).status_code, 200)
         with patch.object(studio_agent, "DEFAULT_INSTRUCTIONS", studio_agent.DEFAULT_INSTRUCTIONS + "\n- 新规则"):
-            body = self.client.get(self.PATH, headers=self.auth(self.admin)).json()
+            body = self.client.get(self.PATH, headers=self.auth(self.super_admin)).json()
         self.assertTrue(body["isCustom"])
         self.assertTrue(body["defaultChangedSinceSave"])
         self.assertTrue(body["defaultInstructions"].endswith("新规则"))
@@ -839,10 +845,10 @@ class StudioAgentInstructionsAdminTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(self.put("太短").status_code, 422)
         self.assertEqual(self.put("长" * 40001).status_code, 422)
         extra = self.client.put(
-            self.PATH, json={"instructions": self.CUSTOM, "role": "x"}, headers=self.auth(self.admin),
+            self.PATH, json={"instructions": self.CUSTOM, "role": "x"}, headers=self.auth(self.super_admin),
         )
         self.assertEqual(extra.status_code, 422)
-        self.assertFalse(self.client.get(self.PATH, headers=self.auth(self.admin)).json()["isCustom"])
+        self.assertFalse(self.client.get(self.PATH, headers=self.auth(self.super_admin)).json()["isCustom"])
 
     def test_unreadable_setting_falls_back_to_the_default(self):
         main.get_state_store().set_metadata(

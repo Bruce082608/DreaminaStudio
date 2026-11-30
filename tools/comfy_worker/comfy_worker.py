@@ -52,6 +52,7 @@ def load_config(path: Optional[Path]) -> Dict[str, Any]:
         "workerToken": "",
         "comfyUrl": "http://127.0.0.1:8188",
         "workerId": "home-pc",
+        "comfyDir": "",
         "templatesDir": str(HERE / "templates"),
         "pauseFile": str(HERE / "PAUSE"),
     }
@@ -62,12 +63,14 @@ def load_config(path: Optional[Path]) -> Dict[str, Any]:
         "workerToken": "DREAMINA_COMFY_WORKER_TOKEN",
         "comfyUrl": "DREAMINA_WORKER_COMFY_URL",
         "workerId": "DREAMINA_WORKER_ID",
+        "comfyDir": "DREAMINA_WORKER_COMFY_DIR",
     }
     for key, variable in env.items():
         if os.getenv(variable):
             config[key] = os.environ[variable]
     config["serverUrl"] = str(config["serverUrl"]).rstrip("/")
     config["comfyUrl"] = str(config["comfyUrl"]).rstrip("/")
+    config["comfyDir"] = str(config.get("comfyDir") or "").strip()
     if not config["serverUrl"] or not config["workerToken"]:
         raise SystemExit("serverUrl and workerToken are required (config file or environment)")
     return config
@@ -259,6 +262,65 @@ class ComfyClient:
         except httpx.HTTPError:
             pass
 
+    def delete_history(self, prompt_id: str) -> None:
+        if not prompt_id:
+            return
+        try:
+            self.client.post("/history", json={"delete": [prompt_id]})
+        except httpx.HTTPError as exc:
+            logger.warning("Could not delete ComfyUI history for %s: %s", prompt_id, exc)
+
+
+def _unlink_within(base_dir: Path, relative_target: str) -> None:
+    if not relative_target:
+        return
+    try:
+        resolved_base = base_dir.resolve()
+        target = (resolved_base / relative_target.replace("\\", "/").lstrip("/")).resolve()
+        target.relative_to(resolved_base)
+    except (OSError, ValueError):
+        return
+    try:
+        if target.is_file():
+            target.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Could not delete local ComfyUI file %s: %s", target, exc)
+
+
+def collect_entry_outputs(entry: Optional[Dict[str, Any]]) -> list[Tuple[str, str, str]]:
+    items: list[Tuple[str, str, str]] = []
+    for node_output in ((entry or {}).get("outputs") or {}).values():
+        if not isinstance(node_output, dict):
+            continue
+        for key in ("gifs", "videos", "images"):
+            for item in node_output.get(key) or []:
+                if isinstance(item, dict) and item.get("filename"):
+                    items.append((
+                        str(item["filename"]),
+                        str(item.get("subfolder") or ""),
+                        str(item.get("type") or "output"),
+                    ))
+    return items
+
+
+def cleanup_local_files(
+    comfy_dir: Optional[Path],
+    uploaded_image_name: Optional[str],
+    outputs: list[Tuple[str, str, str]],
+) -> None:
+    if not comfy_dir:
+        return
+    base = Path(comfy_dir)
+    if not base.is_dir():
+        return
+    if uploaded_image_name:
+        _unlink_within(base / "input", uploaded_image_name)
+    for filename, subfolder, folder_type in outputs:
+        if folder_type not in {"output", "temp", "input"}:
+            continue
+        rel = f"{subfolder}/{filename}" if subfolder else filename
+        _unlink_within(base / folder_type, rel)
+
 
 # ---------------------------------------------------------------------------
 # Job execution
@@ -271,6 +333,7 @@ def run_job(
     manifest: Dict[str, Any],
     templates_dir: Path,
     *,
+    comfy_dir: Optional[Path] = None,
     poll_seconds: float = HISTORY_POLL_SECONDS,
     timeout_seconds: float = JOB_TIMEOUT_SECONDS,
 ) -> None:
@@ -279,51 +342,61 @@ def run_job(
     spec = manifest.get(template_name)
     if not spec:
         raise TemplateError(f"template {template_name!r} is not allowed on this worker")
-    image_name = None
-    if spec.get("requiresImage"):
-        inputs = job.get("inputs") or []
-        if not inputs:
-            raise TemplateError("job has no input image")
-        content = server.download_input(str(inputs[0]["url"]))
-        suffix = Path(str(inputs[0].get("filename") or "input.png")).suffix.lower() or ".png"
-        if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
-            suffix = ".png"
-        image_name = comfy.upload_image(content, f"{safe_name(job_id)}{suffix}")
-    graph = build_prompt(manifest, templates_dir, job_id, template_name, job.get("params") or {}, image_name)
-    prompt_id = comfy.queue_prompt(graph)
-    logger.info("Job %s queued in ComfyUI as %s", job_id, prompt_id)
-    server.progress(job_id, 5, "queued_in_comfyui")
-    started = time.monotonic()
-    expected = float(spec.get("expectedSeconds") or 330)
-    last_report = 0.0
-    running_since: Optional[float] = None
-    while True:
-        entry = comfy.history(prompt_id)
-        if entry:
-            error = history_error(entry)
-            if error:
-                raise RuntimeError(error)
-            if (entry.get("status") or {}).get("completed", True):
-                break
-        elapsed = time.monotonic() - started
-        if elapsed > timeout_seconds:
-            comfy.interrupt()
-            raise RuntimeError("ComfyUI job timed out")
-        if time.monotonic() - last_report >= HEARTBEAT_SECONDS or last_report == 0.0:
-            state = comfy.queue_position(prompt_id)
-            if state == "running":
-                running_since = running_since or time.monotonic()
-                percent = 10 + int(85 * min((time.monotonic() - running_since) / expected, 0.99))
-                server.progress(job_id, percent, "rendering")
-            else:
-                server.progress(job_id, 5, "waiting_in_comfyui")
-            last_report = time.monotonic()
-        time.sleep(poll_seconds)
-    filename, subfolder, folder_type = find_video_output(entry)
-    content = comfy.view(filename, subfolder, folder_type)
-    server.progress(job_id, 98, "uploading")
-    server.upload_result(job_id, content)
-    logger.info("Job %s uploaded (%s bytes)", job_id, len(content))
+    image_name: Optional[str] = None
+    prompt_id: Optional[str] = None
+    output_entries: list[Tuple[str, str, str]] = []
+    try:
+        if spec.get("requiresImage"):
+            inputs = job.get("inputs") or []
+            if not inputs:
+                raise TemplateError("job has no input image")
+            content = server.download_input(str(inputs[0]["url"]))
+            suffix = Path(str(inputs[0].get("filename") or "input.png")).suffix.lower() or ".png"
+            if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+                suffix = ".png"
+            image_name = comfy.upload_image(content, f"{safe_name(job_id)}{suffix}")
+        graph = build_prompt(manifest, templates_dir, job_id, template_name, job.get("params") or {}, image_name)
+        prompt_id = comfy.queue_prompt(graph)
+        logger.info("Job %s queued in ComfyUI as %s", job_id, prompt_id)
+        server.progress(job_id, 5, "queued_in_comfyui")
+        started = time.monotonic()
+        expected = float(spec.get("expectedSeconds") or 330)
+        last_report = 0.0
+        running_since: Optional[float] = None
+        entry: Optional[Dict[str, Any]] = None
+        while True:
+            entry = comfy.history(prompt_id)
+            if entry:
+                output_entries = collect_entry_outputs(entry)
+                error = history_error(entry)
+                if error:
+                    raise RuntimeError(error)
+                if (entry.get("status") or {}).get("completed", True):
+                    break
+            elapsed = time.monotonic() - started
+            if elapsed > timeout_seconds:
+                comfy.interrupt()
+                raise RuntimeError("ComfyUI job timed out")
+            if time.monotonic() - last_report >= HEARTBEAT_SECONDS or last_report == 0.0:
+                state = comfy.queue_position(prompt_id)
+                if state == "running":
+                    running_since = running_since or time.monotonic()
+                    percent = 10 + int(85 * min((time.monotonic() - running_since) / expected, 0.99))
+                    server.progress(job_id, percent, "rendering")
+                else:
+                    server.progress(job_id, 5, "waiting_in_comfyui")
+                last_report = time.monotonic()
+            time.sleep(poll_seconds)
+        filename, subfolder, folder_type = find_video_output(entry)
+        output_entries = list(dict.fromkeys([*output_entries, (filename, subfolder, folder_type)]))
+        content = comfy.view(filename, subfolder, folder_type)
+        server.progress(job_id, 98, "uploading")
+        server.upload_result(job_id, content)
+        logger.info("Job %s uploaded (%s bytes)", job_id, len(content))
+    finally:
+        if prompt_id:
+            comfy.delete_history(prompt_id)
+        cleanup_local_files(comfy_dir, image_name, output_entries)
 
 
 def heartbeat_loop(server: ServerClient, comfy: ComfyClient, pause_file: Path, stop: threading.Event) -> None:
@@ -369,6 +442,7 @@ def main() -> None:
     templates_dir = Path(config["templatesDir"])
     manifest = load_manifest(templates_dir)
     pause_file = Path(config["pauseFile"])
+    comfy_dir = Path(config["comfyDir"]) if config.get("comfyDir") else None
     server = ServerClient(config["serverUrl"], config["workerToken"], config["workerId"])
     comfy = ComfyClient(config["comfyUrl"])
     stop = threading.Event()
@@ -398,7 +472,7 @@ def main() -> None:
                     break
                 continue
             try:
-                run_job(job, server, comfy, manifest, templates_dir)
+                run_job(job, server, comfy, manifest, templates_dir, comfy_dir=comfy_dir)
             except Exception as exc:  # report every failure so the site refunds
                 logger.exception("Job %s failed", job.get("id"))
                 server.fail(str(job["id"]), f"{type(exc).__name__}: {exc}")

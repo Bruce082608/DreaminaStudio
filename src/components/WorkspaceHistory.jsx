@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
@@ -364,6 +364,16 @@ function RunCard({ run, shot, actions, selection, children }) {
           </button>
           <HistoryDownloadButton item={{ kind: 'run', run }} token={actions.token} userId={actions.userId} />
         </div>
+        {run.autoRetry?.enabled && !selecting ? (
+          <button className="run-stop-retry" type="button" disabled={Boolean(actions.retryChangingRunId)}
+            aria-busy={actions.retryChangingRunId === run.id} onClick={() => actions.stopAutoRetry(run.id)}>
+            {actions.retryChangingRunId === run.id ? <Loader2 className="spin" size={14} /> : <X size={14} />}
+            取消自动提交
+          </button>
+        ) : run.autoRetry?.stopped ? <small>已取消自动提交</small> : null}
+        {actions.retryRequestError?.runId === run.id && run.autoRetry?.enabled ? (
+          <small className="single-result-retry-error" role="alert">{formatUserError(actions.retryRequestError.message)}</small>
+        ) : null}
         {children}
       </div>
     </article>
@@ -730,7 +740,7 @@ function NewFolderButton({ onCreate }) {
   );
 }
 
-export default function WorkspaceHistory({
+const WorkspaceHistory = memo(function WorkspaceHistory({
   projects,
   loading,
   error,
@@ -745,6 +755,9 @@ export default function WorkspaceHistory({
   confirmDeleteId,
   requestDeleteConfirmation,
   onRunsDeleted,
+  onStopAutoRetry,
+  retryChangingRunId,
+  retryRequestError,
   onOpenConversation,
   onTotalChanged,
   onUseFolder,
@@ -845,6 +858,9 @@ export default function WorkspaceHistory({
     openProject,
     restoreProjectForEditing,
     restoringProjectId,
+    retryChangingRunId,
+    retryRequestError,
+    stopAutoRetry: async (runId) => { if (await onStopAutoRetry(runId)) await refresh(); },
     deleteProject: async (project) => { await deleteProject(project); await refresh(); },
     deletingProjectId,
     confirmDeleteId,
@@ -1036,4 +1052,6 @@ export default function WorkspaceHistory({
       {openGroup && groupError ? <p className="project-list-state error" role="alert">{formatUserError(groupError)}</p> : null}
     </>
   );
-}
+});
+
+export default WorkspaceHistory;

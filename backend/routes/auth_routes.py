@@ -32,9 +32,11 @@ try:
         get_state_store,
     )
     from ..auth import (
+        AVATAR_SIGNATURE_PREFIX,
         assert_login_allowed,
         assert_public_registration_enabled,
         assert_registration_allowed,
+        avatar_url_signing_key,
         clear_login_failures,
         create_auth_token,
         email_verification_digest,
@@ -44,12 +46,15 @@ try:
         password_hash_needs_rehash,
         record_login_failure,
         user_to_public,
+        verify_dummy_password,
         verify_password,
     )
+    from ..security_utils import verify_download_signature
     from ..billing import FIRST_REGISTER_BONUS_CREDITS
     from ..billing_service import create_credit_transaction, revoke_user_sessions
     from ..deps import get_current_user
     from ..email_service import EmailDeliveryError
+    from ..roles import is_admin_role
     from ..schemas import (
         ADMIN_BANNER_TYPE,
         AccountSettings,
@@ -66,11 +71,23 @@ try:
         PublicUser,
         RegisterPayload,
         SubmissionControlPublic,
+        TotpConfirmPayload,
+        TotpDisablePayload,
         UserRecord,
     )
     from ..settings_service import load_submission_control
-    from ..security_utils import detect_image_type
+    from ..security_utils import detect_image_type, verify_download_signature
     from ..state_store import RecordNotFoundError, UserUpdateConflictError
+    from ..totp import (
+        build_otpauth_uri,
+        consume_recovery_code,
+        decrypt_totp_secret,
+        encrypt_totp_secret,
+        generate_recovery_codes,
+        generate_totp_secret,
+        hash_recovery_code,
+        verify_totp_code,
+    )
     from ..runtime_state import _data_lock, event_bus
 except ImportError:  # pragma: no cover - flat layout fallback
     import account_service, app_config, email_service
@@ -87,9 +104,11 @@ except ImportError:  # pragma: no cover - flat layout fallback
         get_state_store,
     )
     from auth import (
+        AVATAR_SIGNATURE_PREFIX,
         assert_login_allowed,
         assert_public_registration_enabled,
         assert_registration_allowed,
+        avatar_url_signing_key,
         clear_login_failures,
         create_auth_token,
         email_verification_digest,
@@ -99,12 +118,14 @@ except ImportError:  # pragma: no cover - flat layout fallback
         password_hash_needs_rehash,
         record_login_failure,
         user_to_public,
+        verify_dummy_password,
         verify_password,
     )
     from billing import FIRST_REGISTER_BONUS_CREDITS
     from billing_service import create_credit_transaction, revoke_user_sessions
     from deps import get_current_user
     from email_service import EmailDeliveryError
+    from roles import is_admin_role
     from schemas import (
         ADMIN_BANNER_TYPE,
         AccountSettings,
@@ -121,11 +142,23 @@ except ImportError:  # pragma: no cover - flat layout fallback
         PublicUser,
         RegisterPayload,
         SubmissionControlPublic,
+        TotpConfirmPayload,
+        TotpDisablePayload,
         UserRecord,
     )
     from settings_service import load_submission_control
-    from security_utils import detect_image_type
+    from security_utils import detect_image_type, verify_download_signature
     from state_store import RecordNotFoundError, UserUpdateConflictError
+    from totp import (
+        build_otpauth_uri,
+        consume_recovery_code,
+        decrypt_totp_secret,
+        encrypt_totp_secret,
+        generate_recovery_codes,
+        generate_totp_secret,
+        hash_recovery_code,
+        verify_totp_code,
+    )
     from runtime_state import _data_lock, event_bus
 
 logger = logging.getLogger("dreamina_backend")
@@ -264,6 +297,8 @@ def request_registration_verification_code(payload: EmailVerificationRequest, re
                 status_code=503,
                 detail="验证码邮件暂时无法发送，请稍后再试",
             ) from error
+    elif app_config.IS_PRODUCTION:
+        time.sleep(0.15 + secrets.randbelow(200) / 1000.0)
 
     return EmailVerificationResponse(
         challengeId=challenge_id,
@@ -375,12 +410,48 @@ def login_user(payload: AuthPayload, request: Request):
         user = UserRecord(**store.get_user(email=email))
     except RecordNotFoundError:
         user = None
-    if not user or not verify_password(payload.password, user.passwordHash):
+    if user is None:
+        verify_dummy_password(payload.password)
+        record_login_failure(request, email)
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not verify_password(payload.password, user.passwordHash):
         record_login_failure(request, email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if user.status != "active":
         record_login_failure(request, email)
         raise HTTPException(status_code=403, detail="User has been disabled")
+
+    totp_record = store.get_user_totp(user.id)
+    if totp_record and totp_record["enabled"]:
+        if not payload.totpCode:
+            raise HTTPException(
+                status_code=401,
+                detail="请输入两步验证码",
+                headers={"X-MFA-Required": "totp"},
+            )
+        secret = decrypt_totp_secret(totp_record["secretEnc"], app_config.AUTH_SECRET)
+        matched_step = verify_totp_code(
+            secret,
+            payload.totpCode,
+            last_used_step=totp_record.get("lastUsedStep"),
+        )
+        if matched_step is not None:
+            store.update_user_totp_verification(user.id, last_used_step=matched_step)
+        else:
+            remaining_recovery = consume_recovery_code(
+                payload.totpCode,
+                totp_record.get("recoveryHashes") or [],
+                app_config.AUTH_SECRET,
+            )
+            if remaining_recovery is None:
+                record_login_failure(request, email)
+                raise HTTPException(
+                    status_code=401,
+                    detail="两步验证码或备用恢复码无效",
+                    headers={"X-MFA-Required": "totp"},
+                )
+            store.update_user_totp_verification(user.id, recovery_hashes=remaining_recovery)
+
     changes = {}
     if password_hash_needs_rehash(user.passwordHash):
         changes["passwordHash"] = hash_password(payload.password)
@@ -508,9 +579,16 @@ async def upload_my_avatar(
 
 
 @router.get("/auth/avatars/{user_id}")
-def get_user_avatar(user_id: str):
+def get_user_avatar(user_id: str, expires: int, signature: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", user_id):
         raise HTTPException(status_code=404, detail="头像不存在")
+    if not verify_download_signature(
+        f"{AVATAR_SIGNATURE_PREFIX}{user_id}",
+        expires,
+        signature,
+        avatar_url_signing_key(),
+    ):
+        raise HTTPException(status_code=403, detail="Avatar link is invalid or expired")
     avatar_path = avatar_path_for_user(user_id)
     if not avatar_path:
         raise HTTPException(status_code=404, detail="头像不存在")
@@ -522,7 +600,10 @@ def get_user_avatar(user_id: str):
     return FileResponse(
         avatar_path,
         media_type=media_type,
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 @router.post("/auth/refresh", response_model=AuthResponse)
@@ -534,6 +615,90 @@ def refresh_auth(current_user: UserRecord = Depends(get_current_user)):
 def revoke_own_sessions(current_user: UserRecord = Depends(get_current_user)):
     """Revokes every outstanding session for this user, then issues a fresh
     token so the calling device stays signed in."""
+    updated = revoke_user_sessions(current_user.id)
+    return AuthResponse(
+        token=create_auth_token(updated.email, updated.tokenVersion),
+        user=user_to_public(updated),
+    )
+
+
+@router.get("/auth/me/mfa")
+def get_my_mfa_status(current_user: UserRecord = Depends(get_current_user)):
+    record = get_state_store().get_user_totp(current_user.id)
+    enabled = bool(record and record["enabled"])
+    return {
+        "enabled": enabled,
+        "recoveryRemaining": len(record["recoveryHashes"]) if enabled and record else 0,
+        "requiredForRole": bool(app_config.REQUIRE_ADMIN_2FA and is_admin_role(current_user.role)),
+    }
+
+
+@router.post("/auth/me/mfa/setup")
+def setup_my_mfa(response: Response, current_user: UserRecord = Depends(get_current_user)):
+    store = get_state_store()
+    existing = store.get_user_totp(current_user.id)
+    if existing and existing["enabled"]:
+        raise HTTPException(status_code=409, detail="已开启两步验证，如需重新绑定请先关闭当前验证器")
+    secret = generate_totp_secret()
+    recovery_codes = generate_recovery_codes()
+    recovery_hashes = [hash_recovery_code(code, app_config.AUTH_SECRET) for code in recovery_codes]
+    store.upsert_user_totp_setup(
+        current_user.id,
+        secret_enc=encrypt_totp_secret(secret, app_config.AUTH_SECRET),
+        recovery_hashes=recovery_hashes,
+        now=time.time(),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "secret": secret,
+        "otpauthUri": build_otpauth_uri(secret, account_email=current_user.email),
+        "recoveryCodes": recovery_codes,
+    }
+
+
+@router.post("/auth/me/mfa/enable", response_model=AuthResponse)
+def enable_my_mfa(payload: TotpConfirmPayload, current_user: UserRecord = Depends(get_current_user)):
+    store = get_state_store()
+    record = store.get_user_totp(current_user.id)
+    if not record:
+        raise HTTPException(status_code=400, detail="请先生成两步验证密钥")
+    if record["enabled"]:
+        raise HTTPException(status_code=409, detail="两步验证已处于开启状态")
+    secret = decrypt_totp_secret(record["secretEnc"], app_config.AUTH_SECRET)
+    matched_step = verify_totp_code(secret, payload.code)
+    if matched_step is None:
+        raise HTTPException(status_code=400, detail="验证码无效，请核对验证器当前 6 位数字")
+    store.enable_user_totp(current_user.id, last_used_step=matched_step, now=time.time())
+    updated = revoke_user_sessions(current_user.id)
+    return AuthResponse(
+        token=create_auth_token(updated.email, updated.tokenVersion),
+        user=user_to_public(updated),
+    )
+
+
+@router.post("/auth/me/mfa/disable", response_model=AuthResponse)
+def disable_my_mfa(payload: TotpDisablePayload, current_user: UserRecord = Depends(get_current_user)):
+    if not verify_password(payload.password, current_user.passwordHash):
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+    store = get_state_store()
+    record = store.get_user_totp(current_user.id)
+    if not record or not record["enabled"]:
+        raise HTTPException(status_code=400, detail="当前未开启两步验证")
+    secret = decrypt_totp_secret(record["secretEnc"], app_config.AUTH_SECRET)
+    matched_step = verify_totp_code(
+        secret,
+        payload.code,
+        last_used_step=record.get("lastUsedStep"),
+    )
+    if matched_step is None:
+        remaining = consume_recovery_code(
+            payload.code,
+            record.get("recoveryHashes") or [],
+            app_config.AUTH_SECRET,
+        )
+        if remaining is None:
+            raise HTTPException(status_code=400, detail="两步验证码或备用恢复码无效")
+    store.delete_user_totp(current_user.id)
     updated = revoke_user_sessions(current_user.id)
     return AuthResponse(
         token=create_auth_token(updated.email, updated.tokenVersion),

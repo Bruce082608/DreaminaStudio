@@ -141,14 +141,40 @@ class PublicUser(BaseModel):
     loginCount: int = 0
     avatarUrl: Optional[str] = None
     avatarUpdatedAt: Optional[float] = None
+    totpEnabled: bool = False
 
 class AuthPayload(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(max_length=128)
+    totpCode: Optional[str] = Field(default=None, max_length=32)
 
     @field_validator("email", mode="before")
     @classmethod
     def strip_email(cls, value: Any) -> Any:
+        return strip_text(value)
+
+    @field_validator("totpCode", mode="before")
+    @classmethod
+    def strip_totp_code(cls, value: Any) -> Any:
+        return strip_text(value)
+
+
+class TotpConfirmPayload(BaseModel):
+    code: str = Field(min_length=6, max_length=32)
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def strip_code(cls, value: Any) -> Any:
+        return strip_text(value)
+
+
+class TotpDisablePayload(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=6, max_length=32)
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def strip_code(cls, value: Any) -> Any:
         return strip_text(value)
 
 
@@ -710,6 +736,7 @@ class LibraryAssetOrderPayload(BaseModel):
 
 class AgentRunAutoRetry(BaseModel):
     enabled: bool = False
+    stopped: bool = Field(default=False, exclude_if=lambda stopped: not stopped)
     canStart: bool = False
     attempts: int = 0
     error: Optional[str] = None

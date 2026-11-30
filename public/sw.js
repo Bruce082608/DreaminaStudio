@@ -13,8 +13,8 @@ const VERSION = 'v1';
 const SHELL_CACHE = `ds-shell-${VERSION}`;
 const ASSET_CACHE = `ds-assets-${VERSION}`;
 const MAX_ASSET_ENTRIES = 200;
-const SHELL_URLS = ['/index.html', '/manifest.webmanifest', '/dreamina-logo-192.png'];
-const STATIC_PATHS = new Set(['/manifest.webmanifest', '/dreamina-logo-192.png']);
+const SHELL_URLS = ['/index.html', '/manifest.webmanifest', '/dreamina-logo-192.png', '/theme-init.js'];
+const STATIC_PATHS = new Set(['/manifest.webmanifest', '/dreamina-logo-192.png', '/theme-init.js']);
 // Large media (login wallpaper video etc.) stays with the HTTP cache.
 const MEDIA_PATTERN = /\.(mp4|webm|mov|m4a|mp3)$/i;
 

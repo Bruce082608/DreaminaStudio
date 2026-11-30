@@ -22,14 +22,14 @@ try:
     from . import studio_actions, video_service
     from .auth import sign_output_thumb_url
     from .performance import observe, run_blocking
-    from .state_store import HISTORY_FOLDER_KEY, UNFILED_FOLDER_KEY
+    from .state_store import HISTORY_FOLDER_KEY, PLAN_RUN_KEY, UNFILED_FOLDER_KEY
 except ImportError:  # pragma: no cover
     from app_config import get_state_store
     from auth import sign_output_thumb_url
     import studio_actions
     import video_service
     from performance import observe, run_blocking
-    from state_store import HISTORY_FOLDER_KEY, UNFILED_FOLDER_KEY
+    from state_store import HISTORY_FOLDER_KEY, PLAN_RUN_KEY, UNFILED_FOLDER_KEY
 
 CATEGORIES = {'all', 'single', 'director', 'failed'}
 SUMMARY_FIELDS = {'id', 'status', 'stage', 'progress', 'creationMode', 'taskType', 'idea', 'duration',
@@ -53,7 +53,7 @@ def _preview_source(summary):
     return summary.get('finalVideoUrl') or scene.get('videoUrl') or first_media
 
 
-def run_summary(run, *, retry_pending=False):
+def run_summary(run, *, retry_pending=False, auto_retry=None):
     data = jsonable_encoder(run)
     result = {key: value for key, value in data.items() if key in SUMMARY_FIELDS}
     if not result.get('taskType'):
@@ -66,6 +66,8 @@ def run_summary(run, *, retry_pending=False):
     result['summaryOnly'] = True
     if retry_pending and run.status == 'failed':
         result['retryPending'] = True
+    if auto_retry is not None:
+        result['autoRetry'] = auto_retry
     return result
 
 
@@ -126,7 +128,8 @@ def _ranked_history(where):
                 h.created_at DESC, (h.retry_root_id IS NOT NULL) DESC, h.run_id DESC
         ) AS latest,
         MAX(h.status='completed' AND h.media_type='video') OVER (PARTITION BY {partition}) AS downloadable,
-        (h.status='failed' AND COALESCE(retry.enabled,0)=1) AS retry_pending
+        (h.status='failed' AND COALESCE(retry.enabled,0)=1) AS retry_pending,
+        COALESCE(retry.enabled,0) AS retry_enabled
         FROM agent_run_history h
         LEFT JOIN agent_run_auto_retries retry ON retry.run_id=h.run_id
         WHERE {where}
@@ -259,36 +262,47 @@ def get_group(user, group_key, *, limit=None, offset=0):
                 WHERE h.latest=1 AND h.group_key=?''', params).fetchone()
             total = folder_stats['shot_count']
             rows = connection.execute(f'''WITH {ranked}
-                SELECT r.*,h.retry_pending FROM ranked h JOIN agent_runs r ON r.id=h.run_id
+                SELECT r.*,h.retry_pending,h.retry_enabled FROM ranked h JOIN agent_runs r ON r.id=h.run_id
                 WHERE h.latest=1 AND h.group_key=? ORDER BY h.created_at DESC,h.run_id DESC LIMIT ? OFFSET ?''',
                 (*params, max(1, min(int(limit or FOLDER_PAGE_SIZE), 200)), max(0, int(offset)))).fetchall()
         else:
-            rows = connection.execute('''SELECT r.*,0 AS retry_pending
+            rows = connection.execute('''SELECT r.*,0 AS retry_pending,0 AS retry_enabled
                 FROM agent_run_history h JOIN agent_runs r ON r.id=h.run_id
                 WHERE h.user_id=? AND h.group_key=? ORDER BY h.created_at DESC,h.run_id DESC''', params).fetchall()
             total = len(rows)
         if not total and not (is_folder and (name_row or group_key == UNFILED_FOLDER_KEY)):
             raise HTTPException(status_code=404, detail='历史记录不存在或已删除')
         plans = []
+        actions = {}
         if not is_folder:
-            for row in connection.execute('''SELECT DISTINCT a.id,a.conversation_id,a.created_at,a.payload,c.title AS conversation_title
+            for row in connection.execute('''SELECT DISTINCT a.id,a.user_id,a.kind,a.status,a.conversation_id,a.created_at,
+                a.payload,c.title AS conversation_title
                 FROM agent_run_history h JOIN studio_agent_actions a ON a.id=h.action_id AND a.user_id=h.user_id
                 LEFT JOIN studio_agent_conversations c ON c.id=a.conversation_id AND c.user_id=a.user_id
                 WHERE h.user_id=? AND h.group_key=?''', (user.id, group_key)):
                 payload = json.loads(row['payload'])
+                actions[row['id']] = {'id': row['id'], 'userId': row['user_id'], 'kind': row['kind'],
+                                      'status': row['status'], 'payload': payload}
                 plans.append({'actionId': row['id'], 'conversationId': row['conversation_id'], 'conversationTitle': row['conversation_title'],
                               'title': payload.get('title'), 'createdAt': row['created_at'],
                               'shots': [{'index': shot['index'], 'title': shot.get('title')} for shot in payload.get('shots', [])]})
     custom_name = name_row['name'] if name_row else None
-    pending = {row['id'] for row in rows if row['retry_pending']}
+    retry_rows = {row['id']: row for row in rows}
+    runs = []
+    for run in video_service.hydrate_runs([store._decode_agent_run(row) for row in rows]):
+        row = retry_rows[run.id]
+        auto_retry = {'enabled': True} if row['retry_enabled'] and run.status not in {'completed', 'cancelled'} else None
+        if not is_folder and (key := PLAN_RUN_KEY.fullmatch(run.idempotencyKey or '')):
+            retry = studio_actions.plan_run_auto_retry(run, actions.get(key[1]))
+            auto_retry = retry.model_dump() if retry is not None else None
+        runs.append(run_summary(run, retry_pending=bool(row['retry_pending']), auto_retry=auto_retry))
     return {
         'kind': 'folder' if is_folder else 'director',
         'title': _folder_title(group_key, custom_name) if is_folder else custom_name,
         'system': group_key == UNFILED_FOLDER_KEY,
         'total': total,
         **({'counts': _counts(folder_stats), 'time': folder_stats['time']} if is_folder else {}),
-        'runs': [run_summary(run, retry_pending=run.id in pending)
-                 for run in video_service.hydrate_runs([store._decode_agent_run(row) for row in rows])],
+        'runs': runs,
         'plans': plans,
     }
 

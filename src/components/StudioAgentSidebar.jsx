@@ -451,9 +451,33 @@ function PromptBlock({ children }) {
   );
 }
 
+function sanitizeMarkdownHref(rawHref) {
+  if (!rawHref || typeof rawHref !== 'string') return '';
+  const trimmed = rawHref.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed, 'https://dreamina.invalid');
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+      return trimmed;
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 const MARKDOWN_COMPONENTS = {
   pre: ({ children }) => <PromptBlock>{children}</PromptBlock>,
-  a: ({ children, href }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
+  a: ({ children, href }) => {
+    const safeHref = sanitizeMarkdownHref(href);
+    if (!safeHref) {
+      return <span>{children}</span>;
+    }
+    return <a href={safeHref} target="_blank" rel="noopener noreferrer ugc">{children}</a>;
+  },
 };
 const REMARK_PLUGINS = [remarkGfm];
 const DISALLOWED_ELEMENTS = ['img'];
@@ -1422,13 +1446,13 @@ function ChatPane({
                 : context && context.percent < CONTEXT_QUIET_BELOW ? 'agent-context-usage is-quiet' : 'agent-context-usage'}
             title={contextTitle(context)}
             aria-label={context
-              ? `上下文占用约 ${Math.round(context.used).toLocaleString()} / ${context.max.toLocaleString()} tokens`
+              ? `对话历史占用约 ${Math.round(context.used).toLocaleString()} / ${context.max.toLocaleString()} tokens`
                 + (context.omittedTurns > 0 ? `，已省略较早的 ${context.omittedTurns} 轮对话` : '')
               : '正在读取上下文占用'}
           >
             <span className="agent-context-summary">{context ? (
               <>
-                <span className="agent-context-label">上下文 ≈ </span>
+                <span className="agent-context-label">历史 ≈ </span>
                 {context.omittedTurns > 0 ? (
                   // The bar is full while turns are being left out; say so before the numbers.
                   <>
@@ -1490,7 +1514,7 @@ function ConversationHistory({ conversations, loading, error, activeId, onSelect
   );
 }
 
-export default function StudioAgentSidebar({
+const StudioAgentSidebar = memo(function StudioAgentSidebar({
   auth,
   open,
   assetsOpen,
@@ -1773,4 +1797,6 @@ export default function StudioAgentSidebar({
       ) : null}
     </aside>
   );
-}
+});
+
+export default StudioAgentSidebar;

@@ -67,7 +67,7 @@ logger = logging.getLogger("dreamina_backend")
 
 try:
     from . import agent_service, billing_service, notification_service, operating_expenses, run_retries, runtime_state, studio_actions, studio_conversations, studio_director, studio_inspiration, upload_service
-    from .app_config import CORS_ALLOWED_ORIGINS
+    from .app_config import CORS_ALLOWED_ORIGINS, IS_PRODUCTION
     from .routes import admin_routes, agent_routes, auth_routes, billing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
@@ -81,14 +81,21 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_director
     import studio_inspiration
     import upload_service
-    from app_config import CORS_ALLOWED_ORIGINS
+    from app_config import CORS_ALLOWED_ORIGINS, IS_PRODUCTION
     from routes import admin_routes, agent_routes, auth_routes, billing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
+
+
+def fastapi_docs_kwargs(is_production: bool) -> dict[str, str | None]:
+    if is_production:
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {}
 
 
 app = FastAPI(
     title="Dreamina Studio Backend",
     description="Queue-based backend for Dreamina Studio with cookie pool routing and video generation.",
-    version="1.0.0"
+    version="1.0.0",
+    **fastapi_docs_kwargs(IS_PRODUCTION),
 )
 
 # Enable CORS for frontend integration
@@ -98,6 +105,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+    expose_headers=["X-MFA-Required", "Retry-After"],
 )
 
 app.include_router(auth_routes.router)
@@ -210,8 +218,13 @@ try:
     from .auth import (  # noqa: F401
         create_auth_token,
         hash_password,
+        login_email_failure_limiter,
         login_failure_limiter,
+        login_ip_failure_limiter,
+        redeem_attempt_limiter,
+        redeem_failure_limiter,
         registration_limiter,
+        reset_login_limiters,
         sign_output_url,
     )
     from .billing import FIRST_REGISTER_BONUS_CREDITS  # noqa: F401
@@ -279,8 +292,13 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from auth import (  # noqa: F401
         create_auth_token,
         hash_password,
+        login_email_failure_limiter,
         login_failure_limiter,
+        login_ip_failure_limiter,
+        redeem_attempt_limiter,
+        redeem_failure_limiter,
         registration_limiter,
+        reset_login_limiters,
         sign_output_url,
     )
     from billing import FIRST_REGISTER_BONUS_CREDITS  # noqa: F401

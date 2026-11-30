@@ -549,7 +549,7 @@ test('workspace follows the latest video retry and lets the user stop it', async
   await page.getByRole('button', { name: '生成', exact: true }).click();
   const card = page.locator('.single-result-panel');
   const start = card.getByRole('button', { name: '自动重试', exact: true });
-  const stop = card.getByRole('button', { name: '停止自动重试' });
+  const stop = card.getByRole('button', { name: '取消自动提交' });
   await expect(start).toBeVisible();
   await prompt.fill('这是编辑器里的新草稿');
   await start.click();
@@ -910,6 +910,57 @@ test('pagination and live generation updates preserve the loaded video cover', a
   await expect(canvas).toBeVisible();
   expect(await canvas.evaluate((node, first) => node === first, original)).toBe(true);
   expect(state.errors).toEqual([]);
+});
+
+test('each director task can stop its own automatic submissions from the preview or history', async ({ page }) => {
+  await app(page);
+  const actionId = 'coffee-plan';
+  const conversationId = 'coffee-conversation';
+  const key = `conversation:${conversationId}`;
+  const stopped = new Set<string>();
+  const stops: string[] = [];
+  const shots = [0, 1].map((index) => ({ index, title: `咖啡镜头 ${index + 1}` }));
+  const runs = () => shots.map(({ index, title }) => ({
+    id: `coffee-run-${index}`, idea: title, status: 'generating', stage: 'generating', creationMode: 'single',
+    taskType: 'text2video', mediaType: 'video', jimengModel: 'seedance2.0fast', duration: 5, ratio: '16:9',
+    scenes: [], progress: 60, createdAt: 1, updatedAt: 1, idempotencyKey: `studio-plan:${actionId}:${index}`,
+    autoRetry: { enabled: !stopped.has(`coffee-run-${index}`), stopped: stopped.has(`coffee-run-${index}`) },
+  }));
+  await page.route('**/api/agent/history?*', (route) => route.fulfill({ json: {
+    counts: { all: 1, single: 0, director: 1, failed: 0 }, total: 1, nextCursor: null,
+    items: [{ id: key, kind: 'director', title: '咖啡广告', summaryOnly: true, shotCount: 2,
+      counts: { completed: 0, failed: 0, active: 2 }, covers: [], runs: [], plans: [] }],
+  } }));
+  await page.route('**/api/agent/history/group?*', (route) => route.fulfill({ json: {
+    title: '咖啡广告', runs: runs().map((run) => ({ ...run, summaryOnly: true })),
+    plans: [{ actionId, conversationId, conversationTitle: '咖啡广告', shots }],
+  } }));
+  await page.route(/\/api\/agent\/runs\/coffee-run-[01](?:[/?]|$)/, (route) => {
+    const id = new URL(route.request().url()).pathname.split('/')[4];
+    if (route.request().method() === 'PATCH') {
+      expect(route.request().postDataJSON()).toEqual({ enabled: false });
+      stopped.add(id);
+      stops.push(id);
+    }
+    return route.fulfill({ json: runs().find((run) => run.id === id) });
+  });
+
+  await page.goto('/#/create');
+  await page.getByRole('button', { name: /打开「咖啡广告」/ }).click();
+  const cards = page.locator('.single-history-card');
+  const preview = page.getByRole('complementary', { name: '任务信息' });
+  const cancel = { name: '取消自动提交', exact: true };
+  await expect(cards.getByRole('button', cancel)).toHaveCount(2);
+  await cards.nth(0).getByRole('button', { name: '查看咖啡镜头 1' }).click();
+  await preview.getByRole('button', cancel).click();
+  await expect(preview.getByText('已取消自动提交')).toBeVisible();
+  await expect(cards.nth(0).getByText('已取消自动提交')).toBeVisible();
+  await expect(cards.nth(1).getByRole('button', cancel)).toBeEnabled();
+  expect(stops).toEqual(['coffee-run-0']);
+  await cards.nth(1).getByRole('button', cancel).click();
+  await expect(cards.nth(1).getByText('已取消自动提交')).toBeVisible();
+  expect(stops).toEqual(['coffee-run-0', 'coffee-run-1']);
+  await expect(page.locator('.single-result-panel')).toContainText('咖啡镜头 1');
 });
 
 test('a folder shows one retry card and supports deleting selected cards and the folder', async ({ page }) => {
@@ -1489,7 +1540,7 @@ test('admin user activity refreshes separately from sign-in data', async ({ page
 });
 
 test('the director admin can choose an exact model ID discovered for a draft API key', async ({ page }) => {
-  const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
+  const adminAuth = { ...auth, user: { ...user, role: 'super_admin' } };
   const apiKey = 'sk-test-catalog-key';
   const model = 'deepseek/Pro-Alternate';
   const path = '**/api/admin/studio-agent/gateway';
@@ -1569,7 +1620,7 @@ test('admin users show uploaded avatars and fall back to initials', async ({ pag
 });
 
 test('admin tasks collapse frequent submitters and keep expanded tasks visible through refreshes', async ({ page }) => {
-  const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
+  const adminAuth = { ...auth, user: { ...user, role: 'super_admin' } };
   const busyUser = { ...user, id: 'busy-user', name: '频繁提交用户', email: 'busy@example.com' };
   const otherUser = { ...user, id: 'other-user', name: '其他用户', email: 'other@example.com' };
   const run = (owner: typeof user, order: number, status: string) => ({
@@ -2144,6 +2195,7 @@ async function mockAccount(page: Page, settings = accountSettings) {
       return reply(current);
     }
     if (path === '/auth/me/settings') return reply(current);
+    if (path === '/auth/me/mfa') return reply({ enabled: false, requiredForRole: false });
     if (path === '/auth/me/usage') return reply({
       monthStart: 1793462400,
       month: { videos: 12, images: 30, creditsSpent: 860 },
@@ -2229,7 +2281,10 @@ test('the profile page shows usage and saves each setting group on its own', asy
   const content = (await page.locator('.profile-content').boundingBox())!;
   expect(aside.x + aside.width).toBeLessThanOrEqual(content.x);
   const profileNav = page.getByRole('navigation', { name: '个人中心分区' });
-  await expect(profileNav.getByRole('button')).toHaveCount(8);
+  await expect(profileNav.getByRole('button')).toHaveCount(9);
+  await expect(profileNav.getByRole('button', { name: '两步验证' })).toBeVisible();
+  const twoFactor = page.getByRole('region', { name: '两步验证（2FA）' });
+  await expect(twoFactor.getByRole('button', { name: '开启两步验证' })).toBeVisible();
   await expect(profileNav.getByRole('button', { name: '下载位置' })).toBeVisible();
   const downloads = page.getByRole('region', { name: '下载位置' });
   await expect(downloads.getByText('浏览器默认')).toBeVisible();

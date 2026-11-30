@@ -32,8 +32,10 @@ test('context adds the unsent draft through the calibration scale', () => {
 });
 
 test('the tooltip explains calibration, the 100% point and omitted turns', () => {
-  const calibrated = composerContext({ usedTokens: 9900, maxTokens: 10000, scale: 0.5, calibrated: true, calibrationSamples: 6, omittedTurns: 4 }, '');
+  const calibrated = composerContext({ usedTokens: 9900, maxTokens: 40960, windowTokens: 131072, reservedTokens: 90112, scale: 0.5, calibrated: true, calibrationSamples: 6, omittedTurns: 4 }, '');
   const title = contextTitle(calibrated);
+  assert.match(title, /对话历史预算为 40,960 tokens/);
+  assert.match(title, /网站按 131,072 tokens 规划，其中 90,112 tokens 预留/);
   assert.match(title, /最近 6 次实际用量校准/);
   assert.match(title, /100% 后会自动省略较早的对话/);
   assert.match(title, /已省略较早的 4 轮对话/);

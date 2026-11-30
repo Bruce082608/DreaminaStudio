@@ -557,16 +557,14 @@ def delete_agent_run_record(
 
 @router.get("/agent/runs/{run_id}", response_model=AgentRun)
 def get_agent_run(run_id: str, current_user: UserRecord = Depends(get_current_user), follow_retry: bool = False):
-    if follow_retry:
-        return run_retries.get_run(run_id, current_user)
-    return video_service.get_run(run_id, current_user)
+    return run_retries.get_run(run_id, current_user, follow=follow_retry)
 
 
 @router.patch("/agent/runs/{run_id}/auto-retry", response_model=AgentRun)
-def set_agent_run_auto_retry(
+async def set_agent_run_auto_retry(
     run_id: str, payload: AgentRunAutoRetryUpdate, current_user: UserRecord = Depends(get_current_user),
 ):
-    return run_retries.set_enabled(run_id, current_user, payload.enabled)
+    return await run_retries.update_retry(run_id, current_user, payload.enabled)
 
 
 @router.get("/agent/events")

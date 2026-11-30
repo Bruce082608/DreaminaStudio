@@ -85,8 +85,13 @@ def save_recharge_package_pricing(package_id: str, pricing: RechargePackagePrici
 
 
 def _recharge_quote_signature(payload: str) -> str:
+    try:
+        from .auth import recharge_quote_signing_key
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from auth import recharge_quote_signing_key
+
     message = f"recharge-quote:{payload}".encode("utf-8")
-    return hmac.new(app_config.AUTH_SECRET.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return hmac.new(recharge_quote_signing_key(), message, hashlib.sha256).hexdigest()
 
 
 def _create_recharge_quote(user: UserRecord, package: RechargePackage) -> str:

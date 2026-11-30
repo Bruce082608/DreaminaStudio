@@ -95,6 +95,7 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         enabled = patch.object(app_config, "STUDIO_AGENT_ENABLED", True)
         enabled.start()
         self.addCleanup(enabled.stop)
+        self.super_admin = self.add_user("gateway-super-admin", "gateway-super-admin@example.com", role="super_admin")
         self.admin = self.add_user("gateway-admin", "gateway-admin@example.com", role="admin")
         self.member = self.add_user("gateway-member", "gateway-member@example.com")
         self.client = TestClient(main.app)
@@ -156,7 +157,7 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         return self.client.request(method, path, headers=headers, json=body)
 
     def enable(self):
-        return self.request("PUT", self.PATH, user=self.admin, body={
+        return self.request("PUT", self.PATH, user=self.super_admin, body={
             "enabled": True, "model": self.MODEL, "apiKey": self.API_KEY,
         })
 
@@ -168,6 +169,7 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
     def test_admin_access_verification_and_write_only_key(self):
         for method, path in [("GET", self.PATH), ("PUT", self.PATH), ("POST", self.PATH + "/test"), ("POST", self.PATH + "/models")]:
             self.assertEqual(self.request(method, path, user=self.member).status_code, 403)
+            self.assertEqual(self.request(method, path, user=self.admin).status_code, 403)
         self.provider_error = True
         rejected = self.enable()
         self.assertEqual(rejected.status_code, 400, rejected.text)
@@ -178,9 +180,9 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertTrue(saved.json()["apiKeySet"])
         self.assertNotIn(self.API_KEY, saved.text)
-        read = self.request("GET", self.PATH, user=self.admin)
+        read = self.request("GET", self.PATH, user=self.super_admin)
         self.assertNotIn(self.API_KEY, read.text)
-        cleared = self.request("PUT", self.PATH, user=self.admin, body={"model": self.MODEL, "clearApiKey": True})
+        cleared = self.request("PUT", self.PATH, user=self.super_admin, body={"model": self.MODEL, "clearApiKey": True})
         self.assertFalse(cleared.json()["apiKeySet"])
         self.assertFalse(cleared.json()["enabled"])
 
@@ -208,7 +210,7 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(conversation.json()["modelChoice"], "uncensored")
         self.assertEqual(conversation.json()["contextUsage"]["windowTokens"], 131072)
 
-        self.request("PUT", self.PATH, user=self.admin, body={"model": self.MODEL, "enabled": False})
+        self.request("PUT", self.PATH, user=self.super_admin, body={"model": self.MODEL, "enabled": False})
         self.assertEqual(self.chat().status_code, 503)
         with patch.object(studio_agent, "build_model", return_value=ScriptedModel(["正常回复"]).model()):
             normal = self.chat(modelChoice="normal")
@@ -216,13 +218,13 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(len(self.calls), 3)
 
     def test_admin_can_use_configured_gateway_before_it_is_opened_to_members(self):
-        super_admin = self.add_user("gateway-owner", "gateway-owner@example.com", role="super_admin")
+        super_admin = self.super_admin
         initial = self.request("GET", "/studio-agent/models", user=self.admin)
         self.assertTrue(initial.json()["uncensoredSetupRequired"])
         self.assertEqual(self.chat(user=self.admin, modelChoice="uncensored").status_code, 503)
 
         self.responses_unavailable = True
-        saved = self.request("PUT", self.PATH, user=self.admin, body={
+        saved = self.request("PUT", self.PATH, user=super_admin, body={
             "enabled": False, "model": self.MODEL, "apiKey": self.API_KEY,
         })
         self.assertEqual(saved.status_code, 200, saved.text)
@@ -246,7 +248,7 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
     def test_responses_404_falls_back_and_uses_the_verified_chat_protocol(self):
         self.responses_unavailable = True
         params = {"model": self.MODEL, "apiKey": self.API_KEY}
-        preview = self.request("POST", self.PATH + "/test", user=self.admin, body=params)
+        preview = self.request("POST", self.PATH + "/test", user=self.super_admin, body=params)
         self.assertEqual(preview.status_code, 200, preview.text)
         self.assertEqual(preview.json()["protocol"], "Chat Completions")
         self.assertFalse(studio_gateway.load_settings().apiKey)
@@ -277,14 +279,30 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         self.assertIn("模型存在于网关列表", response.json()["detail"])
         self.assertFalse(studio_gateway.load_settings().enabled)
 
+    def test_context_budget_uses_the_verified_model_and_protocol_only(self):
+        store = main.get_state_store()
+        model = "deepseek-v4.1-flash-1017-cyber"
+        with patch.object(app_config, "STUDIO_AGENT_IMAGE_INPUT", True):
+            for candidate, protocol, expected in (
+                (model, "responses", 1_020_000),
+                (model, "chat_completions", 131_072),
+                (model + "-fast", "responses", 131_072),
+            ):
+                with self.subTest(candidate=candidate, protocol=protocol):
+                    store.set_metadata(studio_gateway.METADATA_KEY, {"model": candidate, "protocol": protocol})
+                    usage = studio_agent.context_usage("[]", "uncensored")
+                    self.assertEqual(usage["windowTokens"], expected)
+                    self.assertEqual(usage["maxTokens"], expected - 90_112)
+                    self.assertEqual(studio_agent.history_budget("uncensored"), usage["maxTokens"])
+
     def test_admin_can_read_the_current_key_catalog_without_saving_it(self):
         self.catalog = {
             "data": [{"id": "deepseek/Pro-Alternate"}, {"id": self.API_KEY}, {"id": "invalid id!"}],
             "models": [{"slug": "deepseek/Pro-Alternate"}, {"slug": "deepseek-v4-flash"}],
         }
         endpoint = self.PATH + "/models"
-        self.assertEqual(self.request("POST", endpoint, user=self.admin, body={}).status_code, 400)
-        result = self.request("POST", endpoint, user=self.admin, body={"apiKey": self.API_KEY})
+        self.assertEqual(self.request("POST", endpoint, user=self.super_admin, body={}).status_code, 400)
+        result = self.request("POST", endpoint, user=self.super_admin, body={"apiKey": self.API_KEY})
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(set(result.json()["models"]), {"deepseek/Pro-Alternate", "deepseek-v4-flash"})
         self.assertFalse(studio_gateway.load_settings().apiKey)

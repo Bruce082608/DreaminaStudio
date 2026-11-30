@@ -4,6 +4,7 @@ Run: python -m unittest discover -s tools/comfy_worker
 """
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -102,25 +103,92 @@ class RunJobTest(unittest.TestCase):
                     "status": {"status_str": "success", "completed": True},
                     "outputs": {"42": {"images": [{"filename": "out.mp4", "subfolder": "dreamina", "type": "output"}]}},
                 }})
+            if request.url.path == "/history" and request.method == "POST":
+                self.assertEqual(json.loads(request.content), {"delete": ["p-1"]})
+                return httpx.Response(200, json={"ok": True})
             if request.url.path == "/queue":
                 return httpx.Response(200, json={"queue_running": [[0, "p-1"]], "queue_pending": []})
             if request.url.path == "/view":
                 return httpx.Response(200, content=MP4)
             return httpx.Response(404)
 
-        server = comfy_worker.ServerClient("https://studio.test/api", "token", "pc", transport=httpx.MockTransport(server_handler))
-        comfy = comfy_worker.ComfyClient("http://127.0.0.1:8188", transport=httpx.MockTransport(comfy_handler))
-        job = {
-            "id": "wjob-9",
-            "template": "wan22_i2v",
-            "params": {"prompt": "猫咪回头", "width": 480, "height": 832, "length": 81, "seed": 3},
-            "inputs": [{"index": 0, "kind": "image", "filename": "cat.png", "url": "/worker/jobs/wjob-9/inputs/0"}],
-        }
-        comfy_worker.run_job(job, server, comfy, comfy_worker.load_manifest(TEMPLATES), TEMPLATES, poll_seconds=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            comfy_dir = Path(tmp)
+            input_file = comfy_dir / "input" / "dreamina" / "wjob-9.png"
+            output_file = comfy_dir / "output" / "dreamina" / "out.mp4"
+            input_file.parent.mkdir(parents=True, exist_ok=True)
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            input_file.write_bytes(b"img")
+            output_file.write_bytes(MP4)
+
+            server = comfy_worker.ServerClient("https://studio.test/api", "token", "pc", transport=httpx.MockTransport(server_handler))
+            comfy = comfy_worker.ComfyClient("http://127.0.0.1:8188", transport=httpx.MockTransport(comfy_handler))
+            job = {
+                "id": "wjob-9",
+                "template": "wan22_i2v",
+                "params": {"prompt": "猫咪回头", "width": 480, "height": 832, "length": 81, "seed": 3},
+                "inputs": [{"index": 0, "kind": "image", "filename": "cat.png", "url": "/worker/jobs/wjob-9/inputs/0"}],
+            }
+            comfy_worker.run_job(
+                job, server, comfy, comfy_worker.load_manifest(TEMPLATES), TEMPLATES,
+                comfy_dir=comfy_dir, poll_seconds=0,
+            )
+            self.assertFalse(input_file.exists())
+            self.assertFalse(output_file.exists())
         paths = [path for _, _, path in calls]
         self.assertIn("/api/worker/jobs/wjob-9/inputs/0", paths)
         self.assertIn("/prompt", paths)
-        self.assertEqual(paths[-1], "/api/worker/jobs/wjob-9/result")
+        self.assertIn("/api/worker/jobs/wjob-9/result", paths)
+        self.assertEqual(paths[-1], "/history")
+
+    def test_failed_job_still_deletes_history_and_local_files(self):
+        deleted_prompts = []
+
+        def server_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/inputs/0"):
+                return httpx.Response(200, content=b"\x89PNG fake")
+            return httpx.Response(200, json={"ok": True})
+
+        def comfy_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/upload/image":
+                return httpx.Response(200, json={"name": "wjob-fail.png", "subfolder": "dreamina", "type": "input"})
+            if request.url.path == "/prompt":
+                return httpx.Response(200, json={"prompt_id": "p-fail"})
+            if request.url.path == "/history/p-fail":
+                return httpx.Response(200, json={"p-fail": {
+                    "status": {"status_str": "error", "messages": [["execution_error", {"exception_type": "RuntimeError", "exception_message": "boom"}]]},
+                    "outputs": {"42": {"images": [{"filename": "partial.mp4", "subfolder": "dreamina", "type": "output"}]}},
+                }})
+            if request.url.path == "/history" and request.method == "POST":
+                deleted_prompts.extend(json.loads(request.content)["delete"])
+                return httpx.Response(200, json={"ok": True})
+            return httpx.Response(404)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            comfy_dir = Path(tmp)
+            input_file = comfy_dir / "input" / "dreamina" / "wjob-fail.png"
+            output_file = comfy_dir / "output" / "dreamina" / "partial.mp4"
+            input_file.parent.mkdir(parents=True, exist_ok=True)
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            input_file.write_bytes(b"img")
+            output_file.write_bytes(MP4)
+
+            server = comfy_worker.ServerClient("https://studio.test/api", "token", "pc", transport=httpx.MockTransport(server_handler))
+            comfy = comfy_worker.ComfyClient("http://127.0.0.1:8188", transport=httpx.MockTransport(comfy_handler))
+            job = {
+                "id": "wjob-fail",
+                "template": "wan22_i2v",
+                "params": {"prompt": "test", "width": 480, "height": 832, "length": 81, "seed": 3},
+                "inputs": [{"index": 0, "kind": "image", "filename": "cat.png", "url": "/worker/jobs/wjob-fail/inputs/0"}],
+            }
+            with self.assertRaises(RuntimeError):
+                comfy_worker.run_job(
+                    job, server, comfy, comfy_worker.load_manifest(TEMPLATES), TEMPLATES,
+                    comfy_dir=comfy_dir, poll_seconds=0,
+                )
+            self.assertEqual(deleted_prompts, ["p-fail"])
+            self.assertFalse(input_file.exists())
+            self.assertFalse(output_file.exists())
 
 
 if __name__ == "__main__":

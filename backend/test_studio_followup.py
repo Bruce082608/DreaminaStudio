@@ -621,6 +621,51 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.scheduler.tasks), 4)
         self.assertEqual([shot["autoRetries"] for shot in self.action(action_id)["payload"]["shots"]], [0, 0])
 
+    async def test_stopping_one_shot_during_admission_leaves_the_other_retry_enabled(self):
+        action_id = self.plan()["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        originals = [shot["run"]["id"] for shot in approved["shots"]]
+        for run_id in originals:
+            self.fail_run(run_id, "temporary upstream error")
+        await studio_actions.dispatch_plan(action_id)
+        self.assertTrue(await studio_actions.prepare_original_retries(action_id))
+
+        entered = asyncio.Event()
+        proceed = asyncio.Event()
+        run_blocking = studio_actions.video_service.run_blocking
+
+        async def pause_first_validation(name, function, *args, **kwargs):
+            if name == "generation_validate" and not entered.is_set():
+                entered.set()
+                await proceed.wait()
+            return await run_blocking(name, function, *args, **kwargs)
+
+        async def wait_for_stop_request():
+            while (action_id, 0) not in studio_actions._stopping_shots:
+                await asyncio.sleep(0)
+
+        with patch.object(studio_actions.video_service, "run_blocking", pause_first_validation):
+            dispatch = asyncio.create_task(studio_actions.dispatch_plan(action_id))
+            await asyncio.wait_for(entered.wait(), 5)
+            stop = asyncio.create_task(studio_actions.stop_plan_shot_retry(action_id, 0, self.alice))
+            try:
+                await asyncio.wait_for(wait_for_stop_request(), 5)
+            finally:
+                proceed.set()
+            await asyncio.gather(dispatch, stop)
+
+        payload = self.action(action_id)["payload"]
+        first, second = payload["shots"]
+        self.assertTrue(payload["autopilot"]["enabled"])
+        self.assertTrue(first["autoRetryStopped"])
+        self.assertEqual(first["runId"], originals[0])
+        self.assertNotEqual(second["runId"], originals[1])
+        self.assertEqual(len(self.scheduler.tasks), 3)
+        outcome = await studio_actions.retry_shot(self.alice, self.conversation_id, action_id, 1)
+        self.assertIn("已取消", outcome["error"])
+        await studio_actions.dispatch_plan(action_id, per_shot=True)
+        self.assertEqual(len(self.scheduler.tasks), 3)
+
     async def test_legacy_disabled_plan_recovers_an_accepted_retry_without_submitting_another(self):
         plan = self.plan(count=1)
         action_id = plan["actionId"]
@@ -1080,6 +1125,28 @@ class FollowUpApiTest(FollowUpTestBase, unittest.TestCase):
 
     def auth(self):
         return {"Authorization": f"Bearer {main.create_auth_token(self.alice.email)}"}
+
+    def test_individual_stop_is_persisted_in_run_details_and_history(self):
+        plan = self.plan()
+        approved = self.client.post(f"/studio-agent/actions/{plan['actionId']}/approve", headers=self.auth())
+        self.assertEqual(approved.status_code, 200, approved.text)
+        first, second = [shot["run"]["id"] for shot in approved.json()["shots"]]
+        path = f"/agent/runs/{first}/auto-retry"
+        before = self.client.get(f"/agent/runs/{first}?follow_retry=true", headers=self.auth()).json()
+        self.assertTrue(before["autoRetry"]["enabled"])
+        stranger = self.add_user("follow-stranger", "follow-stranger@example.com")
+        outsider = {"Authorization": f"Bearer {main.create_auth_token(stranger.email)}"}
+        self.assertIn(self.client.patch(path, headers=outsider, json={"enabled": False}).status_code, (403, 404))
+        for _ in range(2):
+            response = self.client.patch(path, headers=self.auth(), json={"enabled": False})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()["autoRetry"]["stopped"])
+            self.assertEqual(response.json()["status"], before["status"])
+        history = self.client.get("/agent/history/group", params={"key": f"conversation:{self.conversation_id}"}, headers=self.auth())
+        self.assertEqual(history.status_code, 200, history.text)
+        runs = {run["id"]: run for run in history.json()["runs"]}
+        self.assertTrue(runs[first]["autoRetry"]["stopped"])
+        self.assertTrue(runs[second]["autoRetry"]["enabled"])
 
     def test_activity_busy_message_and_the_auto_follow_switch(self):
         path = f"/studio-agent/conversations/{self.conversation_id}/activity"

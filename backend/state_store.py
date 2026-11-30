@@ -105,6 +105,7 @@ class StateStore:
         )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA secure_delete = ON")
         connection.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
         connection.execute("PRAGMA synchronous = FULL")
         return connection
@@ -572,6 +573,15 @@ class StateStore:
                     REFERENCES operating_expense_rules(id)''')
             if connection.execute('PRAGMA user_version').fetchone()[0] < 15:
                 connection.execute('PRAGMA user_version=15')
+            connection.execute('''CREATE TABLE IF NOT EXISTS user_totp_mfa (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                secret_enc TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                recovery_hashes_json TEXT NOT NULL DEFAULT '[]',
+                last_used_step INTEGER,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )''')
 
     def _migrate_history_index(self) -> None:
         with self.transaction() as connection:
@@ -1588,7 +1598,8 @@ class StateStore:
             ]
 
     def delete_agent_run(self, run_id: str, *, connection: Optional[sqlite3.Connection] = None) -> bool:
-        """Delete an agent run; child shots are removed via ON DELETE CASCADE.
+        """Delete an agent run and clean up derived worker jobs, task notifications,
+        and orphaned studio actions from deleted conversations.
 
         Credit transactions intentionally keep their dangling ``run_id`` so the
         billing audit trail survives record deletion.
@@ -1596,7 +1607,34 @@ class StateStore:
         if connection is None:
             with self.transaction() as owned_connection:
                 return self.delete_agent_run(run_id, connection=owned_connection)
+        referenced_actions = [
+            row["action_id"]
+            for row in connection.execute(
+                "SELECT DISTINCT action_id FROM agent_run_history WHERE run_id = ? AND action_id IS NOT NULL",
+                (run_id,),
+            ).fetchall()
+        ]
+        connection.execute("DELETE FROM worker_jobs WHERE run_id = ?", (run_id,))
+        connection.execute("DELETE FROM notifications WHERE entity_id = ?", (run_id,))
         cursor = connection.execute("DELETE FROM agent_runs WHERE id = ?", (run_id,))
+        for action_id in referenced_actions:
+            still_referenced = connection.execute(
+                "SELECT 1 FROM agent_run_history WHERE action_id = ? LIMIT 1",
+                (action_id,),
+            ).fetchone()
+            if still_referenced is None:
+                connection.execute(
+                    """
+                    DELETE FROM studio_agent_actions
+                    WHERE id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM studio_agent_conversations c
+                          WHERE c.id = studio_agent_actions.conversation_id
+                            AND c.user_id = studio_agent_actions.user_id
+                      )
+                    """,
+                    (action_id,),
+                )
         return cursor.rowcount > 0
 
     def find_agent_run_by_idempotency(self, user_id: str, idempotency_key: str) -> Optional[Dict[str, Any]]:
@@ -1633,6 +1671,84 @@ class StateStore:
             parameters.append(max(0, int(limit)))
         with self.connection() as connection:
             return [self._decode_agent_run(row) for row in connection.execute(sql, parameters)]
+
+    def get_admin_stats_summary(self, *, week_ago: float) -> Dict[str, Any]:
+        """Compute global admin overview aggregates in SQLite without loading rows."""
+        with self.connection() as connection:
+            user_row = connection.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_users,
+                    COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) AS active_users,
+                    COALESCE(SUM(CASE WHEN LOWER(TRIM(role)) IN ('admin', 'super_admin') THEN 1 ELSE 0 END), 0) AS admin_users,
+                    COALESCE(SUM(credit_balance), 0) AS user_credit_balance,
+                    COALESCE(SUM(
+                        CASE WHEN COALESCE(CAST(json_extract(payload, '$.lastLoginAt') AS REAL), 0) > ?
+                        THEN 1 ELSE 0 END
+                    ), 0) AS recent_logins,
+                    COALESCE(SUM(
+                        CASE WHEN MAX(
+                            COALESCE(CAST(json_extract(payload, '$.lastActiveAt') AS REAL), 0),
+                            COALESCE(CAST(json_extract(payload, '$.lastLoginAt') AS REAL), 0)
+                        ) > ?
+                        THEN 1 ELSE 0 END
+                    ), 0) AS recent_active_users
+                FROM users
+                """,
+                (week_ago, week_ago),
+            ).fetchone()
+            tx_row = connection.execute(
+                """
+                SELECT
+                    ROUND(COALESCE(SUM(
+                        CASE WHEN type = 'recharge'
+                        THEN COALESCE(CAST(json_extract(payload, '$.priceCny') AS REAL), 0)
+                        ELSE 0 END
+                    ), 0), 2) AS recharge_revenue_cny
+                FROM credit_transactions
+                """
+            ).fetchone()
+            run_row = connection.execute(
+                """
+                SELECT
+                    COUNT(*) AS agent_runs,
+                    COALESCE(SUM(CASE WHEN status IN ('queued', 'generating', 'reconciling') THEN 1 ELSE 0 END), 0) AS active_agent_runs,
+                    COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_agent_runs
+                FROM agent_runs
+                """
+            ).fetchone()
+            shot_row = connection.execute("SELECT COUNT(*) AS generated_shots FROM shots").fetchone()
+        return {
+            "totalUsers": int(user_row["total_users"]),
+            "activeUsers": int(user_row["active_users"]),
+            "recentLogins": int(user_row["recent_logins"]),
+            "recentActiveUsers": int(user_row["recent_active_users"]),
+            "adminUsers": int(user_row["admin_users"]),
+            "userCreditBalance": int(user_row["user_credit_balance"]),
+            "rechargeRevenueCny": round(float(tx_row["recharge_revenue_cny"] or 0), 2),
+            "agentRuns": int(run_row["agent_runs"]),
+            "activeAgentRuns": int(run_row["active_agent_runs"]),
+            "failedAgentRuns": int(run_row["failed_agent_runs"]),
+            "generatedShots": int(shot_row["generated_shots"]),
+        }
+
+    def get_run_status_counts(self) -> Dict[str, int]:
+        """Count total, active, and failed agent runs directly in SQLite."""
+        with self.connection() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN status IN ('queued', 'generating', 'reconciling') THEN 1 ELSE 0 END), 0) AS active,
+                    COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed
+                FROM agent_runs
+                """
+            ).fetchone()
+        return {
+            "total": int(row["total"]),
+            "active": int(row["active"]),
+            "failed": int(row["failed"]),
+        }
 
     # Studio agent conversations. ``messages`` holds the Pydantic AI message
     # history as JSON; the server is the only writer, clients never supply it.
@@ -1777,12 +1893,80 @@ class StateStore:
                  time.time(), title, conversation_id, user_id),
             )
 
+    @staticmethod
+    def _scrub_action_payload_for_history(
+        payload: Dict[str, Any],
+        *,
+        keep_events: bool = False,
+    ) -> Dict[str, Any]:
+        scrubbed = json.loads(json.dumps(payload, ensure_ascii=False))
+        if isinstance(scrubbed.get("summary"), str):
+            scrubbed["summary"] = ""
+        if isinstance(scrubbed.get("pauseReason"), str):
+            scrubbed["pauseReason"] = None
+        if keep_events:
+            cleaned_events = []
+            for event in scrubbed.get("events") or []:
+                if isinstance(event, dict):
+                    copied = dict(event)
+                    if "error" in copied:
+                        copied["error"] = None
+                    cleaned_events.append(copied)
+            scrubbed["events"] = cleaned_events
+        else:
+            scrubbed["events"] = []
+        for shot in scrubbed.get("shots") or []:
+            if not isinstance(shot, dict):
+                continue
+            shot["approvedPrompt"] = ""
+            shot.pop("previousPrompt", None)
+            shot.pop("composition", None)
+            shot.pop("cut", None)
+            shot.pop("error", None)
+            request = shot.get("request")
+            if isinstance(request, dict):
+                request["idea"] = ""
+                request["transitionPrompts"] = []
+                request["imageNames"] = []
+            quality = shot.get("quality")
+            if isinstance(quality, dict):
+                quality["reason"] = ""
+            for take in shot.get("history") or []:
+                if isinstance(take, dict):
+                    take["prompt"] = ""
+                    take["error"] = None
+                    take.pop("reason", None)
+        scrubbed["historyScrubbed"] = True
+        return scrubbed
+
     def delete_studio_conversation(self, *, conversation_id: str, user_id: str) -> bool:
         with self.transaction() as connection:
             cursor = connection.execute(
                 "DELETE FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
                 (conversation_id, user_id),
             )
+            action_rows = connection.execute(
+                "SELECT id, status, payload FROM studio_agent_actions WHERE conversation_id = ? AND user_id = ?",
+                (conversation_id, user_id),
+            ).fetchall()
+            for row in action_rows:
+                action_id = row["id"]
+                try:
+                    payload = json.loads(row["payload"])
+                except (TypeError, ValueError):
+                    payload = {}
+                scrubbed_json = json.dumps(
+                    self._scrub_action_payload_for_history(
+                        payload,
+                        keep_events=(row["status"] == "running"),
+                    ),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                connection.execute(
+                    "UPDATE studio_agent_actions SET payload = ?, updated_at = ? WHERE id = ?",
+                    (scrubbed_json, time.time(), action_id),
+                )
             return cursor.rowcount > 0
 
     # Studio agent actions: proposals that wait for the user's approval.
@@ -3901,3 +4085,112 @@ class StateStore:
         with self.transaction(immediate=False) as connection:
             rows = connection.execute(query, values).fetchall()
         return [self._decode_worker_job(row) for row in rows]
+
+    def has_user_totp(self, user_id: str) -> bool:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT enabled FROM user_totp_mfa WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            return bool(row and row["enabled"])
+
+    def get_user_totp(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM user_totp_mfa WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            try:
+                recovery_hashes = json.loads(row["recovery_hashes_json"] or "[]")
+            except (TypeError, ValueError):
+                recovery_hashes = []
+            return {
+                "userId": row["user_id"],
+                "secretEnc": row["secret_enc"],
+                "enabled": bool(row["enabled"]),
+                "recoveryHashes": list(recovery_hashes) if isinstance(recovery_hashes, list) else [],
+                "lastUsedStep": row["last_used_step"],
+                "createdAt": float(row["created_at"]),
+                "updatedAt": float(row["updated_at"]),
+            }
+
+    def upsert_user_totp_setup(
+        self,
+        user_id: str,
+        *,
+        secret_enc: str,
+        recovery_hashes: Sequence[str],
+        now: float,
+    ) -> None:
+        with self.transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO user_totp_mfa
+                    (user_id, secret_enc, enabled, recovery_hashes_json, last_used_step, created_at, updated_at)
+                VALUES (?, ?, 0, ?, NULL, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    secret_enc = excluded.secret_enc,
+                    enabled = 0,
+                    recovery_hashes_json = excluded.recovery_hashes_json,
+                    last_used_step = NULL,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    user_id,
+                    secret_enc,
+                    json.dumps(list(recovery_hashes), separators=(",", ":")),
+                    float(now),
+                    float(now),
+                ),
+            )
+
+    def enable_user_totp(
+        self,
+        user_id: str,
+        *,
+        last_used_step: Optional[int],
+        now: float,
+    ) -> bool:
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE user_totp_mfa
+                SET enabled = 1, last_used_step = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (last_used_step, float(now), user_id),
+            )
+            return cursor.rowcount > 0
+
+    def update_user_totp_verification(
+        self,
+        user_id: str,
+        *,
+        last_used_step: Optional[int] = None,
+        recovery_hashes: Optional[Sequence[str]] = None,
+        now: Optional[float] = None,
+    ) -> None:
+        assignments = ["updated_at = ?"]
+        values: List[Any] = [float(time.time() if now is None else now)]
+        if last_used_step is not None:
+            assignments.append("last_used_step = ?")
+            values.append(int(last_used_step))
+        if recovery_hashes is not None:
+            assignments.append("recovery_hashes_json = ?")
+            values.append(json.dumps(list(recovery_hashes), separators=(",", ":")))
+        values.append(user_id)
+        with self.transaction() as connection:
+            connection.execute(
+                f"UPDATE user_totp_mfa SET {', '.join(assignments)} WHERE user_id = ?",
+                values,
+            )
+
+    def delete_user_totp(self, user_id: str) -> bool:
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                "DELETE FROM user_totp_mfa WHERE user_id = ?",
+                (user_id,),
+            )
+            return cursor.rowcount > 0

@@ -31,7 +31,7 @@ import useCreationDraft from '../hooks/useCreationDraft';
 import useRunEvents from '../hooks/useRunEvents';
 import useSubmission from '../hooks/useSubmission';
 import useOutputFolders, { UNFILED_FOLDER_KEY } from '../hooks/useOutputFolders';
-import useLiveProgress from '../hooks/useLiveProgress';
+import LiveProgressBar from '../components/workspace/LiveProgressBar';
 import ImageResultGrid from '../components/workspace/ImageResultGrid';
 import { resultAspect } from '../utils/imageGrid';
 import { SingleDropdownControl, TaskStatusNote } from '../components/workspace/WorkspaceControls';
@@ -741,11 +741,6 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   );
   const autoRetry = activeProject?.autoRetry;
   const autoRetryError = retryRequestError?.runId === activeRunId ? retryRequestError.message : autoRetry?.error;
-  // Advances along the model's measured generation time between status updates.
-  const liveProgress = useLiveProgress(
-    activeProject ? { ...activeProject, status: runStatus } : null,
-    progress,
-  );
   const activeFailureReason = activeProject?.scenes?.find(
     (scene) => scene.status === 'failed' && scene.error,
   )?.error;
@@ -1031,6 +1026,19 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   useRunEvents({ authToken: auth?.token, projects, activeRunIdRef, sseHealthyRef, timers,
     poll: (id) => pollAgentRunRef.current?.(id), remove: (id) => removeProjectRef.current?.(id),
     merge: (run) => setProjects((current) => mergeRunSnapshot(current, run)),
+    syncActive: (run) => {
+      if (submissionInFlightRef.current || retryChangeRef.current === run.id) return;
+      if (activeProject && activeProject.id === run.id && Number(activeProject.updatedAt) > Number(run.updatedAt)) return;
+      pollVersionRef.current += 1;
+      pollFailureRef.current = { runId: run.id, attempts: 0 };
+      const isFinished = syncAgentRun(run);
+      if (isFinished) {
+        clearTaskTimers();
+      } else {
+        const nextDelay = sseHealthyRef.current ? AGENT_POLL_FALLBACK_INTERVAL : AGENT_POLL_INTERVAL;
+        timers.current = [setTimeout(() => pollAgentRunRef.current?.(run.id), nextDelay)];
+      }
+    },
     refreshBilling, billingError: setBillingError });
 
   useEffect(() => {
@@ -1690,10 +1698,9 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     }
   }
 
-  async function setActiveAutoRetry(enabled) {
-    const runId = activeRunIdRef.current;
-    if (!runId || retryChangeRef.current || submissionInFlightRef.current) return;
-    clearTaskTimers();
+  async function setRunAutoRetry(runId, enabled) {
+    if (!runId || retryChangeRef.current) return false;
+    if (activeRunIdRef.current === runId) clearTaskTimers();
     retryChangeRef.current = runId;
     setRetryChangingRunId(runId);
     setRetryRequestError(null);
@@ -1704,15 +1711,19 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         body: JSON.stringify({ enabled }),
         requestPolicy: { requestLabel: '更新自动重试', timeoutMs: 12000 },
       });
-      if (activeRunIdRef.current !== runId || submissionInFlightRef.current) return;
-      if (!syncAgentRun(updated)) {
-        timers.current = [setTimeout(() => pollAgentRunRef.current?.(updated.id), 400)];
+      if (activeRunIdRef.current === runId && !submissionInFlightRef.current) {
+        if (!syncAgentRun(updated)) timers.current = [setTimeout(() => pollAgentRunRef.current?.(updated.id), 400)];
+      } else {
+        setProjects((current) => mergeRunSnapshot(current, updated));
       }
       if (updated.id !== runId) refreshBilling().catch((error) => setBillingError(error.message));
+      return true;
     } catch (error) {
-      if (activeRunIdRef.current !== runId || submissionInFlightRef.current) return;
       setRetryRequestError({ runId, message: error.message });
-      timers.current = [setTimeout(() => pollAgentRunRef.current?.(runId), 400)];
+      if (activeRunIdRef.current === runId && !submissionInFlightRef.current) {
+        timers.current = [setTimeout(() => pollAgentRunRef.current?.(runId), 400)];
+      }
+      return false;
     } finally {
       retryChangeRef.current = '';
       setRetryChangingRunId('');
@@ -1790,6 +1801,66 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     handleSubmit();
   }
 
+  const panelHandlersRef = useRef({});
+  useEffect(() => {
+    panelHandlersRef.current = {
+      updateAssetsOpen,
+      addAssetToComposer,
+      sendAssetToAgent,
+      handleAssetDeleted,
+      openProject,
+      restoreProjectForEditing,
+      deleteProject,
+      removeProjectsFromHistory,
+      setRunAutoRetry,
+      requestDeleteConfirmation,
+      openConversationFromHistory,
+      selectFolder: outputFolders.select,
+      updateAgentOpen,
+      fillPromptFromAgent,
+      openRunFromAgent,
+      openShotFromAgent,
+      refreshBilling,
+    };
+  });
+
+  const handleCloseAssets = useCallback(() => panelHandlersRef.current.updateAssetsOpen(false), []);
+  const handleUseAssetInComposer = useCallback((asset) => panelHandlersRef.current.addAssetToComposer(asset), []);
+  const handleSendAssetToAgent = useCallback((asset) => panelHandlersRef.current.sendAssetToAgent(asset), []);
+  const handlePanelAssetDeleted = useCallback((asset) => panelHandlersRef.current.handleAssetDeleted(asset), []);
+
+  const handleOpenProject = useCallback((project) => panelHandlersRef.current.openProject(project), []);
+  const handleRestoreProjectForEditing = useCallback(
+    (project, statusMessage) => panelHandlersRef.current.restoreProjectForEditing(project, statusMessage),
+    [],
+  );
+  const handleDeleteProject = useCallback((project) => panelHandlersRef.current.deleteProject(project), []);
+  const handleRunsDeleted = useCallback((runIds) => panelHandlersRef.current.removeProjectsFromHistory(runIds), []);
+  const handleStopAutoRetry = useCallback((runId) => panelHandlersRef.current.setRunAutoRetry(runId, false), []);
+  const handleRequestDeleteConfirmation = useCallback(
+    (projectId) => panelHandlersRef.current.requestDeleteConfirmation(projectId),
+    [],
+  );
+  const handleOpenConversationFromHistory = useCallback(
+    (conversationId) => panelHandlersRef.current.openConversationFromHistory(conversationId),
+    [],
+  );
+  const handleUseFolderFromHistory = useCallback((key) => {
+    panelHandlersRef.current.selectFolder(key);
+    if (isPhoneRef.current) setMobileView('create');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleCloseAgent = useCallback(() => panelHandlersRef.current.updateAgentOpen(false), []);
+  const handleFillPromptFromAgent = useCallback((text) => panelHandlersRef.current.fillPromptFromAgent(text), []);
+  const handleOpenRunFromAgent = useCallback((runId) => panelHandlersRef.current.openRunFromAgent(runId), []);
+  const handleClearPendingAssets = useCallback(() => setAgentAssetQueue([]), []);
+  const handleOpenShotFromAgent = useCallback((shot) => panelHandlersRef.current.openShotFromAgent(shot), []);
+  const handleAgentCreditsChanged = useCallback(
+    () => panelHandlersRef.current.refreshBilling().catch(() => {}),
+    [],
+  );
+
   return (
     <div className={`workspace-shell ${isPhone ? 'has-mobile-tabbar' : ''}`}>
       <WorkspaceHeader
@@ -1841,12 +1912,12 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         auth={auth}
         open={assetsOpen}
         revision={assetLibraryRevision}
-        onClose={() => updateAssetsOpen(false)}
+        onClose={handleCloseAssets}
         canUseInComposer={!composerAssetHint}
         composerHint={composerAssetHint}
-        onUseInComposer={addAssetToComposer}
-        onSendToAgent={sendAssetToAgent}
-        onAssetDeleted={handleAssetDeleted}
+        onUseInComposer={handleUseAssetInComposer}
+        onSendToAgent={handleSendAssetToAgent}
+        onAssetDeleted={handlePanelAssetDeleted}
       />
       <button
         className={`asset-library-backdrop ${assetsOpen ? 'open' : ''}`}
@@ -2311,12 +2382,12 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                 <aside className="single-result-status" aria-label="任务信息">
                   <div className="single-result-state">
                     {runStatus !== 'completed' ? (
-                      <div className="single-result-progress">
-                        <div className={`progress-track ${isGenerating ? 'is-active' : ''} ${runStatus === 'failed' ? 'is-failed' : ''}`}>
-                          <span style={{ width: `${liveProgress}%` }} />
-                        </div>
-                        <strong>{Math.floor(liveProgress)}%</strong>
-                      </div>
+                      <LiveProgressBar
+                        run={activeProject}
+                        runStatus={runStatus}
+                        progress={progress}
+                        isGenerating={isGenerating}
+                      />
                     ) : null}
                     <TaskStatusNote queue={queueInfo} stage={activeProject?.stage} />
                     {apiStatus === FOLLOW_UP_SUBMITTED ? <p className="single-stage-copy">{apiStatus}</p> : null}
@@ -2341,17 +2412,16 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                         <span>已自动退回 <strong>{formatNumber(activeProject.creditRefund)} 积分</strong></span>
                       </div>
                     ) : null}
-                    {autoRetry?.canStart || autoRetry?.enabled ? (
+                    {autoRetry?.canStart && !autoRetry.enabled ? (
                       <button
                         aria-busy={retryChangingRunId === activeRunId}
                         className="single-result-action"
                         disabled={Boolean(retryChangingRunId)}
-                        onClick={() => setActiveAutoRetry(!autoRetry.enabled)}
+                        onClick={() => setRunAutoRetry(activeRunId, true)}
                         type="button"
                       >
-                        {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} />
-                          : autoRetry.enabled ? <X size={16} /> : <RotateCcw size={16} />}
-                        {autoRetry.enabled ? '停止自动重试' : '自动重试'}
+                        {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} /> : <RotateCcw size={16} />}
+                        自动重试
                       </button>
                     ) : null}
                     {autoRetry?.attempts > 0 ? (
@@ -2394,6 +2464,13 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                       </div>
                     )}
                   </dl>
+                  {autoRetry?.enabled ? (
+                    <button className="run-stop-retry" type="button" disabled={Boolean(retryChangingRunId)}
+                      aria-busy={retryChangingRunId === activeRunId} onClick={() => setRunAutoRetry(activeRunId, false)}>
+                      {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={15} /> : <X size={15} />}
+                      取消自动提交
+                    </button>
+                  ) : autoRetry?.stopped ? <p className="single-stage-copy" role="status">已取消自动提交</p> : null}
                   {activeMediaKind === 'video' && finalVideoUrl ? (
                     <div className="single-result-actions">
                       <button
@@ -2472,22 +2549,21 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
             token={auth?.token}
             userId={auth?.user?.id}
             activeRunId={activeRunId}
-            openProject={openProject}
-            restoreProjectForEditing={restoreProjectForEditing}
+            openProject={handleOpenProject}
+            restoreProjectForEditing={handleRestoreProjectForEditing}
             restoringProjectId={restoringProjectId}
-            deleteProject={deleteProject}
+            deleteProject={handleDeleteProject}
             deletingProjectId={deletingProjectId}
-            onRunsDeleted={removeProjectsFromHistory}
+            onRunsDeleted={handleRunsDeleted}
+            onStopAutoRetry={handleStopAutoRetry}
+            retryChangingRunId={retryChangingRunId}
+            retryRequestError={retryRequestError}
             confirmDeleteId={confirmDeleteId}
-            requestDeleteConfirmation={requestDeleteConfirmation}
-            onOpenConversation={openConversationFromHistory}
+            requestDeleteConfirmation={handleRequestDeleteConfirmation}
+            onOpenConversation={handleOpenConversationFromHistory}
             pageSize={HISTORY_PAGE_SIZE}
             folders={outputFolders}
-            onUseFolder={(key) => {
-              outputFolders.select(key);
-              if (isPhone) setMobileView('create');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+            onUseFolder={handleUseFolderFromHistory}
           />
         </main>
       </div>
@@ -2513,17 +2589,17 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
             auth={auth}
             open={agentOpen}
             assetsOpen={assetsOpen}
-            onClose={() => updateAgentOpen(false)}
+            onClose={handleCloseAgent}
             canFillPrompt={!runLocked}
-            onFillPrompt={fillPromptFromAgent}
-            onOpenRun={openRunFromAgent}
+            onFillPrompt={handleFillPromptFromAgent}
+            onOpenRun={handleOpenRunFromAgent}
             requestedConversation={agentConversationRequest}
             pendingAssets={agentAssetQueue}
-            onPendingAssetsTaken={() => setAgentAssetQueue([])}
+            onPendingAssetsTaken={handleClearPendingAssets}
             pendingInspiration={agentInspiration}
             onPendingInspirationTaken={clearAgentInspiration}
-            onOpenShot={openShotFromAgent}
-            onCreditsChanged={() => refreshBilling().catch(() => {})}
+            onOpenShot={handleOpenShotFromAgent}
+            onCreditsChanged={handleAgentCreditsChanged}
             reviewHost={planReviewHost}
           />
         </Suspense>

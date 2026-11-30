@@ -11,12 +11,14 @@ from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
 try:
+    from . import studio_context
     from .app_config import get_state_store
     from .billing_service import user_has_paid_director_tier
     from .roles import is_admin_role
     from .schemas import UserRecord
     from .settings_service import validate_deepseek_api_key
 except ImportError:  # pragma: no cover - flat layout fallback
+    import studio_context
     from app_config import get_state_store
     from billing_service import user_has_paid_director_tier
     from roles import is_admin_role
@@ -46,6 +48,12 @@ class GatewaySettings(BaseModel):
     model: str = DEFAULT_MODEL
     apiKey: str = Field(default="", repr=False)
     protocol: GatewayProtocol = "responses"
+
+    @property
+    def context_window(self) -> int:
+        if self.model == "deepseek-v4.1-flash-1017-cyber" and self.protocol == "responses":
+            return studio_context.GATEWAY_VERIFIED_WINDOW_TOKENS
+        return studio_context.GATEWAY_DEFAULT_WINDOW_TOKENS
 
     def access_for(self, user: UserRecord) -> GatewayAccess:
         configured = bool(self.apiKey and self.model)

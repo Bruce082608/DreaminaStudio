@@ -5,10 +5,10 @@ from pathlib import Path
 from typing import List, Optional
 
 try:
-    from .security_utils import parse_bool
+    from .security_utils import derive_subkey, parse_bool
     from .state_store import StateStore
 except ImportError:  # pragma: no cover - flat layout fallback
-    from security_utils import parse_bool
+    from security_utils import derive_subkey, parse_bool
     from state_store import StateStore
 
 logger = logging.getLogger("dreamina_backend")
@@ -72,7 +72,10 @@ if IS_PRODUCTION and AUTH_SECRET.startswith("replace-with-"):
 if IS_PRODUCTION and DEFAULT_ADMIN_PASSWORD and DEFAULT_ADMIN_PASSWORD.startswith("replace-with-"):
     raise RuntimeError("DREAMINA_ADMIN_PASSWORD still contains the public placeholder value")
 AUTH_TOKEN_TTL_SECONDS = max(300, int(os.getenv("DREAMINA_AUTH_TOKEN_TTL_SECONDS", "604800")))
-EMAIL_VERIFICATION_SECRET = os.getenv("DREAMINA_EMAIL_VERIFICATION_SECRET") or f"{AUTH_SECRET}:email-verification"
+EMAIL_VERIFICATION_SECRET = (
+    os.getenv("DREAMINA_EMAIL_VERIFICATION_SECRET")
+    or derive_subkey(AUTH_SECRET, "email-verification").hex()
+)
 EMAIL_VERIFICATION_TTL_SECONDS = max(
     60,
     int(os.getenv("DREAMINA_EMAIL_VERIFICATION_TTL_SECONDS", "300")),
@@ -99,6 +102,8 @@ EMAIL_VERIFICATION_MAX_PER_IP = max(
 )
 LOGIN_RATE_LIMIT_WINDOW_SECONDS = max(60, int(os.getenv("DREAMINA_LOGIN_RATE_LIMIT_WINDOW_SECONDS", "900")))
 LOGIN_RATE_LIMIT_MAX_ATTEMPTS = max(1, int(os.getenv("DREAMINA_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", "5")))
+LOGIN_IP_RATE_LIMIT_MAX_ATTEMPTS = max(1, int(os.getenv("DREAMINA_LOGIN_IP_RATE_LIMIT_MAX_ATTEMPTS", "20")))
+LOGIN_EMAIL_RATE_LIMIT_MAX_ATTEMPTS = max(1, int(os.getenv("DREAMINA_LOGIN_EMAIL_RATE_LIMIT_MAX_ATTEMPTS", "8")))
 LOGIN_RATE_LIMIT_MAX_KEYS = max(100, int(os.getenv("DREAMINA_LOGIN_RATE_LIMIT_MAX_KEYS", "10000")))
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = max(
     60,
@@ -107,6 +112,14 @@ REGISTER_RATE_LIMIT_WINDOW_SECONDS = max(
 REGISTER_RATE_LIMIT_MAX_ATTEMPTS = max(
     1,
     int(os.getenv("DREAMINA_REGISTER_RATE_LIMIT_MAX_ATTEMPTS", "5")),
+)
+REDEEM_RATE_LIMIT_WINDOW_SECONDS = max(
+    60,
+    int(os.getenv("DREAMINA_REDEEM_RATE_LIMIT_WINDOW_SECONDS", "900")),
+)
+REDEEM_RATE_LIMIT_MAX_ATTEMPTS = max(
+    1,
+    int(os.getenv("DREAMINA_REDEEM_RATE_LIMIT_MAX_ATTEMPTS", "10")),
 )
 TRUST_PROXY_HEADERS = parse_bool(os.getenv("DREAMINA_TRUST_PROXY_HEADERS"), default=False)
 ALLOW_PUBLIC_REGISTRATION = parse_bool(
@@ -123,11 +136,13 @@ ALLOW_DEGRADED_GENERATION_READINESS = parse_bool(
     os.getenv("DREAMINA_ALLOW_DEGRADED_GENERATION_READINESS"),
     default=False,
 )
-OUTPUT_URL_TTL_SECONDS = max(300, int(os.getenv("DREAMINA_OUTPUT_URL_TTL_SECONDS", "3600")))
+REQUIRE_ADMIN_2FA = parse_bool(os.getenv("DREAMINA_REQUIRE_ADMIN_2FA"), default=False)
+OUTPUT_URL_TTL_SECONDS = max(300, int(os.getenv("DREAMINA_OUTPUT_URL_TTL_SECONDS", "900")))
 # History cover links keep the same URL for a whole bucket (a day by default)
 # so the browser serves them from its cache on later visits. A link stays
 # valid for one to two buckets; it only opens the small cover, not the output.
 THUMB_URL_BUCKET_SECONDS = max(3600, int(os.getenv("DREAMINA_THUMB_URL_BUCKET_SECONDS", "86400")))
+AVATAR_URL_BUCKET_SECONDS = max(3600, int(os.getenv("DREAMINA_AVATAR_URL_BUCKET_SECONDS", "86400")))
 MAX_UPLOAD_BYTES = max(1024, int(os.getenv("DREAMINA_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024))))
 MAX_AVATAR_BYTES = max(
     1024,
@@ -365,7 +380,7 @@ LATE_RECONCILIATION_INTERVAL_SECONDS = max(
 )
 LATE_RECONCILIATION_RETENTION_SECONDS = max(
     3600,
-    int(os.getenv("DREAMINA_LATE_RECONCILIATION_RETENTION_SECONDS", "604800")),
+    int(os.getenv("DREAMINA_LATE_RECONCILIATION_RETENTION_SECONDS", "86400")),
 )
 LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS = max(
     10,

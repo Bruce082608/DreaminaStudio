@@ -100,5 +100,18 @@ export default function useOutputFolders(token, userId) {
     return result;
   }, [token, changed]);
 
-  return { folders, loaded, error, selected, selectedKey, select, create, rename, remove, move, refresh, revision };
+  return useMemo(() => ({
+    folders,
+    loaded,
+    error,
+    selected,
+    selectedKey,
+    select,
+    create,
+    rename,
+    remove,
+    move,
+    refresh,
+    revision,
+  }), [folders, loaded, error, selected, selectedKey, select, create, rename, remove, move, refresh, revision]);
 }

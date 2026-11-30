@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import 'fake-indexeddb/auto';
-import { defaultDraft, normalizeDraft, persistTextFallback, readDraft, saveDraft } from './draftStorage';
+import { clearUserDrafts, defaultDraft, normalizeDraft, persistTextFallback, readDraft, saveDraft } from './draftStorage';
 const storage = new Map<string,string>();
-Object.defineProperty(globalThis,'localStorage',{value:{getItem:(key:string)=>storage.get(key) || null,setItem:(key:string,value:string)=>storage.set(key,value)},configurable:true});
+Object.defineProperty(globalThis, 'localStorage', {
+  value: {
+    get length() { return storage.size; },
+    key: (index: number) => Array.from(storage.keys())[index] ?? null,
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  },
+  configurable: true,
+});
 
 test('draft stores parameters and local media per user with owned URLs removed', async () => {
   const draft=defaultDraft();
@@ -43,4 +52,27 @@ test('older asynchronous saves cannot overwrite a newer binary draft',async()=>{
   await saveDraft('ordered',{...defaultDraft(),idea:'newest'},100);
   await saveDraft('ordered',{...defaultDraft(),idea:'stale'},90);
   assert.equal((await readDraft('ordered'))?.draft.idea,'newest');
+});
+
+test('clearUserDrafts removes saved drafts while preserving theme and other keys', async () => {
+  storage.set('dreamina_studio_theme', 'dark');
+  const draft = defaultDraft();
+  draft.idea = '待清理草稿';
+  draft.references = [{
+    id: 'ref-clear',
+    name: 'pic.png',
+    roleName: '',
+    mediaKind: 'image',
+    file: new File(['bytes'], 'pic.png', { type: 'image/png' }),
+    url: '',
+    uploadId: '',
+    uploadKey: 'k-clear',
+  }];
+  await saveDraft('clear-user', draft, 500);
+  assert.equal((await readDraft('clear-user'))?.draft.idea, '待清理草稿');
+
+  await clearUserDrafts();
+
+  assert.equal(await readDraft('clear-user'), null);
+  assert.equal(storage.get('dreamina_studio_theme'), 'dark');
 });

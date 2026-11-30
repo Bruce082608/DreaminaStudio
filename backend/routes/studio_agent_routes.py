@@ -28,7 +28,7 @@ try:
     from ..app_config import get_state_store
     from ..runtime_state import uploaded_references
     from ..studio_director_identity import DirectorIdentity, public_messages
-    from ..deps import get_current_user, require_admin
+    from ..deps import get_current_user, require_super_admin
     from ..schemas import (
         DirectorModelChoice,
         StudioAgentInstructionsPublic,
@@ -59,7 +59,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from app_config import get_state_store
     from runtime_state import uploaded_references
     from studio_director_identity import DirectorIdentity, public_messages
-    from deps import get_current_user, require_admin
+    from deps import get_current_user, require_super_admin
     from schemas import (
         DirectorModelChoice,
         StudioAgentInstructionsPublic,
@@ -586,20 +586,20 @@ def dismiss_action(action_id: str, current_user: UserRecord = Depends(get_curren
 # ------------------------------------------------------------------
 
 @admin_router.get("/config", response_model=StudioAgentSettingsPublic)
-def get_studio_agent_config(_: UserRecord = Depends(require_admin)):
+def get_studio_agent_config(_: UserRecord = Depends(require_super_admin)):
     return studio_agent_settings_public()
 
 
 @admin_router.put("/config", response_model=StudioAgentSettingsPublic)
 async def put_studio_agent_config(
     payload: StudioAgentSettingsUpdate,
-    _: UserRecord = Depends(require_admin),
+    _: UserRecord = Depends(require_super_admin),
 ):
     return await update_studio_agent_settings(payload)
 
 
 @admin_router.post("/config/test")
-async def test_studio_agent_config(_: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+async def test_studio_agent_config(_: UserRecord = Depends(require_super_admin)) -> Dict[str, Any]:
     config = effective_studio_agent_config()
     if not config.api_key:
         raise HTTPException(status_code=400, detail="还没有配置 DeepSeek API Key")
@@ -608,12 +608,12 @@ async def test_studio_agent_config(_: UserRecord = Depends(require_admin)) -> Di
 
 
 @admin_router.get("/gateway")
-def get_gateway_settings(_: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+def get_gateway_settings(_: UserRecord = Depends(require_super_admin)) -> Dict[str, Any]:
     return studio_gateway.load_settings().public()
 
 
 @admin_router.put("/gateway")
-async def put_gateway_settings(request: Request, _: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+async def put_gateway_settings(request: Request, _: UserRecord = Depends(require_super_admin)) -> Dict[str, Any]:
     try:
         payload = studio_gateway.GatewayUpdate.model_validate(await request.json())
     except (ValidationError, ValueError) as exc:
@@ -622,7 +622,7 @@ async def put_gateway_settings(request: Request, _: UserRecord = Depends(require
 
 
 @admin_router.post("/gateway/test")
-async def test_gateway_settings(request: Request, _: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+async def test_gateway_settings(request: Request, _: UserRecord = Depends(require_super_admin)) -> Dict[str, Any]:
     settings = studio_gateway.load_settings()
     if await request.body():
         try:
@@ -635,7 +635,7 @@ async def test_gateway_settings(request: Request, _: UserRecord = Depends(requir
 
 
 @admin_router.post("/gateway/models")
-async def list_gateway_models(request: Request, _: UserRecord = Depends(require_admin)) -> Dict[str, Any]:
+async def list_gateway_models(request: Request, _: UserRecord = Depends(require_super_admin)) -> Dict[str, Any]:
     try:
         credentials = studio_gateway.GatewayKey.model_validate(await request.json())
     except (ValidationError, ValueError) as exc:
@@ -648,14 +648,14 @@ async def list_gateway_models(request: Request, _: UserRecord = Depends(require_
 # ------------------------------------------------------------------
 
 @admin_router.get("/instructions", response_model=StudioAgentInstructionsPublic)
-def get_studio_agent_instructions(_: UserRecord = Depends(require_admin)):
+def get_studio_agent_instructions(_: UserRecord = Depends(require_super_admin)):
     return studio_agent_instructions_public(studio_agent.DEFAULT_INSTRUCTIONS)
 
 
 @admin_router.put("/instructions", response_model=StudioAgentInstructionsPublic)
 def put_studio_agent_instructions(
     payload: StudioAgentInstructionsUpdate,
-    admin: UserRecord = Depends(require_admin),
+    admin: UserRecord = Depends(require_super_admin),
 ):
     default = studio_agent.DEFAULT_INSTRUCTIONS
     if payload.instructions == default:
@@ -668,7 +668,7 @@ def put_studio_agent_instructions(
 
 
 @admin_router.delete("/instructions", response_model=StudioAgentInstructionsPublic)
-def reset_studio_agent_instructions(admin: UserRecord = Depends(require_admin)):
+def reset_studio_agent_instructions(admin: UserRecord = Depends(require_super_admin)):
     clear_custom_studio_agent_instructions()
     logger.info("Admin %s restored the built-in studio agent instructions", admin.id)
     return studio_agent_instructions_public(studio_agent.DEFAULT_INSTRUCTIONS)

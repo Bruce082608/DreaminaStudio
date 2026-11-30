@@ -139,8 +139,8 @@ class AgentRunDeletionTest(unittest.TestCase):
             delete_agent_run_record("run-foreign", current_user=self.user)
         self.assertEqual(caught.exception.status_code, 403)
 
-    def test_admin_can_delete_foreign_run(self):
-        run = self.make_run("run-admin-target", user_id="someone-else")
+    def test_ordinary_admin_cannot_delete_foreign_run(self):
+        self.make_run("run-ordinary-admin-target", user_id="someone-else")
         admin = main.UserRecord(
             id="admin-user",
             name="管理员",
@@ -150,8 +150,23 @@ class AgentRunDeletionTest(unittest.TestCase):
             creditBalance=0,
             createdAt=time.time(),
         )
+        with self.assertRaises(HTTPException) as caught:
+            delete_agent_run_record("run-ordinary-admin-target", current_user=admin)
+        self.assertEqual(caught.exception.status_code, 403)
 
-        result = delete_agent_run_record(run.id, current_user=admin)
+    def test_admin_can_delete_foreign_run(self):
+        run = self.make_run("run-admin-target", user_id="someone-else")
+        super_admin = main.UserRecord(
+            id="super-admin-user",
+            name="超级管理员",
+            email="super-admin@example.com",
+            passwordHash="not-used",
+            role="super_admin",
+            creditBalance=0,
+            createdAt=time.time(),
+        )
+
+        result = delete_agent_run_record(run.id, current_user=super_admin)
 
         self.assertIsNone(result)
         with self.assertRaises(Exception):

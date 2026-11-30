@@ -2390,6 +2390,32 @@ body.is-resizing-prompt * {
   max-width: 100%;
 }
 
+.workspace-shell .run-stop-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: start;
+  align-self: flex-start;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0.3rem 0.68rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface-soft);
+  color: var(--studio-ink);
+  font-size: var(--studio-text-xs);
+  font-weight: 600;
+}
+
+.workspace-shell .run-stop-retry:hover:not(:disabled) {
+  border-color: var(--studio-line-hover);
+  color: var(--studio-danger);
+}
+
+.workspace-shell .run-stop-retry:disabled {
+  opacity: 0.65;
+}
+
 .workspace-shell .single-result-action {
   display: inline-flex;
   align-items: center;

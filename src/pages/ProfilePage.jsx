@@ -24,6 +24,7 @@ import DownloadLocationCard from '../components/profile/DownloadLocationCard';
 import MotionSettingCard from '../components/profile/MotionSettingCard';
 import NotificationSettingsCard from '../components/profile/NotificationSettingsCard';
 import PasswordCard from '../components/profile/PasswordCard';
+import TwoFactorCard from '../components/profile/TwoFactorCard';
 import { ProfileSection, SaveFooter, SettingRow, StatusLine } from '../components/profile/ProfileParts';
 import ProfileUsageCard from '../components/profile/ProfileUsageCard';
 import { formatJoinDate } from '../components/profile/profileFormat';
@@ -50,6 +51,7 @@ const SECTIONS = [
   { id: 'profile-motion', label: '界面动效', icon: Sparkles },
   { id: 'profile-notifications', label: '通知设置', icon: Bell },
   { id: 'profile-password', label: '登录密码', icon: KeyRound },
+  { id: 'profile-2fa', label: '两步验证', icon: Shield },
   { id: 'profile-devices', label: '登录设备', icon: MonitorSmartphone },
 ];
 
@@ -377,6 +379,7 @@ export default function ProfilePage({
           )}
 
           <PasswordCard id="profile-password" onUpdate={updateProfile} />
+          <TwoFactorCard auth={auth} id="profile-2fa" onAuthUpdated={onAuthUpdated} />
           <DevicesCard error={loginsError} id="profile-devices" logins={logins} onRevoke={revokeOtherSessions} />
         </div>
       </main>

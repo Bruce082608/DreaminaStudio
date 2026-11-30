@@ -8,21 +8,21 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 try:
-    from . import account_service, agent_service, video_service
+    from . import account_service, agent_service, studio_actions, video_service
     from .app_config import get_state_store
     from .dreamina_capabilities import VIDEO_TASK_TYPES
     from .generation_errors import failure_allows_auto_retry
-    from .performance import run_blocking
+    from .performance import finish_before_cancel, run_blocking
     from .schemas import AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from .state_store import PLAN_RUN_KEY, RecordNotFoundError
 except ImportError:  # pragma: no cover
     import account_service
     import agent_service
-    import video_service
+    import studio_actions, video_service
     from app_config import get_state_store
     from dreamina_capabilities import VIDEO_TASK_TYPES
     from generation_errors import failure_allows_auto_retry
-    from performance import run_blocking
+    from performance import finish_before_cancel, run_blocking
     from schemas import AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from state_store import PLAN_RUN_KEY, RecordNotFoundError
 
@@ -50,9 +50,14 @@ def _confirmed_failure(run: AgentRun) -> bool:
     )
 
 
-def get_run(run_id: str, user: UserRecord) -> AgentRun:
+def get_run(run_id: str, user: UserRecord, *, follow: bool = True) -> AgentRun:
     run = video_service.get_run(run_id, user)
-    if run.userId != user.id or not _supports_retry(run):
+    if run.userId != user.id:
+        return run
+    if key := PLAN_RUN_KEY.fullmatch(run.idempotencyKey or ""):
+        retry = studio_actions.plan_run_auto_retry(run, get_state_store().get_studio_action(key[1]))
+        return run.model_copy(update={"autoRetry": retry})
+    if not follow or not _supports_retry(run):
         return run
     if not run.autoRetryRootId and run.status in {"queued", "generating"}:
         return run
@@ -70,10 +75,24 @@ def get_run(run_id: str, user: UserRecord) -> AgentRun:
         run.autoRetry = AgentRunAutoRetry(
             canStart=can_start,
             enabled=bool(state and state["enabled"] and run.status not in {"completed", "cancelled"}),
+            stopped=bool(state and not state["enabled"] and not state["error"] and run.status in {"queued", "generating"}),
             attempts=state["attempts"] if state else 0,
             error=state["error"] if state else None,
         )
     return run
+
+
+async def update_retry(run_id: str, user: UserRecord, enabled: bool) -> AgentRun:
+    run = await run_blocking("retry_run_load", video_service.get_run, run_id, user)
+    if run.userId != user.id:
+        raise HTTPException(status_code=403, detail="只能管理自己的自动重试")
+    key = PLAN_RUN_KEY.fullmatch(run.idempotencyKey or "")
+    if not key:
+        return await run_blocking("retry_run_update", set_enabled, run_id, user, enabled)
+    if enabled:
+        raise HTTPException(status_code=409, detail="请在 AI 导演方案中管理自动跟进")
+    await finish_before_cancel(studio_actions.stop_plan_shot_retry(key[1], int(key[2]), user))
+    return await run_blocking("retry_run_load", get_run, run_id, user)
 
 
 def set_enabled(run_id: str, user: UserRecord, enabled: bool) -> AgentRun:

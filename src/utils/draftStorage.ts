@@ -141,3 +141,41 @@ export async function readDraft(userId: string): Promise<SavedDraft | null> {
   }
   return null;
 }
+
+export async function clearUserDrafts(): Promise<void> {
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+      const keysToRemove: string[] = [];
+      if (typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
+        for (let index = 0; index < localStorage.length; index += 1) {
+          const key = localStorage.key(index);
+          if (key && key.startsWith('dreamina-draft-')) {
+            keysToRemove.push(key);
+          }
+        }
+      }
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith('dreamina-draft-') && !keysToRemove.includes(key)) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch { /* Ignore storage quota or sandbox restrictions. */ }
+  try {
+    const db = await openDatabase();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction([STORE, FILES], 'readwrite');
+        tx.objectStore(STORE).clear();
+        tx.objectStore(FILES).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  } catch { /* IndexedDB may be unavailable in private windows or tests. */ }
+}

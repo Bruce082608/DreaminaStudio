@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -365,7 +365,7 @@ function PanelResizeHandle({ width, apply, commit, panelRef }) {
   );
 }
 
-export default function AssetLibraryPanel({
+const AssetLibraryPanel = memo(function AssetLibraryPanel({
   auth,
   open,
   revision,
@@ -1007,4 +1007,6 @@ export default function AssetLibraryPanel({
       ) : null}
     </aside>
   );
-}
+});
+
+export default AssetLibraryPanel;

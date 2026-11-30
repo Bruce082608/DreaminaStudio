@@ -26,7 +26,7 @@ def make_legacy_token(email: str) -> str:
         json.dumps(payload, separators=(",", ":")).encode("utf-8")
     )
     signature = hmac.new(
-        app_config.AUTH_SECRET.encode("utf-8"),
+        auth.auth_token_signing_key(),
         encoded_payload.encode("ascii"),
         hashlib.sha256,
     ).digest()

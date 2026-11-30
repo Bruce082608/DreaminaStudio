@@ -2,5 +2,6 @@
   "serverUrl": "https://your-site.example/api",
   "workerToken": "same value as DREAMINA_COMFY_WORKER_TOKEN on the server",
   "comfyUrl": "http://127.0.0.1:8188",
+  "comfyDir": "C:\\ComfyUI",
   "workerId": "home-pc"
 }

@@ -8,11 +8,11 @@ through their owning modules at call time.
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
 try:
     from .. import app_config, recharge_codes
-    from ..auth import assert_recharge_enabled
+    from ..auth import assert_recharge_enabled, assert_redeem_allowed, record_redeem_failure
     from ..billing import BillingOverview, GenerationPricing, RechargePayload
     from ..billing_service import (
         build_billing_overview,
@@ -28,7 +28,7 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     import recharge_codes
-    from auth import assert_recharge_enabled
+    from auth import assert_recharge_enabled, assert_redeem_allowed, record_redeem_failure
     from billing import BillingOverview, GenerationPricing, RechargePayload
     from billing_service import (
         build_billing_overview,
@@ -104,6 +104,7 @@ def get_public_generation_pricing():
 def get_billing_overview(current_user: UserRecord = Depends(get_current_user)):
     return build_billing_overview(current_user)
 
+
 @router.post("/billing/recharge", response_model=RechargeSubmission)
 def create_recharge(payload: RechargePayload, current_user: UserRecord = Depends(get_current_user)):
     if app_config.ENABLE_REDEEM_RECHARGE:
@@ -132,9 +133,16 @@ def get_my_recharge_requests(current_user: UserRecord = Depends(get_current_user
 @router.post("/billing/redeem", response_model=recharge_codes.RechargeCodeResult)
 def redeem_credits(
     payload: recharge_codes.RechargeCodeInput,
+    request: Request,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    return recharge_codes.redeem_recharge_code(payload, current_user)
+    assert_redeem_allowed(request, current_user.id)
+    try:
+        return recharge_codes.redeem_recharge_code(payload, current_user)
+    except HTTPException as exc:
+        if exc.status_code in {400, 404, 409}:
+            record_redeem_failure(request, current_user.id)
+        raise
 
 
 @router.post("/billing/first-trial/checkout", response_model=recharge_codes.FirstTrialCheckout)

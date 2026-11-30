@@ -1111,12 +1111,19 @@ def record_request_estimates(new_messages: Sequence[ModelMessage], model: Model)
         }
 
 
-def history_budget(model_choice: DirectorModelChoice = "normal") -> int:
+def history_window(model_choice: DirectorModelChoice) -> int:
+    if model_choice == "uncensored":
+        return studio_gateway.load_settings().context_window
+    return studio_context.CONTEXT_WINDOW_TOKENS
+
+
+def history_budget(model_choice: DirectorModelChoice = "normal", *, window_tokens: Optional[int] = None) -> int:
     """Tokens the kept history may use: the window minus the reply,
     the instructions and tools, and room for the images a request attaches."""
     image_reserve = MAX_IMAGES_PER_REQUEST * studio_context.IMAGE_RESERVE_TOKENS if app_config.STUDIO_AGENT_IMAGE_INPUT else 0
     if model_choice == "uncensored":
-        return studio_context.GATEWAY_WINDOW_TOKENS - studio_context.GATEWAY_OUTPUT_TOKENS - studio_context.REQUEST_RESERVE_TOKENS - image_reserve
+        window = window_tokens if window_tokens is not None else history_window(model_choice)
+        return window - studio_context.GATEWAY_OUTPUT_TOKENS - studio_context.REQUEST_RESERVE_TOKENS - image_reserve
     return MAX_CONTEXT_TOKENS - image_reserve
 
 
@@ -1131,7 +1138,9 @@ class HistoryPlan:
     calibration: ContextCalibration
 
 
-def plan_history(messages: List[ModelMessage], model_choice: DirectorModelChoice = "normal") -> HistoryPlan:
+def plan_history(
+    messages: List[ModelMessage], model_choice: DirectorModelChoice = "normal", *, budget_tokens: Optional[int] = None,
+) -> HistoryPlan:
     """The history to send: older turns slimmed down, the oldest dropped past the budget.
 
     - Thinking from turns before the newest user message becomes a short stub.
@@ -1141,7 +1150,7 @@ def plan_history(messages: List[ModelMessage], model_choice: DirectorModelChoice
       the first user message (the original brief) and a note saying so.
     """
     calibration = context_calibration(messages, model_choice)
-    budget = history_budget(model_choice)
+    budget = budget_tokens if budget_tokens is not None else history_budget(model_choice)
 
     def plan(kept: List[ModelMessage], local_tokens: int, omitted: int = 0) -> HistoryPlan:
         used = min(math.ceil(local_tokens * calibration.scale), budget)
@@ -1185,18 +1194,18 @@ def compact_history(messages: List[ModelMessage], model_choice: DirectorModelCho
 
 
 def context_usage(messages_json: str, model_choice: DirectorModelChoice = "normal") -> Dict[str, Any]:
-    return _cached_context_usage(messages_json, history_budget(model_choice), model_choice)
+    window = history_window(model_choice)
+    return _cached_context_usage(messages_json, history_budget(model_choice, window_tokens=window), window)
 
 
 @lru_cache(maxsize=8)
-def _cached_context_usage(messages_json: str, budget_tokens: int, model_choice: DirectorModelChoice) -> Dict[str, Any]:
+def _cached_context_usage(messages_json: str, budget_tokens: int, window: int) -> Dict[str, Any]:
     """Calibrated size of the history the next user turn sends, without exposing text.
 
     100% of maxTokens is where older turns start being dropped.
     """
     messages = list(ModelMessagesTypeAdapter.validate_json(messages_json))
-    plan = plan_history(messages + [ModelRequest(parts=[UserPromptPart(content="")])], model_choice)
-    window = studio_context.GATEWAY_WINDOW_TOKENS if model_choice == "uncensored" else studio_context.CONTEXT_WINDOW_TOKENS
+    plan = plan_history(messages + [ModelRequest(parts=[UserPromptPart(content="")])], budget_tokens=budget_tokens)
     return {
         "usedTokens": plan.used_tokens,
         "maxTokens": plan.budget_tokens,
@@ -1231,12 +1240,14 @@ class DirectorModel(WrapperModel):
     def __init__(
         self, wrapped: Model, user_id: str, *, images: bool = True, model_choice: DirectorModelChoice = "normal",
         gateway_protocol: studio_gateway.GatewayProtocol = "responses",
+        window_tokens: Optional[int] = None,
     ):
         super().__init__(wrapped)
         self.user_id = user_id
         self.images = images
         self.model_choice = model_choice
         self.gateway_protocol = gateway_protocol
+        self.window_tokens = window_tokens
         # One entry per request, in order; record_request_estimates pairs them
         # with the responses once the reply is saved.
         self.request_estimates: List[int] = []
@@ -1250,7 +1261,9 @@ class DirectorModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
     ) -> tuple[List[ModelMessage], ModelRequestParameters]:
         last_step = steps_in_current_reply(messages) >= MAX_STEPS_PER_REPLY - 1
-        prepared = compact_history(messages, self.model_choice)
+        prepared = plan_history(messages, budget_tokens=history_budget(
+            self.model_choice, window_tokens=self.window_tokens,
+        )).messages
         if self.images:
             prepared = attach_reference_images(prepared, self.user_id)
         if last_step:
@@ -1323,6 +1336,7 @@ async def select_model(user: UserRecord, model_choice: DirectorModelChoice) -> A
             images=app_config.STUDIO_AGENT_IMAGE_INPUT,
             model_choice=model_choice,
             gateway_protocol=settings.protocol,
+            window_tokens=settings.context_window,
         )
 
 

@@ -48,18 +48,22 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         for active_patch in self.patches:
             active_patch.start()
 
-        main.login_failure_limiter._entries.clear()
+        main.reset_login_limiters()
         main.registration_limiter._entries.clear()
+        main.redeem_failure_limiter.clear_all()
+        main.redeem_attempt_limiter.clear_all()
         main.uploaded_references.clear()
         self.client = TestClient(main.app)
 
     def tearDown(self):
-        main.login_failure_limiter._entries.clear()
+        main.reset_login_limiters()
         main.login_failure_limiter.window_seconds = self.original_limiter_window
         main.login_failure_limiter.max_attempts = self.original_limiter_attempts
         main.registration_limiter._entries.clear()
         main.registration_limiter.window_seconds = self.original_registration_window
         main.registration_limiter.max_attempts = self.original_registration_attempts
+        main.redeem_failure_limiter.clear_all()
+        main.redeem_attempt_limiter.clear_all()
         main.uploaded_references.clear()
         self.client.close()
         for active_patch in reversed(self.patches):
@@ -1275,11 +1279,12 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
         self.assertEqual(tampered_path.status_code, 403, tampered_path.text)
 
+        from backend import auth
         expired_at = int(time.time()) - 1
         expired_signature = main.sign_download_path(
             "nested/final.mp4",
             expired_at,
-            main.AUTH_SECRET,
+            auth.output_url_signing_key(),
         )
         expired = self.client.get(
             "/outputs/nested/final.mp4",

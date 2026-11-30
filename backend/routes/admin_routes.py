@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 
 try:
-    from .. import agent_service, runtime_state
+    from .. import agent_service, runtime_state, video_service
     from ..agent_service import (
         agent_run_with_queue_info,
         agent_settings_to_public,
@@ -92,7 +92,7 @@ try:
     from ..state_store import IdempotencyConflictError, RecordNotFoundError
     from ..runtime_state import agent_runs, agent_submission_lock, shots_db
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, runtime_state
+    import agent_service, runtime_state, video_service
     from agent_service import (
         agent_run_with_queue_info,
         agent_settings_to_public,
@@ -394,7 +394,7 @@ def get_admin_agent_runs(
     status: Optional[str] = None,
     user_id: Optional[str] = None,
     limit: int = 500,
-    _: UserRecord = Depends(require_admin),
+    _: UserRecord = Depends(require_super_admin),
 ):
     allowed_statuses = {
         "queued",
@@ -412,12 +412,15 @@ def get_admin_agent_runs(
         limit=bounded_limit,
         order_by_created=True,
     )
-    results: List[AgentRun] = []
-    for payload in persisted_runs:
-        run = agent_runs.get(payload["id"]) or load_agent_run_from_store(payload["id"])
-        if run:
-            results.append(agent_run_with_queue_info(run))
-    return results
+    return video_service.hydrate_runs(persisted_runs)
+
+
+@router.post("/admin/agent/runs/{run_id}/stop-reconciliation", response_model=AgentRun)
+def stop_agent_run_reconciliation(
+    run_id: str,
+    _: UserRecord = Depends(require_super_admin),
+):
+    return agent_service.stop_reconciling_run(run_id)
 
 
 @router.get("/admin/submission-control", response_model=SubmissionControlAdminResult)
@@ -523,38 +526,14 @@ async def update_submission_control(
 @router.get("/admin/stats")
 def get_admin_stats(_: UserRecord = Depends(require_admin)):
     scheduler_status = agent_service.generation_scheduler.snapshot()
-    users = list(load_users().values())
-    transactions = load_credit_transactions()
-    active_users = [user for user in users if user.status == "active"]
-    week_ago = time.time() - 86400 * 7
-    recent_logins = sum((user.lastLoginAt or 0) > week_ago for user in users)
-    recent_active_users = sum((user.latest_activity_at or 0) > week_ago for user in users)
-    active_agent_runs = [
-        run for run in agent_runs.values()
-        if run.status in {"queued", "generating", "reconciling"}
-    ]
-    failed_agent_runs = [run for run in agent_runs.values() if run.status == "failed"]
+    summary = get_state_store().get_admin_stats_summary(week_ago=time.time() - 86400 * 7)
 
     return {
-        "totalUsers": len(users),
-        "activeUsers": len(active_users),
-        "recentLogins": recent_logins,
-        "recentActiveUsers": recent_active_users,
-        "adminUsers": len([user for user in users if is_admin_role(user.role)]),
-        "generatedShots": len(shots_db),
+        **summary,
         "queueSize": scheduler_status["pending"],
         "generationQueueSize": scheduler_status["pending"],
         "queueActive": scheduler_status["active"],
         "queueConcurrency": scheduler_status["totalConcurrency"],
-        "agentRuns": len(agent_runs),
-        "activeAgentRuns": len(active_agent_runs),
-        "failedAgentRuns": len(failed_agent_runs),
-        "userCreditBalance": sum(user.creditBalance for user in users),
-        "rechargeRevenueCny": round(sum(
-            transaction.priceCny or 0
-            for transaction in transactions
-            if transaction.type == "recharge"
-        ), 2),
     }
 
 
@@ -622,14 +601,16 @@ def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(re
     return agent_settings_to_public(settings)
 
 @router.get("/admin/agent/status")
-def get_agent_status(_: UserRecord = Depends(require_admin)):
+def get_agent_status(current_user: UserRecord = Depends(require_admin)):
     settings = load_agent_settings()
     scheduler_status = agent_service.generation_scheduler.snapshot()
-    active_runs = [
-        sync_run_from_shots(run.model_copy(deep=True), persist=False)
-        for run in list(agent_runs.values())
-    ]
-    active_runs = sorted(active_runs, key=lambda item: item.updatedAt, reverse=True)
+    store = get_state_store()
+    run_counts = store.get_run_status_counts()
+    recent_runs = (
+        video_service.hydrate_runs(store.list_agent_runs(limit=8))
+        if is_super_admin_role(current_user.role)
+        else []
+    )
     return {
         "config": agent_settings_to_public(settings),
         "queueSize": scheduler_status["pending"],
@@ -641,12 +622,9 @@ def get_agent_status(_: UserRecord = Depends(require_admin)):
             account for account in scheduler_status["accounts"]
             if account["active"] > 0 and account.get("available", True)
         ]),
-        "runningRuns": len([
-            run for run in active_runs
-            if run.status in {"queued", "generating", "reconciling"}
-        ]),
-        "failedRuns": len([run for run in active_runs if run.status == "failed"]),
-        "recentRuns": active_runs[:8],
+        "runningRuns": run_counts["active"],
+        "failedRuns": run_counts["failed"],
+        "recentRuns": recent_runs,
     }
 
 @router.get("/admin/jimeng/account")
@@ -874,17 +852,17 @@ class ArkSettingsUpdate(_BaseModel):
 
 
 @router.get("/admin/providers/status")
-def get_provider_status(_: UserRecord = Depends(require_admin)):
+def get_provider_status(_: UserRecord = Depends(require_super_admin)):
     return _provider_status_summary()
 
 
 @router.get("/admin/ark/config")
-def get_ark_config(_: UserRecord = Depends(require_admin)):
+def get_ark_config(_: UserRecord = Depends(require_super_admin)):
     return _ark_provider.ark_lane_status()
 
 
 @router.put("/admin/ark/config")
-def update_ark_config(payload: ArkSettingsUpdate, _: UserRecord = Depends(require_admin)):
+def update_ark_config(payload: ArkSettingsUpdate, _: UserRecord = Depends(require_super_admin)):
     try:
         _ark_provider.save_ark_settings(
             (payload.arkApiKey or "").strip() or None,
@@ -896,7 +874,7 @@ def update_ark_config(payload: ArkSettingsUpdate, _: UserRecord = Depends(requir
 
 
 @router.post("/admin/ark/config/test")
-async def test_ark_config(_: UserRecord = Depends(require_admin)):
+async def test_ark_config(_: UserRecord = Depends(require_super_admin)):
     return await _ark_provider.check_ark_connection()
 
 
@@ -909,12 +887,12 @@ class MinimaxSettingsUpdate(_BaseModel):
 
 
 @router.get("/admin/minimax/config")
-def get_minimax_config(_: UserRecord = Depends(require_admin)):
+def get_minimax_config(_: UserRecord = Depends(require_super_admin)):
     return _minimax_provider.minimax_lane_status()
 
 
 @router.put("/admin/minimax/config")
-def update_minimax_config(payload: MinimaxSettingsUpdate, _: UserRecord = Depends(require_admin)):
+def update_minimax_config(payload: MinimaxSettingsUpdate, _: UserRecord = Depends(require_super_admin)):
     try:
         _minimax_provider.save_minimax_settings(
             (payload.minimaxApiKey or "").strip() or None,
@@ -926,5 +904,5 @@ def update_minimax_config(payload: MinimaxSettingsUpdate, _: UserRecord = Depend
 
 
 @router.post("/admin/minimax/config/test")
-async def test_minimax_config(_: UserRecord = Depends(require_admin)):
+async def test_minimax_config(_: UserRecord = Depends(require_super_admin)):
     return await _minimax_provider.check_minimax_connection()

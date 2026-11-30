@@ -46,6 +46,8 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
   const [verificationChallengeId, setVerificationChallengeId] = useState('');
   const [verificationEmail, setVerificationEmail] = useState('');
@@ -82,6 +84,8 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
   function handleEmailChange(event) {
     const nextEmail = event.target.value;
     setEmail(nextEmail);
+    setMfaRequired(false);
+    setTotpCode('');
     if (verificationEmail && nextEmail.trim().toLowerCase() !== verificationEmail) {
       setVerificationCode('');
       setVerificationChallengeId('');
@@ -173,13 +177,20 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
           challengeId: verificationChallengeId,
           verificationCode,
         }
-        : { email: normalizedEmail, password };
+        : {
+          email: normalizedEmail,
+          password,
+          ...(mfaRequired || totpCode.trim() ? { totpCode: totpCode.trim() } : {}),
+        };
       const result = await apiRequest(isRegister ? '/auth/register' : '/auth/login', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       onAuthSuccess(result, isRegister);
     } catch (requestError) {
+      if (!isRegister && requestError?.mfaRequired === 'totp') {
+        setMfaRequired(true);
+      }
       setError(requestError.message);
     } finally {
       setIsSubmitting(false);
@@ -358,6 +369,25 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
                   autoComplete="new-password"
                   minLength={8}
                   maxLength={128}
+                  required
+                />
+              </div>
+            </label>
+          ) : null}
+
+          {!isRegister && mfaRequired ? (
+            <label className="auth-field">
+              <span>两步验证码 / 备用恢复码</span>
+              <div>
+                <ShieldCheck size={17} />
+                <input
+                  type="text"
+                  inputMode="text"
+                  autoComplete="one-time-code"
+                  value={totpCode}
+                  onChange={(event) => setTotpCode(event.target.value)}
+                  placeholder="输入验证器 6 位动态码或 8 位恢复码"
+                  maxLength={32}
                   required
                 />
               </div>

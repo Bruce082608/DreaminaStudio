@@ -427,9 +427,13 @@ function PlanCard({
   const referencePhase = view.phase === 'references';
   const videoPhase = view.phase === 'video';
   const videoShots = referencePhase ? view.videoShots || [] : shots;
-  const reviewRetries = reviewChoice ?? view.reviewRetries ?? 1;
-  const reviewBudget = videoShots.filter((shot) => shot.mediaType === 'video' && shot.needsSubmission !== false)
-    .reduce((total, shot) => total + shot.credits * reviewRetries, 0);
+  const reviewDisabled = Boolean(view.reviewDisabled);
+  const reviewRetries = reviewDisabled ? 0 : (reviewChoice ?? view.reviewRetries ?? 1);
+  const reviewBudget = reviewDisabled
+    ? 0
+    : videoShots
+        .filter((shot) => shot.mediaType === 'video' && shot.needsSubmission !== false)
+        .reduce((total, shot) => total + shot.credits * reviewRetries, 0);
   const item = referencePhase ? '张参考图' : '个镜头';
   const submitted = shots.filter((shot) => shot.run).length;
   const remainingCredits = typeof view.remainingCredits === 'number'
@@ -501,17 +505,23 @@ function PlanCard({
         </section>
       ) : null}
       {decidable && !referencePhase && videoShots.some((shot) => shot.mediaType === 'video') ? (
-        <div className="agent-review-settings">
-          <label>抽帧审阅未通过时的自动重拍
-            <select aria-label="画面审阅自动重拍次数" value={reviewRetries} disabled={busy || !view.autoFollow}
-              onChange={(event) => setReviewChoice(Number(event.target.value))}>
-              <option value={0}>只审阅</option>
-              <option value={1}>每镜最多 1 次</option>
-              <option value={2}>每镜最多 2 次</option>
-            </select>
-          </label>
-          <small>{view.autoFollow && reviewBudget ? '审阅重拍最多另需 ' + reviewBudget + ' 积分，按实际重拍扣费' : '只检查明确可见的问题，无额外生成费用'}</small>
-        </div>
+        reviewDisabled ? (
+          <div className="agent-review-settings">
+            <small>无审查模式下不启用自动画面审阅。</small>
+          </div>
+        ) : (
+          <div className="agent-review-settings">
+            <label>抽帧审阅未通过时的自动重拍
+              <select aria-label="画面审阅自动重拍次数" value={reviewRetries} disabled={busy || !view.autoFollow}
+                onChange={(event) => setReviewChoice(Number(event.target.value))}>
+                <option value={0}>只审阅</option>
+                <option value={1}>每镜最多 1 次</option>
+                <option value={2}>每镜最多 2 次</option>
+              </select>
+            </label>
+            <small>{view.autoFollow && reviewBudget ? '审阅重拍最多另需 ' + reviewBudget + ' 积分，按实际重拍扣费' : '只检查明确可见的问题，无额外生成费用'}</small>
+          </div>
+        )
       ) : null}
       {view.status === 'partial' && view.pauseReason ? (
         <p className="agent-action-note warn"><CirclePause size={13} />已暂停：{formatUserError(view.pauseReason)}</p>
@@ -544,7 +554,7 @@ function PlanCard({
             disabled={busy || shortOfCredits}
             title={shortOfCredits ? '积分不足，请先充值' : ''}
             onClick={() => onApprove({ phase: view.phase, expectedCredits: remainingCredits,
-              ...(referencePhase ? {} : { reviewRetries: view.autoFollow ? reviewRetries : 0 }) })}
+              ...(referencePhase ? {} : { reviewRetries: !reviewDisabled && view.autoFollow ? reviewRetries : 0 }) })}
           >
             {busy ? <Loader2 className="spin" size={13} /> : <Sparkles size={13} />}
             {view.status === 'partial' ? continueLabel : `${approveLabel}（${remainingCredits} 积分）`}

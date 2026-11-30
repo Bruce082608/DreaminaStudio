@@ -107,7 +107,7 @@ class CoverImageTest(unittest.TestCase):
         expired_at = int(time.time()) - 1
         expired = self.client.get("/thumbs/run-1/scene-1/final.mp4", params={
             "expires": expired_at,
-            "signature": main.sign_download_path("thumbs/run-1/scene-1/final.mp4", expired_at, main.AUTH_SECRET),
+            "signature": main.sign_download_path("thumbs/run-1/scene-1/final.mp4", expired_at, auth.thumb_url_signing_key()),
         })
 
         self.assertEqual(original.status_code, 403)

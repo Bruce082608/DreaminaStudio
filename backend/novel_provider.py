@@ -547,6 +547,11 @@ def raise_for_error(
             code, message, account_id=account_id, task_ref=task_ref, result=envelope.payload,
             finished=code == "GENERATION_TOOL_FAILED",
         )
+    if code == "TARGET_NOT_FOUND":
+        raise ExternalProviderError(
+            "即梦画布节点不存在或已被清理", reason=detail, code=code,
+            submit_id=task_ref, result=envelope.payload,
+        )
     if submitted and task_ref:
         raise ExternalTaskPending(task_ref, "即梦任务状态查询暂时异常，将继续查询原任务", detail=detail[:300])
     raise ExternalProviderError(
@@ -803,6 +808,7 @@ async def wait_for_node(
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
     timeout_seconds: float = 1800,
     never_submitted_is_failure: bool = True,
+    reconciling: bool = False,
 ) -> JimengCliResult:
     """Poll one node until it finishes; download and return its media."""
     decoded = decode_task_ref(task_ref)
@@ -853,6 +859,11 @@ async def wait_for_node(
                 result=envelope.payload, finished=True,
             )
         if status in NOT_SUBMITTED_STATUSES:
+            if reconciling:
+                raise ExternalProviderError(
+                    "即梦任务未被官方受理，无法后台回收", reason=envelope.raw_detail()[:300],
+                    code="NotSubmitted", submit_id=task_ref, retryable=False,
+                )
             if never_submitted_is_failure:
                 raise ExternalProviderError(
                     "即梦任务未被受理，稍后自动重新提交", reason=envelope.raw_detail()[:300],
@@ -1106,6 +1117,7 @@ async def resume_novel_task(
         account_context(account), task_ref, media_kind=media_kind,
         output_dir=batch_dir / str(number) if batch_dir is not None else output_dir,
         shot=shot, on_update=on_update, timeout_seconds=timeout_seconds,
+        reconciling=True,
     )
     if batch_dir is not None:
         _record_image_part(shot, result, batch_dir)

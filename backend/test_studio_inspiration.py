@@ -155,7 +155,9 @@ class InspirationTest(IsolatedDataMixin, unittest.TestCase):
 
         client = httpx.AsyncClient
         failure = "B 站暂时限制了视频读取，可以稍后重试"
-        with patch.object(inspiration_source, "extract_bilibili_video", side_effect=inspiration_source.SourceMediaError(failure)), \
+        with patch.object(inspiration_source, "bilibili_downloader_available", return_value=True), \
+                patch.object(inspiration_source, "bbdown_path", return_value=None), \
+                patch.object(inspiration_source, "extract_bilibili_video", side_effect=inspiration_source.SourceMediaError(failure)), \
                 patch.object(inspiration_source, "SNAPANY_KEY", ""), \
                 patch.object(inspiration.httpx, "AsyncClient", side_effect=lambda **_: client(transport=httpx.MockTransport(upstream))):
             result = asyncio.run(inspiration.analyze(row, lease))
@@ -264,7 +266,9 @@ class InspirationTest(IsolatedDataMixin, unittest.TestCase):
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(REPORT)}}]})
 
         client = httpx.AsyncClient
-        with patch.object(inspiration_source, "extract_bilibili_video", return_value=source) as extract, \
+        with patch.object(inspiration_source, "bilibili_downloader_available", return_value=True), \
+                patch.object(inspiration_source, "bbdown_path", return_value=None), \
+                patch.object(inspiration_source, "extract_bilibili_video", return_value=source) as extract, \
                 patch.object(inspiration_source, "SNAPANY_KEY", ""), \
                 patch.object(inspiration.httpx, "AsyncClient", side_effect=lambda **_: client(transport=httpx.MockTransport(upstream))):
             result = asyncio.run(inspiration.analyze(row, lease))
