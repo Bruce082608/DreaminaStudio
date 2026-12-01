@@ -6,10 +6,13 @@
 
 .studio-agent-config .studio-agent-config-note {
   grid-column: 1 / -1;
+  min-width: 0;
   margin: 0;
   color: var(--a-muted);
   font-size: 0.7rem;
   line-height: 1.6;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .studio-agent-config .admin-notification-actions {
@@ -138,6 +141,7 @@
 
 @media (max-width: 720px) {
   .studio-agent-prompt-field textarea {
-    min-height: 16rem;
+    min-height: 12rem;
+    max-height: 45dvh;
   }
 }

@@ -182,6 +182,11 @@
 }
 
 @media (hover: none) and (pointer: coarse) {
+  .workspace-shell .sample-video-toggle {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
   .workspace-shell .sample-video-toggle.is-playing {
     opacity: 1;
   }

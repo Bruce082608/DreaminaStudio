@@ -27,7 +27,7 @@ export default function WorkspaceHeader({
   serviceState,
   serviceStateLabel,
 }) {
-  const themeInAccountMenu = useMediaQuery('(max-width: 400px)');
+  const themeInAccountMenu = useMediaQuery('(max-width: 520px)');
 
   return (
     <header className="app-header">

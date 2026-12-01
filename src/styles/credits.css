@@ -420,6 +420,59 @@
   border-radius: var(--studio-radius-card);
 }
 
+.credits-shell .credits-redeem-panel {
+  padding: clamp(1rem, 2.5vw, 1.5rem);
+  border: 2px solid color-mix(in srgb, var(--studio-brand) 75%, var(--studio-surface));
+  background: var(--studio-surface);
+  box-shadow: var(--studio-shadow-soft);
+}
+
+.credits-shell .credits-redeem-panel h2 {
+  font-size: var(--studio-text-xl);
+}
+
+.credits-shell .credits-redeem-panel .credits-section-heading p {
+  margin: 0;
+  color: var(--studio-brand-ink);
+  font-size: var(--studio-text-md);
+  font-weight: 600;
+}
+
+.credits-shell .credits-redeem-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem 1.6rem;
+  margin: 0;
+  padding: 0.85rem 1rem 0.85rem 2rem;
+  list-style: decimal outside;
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-bg);
+  font-size: var(--studio-text-sm);
+  line-height: 1.55;
+}
+
+.credits-shell .credits-redeem-steps li::marker {
+  color: var(--studio-brand-ink);
+  font-weight: 600;
+}
+
+.credits-shell .credits-redeem-steps strong {
+  color: var(--studio-ink);
+  font-weight: 600;
+}
+
+.credits-shell .credits-redeem-steps span {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--studio-muted);
+}
+
+.credits-shell .credits-redeem-steps a {
+  color: var(--studio-brand-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
 .credits-shell .credits-redeem-form {
   display: flex;
   flex-wrap: wrap;
@@ -443,14 +496,68 @@
 }
 
 .credits-shell .credits-redeem-form .primary-button {
+  border-color: var(--studio-ink);
   background: var(--studio-ink);
   color: var(--studio-on-ink);
   text-decoration: none;
 }
 
+.credits-shell .credits-redeem-form .primary-button:hover:not(:disabled) {
+  border-color: var(--studio-ink-hover);
+  background: var(--studio-ink-hover);
+}
+
 .credits-shell .credits-redeem-form .primary-button:disabled {
+  border-color: var(--studio-line-hover);
   background: var(--studio-n150);
   color: var(--studio-n500);
+}
+
+.credits-shell .credits-redeem-panel .credits-redeem-form input {
+  border-color: var(--studio-n500);
+  background: var(--studio-surface);
+  scroll-margin-block: calc(var(--studio-header-height) + 1rem) 5rem;
+}
+
+.credits-shell .credits-redeem-panel .credits-redeem-form input::placeholder {
+  color: var(--studio-muted);
+  opacity: 1;
+}
+
+.credits-shell .credits-redeem-panel .credits-redeem-form input:focus {
+  border-color: var(--studio-brand);
+  outline: 2px solid var(--studio-brand);
+  outline-offset: 2px;
+}
+
+.credits-shell .credits-redeem-feedback {
+  margin-top: 0.75rem;
+}
+
+.credits-shell .credits-redeem-help {
+  margin-top: 1rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--studio-line);
+  color: var(--studio-muted);
+  font-size: var(--studio-text-sm);
+  line-height: 1.55;
+}
+
+.credits-shell .credits-redeem-help summary {
+  width: fit-content;
+  padding-block: 0.4rem;
+  color: var(--studio-brand-ink);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.credits-shell .credits-redeem-help p {
+  margin: 0.25rem 0 0.6rem;
+}
+
+.credits-shell .credits-page .credits-redeem-shortcut {
+  color: var(--studio-brand-ink);
+  text-decoration: none;
 }
 
 /* Ledger + requests */
@@ -471,6 +578,13 @@
 
 .credits-shell .credits-ledger-layout .credits-section-heading {
   margin-bottom: 0.5rem;
+}
+
+.credits-shell .credits-request-note {
+  margin: 0 0 0.65rem;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-sm);
+  line-height: 1.5;
 }
 
 .credits-shell .credit-ledger-list,
@@ -750,12 +864,19 @@
   text-align: right;
 }
 
-.payment-order-panel > p,
+.payment-order-steps,
 .payment-review-state p {
   margin: 0;
   color: var(--studio-muted);
   font-size: var(--studio-text-sm);
   line-height: 1.65;
+}
+
+.payment-order-steps {
+  display: grid;
+  gap: 0.35rem;
+  padding-inline-start: 1.4rem;
+  list-style: decimal outside;
 }
 
 .payment-modal-error {
@@ -1103,6 +1224,14 @@
     flex-direction: row;
   }
 
+  .credits-shell .credits-redeem-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .credits-shell .credits-page .credits-redeem-shortcut {
+    min-height: 2.75rem;
+  }
+
   .credits-shell .credits-ledger-layout .credits-section {
     padding-inline: 1rem;
   }
@@ -1110,12 +1239,14 @@
   .payment-modal-backdrop,
   .contact-modal-backdrop {
     align-items: start;
-    padding: 0.5rem;
+    overflow-y: auto;
+    padding: calc(0.6rem + var(--app-safe-top)) max(0.6rem, var(--app-safe-right)) calc(0.75rem + var(--app-safe-bottom)) max(0.6rem, var(--app-safe-left));
   }
 
-  .payment-modal {
-    max-height: calc(100vh - 1rem);
-    max-height: calc(100dvh - 1rem);
+  .payment-modal,
+  .contact-modal {
+    max-height: calc(100dvh - 1.35rem - var(--app-safe-top) - var(--app-safe-bottom));
+    overflow-y: auto;
   }
 
   .payment-modal-grid {
@@ -1133,8 +1264,20 @@
   .payment-modal-actions button,
   .payment-review-state button,
   .contact-group-number button,
-  .contact-modal-done {
+  .contact-modal-done,
+  .payment-support-link {
     min-height: 2.75rem;
+  }
+
+  .payment-modal-close,
+  .contact-modal > header button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .credit-ledger-scroll {
+    max-height: clamp(14rem, 48dvh, 22rem);
+    overscroll-behavior-y: auto;
   }
 
   .payment-review-actions {
@@ -1151,17 +1294,82 @@
   }
 }
 
-/* Touch screens: header controls are at least 44px, like the workspace. */
+@media (max-width: 480px) {
+  .credits-shell .credits-redeem-form {
+    flex-direction: column;
+  }
+
+  .credits-shell .credits-redeem-form input {
+    flex: auto;
+    max-width: none;
+    width: 100%;
+  }
+}
+
+/* Touch screens: header and page controls are at least 44px, like the workspace. */
 @media (hover: none) and (pointer: coarse) {
   .workspace-shell.credits-shell .app-header .icon-text-button,
   .workspace-shell.credits-shell .app-header .icon-button {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }
+
+  .credits-shell .ghost-button,
+  .credits-shell .credits-redeem-help summary {
+    min-height: 2.75rem;
+  }
 }
 
-@media (max-width: 340px) {
+@media (max-width: 390px) {
   .credits-shell .credit-package-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  /* The page scrolls; a list scrolling inside it traps the thumb and puts its
+     scrollbar over the balances. */
+  .credits-shell .credit-ledger-scroll {
+    max-height: none;
+    overflow: visible;
+  }
+
+  /* Price on its own line, rate under it, button on the card's bottom edge. */
+  .credits-shell .credit-package-grid article {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .credits-shell .credit-package-grid article > div {
+    align-items: baseline;
+    justify-content: flex-start;
+  }
+
+  .credits-shell .credit-package-grid article > :last-child {
+    margin-top: auto;
+  }
+
+  .credits-shell .credit-package-grid > article:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .credits-shell .credits-redeem-form :is(button, .primary-button) {
+    min-height: 2.75rem;
+    font-size: var(--studio-text-md);
+  }
+
+  .credits-shell .credits-redeem-steps a {
+    display: inline-block;
+    padding-block: 0.35rem;
+  }
+
+  .credits-shell .credits-page .ghost-button {
+    min-height: 2.75rem;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .credits-shell .credits-page .ghost-button {
+    min-height: 2.75rem;
   }
 }

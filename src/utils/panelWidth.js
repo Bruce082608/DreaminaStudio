@@ -19,7 +19,7 @@ export function dockedSidebarWidth(selector) {
  */
 export function sidebarMaxWidth({ min, max, otherSelector }) {
   const viewport = window.innerWidth;
-  if (viewport <= 640) return viewport;
+  if (viewport <= 720) return viewport;
   const docked = window.matchMedia(DOCKED_QUERY).matches;
   const limit = docked
     ? Math.min(max, viewport - MIN_COMPOSER_WIDTH - dockedSidebarWidth(otherSelector))

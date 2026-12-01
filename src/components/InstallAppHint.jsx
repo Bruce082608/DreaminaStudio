@@ -8,6 +8,7 @@ import {
   onInstallPromptChange,
   promptInstall,
 } from '../utils/pwa';
+import { isNativeApp } from '../utils/nativeBridge';
 
 const DISMISS_KEY = 'dreamina_studio_install_hint_dismissed_at';
 // Ask again a month after "以后再说".
@@ -33,7 +34,7 @@ function rememberDismissal() {
 /** Phone-only banner that offers to install the site as an app. */
 export default function InstallAppHint() {
   const [dismissed, setDismissed] = useState(() => (
-    isStandaloneDisplay() || !isTouchPhone() || wasDismissedRecently()
+    isNativeApp() || isStandaloneDisplay() || !isTouchPhone() || wasDismissedRecently()
   ));
   const [canPrompt, setCanPrompt] = useState(canPromptInstall);
   const iosSafari = isIosSafari();

@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowDown,
@@ -190,14 +191,14 @@ export default function AdminUsersPanel({
               <em className={`status-badge ${userItem.status === 'active' ? 'active' : 'locked'}`}>
                 {userItem.status === 'active' ? '正常' : '停用'}
               </em>
-              <em className="user-credit-balance">{formatNumber(userItem.creditBalance ?? 0)}</em>
-              <em>
+              <em className="user-credit-balance" data-label="积分">{formatNumber(userItem.creditBalance ?? 0)}</em>
+              <em data-label="充值">
                 {formatNumber(userItem.rechargeCount ?? 0)} 次
                 <small>{formatNumber(userItem.lifetimeRechargeCny ?? 0)} 元</small>
               </em>
-              <em>{formatNumber(userItem.loginCount ?? 0)}</em>
-              <em>{formatDate(userItem.createdAt)}</em>
-              <em>{lastActiveAt ? formatDate(lastActiveAt) : '暂无记录'}</em>
+              <em data-label="登录次数">{formatNumber(userItem.loginCount ?? 0)}</em>
+              <em data-label="注册时间">{formatDate(userItem.createdAt)}</em>
+              <em data-label="最近活跃">{lastActiveAt ? formatDate(lastActiveAt) : '暂无记录'}</em>
               <div className="user-row-actions">
                 {canGrantUser ? (
                   <button
@@ -231,7 +232,8 @@ export default function AdminUsersPanel({
         })}
       </div>
 
-      {selectedUser ? (
+      {/* Out of the panel: its blur makes it the containing block of fixed children. */}
+      {selectedUser ? createPortal(
         <div
           className="admin-user-grant-backdrop"
           onMouseDown={(event) => {
@@ -290,7 +292,8 @@ export default function AdminUsersPanel({
               </div>
             </form>
           </section>
-        </div>
+        </div>,
+        document.querySelector('.admin-shell') || document.body,
       ) : null}
     </section>
   );

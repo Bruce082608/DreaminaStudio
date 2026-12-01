@@ -9,10 +9,10 @@ import math
 import secrets
 import time
 from decimal import Decimal
-from typing import Annotated, Any, Callable, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 FIRST_REGISTER_BONUS_CREDITS = 30
 FIRST_TRIAL_PACKAGE_ID = "first_trial_50"
@@ -170,6 +170,8 @@ class RechargePackage(BaseModel):
     priceCny: float
     originalPriceCny: Optional[float] = None
     firstPurchaseOnly: bool = False
+    enabled: bool = True
+    purchaseUrl: Optional[str] = None
     badge: Optional[str] = None
 
 
@@ -180,6 +182,16 @@ class RechargePackagePricing(BaseModel):
     credits: int = Field(gt=0, le=9_007_199_254_740_991, strict=True)
     priceCny: RechargePrice
     originalPriceCny: Optional[RechargePrice] = None
+    label: Optional[str] = Field(default=None, max_length=40)
+    badge: Optional[str] = Field(default=None, max_length=24)
+    enabled: Optional[bool] = None
+    purchaseUrl: Optional[str] = Field(default=None, max_length=300)
+
+
+class RechargePackageEnabledUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
 
 
 class CreditTransaction(BaseModel):
@@ -234,6 +246,7 @@ class GenerationPricing(BaseModel):
 
 class BillingOverview(BaseModel):
     balance: int
+    workspacePetAwake: bool = False
     firstRechargeAvailable: bool
     firstTrialCheckoutAvailable: bool = False
     pricing: GenerationPricing
@@ -242,6 +255,51 @@ class BillingOverview(BaseModel):
     redeemRechargeEnabled: bool = False
     rechargeProductUrls: Dict[str, str] = Field(default_factory=dict)
     transactions: List[CreditTransaction] = Field(default_factory=list)
+
+
+class PublicRechargePackage(BaseModel):
+    """Read-only public view of an active recharge tier."""
+
+    id: str
+    label: str
+    credits: int
+    priceCny: float
+    originalPriceCny: Optional[float] = None
+    badge: Optional[str] = None
+    enabled: bool = True
+
+
+class PricingSnapshotPackageEntry(RechargePackagePricing):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+
+
+class PricingSnapshot(BaseModel):
+    """Exportable, portable snapshot of live model pricing and recharge tiers."""
+
+    version: int = 1
+    exportedAt: float
+    pricingSource: Literal["database", "file", "bootstrap"]
+    packagesSource: Literal["database", "file", "partial", "bootstrap"]
+    unconfiguredPackages: List[str] = Field(default_factory=list)
+    strictMode: bool = False
+    pricingFileConfigured: bool = False
+    envPurchaseUrls: Dict[str, str] = Field(default_factory=dict)
+    pricing: GenerationPricing
+    packages: List[RechargePackage]
+
+
+class PricingSnapshotImport(BaseModel):
+    """Import payload compatible with both exported snapshots and compact maps."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    version: Optional[int] = 1
+    pricing: Optional[GenerationPricing] = None
+    packages: Optional[
+        Union[List[PricingSnapshotPackageEntry], Dict[str, RechargePackagePricing]]
+    ] = None
 
 
 LEGACY_FIRST_TRIAL_PACKAGE = RechargePackage(

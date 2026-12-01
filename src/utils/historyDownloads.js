@@ -1,6 +1,7 @@
 import { apiRequest, apiRequestPolicies } from './api.js';
 import { discardEmptyDownload, reserveDownloadFile, writableDownloadDirectory } from './downloadDirectory.js';
 import { buildFolderItem, buildHistoryItems } from './historyGroups.js';
+import { isNativeAndroid, saveNativeMedia, shareNativeMedia, showNativeToast } from './nativeBridge.js';
 
 function mediaKind(run) {
   return run.mediaType || (/image/.test(run.taskType || '') ? 'image' : 'video');
@@ -215,6 +216,14 @@ export function canShareFile(file) {
  * counts the original tap; the caller shows a button that calls this again).
  */
 export async function shareFile(file) {
+  if (isNativeAndroid()) {
+    await shareNativeMedia({
+      blob: file,
+      filename: file.name || 'dreamina_output',
+      mimeType: file.type || '',
+    });
+    return 'shared';
+  }
   try {
     await navigator.share({ files: [file] });
     return 'shared';
@@ -227,6 +236,7 @@ export async function shareFile(file) {
 
 export function downloadLocationMessage(result) {
   if (result?.outcome !== 'saved') return '';
+  if (result.locationLabel) return `已保存到「${result.locationLabel}」`;
   if (result.directoryName) return `已保存到「${result.directoryName}」`;
   if (result.destination === 'picker') return '已保存到所选位置';
   return '已开始下载，可在浏览器下载记录中查看位置';
@@ -235,12 +245,13 @@ export function downloadLocationMessage(result) {
 export async function downloadHistoryItem(item, options = {}) {
   const singleFile = Number.isInteger(options.fileIndex);
   const archiveRequested = !singleFile && (item.kind !== 'run' || getHistoryDownloadFiles(item).length > 1);
-  const directory = await writableDownloadDirectory(options.userId);
+  const nativeAndroid = isNativeAndroid();
+  const directory = nativeAndroid ? null : await writableDownloadDirectory(options.userId);
   if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
   // Invoke the picker while the click still has user activation. Buffered ZIP
   // remains the compatible fallback for browsers without a writable file API.
   let fileHandle = null;
-  if (!directory && archiveRequested && typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+  if (!nativeAndroid && !directory && archiveRequested && typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
     try {
       fileHandle = await window.showSaveFilePicker({ suggestedName: safeName(item.title || item.run?.idea, '生成结果') + '.zip',
         types: [{ description: 'ZIP 归档', accept: { 'application/zip': ['.zip'] } }] });
@@ -259,6 +270,33 @@ export async function downloadHistoryItem(item, options = {}) {
     const filename = archive
       ? `${safeName(fresh.title || fresh.run?.idea, '生成结果')}.zip`
       : files[0].filename;
+
+    // Native Android: stream single video/image directly into system Gallery (MediaStore),
+    // and write multi-file ZIP archives into Download/Dreamina Studio.
+    if (nativeAndroid) {
+      if (!archive) {
+        const saved = await saveNativeMedia({
+          url: files[0].url,
+          filename,
+          authToken: options.authToken || '',
+        });
+        options.onProgress?.(1, 1);
+        const label = saved?.locationLabel || '系统相册';
+        void showNativeToast(`已保存到 ${label}`);
+        return { outcome: 'saved', locationLabel: label, filename: saved?.filename || filename };
+      }
+      const blob = await createDownloadBlob(files, { ...options, archive: true, sink: null });
+      if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
+      const saved = await saveNativeMedia({
+        blob,
+        filename,
+        mimeType: 'application/zip',
+      });
+      const label = saved?.locationLabel || '系统下载目录';
+      void showNativeToast(`已保存到 ${label}`);
+      return { outcome: 'saved', locationLabel: label, filename: saved?.filename || filename };
+    }
+
     if (directory) fileHandle = await reserveDownloadFile(directory, filename);
     if (fileHandle) sink = await fileHandle.createWritable();
     const blob = await createDownloadBlob(files, { ...options, archive, sink });

@@ -20,6 +20,7 @@ import { clearUserDrafts } from './utils/draftStorage';
 import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import { runViewTransition } from './utils/motion';
+import { hideNativeSplash, initNativeAndroidRuntime } from './utils/nativeBridge';
 import lazyPreload from './utils/lazyPreload';
 import './styles/legacy-app.css';
 import './styles/application.css';
@@ -107,6 +108,24 @@ export default function App() {
   }, []);
   const sessionRefresh = useSessionRefresh(auth?.token, auth?.user?.id, handleSessionRefresh);
   useEffect(() => { clearMediaCache(); }, [auth?.user?.id]);
+
+  useEffect(() => {
+    void hideNativeSplash();
+    return initNativeAndroidRuntime({
+      onFallbackBack: () => {
+        const current = getPageFromHash();
+        if (current === 'register') {
+          goTo(LOGIN_ROUTE);
+          return true;
+        }
+        if (current === 'credits' || current === 'profile' || current === 'admin') {
+          goTo(readStoredAuth()?.user ? CREATE_ROUTE : LOGIN_ROUTE);
+          return true;
+        }
+        return false;
+      },
+    });
+  }, []);
 
   function updateGuideUser(userId) {
     setGuideUserId(userId);

@@ -11,6 +11,7 @@ import {
   Lock,
   LogIn,
   Mail,
+  Server,
   ShieldCheck,
   User,
   UserPlus,
@@ -19,9 +20,11 @@ import {
 import { apiRequest } from '../utils/api';
 import { formatUserError } from '../utils/userErrors';
 import { REGISTRATION_CLOSED_MESSAGE } from '../utils/appConstants';
+import { getServerConfig, isNativeAndroid } from '../utils/nativeBridge';
 import BrandLogo from '../components/BrandLogo';
 import AuthBackground from '../components/AuthBackground';
 import AuthStudioPreview from '../components/AuthStudioPreview';
+import ServerConfigSheet from '../components/ServerConfigSheet';
 import ThemeToggle from '../components/ThemeToggle';
 import magicTitleArt from '../assets/magic-title.svg';
 import '../styles/studio-surfaces.css';
@@ -56,8 +59,21 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
   const [codeMessage, setCodeMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const nativeAndroid = isNativeAndroid();
+  const [serverSheetOpen, setServerSheetOpen] = useState(false);
+  const [serverRevision, setServerRevision] = useState(0);
+  const [serverUrlLabel, setServerUrlLabel] = useState('https://dreaminastudio.xyz');
   const registrationEnabled = siteControl?.registrationEnabled !== false;
   const registrationMessage = siteControl?.registrationMessage || REGISTRATION_CLOSED_MESSAGE;
+
+  useEffect(() => {
+    if (!nativeAndroid) return;
+    getServerConfig()
+      .then((cfg) => {
+        if (cfg?.serverUrl) setServerUrlLabel(cfg.serverUrl);
+      })
+      .catch(() => {});
+  }, [nativeAndroid, serverRevision]);
 
   useEffect(() => {
     let isMounted = true;
@@ -71,7 +87,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [serverRevision]);
 
   useEffect(() => {
     if (resendSeconds <= 0) return undefined;
@@ -206,6 +222,18 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
           <span className="studio-brand-copy"><strong>Dreamina Studio</strong><small>AI VIDEO WORKSPACE</small></span>
         </div>
         <div className="auth-nav-actions">
+          {nativeAndroid ? (
+            <button
+              className="auth-server-trigger"
+              type="button"
+              onClick={() => setServerSheetOpen(true)}
+              aria-label="切换后端服务器"
+              title={`当前服务器：${serverUrlLabel}`}
+            >
+              <Server size={15} />
+              <span>服务器</span>
+            </button>
+          ) : null}
           <ThemeToggle />
           <button
             className="ghost-button"
@@ -222,10 +250,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
       <section className="auth-layout">
         <div className="auth-copy">
           {isRegister ? <h1>让灵感，<br /><span>从此刻开始。</span></h1> : <MagicTitle />}
-          <p>
-            从一句描述，到一段精彩。用 AI 生成图像与视频，
-            和 AI 导演一起，把脑海中的画面变成作品。
-          </p>
+          <p>从一句描述，到一段精彩。用 AI 生成图像与视频，和 AI 导演一起，把脑海中的画面变成作品。</p>
           <AuthStudioPreview />
           <div className="auth-capabilities">
             <span><Clapperboard size={15} />视频创作</span>
@@ -278,6 +303,8 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
                 onChange={handleEmailChange}
                 placeholder="you@example.com"
                 autoComplete="email"
+                autoCapitalize="none"
+                autoCorrect="off"
                 maxLength={254}
                 required
               />
@@ -429,7 +456,30 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
           <p className="auth-security-note"><ShieldCheck size={14} />Dreamina Studio</p>
         </form>
       </section>
-      <footer className="auth-footer"><span>Dreamina Studio</span></footer>
+      <footer className="auth-footer">
+        <span>Dreamina Studio</span>
+        {nativeAndroid ? (
+          <button
+            type="button"
+            className="auth-server-trigger"
+            onClick={() => setServerSheetOpen(true)}
+          >
+            <Server size={13} />
+            {serverUrlLabel}
+          </button>
+        ) : null}
+      </footer>
+      {nativeAndroid ? (
+        <ServerConfigSheet
+          open={serverSheetOpen}
+          onClose={() => setServerSheetOpen(false)}
+          onSaved={(next) => {
+            if (next?.serverUrl) setServerUrlLabel(next.serverUrl);
+            setError('');
+            setServerRevision((count) => count + 1);
+          }}
+        />
+      ) : null}
     </main>
   );
 }

@@ -1,5 +1,6 @@
 import { Bot, CircleUserRound, ListChecks, Sparkles } from 'lucide-react';
 import { requestMobileView } from '../utils/mobileNav';
+import { triggerNativeHaptic } from '../utils/nativeBridge';
 import '../styles/mobile.css';
 
 const TABS = [
@@ -13,10 +14,10 @@ const TABS = [
  * The bar on pages outside the workspace (个人中心, 积分中心): 我的 is active;
  * the workspace tabs navigate back and open the chosen tab there.
  */
-export function PageMobileTabBar({ onShowCreate, onShowMe }) {
+export function PageMobileTabBar({ active = 'me', onShowCreate, onShowMe }) {
   return (
     <MobileTabBar
-      active="me"
+      active={active}
       onSelect={(tab) => {
         if (tab === 'me') {
           onShowMe();
@@ -46,7 +47,10 @@ export default function MobileTabBar({ active, taskCount = 0, onSelect, onPreloa
             aria-label={badge ? `${label}，${badge} 个进行中` : label}
             className={`mobile-tab ${selected ? 'active' : ''}`}
             key={id}
-            onClick={() => onSelect(id)}
+            onClick={() => {
+              if (!selected) void triggerNativeHaptic('light');
+              onSelect(id);
+            }}
             onPointerDown={id === 'agent' ? onPreloadAgent : undefined}
             type="button"
           >

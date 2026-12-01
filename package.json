@@ -11,10 +11,20 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test:browser": "playwright test",
-    "contract:check": "python scripts/export_creation_contract.py --check"
+    "contract:check": "python scripts/export_creation_contract.py --check",
+    "pricing:sync": "python scripts/sync_live_pricing.py",
+    "android:sync": "vite build && npx cap sync android",
+    "android:open": "npx cap open android",
+    "android:icons": "python scripts/generate_android_assets.py"
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.135",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/keyboard": "^9.0.0",
+    "@capacitor/splash-screen": "^9.0.1",
+    "@capacitor/status-bar": "^9.0.2",
     "@fontsource-variable/inter": "^5.3.0",
     "ai": "7.0.132",
     "fflate": "0.8.3",
@@ -26,6 +36,8 @@
     "zod": "4.6.5"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/cli": "^9.0.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "1.65.0",
     "@types/react": "^19.2.14",

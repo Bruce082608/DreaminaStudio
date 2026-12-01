@@ -1,36 +1,42 @@
-/* Installed-app (PWA) support.
-   index.html uses viewport-fit=cover, so the page reaches under the iPhone
-   home indicator and, in landscape, the camera cut-out. Keep content and
-   fixed controls inside the safe area. All insets are 0 on other screens. */
+/* Installed-app (PWA & native Android Capacitor) safe-area and install-hint support.
+   index.html uses viewport-fit=cover, so content reaches behind system bars and cutouts.
+   Use --app-safe-* tokens so both WebView env() and Capacitor SystemBars variables apply. */
 
-:root .workspace-shell {
-  padding-right: env(safe-area-inset-right, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-  padding-left: env(safe-area-inset-left, 0px);
+:root .workspace-shell,
+:root .admin-shell {
+  padding-right: var(--app-safe-right);
+  padding-bottom: var(--app-safe-bottom);
+  padding-left: var(--app-safe-left);
 }
 
 :root .workspace-shell .studio-agent-panel,
 :root .workspace-shell .asset-library-panel {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--app-safe-bottom);
 }
 
 /* Phones and tablets only: the docked desktop layout moves this button
    beside the AI 导演 panel, and desktops have no safe-area insets. */
 @media (max-width: 899px), (max-width: 1179px) and (hover: none), (max-width: 1179px) and (pointer: coarse) {
   :root .workspace-shell .workspace-support-fab {
-    right: calc(1.2rem + env(safe-area-inset-right, 0px));
-    bottom: calc(1.2rem + env(safe-area-inset-bottom, 0px));
+    right: calc(1.2rem + var(--app-safe-right));
+    bottom: calc(1.2rem + var(--app-safe-bottom));
   }
+}
+
+/* Never show the browser PWA install hint inside the native Android app. */
+html.is-native-android .install-hint {
+  display: none !important;
 }
 
 /* ---------- install banner ---------- */
 
 .install-hint {
   position: fixed;
-  right: calc(0.75rem + env(safe-area-inset-right, 0px));
-  bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
-  left: calc(0.75rem + env(safe-area-inset-left, 0px));
-  z-index: 1200;
+  right: calc(0.75rem + var(--app-safe-right));
+  bottom: calc(0.75rem + var(--app-safe-bottom));
+  left: calc(0.75rem + var(--app-safe-left));
+  /* Above content, below drawers (60) and bottom sheets (70). */
+  z-index: calc(var(--studio-z-fab) + 4);
   display: flex;
   align-items: center;
   gap: 0.7rem;
@@ -83,8 +89,8 @@
   flex: none;
   align-items: center;
   gap: 0.3rem;
-  min-height: 2.5rem;
-  padding: 0 0.9rem;
+  min-height: 2.75rem;
+  padding: 0 0.95rem;
   border: 0;
   border-radius: 999px;
   background: var(--studio-accent);
@@ -97,8 +103,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
+  width: 2.75rem;
+  height: 2.75rem;
   border: 0;
   border-radius: 50%;
   background: transparent;

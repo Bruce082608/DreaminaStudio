@@ -35,7 +35,7 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.65rem;
-  padding: 0.45rem max(0.7rem, env(safe-area-inset-right)) 0.45rem max(0.85rem, env(safe-area-inset-left));
+  padding: 0.45rem max(0.7rem, var(--app-safe-right)) 0.45rem max(0.85rem, var(--app-safe-left));
   background: linear-gradient(107deg, #14275c 0%, #16224b 45%, #303b86 82%, #8a472d 100%);
   color: #fff;
   font-size: 0.85rem;
@@ -162,11 +162,54 @@ button.site-notification-banner-close:hover {
   }
 
   .site-notification-banner-action {
-    min-height: 2rem;
+    min-height: 2.5rem;
   }
 
   .site-notification-banner-close {
-    width: 2.25rem;
-    height: 2.25rem;
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .site-notification-banner-action {
+    min-height: 2.75rem;
+  }
+
+  .site-notification-banner-close {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+
+/* With a banner above the header, the strip behind the system status bar stays the
+   page's own colour (its icons are drawn for that), the banner starts below it and
+   the header needs no inset of its own: it sticks right under the strip. */
+body:has(.site-notification-banner-shell):not(:has(.session-warning)) {
+  padding-top: var(--app-safe-top);
+}
+
+body:has(.site-notification-banner-shell):not(:has(.session-warning))::before {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: calc(var(--studio-z-sticky) + 1);
+  height: var(--app-safe-top);
+  background: var(--studio-bg);
+  content: '';
+}
+
+:root .site-notification-banner-shell ~ .workspace-shell .app-header {
+  --app-safe-top: 0px;
+  --studio-header-height: 3.75rem;
+
+  top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+}
+
+@media (max-width: 720px) {
+  .site-notification-banner {
+    align-items: start;
+    font-size: 0.8125rem;
   }
 }

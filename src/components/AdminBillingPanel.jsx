@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, BellRing, Check, Clapperboard, Coins, CreditCard, Gauge, Image, Loader2, Package, Plus, Save, Send, Video, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, BellRing, Check, Clapperboard, Coins, CreditCard, Download, Gauge, Image, Loader2, Package, Plus, Save, Send, Upload, Video, X } from 'lucide-react';
+import { apiRequest } from '../utils/api';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
-import { arkEstimatedCostYuan, calculateArkCreditCost, calculateMinimaxCreditCost, minimaxEstimatedCostFen, modelDisplayName, novelFinalizeModel, novelUpscaleModel, perVideoPricingDefaults, videoModelDisplayNames, videoUpscaleModeLabels } from '../config/creation';
+import { arkEstimatedCostYuan, calculateArkCreditCost, calculateMinimaxCreditCost, minimaxEstimatedCostFen, modelDisplayName, novelFinalizeModel, novelUpscaleModel, videoModelDisplayNames, videoUpscaleModeLabels } from '../config/creation';
 import '../styles/admin-billing.css';
 import AdminRechargePricing from './AdminRechargePricing';
 import AdminRechargeCodes from './AdminRechargeCodes';
@@ -74,6 +75,146 @@ function ModelListingSwitch({ model, label, availability, action, onToggle }) {
   );
 }
 
+const PRICING_SOURCE_LABELS = {
+  database: '线上数据库',
+  file: '外部 pricing.json',
+  partial: '部分未保存（含默认项）',
+  bootstrap: '初始默认（请核对保存）',
+};
+
+function PricingSnapshotBar({ token, onImported, onSnapshotLoaded, refreshKey = 0 }) {
+  const [snapshotInfo, setSnapshotInfo] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!token) return undefined;
+    apiRequest('/admin/pricing/snapshot', { authToken: token })
+      .then((data) => {
+        if (active && data?.pricingSource) {
+          setSnapshotInfo(data);
+          onSnapshotLoaded?.(data);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [token, refreshKey, onSnapshotLoaded]);
+
+  async function handleExport() {
+    if (busy || !token) return;
+    setBusy('export');
+    setMessage('');
+    setError('');
+    try {
+      const data = await apiRequest('/admin/pricing/snapshot', { authToken: token });
+      if (data?.pricingSource) {
+        setSnapshotInfo(data);
+        onSnapshotLoaded?.(data);
+      }
+      const stamp = new Date().toISOString().slice(0, 10);
+      const blob = new Blob([`${JSON.stringify(data, null, 2)}\n`], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `dreamina-pricing-${stamp}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setMessage('已导出线上完整定价 JSON（模型定价 + 充值套餐）');
+    } catch (cause) {
+      setError(cause.message || '导出定价配置失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function handleFileChange(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || busy || !token) return;
+    setBusy('import');
+    setMessage('');
+    setError('');
+    try {
+      const text = await file.text();
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error('所选文件不是有效的 JSON');
+      }
+      const saved = await apiRequest('/admin/pricing/snapshot', {
+        method: 'PUT',
+        authToken: token,
+        body: JSON.stringify(parsed),
+      });
+      if (saved?.pricingSource) {
+        setSnapshotInfo(saved);
+        onSnapshotLoaded?.(saved);
+      }
+      onImported?.(saved);
+      setMessage('定价 JSON 已导入并立即生效');
+    } catch (cause) {
+      setError(cause.message || '导入定价配置失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  const hasBootstrapFallback = snapshotInfo && (
+    snapshotInfo.pricingSource === 'bootstrap'
+    || snapshotInfo.packagesSource === 'bootstrap'
+    || snapshotInfo.packagesSource === 'partial'
+  );
+
+  return (
+    <div className="admin-pricing-snapshot-bar">
+      <div className="admin-pricing-snapshot-info">
+        <strong>定价配置备份与迁移</strong>
+        <small>
+          价格以线上数据库与外部 <code>pricing.json</code> 为准，不依赖代码硬编码。
+          {snapshotInfo ? (
+            <span className={`admin-pricing-source-tag ${hasBootstrapFallback ? 'is-warning' : ''}`}>
+              模型：{PRICING_SOURCE_LABELS[snapshotInfo.pricingSource] || snapshotInfo.pricingSource}
+              {' · '}
+              套餐：{PRICING_SOURCE_LABELS[snapshotInfo.packagesSource] || snapshotInfo.packagesSource}
+            </span>
+          ) : null}
+        </small>
+      </div>
+      <div className="admin-pricing-snapshot-actions">
+        <button className="secondary-link-button" disabled={Boolean(busy)} onClick={handleExport} type="button">
+          {busy === 'export' ? <Loader2 className="spin" size={14} /> : <Download size={14} />}
+          导出价格 JSON
+        </button>
+        <button
+          className="secondary-link-button"
+          disabled={Boolean(busy)}
+          onClick={() => fileInputRef.current?.click()}
+          type="button"
+        >
+          {busy === 'import' ? <Loader2 className="spin" size={14} /> : <Upload size={14} />}
+          导入价格 JSON
+        </button>
+        <input
+          ref={fileInputRef}
+          accept="application/json,.json"
+          aria-label="选择定价配置文件"
+          hidden
+          onChange={handleFileChange}
+          type="file"
+        />
+      </div>
+      {message ? <div className="admin-billing-message success" role="status"><Check size={15} />{message}</div> : null}
+      {error ? <div className="admin-billing-message error" role="alert"><AlertTriangle size={15} />{error}</div> : null}
+    </div>
+  );
+}
+
 export default function AdminBillingPanel({
   actionKey,
   authToken,
@@ -88,6 +229,7 @@ export default function AdminBillingPanel({
   notificationMessage,
   onDecision,
   onGrant,
+  onPricingSnapshotImported,
   onSaveNotificationConfig,
   onSavePricing,
   onRechargePackageSaved,
@@ -115,6 +257,8 @@ export default function AdminBillingPanel({
   }));
   const [pricingForm, setPricingForm] = useState(pricing);
   const [section, setSection] = useState('billing-recharge');
+  const [snapshotInfo, setSnapshotInfo] = useState(null);
+  const [snapshotRevision, setSnapshotRevision] = useState(0);
   const billingTransactions = useMemo(
     () => transactions.filter((item) => ['admin_grant', 'recharge'].includes(item.type)),
     [transactions],
@@ -346,7 +490,25 @@ export default function AdminBillingPanel({
       </AdminTabPanel>
 
       <AdminTabPanel id="billing-packages" active={section}>
-        <AdminRechargePricing packages={billing?.packages} token={authToken} onSaved={onRechargePackageSaved} />
+        {section === 'billing-packages' ? (
+          <PricingSnapshotBar
+            token={authToken}
+            onImported={onPricingSnapshotImported}
+            onSnapshotLoaded={setSnapshotInfo}
+            refreshKey={snapshotRevision}
+          />
+        ) : null}
+        <AdminRechargePricing
+          packages={billing?.packages}
+          token={authToken}
+          onSaved={(saved) => {
+            onRechargePackageSaved(saved);
+            setSnapshotRevision((current) => current + 1);
+          }}
+          redeemRechargeEnabled={Boolean(billing?.redeemRechargeEnabled)}
+          rechargeProductUrls={billing?.rechargeProductUrls || {}}
+          envPurchaseUrls={snapshotInfo?.envPurchaseUrls || {}}
+        />
       </AdminTabPanel>
 
       {canSelfGrant ? (
@@ -356,6 +518,9 @@ export default function AdminBillingPanel({
       ) : null}
 
       <AdminTabPanel id="billing-models" active={section}>
+      {section === 'billing-models' ? (
+        <PricingSnapshotBar token={authToken} onImported={onPricingSnapshotImported} />
+      ) : null}
       <section className="admin-pricing-config">
         <div className="admin-billing-subhead">
           <div>
@@ -406,30 +571,30 @@ export default function AdminBillingPanel({
                   <div className="admin-model-card-heading"><strong>{videoModelDisplayNames[LOCAL_MODEL]}</strong>{listingSwitch(LOCAL_MODEL, videoModelDisplayNames[LOCAL_MODEL])}</div>
                   <label className="admin-model-price-field">
                     <span>每条积分（仅管理员）</span>
-                    <div><input aria-label="本地 Wan2.2 每条积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, localVideoPerVideo: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.localVideoPerVideo ?? perVideoPricingDefaults.localVideoPerVideo} /><small>/ 条</small></div>
+                    <div><input aria-label="本地 Wan2.2 每条积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, localVideoPerVideo: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.localVideoPerVideo ?? ''} /><small>/ 条</small></div>
                   </label>
                 </article>
               </div>
               <div className="admin-pricing-fields admin-per-video-fields">
                 <label>
                   <span>MiniMax 定价倍率 · 积分 / 每 1 元成本</span>
-                  <input aria-label="MiniMax 定价倍率" min="1" max="1000" onChange={(event) => setPricingForm((current) => ({ ...current, minimaxCreditsPerYuan: parseDecimal(event.target.value) }))} required step="0.01" type="number" value={pricingForm.minimaxCreditsPerYuan ?? perVideoPricingDefaults.minimaxCreditsPerYuan} />
+                  <input aria-label="MiniMax 定价倍率" min="1" max="1000" onChange={(event) => setPricingForm((current) => ({ ...current, minimaxCreditsPerYuan: parseDecimal(event.target.value) }))} required step="0.01" type="number" value={pricingForm.minimaxCreditsPerYuan ?? ''} />
                 </label>
                 <label>
                   <span>MiniMax 每条最低积分</span>
-                  <input aria-label="MiniMax 每条最低积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, minimaxMinimumCredits: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.minimaxMinimumCredits ?? perVideoPricingDefaults.minimaxMinimumCredits} />
+                  <input aria-label="MiniMax 每条最低积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, minimaxMinimumCredits: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.minimaxMinimumCredits ?? ''} />
                 </label>
                 <label>
                   <span>方舟定价倍率 · 积分 / 每 1 元成本</span>
-                  <input aria-label="方舟定价倍率" min="1" max="1000" onChange={(event) => setPricingForm((current) => ({ ...current, arkCreditsPerYuan: parseDecimal(event.target.value) }))} required step="0.01" type="number" value={pricingForm.arkCreditsPerYuan ?? perVideoPricingDefaults.arkCreditsPerYuan} />
+                  <input aria-label="方舟定价倍率" min="1" max="1000" onChange={(event) => setPricingForm((current) => ({ ...current, arkCreditsPerYuan: parseDecimal(event.target.value) }))} required step="0.01" type="number" value={pricingForm.arkCreditsPerYuan ?? ''} />
                 </label>
                 <label>
                   <span>方舟每条最低积分</span>
-                  <input aria-label="方舟每条最低积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, arkMinimumCredits: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.arkMinimumCredits ?? perVideoPricingDefaults.arkMinimumCredits} />
+                  <input aria-label="方舟每条最低积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, arkMinimumCredits: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.arkMinimumCredits ?? ''} />
                 </label>
                 <label>
                   <span>积分折合人民币（仅展示）</span>
-                  <input aria-label="积分折合人民币" min="0.001" max="100" onChange={(event) => setPricingForm((current) => ({ ...current, creditYuanHint: parseDecimal(event.target.value) }))} required step="0.001" type="number" value={pricingForm.creditYuanHint ?? perVideoPricingDefaults.creditYuanHint} />
+                  <input aria-label="积分折合人民币" min="0.001" max="100" onChange={(event) => setPricingForm((current) => ({ ...current, creditYuanHint: parseDecimal(event.target.value) }))} required step="0.001" type="number" value={pricingForm.creditYuanHint ?? ''} />
                 </label>
               </div>
               <div className="admin-per-video-preview" aria-label="按条报价预览">
@@ -437,28 +602,30 @@ export default function AdminBillingPanel({
                 {MINIMAX_PREVIEW_SPECS.map(([model, resolution]) => {
                   const cost = minimaxEstimatedCostFen(model, resolution, 5) / 100;
                   const credits = calculateMinimaxCreditCost(model, resolution, 5, 0, 0, pricingForm);
-                  const revenue = credits * Number(pricingForm.creditYuanHint ?? perVideoPricingDefaults.creditYuanHint);
-                  const margin = revenue > 0 ? Math.round((1 - cost / revenue) * 100) : 0;
+                  const hint = Number(pricingForm.creditYuanHint);
+                  const revenue = credits != null && Number.isFinite(hint) && hint > 0 ? credits * hint : null;
+                  const margin = revenue != null && revenue > 0 ? Math.round((1 - cost / revenue) * 100) : null;
                   return (
                     <div className="admin-per-video-preview-row" key={`${model}-${resolution}`}>
                       <span>{videoModelDisplayNames[model]} {resolution.toUpperCase()}</span>
                       <span>¥{cost.toFixed(2)}</span>
-                      <span>{formatNumber(credits)} 积分 ≈ ¥{revenue.toFixed(2)}</span>
-                      <span className={margin < 0 ? 'is-negative' : ''}>{margin}%</span>
+                      <span>{credits == null ? '—' : `${formatNumber(credits)} 积分${revenue != null ? ` ≈ ¥${revenue.toFixed(2)}` : ''}`}</span>
+                      <span className={margin != null && margin < 0 ? 'is-negative' : ''}>{margin == null ? '—' : `${margin}%`}</span>
                     </div>
                   );
                 })}
                 {ARK_PREVIEW_SPECS.map(([model, resolution]) => {
                   const cost = arkEstimatedCostYuan(model, resolution, '16:9', 5);
                   const credits = calculateArkCreditCost(model, resolution, '16:9', 5, 0, pricingForm);
-                  const revenue = credits * Number(pricingForm.creditYuanHint ?? perVideoPricingDefaults.creditYuanHint);
-                  const margin = revenue > 0 ? Math.round((1 - cost / revenue) * 100) : 0;
+                  const hint = Number(pricingForm.creditYuanHint);
+                  const revenue = credits != null && Number.isFinite(hint) && hint > 0 ? credits * hint : null;
+                  const margin = revenue != null && revenue > 0 ? Math.round((1 - cost / revenue) * 100) : null;
                   return (
                     <div className="admin-per-video-preview-row" key={`${model}-${resolution}`}>
                       <span>{videoModelDisplayNames[model].replace(' · 方舟按条', '')} · 方舟 {resolution.toUpperCase()}</span>
                       <span>¥{cost.toFixed(2)}</span>
-                      <span>{formatNumber(credits)} 积分 ≈ ¥{revenue.toFixed(2)}</span>
-                      <span className={margin < 0 ? 'is-negative' : ''}>{margin}%</span>
+                      <span>{credits == null ? '—' : `${formatNumber(credits)} 积分${revenue != null ? ` ≈ ¥${revenue.toFixed(2)}` : ''}`}</span>
+                      <span className={margin != null && margin < 0 ? 'is-negative' : ''}>{margin == null ? '—' : `${margin}%`}</span>
                     </div>
                   );
                 })}

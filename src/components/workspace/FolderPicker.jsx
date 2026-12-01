@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, ChevronDown, Folder, FolderPlus, Inbox, Loader2, Search } from 'lucide-react';
+import { isInsideSheet } from '../../utils/phoneSheet';
 import { formatUserError } from '../../utils/userErrors';
+import PhoneSheetPortal from '../PhoneSheetPortal';
 import usePresence from '../../hooks/usePresence';
 
 const SEARCH_THRESHOLD = 8;
@@ -40,7 +42,7 @@ export default function FolderPicker({
   useEffect(() => {
     if (!isOpen) return undefined;
     const handlePointerDown = (event) => {
-      if (!rootRef.current?.contains(event.target)) setIsOpen(false);
+      if (!isInsideSheet(rootRef.current, event.target)) setIsOpen(false);
     };
     const handleEscape = (event) => {
       if (event.key !== 'Escape') return;
@@ -129,8 +131,9 @@ export default function FolderPicker({
           </>
         )}
       </button>
-      {menu.rendered ? <div aria-hidden="true" className="single-dropdown-sheet-backdrop" data-state={menu.state} onClick={() => setIsOpen(false)} /> : null}
       {menu.rendered ? (
+        <PhoneSheetPortal>
+        <div aria-hidden="true" className="single-dropdown-sheet-backdrop" data-state={menu.state} onClick={() => setIsOpen(false)} />
         <div aria-label={menuTitle} className={`single-dropdown-menu folder-picker-menu align-${align}`} data-state={menu.state}
           id={menuId} inert={menu.closing} ref={menuRef} role="dialog">
           <div className="single-dropdown-sheet-title" aria-hidden="true">{menuTitle}</div>
@@ -197,6 +200,7 @@ export default function FolderPicker({
           ) : null}
           {error ? <p className="folder-picker-error" role="alert">{formatUserError(error)}</p> : null}
         </div>
+        </PhoneSheetPortal>
       ) : null}
     </div>
   );

@@ -513,49 +513,6 @@ export default {
     "multimodal2video": "seedance2.0_vip",
     "multiframe2video": ""
   },
-  "videoModelCreditPrices": {
-    "seedance2.5": 130,
-    "seedance2.0": 15,
-    "seedance2.0fast": 10,
-    "seedance2.0_vip": 70,
-    "seedance2.0fast_vip": 45,
-    "seedance2.0mini": 30
-  },
-  "videoResolutionCreditMultipliers": {
-    "480p": 1,
-    "720p": 1,
-    "1080p": 2,
-    "4k": 4
-  },
-  "imageCreditPricesPerImage": {
-    "4.6": {
-      "2k": 3,
-      "4k": 6
-    },
-    "4.7": {
-      "2k": 3,
-      "4k": 6
-    },
-    "5.0": {
-      "2k": 4,
-      "4k": 8
-    },
-    "5.0Pro": {
-      "1.5k": 6,
-      "2k": 8,
-      "4k": 16
-    },
-    "5.5": {
-      "1.5k": 4,
-      "2k": 6
-    }
-  },
-  "imageUpscaleCreditPrices": {
-    "2k": 2,
-    "4k": 6,
-    "8k": 12
-  },
-  "multiframeCreditPricePer5Seconds": 15,
   "modelProviders": {
     "minimax_h3": "minimax",
     "minimax_h3_highspeed": "minimax",
@@ -624,65 +581,24 @@ export default {
       "standard",
       "cinema"
     ],
-    "videoCreditPricesPer5Seconds": {
-      "novel_seedance2.5": {
-        "480p": 80,
-        "720p": 130,
-        "1080p": 420,
-        "4k": 645
-      },
-      "novel_seedance2.5_flash": {
-        "480p": 60,
-        "720p": 125
-      },
-      "novel_seedance2.5_draft": {
-        "480p": 60
-      },
-      "novel_seedance2.5_final": {
-        "1080p": 420
-      },
-      "novel_seedance2.0_vip": {
-        "480p": 40,
-        "720p": 70,
-        "1080p": 165,
-        "4k": 400
-      },
-      "novel_seedance2.0fast_vip": {
-        "480p": 25,
-        "720p": 45
-      },
-      "novel_seedance2.0mini": {
-        "480p": 25,
-        "720p": 30
-      },
-      "novel_wan3.0": {
-        "480p": 45,
-        "720p": 90,
-        "1080p": 215
-      },
-      "novel_happyhorse1.1": {
-        "720p": 90,
-        "1080p": 120
-      }
-    },
-    "upscaleCreditPricesPerSecond": {
-      "fast": {
-        "720p": 2,
-        "1080p": 2,
-        "2k": 4,
-        "4k": 8
-      },
-      "standard": {
-        "720p": 4,
-        "1080p": 4,
-        "2k": 8
-      },
-      "cinema": {
-        "720p": 8,
-        "1080p": 8,
-        "2k": 16,
-        "4k": 32
-      }
+    "upscaleModeTargets": {
+      "fast": [
+        "720p",
+        "1080p",
+        "2k",
+        "4k"
+      ],
+      "standard": [
+        "720p",
+        "1080p",
+        "2k"
+      ],
+      "cinema": [
+        "720p",
+        "1080p",
+        "2k",
+        "4k"
+      ]
     }
   },
   "arkPricing": {
@@ -890,13 +806,5 @@ export default {
       "minimax_h3_max": 2
     },
     "defaultFreeImages": 5
-  },
-  "perVideoPricingDefaults": {
-    "minimaxCreditsPerYuan": 21.0,
-    "minimaxMinimumCredits": 10,
-    "arkCreditsPerYuan": 21.0,
-    "arkMinimumCredits": 10,
-    "localVideoPerVideo": 10,
-    "creditYuanHint": 0.076
   }
 };

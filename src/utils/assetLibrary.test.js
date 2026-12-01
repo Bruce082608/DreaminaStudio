@@ -5,10 +5,12 @@ import {
   assetCategory,
   assetStem,
   categoryAssetIds,
+  hasDuplicateExplicitRoleNames,
   moveAsset,
   formatAssetSize,
   isAssetDrag,
   readDraggedAsset,
+  resolveReferenceRoleNames,
   uniqueAssetRoleName,
   writeDraggedAsset,
 } from './assetLibrary.js';
@@ -57,6 +59,55 @@ test('role names use the file stem and stay unique', () => {
   const long = uniqueAssetRoleName(`${'长'.repeat(30)}.png`, ['长'.repeat(24)]);
   assert.ok(long.length <= 24);
   assert.ok(long.endsWith(' 2'));
+});
+
+test('resolveReferenceRoleNames uses explicit names, then asset library names, then positional defaults', () => {
+  const libraryNames = new Map([
+    ['asset-hero', '小照.png'],
+    ['asset-hero-2', '小照.jpg'],
+    ['asset-num', '图1.png'],
+  ]);
+
+  assert.deepEqual(
+    resolveReferenceRoleNames([
+      { name: 'IMG_001.jpg', roleName: '', uploadId: '' },
+      { name: 'IMG_002.jpg', roleName: '', uploadId: '' },
+    ], libraryNames),
+    ['图1', '图2'],
+  );
+
+  assert.deepEqual(
+    resolveReferenceRoleNames([
+      { name: 'old.png', libraryName: '旧名.png', roleName: '', uploadId: 'asset-hero' },
+      { name: 'IMG_002.jpg', roleName: '', uploadId: '' },
+      { name: 'scene.png', roleName: '咖啡馆', uploadId: '' },
+    ], libraryNames),
+    ['小照', '图2', '咖啡馆'],
+  );
+
+  // Deduplicates library assets and avoids colliding with explicit or library names.
+  assert.deepEqual(
+    resolveReferenceRoleNames([
+      { name: 'a.png', roleName: '', uploadId: '' },
+      { name: '图1.png', roleName: '', uploadId: 'asset-num' },
+      { name: '小照.png', roleName: '', uploadId: 'asset-hero' },
+      { name: '小照.jpg', roleName: '', uploadId: 'asset-hero-2' },
+    ], libraryNames),
+    ['图2', '图1', '小照', '小照 2'],
+  );
+
+  // Explicit name takes priority over a matching blank library asset name.
+  assert.deepEqual(
+    resolveReferenceRoleNames([
+      { name: 'local.png', roleName: '小照', uploadId: '' },
+      { name: '小照.png', roleName: '', uploadId: 'asset-hero' },
+    ], libraryNames),
+    ['小照', '小照 2'],
+  );
+
+  // Blank role names never count as explicit duplicates.
+  assert.equal(hasDuplicateExplicitRoleNames([{ roleName: '' }, { roleName: '  ' }]), false);
+  assert.equal(hasDuplicateExplicitRoleNames([{ roleName: 'Hero' }, { roleName: '' }, { roleName: 'hero' }]), true);
 });
 
 test('sizes are readable', () => {

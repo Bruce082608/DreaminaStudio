@@ -1,0 +1,212 @@
+import { useEffect, useId, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, Globe, Loader2, RefreshCw, Server, Smartphone, Wifi, X } from 'lucide-react';
+import {
+  getDefaultServerPresets,
+  getServerConfig,
+  probeServer,
+  registerNativeBackHandler,
+  setServerConfig,
+  showNativeToast,
+} from '../utils/nativeBridge';
+import '../styles/server-sheet.css';
+
+export default function ServerConfigSheet({ open, onClose, onSaved }) {
+  if (!open) return null;
+  return <ServerConfigSheetDialog onClose={onClose} onSaved={onSaved} />;
+}
+
+function ServerConfigSheetDialog({ onClose, onSaved }) {
+  const titleId = useId();
+  const [presets, setPresets] = useState(getDefaultServerPresets);
+  const [serverUrl, setServerUrl] = useState('https://dreaminastudio.xyz');
+  const [apiPrefix, setApiPrefix] = useState('/api');
+  const [savedUrl, setSavedUrl] = useState('https://dreaminastudio.xyz');
+  const [probing, setProbing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [probeStatus, setProbeStatus] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    getServerConfig()
+      .then((cfg) => {
+        if (!active || !cfg) return;
+        if (cfg.serverUrl) {
+          setServerUrl(cfg.serverUrl);
+          setSavedUrl(cfg.serverUrl);
+        }
+        if (typeof cfg.apiPrefix === 'string') setApiPrefix(cfg.apiPrefix);
+        if (Array.isArray(cfg.presets) && cfg.presets.length) setPresets(cfg.presets);
+      })
+      .catch(() => {});
+
+    const removeBack = registerNativeBackHandler(() => {
+      onClose();
+      return true;
+    });
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      active = false;
+      removeBack();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+
+  function applyPreset(preset) {
+    setServerUrl(preset.serverUrl);
+    setApiPrefix(preset.apiPrefix);
+    setProbeStatus(null);
+    setError('');
+  }
+
+  async function handleProbe() {
+    const candidate = serverUrl.trim();
+    if (!candidate || probing) return;
+    setProbing(true);
+    setError('');
+    setProbeStatus(null);
+    try {
+      const result = await probeServer(candidate);
+      setServerUrl(result.serverUrl || candidate);
+      if (typeof result.apiPrefix === 'string') setApiPrefix(result.apiPrefix);
+      setProbeStatus({
+        ok: Boolean(result.ok),
+        text: result.message || (result.ok ? '连接正常' : '连接失败'),
+      });
+    } catch (cause) {
+      setError(cause?.message || '无法检测服务器连接');
+    } finally {
+      setProbing(false);
+    }
+  }
+
+  async function handleSave(event) {
+    event.preventDefault();
+    const candidate = serverUrl.trim();
+    if (!candidate || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      // Auto-probe when saving a custom address so direct FastAPI vs Nginx /api prefix is detected cleanly.
+      let resolvedUrl = candidate;
+      let resolvedPrefix = apiPrefix;
+      const matchedPreset = presets.find((item) => item.serverUrl === candidate);
+      if (matchedPreset) {
+        resolvedPrefix = matchedPreset.apiPrefix;
+      } else {
+        try {
+          const probe = await probeServer(candidate);
+          if (probe?.ok) {
+            resolvedUrl = probe.serverUrl;
+            resolvedPrefix = probe.apiPrefix;
+          }
+        } catch {
+          // Allow saving even when offline; normalize on native side.
+        }
+      }
+      const next = await setServerConfig({ serverUrl: resolvedUrl, apiPrefix: resolvedPrefix });
+      setSavedUrl(next.serverUrl);
+      await showNativeToast(`已切换服务器：${next.serverUrl}`);
+      onSaved?.(next);
+      onClose();
+    } catch (cause) {
+      setError(cause?.message || '保存服务器配置失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return createPortal(
+    <div
+      className="server-sheet-backdrop"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section className="server-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <div className="server-sheet-handle" aria-hidden="true" />
+        <header className="server-sheet-header">
+          <div>
+            <span className="server-sheet-eyebrow"><Server size={13} />后端服务配置</span>
+            <h2 id={titleId}>切换 Dreamina 服务器</h2>
+          </div>
+          <button type="button" className="server-sheet-close" aria-label="关闭服务器配置" onClick={onClose}>
+            <X size={19} />
+          </button>
+        </header>
+
+        <form className="server-sheet-body" onSubmit={handleSave}>
+          <div className="server-sheet-presets" role="group" aria-label="预设服务器">
+            {presets.map((preset) => {
+              const selected = serverUrl.trim().replace(/\/+$/, '') === preset.serverUrl;
+              const Icon = preset.id === 'production' ? Globe : Smartphone;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`server-preset-card ${selected ? 'is-selected' : ''}`}
+                  onClick={() => applyPreset(preset)}
+                >
+                  <span className="server-preset-icon"><Icon size={17} /></span>
+                  <span className="server-preset-copy">
+                    <strong>{preset.label}</strong>
+                    <small>{preset.serverUrl}</small>
+                  </span>
+                  {selected ? <Check size={16} className="server-preset-check" /> : null}
+                </button>
+              );
+            })}
+          </div>
+
+          <label className="server-sheet-field">
+            <span>自定义服务器地址</span>
+            <input
+              type="url"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder="https://dreaminastudio.xyz 或 http://192.168.1.100:8000"
+              value={serverUrl}
+              onChange={(event) => {
+                setServerUrl(event.target.value);
+                setProbeStatus(null);
+                setError('');
+              }}
+            />
+            <small>支持线上域名、模拟器地址 (10.0.2.2:8000) 或同一局域网电脑 IP；系统会自动识别是否需要 /api 前缀。</small>
+          </label>
+
+          {probeStatus ? (
+            <p className={`server-sheet-status ${probeStatus.ok ? 'is-ok' : 'is-error'}`} role="status">
+              <Wifi size={15} />
+              <span>{probeStatus.text}</span>
+            </p>
+          ) : null}
+
+          {error ? (
+            <p className="server-sheet-status is-error" role="alert">
+              <span>{error}</span>
+            </p>
+          ) : null}
+
+          <div className="server-sheet-actions">
+            <button type="button" className="server-sheet-secondary" disabled={probing || !serverUrl.trim()} onClick={handleProbe}>
+              {probing ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
+              {probing ? '检测中...' : '测试连接'}
+            </button>
+            <button type="submit" className="server-sheet-primary" disabled={saving || !serverUrl.trim()}>
+              {saving ? <Loader2 size={15} className="spin" /> : <Check size={15} />}
+              {saving ? '保存中...' : savedUrl === serverUrl.trim() ? '确认使用' : '保存并切换'}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>,
+    document.body,
+  );
+}

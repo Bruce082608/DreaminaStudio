@@ -3,7 +3,7 @@ import '../styles/reference-mentions.css';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, ImagePlus, Info, Lightbulb, Loader2, Music, RotateCcw, Trash2, X, Zap } from 'lucide-react';
-import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, getTaskRatios, getTaskResolutions, getTaskTypeOption, imageCreditPricesPerImage, imageUpscaleCreditPrices, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft, videoModelCreditPrices, videoResolutionCreditMultipliers } from '../config/creation';
+import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, getTaskRatios, getTaskResolutions, getTaskTypeOption, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
 import { formatGenerationError } from '../utils/generationErrors';
@@ -20,7 +20,13 @@ import { canShareFile, downloadHistoryItem, downloadLocationMessage, shareFile }
 import ReferenceMentionTextarea, { PromptResizeHandle } from '../components/ReferenceMentionTextarea';
 import AssetLibraryPanel from '../components/AssetLibraryPanel';
 import { loadAssetBlob } from '../utils/assetBlobs';
-import { isAssetDrag, readDraggedAsset, uniqueAssetRoleName } from '../utils/assetLibrary';
+import {
+  hasDuplicateExplicitRoleNames,
+  isAssetDrag,
+  readDraggedAsset,
+  resolveReferenceRoleNames,
+  uniqueAssetRoleName,
+} from '../utils/assetLibrary';
 import '../styles/asset-library.css';
 // The header toggle and drawer shell are styled here; load it with the page so
 // the button is styled before the lazy sidebar chunk arrives (no hover on touch).
@@ -36,6 +42,7 @@ import ImageResultGrid from '../components/workspace/ImageResultGrid';
 import { resultAspect } from '../utils/imageGrid';
 import { SingleDropdownControl, TaskStatusNote } from '../components/workspace/WorkspaceControls';
 import WorkspaceHeader from '../components/workspace/WorkspaceHeader';
+import WorkspacePet from '../components/workspace/WorkspacePet';
 import MobileTabBar from '../components/MobileTabBar';
 import MobileTaskList from '../components/MobileTaskList';
 import { DOCKED_QUERY } from '../utils/panelWidth';
@@ -44,6 +51,7 @@ import { canViewTransition, imageReady, runViewTransition, transitionState } fro
 import lazyPreload from '../utils/lazyPreload';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { PHONE_QUERY, takeMobileViewRequest } from '../utils/mobileNav';
+import { registerNativeBackHandler, showNativeToast } from '../utils/nativeBridge';
 import '../styles/mobile.css';
 import WelcomeGuide from '../components/workspace/WelcomeGuide';
 import SampleVideos from '../components/workspace/SampleVideos';
@@ -351,6 +359,18 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     () => references.filter((item) => item.mediaKind === 'image'),
     [references],
   );
+  const [libraryAssetNames, setLibraryAssetNames] = useState(() => new Map());
+  const libraryAssetNamesRef = useRef(libraryAssetNames);
+  const resolvedImageRoles = useMemo(
+    () => (isMultimodal ? resolveReferenceRoleNames(imageRefs, libraryAssetNames) : []),
+    [isMultimodal, imageRefs, libraryAssetNames],
+  );
+  const mentionImages = useMemo(
+    () => (isMultimodal
+      ? imageRefs.map((item, index) => ({ ...item, roleName: resolvedImageRoles[index] || item.roleName }))
+      : []),
+    [isMultimodal, imageRefs, resolvedImageRoles],
+  );
   const videoRefs = useMemo(
     () => references.filter((item) => item.mediaKind === 'video'),
     [references],
@@ -558,6 +578,52 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   // ---------- asset library ----------
   const [assetsOpen, setAssetsOpen] = useState(readInitialAssetsOpen);
 
+  useEffect(() => {
+    const updateHeaderBottom = () => {
+      const header = document.querySelector('.workspace-shell .app-header');
+      if (!header) return;
+      const bottom = Math.max(0, Math.round(header.getBoundingClientRect().bottom));
+      document.documentElement.style.setProperty('--studio-header-bottom', `${bottom}px`);
+    };
+    updateHeaderBottom();
+    const header = document.querySelector('.workspace-shell .app-header');
+    const observer = typeof ResizeObserver !== 'undefined' && header ? new ResizeObserver(updateHeaderBottom) : null;
+    if (observer && header) observer.observe(header);
+    const bodyObserver = typeof MutationObserver !== 'undefined' ? new MutationObserver(updateHeaderBottom) : null;
+    if (bodyObserver) bodyObserver.observe(document.body, { childList: true, subtree: false });
+    window.addEventListener('resize', updateHeaderBottom, { passive: true });
+    window.addEventListener('scroll', updateHeaderBottom, { passive: true });
+    return () => {
+      observer?.disconnect();
+      bodyObserver?.disconnect();
+      window.removeEventListener('resize', updateHeaderBottom);
+      window.removeEventListener('scroll', updateHeaderBottom);
+    };
+  }, []);
+
+  useEffect(() => registerNativeBackHandler(() => {
+    if (inspirationOpen) {
+      setInspirationOpen(false);
+      return true;
+    }
+    if (assetsOpen) {
+      setAssetsOpen(false);
+      return true;
+    }
+    if (agentOpen) {
+      setAgentOpen(false);
+      return true;
+    }
+    return false;
+  }, { layer: 'drawer' }), [agentOpen, assetsOpen, inspirationOpen]);
+
+  useEffect(() => registerNativeBackHandler(() => {
+    if (!isPhone || mobileView === 'create') return false;
+    setMobileView('create');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    return true;
+  }, { layer: 'page' }), [isPhone, mobileView]);
+
   // Leaving the docked layout (window resize, tablet rotation) turns both
   // panels into overlapping drawers; keep the AI director and close the library.
   useEffect(() => {
@@ -621,10 +687,12 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         imageUrls.current.delete(url);
         return current;
       }
+      const takenRoles = resolveReferenceRoleNames(currentImages, libraryAssetNamesRef.current);
       return [...current, {
         id: `asset-${asset.id}-${Math.random().toString(36).slice(2, 8)}`,
         name: asset.name,
-        roleName: isMultimodal ? uniqueAssetRoleName(asset.name, currentImages.map((item) => item.roleName)) : '',
+        libraryName: asset.name,
+        roleName: isMultimodal ? uniqueAssetRoleName(asset.name, takenRoles) : '',
         url,
         file: null,
         uploadId: asset.id,
@@ -633,6 +701,11 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     });
     setApiError('');
     setApiStatus(`已将「${asset.name}」加入参考素材`);
+    if (isPhone) {
+      setAssetsOpen(false);
+      setMobileView('create');
+      void showNativeToast(`已将「${asset.name}」加入参考素材`);
+    }
   }
 
   function sendAssetToAgent(asset) {
@@ -648,6 +721,26 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     setInspiration(false);
     updateAgentOpen(true);
   }
+
+  const handleLibraryAssetsChange = useCallback((readyAssets) => {
+    const previous = libraryAssetNamesRef.current;
+    const next = new Map();
+    for (const asset of readyAssets || []) {
+      if (asset?.id && asset?.name) next.set(asset.id, asset.name);
+    }
+    let changed = next.size !== previous.size;
+    if (!changed) {
+      for (const [id, name] of next) {
+        if (previous.get(id) !== name) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+    libraryAssetNamesRef.current = next;
+    setLibraryAssetNames(next);
+  }, []);
 
   function handleAssetDeleted(asset) {
     // A deleted asset may no longer exist on the server, so drop it from the draft too.
@@ -706,19 +799,26 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     }
   }
 
-  const activeVideoPrices = billing?.pricing?.videoModels || videoModelCreditPrices;
-  const activeImagePrices = billing?.pricing?.imageModels || imageCreditPricesPerImage;
-  const activeUpscalePrices = billing?.pricing?.imageUpscale || imageUpscaleCreditPrices;
-  const activeResolutionMultipliers = billing?.pricing?.videoResolutionMultipliers || videoResolutionCreditMultipliers;
+  const livePricing = billing?.pricing || null;
+  const activeVideoPrices = livePricing?.videoModels || {};
+  const activeImagePrices = livePricing?.imageModels || {};
+  const activeUpscalePrices = livePricing?.imageUpscale || {};
+  const activeResolutionMultipliers = livePricing?.videoResolutionMultipliers || {};
   const creditBalance = billing?.balance ?? auth?.user?.creditBalance ?? 0;
-  const estimatedYuan = estimatedCreditCost * creditYuanHint(billing?.pricing);
-  const perVideoPriceLabel = perVideoModel
-    ? `本条 ${estimatedCreditCost} 积分（约 ¥${estimatedYuan.toFixed(estimatedYuan < 10 ? 2 : 1)}）`
+  const petAwake = billing?.workspacePetAwake ?? (auth?.user?.lifetimeRechargeCny > 0);
+  const yuanHint = creditYuanHint(livePricing);
+  const estimatedYuan = estimatedCreditCost !== null && yuanHint !== null
+    ? estimatedCreditCost * yuanHint
+    : null;
+  const perVideoPriceLabel = perVideoModel && estimatedCreditCost !== null
+    ? (estimatedYuan !== null
+      ? `本条 ${estimatedCreditCost} 积分（约 ¥${estimatedYuan.toFixed(estimatedYuan < 10 ? 2 : 1)}）`
+      : `本条 ${estimatedCreditCost} 积分`)
     : '';
   const arkReferenceNotice = modelProvider(jimengModel) === 'ark' && mediaKind === 'video' && taskType !== 'text2video'
     ? '方舟通道不支持含真人人脸的参考图或视频，含真人素材请改用即梦模型。'
     : '';
-  const hasEnoughCredits = creditBalance >= estimatedCreditCost;
+  const hasEnoughCredits = estimatedCreditCost === null || creditBalance >= estimatedCreditCost;
   const submissionPaused = Boolean(submissionControl?.paused && !isAdmin);
 
   useEffect(() => {
@@ -937,6 +1037,13 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     return nextBilling;
   }, [auth?.token]);
 
+  useEffect(() => {
+    if (petAwake) return undefined;
+    const onFocus = () => { refreshBilling().catch(() => {}); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [petAwake, refreshBilling]);
+
   function syncAgentRun(latestRun) {
     if (activeRunIdRef.current !== latestRun.id) {
       activeRunIdRef.current = latestRun.id;
@@ -1128,6 +1235,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         kind: 'image',
         name: project.imageNames?.[index] || `参考图 ${index + 1}`,
         roleName: project.imageRoles?.[index] || '',
+        libraryName: libraryAssetNamesRef.current.get(uploadId) || '',
       })),
       ...(project.videoIds || []).map((uploadId, index) => ({
         uploadId,
@@ -1151,6 +1259,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         return {
           id: `history-${project.id}-${slot.uploadId}-${index}`,
           name: slot.name,
+          ...(slot.libraryName ? { libraryName: slot.libraryName } : {}),
           roleName: slot.roleName,
           url,
           file: null,
@@ -1556,13 +1665,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       return;
     }
     if (isMultimodal && imageRefs.length > 0) {
-      const missingRoleImage = imageRefs.find((item) => !item.roleName.trim());
-      if (missingRoleImage) {
-        setApiError('请为每张参考图片填写名称。');
-        return;
-      }
-      const normalizedReferenceNames = imageRefs.map((item) => item.roleName.trim().toLocaleLowerCase());
-      if (new Set(normalizedReferenceNames).size !== normalizedReferenceNames.length) {
+      if (hasDuplicateExplicitRoleNames(imageRefs)) {
         setApiError('参考图名称不可重复。');
         return;
       }
@@ -1610,7 +1713,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         resolution,
         generateNum: isImageGen ? generateNum : 1,
         imageNames: uploadedImages.map((item) => item.name),
-        imageRoles: isMultimodal ? uploadedImages.map((item) => item.roleName.trim()) : [],
+        imageRoles: isMultimodal ? resolveReferenceRoleNames(uploadedImages, libraryAssetNamesRef.current) : [],
         imageIds: uploadedImages.map((item) => item.uploadId),
         videoNames: uploadedVideos.map((item) => item.name),
         videoIds: uploadedVideos.map((item) => item.uploadId),
@@ -1918,6 +2021,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         onUseInComposer={handleUseAssetInComposer}
         onSendToAgent={handleSendAssetToAgent}
         onAssetDeleted={handlePanelAssetDeleted}
+        onAssetsChange={handleLibraryAssetsChange}
       />
       <button
         className={`asset-library-backdrop ${assetsOpen ? 'open' : ''}`}
@@ -1981,6 +2085,9 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                   <span>清空</span>
                 </button>
               </div>
+              {(!isPhone || mobileView === 'create') ? (
+                <WorkspacePet key={petAwake ? 'awake' : 'asleep'} awake={petAwake} userId={auth.user.id} />
+              ) : null}
               <div className="single-composer-main">
                 {showPromptField ? (
                   <ReferenceMentionTextarea
@@ -1988,7 +2095,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                     ariaLabel={`${taskOption.label}提示词`}
                     value={idea}
                     onChange={setIdea}
-                    images={isMultimodal ? imageRefs : []}
+                    images={mentionImages}
                     mentionEnabled={isMultimodal}
                     placeholder={PROMPT_PLACEHOLDERS[taskType] || ''}
                     disabled={runLocked}
@@ -2035,7 +2142,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                             type="text"
                             value={item.roleName}
                             onChange={(event) => updateReferenceRole(item.id, event.target.value)}
-                            placeholder="名称"
+                            placeholder={resolvedImageRoles[imageOrder] || '名称'}
+                            title={`名称（选填），留空默认使用「${resolvedImageRoles[imageOrder] || `图${imageOrder + 1}`}」`}
                             disabled={runLocked}
                             maxLength={24}
                           />
@@ -2170,20 +2278,37 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                       disabled={runLocked}
                       type="model"
                       groups={modelProviderGroups}
-                      options={taskModelValues.map((value) => ({
-                        value,
-                        group: modelProvider(value),
-                        label: modelDisplayName(taskType, value),
-                        menuLabel: modelMenuLabel(taskType, value),
-                        disabled: !isModelAvailable(taskType, value, modelSettings.availability),
-                        meta: !isModelAvailable(taskType, value, modelSettings.availability) ? '已下架' : mediaKind === 'image'
-                          ? getTaskResolutions(taskType, value).join(' / ')
-                          : isPerVideoModel(value)
-                            ? `按条计价 · 约 ${calculateTaskCreditCost({ ...draft, model: value, resolution: getTaskResolutions(taskType, value).includes(resolution) ? resolution : getTaskResolutions(taskType, value)[0], duration: getTaskDurationRange(taskType, value) ? clampToRange(duration, getTaskDurationRange(taskType, value)) : duration }, billing?.pricing)} 积分`
-                            : isNovelModel(value)
-                              ? `${novelVideoPricePer5Seconds(value, getTaskResolutions(taskType, value).includes(resolution) ? resolution : getTaskResolutions(taskType, value)[0], billing?.pricing) || '—'}积分 / 5秒`
-                              : `${activeVideoPrices[value] ?? '—'}积分 / 5秒`,
-                      }))}
+                      options={taskModelValues.map((value) => {
+                        const previewRes = getTaskResolutions(taskType, value).includes(resolution)
+                          ? resolution
+                          : getTaskResolutions(taskType, value)[0];
+                        const previewDuration = getTaskDurationRange(taskType, value)
+                          ? clampToRange(duration, getTaskDurationRange(taskType, value))
+                          : duration;
+                        const perVideoCost = isPerVideoModel(value)
+                          ? calculateTaskCreditCost(
+                            { ...draft, model: value, resolution: previewRes, duration: previewDuration },
+                            livePricing,
+                          )
+                          : null;
+                        const novelPrice = isNovelModel(value)
+                          ? novelVideoPricePer5Seconds(value, previewRes, livePricing)
+                          : null;
+                        return {
+                          value,
+                          group: modelProvider(value),
+                          label: modelDisplayName(taskType, value),
+                          menuLabel: modelMenuLabel(taskType, value),
+                          disabled: !isModelAvailable(taskType, value, modelSettings.availability),
+                          meta: !isModelAvailable(taskType, value, modelSettings.availability) ? '已下架' : mediaKind === 'image'
+                            ? getTaskResolutions(taskType, value).join(' / ')
+                            : isPerVideoModel(value)
+                              ? (perVideoCost == null ? '按条计价' : `按条计价 · 约 ${perVideoCost} 积分`)
+                              : isNovelModel(value)
+                                ? (novelPrice == null ? '—' : `${novelPrice}积分 / 5秒`)
+                                : (activeVideoPrices[value] == null ? '—' : `${activeVideoPrices[value]}积分 / 5秒`),
+                        };
+                      })}
                     />
                   ) : null}
                   <ParamsPopover
@@ -2192,19 +2317,26 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                     resolution={allowedResolutions.length > 0 ? {
                       value: resolution,
                       onChange: setResolution,
-                      options: allowedResolutions.map((value) => ({
-                        value,
-                        label: value,
-                        meta: isImageGen
-                          ? `${(activeImagePrices[jimengModel] || {})[value] ?? '—'} 积分 / 张`
-                          : isUpscale
-                            ? `${activeUpscalePrices[value] ?? '—'} 积分 / 次`
-                            : perVideoModel || isNovelModel(jimengModel)
-                              ? `本条 ${calculateTaskCreditCost({ ...draft, resolution: value }, billing?.pricing)} 积分`
-                              : (activeResolutionMultipliers[value] || 1) > 1
-                                ? `积分 ×${activeResolutionMultipliers[value]}`
-                                : '标准计费',
-                      })),
+                      options: allowedResolutions.map((value) => {
+                        const optionCost = perVideoModel || isNovelModel(jimengModel)
+                          ? calculateTaskCreditCost({ ...draft, resolution: value }, livePricing)
+                          : null;
+                        return {
+                          value,
+                          label: value,
+                          meta: isImageGen
+                            ? `${(activeImagePrices[jimengModel] || {})[value] ?? '—'} 积分 / 张`
+                            : isUpscale
+                              ? `${activeUpscalePrices[value] ?? '—'} 积分 / 次`
+                              : perVideoModel || isNovelModel(jimengModel)
+                                ? (optionCost == null ? '—' : `本条 ${optionCost} 积分`)
+                                : !livePricing
+                                  ? '—'
+                                  : (activeResolutionMultipliers[value] || 1) > 1
+                                    ? `积分 ×${activeResolutionMultipliers[value]}`
+                                    : '标准计费',
+                        };
+                      }),
                     } : null}
                     duration={durationRange ? {
                       value: duration, min: durationRange[0], max: durationRange[1], onChange: setDuration,
@@ -2232,7 +2364,9 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                   title={submitBlocker || `提交${taskOption.label}任务`}
                   type="button"
                 >
-                  <span className="single-submit-cost" title={perVideoPriceLabel || undefined}>{estimatedCreditCost} 积分</span>
+                  <span className="single-submit-cost" title={perVideoPriceLabel || undefined}>
+                    {estimatedCreditCost === null ? '读取报价' : `${estimatedCreditCost} 积分`}
+                  </span>
                   <strong key={submitLabel}>{submitLabel}</strong>
                   <span className="single-submit-icon" aria-hidden="true">
                     {isSubmitting ? <Loader2 className="spin" size={16} />

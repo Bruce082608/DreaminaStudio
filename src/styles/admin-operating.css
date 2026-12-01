@@ -193,9 +193,19 @@
   .admin-operating-periods { grid-template-columns: minmax(0, 1fr); }
   .admin-operating-period-picker { flex-wrap: wrap; }
 }
-@media (max-width: 420px) {
+@media (max-width: 520px) {
   .admin-operating-form { grid-template-columns: minmax(0, 1fr); }
+  .admin-operating-period dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-operating-period dl > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .admin-operating-chart-area { grid-template-columns: 2.9rem minmax(0, 1fr); }
-  .admin-operating-breakdown { grid-template-columns: 6.5rem minmax(0, 1fr); gap: 0.65rem; }
-  .admin-operating-breakdown li { gap: 0.32rem; font-size: 0.68rem; }
+  .admin-operating-breakdown { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 0.9rem; }
+  .admin-operating-breakdown ul { width: 100%; }
+  .admin-operating-breakdown li { gap: 0.45rem; font-size: 0.75rem; }
+  .admin-operating-row-actions { gap: 0.65rem; }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .admin-shell .admin-operating-chart-switch button {
+    min-height: 2.75rem;
+  }
 }

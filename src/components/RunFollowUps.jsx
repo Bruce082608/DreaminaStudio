@@ -9,7 +9,9 @@ import {
   videoUpscaleModes,
 } from '../config/creation';
 import { apiRequest, apiRequestPolicies } from '../utils/api';
+import { isInsideSheet } from '../utils/phoneSheet';
 import { formatUserError } from '../utils/userErrors';
+import PhoneSheetPortal from './PhoneSheetPortal';
 
 function newIdempotencyKey() {
   return globalThis.crypto?.randomUUID?.() || `follow-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -45,7 +47,7 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
   useEffect(() => {
     if (!isOpen) return undefined;
     const handlePointerDown = (event) => {
-      if (!rootRef.current?.contains(event.target)) setIsOpen(false);
+      if (!isInsideSheet(rootRef.current, event.target)) setIsOpen(false);
     };
     const handleEscape = (event) => { if (event.key === 'Escape') setIsOpen(false); };
     document.addEventListener('pointerdown', handlePointerDown);
@@ -58,10 +60,10 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
 
   if (!finalizeAvailable && !upscaleAvailable) return null;
 
-  const finalizeCost = finalizeAvailable ? calculateFollowUpCreditCost(run, 'finalize', {}, pricing) : 0;
+  const finalizeCost = finalizeAvailable ? calculateFollowUpCreditCost(run, 'finalize', {}, pricing) : null;
   const upscaleCost = upscaleAvailable && activeTarget
     ? calculateFollowUpCreditCost(run, 'upscale', { resolution: activeTarget, mode: activeMode }, pricing)
-    : 0;
+    : null;
 
   function toggle() {
     setError('');
@@ -105,7 +107,10 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
         <span>{triggerLabel}</span>
       </button>
       {isOpen ? (
+        <PhoneSheetPortal>
+        <div className="history-card-menu-backdrop" aria-hidden="true" onClick={() => setIsOpen(false)} />
         <div className="history-card-menu-list history-follow-up-panel" role="dialog" aria-label="后续处理">
+          <div className="history-card-menu-sheet-title" aria-hidden="true">{triggerLabel}</div>
           {finalizeAvailable ? (
             <section>
               <header>
@@ -120,7 +125,7 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
                 type="button"
               >
                 {submitting === 'finalize' ? <Loader2 className="spin" size={13} /> : null}
-                <span>转为正片 · {finalizeCost} 积分</span>
+                <span>{finalizeCost == null ? '转为正片' : `转为正片 · ${finalizeCost} 积分`}</span>
               </button>
             </section>
           ) : null}
@@ -154,12 +159,13 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
                 type="button"
               >
                 {submitting === 'upscale' ? <Loader2 className="spin" size={13} /> : null}
-                <span>开始超分 · {upscaleCost} 积分</span>
+                <span>{upscaleCost == null ? '开始超分' : `开始超分 · ${upscaleCost} 积分`}</span>
               </button>
             </section>
           ) : null}
           {error ? <p className="history-follow-up-error" role="alert">{error}</p> : null}
         </div>
+        </PhoneSheetPortal>
       ) : null}
     </div>
   );

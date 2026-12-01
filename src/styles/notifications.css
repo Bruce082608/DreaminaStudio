@@ -1,5 +1,7 @@
 /* Notification bell, panel and toast share the site's theme palette. */
-.notification-center {
+.notification-center,
+.notification-panel,
+.notification-toast {
   --nc-surface: var(--studio-surface, #ffffff);
   --nc-hover: var(--studio-n100, #f6f6f4);
   --nc-pressed: var(--studio-n150, #efefec);
@@ -20,6 +22,9 @@
   --nc-danger-soft: var(--studio-danger-soft, #fff4f1);
   --nc-shadow: var(--studio-shadow-pop, 0 2px 6px rgba(22, 22, 20, 0.06), 0 18px 48px rgba(22, 22, 20, 0.14));
   --nc-ring: var(--studio-ring, 0 0 0 3px rgba(79, 86, 211, 0.16));
+}
+
+.notification-center {
   position: relative;
   flex: 0 0 auto;
 }
@@ -443,12 +448,12 @@
 .notification-toast {
   position: fixed;
   z-index: 120;
-  top: 4.75rem;
-  right: 1rem;
+  top: calc(var(--studio-header-bottom) + 0.5rem);
+  right: max(1rem, var(--app-safe-right));
   display: grid;
-  grid-template-columns: 2.25rem minmax(0, 1fr) 2rem;
+  grid-template-columns: 2.25rem minmax(0, 1fr) minmax(2.25rem, auto);
   gap: 0.75rem;
-  width: min(25rem, calc(100vw - 2rem));
+  width: min(25rem, calc(100vw - 2rem - var(--app-safe-left) - var(--app-safe-right)));
   padding: 0.875rem 0.625rem 0.875rem 0.875rem;
   border: 1px solid var(--nc-line);
   border-radius: 0.875rem;
@@ -519,34 +524,44 @@
 
 
 
-@media (max-width: 520px) {
+@media (max-width: 720px) {
   .notification-toast {
-    top: 7.25rem;
-    right: 0.6rem;
-    width: calc(100vw - 1.2rem);
+    top: calc(var(--studio-header-bottom) + 0.5rem);
+    right: max(0.6rem, var(--app-safe-right));
+    left: max(0.6rem, var(--app-safe-left));
+    width: auto;
+    z-index: calc(var(--studio-z-menu) + 25);
   }
 
   .notification-panel {
     position: fixed;
-    top: 6.75rem;
-    right: 0.6rem;
-    width: calc(100vw - 1.2rem);
+    top: calc(var(--studio-header-bottom) + 0.4rem);
+    right: max(0.6rem, var(--app-safe-right));
+    left: max(0.6rem, var(--app-safe-left));
+    width: auto;
+    z-index: calc(var(--studio-z-menu) + 20);
   }
 
   .notification-list {
-    max-height: min(32rem, calc(100dvh - 14rem));
+    max-height: min(32rem, calc(100dvh - var(--studio-header-bottom) - 10rem - var(--app-safe-bottom)));
   }
 }
 
 @media (hover: none) and (pointer: coarse) {
+  .notification-bell {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
   .notification-text-button,
   .notification-close {
     min-width: 2.75rem;
     height: 2.75rem;
   }
 
-  .notification-tabs button {
-    height: 2.25rem;
+  .notification-tabs button,
+  .notification-toast > div > button {
+    min-height: 2.75rem;
   }
 }
 
@@ -557,4 +572,32 @@
 
 :root[data-motion='reduce'] .notification-item {
   transition: none;
+}
+
+/* `.workspace-shell button { font: inherit }` would set these at 16px, and the
+   count badge must stay readable. */
+.notification-panel .notification-text-button {
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+@media (max-width: 720px) {
+  :root .notification-bell > span {
+    min-width: 1.2rem;
+    height: 1.2rem;
+    font-size: 0.6875rem;
+    line-height: 1;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .admin-shell .notification-bell {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+
+:root .notification-bell > span {
+  font-size: 0.6875rem;
+  line-height: 1;
 }

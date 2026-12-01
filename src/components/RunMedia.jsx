@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Film } from 'lucide-react';
 import { apiRequest, apiRequestPolicies } from '../utils/api';
+import { isNativeAndroid } from '../utils/nativeBridge';
 
 const requests = new Map();
 function refreshRunMedia(runId, token) {
@@ -151,7 +152,8 @@ function MediaSource({ runId, token, src, kind, index, alt = '', controls = fals
     ) : image;
   }
   if (preview) return <VideoFrame key={retries} url={url} onError={() => refresh()} iconSize={iconSize} />;
-  return <video key={retries} src={url} controls={controls} playsInline muted={!controls} preload="metadata" onError={() => refresh()}
+  // Android WebView paints no frame before playback; a start time makes it show one.
+  return <video key={retries} src={isNativeAndroid() && !url.includes('#') ? `${url}#t=0.1` : url} controls={controls} playsInline muted={!controls} preload="metadata" onError={() => refresh()}
     onLoadedMetadata={focusIn} {...revealProps} />;
 }
 

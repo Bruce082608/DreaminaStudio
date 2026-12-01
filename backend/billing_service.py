@@ -7,10 +7,11 @@ import re
 import secrets
 import sqlite3
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
+from pydantic import ValidationError
 
 try:
     from . import app_config
@@ -26,10 +27,14 @@ try:
         CreditTransaction,
         FIRST_REGISTER_BONUS_CREDITS,
         GenerationPricing,
+        PricingSnapshot,
+        PricingSnapshotImport,
+        PublicRechargePackage,
         RechargePackage,
         RechargePackagePricing,
         default_generation_pricing,
     )
+    from .file_utils import atomic_write_json
     from .notification_service import create_admin_recharge_notifications, create_user_recharge_notification
     from .roles import ASSIGNABLE_ROLES, SUPER_ADMIN_ROLE, is_admin_role, is_super_admin_role
     from .runtime_state import _data_lock
@@ -50,10 +55,14 @@ except ImportError:  # pragma: no cover - flat layout fallback
         CreditTransaction,
         FIRST_REGISTER_BONUS_CREDITS,
         GenerationPricing,
+        PricingSnapshot,
+        PricingSnapshotImport,
+        PublicRechargePackage,
         RechargePackage,
         RechargePackagePricing,
         default_generation_pricing,
     )
+    from file_utils import atomic_write_json
     from notification_service import create_admin_recharge_notifications, create_user_recharge_notification
     from roles import ASSIGNABLE_ROLES, SUPER_ADMIN_ROLE, is_admin_role, is_super_admin_role
     from runtime_state import _data_lock
@@ -67,21 +76,231 @@ GENERATION_PRICING_METADATA_KEY = "generation-pricing-v1"
 RECHARGE_PRICING_METADATA_KEY = "recharge-package-pricing-v1"
 
 
+def _read_external_pricing_file() -> Dict[str, Any]:
+    path = app_config.get_pricing_file_path()
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.exception("Failed to read external pricing file %s", path)
+        raise HTTPException(
+            status_code=503,
+            detail="外部价格配置文件 pricing.json 读取失败，请联系管理员核对",
+        ) from exc
+    if not isinstance(raw, dict):
+        raise HTTPException(
+            status_code=503,
+            detail="外部价格配置文件 pricing.json 格式无效，请联系管理员核对",
+        )
+    return raw
+
+
+LDXP_ITEM_URL_PATTERN = re.compile(r"^https://(?:www\.)?(?:wzyp\.cn|ldxp\.cn)/item/[a-zA-Z0-9]+$")
+PACKAGE_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _normalize_package_label(value: Any, *, invalid_status: int = 400) -> str:
+    if not isinstance(value, str):
+        raise HTTPException(status_code=invalid_status, detail="档位名称不能为空且不超过 40 个字符")
+    cleaned = PACKAGE_CONTROL_CHARS.sub("", value).strip()
+    if not cleaned or len(cleaned) > 40:
+        raise HTTPException(status_code=invalid_status, detail="档位名称不能为空且不超过 40 个字符")
+    return cleaned
+
+
+def _normalize_package_badge(value: Any, *, invalid_status: int = 400) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise HTTPException(status_code=invalid_status, detail="档位角标不能超过 24 个字符")
+    cleaned = PACKAGE_CONTROL_CHARS.sub("", value).strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 24:
+        raise HTTPException(status_code=invalid_status, detail="档位角标不能超过 24 个字符")
+    return cleaned
+
+
+def _normalize_purchase_url(value: Any, *, invalid_status: int = 400) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise HTTPException(
+            status_code=invalid_status,
+            detail="购买链接必须是有效的链动小铺商品链接（https://wzyp.cn/item/... 或 https://ldxp.cn/item/...）",
+        )
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not LDXP_ITEM_URL_PATTERN.fullmatch(cleaned):
+        raise HTTPException(
+            status_code=invalid_status,
+            detail="购买链接必须是有效的链动小铺商品链接（https://wzyp.cn/item/... 或 https://ldxp.cn/item/...）",
+        )
+    return cleaned
+
+
+def _validate_package_pricing_values(
+    package_id: str,
+    raw: Any,
+    *,
+    invalid_status: int = 400,
+    existing: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    try:
+        billing.get_recharge_package(package_id)
+    except HTTPException as exc:
+        raise HTTPException(status_code=invalid_status, detail=f"充值套餐不存在：{package_id}") from exc
+    provided_fields: set[str]
+    try:
+        if isinstance(raw, RechargePackagePricing):
+            entry = raw
+            provided_fields = set(raw.model_fields_set)
+        elif isinstance(raw, dict):
+            provided_fields = set(raw.keys())
+            entry = RechargePackagePricing(
+                credits=raw.get("credits"),
+                priceCny=raw.get("priceCny"),
+                originalPriceCny=raw.get("originalPriceCny"),
+                label=raw.get("label") if "label" in raw else None,
+                badge=raw.get("badge") if "badge" in raw else None,
+                enabled=raw.get("enabled") if "enabled" in raw else None,
+                purchaseUrl=raw.get("purchaseUrl") if "purchaseUrl" in raw else None,
+            )
+        else:
+            raise ValueError("invalid package pricing payload")
+    except (ValidationError, ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=invalid_status,
+            detail=f"充值套餐 {package_id} 定价格式无效",
+        ) from exc
+    if entry.originalPriceCny is not None and entry.originalPriceCny < entry.priceCny:
+        raise HTTPException(status_code=invalid_status, detail="原价不能低于实际支付金额")
+
+    values: Dict[str, Any] = {
+        "credits": int(entry.credits),
+        "priceCny": float(entry.priceCny),
+        "originalPriceCny": float(entry.originalPriceCny) if entry.originalPriceCny is not None else None,
+    }
+    base = existing if isinstance(existing, dict) else {}
+
+    if "label" in provided_fields and entry.label is not None:
+        values["label"] = _normalize_package_label(entry.label, invalid_status=invalid_status)
+    elif "label" in base and base["label"] is not None:
+        values["label"] = _normalize_package_label(base["label"], invalid_status=invalid_status)
+
+    if "badge" in provided_fields:
+        values["badge"] = _normalize_package_badge(entry.badge, invalid_status=invalid_status)
+    elif "badge" in base:
+        values["badge"] = _normalize_package_badge(base["badge"], invalid_status=invalid_status)
+
+    if "enabled" in provided_fields and entry.enabled is not None:
+        values["enabled"] = bool(entry.enabled)
+    elif "enabled" in base and isinstance(base["enabled"], bool):
+        values["enabled"] = base["enabled"]
+
+    if "purchaseUrl" in provided_fields:
+        values["purchaseUrl"] = _normalize_purchase_url(entry.purchaseUrl, invalid_status=invalid_status)
+    elif "purchaseUrl" in base:
+        values["purchaseUrl"] = _normalize_purchase_url(base["purchaseUrl"], invalid_status=invalid_status)
+
+    return values
+
+
+def _extract_packages_map(
+    raw_packages: Any,
+    *,
+    invalid_status: int = 400,
+) -> Dict[str, Dict[str, Any]]:
+    if raw_packages is None:
+        return {}
+    result: Dict[str, Dict[str, Any]] = {}
+    if isinstance(raw_packages, dict):
+        for package_id, entry in raw_packages.items():
+            key = str(package_id)
+            result[key] = _validate_package_pricing_values(key, entry, invalid_status=invalid_status)
+        return result
+    if isinstance(raw_packages, list):
+        for item in raw_packages:
+            package_id = item.id if hasattr(item, "id") else (item.get("id") if isinstance(item, dict) else None)
+            if not package_id:
+                raise HTTPException(status_code=invalid_status, detail="充值套餐配置缺少 id")
+            key = str(package_id)
+            if key in result:
+                raise HTTPException(status_code=invalid_status, detail=f"充值套餐 {key} 重复")
+            result[key] = _validate_package_pricing_values(key, item, invalid_status=invalid_status)
+        return result
+    raise HTTPException(status_code=invalid_status, detail="充值套餐配置格式无效")
+
+
+def _sync_pricing_file_mirror(*, connection: Optional[sqlite3.Connection] = None) -> None:
+    """Best-effort atomic mirror of configured runtime pricing to DATA_DIR/pricing.json."""
+    try:
+        pricing, pricing_source = load_generation_pricing_with_source(connection=connection)
+        packages, _packages_source, unconfigured = load_recharge_packages_with_source(connection=connection)
+    except HTTPException:
+        return
+    unconfigured_set = set(unconfigured)
+    payload: Dict[str, Any] = {"version": 1, "exportedAt": time.time()}
+    if pricing_source != "bootstrap":
+        payload["pricing"] = jsonable_encoder(pricing)
+    configured_packages = [
+        jsonable_encoder(pkg) for pkg in packages if pkg.id not in unconfigured_set
+    ]
+    if configured_packages:
+        payload["packages"] = configured_packages
+    if len(payload) <= 2:
+        return
+    path = app_config.get_pricing_file_path()
+    try:
+        atomic_write_json(path, payload)
+    except OSError:
+        logger.warning("Could not write pricing mirror to %s", path, exc_info=True)
+
+
 def save_recharge_package_pricing(package_id: str, pricing: RechargePackagePricing) -> RechargePackage:
     package = billing.get_recharge_package(package_id)
-    if pricing.originalPriceCny is not None and pricing.originalPriceCny < pricing.priceCny:
-        raise HTTPException(status_code=400, detail="原价不能低于实际支付金额")
-    values = {
-        "credits": pricing.credits,
-        "priceCny": float(pricing.priceCny),
-        "originalPriceCny": float(pricing.originalPriceCny) if pricing.originalPriceCny is not None else None,
-    }
     store = get_state_store()
     with store.transaction() as connection:
         prices = store.get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection) or {}
+        if not isinstance(prices, dict):
+            prices = {}
+        existing = prices.get(package_id) if isinstance(prices.get(package_id), dict) else None
+        values = _validate_package_pricing_values(
+            package_id,
+            pricing,
+            invalid_status=400,
+            existing=existing,
+        )
         prices[package_id] = values
         store.set_metadata(RECHARGE_PRICING_METADATA_KEY, prices, connection=connection)
+    _sync_pricing_file_mirror()
     return package.model_copy(update=values)
+
+
+def set_recharge_package_enabled(package_id: str, enabled: bool) -> RechargePackage:
+    billing.get_recharge_package(package_id)
+    store = get_state_store()
+    with store.transaction() as connection:
+        current = get_recharge_package(package_id, connection=connection)
+        prices = store.get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection) or {}
+        if not isinstance(prices, dict):
+            prices = {}
+        entry = {
+            "credits": int(current.credits),
+            "priceCny": float(current.priceCny),
+            "originalPriceCny": float(current.originalPriceCny) if current.originalPriceCny is not None else None,
+            "label": current.label,
+            "badge": current.badge,
+            "enabled": bool(enabled),
+            "purchaseUrl": current.purchaseUrl,
+        }
+        prices[package_id] = entry
+        store.set_metadata(RECHARGE_PRICING_METADATA_KEY, prices, connection=connection)
+        updated = current.model_copy(update={"enabled": bool(enabled)})
+    _sync_pricing_file_mirror()
+    return updated
 
 
 def _recharge_quote_signature(payload: str) -> str:
@@ -113,11 +332,10 @@ def _read_recharge_quote(user: UserRecord, package: RechargePackage, quote: str)
     return package.model_copy(update=values)
 
 
-def load_generation_pricing() -> GenerationPricing:
-    stored = get_state_store().get_metadata(GENERATION_PRICING_METADATA_KEY)
-    if not stored:
-        return default_generation_pricing()
+def _coerce_stored_generation_pricing(stored: Any, *, source_label: str) -> GenerationPricing:
     try:
+        if not isinstance(stored, dict):
+            raise ValueError("pricing metadata must be a JSON object")
         pricing = GenerationPricing(**stored)
         defaults = default_generation_pricing()
         pricing.videoModels = {
@@ -145,9 +363,107 @@ def load_generation_pricing() -> GenerationPricing:
         pricing.novelVideoModels = _merge_nested_prices(pricing.novelVideoModels, defaults.novelVideoModels)
         pricing.videoUpscale = _merge_nested_prices(pricing.videoUpscale, defaults.videoUpscale)
         return validate_generation_pricing(pricing)
-    except Exception:
-        logger.exception("Invalid generation pricing metadata; using defaults")
+    except Exception as exc:
+        logger.exception("Invalid generation pricing in %s", source_label)
+        if app_config.IS_PRODUCTION or app_config.REQUIRE_STORED_PRICING:
+            raise HTTPException(
+                status_code=503,
+                detail=f"{source_label}模型定价配置无效，已拒绝回退默认价格，请联系管理员核对",
+            ) from exc
         return default_generation_pricing()
+
+
+def load_generation_pricing_with_source(
+    *,
+    connection: Optional[sqlite3.Connection] = None,
+) -> Tuple[GenerationPricing, str]:
+    stored = get_state_store().get_metadata(GENERATION_PRICING_METADATA_KEY, connection=connection)
+    if stored is not None:
+        return _coerce_stored_generation_pricing(stored, source_label="数据库"), "database"
+    external = _read_external_pricing_file()
+    if external.get("pricing") is not None:
+        return _coerce_stored_generation_pricing(external["pricing"], source_label="外部文件"), "file"
+    if app_config.REQUIRE_STORED_PRICING:
+        raise HTTPException(
+            status_code=503,
+            detail="模型定价尚未配置，请在后台保存或导入价格配置",
+        )
+    return default_generation_pricing(), "bootstrap"
+
+
+def load_generation_pricing() -> GenerationPricing:
+    return load_generation_pricing_with_source()[0]
+
+
+def load_recharge_packages_with_source(
+    *,
+    connection: Optional[sqlite3.Connection] = None,
+) -> Tuple[List[RechargePackage], str, List[str]]:
+    raw_db_prices = get_state_store().get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection)
+    db_prices: Dict[str, Any] = {}
+    if raw_db_prices is not None:
+        if not isinstance(raw_db_prices, dict):
+            if app_config.IS_PRODUCTION or app_config.REQUIRE_STORED_PRICING:
+                raise HTTPException(
+                    status_code=503,
+                    detail="数据库充值套餐定价配置无效，已拒绝回退默认价格，请联系管理员核对",
+                )
+        else:
+            db_prices = raw_db_prices
+
+    external = _read_external_pricing_file()
+    file_prices = _extract_packages_map(external.get("packages"), invalid_status=503) if external.get("packages") is not None else {}
+
+    packages: List[RechargePackage] = []
+    unconfigured: List[str] = []
+    db_count = 0
+    file_count = 0
+    for package in billing.RECHARGE_PACKAGES:
+        if package.id in db_prices:
+            try:
+                values = _validate_package_pricing_values(package.id, db_prices[package.id], invalid_status=503)
+                packages.append(package.model_copy(update=values))
+                db_count += 1
+                continue
+            except HTTPException:
+                logger.exception("Invalid stored recharge pricing for %s", package.id)
+                if app_config.IS_PRODUCTION or app_config.REQUIRE_STORED_PRICING:
+                    raise
+        if package.id in file_prices:
+            packages.append(package.model_copy(update=file_prices[package.id]))
+            file_count += 1
+            continue
+        unconfigured.append(package.id)
+        if app_config.REQUIRE_STORED_PRICING:
+            raise HTTPException(
+                status_code=503,
+                detail=f"充值套餐 {package.id} 定价尚未配置，请在后台保存或导入价格配置",
+            )
+        packages.append(package)
+
+    if not unconfigured:
+        source = "database" if db_count == len(packages) else ("file" if file_count == len(packages) else "database")
+    elif len(unconfigured) == len(packages):
+        source = "bootstrap"
+    else:
+        source = "partial"
+    return packages, source, unconfigured
+
+
+def load_recharge_packages(*, connection: Optional[sqlite3.Connection] = None) -> List[RechargePackage]:
+    return load_recharge_packages_with_source(connection=connection)[0]
+
+
+def list_public_recharge_packages() -> List[PublicRechargePackage]:
+    return [
+        PublicRechargePackage(
+            **package.model_dump(
+                include={"id", "label", "credits", "priceCny", "originalPriceCny", "badge", "enabled"}
+            )
+        )
+        for package in load_recharge_packages()
+        if not package.firstPurchaseOnly
+    ]
 
 
 def _merge_nested_prices(
@@ -238,7 +554,80 @@ def save_generation_pricing(pricing: GenerationPricing) -> GenerationPricing:
         GENERATION_PRICING_METADATA_KEY,
         jsonable_encoder(validated),
     )
+    _sync_pricing_file_mirror()
     return validated
+
+
+def export_pricing_snapshot(*, connection: Optional[sqlite3.Connection] = None) -> PricingSnapshot:
+    pricing, pricing_source = load_generation_pricing_with_source(connection=connection)
+    packages, packages_source, unconfigured = load_recharge_packages_with_source(connection=connection)
+    return PricingSnapshot(
+        version=1,
+        exportedAt=time.time(),
+        pricingSource=pricing_source,
+        packagesSource=packages_source,
+        unconfiguredPackages=unconfigured,
+        strictMode=bool(app_config.REQUIRE_STORED_PRICING),
+        pricingFileConfigured=app_config.get_pricing_file_path().is_file(),
+        envPurchaseUrls=env_ldxp_product_urls(),
+        pricing=pricing,
+        packages=packages,
+    )
+
+
+def import_pricing_snapshot(payload: PricingSnapshotImport) -> PricingSnapshot:
+    if payload.pricing is None and payload.packages is None:
+        raise HTTPException(status_code=400, detail="请至少提供模型定价或充值套餐配置")
+    validated_pricing: Optional[GenerationPricing] = None
+    if payload.pricing is not None:
+        validated_pricing = validate_generation_pricing(payload.pricing.model_copy(deep=True))
+        validated_pricing.updatedAt = time.time()
+    validated_packages: Dict[str, Dict[str, Any]] = {}
+    if payload.packages is not None:
+        validated_packages = _extract_packages_map(payload.packages, invalid_status=400)
+        if not validated_packages:
+            raise HTTPException(status_code=400, detail="充值套餐配置不能为空")
+
+    store = get_state_store()
+    with store.transaction() as connection:
+        if validated_pricing is not None:
+            store.set_metadata(
+                GENERATION_PRICING_METADATA_KEY,
+                jsonable_encoder(validated_pricing),
+                connection=connection,
+            )
+        if validated_packages:
+            existing = store.get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection) or {}
+            if not isinstance(existing, dict):
+                existing = {}
+            existing.update(validated_packages)
+            store.set_metadata(
+                RECHARGE_PRICING_METADATA_KEY,
+                existing,
+                connection=connection,
+            )
+    _sync_pricing_file_mirror()
+    return export_pricing_snapshot()
+
+
+def pricing_readiness_status() -> Dict[str, Any]:
+    try:
+        _pricing, pricing_source = load_generation_pricing_with_source()
+        _packages, packages_source, unconfigured = load_recharge_packages_with_source()
+        configured = pricing_source in {"database", "file"} and not unconfigured
+        return {
+            "ok": True,
+            "pricingConfigured": configured,
+            "pricingSource": pricing_source,
+            "packagesSource": packages_source,
+        }
+    except HTTPException:
+        return {
+            "ok": False,
+            "pricingConfigured": False,
+            "pricingSource": "invalid",
+            "packagesSource": "invalid",
+        }
 
 def load_users() -> Dict[str, UserRecord]:
     users = get_state_store().list_users()
@@ -333,24 +722,49 @@ def get_user_transactions(user: UserRecord, limit: int = 20) -> List[CreditTrans
     ]
 
 
-def recharge_product_urls(packages: List[RechargePackage]) -> Dict[str, str]:
+def env_ldxp_product_urls() -> Dict[str, str]:
+    """All valid shop item URLs declared in DREAMINA_LDXP_PRODUCTS (admin helper)."""
     try:
         products = json.loads(app_config.LDXP_PRODUCTS)
     except ValueError:
         return {}
     if not isinstance(products, dict):
         return {}
-    urls = {}
+    urls: Dict[str, str] = {}
+    for package_id, product in products.items():
+        if not isinstance(product, dict):
+            continue
+        url = product.get("url")
+        if isinstance(url, str) and LDXP_ITEM_URL_PATTERN.fullmatch(url.strip()):
+            urls[str(package_id)] = url.strip()
+    return urls
+
+
+def recharge_product_urls(packages: List[RechargePackage]) -> Dict[str, str]:
+    try:
+        products = json.loads(app_config.LDXP_PRODUCTS)
+    except ValueError:
+        products = {}
+    if not isinstance(products, dict):
+        products = {}
+    urls: Dict[str, str] = {}
     for package in packages:
+        if package.firstPurchaseOnly or not package.enabled:
+            continue
+        # 1. Admin-saved purchase URL in SQLite / pricing.json takes precedence.
+        if package.purchaseUrl and LDXP_ITEM_URL_PATTERN.fullmatch(package.purchaseUrl):
+            urls[package.id] = package.purchaseUrl
+            continue
+        # 2. Fallback to DREAMINA_LDXP_PRODUCTS env config (requires matching price & credits).
         product = products.get(package.id)
-        if package.firstPurchaseOnly or not isinstance(product, dict):
+        if not isinstance(product, dict):
             continue
         url = product.get("url")
         if (
             product.get("credits") == package.credits
             and product.get("priceCny") == package.priceCny
             and isinstance(url, str)
-            and re.fullmatch(r"https://(?:www\.)?(?:wzyp\.cn|ldxp\.cn)/item/[a-zA-Z0-9]+", url)
+            and LDXP_ITEM_URL_PATTERN.fullmatch(url)
         ):
             urls[package.id] = url
     return urls
@@ -358,22 +772,31 @@ def recharge_product_urls(packages: List[RechargePackage]) -> Dict[str, str]:
 
 def build_billing_overview(user: UserRecord) -> BillingOverview:
     store = get_state_store()
-    prices = store.get_metadata(RECHARGE_PRICING_METADATA_KEY) or {}
-    packages = [package.model_copy(update=prices.get(package.id)) for package in billing.RECHARGE_PACKAGES]
+    packages = load_recharge_packages()
     trial_available = not user_has_purchased_package(user, billing.FIRST_TRIAL_PACKAGE_ID)
     has_trial_checkout = False
     if trial_available and app_config.ENABLE_REDEEM_RECHARGE:
         with store.connection() as connection:
             has_trial_checkout = find_assigned_trial_checkout(connection, user.id) is not None
+    visible_packages = (
+        packages
+        if is_admin_role(user.role)
+        else [package.model_copy(update={"purchaseUrl": None}) for package in packages]
+    )
     return BillingOverview(
         balance=user.creditBalance,
+        workspacePetAwake=user.lifetimeRechargeCny > 0,
         firstRechargeAvailable=trial_available,
         firstTrialCheckoutAvailable=has_trial_checkout,
         pricing=load_generation_pricing(),
-        packages=packages,
+        packages=visible_packages,
         rechargeQuotes=(
             {} if app_config.ENABLE_REDEEM_RECHARGE
-            else {package.id: _create_recharge_quote(user, package) for package in packages}
+            else {
+                package.id: _create_recharge_quote(user, package)
+                for package in packages
+                if package.enabled
+            }
         ),
         redeemRechargeEnabled=app_config.ENABLE_REDEEM_RECHARGE,
         rechargeProductUrls=recharge_product_urls(packages) if app_config.ENABLE_REDEEM_RECHARGE else {},
@@ -393,9 +816,11 @@ def find_assigned_trial_checkout(connection: sqlite3.Connection, user_id: str) -
 
 
 def get_recharge_package(package_id: str, *, connection: Optional[sqlite3.Connection] = None) -> RechargePackage:
-    package = billing.get_recharge_package(package_id)
-    prices = get_state_store().get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection) or {}
-    return package.model_copy(update=prices[package_id]) if package_id in prices else package
+    billing.get_recharge_package(package_id)
+    for package in load_recharge_packages(connection=connection):
+        if package.id == package_id:
+            return package
+    raise HTTPException(status_code=400, detail="充值档位不存在")
 
 def calculate_video_credit_cost(
     model: str,
@@ -532,6 +957,8 @@ def recharge_user_credits(
             raise HTTPException(status_code=404, detail="用户不存在") from exc
         user = UserRecord(**user_data)
         package = get_recharge_package(package_id, connection=connection)
+        if not package.enabled:
+            raise HTTPException(status_code=409, detail="该充值档位暂未开放购买")
         if quote and _read_recharge_quote(user, package, quote) != package:
             raise HTTPException(status_code=409, detail="套餐定价已更新，请关闭付款窗口并刷新后重试")
         if package.firstPurchaseOnly and user_has_purchased_package(user, package.id):
@@ -571,6 +998,8 @@ def submit_recharge_request(user: UserRecord, package_id: str, quote: Optional[s
         existing = store.get_pending_recharge_request(user.id, package.id, connection=connection)
         if existing:
             return RechargeRequestRecord(**existing)
+        if not package.enabled:
+            raise HTTPException(status_code=409, detail="该充值档位暂未开放购买")
         if quote:
             package = _read_recharge_quote(user, package, quote)
         request = RechargeRequestRecord(

@@ -375,6 +375,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   onUseInComposer,
   onSendToAgent,
   onAssetDeleted,
+  onAssetsChange,
 }) {
   const token = auth?.token;
   const uploads = useUploads(token);
@@ -428,6 +429,10 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   useEffect(() => {
     refresh();
   }, [refresh, revision]);
+
+  useEffect(() => {
+    onAssetsChange?.(assets.filter((item) => item.status === 'ready'));
+  }, [assets, onAssetsChange]);
 
   useEffect(() => () => {
     previewUrls.current.forEach((url) => URL.revokeObjectURL(url));

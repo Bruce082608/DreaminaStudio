@@ -1,7 +1,18 @@
 // Segmented sub-navigation used inside long admin pages. Every section stays
 // mounted (hidden with the `hidden` attribute) so unsaved form edits survive
 // switching between tabs.
+import { useEffect, useRef } from 'react';
+
 export default function AdminSubTabs({ label, tabs, active, onChange }) {
+  const listRef = useRef(null);
+  // On phones the tabs scroll sideways; the active one is always in view.
+  useEffect(() => {
+    const list = listRef.current;
+    const tab = list?.querySelector(`[data-tab-id="${active}"]`);
+    if (!tab || list.scrollWidth <= list.clientWidth) return;
+    list.scrollTo({ left: tab.offsetLeft - (list.clientWidth - tab.offsetWidth) / 2, behavior: 'smooth' });
+  }, [active]);
+
   function handleKeyDown(event) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
@@ -17,7 +28,7 @@ export default function AdminSubTabs({ label, tabs, active, onChange }) {
   }
 
   return (
-    <div className="admin-subtabs" role="tablist" aria-label={label} onKeyDown={handleKeyDown}>
+    <div className="admin-subtabs" role="tablist" aria-label={label} onKeyDown={handleKeyDown} ref={listRef}>
       {tabs.map((tab) => {
         const Icon = tab.icon;
         const selected = tab.id === active;

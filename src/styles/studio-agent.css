@@ -1148,3 +1148,76 @@
 
 .agent-inspiration-brief summary { cursor: pointer; }
 .agent-inspiration-brief p { max-height: 9rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* ---------- phones & touch screens ---------- */
+
+@media (max-width: 720px) {
+  .workspace-shell .studio-agent-panel .agent-panel-header {
+    padding: 0.45rem 0.7rem;
+  }
+
+  /* Keep AI 导演 dropdown menus inside the full-width phone panel at every phone width (including 428–430px). */
+  .workspace-shell .agent-composer-tools .single-dropdown-control {
+    position: static;
+  }
+
+  .workspace-shell .agent-composer-tools .single-dropdown-menu,
+  .workspace-shell .agent-composer-tools .single-dropdown-menu.align-end {
+    right: 0;
+    left: 0;
+    width: auto;
+    max-width: 100%;
+    max-height: min(22rem, 52dvh);
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-composer {
+    margin-inline: 0.6rem;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-composer-tools {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  /* Prevent saved desktop composer heights from starving chat messages on phones. */
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-composer textarea {
+    min-height: 3.75rem;
+    max-height: min(10rem, 26dvh) !important;
+  }
+
+  html.is-keyboard-open :is(.studio-agent-panel, .agent-plan-portal) .agent-composer {
+    padding: 0.45rem 0.65rem;
+  }
+
+  html.is-keyboard-open :is(.studio-agent-panel, .agent-plan-portal) .agent-composer textarea {
+    min-height: 2.75rem;
+    max-height: 5.5rem !important;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-icon-button,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-send,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-history-delete {
+    min-width: 2.65rem;
+    min-height: 2.65rem;
+  }
+
+  /* Both round buttons are 2.65rem here; the columns must match or the first
+     choice slides under 附件 and 发送 leaves the card. */
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-composer-footer {
+    grid-template-columns: 2.65rem minmax(0, auto) minmax(0, 1fr) 2.65rem;
+    column-gap: 0.35rem;
+  }
+
+  .workspace-shell .agent-composer-tools .single-dropdown-control {
+    height: 2.65rem;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-prompt-actions button,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-quick-queries button,
+  .agent-history-paging button {
+    min-height: 2.5rem;
+    padding-inline: 0.7rem;
+  }
+}

@@ -112,6 +112,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         with patch.object(app_config, "ENABLE_REDEEM_RECHARGE", True), patch.object(app_config, "LDXP_PRODUCTS", products):
             billing = self.client.get("/billing/me", headers=buyer_headers).json()
             self.assertTrue(billing["redeemRechargeEnabled"])
+            self.assertFalse(billing["workspacePetAwake"])
             self.assertEqual(billing["rechargeProductUrls"], {"starter_100": product_url})
             legacy = self.client.post("/billing/recharge", headers=buyer_headers, json={"packageId": "starter_100"})
             self.assertEqual(legacy.status_code, 409)
@@ -147,6 +148,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             self.assertEqual(redemptions[0]["transaction"]["amount"], 100)
             self.assertEqual(redemptions[0]["transaction"]["priceCny"], 4)
             self.assertEqual(redemptions[0]["billing"]["balance"], 115)
+            self.assertTrue(all(item["billing"]["workspacePetAwake"] for item in redemptions))
             self.assertEqual(len(redemptions[0]["billing"]["transactions"]), 1)
             self.assertEqual(self.client.post("/billing/redeem", headers=other_headers, json={"code": code}).status_code, 409)
 
@@ -362,6 +364,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             self.assertEqual(request_record["status"], "pending")
             self.assertEqual(request_record["priceCny"], 8)
             self.assertEqual(submission["billing"]["balance"], 15)
+            self.assertFalse(submission["billing"]["workspacePetAwake"])
             self.assertEqual(
                 {
                     item["id"]: (item["label"], item["credits"], item["priceCny"])
@@ -436,11 +439,13 @@ class BackendSecurityRegressionTest(unittest.TestCase):
                 "/notifications",
                 headers=self.auth_headers(user.email),
             )
+            approved_billing = self.client.get("/billing/me", headers=self.auth_headers(user.email)).json()
 
         self.assertEqual(approved.status_code, 200, approved.text)
         self.assertEqual(repeated.status_code, 200, repeated.text)
         self.assertEqual(approved.json()["status"], "approved")
         self.assertEqual(repeated.json(), approved.json())
+        self.assertTrue(approved_billing["workspacePetAwake"])
         self.assertEqual(recharge_records.status_code, 200, recharge_records.text)
         self.assertEqual(recharge_requests.status_code, 200, recharge_requests.text)
         self.assertEqual(len(recharge_records.json()), 1)
@@ -772,6 +777,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         stored_target = main.get_state_store().get_user(user_id=target.id)
         self.assertEqual(stored_target["rechargeCount"], 0)
         self.assertEqual(stored_target["lifetimeRechargeCny"], 0)
+        billing = self.client.get("/billing/me", headers=self.auth_headers(target.email)).json()
+        self.assertFalse(billing["workspacePetAwake"])
 
         # Ordinary admin must not bypass self-grant restrictions via the user list.
         self_via_user_list = self.client.post(

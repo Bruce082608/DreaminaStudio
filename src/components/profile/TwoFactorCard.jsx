@@ -132,7 +132,7 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
           >
             <div className="profile-readonly">
               <span>{mfaState?.requiredForRole ? <ShieldAlert size={15} /> : null} 未开启</span>
-              <button className="secondary-link-button" disabled={busy} onClick={handleStartSetup} type="button">
+              <button className="profile-secondary" disabled={busy} onClick={handleStartSetup} type="button">
                 {busy ? <Loader2 className="spin" size={14} /> : <ShieldCheck size={14} />}
                 开启两步验证
               </button>
@@ -146,7 +146,7 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
           <SettingRow hint="若验证器不支持扫码链接，可手动输入此 Base32 密钥。" label="绑定密钥">
             <div className="profile-readonly">
               <code>{setupData.secret}</code>
-              <button type="button" onClick={() => copyText('secret', setupData.secret)}>
+              <button className="profile-secondary" type="button" onClick={() => copyText('secret', setupData.secret)}>
                 {copiedField === 'secret' ? <Check size={14} /> : <Copy size={14} />}
                 {copiedField === 'secret' ? '已复制' : '复制密钥'}
               </button>
@@ -155,7 +155,7 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
           <SettingRow hint="可复制链接到支持导入 otpauth URI 的密码管理器中。" label="验证器链接">
             <div className="profile-readonly">
               <code title={setupData.otpauthUri}>{setupData.otpauthUri.slice(0, 44)}...</code>
-              <button type="button" onClick={() => copyText('uri', setupData.otpauthUri)}>
+              <button className="profile-secondary" type="button" onClick={() => copyText('uri', setupData.otpauthUri)}>
                 {copiedField === 'uri' ? <Check size={14} /> : <Copy size={14} />}
                 {copiedField === 'uri' ? '已复制' : '复制链接'}
               </button>
@@ -169,7 +169,7 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
                 ))}
               </div>
               <button
-                className="secondary-link-button"
+                className="profile-secondary"
                 onClick={() => copyText('recovery', setupData.recoveryCodes.join('\n'))}
                 type="button"
               >
@@ -189,12 +189,12 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
               value={enableCode}
             />
           </SettingRow>
-          <div className="profile-section-footer">
-            <button className="primary-button" disabled={busy || !enableCode.trim()} type="submit">
+          <div className="profile-section-foot">
+            <button className="profile-primary" disabled={busy || !enableCode.trim()} type="submit">
               {busy ? '验证中...' : '确认启用两步验证'}
             </button>
             <button
-              className="secondary-link-button"
+              className="profile-secondary"
               disabled={busy}
               onClick={() => { setSetupData(null); setEnableCode(''); }}
               type="button"
@@ -214,7 +214,7 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
             <div className="profile-readonly">
               <em><ShieldCheck size={14} /> 已开启</em>
               <button
-                className="secondary-link-button"
+                className="profile-secondary"
                 onClick={() => { setShowDisable((v) => !v); setStatus(null); }}
                 type="button"
               >
@@ -244,9 +244,9 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
                   value={disableCode}
                 />
               </SettingRow>
-              <div className="profile-section-footer">
+              <div className="profile-section-foot">
                 <button
-                  className="secondary-link-button"
+                  className="profile-secondary"
                   disabled={busy || !disablePassword || !disableCode.trim()}
                   type="submit"
                 >

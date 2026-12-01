@@ -61,6 +61,8 @@
 .welcome-guide-bubble {
   position: absolute;
   width: min(22rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 2rem - var(--app-safe-top) - var(--app-safe-bottom));
+  overflow-y: auto;
   padding: 0.95rem 1rem 0.85rem;
   border: 1px solid var(--studio-line-hover);
   border-radius: var(--studio-radius-card);
@@ -287,4 +289,10 @@
 :root[data-motion='reduce'] .welcome-guide-step,
 :root[data-motion='reduce'] .welcome-guide-spotlight::after {
   animation: none;
+}
+
+/* The full-screen dialog takes focus when it opens; its outline would frame the whole screen. */
+.welcome-guide:focus,
+.welcome-guide:focus-visible {
+  outline: 0;
 }

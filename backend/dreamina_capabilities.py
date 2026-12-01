@@ -383,6 +383,11 @@ NOVEL_GENERATE_NUM_RANGE = (1, 4)
 # ``jimeng-novel upscale``: target (short side) x version, as on the web UI.
 VIDEO_UPSCALE_RESOLUTIONS = ("720p", "1080p", "2k", "4k")
 VIDEO_UPSCALE_MODES = ("fast", "standard", "cinema")
+VIDEO_UPSCALE_MODE_TARGETS = {
+    "fast": ("720p", "1080p", "2k", "4k"),
+    "standard": ("720p", "1080p", "2k"),
+    "cinema": ("720p", "1080p", "2k", "4k"),
+}
 VIDEO_FINALIZE_RESOLUTION = "1080p"
 
 

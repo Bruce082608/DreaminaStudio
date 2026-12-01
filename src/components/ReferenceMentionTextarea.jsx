@@ -297,7 +297,21 @@ export default function ReferenceMentionTextarea({
     }
   }
 
+  const blurTimerRef = useRef(null);
   const menuOpen = Boolean(mention);
+
+  const [openAbove, setOpenAbove] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen || !textareaRef.current) return;
+    const rect = textareaRef.current.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    setOpenAbove(spaceBelow < 220 && rect.top > 180);
+  }, [menuOpen, value]);
+
+  useEffect(() => () => {
+    if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+  }, []);
 
   return (
     <div className="reference-mention-field">
@@ -310,7 +324,9 @@ export default function ReferenceMentionTextarea({
         className={className}
         disabled={disabled}
         value={value}
-        onBlur={() => window.setTimeout(() => setMention(null), 120)}
+        onBlur={() => {
+          blurTimerRef.current = window.setTimeout(() => setMention(null), 180);
+        }}
         onChange={handleChange}
         onClick={handleCaretChange}
         onKeyDown={handleKeyDown}
@@ -321,7 +337,12 @@ export default function ReferenceMentionTextarea({
       />
       {!disabled && mentionEnabled ? <span className="reference-mention-hint">@ 调用参考图</span> : null}
       {menuOpen ? (
-        <div className="reference-mention-menu" id={listboxId} role="listbox" aria-label="选择参考图">
+        <div
+          className={`reference-mention-menu ${openAbove ? 'is-above' : ''}`}
+          id={listboxId}
+          role="listbox"
+          aria-label="选择参考图"
+        >
           {images.length === 0 ? (
             <div className="reference-mention-empty">请先添加参考图</div>
           ) : namedImages.length === 0 ? (
@@ -333,8 +354,14 @@ export default function ReferenceMentionTextarea({
               aria-selected={index === activeIndex}
               className={index === activeIndex ? 'active' : ''}
               key={image.id}
-              onMouseDown={(event) => {
+              onPointerDown={(event) => {
                 event.preventDefault();
+                if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+                chooseReference(image);
+              }}
+              onClick={(event) => {
+                event.preventDefault();
+                if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
                 chooseReference(image);
               }}
               onMouseEnter={() => setActiveIndex(index)}

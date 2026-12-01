@@ -15,6 +15,7 @@
     "isolatedModules": true,
     "moduleDetection": "force",
     "skipLibCheck": true,
+    "types": ["vite/client"],
     "useDefineForClassFields": true
   },
   "include": ["src"],

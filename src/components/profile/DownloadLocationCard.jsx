@@ -6,10 +6,12 @@ import {
   clearDownloadDirectory,
   readDownloadDirectory,
 } from '../../utils/downloadDirectory';
+import { isNativeAndroid } from '../../utils/nativeBridge';
 import { ProfileSection, SettingRow, StatusLine } from './ProfileParts';
 
 export default function DownloadLocationCard({ id, userId }) {
-  const supported = canChooseDownloadDirectory();
+  const native = isNativeAndroid();
+  const supported = !native && canChooseDownloadDirectory();
   const [directory, setDirectory] = useState(undefined);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(null);
@@ -56,13 +58,14 @@ export default function DownloadLocationCard({ id, userId }) {
   }
 
   const loading = supported && directory === undefined && Boolean(userId);
-  const location = loading ? '正在读取…' : directory?.name || '浏览器默认';
+  const location = native ? '相册「Dreamina Studio」' : loading ? '正在读取…' : directory?.name || '浏览器默认';
   return (
     <ProfileSection
       id={id}
       title="下载位置"
-      description={supported ? '适用于当前浏览器中的图片、视频和 ZIP 下载。'
-        : '此浏览器的保存位置由浏览器下载设置管理，可在下载记录中查看文件位置。'}
+      description={native ? '视频和图片保存到系统相册，多文件 ZIP 保存到「下载/Dreamina Studio」。'
+        : supported ? '适用于当前浏览器中的图片、视频和 ZIP 下载。'
+          : '此浏览器的保存位置由浏览器下载设置管理，可在下载记录中查看文件位置。'}
     >
       <SettingRow label="默认下载文件夹">
         <div className="profile-download-location">

@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useState } from 
 import { flushSync } from 'react-dom';
 import { Moon, Sun } from 'lucide-react';
 import { runViewTransition } from '../utils/motion';
+import { syncNativeSystemBars } from '../utils/nativeBridge';
 
 const STORAGE_KEY = 'dreamina_studio_theme';
 const ThemeContext = createContext(null);
@@ -21,6 +22,7 @@ export function ThemeProvider({ children }) {
     document.documentElement.dataset.theme = theme;
     const themeColor = document.querySelector('meta[name="theme-color"]');
     if (themeColor?.dataset[theme]) themeColor.content = themeColor.dataset[theme];
+    void syncNativeSystemBars(theme);
   }, [theme]);
 
   useEffect(() => {

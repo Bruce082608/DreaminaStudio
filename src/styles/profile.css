@@ -968,7 +968,7 @@
     padding: 0.85rem 0;
   }
 
-  .profile-shell .profile-row:not(.profile-toggle-row):not(.profile-revoke-row) .profile-row-label {
+  .profile-shell .profile-row:not(.profile-toggle-row):not(.profile-revoke-row):not(.profile-director-fields .profile-row) .profile-row-label {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -981,12 +981,20 @@
   }
 
   .profile-shell .profile-row-control input,
-  .profile-shell .profile-row-control select {
+  .profile-shell .profile-row-control select,
+  .profile-shell .profile-row-control textarea {
     max-width: none;
   }
 
   .profile-shell .profile-readonly {
     min-height: 0;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .profile-shell .profile-storage-head {
+    flex-wrap: wrap;
+    gap: 0.3rem;
   }
 
   .profile-shell .profile-figures {
@@ -994,15 +1002,18 @@
   }
 
   .profile-shell .profile-figure {
-    padding: 0.75rem 0.7rem;
+    min-width: 0;
+    padding: 0.75rem 0.6rem;
   }
 
   .profile-shell .profile-figure > strong {
     font-size: var(--studio-text-lg);
+    overflow-wrap: anywhere;
   }
 
   .profile-shell .profile-section-foot {
     flex-wrap: wrap;
+    gap: 0.5rem;
   }
 
   .profile-shell .profile-section-foot .profile-status {
@@ -1023,6 +1034,16 @@
   }
 }
 
+@media (max-width: 420px) {
+  .profile-shell .profile-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .profile-shell .profile-figures > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
 /* Touch screens: 44px controls and 16px inputs (no zoom on focus in iOS). */
 @media (hover: none) and (pointer: coarse) {
   .workspace-shell.profile-shell .app-header .icon-text-button,
@@ -1038,7 +1059,20 @@
   }
 
   .profile-shell .profile-threshold input {
+    height: 2.6rem;
     font-size: 16px;
+  }
+
+  .profile-shell .profile-nav button,
+  .profile-shell .profile-preset-switch button,
+  .profile-shell .profile-secondary,
+  .profile-shell .profile-facts dd button,
+  .profile-shell .profile-link-button {
+    min-height: 2.65rem;
+  }
+
+  .profile-shell .profile-facts dd button {
+    padding: 0 0.45rem;
   }
 }
 
@@ -1046,4 +1080,41 @@
 :root[data-motion='reduce'] .profile-shell .profile-switch > span,
 :root[data-motion='reduce'] .profile-shell .profile-meter > span {
   transition: none;
+}
+
+@media (max-width: 720px) {
+  /* Device, address and time read as one row. */
+  .profile-shell .profile-logins li {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .profile-shell .profile-logins time {
+    grid-column: 3;
+  }
+
+  /* Three figures always sit side by side; the third never falls alone. */
+  .profile-shell .profile-figures {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .profile-shell .profile-figures > :last-child:nth-child(odd) {
+    grid-column: auto;
+  }
+
+  .profile-shell .profile-figure {
+    padding: 0.7rem 0.5rem;
+  }
+}
+
+/* The switch keeps its size; its touch area is the 44px around it. */
+@media (hover: none) and (pointer: coarse) {
+  .profile-shell .profile-switch {
+    position: relative;
+  }
+
+  .profile-shell .profile-switch::after {
+    content: '';
+    position: absolute;
+    inset: -0.7rem -0.35rem;
+  }
 }

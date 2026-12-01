@@ -113,7 +113,7 @@ function ReportView({ item, token, draft, upload, showIdeas, updateDraft, onLibr
               {item.referenceId && !media ? <button type="button" className="inspiration-button" onClick={() => seek(0)} disabled={loading}>预览原片</button> : null}
             </div>
             {report.coverage === 'sampled_video' ? <p className="inspiration-note">画面来自关键帧，镜头间的动作和对白请对照原片核验。{speechNotes[report.speechSource] || (!report.hasAudio ? '原片没有音轨。' : '')}</p> : null}
-            {media ? <video ref={video} src={media} controls preload="metadata" aria-label="参考视频预览" onLoadedMetadata={() => { video.current.currentTime = desiredTime.current; }} /> : null}
+            {media ? <video ref={video} src={media} controls playsInline preload="metadata" aria-label="参考视频预览" onLoadedMetadata={() => { video.current.currentTime = desiredTime.current; }} /> : null}
             {loading ? <p role="status" className="inspiration-note">正在加载原片…</p> : null}
             {mediaError ? <p role="status" className="inspiration-note">{mediaError}</p> : null}
             <ol className="inspiration-timeline">
@@ -443,7 +443,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
               <ul className="inspiration-candidates">{candidates.map((entry) => (
                 <li key={entry.url}>
                   <a href={entry.url} target="_blank" rel="noreferrer">{entry.title || '打开 B 站视频'} <ArrowUpRight size={13} /></a>
-                  <button type="button" className="inspiration-button" onClick={() => { setSourceUrl(entry.url); if (!characters.trim() && searchResult.keyword !== '新角色') setCharacters(searchResult.keyword); linkInput.current?.focus(); }}>选为来源</button>
+                  <button type="button" className="inspiration-button" onClick={() => { setSourceUrl(entry.url); if (!characters.trim() && searchResult.keyword !== '新角色') setCharacters(searchResult.keyword); if (!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches) linkInput.current?.focus(); else linkInput.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>选为来源</button>
                 </li>
               ))}</ul>
             </> : candidates && !searching ? <p className="inspiration-note">没有找到匹配的候选。试试角色全名或别名。</p> : null}

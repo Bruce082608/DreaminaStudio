@@ -23,11 +23,6 @@ def contract():
         'multiframeMinTotalDuration': c.MULTIFRAME_MIN_TOTAL_DURATION, 'multiframeDefaultSegmentDuration': c.MULTIFRAME_DEFAULT_SEGMENT_DURATION,
         'generateNumRange': c.GENERATE_NUM_RANGE, 'image2imageInputRange': c.IMAGE2IMAGE_INPUT_RANGE,
         'defaultTaskModels': c.DEFAULT_MODELS,
-        'videoModelCreditPrices': b.SITE_CREDIT_PRICES_PER_5_SECONDS,
-        'videoResolutionCreditMultipliers': b.VIDEO_RESOLUTION_CREDIT_MULTIPLIERS,
-        'imageCreditPricesPerImage': b.SITE_IMAGE_CREDIT_PRICES_PER_IMAGE,
-        'imageUpscaleCreditPrices': b.SITE_IMAGE_UPSCALE_CREDIT_PRICES,
-        'multiframeCreditPricePer5Seconds': b.MULTIFRAME_CREDIT_PRICE_PER_5_SECONDS,
         'modelProviders': c.MODEL_PROVIDERS,
         'videoModelRatios': c.MODEL_VIDEO_RATIOS,
         'imageModelRatios': c.MODEL_IMAGE_RATIOS,
@@ -40,8 +35,7 @@ def contract():
             'finalizeResolution': c.VIDEO_FINALIZE_RESOLUTION,
             'upscaleResolutions': c.VIDEO_UPSCALE_RESOLUTIONS,
             'upscaleModes': c.VIDEO_UPSCALE_MODES,
-            'videoCreditPricesPer5Seconds': b.NOVEL_VIDEO_CREDIT_PRICES_PER_5_SECONDS,
-            'upscaleCreditPricesPerSecond': b.VIDEO_UPSCALE_CREDIT_PRICES_PER_SECOND,
+            'upscaleModeTargets': c.VIDEO_UPSCALE_MODE_TARGETS,
         },
         'arkPricing': {
             'tokenPricesYuanPerMillion': b.ARK_TOKEN_PRICES_YUAN_PER_MILLION,
@@ -53,14 +47,6 @@ def contract():
             'pricesFen': b.MINIMAX_PRICES_FEN,
             'freeImages': b.MINIMAX_FREE_IMAGES,
             'defaultFreeImages': b.MINIMAX_DEFAULT_FREE_IMAGES,
-        },
-        'perVideoPricingDefaults': {
-            'minimaxCreditsPerYuan': b.DEFAULT_MINIMAX_CREDITS_PER_YUAN,
-            'minimaxMinimumCredits': b.DEFAULT_MINIMAX_MINIMUM_CREDITS,
-            'arkCreditsPerYuan': b.DEFAULT_ARK_CREDITS_PER_YUAN,
-            'arkMinimumCredits': b.DEFAULT_ARK_MINIMUM_CREDITS,
-            'localVideoPerVideo': b.DEFAULT_LOCAL_VIDEO_CREDITS,
-            'creditYuanHint': b.DEFAULT_CREDIT_YUAN_HINT,
         },
     }
 

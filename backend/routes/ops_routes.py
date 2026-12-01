@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 try:
-    from .. import agent_service, app_config, media_thumbs
+    from .. import agent_service, app_config, billing_service, media_thumbs
     from ..agent_service import jimeng_account_pool
     from ..app_config import (
         ALLOW_DEGRADED_GENERATION_READINESS,
@@ -38,7 +38,7 @@ try:
     from ..security_utils import verify_download_signature
     from ..settings_service import load_agent_settings
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, app_config, media_thumbs
+    import agent_service, app_config, billing_service, media_thumbs
     from agent_service import jimeng_account_pool
     from app_config import (
         ALLOW_DEGRADED_GENERATION_READINESS,
@@ -143,12 +143,14 @@ def readiness_check(request: Request):
     settings = load_agent_settings()
     cli_status = cli_public_status()
     pool_status = jimeng_account_pool.snapshot(scheduler_status)
+    pricing_status = billing_service.pricing_readiness_status()
     checks = {
         "database": database_ready,
         "dataDirectory": probe_writable_directory(app_config.DATA_DIR),
         "outputDirectory": probe_writable_directory(app_config.OUTPUTS_DIR),
         "generationScheduler": bool(scheduler_status["started"]),
         "generationCli": settings.jimengMode != "cli" or bool(cli_status["available"]),
+        "pricing": bool(pricing_status["ok"]),
     }
     generation_credentials_ready = (
         settings.jimengMode != "cli"
@@ -178,6 +180,9 @@ def readiness_check(request: Request):
             # can therefore run official-CLI-only task types (image tasks).
             "officialCliReadyAccounts": pool_status["summary"].get("officialReady", 0),
             "officialCliAvailable": bool(cli_status["officialCliAvailable"]),
+            "pricingConfigured": bool(pricing_status["pricingConfigured"]),
+            "pricingSource": pricing_status["pricingSource"],
+            "packagesSource": pricing_status["packagesSource"],
         },
     }
     return payload if ready else JSONResponse(status_code=503, content=payload)

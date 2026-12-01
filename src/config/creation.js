@@ -92,7 +92,6 @@ export const videoUpscaleModeLabels = { fast: '快速版', standard: '标准版'
 export const followUpTaskLabels = { video_finalize: '样片转正片', video_upscale: '视频超分' };
 export const arkPricing = contract.arkPricing;
 export const minimaxPricing = contract.minimaxPricing;
-export const perVideoPricingDefaults = contract.perVideoPricingDefaults;
 
 // 创作台模型菜单的一级分组（顺序即展示顺序）。
 export const modelProviderGroups = [
@@ -153,12 +152,7 @@ export function modelDisplayName(taskType, model) {
   return videoModelDisplayNames[model] || model;
 }
 
-// 与 backend/billing.py 保持一致的展示用价格表。
-export const videoResolutionCreditMultipliers = contract.videoResolutionCreditMultipliers;
-export const videoModelCreditPrices = contract.videoModelCreditPrices;
-export const imageCreditPricesPerImage = contract.imageCreditPricesPerImage;
-export const imageUpscaleCreditPrices = contract.imageUpscaleCreditPrices;
-export const multiframeCreditPricePer5Seconds = contract.multiframeCreditPricePer5Seconds;
+// 站内实际积分定价由后端 /pricing 与 /billing/me 动态下发，前端不再硬编码兜底价格。
 
 export function taskMediaKind(taskType) {
   return ['text2image', 'image2image', 'image_upscale'].includes(taskType) ? 'image' : 'video';
@@ -433,9 +427,10 @@ export function arkEstimatedCostYuan(model, resolution, ratio, duration, inputVi
 export function calculateArkCreditCost(model, resolution, ratio, duration, inputVideoSeconds = 0, pricing = null) {
   const prices = arkPricing.tokenPricesYuanPerMillion[model]?.[resolution];
   const size = arkOutputPixels(resolution, ratio);
-  if (!prices || !size) return 0;
-  const creditsPerYuan = Number(pricing?.arkCreditsPerYuan ?? perVideoPricingDefaults.arkCreditsPerYuan);
-  const minimumCredits = Number(pricing?.arkMinimumCredits ?? perVideoPricingDefaults.arkMinimumCredits);
+  if (!prices || !size || pricing?.arkCreditsPerYuan == null || pricing?.arkMinimumCredits == null) return null;
+  const creditsPerYuan = Number(pricing.arkCreditsPerYuan);
+  const minimumCredits = Number(pricing.arkMinimumCredits);
+  if (!Number.isFinite(creditsPerYuan) || creditsPerYuan <= 0 || !Number.isFinite(minimumCredits)) return null;
   const unit = Number(inputVideoSeconds) > 0 ? prices[1] : prices[0];
   const hundredths = Math.floor(creditsPerYuan * 100 + 0.5);
   const numerator = arkBilledSeconds(duration, inputVideoSeconds) * size[0] * size[1] * arkPricing.fps * unit * hundredths;
@@ -456,9 +451,14 @@ export function minimaxEstimatedCostFen(model, resolution, duration, inputVideoS
 }
 
 export function calculateMinimaxCreditCost(model, resolution, duration, inputVideoSeconds = 0, imageCount = 0, pricing = null) {
-  if (!minimaxPricing.pricesFen[model]?.[resolution]) return 0;
-  const creditsPerYuan = Number(pricing?.minimaxCreditsPerYuan ?? perVideoPricingDefaults.minimaxCreditsPerYuan);
-  const minimumCredits = Number(pricing?.minimaxMinimumCredits ?? perVideoPricingDefaults.minimaxMinimumCredits);
+  if (
+    !minimaxPricing.pricesFen[model]?.[resolution]
+    || pricing?.minimaxCreditsPerYuan == null
+    || pricing?.minimaxMinimumCredits == null
+  ) return null;
+  const creditsPerYuan = Number(pricing.minimaxCreditsPerYuan);
+  const minimumCredits = Number(pricing.minimaxMinimumCredits);
+  if (!Number.isFinite(creditsPerYuan) || creditsPerYuan <= 0 || !Number.isFinite(minimumCredits)) return null;
   const costFen = minimaxEstimatedCostFen(model, resolution, duration, inputVideoSeconds, imageCount);
   const hundredths = Math.floor(creditsPerYuan * 100 + 0.5);
   const credits = Math.floor((costFen * hundredths + 9999) / 10000);
@@ -466,27 +466,28 @@ export function calculateMinimaxCreditCost(model, resolution, duration, inputVid
 }
 
 export function creditYuanHint(pricing = null) {
-  return Number(pricing?.creditYuanHint ?? perVideoPricingDefaults.creditYuanHint);
+  const hint = Number(pricing?.creditYuanHint);
+  return Number.isFinite(hint) && hint > 0 ? hint : null;
 }
 
 // 即梦短剧 CLI 通道：每 5 秒单价按「模型 × 分辨率」取值，按秒线性计费（向上取整）。
 // 与 backend/billing.py calculate_novel_video_credit_cost 一致。
 export function novelVideoPricePer5Seconds(model, resolution, pricing = null) {
-  const prices = (pricing?.novelVideoModels || novelContract.videoCreditPricesPer5Seconds)[model] || {};
-  return prices[resolution] ?? 0;
+  const price = pricing?.novelVideoModels?.[model]?.[resolution];
+  return price == null ? null : price;
 }
 
 export function calculateNovelVideoCreditCost(model, resolution, duration, pricing = null) {
   const pricePer5 = novelVideoPricePer5Seconds(model, resolution, pricing);
-  if (!pricePer5) return 0;
+  if (pricePer5 == null || pricePer5 <= 0) return null;
   const seconds = Math.max(Math.ceil(Number(duration || 0)), 1);
   return Math.max(Math.ceil((pricePer5 * seconds) / 5), 1);
 }
 
 // 视频超分：每秒单价按「版本 × 目标分辨率」取值。
 export function calculateVideoUpscaleCreditCost(mode, resolution, duration, pricing = null) {
-  const prices = (pricing?.videoUpscale || novelContract.upscaleCreditPricesPerSecond)[mode] || {};
-  const perSecond = prices[resolution] ?? 0;
+  const perSecond = pricing?.videoUpscale?.[mode]?.[resolution];
+  if (perSecond == null || perSecond <= 0) return null;
   return perSecond * Math.max(Math.ceil(Number(duration || 0)), 1);
 }
 
@@ -506,10 +507,11 @@ export function canFinalizeRun(run, availability = null, nowSeconds = Date.now()
 }
 
 export function getRunUpscaleTargets(run, mode = 'fast', pricing = null) {
-  const prices = (pricing?.videoUpscale || novelContract.upscaleCreditPricesPerSecond)[mode] || {};
+  const modeTargets = novelContract.upscaleModeTargets?.[mode] || [];
+  const pricedTargets = pricing?.videoUpscale?.[mode];
   const sourceSide = resolutionShortSides[String(run?.resolution || '').toLowerCase()] || 0;
-  return videoUpscaleResolutions.filter(
-    (target) => prices[target] !== undefined && resolutionShortSides[target] > sourceSide,
+  return modeTargets.filter(
+    (target) => (!pricedTargets || pricedTargets[target] !== undefined) && resolutionShortSides[target] > sourceSide,
   );
 }
 
@@ -531,8 +533,9 @@ export function calculateFollowUpCreditCost(run, kind, { resolution = '', mode =
   return calculateVideoUpscaleCreditCost(mode, resolution, seconds, pricing);
 }
 
-// 与 backend/billing.py 一致的任务级积分预估。
+// 与 backend/billing.py 一致的任务级积分预估；价格未从服务端返回时返回 null。
 export function calculateTaskCreditCost(draft, pricing = null) {
+  if (!pricing) return null;
   const {
     taskType,
     model = '',
@@ -542,28 +545,15 @@ export function calculateTaskCreditCost(draft, pricing = null) {
     imageCount = 0,
     transitionDurations = [],
   } = draft;
-  const activeVideoPrices = pricing?.videoModels || videoModelCreditPrices;
-  const activeResolutionMultipliers = pricing?.videoResolutionMultipliers || videoResolutionCreditMultipliers;
-  const activeImagePrices = pricing?.imageModels || imageCreditPricesPerImage;
-  const activeUpscalePrices = pricing?.imageUpscale || imageUpscaleCreditPrices;
-  const activeMultiframePrice = pricing?.multiframePer5Seconds || multiframeCreditPricePer5Seconds;
   const effectiveModel = model || defaultTaskModels[taskType] || '';
   if (['text2image', 'image2image'].includes(taskType)) {
-    const prices = activeImagePrices[effectiveModel] || {};
-    const perImage = prices[resolution] ?? 0;
+    const perImage = pricing.imageModels?.[effectiveModel]?.[resolution];
+    if (perImage == null) return null;
     return perImage * Math.max(Number(generateNum) || 1, 1);
   }
   if (taskType === 'image_upscale') {
-    return activeUpscalePrices[resolution] ?? 0;
-  }
-  const multiplier = activeResolutionMultipliers[resolution || '720p'] || 1;
-  if (taskType === 'multiframe2video') {
-    const segmentCount = Math.max(Number(imageCount) - 1, 1);
-    const totalDuration = transitionDurations.length > 0
-      ? transitionDurations.reduce((sum, value) => sum + Number(value || 0), 0)
-      : segmentCount * multiframeDefaultSegmentDuration;
-    const blocks = Math.max(Math.ceil(totalDuration / 5), 1);
-    return blocks * activeMultiframePrice * multiplier;
+    const cost = pricing.imageUpscale?.[resolution];
+    return cost == null ? null : cost;
   }
   const provider = modelProvider(effectiveModel);
   const videoSeconds = (draft.referenceVideoDurations || []).reduce((sum, value) => sum + Number(value || 0), 0);
@@ -574,12 +564,25 @@ export function calculateTaskCreditCost(draft, pricing = null) {
     return calculateMinimaxCreditCost(effectiveModel, resolution, duration, videoSeconds, imageCount, pricing);
   }
   if (provider === 'comfyui') {
-    return Number(pricing?.localVideoPerVideo ?? perVideoPricingDefaults.localVideoPerVideo);
+    return pricing.localVideoPerVideo == null ? null : Number(pricing.localVideoPerVideo);
   }
   if (provider === 'novel') {
     return calculateNovelVideoCreditCost(effectiveModel, resolution, duration, pricing);
   }
-  const pricePer5 = activeVideoPrices[effectiveModel] ?? 0;
+  const multiplier = pricing.videoResolutionMultipliers?.[resolution || '720p'];
+  if (multiplier == null) return null;
+  if (taskType === 'multiframe2video') {
+    const activeMultiframePrice = pricing.multiframePer5Seconds;
+    if (activeMultiframePrice == null) return null;
+    const segmentCount = Math.max(Number(imageCount) - 1, 1);
+    const totalDuration = transitionDurations.length > 0
+      ? transitionDurations.reduce((sum, value) => sum + Number(value || 0), 0)
+      : segmentCount * multiframeDefaultSegmentDuration;
+    const blocks = Math.max(Math.ceil(totalDuration / 5), 1);
+    return blocks * activeMultiframePrice * multiplier;
+  }
+  const pricePer5 = pricing.videoModels?.[effectiveModel];
+  if (pricePer5 == null) return null;
   const blocks = Math.max(Math.ceil(Number(duration || 0) / 5), 1);
   return blocks * pricePer5 * multiplier;
 }
@@ -589,61 +592,43 @@ export const jimengModelOptions = [
     value: 'seedance2.0fast',
     label: 'Seedance 2.0 Fast',
     shortLabel: 'Seedance 2.0 Fast',
-    pricePer5: 10,
-    priceLabel: '10积分 / 5秒',
     speed: '更快',
     quality: '标准',
-    cost: '10积分 / 5秒',
   },
   {
     value: 'seedance2.0',
     label: 'Seedance 2.0',
     shortLabel: 'Seedance 2.0',
-    pricePer5: 15,
-    priceLabel: '15积分 / 5秒',
     speed: '均衡',
     quality: '高',
-    cost: '15积分 / 5秒',
   },
   {
     value: 'seedance2.0_vip',
     label: 'Seedance 2.0 VIP',
     shortLabel: 'Seedance 2.0 VIP',
-    pricePer5: 70,
-    priceLabel: '70积分 / 5秒',
     speed: '较慢',
     quality: '最高',
-    cost: '70积分 / 5秒',
   },
   {
     value: 'seedance2.0fast_vip',
     label: 'Seedance 2.0 Fast VIP',
     shortLabel: 'Seedance 2.0 Fast VIP',
-    pricePer5: 45,
-    priceLabel: '45积分 / 5秒',
     speed: '快',
     quality: '高',
-    cost: '45积分 / 5秒',
   },
   {
     value: 'seedance2.5',
     label: 'Seedance 2.5',
     shortLabel: 'Seedance 2.5',
-    pricePer5: 130,
-    priceLabel: '130积分 / 5秒',
     speed: '旗舰',
     quality: '最高',
-    cost: '130积分 / 5秒',
   },
   {
     value: 'seedance2.0mini',
     label: 'Seedance 2.0 Mini',
     shortLabel: 'Seedance 2.0 Mini',
-    pricePer5: 30,
-    priceLabel: '30积分 / 5秒',
     speed: '最快',
     quality: '轻量',
-    cost: '30积分 / 5秒',
   },
 ];
 
@@ -1124,11 +1109,4 @@ export const jimengCliDocs = {
 
 export function getJimengModelOption(value) {
   return jimengModelOptions.find((option) => option.value === value) || jimengModelOptions[0];
-}
-
-export function calculateCreditCost(model, durations) {
-  const option = getJimengModelOption(model);
-  return durations.reduce((sum, duration) => (
-    sum + Math.max(Math.ceil(Number(duration || 0) / 5), 1) * option.pricePer5
-  ), 0);
 }

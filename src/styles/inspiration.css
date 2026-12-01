@@ -329,7 +329,14 @@
 .inspiration-library-choice:has(input:disabled) { opacity: .55; cursor: default; }
 
 @container inspiration (max-width: 44rem) {
-  .inspiration-header { padding: .55rem .8rem; }
+  .inspiration-header {
+    position: sticky;
+    top: var(--studio-header-bottom);
+    z-index: 6;
+    padding: .55rem .8rem;
+    background: color-mix(in srgb, var(--studio-surface) 96%, transparent);
+    backdrop-filter: blur(10px);
+  }
   .inspiration-pane-switch { display: grid; flex: none; margin: .55rem .8rem; }
   .inspiration-layout { grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--studio-line); }
   .inspiration-layout[data-pane='report'] > .inspiration-inputs,
@@ -344,4 +351,37 @@
   .inspiration-editor-slot { order: 0; }
   .inspiration-brief-fields { grid-template-columns: minmax(0, 1fr); }
   .inspiration-brief > .inspiration-button { justify-self: stretch; }
+  .inspiration-report-section video { max-height: 55dvh; }
+}
+
+/* `overflow: hidden` would make the card the header's scroll box and push the
+   sticky header down over the fields; clip keeps the rounded corners without one. */
+@media (max-width: 720px) {
+  .inspiration-inline {
+    overflow: clip;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .inspiration-icon {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .inspiration-inline .inspiration-button,
+  .inspiration-inline :is(.inspiration-candidates, .inspiration-follow) .inspiration-button,
+  .inspiration-segments button {
+    min-height: 2.75rem;
+  }
+
+  .inspiration-inline .inspiration-time {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.5rem;
+  }
+
+  .inspiration-notes summary {
+    min-height: 2.5rem;
+    display: flex;
+    align-items: center;
+  }
 }

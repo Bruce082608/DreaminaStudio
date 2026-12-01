@@ -27,7 +27,7 @@ const steps = [
   },
   {
     icon: Bot,
-    target: ['.agent-header-button'],
+    target: ['.agent-header-button', '.mobile-tabbar .mobile-tab:nth-child(3)'],
     title: '免费使用 AI 导演',
     description: '点这里打开 AI 导演，用对话写脚本、规划分镜。提交图片或视频生成任务时，按页面显示的积分扣费。',
   },
@@ -52,7 +52,8 @@ function useCoachMarkLayout(step, bubbleRef) {
     const first = findVisibleTarget(step.target);
     if (first) {
       const rect = first.getBoundingClientRect();
-      if (rect.top < 72 || rect.bottom > window.innerHeight - 48) {
+      const bottomSafe = window.innerWidth <= 720 ? 104 : 48;
+      if (rect.top < 72 || rect.bottom > window.innerHeight - bottomSafe) {
         first.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
       }
     }

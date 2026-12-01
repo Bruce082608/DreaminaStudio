@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Minus, Plus, X } from 'lucide-react';
 import { animationsSettled, canViewTransition } from '../utils/motion';
+import { holdDarkSystemBars, registerNativeBackHandler } from '../utils/nativeBridge';
 import '../styles/image-preview.css';
 
 const MIN_ZOOM = 1;
@@ -25,16 +26,23 @@ function clampPan(zoom, stage, image) {
   };
 }
 
+function pointerDistance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
 export default function ImagePreviewDialog({ title, onClose, stageRef, morphed = false, children }) {
   const dialogRef = useRef(null);
   const titleId = useId();
   const [closing, setClosing] = useState(false);
   const onCloseRef = useRef(onClose);
   useLayoutEffect(() => { onCloseRef.current = onClose; });
-  // Wheel zoom around the pointer, drag to pan, double-click to toggle.
+  // Wheel zoom, pinch zoom on touch screens, drag to pan, double-click/tap to toggle.
   const [zoom, setZoom] = useState(FIT);
   const zoomRef = useRef(FIT);
   const pan = useRef(null);
+  const activePointers = useRef(new Map());
+  const pinch = useRef(null);
+  const lastTap = useRef({ time: 0, x: 0, y: 0 });
   const [panning, setPanning] = useState(false);
 
   // A layout effect, so the dialog is already open when a View Transition
@@ -56,9 +64,16 @@ export default function ImagePreviewDialog({ title, onClose, stageRef, morphed =
   // owner runs it; otherwise the dialog fades out here before closing.
   function requestClose() {
     if (closing) return;
-    if (canViewTransition()) onClose();
+    if (canViewTransition()) onCloseRef.current();
     else setClosing(true);
   }
+
+  useEffect(() => holdDarkSystemBars(), []);
+
+  useEffect(() => registerNativeBackHandler(() => {
+    requestClose();
+    return true;
+  }), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!closing) return undefined;
@@ -109,18 +124,79 @@ export default function ImagePreviewDialog({ title, onClose, stageRef, morphed =
     return () => dialog.removeEventListener('wheel', wheel);
   });
 
-  function startPan(event) {
-    if (event.button !== 0 || zoomRef.current.scale <= MIN_ZOOM || !parts()) return;
+  function startPointer(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const found = parts();
+    if (!found) return;
+    activePointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+    if (activePointers.current.size === 2) {
+      event.preventDefault();
+      pan.current = null;
+      const [first, second] = [...activePointers.current.values()];
+      const startDistance = Math.max(1, pointerDistance(first, second));
+      const midX = (first.x + second.x) / 2;
+      const midY = (first.y + second.y) / 2;
+      const box = found.stage.getBoundingClientRect();
+      const startZoom = zoomRef.current;
+      pinch.current = {
+        startDistance,
+        startScale: startZoom.scale,
+        anchorImageX: (midX - box.left - found.image.offsetLeft - startZoom.x) / startZoom.scale,
+        anchorImageY: (midY - box.top - found.image.offsetTop - startZoom.y) / startZoom.scale,
+      };
+      setPanning(true);
+      return;
+    }
+
+    if (event.pointerType === 'touch') {
+      const now = Date.now();
+      const prev = lastTap.current;
+      const closeTap = now - prev.time < 300 && Math.hypot(event.clientX - prev.x, event.clientY - prev.y) < 36;
+      if (closeTap) {
+        lastTap.current = { time: 0, x: 0, y: 0 };
+        event.preventDefault();
+        if (zoomRef.current.scale > MIN_ZOOM) applyZoom(FIT);
+        else zoomTo(DOUBLE_CLICK_ZOOM, event.clientX, event.clientY);
+        return;
+      }
+      lastTap.current = { time: now, x: event.clientX, y: event.clientY };
+    }
+
+    if (zoomRef.current.scale <= MIN_ZOOM) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.setPointerCapture?.(event.pointerId);
     pan.current = { id: event.pointerId, x: event.clientX, y: event.clientY, from: zoomRef.current };
     setPanning(true);
   }
 
-  function movePan(event) {
-    const start = pan.current;
+  function movePointer(event) {
+    if (activePointers.current.has(event.pointerId)) {
+      activePointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
     const found = parts();
-    if (!start || start.id !== event.pointerId || !found) return;
+    if (!found) return;
+
+    if (pinch.current && activePointers.current.size >= 2) {
+      event.preventDefault();
+      const [first, second] = [...activePointers.current.values()];
+      const dist = Math.max(1, pointerDistance(first, second));
+      const midX = (first.x + second.x) / 2;
+      const midY = (first.y + second.y) / 2;
+      const nextScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pinch.current.startScale * (dist / pinch.current.startDistance)));
+      const box = found.stage.getBoundingClientRect();
+      const pointX = midX - box.left - found.image.offsetLeft;
+      const pointY = midY - box.top - found.image.offsetTop;
+      applyZoom(clampPan({
+        scale: nextScale,
+        x: pointX - pinch.current.anchorImageX * nextScale,
+        y: pointY - pinch.current.anchorImageY * nextScale,
+      }, found.stage, found.image));
+      return;
+    }
+
+    const start = pan.current;
+    if (!start || start.id !== event.pointerId) return;
     applyZoom(clampPan({
       scale: start.from.scale,
       x: start.from.x + event.clientX - start.x,
@@ -128,10 +204,17 @@ export default function ImagePreviewDialog({ title, onClose, stageRef, morphed =
     }, found.stage, found.image));
   }
 
-  function endPan(event) {
-    if (pan.current?.id !== event.pointerId) return;
-    pan.current = null;
-    setPanning(false);
+  function endPointer(event) {
+    activePointers.current.delete(event.pointerId);
+    if (activePointers.current.size < 2) {
+      pinch.current = null;
+    }
+    if (pan.current?.id === event.pointerId) {
+      pan.current = null;
+    }
+    if (!pinch.current && !pan.current) {
+      setPanning(false);
+    }
   }
 
   const percent = Math.round(zoom.scale * 100);
@@ -166,7 +249,7 @@ export default function ImagePreviewDialog({ title, onClose, stageRef, morphed =
             <Minus size={16} aria-hidden="true" />
           </button>
           <button type="button" className="image-preview-zoom-value" onClick={() => applyZoom(FIT)} disabled={!zoomed}
-            aria-label={`适应窗口，当前 ${percent}%`} title="滚轮缩放，双击放大或还原（0）">
+            aria-label={`适应窗口，当前 ${percent}%`} title="双指或滚轮缩放，双击放大或还原（0）">
             {percent}%
           </button>
           <button type="button" onClick={() => zoomTo(zoomRef.current.scale * STEP)} disabled={zoom.scale >= MAX_ZOOM} aria-label="放大" title="放大（+）">
@@ -185,10 +268,10 @@ export default function ImagePreviewDialog({ title, onClose, stageRef, morphed =
           if (zoomRef.current.scale > MIN_ZOOM) applyZoom(FIT);
           else zoomTo(DOUBLE_CLICK_ZOOM, event.clientX, event.clientY);
         }}
-        onPointerDown={startPan}
-        onPointerMove={movePan}
-        onPointerUp={endPan}
-        onPointerCancel={endPan}
+        onPointerDown={startPointer}
+        onPointerMove={movePointer}
+        onPointerUp={endPointer}
+        onPointerCancel={endPointer}
       >
         {children}
       </div>

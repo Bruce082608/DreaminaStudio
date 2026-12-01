@@ -1,0 +1,39 @@
+{
+  "appId": "xyz.dreaminastudio.app",
+  "appName": "Dreamina Studio",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true,
+    "allowNavigation": [
+      "127.0.0.1",
+      "localhost",
+      "dreaminastudio.xyz",
+      "*.dreaminastudio.xyz"
+    ]
+  },
+  "android": {
+    "backgroundColor": "#f6f6f4",
+    "allowMixedContent": true,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": true
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "initialViewportFitValueHint": "cover",
+      "style": "DEFAULT"
+    },
+    "SplashScreen": {
+      "launchShowDuration": 450,
+      "launchAutoHide": true,
+      "backgroundColor": "#f6f6f4",
+      "showSpinner": false,
+      "androidScaleType": "CENTER_CROP"
+    },
+    "Keyboard": {
+      "resize": "native",
+      "style": "DEFAULT"
+    }
+  }
+}

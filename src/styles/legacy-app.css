@@ -1736,11 +1736,8 @@
     align-items: stretch;
   }
 
-  .primary-button {
-    width: 100%;
-  }
-
-  .secondary-link-button {
+  .hero-actions .primary-button,
+  .hero-actions .secondary-link-button {
     width: 100%;
   }
 

@@ -6,7 +6,7 @@ import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
@@ -750,6 +750,101 @@ def format_time(seconds: int) -> str:
     minutes = seconds // 60
     remaining_seconds = seconds % 60
     return f"{minutes}:{remaining_seconds:02d}"
+
+
+_ASSET_EXTENSION_RE = re.compile(r"\.[a-z0-9]{2,5}$", re.IGNORECASE)
+
+
+def asset_stem(name: str) -> str:
+    text = str(name or "").strip()
+    stem = _ASSET_EXTENSION_RE.sub("", text).strip()
+    return stem or text
+
+
+def unique_asset_role_name(name: str, taken: Iterable[str], max_length: int = 24) -> str:
+    base = asset_stem(name)[:max_length].strip() or "参考图"
+    taken_lower = {str(item).strip().casefold() for item in taken if str(item).strip()}
+    if base.casefold() not in taken_lower:
+        return base
+    for index in range(2, 1000):
+        suffix = f" {index}"
+        candidate = f"{base[: max_length - len(suffix)].strip()}{suffix}"
+        if candidate.casefold() not in taken_lower:
+            return candidate
+    return base
+
+
+def _unique_default_role_name(index: int, taken_lower: Set[str]) -> str:
+    for number in range(index + 1, 1000):
+        candidate = f"图{number}"
+        if candidate.casefold() not in taken_lower:
+            return candidate
+    for number in range(1, index + 1):
+        candidate = f"图{number}"
+        if candidate.casefold() not in taken_lower:
+            return candidate
+    return f"图{index + 1}"
+
+
+def resolve_multimodal_image_roles(
+    image_ids: Sequence[str],
+    image_roles: Sequence[str] = (),
+    *,
+    reference_lookup: Optional[Dict[str, Any]] = None,
+    max_length: int = 24,
+) -> List[str]:
+    """Resolve role names for multimodal reference images.
+
+    Priority per image:
+    1) explicitly supplied role name (duplicates rejected),
+    2) asset library name when the reference belongs to the library,
+    3) positional default name (图1, 图2, ...), avoiding collisions.
+    """
+    if not image_ids:
+        if any(str(role or "").strip() for role in image_roles):
+            raise ValueError("参考图名称数量不能超过参考图片数量")
+        return []
+    if len(image_roles) > len(image_ids):
+        raise ValueError("参考图名称数量不能超过参考图片数量")
+
+    lookup = uploaded_references if reference_lookup is None else reference_lookup
+    resolved: List[str] = [""] * len(image_ids)
+    taken_lower: Set[str] = set()
+
+    # Pass 1: preserve explicitly provided names and reject explicit duplicates.
+    for index in range(len(image_ids)):
+        explicit = str(image_roles[index] if index < len(image_roles) else "").strip()
+        if not explicit:
+            continue
+        normalized = explicit.casefold()
+        if normalized in taken_lower:
+            raise ValueError("参考图名称不可重复")
+        resolved[index] = explicit
+        taken_lower.add(normalized)
+
+    # Pass 2: fill blanks that exist in the asset library with their library name.
+    for index, image_id in enumerate(image_ids):
+        if resolved[index]:
+            continue
+        reference = lookup.get(image_id)
+        if not reference or not getattr(reference, "inLibrary", False):
+            continue
+        library_name = str(getattr(reference, "name", "") or "").strip()
+        if not library_name or not asset_stem(library_name)[:max_length].strip():
+            continue
+        role = unique_asset_role_name(library_name, taken_lower, max_length=max_length)
+        resolved[index] = role
+        taken_lower.add(role.casefold())
+
+    # Pass 3: fill remaining blanks with positional default names (图1, 图2, ...).
+    for index in range(len(image_ids)):
+        if resolved[index]:
+            continue
+        role = _unique_default_role_name(index, taken_lower)
+        resolved[index] = role
+        taken_lower.add(role.casefold())
+
+    return resolved
 
 
 def clean_reference_label(name: str, index: int) -> str:

@@ -416,9 +416,13 @@ def build_shot_payload(shot: PlanShotInput, *, style: str = "") -> AgentCreatePa
     image_ids = [item.strip() for item in shot.image_ids if item.strip()]
     roles = [item.strip() for item in shot.image_roles]
     if shot.task_type == "multimodal2video" and image_ids:
-        if len(roles) != len(image_ids) or any(not role for role in roles):
-            # The model forgot the names: fall back to 图1, 图2 ... like a fresh workspace draft.
-            roles = [f"图{index + 1}" for index in range(len(image_ids))]
+        try:
+            roles = agent_service.resolve_multimodal_image_roles(
+                image_ids,
+                roles[: len(image_ids)],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     else:
         roles = []
     media = task_media_kind(shot.task_type)
@@ -460,8 +464,13 @@ def price_shot(
     request = video_service.build_generation_request(payload)
     video_service.assert_model_allowed_for_user(request.model, user)
     video_service.assert_model_available(request.task_type, request.model)
-    if payload.imageRoles:
-        normalized = [role.casefold() for role in payload.imageRoles]
+    if request.task_type == "multimodal2video" and payload.imageIds:
+        try:
+            agent_service.resolve_multimodal_image_roles(payload.imageIds, payload.imageRoles)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    elif payload.imageRoles:
+        normalized = [role.strip().casefold() for role in payload.imageRoles if role.strip()]
         if len(set(normalized)) != len(normalized):
             raise HTTPException(status_code=400, detail="参考图名称不可重复")
     video_service.assert_provider_account_ready(request.task_type, request.model)

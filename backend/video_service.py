@@ -36,6 +36,7 @@ try:
         load_agent_run_from_store,
         normalize_jimeng_model,
         publish_run_event,
+        resolve_multimodal_image_roles,
         resolve_reference_mentions,
     )
     from .app_config import JIMENG_MODEL_ALIASES, get_state_store
@@ -86,6 +87,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         load_agent_run_from_store,
         normalize_jimeng_model,
         publish_run_event,
+        resolve_multimodal_image_roles,
         resolve_reference_mentions,
     )
     from app_config import JIMENG_MODEL_ALIASES, get_state_store
@@ -396,14 +398,20 @@ async def create_run(
     assert_model_allowed_for_user(validated_request.model, user)
     await run_blocking('generation_account_check', assert_provider_account_ready, task_type, validated_request.model)
 
-    if task_type == "multimodal2video" and payload.imageIds:
-        if len(payload.imageRoles) != len(payload.imageIds):
-            raise HTTPException(status_code=400, detail="每张参考图片都需要填写对应名称")
-        if any(not role.strip() for role in payload.imageRoles):
-            raise HTTPException(status_code=400, detail="每张参考图片都需要填写对应名称")
-        normalized_reference_names = [role.strip().casefold() for role in payload.imageRoles]
-        if len(set(normalized_reference_names)) != len(normalized_reference_names):
-            raise HTTPException(status_code=400, detail="参考图名称不可重复")
+    resolved_image_roles = list(payload.imageRoles)
+    if task_type == "multimodal2video":
+        if payload.imageIds:
+            try:
+                resolved_image_roles = resolve_multimodal_image_roles(
+                    payload.imageIds,
+                    payload.imageRoles,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        elif any(role.strip() for role in payload.imageRoles):
+            raise HTTPException(status_code=400, detail="参考图名称数量不能超过参考图片数量")
+        else:
+            resolved_image_roles = []
 
     # Legacy clients (no explicit taskType) may run on npm-CLI-only accounts;
     # keep the legacy capability check for them.
@@ -478,7 +486,7 @@ async def create_run(
             mediaType=media_kind,
             estimatedCreditCost=estimated_credit_cost,
             imageNames=payload.imageNames,
-            imageRoles=payload.imageRoles,
+            imageRoles=resolved_image_roles,
             imageIds=payload.imageIds,
             videoNames=payload.videoNames,
             videoIds=payload.videoIds,
@@ -500,7 +508,7 @@ async def create_run(
             reference_slots = build_reference_slots(
                 payload.imageIds,
                 payload.imageNames,
-                payload.imageRoles,
+                resolved_image_roles,
             )
             if "@" in payload.directorStyle and payload.directorStyle in scene_prompt:
                 scene_prompt = payload.directorStyle.join(

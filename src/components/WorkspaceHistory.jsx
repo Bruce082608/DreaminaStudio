@@ -35,9 +35,13 @@ import {
 } from '../utils/historyGroups';
 import { formatProjectDuration, formatProjectTime } from '../utils/queueFormat';
 import { downloadHistoryItem, downloadLocationMessage, getHistoryDownloadFiles } from '../utils/historyDownloads';
+import { registerNativeBackHandler } from '../utils/nativeBridge';
+import { PHONE_QUERY } from '../utils/mobileNav';
+import { isInsideSheet } from '../utils/phoneSheet';
 import { formatUserError } from '../utils/userErrors';
 import useHistory from '../hooks/useHistory';
 import useFlip from '../hooks/useFlip';
+import PhoneSheetPortal from './PhoneSheetPortal';
 import RunMedia from './RunMedia';
 import FolderPicker from './workspace/FolderPicker';
 import '../styles/workspace-history.css';
@@ -203,7 +207,7 @@ function HistoryDownloadButton({ item, token, userId }) {
 }
 
 /** Edits a name in place: Enter saves, Escape or leaving the field cancels. */
-function InlineRename({ label, onCancel, onSubmit, value }) {
+function InlineRename({ label, onCancel, onSubmit, placeholder = '', value }) {
   const [name, setName] = useState(value);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -240,11 +244,18 @@ function InlineRename({ label, onCancel, onSubmit, value }) {
         onBlur={() => { if (!busy && !error) onCancel(); }}
         onChange={(event) => { setName(event.target.value); setError(''); }}
         onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onCancel(); } }}
+        placeholder={placeholder}
         ref={inputRef}
         type="text"
         value={name}
       />
-      <button aria-label="保存名称" disabled={busy} onMouseDown={(event) => event.preventDefault()} type="submit">
+      <button
+        aria-label="保存名称"
+        disabled={busy}
+        onPointerDown={(event) => event.preventDefault()}
+        onMouseDown={(event) => event.preventDefault()}
+        type="submit"
+      >
         {busy ? <Loader2 className="spin" size={13} /> : <Check size={13} />}
       </button>
       {error ? <small role="alert">{formatUserError(error)}</small> : null}
@@ -259,7 +270,7 @@ function CardMenu({ items, label }) {
   useEffect(() => {
     if (!isOpen) return undefined;
     const handlePointerDown = (event) => {
-      if (!rootRef.current?.contains(event.target)) setIsOpen(false);
+      if (!isInsideSheet(rootRef.current, event.target)) setIsOpen(false);
     };
     const handleEscape = (event) => { if (event.key === 'Escape') setIsOpen(false); };
     document.addEventListener('pointerdown', handlePointerDown);
@@ -285,25 +296,29 @@ function CardMenu({ items, label }) {
         <Ellipsis size={15} />
       </button>
       {isOpen ? (
-        <div className="history-card-menu-list" role="menu">
-          {visible.map((item) => (
-            <button
-              className={item.danger ? 'danger' : ''}
-              key={item.label}
-              onClick={() => {
-                // A destructive item asks once more in place before it runs.
-                if (!item.keepOpen) setIsOpen(false);
-                item.onSelect();
-              }}
-              role="menuitem"
-              type="button"
-            >
-              <item.icon size={14} />
-              <span>{item.label}</span>
-              {item.hint ? <small>{item.hint}</small> : null}
-            </button>
-          ))}
-        </div>
+        <PhoneSheetPortal>
+          <div className="history-card-menu-backdrop" aria-hidden="true" onClick={() => setIsOpen(false)} />
+          <div className="history-card-menu-list" role="menu">
+            <div className="history-card-menu-sheet-title" aria-hidden="true">{label}</div>
+            {visible.map((item) => (
+              <button
+                className={item.danger ? 'danger' : ''}
+                key={item.label}
+                onClick={() => {
+                  // A destructive item asks once more in place before it runs.
+                  if (!item.keepOpen) setIsOpen(false);
+                  item.onSelect();
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <item.icon size={14} />
+                <span>{item.label}</span>
+                {item.hint ? <small>{item.hint}</small> : null}
+              </button>
+            ))}
+          </div>
+        </PhoneSheetPortal>
       ) : null}
     </div>
   );
@@ -546,6 +561,13 @@ function FolderView({ group, actions, folders, handlers, renaming, isOutput, loa
     setDeleteConfirmation(null);
   }
 
+  const viewRef = useRef(null);
+  useEffect(() => (selecting ? registerNativeBackHandler(() => {
+    if (!viewRef.current?.getClientRects().length) return false;
+    stopSelecting();
+    return true;
+  }, { layer: 'view' }) : undefined), [selecting]);
+
   async function moveSelected(key) {
     await handlers.onMove(selectedHere, key);
     stopSelecting();
@@ -584,7 +606,7 @@ function FolderView({ group, actions, folders, handlers, renaming, isOutput, loa
   }
 
   return (
-    <div className="history-folder-view">
+    <div className="history-folder-view" ref={viewRef}>
       <div className="history-folder-header">
         <button className="history-back-button" type="button" onClick={handlers.onBack}>
           <ArrowLeft size={14} />全部文件夹
@@ -735,6 +757,7 @@ function NewFolderButton({ onCreate }) {
       label="新文件夹名称"
       onCancel={() => setOpen(false)}
       onSubmit={async (name) => { await onCreate(name); setOpen(false); }}
+      placeholder="文件夹名称，如：咖啡广告"
       value=""
     />
   );
@@ -844,12 +867,23 @@ const WorkspaceHistory = memo(function WorkspaceHistory({
     setFolderLimit(FOLDER_PAGE_SIZE);
     setRenamingId('');
     setOpenGroupId(id);
+    // On phones the folder takes over the 任务 tab, so it starts at its top.
+    if (window.matchMedia?.(PHONE_QUERY).matches) window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
   function closeFolder() {
     setOpenGroupId('');
     setRenamingId('');
   }
+
+  // Back closes the open folder before it leaves 任务; hidden panels don't take the press.
+  const panelRef = useRef(null);
+  useEffect(() => (openGroupId ? registerNativeBackHandler(() => {
+    if (!panelRef.current?.getClientRects().length) return false;
+    setOpenGroupId('');
+    setRenamingId('');
+    return true;
+  }, { layer: 'view' }) : undefined), [openGroupId]);
 
   const actions = {
     token,
@@ -952,7 +986,7 @@ const WorkspaceHistory = memo(function WorkspaceHistory({
   return (
     <>
       {hasContent ? (
-        <section className="single-history-panel workspace-history">
+        <section className="single-history-panel workspace-history" ref={panelRef}>
           {openGroup ? (
             <FolderView
               actions={actions}

@@ -3,7 +3,7 @@ export type MediaKind = 'image' | 'video' | 'audio';
 export type RunStatus = 'queued' | 'generating' | 'reconciling' | 'completed' | 'failed' | 'cancelled';
 export type UploadStatus = 'queued' | 'uploading' | 'ready' | 'error';
 export interface DraftReference {
-  id: string; name: string; roleName: string; mediaKind: MediaKind;
+  id: string; name: string; roleName: string; libraryName?: string; mediaKind: MediaKind;
   file: File | null; url: string; uploadId: string; uploadKey?: string;
   uploadStatus?: UploadStatus; uploadError?: string;
 }

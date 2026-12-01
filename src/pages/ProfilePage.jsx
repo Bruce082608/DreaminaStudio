@@ -11,12 +11,14 @@ import {
   Loader2,
   LogOut,
   MonitorSmartphone,
+  Server,
   Shield,
   SlidersHorizontal,
   Sparkles,
   UserRound,
 } from 'lucide-react';
 import NotificationCenter from '../components/NotificationCenter';
+import ServerConfigSheet from '../components/ServerConfigSheet';
 import ThemeToggle from '../components/ThemeToggle';
 import CreationDefaultsCard from '../components/profile/CreationDefaultsCard';
 import DevicesCard from '../components/profile/DevicesCard';
@@ -36,6 +38,7 @@ import { apiRequest } from '../utils/api';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole, roleDisplayLabel } from '../utils/roles';
 import { motionReduced } from '../utils/motionPreference';
+import { getNativeAppInfo, isNativeAndroid } from '../utils/nativeBridge';
 import '../styles/workspace.css';
 import '../styles/profile.css';
 
@@ -103,8 +106,16 @@ export default function ProfilePage({
   const [logins, setLogins] = useState(null);
   const [loginsError, setLoginsError] = useState('');
   const [folders, setFolders] = useState([]);
+  const nativeAndroid = isNativeAndroid();
+  const [nativeInfo, setNativeInfo] = useState(null);
+  const [serverSheetOpen, setServerSheetOpen] = useState(false);
   // Section cards are replaced once settings load; watch the new elements.
   const [activeSection, setActiveSection] = useActiveSection(Boolean(settings));
+
+  useEffect(() => {
+    if (!nativeAndroid) return;
+    getNativeAppInfo().then(setNativeInfo).catch(() => {});
+  }, [nativeAndroid]);
 
   useEffect(() => () => {
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
@@ -308,7 +319,7 @@ export default function ProfilePage({
           </section>
 
           <nav className="profile-card profile-nav" aria-label="个人中心分区">
-            {SECTIONS.map(({ id, label, icon: Icon }) => (
+            {(nativeAndroid ? [...SECTIONS, { id: 'profile-app-server', label: '服务器', icon: Server }] : SECTIONS).map(({ id, label, icon: Icon }) => (
               <button
                 aria-current={activeSection === id ? 'true' : undefined}
                 key={id}
@@ -381,12 +392,51 @@ export default function ProfilePage({
           <PasswordCard id="profile-password" onUpdate={updateProfile} />
           <TwoFactorCard auth={auth} id="profile-2fa" onAuthUpdated={onAuthUpdated} />
           <DevicesCard error={loginsError} id="profile-devices" logins={logins} onRevoke={revokeOtherSessions} />
+          {nativeAndroid ? (
+            <ProfileSection
+              description="当前为 Android 原生客户端。可在此切换线上服务器、本地开发后端或自定义局域网地址。"
+              id="profile-app-server"
+              title="客户端与服务器"
+            >
+              <SettingRow hint="支持线上服务与本地调试无缝切换" label="当前后端地址">
+                <div className="profile-readonly">
+                  <code>{nativeInfo?.serverUrl || 'https://dreaminastudio.xyz'}</code>
+                  <button
+                    className="profile-secondary"
+                    onClick={() => setServerSheetOpen(true)}
+                    type="button"
+                  >
+                    <Server size={14} />
+                    切换服务器
+                  </button>
+                </div>
+              </SettingRow>
+              <SettingRow hint="生成结果默认自动保存到系统相册或下载目录" label="客户端版本">
+                <div className="profile-readonly">
+                  <span>Android v{nativeInfo?.versionName || '1.0.0'}</span>
+                </div>
+              </SettingRow>
+            </ProfileSection>
+          ) : null}
         </div>
       </main>
+      {nativeAndroid ? (
+        <ServerConfigSheet
+          open={serverSheetOpen}
+          onClose={() => setServerSheetOpen(false)}
+          onSaved={(next) => {
+            setNativeInfo((prev) => ({ ...(prev || {}), ...next }));
+            // Switching backend environments invalidates the previous server's token cleanly.
+            if (next?.serverUrl && nativeInfo?.serverUrl && next.serverUrl !== nativeInfo.serverUrl) {
+              onLogout();
+            }
+          }}
+        />
+      ) : null}
       {isPhone ? (
         <PageMobileTabBar
           onShowCreate={onShowCreate}
-          onShowMe={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          onShowMe={() => window.scrollTo({ top: 0, behavior: motionReduced() ? 'auto' : 'smooth' })}
         />
       ) : null}
     </div>

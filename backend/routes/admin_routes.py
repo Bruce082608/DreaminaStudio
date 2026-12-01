@@ -26,17 +26,28 @@ try:
     )
     from ..app_config import get_state_store
     from ..auth import user_to_public
-    from ..billing import CreditTransaction, GenerationPricing, RechargePackage, RechargePackagePricing
+    from ..billing import (
+        CreditTransaction,
+        GenerationPricing,
+        PricingSnapshot,
+        PricingSnapshotImport,
+        RechargePackage,
+        RechargePackageEnabledUpdate,
+        RechargePackagePricing,
+    )
     from ..billing_service import (
         decide_recharge_request,
+        export_pricing_snapshot,
         grant_admin_self_credits,
         grant_user_credits,
+        import_pricing_snapshot,
         load_credit_transactions,
         load_generation_pricing,
         load_users,
         revoke_user_sessions,
         save_generation_pricing,
         save_recharge_package_pricing,
+        set_recharge_package_enabled,
         update_user_role,
     )
     from ..deps import require_admin, require_super_admin
@@ -104,17 +115,28 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from app_config import get_state_store
     from auth import user_to_public
-    from billing import CreditTransaction, GenerationPricing, RechargePackage, RechargePackagePricing
+    from billing import (
+        CreditTransaction,
+        GenerationPricing,
+        PricingSnapshot,
+        PricingSnapshotImport,
+        RechargePackage,
+        RechargePackageEnabledUpdate,
+        RechargePackagePricing,
+    )
     from billing_service import (
         decide_recharge_request,
+        export_pricing_snapshot,
         grant_admin_self_credits,
         grant_user_credits,
+        import_pricing_snapshot,
         load_credit_transactions,
         load_generation_pricing,
         load_users,
         revoke_user_sessions,
         save_generation_pricing,
         save_recharge_package_pricing,
+        set_recharge_package_enabled,
         update_user_role,
     )
     from deps import require_admin, require_super_admin
@@ -215,6 +237,13 @@ def update_recharge_package_pricing(
     return save_recharge_package_pricing(package_id, payload)
 
 
+@router.patch("/admin/recharge-packages/{package_id}/enabled", response_model=RechargePackage)
+def update_recharge_package_enabled(
+    package_id: str, payload: RechargePackageEnabledUpdate, _: UserRecord = Depends(require_admin),
+):
+    return set_recharge_package_enabled(package_id, payload.enabled)
+
+
 @router.post("/admin/recharge-requests/{request_id}/decision", response_model=RechargeRequestRecord)
 def handle_recharge_request(
     request_id: str,
@@ -254,6 +283,25 @@ def update_generation_pricing(
 ):
     payload.updatedAt = time.time()
     return save_generation_pricing(payload)
+
+
+@router.get("/admin/pricing/snapshot", response_model=PricingSnapshot)
+def get_pricing_snapshot(
+    response: Response,
+    _: UserRecord = Depends(require_admin),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return export_pricing_snapshot()
+
+
+@router.put("/admin/pricing/snapshot", response_model=PricingSnapshot)
+def put_pricing_snapshot(
+    payload: PricingSnapshotImport,
+    response: Response,
+    _: UserRecord = Depends(require_admin),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return import_pricing_snapshot(payload)
 
 
 @router.post("/admin/billing/self-grant", response_model=AdminSelfGrantResult)

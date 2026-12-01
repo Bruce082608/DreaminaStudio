@@ -1,6 +1,7 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Clapperboard, Image as ImageIcon } from 'lucide-react';
 import useSlidingIndicator from '../../hooks/useSlidingIndicator';
+import { motionReduced } from '../../utils/motionPreference';
 
 const KINDS = [
   { key: 'video', label: '视频', icon: Clapperboard },
@@ -21,6 +22,18 @@ export default function TaskTypeSwitch({ disabled, isAvailable, onChange, option
   const visible = options.filter((option) => option.kind === activeKind);
   useSlidingIndicator(kindRef, activeKind);
   useSlidingIndicator(tabsRef, value);
+
+  // On horizontally scrollable phone tab bars, keep the active task pill visible.
+  useEffect(() => {
+    const activeTab = tabRefs.current[value];
+    const container = tabsRef.current;
+    if (!activeTab || !container || container.scrollWidth <= container.clientWidth) return;
+    activeTab.scrollIntoView({
+      inline: 'nearest',
+      block: 'nearest',
+      behavior: motionReduced() ? 'auto' : 'smooth',
+    });
+  }, [value, activeKind]);
 
   function selectKind(kind) {
     if (disabled || kind === activeKind) return;

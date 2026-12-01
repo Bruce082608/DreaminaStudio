@@ -13,10 +13,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 try:
     from .. import app_config, recharge_codes
     from ..auth import assert_recharge_enabled, assert_redeem_allowed, record_redeem_failure
-    from ..billing import BillingOverview, GenerationPricing, RechargePayload
+    from ..billing import BillingOverview, GenerationPricing, PublicRechargePackage, RechargePayload
     from ..billing_service import (
         build_billing_overview,
         get_state_store,
+        list_public_recharge_packages,
         load_users,
         load_generation_pricing,
         recharge_user_credits,
@@ -29,10 +30,11 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     import recharge_codes
     from auth import assert_recharge_enabled, assert_redeem_allowed, record_redeem_failure
-    from billing import BillingOverview, GenerationPricing, RechargePayload
+    from billing import BillingOverview, GenerationPricing, PublicRechargePackage, RechargePayload
     from billing_service import (
         build_billing_overview,
         get_state_store,
+        list_public_recharge_packages,
         load_users,
         load_generation_pricing,
         recharge_user_credits,
@@ -98,6 +100,12 @@ def get_public_model_availability(authorization: Optional[str] = Header(default=
 def get_public_generation_pricing():
     """Return the active model pricing for public pages such as the homepage."""
     return load_generation_pricing()
+
+
+@router.get("/billing/packages", response_model=List[PublicRechargePackage])
+def get_public_recharge_packages():
+    """Return the active public recharge tiers without user-private data."""
+    return list_public_recharge_packages()
 
 
 @router.get("/billing/me", response_model=BillingOverview)

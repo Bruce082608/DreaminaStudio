@@ -39,6 +39,7 @@ import {
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
+import { registerNativeBackHandler } from '../utils/nativeBridge';
 import StudioAgentActionCard from './StudioAgentActionCard';
 import { SingleDropdownControl } from './workspace/WorkspaceControls';
 import { ReferenceTile } from './StudioAgentMedia';
@@ -79,7 +80,7 @@ const ACTIVITY_POLL_MS = 4000;
 function maxPanelWidth() {
   const viewport = window.innerWidth;
   // Phones: the drawer fills the screen and the handle is hidden (studio-agent-actions.css).
-  if (viewport <= 640) return viewport;
+  if (viewport <= 720) return viewport;
   // Docked: leave the composer at least 560px. Drawer: leave a strip to tap outside.
   // A docked asset library on the left takes its share too.
   const limit = window.matchMedia(DOCKED_QUERY).matches
@@ -93,7 +94,7 @@ function panelDimensions(preferred) {
   return {
     width: clampWidth(preferred, MIN_PANEL_WIDTH, maxWidth),
     maxWidth,
-    canSplit: window.innerWidth > 640 && maxWidth >= MIN_SPLIT_PANEL_WIDTH,
+    canSplit: window.innerWidth > 720 && maxWidth >= MIN_SPLIT_PANEL_WIDTH,
   };
 }
 
@@ -748,6 +749,7 @@ function ChatPane({
   const [input, setInput] = useState(restoredDraft?.input || '');
   const floatingPlan = useMediaQuery('(min-width: 900px) and (hover: hover) and (pointer: fine)');
   const desktopReview = useMediaQuery('(min-width: 900px)');
+  const coarsePointer = useMediaQuery('(hover: none) and (pointer: coarse)');
   const [reviewId, setReviewId] = useState(null);
   const [inspiration, setInspiration] = useState(initialInspiration || restoredDraft?.inspiration || null);
   const [before, setBefore] = useState(initialBefore ?? null);
@@ -1006,6 +1008,11 @@ function ChatPane({
 
   useEffect(() => {
     const list = listRef.current;
+    // An empty chat shows the welcome page, which reads from its top.
+    if (!messages.length) {
+      if (list) list.scrollTop = 0;
+      return undefined;
+    }
     const frame = requestAnimationFrame(() => { if (list && stickToBottomRef.current) list.scrollTop = list.scrollHeight; });
     return () => cancelAnimationFrame(frame);
   }, [messages, status]);
@@ -1017,7 +1024,10 @@ function ChatPane({
     let frame = null;
     const observer = new MutationObserver(() => {
       if (frame !== null) return;
-      frame = requestAnimationFrame(() => { frame = null; if (stickToBottomRef.current) list.scrollTop = list.scrollHeight; });
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (stickToBottomRef.current && !list.querySelector('.agent-welcome')) list.scrollTop = list.scrollHeight;
+      });
     });
     observer.observe(list, { childList: true, subtree: true, characterData: true });
     return () => { observer.disconnect(); if (frame !== null) cancelAnimationFrame(frame); };
@@ -1376,7 +1386,8 @@ function ChatPane({
           aria-label="给 AI 导演发消息"
           placeholder={composerQuestion ? '也可以直接写下你的答案…' : videoMode === 'frames2video'
             ? '描述你想做的视频。可附上首尾帧，缺少的画面由导演准备。'
-            : '描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片'}
+            : coarsePointer ? '描述你想做的视频，可附上参考图、视频、音频'
+              : '描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片'}
           rows={composerQuestion ? 2 : 3}
           value={input}
           onChange={(event) => setInput(event.target.value)}
@@ -1690,6 +1701,11 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
       setHistoryError(requestError.message);
     }
   }
+
+  useEffect(() => (open && view === 'history' ? registerNativeBackHandler(() => {
+    setView('chat');
+    return true;
+  }, { layer: 'drawer-view' }) : undefined), [open, view]);
 
   return (
     <aside ref={panelRef} className={`studio-agent-panel ${open ? 'open' : ''}`} aria-label="AI 导演" aria-hidden={!open}>

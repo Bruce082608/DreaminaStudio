@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Bell,
@@ -13,6 +14,9 @@ import {
 } from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import usePresence from '../hooks/usePresence';
+import useMediaQuery from '../hooks/useMediaQuery';
+import { PHONE_QUERY } from '../utils/mobileNav';
+import { registerNativeBackHandler } from '../utils/nativeBridge';
 import { formatUserError } from '../utils/userErrors';
 import {
   BANNER_CHANGED_EVENT,
@@ -131,20 +135,28 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
     [filter, openedAt, visibleNotifications],
   );
 
+  const isPhone = useMediaQuery(PHONE_QUERY);
   // Close on a tap/click outside or Escape, like the account menu.
   useEffect(() => {
     if (!isOpen) return undefined;
     const handlePointerDown = (event) => {
-      if (!centerRef.current?.contains(event.target)) setIsOpen(false);
+      if (!centerRef.current?.contains(event.target) && !panelRef.current?.contains(event.target)) {
+        setIsOpen(false);
+      }
     };
     const handleEscape = (event) => {
       if (event.key !== 'Escape') return;
       setIsOpen(false);
       bellRef.current?.focus();
     };
+    const removeBackHandler = registerNativeBackHandler(() => {
+      setIsOpen(false);
+      return true;
+    });
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleEscape);
     return () => {
+      removeBackHandler();
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleEscape);
     };
@@ -330,56 +342,59 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
         {unreadCount ? <span key={unreadCount > 99 ? '99+' : unreadCount}>{unreadCount > 99 ? '99+' : unreadCount}</span> : null}
       </button>
 
-      {panel.rendered ? (
-        <div className="notification-panel" data-state={panel.state} inert={panel.closing} ref={panelRef} role="dialog" aria-label="通知">
-          <div className="notification-panel-head">
-            <div className="notification-panel-title">
-              <strong>通知</strong>
-              <span>{unreadCount ? `${unreadCount} 条未读` : '全部已读'}</span>
-            </div>
-            <div className="notification-panel-actions">
-              {unreadCount ? (
-                <button className="notification-text-button" onClick={markAllRead} type="button">
-                  <CheckCheck size={15} />全部已读
+      {(() => {
+        const panelNode = panel.rendered ? (
+          <div className="notification-panel" data-state={panel.state} inert={panel.closing} ref={panelRef} role="dialog" aria-label="通知">
+            <div className="notification-panel-head">
+              <div className="notification-panel-title">
+                <strong>通知</strong>
+                <span>{unreadCount ? `${unreadCount} 条未读` : '全部已读'}</span>
+              </div>
+              <div className="notification-panel-actions">
+                {unreadCount ? (
+                  <button className="notification-text-button" onClick={markAllRead} type="button">
+                    <CheckCheck size={15} />全部已读
+                  </button>
+                ) : null}
+                <button className="notification-close" aria-label="关闭通知" onClick={() => setIsOpen(false)} title="关闭" type="button">
+                  <X size={16} />
                 </button>
-              ) : null}
-              <button className="notification-close" aria-label="关闭通知" onClick={() => setIsOpen(false)} title="关闭" type="button">
-                <X size={16} />
-              </button>
+              </div>
+            </div>
+            <div className="notification-tabs" role="tablist" aria-label="筛选通知">
+              {[['all', '全部'], ['unread', '未读']].map(([key, label]) => (
+                <button
+                  aria-selected={filter === key}
+                  className={filter === key ? 'active' : ''}
+                  key={key}
+                  onClick={() => setFilter(key)}
+                  role="tab"
+                  type="button"
+                >
+                  {label}
+                  {key === 'unread' && unreadCount ? <small>{unreadCount > 99 ? '99+' : unreadCount}</small> : null}
+                </button>
+              ))}
+            </div>
+            {error ? (
+              <p className="notification-error" role="alert"><AlertTriangle size={14} />{formatUserError(error)}</p>
+            ) : null}
+            <div className="notification-list">
+              {groups.length === 0 ? <EmptyState filter={filter} /> : groups.map((group) => (
+                <section className="notification-group" key={group.key} aria-label={group.label}>
+                  <h3>{group.label}</h3>
+                  {group.items.map((notification) => (
+                    <NotificationRow key={notification.id} notification={notification} now={openedAt} onOpen={markRead} />
+                  ))}
+                </section>
+              ))}
             </div>
           </div>
-          <div className="notification-tabs" role="tablist" aria-label="筛选通知">
-            {[['all', '全部'], ['unread', '未读']].map(([key, label]) => (
-              <button
-                aria-selected={filter === key}
-                className={filter === key ? 'active' : ''}
-                key={key}
-                onClick={() => setFilter(key)}
-                role="tab"
-                type="button"
-              >
-                {label}
-                {key === 'unread' && unreadCount ? <small>{unreadCount > 99 ? '99+' : unreadCount}</small> : null}
-              </button>
-            ))}
-          </div>
-          {error ? (
-            <p className="notification-error" role="alert"><AlertTriangle size={14} />{formatUserError(error)}</p>
-          ) : null}
-          <div className="notification-list">
-            {groups.length === 0 ? <EmptyState filter={filter} /> : groups.map((group) => (
-              <section className="notification-group" key={group.key} aria-label={group.label}>
-                <h3>{group.label}</h3>
-                {group.items.map((notification) => (
-                  <NotificationRow key={notification.id} notification={notification} now={openedAt} onOpen={markRead} />
-                ))}
-              </section>
-            ))}
-          </div>
-        </div>
-      ) : null}
+        ) : null;
+        return panelNode && isPhone ? createPortal(panelNode, document.body) : panelNode;
+      })()}
 
-      {toastPresence.rendered && shownToast ? (
+      {toastPresence.rendered && shownToast ? createPortal(
         <div className={`notification-toast tone-${toastKind.tone}`} data-state={toastPresence.state} inert={toastPresence.closing}
           ref={toastRef} role="alert" aria-live="assertive">
           <NotificationIcon type={shownToast.type} size={18} />
@@ -391,7 +406,8 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
           <button className="notification-close" aria-label="关闭通知" onClick={() => setToast(null)} type="button">
             <X size={15} />
           </button>
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </div>
   );

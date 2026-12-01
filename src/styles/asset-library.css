@@ -220,15 +220,19 @@ body.asset-panel-resizing * {
   user-select: none !important;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   .asset-library-panel .asset-resize-handle {
     display: none;
   }
 
-  /* No resize handle here, so ignore the saved desktop width and size the
-     drawer to the phone: room for two tiles per row. */
+  /* On phones, the asset library opens full-width so tiles & action controls have generous touch targets. */
   .workspace-shell .asset-library-panel {
-    width: min(22rem, 88vw);
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .asset-library-panel .asset-library-footer {
+    display: none;
   }
 }
 
@@ -637,21 +641,60 @@ body.asset-panel-resizing * {
   box-shadow: 0 0 0 3px rgba(27, 27, 25, 0.12), var(--studio-shadow);
 }
 
-/* Fingers need bigger targets than the 23px hover toolbar: stretch it across
-   the tile so four ~30px buttons fit side by side. */
+/* Touch screens: give all 5 asset tile actions, tabs, search, and rename roomy >= 40-44px targets. */
 @media (hover: none) and (pointer: coarse) {
   .asset-library-panel .asset-library-grid {
-    grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+    gap: 0.75rem;
   }
 
   .asset-library-panel .asset-tile-actions {
-    left: 0.3rem;
-    justify-content: space-between;
+    position: static;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.25rem;
+    padding: 0.35rem 0.25rem 0;
+    opacity: 1;
+    pointer-events: auto;
+    background: transparent;
   }
 
   .asset-library-panel .asset-tile-actions button {
-    width: 1.9rem;
-    height: 1.9rem;
+    width: 100%;
+    min-width: 0;
+    height: 2.4rem;
+    border-radius: var(--studio-radius-sm);
+    background: var(--studio-surface-soft);
+    color: var(--studio-ink);
+  }
+
+  .asset-library-panel .asset-tile-dismiss {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+
+  .asset-library-panel .asset-icon-button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .asset-library-panel .asset-library-tab {
+    height: 2.6rem;
+  }
+
+  .asset-library-panel .asset-library-search input {
+    height: 2.75rem;
+  }
+
+  .asset-library-panel .asset-tile-rename {
+    height: 2.5rem;
+    padding: 0.25rem 0.5rem;
+  }
+
+  .asset-library-panel .asset-library-notice button,
+  .asset-library-panel .asset-library-state button {
+    min-height: 2.5rem;
+    padding-inline: 0.65rem;
   }
 }
 .asset-upload-error {
@@ -783,4 +826,22 @@ body.asset-panel-resizing * {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* Touch targets: after the category rules above, which set their own heights. */
+@media (hover: none) and (pointer: coarse) {
+  .asset-library-panel .asset-library-tab {
+    height: 2.6rem;
+    font-size: var(--studio-text-sm);
+  }
+
+  .asset-library-panel .asset-tile-actions {
+    max-width: 100%;
+    padding: 0.35rem 0 0;
+    gap: 0.2rem;
+  }
+
+  .asset-library-panel .asset-tile-actions button {
+    height: 2.65rem;
+  }
 }

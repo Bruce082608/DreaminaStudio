@@ -35,6 +35,7 @@ import { LOGIN_ROUTE, goTo } from '../config/routes';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import { RECHARGE_CLOSED_MESSAGE, REGISTRATION_CLOSED_MESSAGE, activeRunStatuses, runStatusLabels } from '../utils/appConstants';
 import { formatProjectDuration, formatQueueEta, formatQueueNumber, formatQueuePosition, formatTaskSubmitTime, isOfficialQueueInfo } from '../utils/queueFormat';
+import { registerNativeBackHandler } from '../utils/nativeBridge';
 import { isAdminRole, isSuperAdminRole, roleDisplayLabel } from '../utils/roles';
 import AdminBillingPanel from '../components/AdminBillingPanel';
 import AdminNotificationsPanel from '../components/AdminNotificationsPanel';
@@ -133,6 +134,14 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const userGrantAttemptRef = useRef({ signature: '', key: '' });
   const notificationSendAttemptRef = useRef({ signature: '', key: '' });
   const loadedSectionsRef = useRef({ users: false, billing: false });
+
+  // Back returns to 运营概览 first; only there does it leave the console.
+  useEffect(() => registerNativeBackHandler(() => {
+    if (activeAdminView === 'overview') return false;
+    setActiveAdminView('overview');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    return true;
+  }, { layer: 'page' }), [activeAdminView]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return undefined;
@@ -1535,10 +1544,48 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               onSaveNotificationConfig={handleNotificationConfigSave}
               onSavePricing={handlePricingSave}
               authToken={auth?.token}
-              onRechargePackageSaved={(saved) => setAdminBilling((current) => ({
-                ...current,
-                packages: current.packages.map((item) => item.id === saved.id ? saved : item),
-              }))}
+              onRechargePackageSaved={(saved) => {
+                setAdminBilling((current) => {
+                  if (!current) return current;
+                  const nextUrls = { ...(current.rechargeProductUrls || {}) };
+                  if (saved.enabled === false) {
+                    delete nextUrls[saved.id];
+                  } else if (saved.purchaseUrl) {
+                    nextUrls[saved.id] = saved.purchaseUrl;
+                  } else {
+                    delete nextUrls[saved.id];
+                  }
+                  return {
+                    ...current,
+                    packages: (current.packages || []).map((item) => (item.id === saved.id ? saved : item)),
+                    rechargeProductUrls: nextUrls,
+                  };
+                });
+                if (auth?.token) {
+                  apiRequest('/billing/me', { authToken: auth.token, cache: 'no-store' })
+                    .then((fresh) => {
+                      if (fresh?.packages) setAdminBilling(fresh);
+                    })
+                    .catch(() => {});
+                }
+              }}
+              onPricingSnapshotImported={(snapshot) => {
+                if (snapshot?.pricing) setGenerationPricing(snapshot.pricing);
+                setAdminBilling((current) => (current
+                  ? {
+                    ...current,
+                    ...(snapshot?.pricing ? { pricing: snapshot.pricing } : {}),
+                    ...(snapshot?.packages ? { packages: snapshot.packages } : {}),
+                  }
+                  : current));
+                if (auth?.token) {
+                  apiRequest('/billing/me', { authToken: auth.token, cache: 'no-store' })
+                    .then((fresh) => {
+                      if (fresh?.packages) setAdminBilling(fresh);
+                    })
+                    .catch(() => {});
+                }
+              }}
               availability={modelSettings.availability}
               modelAction={modelAction}
               modelError={modelError || modelSettings.error}

@@ -132,6 +132,11 @@ ENABLE_SELF_SERVICE_RECHARGE = parse_bool(
 )
 ENABLE_REDEEM_RECHARGE = parse_bool(os.getenv("DREAMINA_ENABLE_REDEEM_RECHARGE"), default=False)
 LDXP_PRODUCTS = os.getenv("DREAMINA_LDXP_PRODUCTS", "{}")
+PRICING_FILE = os.getenv("DREAMINA_PRICING_FILE", "").strip()
+REQUIRE_STORED_PRICING = parse_bool(
+    os.getenv("DREAMINA_REQUIRE_STORED_PRICING"),
+    default=False,
+)
 ALLOW_DEGRADED_GENERATION_READINESS = parse_bool(
     os.getenv("DREAMINA_ALLOW_DEGRADED_GENERATION_READINESS"),
     default=False,
@@ -290,6 +295,12 @@ def get_state_database_path() -> Path:
             raise RuntimeError("DREAMINA_DATABASE_URL currently supports sqlite:/// paths only")
         return Path(DATABASE_URL.removeprefix("sqlite:///")).expanduser().resolve()
     return (DATA_DIR / "dreamina_state.sqlite3").resolve()
+
+
+def get_pricing_file_path() -> Path:
+    if PRICING_FILE:
+        return Path(PRICING_FILE).expanduser().resolve()
+    return (DATA_DIR / "pricing.json").resolve()
 
 
 def get_state_store() -> StateStore:

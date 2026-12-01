@@ -16,6 +16,41 @@ const previewClip = Buffer.from([
 ].join(''), 'base64');
 const user = { id:'browser-user',name:'Browser User',email:'browser@example.com',role:'user',status:'active',creditBalance:10000 };
 const auth = {token:'test-token',user};
+const testPricing = {
+  videoModels: {
+    'seedance2.5': 130, 'seedance2.0': 15, 'seedance2.0fast': 10,
+    'seedance2.0_vip': 70, 'seedance2.0fast_vip': 45, 'seedance2.0mini': 30,
+  },
+  videoResolutionMultipliers: { '480p': 1, '720p': 1, '1080p': 2, '4k': 4 },
+  imageModels: {
+    '4.6': { '2k': 3, '4k': 6 }, '4.7': { '2k': 3, '4k': 6 }, '5.0': { '2k': 4, '4k': 8 },
+    '5.0Pro': { '1.5k': 6, '2k': 8, '4k': 16 }, '5.5': { '1.5k': 4, '2k': 6 },
+  },
+  imageUpscale: { '2k': 2, '4k': 6, '8k': 12 },
+  novelVideoModels: {
+    'novel_seedance2.5': { '480p': 80, '720p': 130, '1080p': 420, '4k': 645 },
+    'novel_seedance2.5_flash': { '480p': 60, '720p': 125 },
+    'novel_seedance2.5_draft': { '480p': 60 },
+    'novel_seedance2.5_final': { '1080p': 420 },
+    'novel_seedance2.0_vip': { '480p': 40, '720p': 70, '1080p': 165, '4k': 400 },
+    'novel_seedance2.0fast_vip': { '480p': 25, '720p': 45 },
+    'novel_seedance2.0mini': { '480p': 25, '720p': 30 },
+    'novel_wan3.0': { '480p': 45, '720p': 90, '1080p': 215 },
+    'novel_happyhorse1.1': { '720p': 90, '1080p': 120 },
+  },
+  videoUpscale: {
+    fast: { '720p': 2, '1080p': 2, '2k': 4, '4k': 8 },
+    standard: { '720p': 4, '1080p': 4, '2k': 8 },
+    cinema: { '720p': 8, '1080p': 8, '2k': 16, '4k': 32 },
+  },
+  multiframePer5Seconds: 15,
+  arkCreditsPerYuan: 21,
+  arkMinimumCredits: 10,
+  minimaxCreditsPerYuan: 21,
+  minimaxMinimumCredits: 10,
+  localVideoPerVideo: 10,
+  creditYuanHint: 0.049,
+};
 const policy = {maxFileBytes:{image:10485760,video:209715200,audio:31457280},maxTotalBytes:524288000,maxReferences:60,maxLibraryAssets:200};
 async function app(page: Page, options: {authFailure?: boolean; chat?: boolean; media?: boolean; signedOut?: boolean} = {}) {
   const errors: string[]=[]; const requests: string[]=[]; const uploads: string[]=[];
@@ -37,7 +72,7 @@ async function app(page: Page, options: {authFailure?: boolean; chat?: boolean; 
       return reply(request.headers().authorization === 'Bearer other-token' ? {token:'other-token',user:{...user,id:'other-user'}} : auth);
     }
     if(path==='/health') return reply({status:'alive'});
-    if(path==='/billing/me') return reply({balance:10000,transactions:[],packages:[]});
+    if(path==='/billing/me') return reply({balance:10000,pricing:testPricing,transactions:[],packages:[]});
     if(path==='/models/availability') return reply({enabled:{},defaultVideoModel:'seedance2.0fast',updatedAt:1});
     if(path==='/agent/upload-policy') return reply(policy);
     if(path==='/submission-control') return reply({paused:false});
@@ -67,6 +102,150 @@ async function app(page: Page, options: {authFailure?: boolean; chat?: boolean; 
   });
   return {errors,requests,uploads};
 }
+
+test('workspace pet quietly wakes after the first paid recharge', async ({ page }) => {
+  await app(page);
+  await page.clock.install();
+  await page.setViewportSize({ width: 390, height: 844 });
+  let paid = false;
+  await page.route('**/api/billing/me', (route) => route.fulfill({
+    json: { balance: 10000, pricing: testPricing, transactions: [], packages: [], workspacePetAwake: paid },
+  }));
+
+  await page.goto('/#/create');
+  const composer = page.locator('.single-composer');
+  const prompt = composer.getByRole('textbox', { name: /提示词/ });
+  await prompt.fill('雨后的屋顶');
+  const sleepingPet = composer.getByRole('button', { name: '睡着的小猫' });
+  const hint = composer.getByText('继续探索将宠物唤醒吧');
+  await expect(sleepingPet).toBeVisible();
+  const composerBox = (await composer.boundingBox())!;
+  const petBox = (await sleepingPet.boundingBox())!;
+  expect(petBox.y + petBox.height / 2).toBeLessThan(composerBox.y);
+  expect(Math.abs(petBox.y + petBox.height - composerBox.y)).toBeLessThanOrEqual(4);
+  await sleepingPet.focus();
+  await sleepingPet.press('Enter');
+  await expect(hint).toBeVisible();
+  await sleepingPet.press('Escape');
+  await expect(hint).toHaveCount(0);
+  await sleepingPet.click();
+  await expect(hint).toHaveCount(0);
+  await page.clock.fastForward(900);
+  await sleepingPet.click();
+  await expect(hint).toBeVisible();
+  await expect(sleepingPet).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(prompt).toHaveValue('雨后的屋顶');
+
+  paid = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const awakePet = composer.getByRole('button', { name: '醒着的小猫' });
+  await expect(awakePet).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  await expect(awakePet.locator('.workspace-pet-sprite')).toHaveCSS('animation-name', 'none');
+  await awakePet.click();
+  await expect(composer.getByText('喵～')).toBeVisible();
+
+  await page.reload();
+  await expect(awakePet).toBeVisible();
+  await expect(awakePet.locator('.workspace-pet-sprite')).not.toHaveClass(/is-stretching/);
+});
+
+test('the pet animates before payment and can be picked up after waking', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await app(page);
+  await page.clock.install();
+  let paid = false;
+  await page.route('**/api/billing/me', (route) => route.fulfill({
+    json: { balance: 10000, pricing: testPricing, transactions: [], packages: [], workspacePetAwake: paid },
+  }));
+  await page.goto('/#/create');
+  const composer = page.locator('.single-composer');
+  const pet = page.locator('.workspace-pet');
+  const sleeping = pet.getByRole('button', { name: '睡着的小猫' });
+  const sprite = pet.locator('.workspace-pet-sprite');
+  await sleeping.click();
+  await expect(sprite).toHaveCSS('animation-name', 'workspace-pet-doze');
+  await expect(pet.getByRole('status')).toHaveText('继续探索将宠物唤醒吧');
+
+  paid = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const awake = pet.getByRole('button', { name: '醒着的小猫' });
+  await expect(awake).toBeVisible();
+  await expect(sprite).toHaveCSS('animation-name', /workspace-pet-stretch, workspace-pet-idle/);
+  await awake.click();
+  await expect(pet.getByRole('status')).toHaveText('喵～');
+  await expect(sprite).toHaveCSS('animation-name', /workspace-pet-meow, workspace-pet-idle/);
+  await awake.click();
+  await awake.press('Enter');
+  await expect(pet.getByRole('status')).toHaveText('喵～');
+  await page.clock.fastForward(900);
+  await awake.press('Enter');
+  await expect(pet.getByRole('status')).toHaveText('呼噜～');
+  await expect(sprite).toHaveCSS('animation-name', /workspace-pet-groom, workspace-pet-idle/);
+
+  const bounds = (await awake.boundingBox())!;
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(140, 380, { steps: 8 });
+  await expect(pet).toHaveAttribute('data-dragging', 'true');
+  await expect(pet.locator('.workspace-pet-visual')).toHaveCSS('animation-name', 'workspace-pet-lift');
+  await page.mouse.up();
+  await expect(pet).not.toHaveAttribute('data-dragging');
+  await expect(pet.locator('.workspace-pet-visual')).toHaveCSS('animation-name', 'workspace-pet-hop');
+  await expect(pet.getByRole('status')).toBeEmpty();
+  const dropped = (await awake.boundingBox())!;
+  expect(dropped.x).toBeCloseTo(110, 0);
+  expect(dropped.y).toBeCloseTo(358, 0);
+
+  await awake.press('ArrowRight');
+  expect((await awake.boundingBox())!.x).toBeCloseTo(dropped.x + 24, 0);
+  await awake.press('Home');
+  await expect(composer.getByRole('button', { name: '醒着的小猫' })).toBeFocused();
+  const idleFrames = await sprite.evaluate((element) => {
+    const idle = element.getAnimations().find((animation) => (
+      animation instanceof CSSAnimation && animation.animationName === 'workspace-pet-idle'
+    ));
+    if (!idle) throw new Error('The awake pet has no idle animation');
+    idle.pause();
+    idle.currentTime = 0;
+    const still = getComputedStyle(element).backgroundPositionX;
+    idle.currentTime = 2800;
+    const moving = getComputedStyle(element).backgroundPositionX;
+    idle.currentTime = 3800;
+    return { still, moving, settled: getComputedStyle(element).backgroundPositionX };
+  });
+  expect(idleFrames.moving).not.toBe(idleFrames.still);
+  expect(idleFrames.settled).toBe(idleFrames.still);
+});
+
+test('the awake pet responds to a tap immediately after a touch drag', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  try {
+    const page = await context.newPage();
+    await app(page);
+    await page.route('**/api/billing/me', (route) => route.fulfill({
+      json: { balance: 10000, pricing: testPricing, transactions: [], packages: [], workspacePetAwake: true },
+    }));
+    await page.goto('/#/create');
+    const pet = page.locator('.workspace-pet');
+    const cat = pet.getByRole('button', { name: '醒着的小猫' });
+    const start = (await cat.boundingBox())!;
+    const touch = await context.newCDPSession(page);
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: start.x + 30, y: start.y + 22 }] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 225, y: 260 }] });
+    await expect(pet).toHaveAttribute('data-dragging', 'true');
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 108, y: 418 }] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(pet).not.toHaveAttribute('data-dragging');
+    const dropped = (await cat.boundingBox())!;
+    expect(dropped.x).toBeCloseTo(78, 0);
+    expect(dropped.y).toBeCloseTo(396, 0);
+    await cat.tap();
+    await expect(pet.getByRole('status')).toHaveText('喵～');
+  } finally {
+    await context.close();
+  }
+});
 
 test('registration explains validation errors and submits during the code resend cooldown', async ({ page }) => {
   await app(page, { signedOut: true });
@@ -1727,12 +1906,15 @@ test('an admin can update recharge pricing and the payment dialog uses the saved
   const payment = page.getByRole('dialog', { name: '确认充值 Standard' });
   await expect(payment.getByText('9.25元', { exact: true })).toBeVisible();
   await expect(payment.getByText('120 积分')).toBeVisible();
+  await expect(payment.getByRole('list')).toContainText('我已付款，提交审核');
 });
 
-test('a shop code can be redeemed from the mobile credits page', async ({ page }) => {
+test('a shop code can be recovered from checkout and redeemed from the mobile credits page', async ({ page, context }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const code = `DS-${'A'.repeat(32)}`;
-  const productUrl = 'https://wzyp.cn/item/example';
+  const productUrl = 'https://shop.example.test/item/example';
+  const paidOrderUrl = 'https://cashier.example.test/success/example';
+  const lookupUrl = 'https://wzyp.cn/order';
   const overview = {
     redeemRechargeEnabled: true,
     rechargeProductUrls: { starter_50: productUrl },
@@ -1743,6 +1925,12 @@ test('a shop code can be redeemed from the mobile credits page', async ({ page }
   await page.addInitScript((session) => {
     localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
   }, auth);
+  await context.route(productUrl, (route) => route.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: `<a href="${paidOrderUrl}">模拟付款成功</a>`,
+  }));
+  await context.route(paidOrderUrl, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>付款成功</h1>' }));
+  await context.route(lookupUrl, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>订单查询</h1>' }));
   await page.route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname.replace('/api', '');
     switch (path) {
@@ -1752,6 +1940,9 @@ test('a shop code can be redeemed from the mobile credits page', async ({ page }
       case '/notifications': return route.fulfill({ json: [] });
       case '/notifications/stream': return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' });
       case '/billing/redeem': {
+        if (route.request().postDataJSON().code === 'missing-code') {
+          return route.fulfill({ status: 404, json: { detail: '兑换码不存在，请核对订单中的内容' } });
+        }
         expect(route.request().postDataJSON()).toEqual({ code });
         const transaction = { id: 'code-transaction', type: 'recharge', amount: 50, description: '兑换码到账', createdAt: 1 };
         return route.fulfill({ json: { transaction, billing: { ...overview, balance: 60, transactions: [transaction] } } });
@@ -1760,13 +1951,51 @@ test('a shop code can be redeemed from the mobile credits page', async ({ page }
     }
   });
   await page.goto('/#/credits');
-  await expect(page.getByRole('link', { name: '去购买', exact: true })).toHaveAttribute('href', productUrl);
+  const redeem = page.getByRole('region', { name: '兑换积分' });
+  await expect(redeem.getByText('付款后需要手动兑换。兑换成功后，积分立即到账。')).toBeVisible();
+  await expect(redeem.getByRole('listitem')).toHaveCount(3);
+  const purchase = page.getByRole('link', { name: '去购买', exact: true });
+  await expect(purchase).toHaveAttribute('href', productUrl);
+  await expect(purchase).toHaveAttribute('target', '_blank');
+  const findCode = page.getByRole('link', { name: '已付款？找兑换码' });
+  await expect(redeem.getByRole('link', { name: '订单查询' })).toHaveAttribute('href', lookupUrl);
+  const checkoutOpened = context.waitForEvent('page');
+  await purchase.click();
+  const checkout = await checkoutOpened;
+  const simulatePayment = checkout.getByRole('link', { name: '模拟付款成功' });
+  await expect(simulatePayment).toBeVisible();
+  expect(await checkout.evaluate(() => window.opener === null && document.referrer === '')).toBe(true);
+  await simulatePayment.click();
+  await expect(checkout).toHaveURL(paidOrderUrl);
+  await expect(checkout.getByRole('heading', { name: '付款成功' })).toBeVisible();
+  await page.bringToFront();
+  await findCode.click();
+  await expect(checkout).toHaveURL(paidOrderUrl);
+  expect(context.pages()).toHaveLength(2);
+
+  await checkout.close();
+  const lookupOpened = context.waitForEvent('page');
+  await findCode.click();
+  const lookup = await lookupOpened;
+  await expect(lookup).toHaveURL(lookupUrl);
+  await expect(lookup.getByRole('heading', { name: '订单查询' })).toBeVisible();
+  await lookup.close();
+
   await expect(page.getByText('1元=20积分', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /首充/ })).toHaveCount(0);
-  await page.getByRole('textbox', { name: '积分兑换码' }).fill(code);
-  await page.getByRole('button', { name: '立即兑换' }).click();
-  await expect(page.getByText('已兑换 50 积分。', { exact: true })).toBeVisible();
-  await expect(page.getByRole('textbox', { name: '积分兑换码' })).toHaveValue('');
+  await redeem.getByText('已付款却没到账？', { exact: true }).click();
+  await redeem.getByRole('button', { name: '联系充值客服' }).click();
+  await page.getByRole('button', { name: '关闭联系方式' }).click();
+  const codeInput = redeem.getByRole('textbox', { name: '积分兑换码' });
+  await codeInput.fill('missing-code');
+  await redeem.getByRole('button', { name: '立即兑换' }).click();
+  await expect(redeem.getByRole('alert')).toHaveText('兑换码不存在，请核对订单中的内容');
+  await expect(codeInput).toHaveValue('missing-code');
+  await codeInput.fill(code);
+  await redeem.getByRole('button', { name: '立即兑换' }).click();
+  await expect(redeem.getByRole('status')).toHaveText('已兑换 50 积分。');
+  await expect(codeInput).toHaveValue('');
+  await expect(page.getByRole('region', { name: '余额变动' }).getByText('兑换码到账')).toBeVisible();
   await expect(page.getByRole('img', { name: '支付宝收款码' })).toHaveCount(0);
 });
 
@@ -2981,4 +3210,60 @@ test('an opened shot shows its details compactly inside the review grid', async 
   await expect(box.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
   await expect.poll(async () => { const now = await size(); return now.shown >= now.full; }).toBe(true);
   await expect(box.getByRole('button', { name: '复制' })).toBeVisible();
+});
+
+test('multimodal reference images can submit without typing names, defaulting to asset library name or 图N', async ({ page }) => {
+  await app(page);
+  const libraryAsset = {
+    id: 'asset-zhao', name: '小照.png', mediaType: 'image', size: png.length, createdAt: 1, category: 'character',
+  };
+  const submissions: Array<{ imageRoles: string[]; imageIds: string[] }> = [];
+  await page.route('**/api/agent/assets', (route) => route.fulfill({ json: [libraryAsset] }));
+  await page.route('**/api/agent/uploads/asset-zhao**', (route) => (
+    route.request().method() === 'HEAD'
+      ? route.fulfill({ status: 200, body: '' })
+      : route.fulfill({ status: 200, contentType: 'image/png', body: png })
+  ));
+  await page.route('**/api/agent/runs', async (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      submissions.push({ imageRoles: body.imageRoles, imageIds: body.imageIds });
+      return route.fulfill({
+        json: { ...body, id: `run-${submissions.length}`, status: 'queued', stage: 'queued', progress: 0, createdAt: 1, updatedAt: 1, scenes: [] },
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.goto('/#/create');
+  // Add a library asset while in 图生视频 (where roleName starts empty), then switch to 全能参考.
+  await page.getByRole('tab', { name: '图生视频', exact: true }).click();
+  await page.getByRole('button', { name: '打开资产库' }).click();
+  await page.getByRole('button', { name: '将 小照.png 用作创作台参考图' }).click();
+  await page.getByRole('tab', { name: '全能参考', exact: true }).click();
+
+  // Upload a second local image without filling in its name.
+  await page.locator('.single-composer input[type=file]').first().setInputFiles({
+    name: 'IMG_001.png', mimeType: 'image/png', buffer: png,
+  });
+
+  const libInput = page.getByRole('textbox', { name: '小照.png的名称' });
+  const localInput = page.getByRole('textbox', { name: 'IMG_001.png的名称' });
+  await expect(libInput).toHaveValue('');
+  await expect(libInput).toHaveAttribute('placeholder', '小照');
+  await expect(localInput).toHaveValue('');
+  await expect(localInput).toHaveAttribute('placeholder', '图2');
+
+  // Typing @ offers the resolved default names immediately.
+  const prompt = page.getByRole('textbox', { name: '全能参考提示词' });
+  await prompt.fill('@');
+  const menu = page.getByRole('listbox', { name: '选择参考图' });
+  await expect(menu.getByRole('option', { name: /@小照/ })).toBeVisible();
+  await expect(menu.getByRole('option', { name: /@图2/ })).toBeVisible();
+  await prompt.fill('让 @小照 和 @图2 在海边散步');
+
+  await page.getByRole('button', { name: '生成', exact: true }).click();
+  await expect.poll(() => submissions.length).toBe(1);
+  expect(submissions[0].imageRoles).toEqual(['小照', '图2']);
+  expect(submissions[0].imageIds).toEqual(['asset-zhao', 'uploaded-1']);
 });

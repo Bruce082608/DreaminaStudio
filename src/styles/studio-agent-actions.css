@@ -43,7 +43,7 @@ body.agent-panel-resizing * {
   user-select: none !important;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   /* The drawer already fills the screen. */
   :is(.studio-agent-panel, .agent-plan-portal) .agent-resize-handle {
     display: none;
@@ -1257,6 +1257,10 @@ body.agent-composer-resizing * {
 .agent-pinned-bar { display: flex; align-items: center; gap: .45rem; }
 .agent-pinned-bar .agent-pinned-toggle { flex: 1; }
 .agent-pinned-bar .agent-pinned-heading { flex: 1; }
+.studio-agent-panel .agent-review-toggle {
+  font-size: var(--studio-text-sm);
+}
+
 .agent-review-toggle {
   display: inline-flex;
   flex: none;
@@ -1636,4 +1640,123 @@ body.agent-composer-resizing * {
 /* Attachments added to the director composer settle into place. */
 :is(.studio-agent-panel, .agent-plan-portal) .agent-composer-attachments > * {
   animation: studio-land var(--studio-slow) var(--studio-ease-spring) backwards;
+}
+
+@media (max-width: 720px) {
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-pinned-body {
+    max-block-size: min(38dvh, 22rem);
+  }
+
+  /* An opened plan takes over the chat: half a phone screen is too little to
+     read shots between the plan's own footer and the composer. */
+  .studio-agent-panel .agent-chat:has(> .agent-pinned-plan > .agent-pinned-body:not([hidden])) > :not(.agent-pinned-plan) {
+    display: none;
+  }
+
+  .studio-agent-panel .agent-pinned-plan:has(> .agent-pinned-body:not([hidden])) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .studio-agent-panel .agent-pinned-plan > .agent-pinned-body:not([hidden]) {
+    flex: 1;
+    max-block-size: none;
+    min-height: 0;
+    padding-bottom: 0;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-pinned-body .plan > footer {
+    flex-wrap: wrap;
+    gap: 0.45rem 0.6rem;
+    padding-bottom: 0.75rem;
+  }
+
+  .studio-agent-panel .agent-pinned-body > .agent-action-card {
+    margin-bottom: 0;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-pinned-body .plan > footer > .agent-action-total {
+    display: flex;
+    flex: 1 1 100%;
+    flex-flow: row wrap;
+    align-items: baseline;
+    gap: 0.1rem 0.75rem;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-pinned-body .plan > footer .agent-action-primary {
+    flex: 1;
+    justify-content: center;
+  }
+
+  html.is-keyboard-open .studio-agent-panel .agent-pinned-plan:has(> .agent-pinned-body:not([hidden])) {
+    display: flex;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-clarification {
+    max-block-size: min(26dvh, 11rem);
+  }
+
+  html.is-keyboard-open :is(.studio-agent-panel, .agent-plan-portal) .agent-pinned-plan {
+    display: none;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-attach-button,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-action-primary,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-action-secondary {
+    min-height: 2.65rem;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-attach-button {
+    min-width: 2.65rem;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-reference-remove {
+    width: 1.85rem;
+    height: 1.85rem;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-plan-shot-actions button,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-change-runs button,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-shot-tools button,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-take-grid button,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-follow-state button,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-shot-prompt > header button,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-prompt-toggle {
+    min-height: 2.65rem;
+    padding-inline: 0.75rem;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-shot-details > summary,
+  .studio-agent-panel .agent-reasoning > summary {
+    min-height: 2.65rem;
+    display: flex;
+    align-items: center;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-follow-toggle {
+    min-height: 2.75rem;
+    align-items: center;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-action-card select,
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-shot-editor input:not([type='checkbox']) {
+    min-height: 2.75rem;
+  }
+
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-shot-editor button {
+    min-height: 2.65rem;
+  }
+}
+
+/* Notes inside plan cards never drop under the smallest type step. */
+@media (max-width: 720px) {
+  :is(.studio-agent-panel, .agent-plan-portal) .agent-action-card small {
+    font-size: var(--studio-text-xs);
+  }
 }

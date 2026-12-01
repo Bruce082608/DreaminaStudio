@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  calculateCreditCost,
   calculateTaskCreditCost,
+  creditYuanHint,
   getJimengModelOption,
   getReferenceLimits,
   getTaskDurationRange,
@@ -108,15 +108,12 @@ test('listing defaults remain compatible and completely disabled model groups ar
   assert.equal(isTaskAvailable('text2image', availability), true);
 });
 
-test('Seedance 2.5 is selectable and costs 130 credits per five seconds', () => {
+test('Seedance 2.5 is selectable in the jimeng model catalog without hardcoded prices', () => {
   const model = getJimengModelOption('seedance2.5');
 
   assert.equal(model.label, 'Seedance 2.5');
-  assert.equal(model.pricePer5, 130);
+  assert.equal('pricePer5' in model, false);
   assert.equal(jimengModelOptions.filter((item) => item.value === 'seedance2.5').length, 1);
-  assert.equal(calculateCreditCost('seedance2.5', [5]), 130);
-  assert.equal(calculateCreditCost('seedance2.5', [10]), 260);
-  assert.equal(calculateCreditCost('seedance2.5', [15]), 390);
 });
 
 test('all six models advertised by the active Dreamina account are selectable', () => {
@@ -131,8 +128,8 @@ test('all six models advertised by the active Dreamina account are selectable', 
       'seedance2.0mini',
     ],
   );
-  assert.equal(getJimengModelOption('seedance2.0_vip').pricePer5, 70);
-  assert.equal(getJimengModelOption('seedance2.0fast_vip').pricePer5, 45);
+  assert.equal(getJimengModelOption('seedance2.0_vip').label, 'Seedance 2.0 VIP');
+  assert.equal(getJimengModelOption('seedance2.0fast_vip').label, 'Seedance 2.0 Fast VIP');
 });
 
 test('all eight official task types are exposed with the correct media kind', () => {
@@ -450,9 +447,53 @@ test('multiframe drafts follow the official transition rules', () => {
   );
 });
 
-test('credit estimates match the backend pricing tables', () => {
+const samplePricing = {
+  videoModels: {
+    'seedance2.5': 130, 'seedance2.0': 15, 'seedance2.0fast': 10,
+    'seedance2.0_vip': 70, 'seedance2.0fast_vip': 45, 'seedance2.0mini': 30,
+  },
+  videoResolutionMultipliers: { '480p': 1, '720p': 1, '1080p': 2, '4k': 4 },
+  imageModels: {
+    '4.6': { '2k': 3, '4k': 6 }, '4.7': { '2k': 3, '4k': 6 }, '5.0': { '2k': 4, '4k': 8 },
+    '5.0Pro': { '1.5k': 6, '2k': 8, '4k': 16 }, '5.5': { '1.5k': 4, '2k': 6 },
+  },
+  imageUpscale: { '2k': 2, '4k': 6, '8k': 12 },
+  novelVideoModels: {
+    'novel_seedance2.5': { '480p': 80, '720p': 130, '1080p': 420, '4k': 645 },
+    'novel_seedance2.5_flash': { '480p': 60, '720p': 125 },
+    'novel_seedance2.5_draft': { '480p': 60 },
+    'novel_seedance2.5_final': { '1080p': 420 },
+    'novel_seedance2.0_vip': { '480p': 40, '720p': 70, '1080p': 165, '4k': 400 },
+    'novel_seedance2.0fast_vip': { '480p': 25, '720p': 45 },
+    'novel_seedance2.0mini': { '480p': 25, '720p': 30 },
+    'novel_wan3.0': { '480p': 45, '720p': 90, '1080p': 215 },
+    'novel_happyhorse1.1': { '720p': 90, '1080p': 120 },
+  },
+  videoUpscale: {
+    fast: { '720p': 2, '1080p': 2, '2k': 4, '4k': 8 },
+    standard: { '720p': 4, '1080p': 4, '2k': 8 },
+    cinema: { '720p': 8, '1080p': 8, '2k': 16, '4k': 32 },
+  },
+  multiframePer5Seconds: 15,
+  arkCreditsPerYuan: 21,
+  arkMinimumCredits: 10,
+  minimaxCreditsPerYuan: 21,
+  minimaxMinimumCredits: 10,
+  localVideoPerVideo: 10,
+  creditYuanHint: 0.049,
+};
+
+test('credit estimates return null until live server pricing is loaded and match provided tables', () => {
+  assert.equal(calculateTaskCreditCost({ ...baseText2Image, generateNum: 3 }), null);
+  assert.equal(calculateArkCreditCost('ark_seedance2.0', '720p', '16:9', 5), null);
+  assert.equal(calculateMinimaxCreditCost('minimax_h3', '2k', 5), null);
+  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '720p', 5), null);
+  assert.equal(calculateVideoUpscaleCreditCost('fast', '1080p', 6), null);
+  assert.equal(creditYuanHint(null), null);
+  assert.equal(creditYuanHint(samplePricing), 0.049);
+
   assert.equal(
-    calculateTaskCreditCost({ ...baseText2Image, generateNum: 3 }),
+    calculateTaskCreditCost({ ...baseText2Image, generateNum: 3 }, samplePricing),
     12,
   );
   assert.equal(
@@ -461,11 +502,11 @@ test('credit estimates match the backend pricing tables', () => {
       model: '5.0Pro',
       resolution: '1.5k',
       generateNum: 2,
-    }),
+    }, samplePricing),
     12,
   );
   assert.equal(
-    calculateTaskCreditCost({ taskType: 'image_upscale', resolution: '8k' }),
+    calculateTaskCreditCost({ taskType: 'image_upscale', resolution: '8k' }, samplePricing),
     12,
   );
   // seedance2.5 10 秒 1080p：2 个 5 秒块 × 130 × 2 = 520。
@@ -475,7 +516,7 @@ test('credit estimates match the backend pricing tables', () => {
       model: 'seedance2.5',
       resolution: '1080p',
       duration: 10,
-    }),
+    }, samplePricing),
     520,
   );
   // 智能多帧 6 秒 1080p：2 个 5 秒块 × 15 × 2 = 60。
@@ -485,7 +526,7 @@ test('credit estimates match the backend pricing tables', () => {
       resolution: '1080p',
       imageCount: 3,
       transitionDurations: [3, 3],
-    }),
+    }, samplePricing),
     60,
   );
 });
@@ -520,14 +561,14 @@ test('ark per-video quotes follow the official token formula', () => {
   assert.equal(Number(arkEstimatedCostYuan('ark_seedance2.0', '720p', '16:9', 5).toFixed(2)), 4.97);
   assert.equal(Number(arkEstimatedCostYuan('ark_seedance2.0', '4k', '16:9', 5).toFixed(2)), 25.27);
   assert.equal(Number(arkEstimatedCostYuan('ark_seedance2.0', '720p', '16:9', 5, 15).toFixed(2)), 12.1);
-  assert.equal(calculateArkCreditCost('ark_seedance2.0', '720p', '16:9', 5), 105);
-  assert.equal(calculateArkCreditCost('ark_seedance2.0_mini', '480p', '16:9', 5), 25);
+  assert.equal(calculateArkCreditCost('ark_seedance2.0', '720p', '16:9', 5, 0, samplePricing), 105);
+  assert.equal(calculateArkCreditCost('ark_seedance2.0_mini', '480p', '16:9', 5, 0, samplePricing), 25);
   assert.equal(calculateArkCreditCost('ark_seedance2.0_mini', '480p', '16:9', 4, 0, { arkCreditsPerYuan: 1, arkMinimumCredits: 10 }), 10);
   assert.equal(calculateTaskCreditCost({
     taskType: 'multimodal2video', model: 'ark_seedance2.0', resolution: '720p', ratio: '16:9', duration: 5,
     imageCount: 1, videoCount: 1, referenceVideoDurations: [2.4],
-  }), calculateArkCreditCost('ark_seedance2.0', '720p', '16:9', 5, 2.4));
-  assert.equal(calculateTaskCreditCost({ taskType: 'text2video', model: 'local_wan2.2', resolution: '480p', duration: 5 }), 10);
+  }, samplePricing), calculateArkCreditCost('ark_seedance2.0', '720p', '16:9', 5, 2.4, samplePricing));
+  assert.equal(calculateTaskCreditCost({ taskType: 'text2video', model: 'local_wan2.2', resolution: '480p', duration: 5 }, samplePricing), 10);
   assert.equal(calculateTaskCreditCost({ taskType: 'text2video', model: 'local_wan2.2', resolution: '480p', duration: 5 }, { localVideoPerVideo: 3 }), 3);
   assert.equal(validateGenerationDraft({
     taskType: 'multimodal2video', model: 'ark_seedance2.0', resolution: '720p', ratio: '16:9', duration: 5,
@@ -541,12 +582,12 @@ test('minimax per-video quotes and grouped model menu metadata', () => {
   assert.equal(minimaxEstimatedCostFen('minimax_h3', '768p', 5), 250);
   assert.equal(minimaxEstimatedCostFen('minimax_h3', '768p', 5, 6.2, 7), 640);
   assert.equal(minimaxEstimatedCostFen('minimax_h3_max', '768p', 5, 4, 3), 250 + 97 * 4 + 50);
-  assert.equal(calculateMinimaxCreditCost('minimax_h3', '2k', 5), 84);
+  assert.equal(calculateMinimaxCreditCost('minimax_h3', '2k', 5, 0, 0, samplePricing), 84);
   assert.equal(calculateMinimaxCreditCost('minimax_h3_lite', '480p', 4, 0, 0, { minimaxCreditsPerYuan: 1, minimaxMinimumCredits: 10 }), 10);
   assert.equal(calculateTaskCreditCost({
     taskType: 'multimodal2video', model: 'minimax_h3', resolution: '768p', ratio: '16:9', duration: 5,
     imageCount: 7, videoCount: 1, referenceVideoDurations: [6.2],
-  }), calculateMinimaxCreditCost('minimax_h3', '768p', 5, 6.2, 7));
+  }, samplePricing), calculateMinimaxCreditCost('minimax_h3', '768p', 5, 6.2, 7, samplePricing));
   assert.deepEqual(getTaskResolutions('text2video', 'minimax_h3'), ['768p', '2k']);
   assert.deepEqual(getTaskDurationRange('text2video', 'minimax_h3_max'), [5, 15]);
   assert.deepEqual(modelProviderGroups.map((group) => group.label), ['即梦', '即梦新版', 'MiniMax', '方舟', '本地']);
@@ -576,11 +617,11 @@ test('jimeng-novel models follow their own limits and per-second pricing', () =>
   assert.equal(getReferenceLimits('multimodal2video', 'novel_seedance2.5_draft').audio, 0);
 
   // Linear per second from the model x resolution table (no shared multiplier).
-  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '720p', 5), 130);
-  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '720p', 6), 156);
-  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '1080p', 10), 840);
+  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '720p', 5, samplePricing), 130);
+  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '720p', 6, samplePricing), 156);
+  assert.equal(calculateNovelVideoCreditCost('novel_seedance2.5', '1080p', 10, samplePricing), 840);
   const draft = { taskType: 'text2video', model: 'novel_seedance2.5', resolution: '720p', duration: 4, prompt: 'x', ratio: '16:9' };
-  assert.equal(calculateTaskCreditCost(draft), 104);
+  assert.equal(calculateTaskCreditCost(draft, samplePricing), 104);
   assert.equal(calculateTaskCreditCost(draft, { novelVideoModels: { 'novel_seedance2.5': { '720p': 150 } } }), 120);
   assert.equal(validateGenerationDraft(draft), '');
   assert.equal(
@@ -593,7 +634,7 @@ test('jimeng-novel models follow their own limits and per-second pricing', () =>
   assert.deepEqual(getGenerateNumRange('5.0'), [1, 10]);
   const image = { taskType: 'text2image', model: '5.5', resolution: '2k', ratio: '1:1', prompt: 'x', generateNum: 4 };
   assert.equal(validateGenerationDraft(image), '');
-  assert.equal(calculateTaskCreditCost(image), 24);
+  assert.equal(calculateTaskCreditCost(image, samplePricing), 24);
   assert.equal(validateGenerationDraft({ ...image, generateNum: 5 }), '生成张数必须在 1-4 之间');
   assert.equal(
     validateGenerationDraft({ ...image, ratio: '', width: 1024, height: 1024 }),
@@ -620,7 +661,8 @@ test('history follow-ups: sample to final video and video upscale', () => {
   assert.equal(canFinalizeRun({ ...sample, status: 'generating' }, listed, now), false);
   assert.equal(canFinalizeRun({ ...sample, jimengModel: 'novel_seedance2.5' }, listed, now), false);
   // 1080p price per 5 seconds, billed for the sample's 6 seconds.
-  assert.equal(calculateFollowUpCreditCost(sample, 'finalize'), 504);
+  assert.equal(calculateFollowUpCreditCost(sample, 'finalize'), null);
+  assert.equal(calculateFollowUpCreditCost(sample, 'finalize', {}, samplePricing), 504);
 
   assert.ok(canUpscaleRun(sample, listed));
   assert.equal(canUpscaleRun({ ...sample, mediaType: 'image' }, listed), false);
@@ -628,8 +670,8 @@ test('history follow-ups: sample to final video and video upscale', () => {
   assert.deepEqual(getRunUpscaleTargets(sample, 'fast'), ['720p', '1080p', '2k', '4k']);
   assert.deepEqual(getRunUpscaleTargets({ ...sample, resolution: '1080p' }, 'standard'), ['2k']);
   assert.deepEqual(getRunUpscaleTargets({ ...sample, resolution: '768p' }, 'cinema'), ['1080p', '2k', '4k']);
-  assert.equal(calculateVideoUpscaleCreditCost('fast', '1080p', 6), 12);
-  assert.equal(calculateFollowUpCreditCost(sample, 'upscale', { resolution: '2k', mode: 'cinema' }), 96);
+  assert.equal(calculateVideoUpscaleCreditCost('fast', '1080p', 6, samplePricing), 12);
+  assert.equal(calculateFollowUpCreditCost(sample, 'upscale', { resolution: '2k', mode: 'cinema' }, samplePricing), 96);
   assert.equal(
     calculateFollowUpCreditCost(sample, 'upscale', { resolution: '1080p', mode: 'fast' }, { videoUpscale: { fast: { '1080p': 3 } } }),
     18,

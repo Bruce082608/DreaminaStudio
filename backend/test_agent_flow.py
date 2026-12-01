@@ -524,13 +524,14 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in store.list_agent_runs(user_id=self.user.id)], [run.id])
         self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 200)
 
-    def add_reference(self, reference_id, name, media_type="image"):
+    def add_reference(self, reference_id, name, media_type="image", *, in_library=False):
         reference = main.UploadedReference(
             id=reference_id,
             userId=self.user.id,
             name=name,
             path=str(self.data_dir / name),
             mediaType=media_type,
+            inLibrary=in_library,
         )
         Path(reference.path).write_bytes(b"reference")
         main.uploaded_references[reference.id] = reference
@@ -590,6 +591,59 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
                 height=1024,
             ),
             "不能同时使用",
+        )
+
+    async def test_multimodal_reference_roles_default_to_library_name_or_index(self):
+        local_ref = self.add_reference("ref-local-1", "IMG_001.png")
+        library_ref = self.add_reference("ref-lib-1", "小照.png", in_library=True)
+        library_dup = self.add_reference("ref-lib-2", "小照.jpg", in_library=True)
+
+        # Omitting imageRoles completely uses asset library names first, then 图N.
+        created = await self.create_run(
+            self.payload(
+                taskType="multimodal2video",
+                idea="让 @图1 和 @小照 在街边对话",
+                jimengModel="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                imageIds=[local_ref.id, library_ref.id, library_dup.id],
+                imageNames=[local_ref.name, library_ref.name, library_dup.name],
+            ),
+            "multimodal-default-roles-1",
+        )
+        self.assertEqual(created.imageRoles, ["图1", "小照", "小照 2"])
+        self.assertIn("图1@image_file_1", created.scenes[0].prompt)
+        self.assertIn("小照@image_file_2", created.scenes[0].prompt)
+
+        # Partial / blank imageRoles keep explicit entries and avoid collisions with them.
+        partial = await self.create_run(
+            self.payload(
+                taskType="multimodal2video",
+                idea="让 @小照 走向 @图3",
+                jimengModel="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                imageIds=[local_ref.id, library_ref.id, library_dup.id],
+                imageNames=[local_ref.name, library_ref.name, library_dup.name],
+                imageRoles=["小照", "", ""],
+            ),
+            "multimodal-default-roles-2",
+        )
+        self.assertEqual(partial.imageRoles, ["小照", "小照 2", "小照 3"])
+
+        # Explicit duplicate names are still rejected.
+        await self.assert_creation_rejected(
+            self.payload(
+                taskType="multimodal2video",
+                idea="重复名称",
+                jimengModel="seedance2.0fast",
+                ratio="16:9",
+                resolution="720p",
+                imageIds=[local_ref.id, library_ref.id],
+                imageNames=[local_ref.name, library_ref.name],
+                imageRoles=["主角", "主角"],
+            ),
+            "参考图名称不可重复",
         )
 
     async def test_multimodal_reference_count_over_limit_is_rejected(self):

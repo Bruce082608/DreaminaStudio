@@ -38,7 +38,7 @@ AgentTaskType = Literal[
     "multiframe2video",
 ]
 ReferenceName = Annotated[str, Field(min_length=1, max_length=255)]
-ReferenceRole = Annotated[str, Field(min_length=1, max_length=80)]
+ReferenceRole = Annotated[str, Field(max_length=80)]
 ReferenceId = Annotated[str, Field(min_length=1, max_length=80)]
 
 

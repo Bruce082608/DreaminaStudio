@@ -25,13 +25,18 @@ export function normalizeDraft(value: unknown): CreationDraft | null {
   draft.selectedModel = typeof raw.selectedModel === 'string' ? raw.selectedModel : null;
   draft.useCustomSize = raw.useCustomSize === true;
   draft.transitions = Array.isArray(raw.transitions) ? raw.transitions.filter((item) => typeof item?.prompt === 'string' && typeof item.duration === 'string').slice(0, 19) : [];
-  draft.references = Array.isArray(raw.references) ? raw.references.filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string' && ['image','video','audio'].includes(item.mediaKind)).slice(0, 50).map((item) => ({
-    ...item, roleName: typeof item.roleName === 'string' ? item.roleName : '', url: '',
-    file: typeof Blob !== 'undefined' && item.file instanceof Blob ? item.file : null,
-    uploadId: typeof item.uploadId === 'string' ? item.uploadId : '',
-    uploadKey: typeof item.uploadKey === 'string' && item.uploadKey ? item.uploadKey : createUploadKey(),
-    uploadStatus: item.uploadId ? 'ready' : 'queued', uploadError: '',
-  })) : [];
+  draft.references = Array.isArray(raw.references) ? raw.references.filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string' && ['image','video','audio'].includes(item.mediaKind)).slice(0, 50).map((item) => {
+    const next: DraftReference = {
+      ...item, roleName: typeof item.roleName === 'string' ? item.roleName : '', url: '',
+      file: typeof Blob !== 'undefined' && item.file instanceof Blob ? item.file : null,
+      uploadId: typeof item.uploadId === 'string' ? item.uploadId : '',
+      uploadKey: typeof item.uploadKey === 'string' && item.uploadKey ? item.uploadKey : createUploadKey(),
+      uploadStatus: item.uploadId ? 'ready' : 'queued', uploadError: '',
+    };
+    if (typeof item.libraryName === 'string' && item.libraryName.trim()) next.libraryName = item.libraryName;
+    else delete next.libraryName;
+    return next;
+  }) : [];
   return draft;
 }
 

@@ -29,6 +29,7 @@ import { formatGenerationError } from '../utils/generationErrors';
 import { ReferenceTile } from './StudioAgentMedia';
 import RunMedia from './RunMedia';
 import { createSubmissionIdempotencyKey } from '../utils/queueFormat';
+import { registerNativeBackHandler } from '../utils/nativeBridge';
 
 const POLL_INTERVAL_MS = 4000;
 const ACTIVE_RUN_STATUSES = new Set(['queued', 'generating', 'reconciling']);
@@ -643,6 +644,12 @@ export default function StudioAgentActionCard({
 }) {
   const panelBodyId = useId();
   const [expanded, setExpanded] = useState(false);
+  // Back folds the opened plan before it leaves AI 导演.
+  useEffect(() => (expanded ? registerNativeBackHandler(() => {
+    if (!document.getElementById(panelBodyId)?.closest('.studio-agent-panel.open')) return false;
+    setExpanded(false);
+    return true;
+  }, { layer: 'drawer-view' }) : undefined), [expanded, panelBodyId]);
   const [view, setView] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

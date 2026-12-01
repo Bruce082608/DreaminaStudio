@@ -1598,6 +1598,9 @@
 :root[data-motion='reduce'] .page-loader-block {
   animation: none;
 }
-.session-warning { position: sticky; top: 0; z-index: 300; padding: .65rem 1rem; background: var(--studio-warm-soft); color: var(--studio-warm-ink); font-size: .8rem; text-align: center; }
-.session-warning button, .route-error button { border: 1px solid currentColor; background: transparent; color: inherit; padding: .3rem .7rem; border-radius: .5rem; }
+.session-warning { --session-warning-height: 3.45rem; position: sticky; top: 0; z-index: 300; display: flex; align-items: center; justify-content: center; gap: .75rem; min-height: calc(var(--session-warning-height) + var(--app-safe-top)); padding: calc(.35rem + var(--app-safe-top)) max(1rem, var(--app-safe-right)) .35rem max(1rem, var(--app-safe-left)); line-height: 1.4; background: var(--studio-warm-soft); color: var(--studio-warm-ink); font-size: .8rem; text-align: left; }
+.session-warning button { flex: none; white-space: nowrap; }
+/* The bar already covers the status bar, so the header below it drops its own inset and sticks under it. */
+:root:root .session-warning ~ .workspace-shell .app-header { --app-safe-top: 0px; --studio-header-height: 3.75rem; top: calc(3.45rem + max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px))); }
+.session-warning button, .route-error button { min-height: 2.75rem; border: 1px solid currentColor; background: transparent; color: inherit; padding: .35rem .85rem; border-radius: .5rem; }
 .route-error { padding: 3rem 1rem; max-width: 40rem; margin: auto; text-align: center; }

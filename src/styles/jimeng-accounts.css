@@ -574,7 +574,13 @@
   .jimeng-account-create,
   .jimeng-account-row-main,
   .jimeng-login-session {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .jimeng-login-session > div:first-child,
+  .jimeng-login-session > div:first-child span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .jimeng-account-metrics {
@@ -585,6 +591,7 @@
 
   .jimeng-account-actions {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
   }
 }

@@ -588,8 +588,7 @@
 .admin-shell .admin-pricing-config label > span { color: var(--a-muted); font-weight: 500; }
 .admin-shell .admin-pricing-group-title strong { color: var(--a-text); font-weight: 600; }
 .admin-shell .admin-pricing-group-title :is(span, svg) { color: var(--a-faint); }
-.admin-shell .admin-recharge-price-form { align-items: end; padding: 0.85rem 1rem; }
-.admin-shell .admin-recharge-price-form > strong { align-self: center; color: var(--a-text); font-size: 0.875rem; font-weight: 600; }
+.admin-shell .admin-recharge-price-form { align-items: stretch; padding: 0.95rem 1.05rem; }
 .admin-shell .admin-pricing-actions { position: sticky; bottom: 0.75rem; z-index: 5; padding: 0.75rem 1rem; border: 1px solid var(--a-border); border-radius: var(--a-radius); background: color-mix(in srgb, var(--a-surface) 94%, transparent); box-shadow: var(--a-shadow-pop); backdrop-filter: blur(10px); }
 .admin-shell .admin-model-switch[aria-checked='true'] { border-color: var(--a-good); background: var(--a-good); }
 
@@ -750,56 +749,229 @@
 }
 
 @media (max-width: 900px) {
-  .admin-shell .admin-sidebar { position: fixed; inset: 0 auto 0 0; top: 0; width: 16.5rem; height: 100svh; padding: 0 0.75rem 0.75rem; border-right: 1px solid var(--a-border); border-bottom: 0; box-shadow: var(--a-shadow-pop); transform: translateX(-100%); visibility: hidden; transition: transform 200ms ease, visibility 200ms; }
+  .admin-shell .admin-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    top: 0;
+    width: min(17rem, 84vw);
+    height: 100dvh;
+    padding: var(--app-safe-top) 0.75rem calc(0.75rem + var(--app-safe-bottom)) max(0.75rem, var(--app-safe-left));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-right: 1px solid var(--a-border);
+    border-bottom: 0;
+    box-shadow: var(--a-shadow-pop);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform 200ms ease, visibility 200ms;
+  }
   .admin-menu-open .admin-sidebar { transform: translateX(0); visibility: visible; }
   .admin-shell .admin-menu { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 0.5rem; overflow: visible; }
-  .admin-shell .admin-menu button { width: 100%; min-width: 0; min-height: 2.5rem; flex: none; padding: 0 0.65rem; }
+  .admin-shell .admin-menu button { width: 100%; min-width: 0; min-height: 2.75rem; flex: none; padding: 0 0.7rem; }
   .admin-shell .admin-sidebar .header-actions { display: grid; }
   .admin-shell .admin-main { margin-left: 0; }
-  .admin-shell .admin-topbar { position: sticky; top: 0; align-items: center; padding: 0.55rem 1.25rem; }
-  .admin-menu-trigger, .admin-menu-close { display: grid; place-items: center; flex: 0 0 2.25rem; width: 2.25rem; height: 2.25rem; padding: 0; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); color: var(--a-text-2); cursor: pointer; }
+  .admin-shell .admin-topbar {
+    position: sticky;
+    top: 0;
+    align-items: center;
+    padding: calc(0.55rem + var(--app-safe-top)) max(1rem, var(--app-safe-right)) 0.55rem max(1rem, var(--app-safe-left));
+  }
+  .admin-menu-trigger, .admin-menu-close { display: grid; place-items: center; flex: 0 0 2.5rem; width: 2.5rem; height: 2.5rem; padding: 0; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); color: var(--a-text-2); cursor: pointer; }
   .admin-menu-close { margin-left: auto; border: 0; background: transparent; }
-  .admin-menu-backdrop { display: block; position: fixed; inset: 0; z-index: 50; border: 0; background: rgb(25 25 22 / 28%); backdrop-filter: blur(3px); }
+  .admin-menu-backdrop { display: block; position: fixed; inset: 0; z-index: 50; border: 0; background: rgb(25 25 22 / 28%); backdrop-filter: blur(3px); touch-action: none; }
   .admin-shell .admin-site-control-grid { grid-template-columns: minmax(0, 1fr); }
   .admin-shell .jimeng-pool-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@media (max-width: 640px) {
-  .admin-shell .admin-topbar { gap: 0.6rem; padding: 0.5rem 1rem; }
+@media (max-width: 720px) {
+  .admin-shell .admin-topbar { gap: 0.5rem; padding: calc(0.5rem + var(--app-safe-top)) max(0.85rem, var(--app-safe-right)) 0.5rem max(0.85rem, var(--app-safe-left)); }
   .admin-shell .admin-topbar-title p { display: none; }
-  .admin-shell .admin-topbar .admin-sync-button { width: 2.25rem; padding: 0; justify-content: center; }
+  .admin-shell .admin-topbar .admin-sync-button { width: 2.5rem; padding: 0; justify-content: center; }
   .admin-shell .admin-topbar .admin-sync-button span { display: none; }
-  .admin-shell .admin-content { gap: 1rem; padding: 1rem 1rem 2rem; }
-  .admin-shell :is(.admin-card, .admin-panel, .admin-notification-config, .admin-pricing-config, .admin-billing-grid > section, .admin-credit-summary) { padding: 1rem; }
-  .admin-kpi-grid { gap: 0.75rem; }
-  .admin-kpi-card { padding: 0.9rem 1rem; }
-  .admin-kpi-card strong { font-size: 1.4rem; }
+  .admin-shell .admin-content { gap: 1rem; padding: 0.9rem max(0.85rem, var(--app-safe-right)) calc(2rem + var(--app-safe-bottom)) max(0.85rem, var(--app-safe-left)); }
+  .admin-shell :is(.admin-card, .admin-panel, .admin-notification-config, .admin-pricing-config, .admin-billing-grid > section, .admin-credit-summary) { padding: 0.95rem; }
+  .admin-shell .admin-panel .section-heading > span { flex: 1 1 auto; white-space: normal; }
+  .admin-shell :is(.jimeng-doc-section, .jimeng-cmd-card, .jimeng-cmd-block) { min-width: 0; }
+  .admin-shell .jimeng-cmd-examples { max-width: 100%; overflow-x: auto; }
+  .admin-shell .admin-billing-message { flex-wrap: wrap; gap: 0.5rem; }
+  .admin-kpi-grid { gap: 0.65rem; }
+  .admin-kpi-card { min-width: 0; padding: 0.85rem 0.9rem; }
+  .admin-kpi-card strong { font-size: 1.35rem; }
   .admin-kpi-card small { white-space: normal; }
   .admin-overview-side { grid-template-columns: minmax(0, 1fr); }
+  .admin-health-list button { grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 0.6rem; }
+  .admin-health-list button > em,
+  .admin-health-list button > small { grid-column: 2; justify-self: start; }
   .admin-run-list li { grid-template-columns: auto minmax(0, 1fr) auto; }
   .admin-run-list li time { display: none; }
   .admin-subtabs { width: 100%; }
   .admin-shell .admin-subtabs button { flex: 1 0 auto; justify-content: center; }
   .admin-shell :is(.submission-control-card, .admin-site-control-card) { flex-direction: column; align-items: stretch; gap: 0.85rem; }
   .admin-shell :is(.submission-control-card, .admin-site-control-card) > button { width: 100%; justify-content: center; }
-  .admin-shell .admin-task-panel { padding: 1rem 1rem 0.25rem; }
+  .admin-shell .admin-task-panel { padding: 1rem 0.9rem 0.25rem; }
   .admin-shell .admin-task-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-shell .admin-task-filters .admin-search-field { grid-column: 1 / -1; }
-  .admin-shell .admin-task-list { margin: 0 -1rem; }
-  .admin-shell .admin-task-group > summary { grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.35rem 0.6rem; padding-inline: 1rem; }
+  .admin-shell .admin-task-list { margin: 0 -0.9rem; }
+  .admin-shell .admin-task-group > summary { grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.35rem 0.6rem; padding-inline: 0.9rem; }
   .admin-task-group-meta { grid-column: 2; }
   .admin-task-group-chevron { grid-area: 1 / 3 / span 2; }
-  .admin-task-row { padding: 0.85rem 1rem; }
-  .admin-task-group > .admin-task-row { padding-inline-start: 1.25rem; }
+  .admin-task-row { padding: 0.85rem 0.9rem; }
+  .admin-task-group > .admin-task-row { padding-inline-start: 1.15rem; }
   .admin-task-row-main, .admin-task-row-main.grouped { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; }
   .admin-task-row-main > .admin-avatar { display: none; }
-  .admin-task-side { display: flex; align-items: center; justify-content: space-between; order: -1; }
+  .admin-task-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem; order: -1; }
   .admin-shell .admin-task-meta > .admin-task-email { display: none; }
   .admin-shell .admin-task-detail-grid { grid-template-columns: minmax(0, 1fr); }
   .admin-shell .admin-credit-summary form { grid-template-columns: minmax(0, 1fr); }
   .admin-shell .admin-credit-summary form .primary-button { justify-content: center; }
   .admin-shell .jimeng-account-create { grid-template-columns: minmax(0, 1fr); }
   .admin-shell .jimeng-account-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-shell .jimeng-pool-heading > div { flex-wrap: wrap; }
   .admin-shell .agent-status-grid { grid-template-columns: minmax(0, 1fr); }
-  .admin-shell .empty-admin-state { margin: 15svh 1rem; padding: 1.5rem; }
+  .admin-shell .empty-admin-state { margin: 12dvh 1rem; padding: 1.5rem; }
+
+  /* Responsive mobile cards for admin user table (replaces 1080px horizontal-scroll-only grid). */
+  .admin-shell .admin-user-table { overflow: visible; }
+  .admin-shell .admin-user-table .user-row.user-head { display: none; }
+  .admin-shell .admin-user-table .user-row {
+    min-width: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem 0.75rem;
+    padding: 0.9rem 0.85rem;
+    margin-bottom: 0.65rem;
+    border: 1px solid var(--a-border);
+    border-radius: var(--a-radius-md, 0.75rem);
+    background: var(--a-surface);
+  }
+  .admin-shell .admin-user-table .user-row > :first-child { grid-column: 1 / -1; }
+  .admin-shell .admin-user-table .user-row > :last-child {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid var(--a-border);
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .admin-menu-trigger,
+  .admin-menu-close,
+  .admin-shell .admin-topbar .admin-sync-button,
+  .admin-shell .admin-sidebar-logout {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .admin-shell .primary-button,
+  .admin-shell .secondary-link-button,
+  .admin-shell .admin-subtabs button,
+  .admin-shell .jimeng-pool-heading button,
+  .admin-shell .jimeng-account-actions button,
+  .admin-shell .user-credit-grant-button,
+  .admin-shell .user-role-toggle-button,
+  .admin-shell input:not([type='checkbox']):not([type='radio']),
+  .admin-shell select {
+    min-height: 2.75rem;
+  }
+
+  .admin-shell .admin-recharge-actions {
+    gap: 0.6rem;
+  }
+
+  .admin-shell .admin-recharge-actions button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .admin-shell .admin-link-button,
+  .admin-shell .admin-task-details summary {
+    min-height: 2.4rem;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+@media (max-width: 720px) {
+  .admin-shell .admin-topbar .admin-sync-button { width: 2.75rem; }
+  /* Grid and flex children default to their min-content width, which pushed
+     whole pages past the right edge. */
+  .admin-shell :is(.admin-tabpanel, .admin-panel, .admin-card, .admin-pricing-config, .admin-pricing-config form, .admin-pricing-group, .admin-pricing-groups, .jimeng-doc, .jimeng-docs, .jimeng-doc-grid, .jimeng-cmd-list) { min-width: 0; max-width: 100%; }
+  .admin-shell .admin-pricing-config,
+  .admin-shell .admin-pricing-config form { grid-template-columns: minmax(0, 1fr); }
+  .admin-shell :is(.jimeng-docs-panel, .jimeng-docs-grid, .jimeng-doc-section, .jimeng-doc-card, .jimeng-docs-overview-cols, .jimeng-cmd-card, .jimeng-cmd-block, .jimeng-cmd-block ul) { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+  .admin-shell :is(.jimeng-docs-panel .section-heading, .jimeng-doc-card, .jimeng-cmd-card) { min-width: 0; }
+  .admin-shell .jimeng-docs-panel :is(.section-heading, .section-heading small, .section-heading > span) { min-width: 0; white-space: normal; }
+  .admin-shell .jimeng-docs-panel .section-heading { flex-wrap: wrap; }
+  /* Lists scroll with the page, not inside it. */
+  .admin-shell :is(.admin-recharge-list, .admin-credit-transaction-list) { max-height: none; overflow: visible; }
+  .admin-shell .jimeng-pool-heading { flex-wrap: wrap; align-items: center; }
+  :root .admin-shell .jimeng-pool-heading > div { flex-flow: row nowrap; align-items: center; justify-content: space-between; gap: 0.75rem; width: 100%; }
+  .admin-shell .jimeng-pool-heading > div > :first-child { min-width: 0; text-align: left; }
+
+  /* 用户管理: sort buttons in one scrolling row, then one labelled card per user. */
+  .admin-shell .admin-user-table .user-row.user-row-head {
+    display: flex;
+    gap: 0.4rem;
+    margin: 0 0 0.65rem;
+    padding: 0;
+    overflow-x: auto;
+    border: 0;
+    background: transparent;
+    scrollbar-width: none;
+  }
+  .admin-shell .admin-user-table .user-row.user-row-head > :not(:has(.user-sort-button), .user-sort-button) { display: none; }
+  .admin-shell .admin-user-table .user-row.user-row-head > * { flex: none; width: auto; min-width: max-content; }
+  .admin-shell .admin-user-table .user-row.user-row-head > :is(:first-child, :last-child) { padding: 0; border: 0; }
+  .admin-shell .admin-user-table .user-sort-button {
+    flex: none;
+    min-height: 2.75rem;
+    padding: 0 0.8rem;
+    margin: 0;
+    border: 1px solid var(--a-border);
+    border-radius: 999px;
+    background: var(--a-surface);
+    white-space: nowrap;
+  }
+  .admin-shell .admin-user-table .user-sort-button.active { border-color: currentColor; }
+  .admin-shell .admin-user-table .user-row > em[data-label]::before {
+    display: block;
+    margin-bottom: 0.15rem;
+    color: var(--a-faint, #8a8a7e);
+    font-size: 0.72rem;
+    font-weight: 500;
+    content: attr(data-label);
+  }
+  .admin-shell .admin-user-table .user-row > em.role-badge,
+  .admin-shell .admin-user-table .user-row > em.status-badge { justify-self: start; }
+  .admin-shell .admin-user-table .user-row > .user-row-actions > button { flex: 1; justify-content: center; }
+  .admin-shell .user-identity strong { overflow-wrap: anywhere; }
+
+  /* The dialog sits at the top so the keyboard never covers its buttons. */
+  .admin-user-grant-backdrop { place-items: start center; }
+}
+
+/* The smallest admin labels are raised to 11px on phones. */
+@media (max-width: 720px) {
+  .admin-shell :is(.admin-menu-group-label, .admin-nav-count, .admin-model-status, .admin-recharge-badge-preview, .admin-subtabs em, .jimeng-account-metrics small) { font-size: 0.7rem; }
+  :root .admin-shell :is(.admin-sidebar small, .admin-notification-config label > span, .admin-notification-config small, .admin-notification-config em) { font-size: 0.72rem; }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  /* :root outranks the compact sizes the desktop rules above repeat per panel. */
+  :root .admin-shell .admin-sidebar .admin-sidebar-create,
+  :root .admin-shell :is(.submission-pause-button, .submit-button, .user-credit-grant-button, .user-role-toggle-button, .brand-button),
+  :root .admin-shell :is(.admin-user-grant-actions, .admin-user-grant-dialog header, .jimeng-pool-heading, .jimeng-account-actions) button { min-height: 2.75rem; }
+  :root .admin-shell .admin-user-grant-dialog header button { width: 2.75rem; }
+  :root .admin-shell .notification-bell { width: 2.75rem; height: 2.75rem; }
+  :root .admin-shell.admin-dashboard-shell :is(input:not([type='checkbox'], [type='radio'], [type='file'], [type='range']), select, .admin-search-field) { min-height: 2.75rem; }
+  :root .admin-shell .admin-notification-toggle,
+  :root .admin-shell .admin-operating-expenses label:has(> input[type='checkbox']) { min-height: 2.75rem; align-items: center; }
+  :root .admin-shell .admin-task-details > summary { min-height: 2.75rem; }
+}
+
+/* Tablets and landscape phones: the console starts below the status bar too. */
+@media (min-width: 721px) {
+  html.is-native-android .admin-shell .admin-topbar { padding-top: calc(0.6rem + var(--app-safe-top)); height: auto; }
+  html.is-native-android .admin-shell .admin-sidebar { padding-top: calc(0.5rem + var(--app-safe-top)); padding-bottom: calc(0.75rem + var(--app-safe-bottom)); }
 }

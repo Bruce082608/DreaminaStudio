@@ -9,17 +9,31 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+
+  /* Unified safe-area tokens supporting both native WebView env() and Capacitor SystemBars CSS injection. */
+  --app-safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --app-safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+  --app-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  --app-safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+  --studio-header-bottom: calc(var(--studio-header-height) + var(--app-safe-top));
 }
 
 * {
   box-sizing: border-box;
 }
 
+html {
+  background: var(--studio-bg);
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
   min-width: 320px;
-  min-height: 100vh;
+  min-height: 100dvh;
   margin: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
+  overscroll-behavior-y: none;
+  background: var(--studio-bg);
 }
 
 button,
@@ -38,6 +52,16 @@ button:disabled {
 
 textarea {
   resize: vertical;
+}
+
+/* Native Android app ergonomics: crisp tap highlight & non-selectable chrome. */
+html.is-native-android body {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.is-native-android :is(button, nav, header, .mobile-tabbar, .single-task-tabs, .task-kind-toggle) {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 ::selection {
@@ -63,10 +87,20 @@ textarea {
   background: var(--studio-n400);
 }
 
-/* iOS Safari zooms the whole page when a focused field's text is under 16px,
-   and stays zoomed after blur. Touch screens get 16px fields everywhere. */
+/* Styled scrollbars replace the overlay ones of touch browsers and take width from
+   every list and sheet; there the finger is the scrollbar. */
 @media (hover: none) and (pointer: coarse) {
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  ::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+/* iOS Safari & Android WebView zoom the page when a focused field's text is under 16px.
+   Touch screens get 16px fields everywhere with comfortable line height. */
+@media (hover: none) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
   textarea,
   select {
     font-size: 16px !important;

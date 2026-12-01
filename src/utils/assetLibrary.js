@@ -47,6 +47,82 @@ export function uniqueAssetRoleName(name, takenNames, maxLength = 24) {
   return base;
 }
 
+function readLibraryAssetName(item, libraryAssetNames) {
+  const uploadId = typeof item?.uploadId === 'string' ? item.uploadId : '';
+  if (uploadId && libraryAssetNames) {
+    const liveName = libraryAssetNames instanceof Map
+      ? libraryAssetNames.get(uploadId)
+      : libraryAssetNames[uploadId];
+    if (typeof liveName === 'string' && liveName.trim()) return liveName;
+  }
+  if (typeof item?.libraryName === 'string' && item.libraryName.trim()) return item.libraryName;
+  return '';
+}
+
+function uniqueDefaultRoleName(index, taken) {
+  for (let number = index + 1; number < 1000; number += 1) {
+    const candidate = `图${number}`;
+    if (!taken.has(candidate.toLocaleLowerCase())) return candidate;
+  }
+  for (let number = 1; number <= index; number += 1) {
+    const candidate = `图${number}`;
+    if (!taken.has(candidate.toLocaleLowerCase())) return candidate;
+  }
+  return `图${index + 1}`;
+}
+
+/** True when two or more references have the same explicitly entered role name. */
+export function hasDuplicateExplicitRoleNames(items) {
+  const seen = new Set();
+  for (const item of items || []) {
+    const explicit = String(item?.roleName || '').trim().toLocaleLowerCase();
+    if (!explicit) continue;
+    if (seen.has(explicit)) return true;
+    seen.add(explicit);
+  }
+  return false;
+}
+
+/**
+ * Resolve final role names for multimodal reference images:
+ * 1) explicitly typed roleName,
+ * 2) asset library name (stem, made unique),
+ * 3) positional default ("图1", "图2", ...), avoiding collisions.
+ */
+export function resolveReferenceRoleNames(items, libraryAssetNames = null, maxLength = 24) {
+  const list = Array.from(items || []);
+  const resolved = new Array(list.length).fill('');
+  const taken = new Set();
+
+  // Pass 1: preserve explicit user-entered names.
+  list.forEach((item, index) => {
+    const explicit = String(item?.roleName || '').trim();
+    if (!explicit) return;
+    resolved[index] = explicit;
+    taken.add(explicit.toLocaleLowerCase());
+  });
+
+  // Pass 2: fill blanks that belong to the asset library with their library name.
+  list.forEach((item, index) => {
+    if (resolved[index]) return;
+    const libraryName = readLibraryAssetName(item, libraryAssetNames);
+    if (!libraryName || !assetStem(libraryName).slice(0, maxLength).trim()) return;
+    const role = uniqueAssetRoleName(libraryName, taken, maxLength);
+    resolved[index] = role;
+    taken.add(role.toLocaleLowerCase());
+  });
+
+  // Pass 3: fill remaining blanks with positional default names (图1, 图2, ...).
+  list.forEach((_item, index) => {
+    if (resolved[index]) return;
+    const role = uniqueDefaultRoleName(index, taken);
+    resolved[index] = role;
+    taken.add(role.toLocaleLowerCase());
+  });
+
+  return resolved;
+}
+
 export function formatAssetSize(bytes) {
   const value = Number(bytes) || 0;
   if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
