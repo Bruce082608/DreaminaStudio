@@ -2391,6 +2391,82 @@ test('asset tiles use small thumbnails while image preview retains original dime
   expect(state.errors).toEqual([]);
 });
 
+test('closed asset library skips prefetching, token refresh avoids double fetches, and open tiles use signed thumbUrl directly', async ({ page }) => {
+  const state = await app(page);
+  let refreshCount = 0;
+  const assetListAuthHeaders: string[] = [];
+  let thumbRequests = 0;
+  let originalRequests = 0;
+  const thumbUrl = '/api/thumbs/_assets/fast-asset?expires=9999999999&signature=test';
+
+  await page.route('**/api/auth/refresh', (route) => {
+    refreshCount += 1;
+    const rotated = `${Buffer.from(JSON.stringify({ email: user.email, nonce: `rotated-${refreshCount}` })).toString('base64url')}.sig-${refreshCount}`;
+    return route.fulfill({ json: { token: rotated, user } });
+  });
+  await page.route('**/api/agent/assets', (route) => {
+    assetListAuthHeaders.push(route.request().headers().authorization || '');
+    return route.fulfill({
+      json: [{ id: 'fast-asset', name: '角色立绘.png', size: 4_000_000, mediaType: 'image', createdAt: 1, category: 'character', thumbUrl }],
+    });
+  });
+  await page.route('**/api/thumbs/_assets/fast-asset**', (route) => {
+    thumbRequests += 1;
+    return route.fulfill({ contentType: 'image/png', body: png });
+  });
+  await page.route('**/api/agent/uploads/fast-asset**', (route) => {
+    originalRequests += 1;
+    return route.fulfill({ contentType: 'image/png', body: png });
+  });
+
+  await page.goto('/#/create');
+  await expect(page.getByRole('button', { name: '打开资产库', exact: true })).toBeVisible();
+  await expect.poll(() => refreshCount).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => assetListAuthHeaders.length).toBeGreaterThanOrEqual(1);
+  await page.waitForTimeout(150);
+
+  // Panel is closed: zero thumbnail or original downloads.
+  expect(thumbRequests).toBe(0);
+  expect(originalRequests).toBe(0);
+
+  // Rotate the session token while closed: /agent/assets must NOT be re-fetched.
+  const listCountAfterMount = assetListAuthHeaders.length;
+  const refreshAfterMount = refreshCount;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => refreshCount).toBeGreaterThan(refreshAfterMount);
+  await page.waitForTimeout(200);
+  expect(assetListAuthHeaders.length).toBe(listCountAfterMount);
+  expect(thumbRequests).toBe(0);
+  expect(originalRequests).toBe(0);
+
+  // Opening the library loads the signed thumbnail directly without touching /agent/uploads/{id}.
+  await page.getByRole('button', { name: '打开资产库', exact: true }).click();
+  const tileImg = page.locator('.asset-tile-thumb img');
+  await expect(tileImg).toHaveAttribute('src', thumbUrl);
+  await expect.poll(() => thumbRequests).toBe(1);
+  expect(originalRequests).toBe(0);
+
+  // Trigger another session token refresh while open: neither asset list nor thumbnails re-fetch.
+  const refreshBeforeOnline = refreshCount;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => refreshCount).toBeGreaterThan(refreshBeforeOnline);
+  await page.waitForTimeout(200);
+  expect(assetListAuthHeaders.length).toBe(listCountAfterMount);
+  expect(thumbRequests).toBe(1);
+  expect(originalRequests).toBe(0);
+
+  // Adding the asset to composer also reuses the thumbnail without downloading the original.
+  await page.getByRole('tab', { name: '图生视频', exact: true }).click();
+  await page.getByRole('button', { name: '将 角色立绘.png 用作创作台参考图' }).click();
+  expect(originalRequests).toBe(0);
+
+  // Opening full-screen preview fetches the original image on demand.
+  await page.getByRole('button', { name: '查看 角色立绘.png 全图', exact: true }).click();
+  await expect.poll(() => originalRequests).toBe(1);
+  await page.getByRole('button', { name: '关闭图片预览', exact: true }).click();
+  expect(state.errors).toEqual([]);
+});
+
 test('explicit session expiration signs out while keeping the saved draft for reauthentication',async({page})=>{
   await app(page);
   await page.goto('/#/create');

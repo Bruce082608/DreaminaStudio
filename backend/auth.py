@@ -112,6 +112,10 @@ def thumb_url_signing_key() -> bytes:
     return derive_subkey(_master_auth_secret(), "thumb-download")
 
 
+def asset_thumb_url_signing_key() -> bytes:
+    return derive_subkey(_master_auth_secret(), "asset-thumb-download")
+
+
 def provider_media_signing_key() -> bytes:
     return derive_subkey(_master_auth_secret(), "provider-media")
 
@@ -435,6 +439,7 @@ def sign_output_url(url: Optional[str]) -> Optional[str]:
 
 
 THUMB_SIGNATURE_PREFIX = "thumbs/"
+ASSET_THUMB_SIGNATURE_PREFIX = "asset-thumbs/"
 AVATAR_SIGNATURE_PREFIX = "avatars/"
 
 
@@ -460,6 +465,26 @@ def sign_output_thumb_url(url: Optional[str]) -> Optional[str]:
     signature = sign_download_path(THUMB_SIGNATURE_PREFIX + relative_path, expires_at, thumb_url_signing_key())
     encoded_path = "/".join(quote(part) for part in Path(relative_path).parts)
     return f"/api/thumbs/{encoded_path}?expires={expires_at}&signature={signature}"
+
+
+def sign_upload_thumb_url(image_id: Optional[str]) -> Optional[str]:
+    """Bucketed signed thumbnail URL for an uploaded reference image.
+
+    Stays identical for a whole bucket (default 24h) so browser HTTP cache serves
+    asset library thumbnails directly without re-downloading full originals. The
+    signature uses a dedicated subkey and cannot open the original upload.
+    """
+    cleaned = str(image_id or "").strip()
+    if not cleaned or "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+        return None
+    bucket = app_config.THUMB_URL_BUCKET_SECONDS
+    expires_at = (int(time.time()) // bucket + 2) * bucket
+    signature = sign_download_path(
+        ASSET_THUMB_SIGNATURE_PREFIX + cleaned,
+        expires_at,
+        asset_thumb_url_signing_key(),
+    )
+    return f"/api/thumbs/_assets/{quote(cleaned, safe='')}?expires={expires_at}&signature={signature}"
 
 
 def sign_avatar_url(user_id: str, url: Optional[str]) -> Optional[str]:

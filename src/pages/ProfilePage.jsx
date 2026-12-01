@@ -11,6 +11,7 @@ import {
   Loader2,
   LogOut,
   MonitorSmartphone,
+  RefreshCw,
   Server,
   Shield,
   SlidersHorizontal,
@@ -38,7 +39,13 @@ import { apiRequest } from '../utils/api';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole, roleDisplayLabel } from '../utils/roles';
 import { motionReduced } from '../utils/motionPreference';
-import { getNativeAppInfo, isNativeAndroid } from '../utils/nativeBridge';
+import {
+  checkForAndroidUpdate,
+  getLastUpdateCheck,
+  openUpdateDialog,
+  subscribeLastUpdateCheck,
+} from '../utils/appUpdater';
+import { getNativeAppInfo, isNativeAndroid, showNativeToast } from '../utils/nativeBridge';
 import '../styles/workspace.css';
 import '../styles/profile.css';
 
@@ -109,13 +116,42 @@ export default function ProfilePage({
   const nativeAndroid = isNativeAndroid();
   const [nativeInfo, setNativeInfo] = useState(null);
   const [serverSheetOpen, setServerSheetOpen] = useState(false);
+  const [updateSnapshot, setUpdateSnapshot] = useState(() => getLastUpdateCheck());
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckMessage, setUpdateCheckMessage] = useState(null);
   // Section cards are replaced once settings load; watch the new elements.
   const [activeSection, setActiveSection] = useActiveSection(Boolean(settings));
 
   useEffect(() => {
-    if (!nativeAndroid) return;
+    if (!nativeAndroid) return undefined;
     getNativeAppInfo().then(setNativeInfo).catch(() => {});
+    return subscribeLastUpdateCheck(setUpdateSnapshot);
   }, [nativeAndroid]);
+
+  async function handleCheckAppUpdate() {
+    if (!nativeAndroid || checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateCheckMessage(null);
+    try {
+      const result = await checkForAndroidUpdate({ force: true });
+      setUpdateSnapshot(result);
+      if (result.hasUpdate && result.latest) {
+        openUpdateDialog(result);
+      } else {
+        const versionLabel = result.currentVersionName || nativeInfo?.versionName || '1.0.0';
+        const message = result.available
+          ? `当前已是最新版本（v${versionLabel}）`
+          : '服务器暂未发布新版本安装包，当前已是最新状态。';
+        setUpdateCheckMessage({ tone: 'ok', text: message });
+        await showNativeToast(message);
+      }
+    } catch (cause) {
+      const message = cause?.message || '检查更新失败，请检查网络连接后重试。';
+      setUpdateCheckMessage({ tone: 'error', text: message });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
 
   useEffect(() => () => {
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
@@ -411,9 +447,38 @@ export default function ProfilePage({
                   </button>
                 </div>
               </SettingRow>
-              <SettingRow hint="生成结果默认自动保存到系统相册或下载目录" label="客户端版本">
-                <div className="profile-readonly">
-                  <span>Android v{nativeInfo?.versionName || '1.0.0'}</span>
+              <SettingRow hint="支持应用内自动检测、校验并安装最新版本 APK" label="客户端版本">
+                <div>
+                  <div className="profile-readonly">
+                    <span>
+                      Android v{nativeInfo?.versionName || '1.0.0'}
+                      {nativeInfo?.versionCode ? ` (Build ${nativeInfo.versionCode})` : ''}
+                    </span>
+                    {updateSnapshot?.hasUpdate && updateSnapshot?.latest ? (
+                      <span className="profile-update-badge">
+                        新版本 v{updateSnapshot.latest.versionName}
+                      </span>
+                    ) : null}
+                    <button
+                      className="profile-secondary"
+                      disabled={checkingUpdate}
+                      onClick={() => void handleCheckAppUpdate()}
+                      type="button"
+                    >
+                      {checkingUpdate ? <Loader2 className="spin" size={14} /> : <RefreshCw size={14} />}
+                      {checkingUpdate
+                        ? '正在检查…'
+                        : (updateSnapshot?.hasUpdate ? '立即更新' : '检查更新')}
+                    </button>
+                  </div>
+                  {updateCheckMessage ? (
+                    <p
+                      className={`profile-update-status${updateCheckMessage.tone === 'error' ? ' is-error' : ''}`}
+                      role={updateCheckMessage.tone === 'error' ? 'alert' : 'status'}
+                    >
+                      {updateCheckMessage.text}
+                    </p>
+                  ) : null}
                 </div>
               </SettingRow>
             </ProfileSection>

@@ -37,6 +37,7 @@ import { RECHARGE_CLOSED_MESSAGE, REGISTRATION_CLOSED_MESSAGE, activeRunStatuses
 import { formatProjectDuration, formatQueueEta, formatQueueNumber, formatQueuePosition, formatTaskSubmitTime, isOfficialQueueInfo } from '../utils/queueFormat';
 import { registerNativeBackHandler } from '../utils/nativeBridge';
 import { isAdminRole, isSuperAdminRole, roleDisplayLabel } from '../utils/roles';
+import AdminAppReleasePanel from '../components/AdminAppReleasePanel';
 import AdminBillingPanel from '../components/AdminBillingPanel';
 import AdminNotificationsPanel from '../components/AdminNotificationsPanel';
 import AdminOperatingPanel from '../components/AdminOperatingPanel';
@@ -1068,7 +1069,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     { id: 'agent', label: '服务配置', icon: Bot, description: '即梦生成服务、AI 导演与第三方模型通道' },
     { id: 'jimeng', label: '即梦账号', icon: Clapperboard, description: '账号池、授权状态与调度并发' },
     { id: 'jimengDocs', label: 'CLI 文档', icon: FileText, description: '即梦官方 CLI 的命令、参数与示例' },
-    { id: 'system', label: '系统配置', icon: Settings2, description: '注册、充值开关与运行环境信息' },
+    { id: 'system', label: '系统配置', icon: Settings2, description: '注册与充值开关、Android 客户端版本发布及运行环境' },
   ];
   const adminMenuGroups = [
     { label: '运营', items: ['overview', 'tasks', 'users', 'billing', 'operating', 'notifications'] },
@@ -1816,6 +1817,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               </div>
               {siteControlMessage ? <p className="agent-message" role="status">{siteControlMessage}</p> : null}
               {siteControlError ? <p className="agent-message error" role="alert">{siteControlError}</p> : null}
+              <AdminAppReleasePanel auth={auth} />
               <div className="admin-section-title"><h2>运行环境</h2><p>当前后台的访问与接入信息</p></div>
               <div className="admin-system-grid">
                 <article className="admin-system-card">

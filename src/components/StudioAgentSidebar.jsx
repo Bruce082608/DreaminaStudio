@@ -709,6 +709,7 @@ function libraryAttachments(assets, current) {
     name: asset.name || asset.id,
     mediaType: 'image',
     previewUrl: '',
+    thumbUrl: asset.thumbUrl || '',
     status: 'ready',
     id: asset.id,
     error: '',

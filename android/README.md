@@ -52,3 +52,52 @@ Android 端内置了仅绑定 `127.0.0.1:41937` 的轻量级 OkHttp 反向代理
 - **原生保存到相册 / 下载目录**：单视频/单图由 OkHttp 直接流式写入系统 MediaStore（`Movies/Dreamina Studio`、`Pictures/Dreamina Studio`），多文件 ZIP 写入 `Download/Dreamina Studio`。
 - **原生系统分享 & 外部链接**：通过 `FileProvider` 调起系统分享菜单，外部链接（充值页、B 站/抖音原链接等）自动通过 Chrome Custom Tabs 打开。
 - **软键盘避让**：软键盘弹起时自动隐藏底部导航栏并释放视口空间，便于在创作台、AI 导演、登录页和个人中心舒适输入。
+- **应用内自动检查与安装更新**：启动时静默检测最新 Android 版本，也支持在「个人中心 → 客户端与服务器」手动检查更新；支持实时进度条下载、SHA-256 完整性校验、Android 8+ 未知来源安装权限引导与返回后自动续装、强制更新控制及浏览器下载兜底。
+
+## 发布新版本与签名配置
+
+Android 覆盖安装新版本时，**新旧 APK 必须使用同一套签名证书**，否则系统会提示签名冲突而拒绝升级。
+
+### 1. 生成永久正式签名证书（仅首次需要）
+
+在 `android/` 目录下执行（请妥善备份生成的 `.jks` 文件，切勿提交到 Git）：
+
+```powershell
+& "C:\Program Files\Android\Android Studio\jbr\bin\keytool.exe" -genkeypair `
+  -v -keystore android\dreamina-release.jks `
+  -alias dreamina -keyalg RSA -keysize 2048 -validity 10000
+```
+
+随后创建 `android/keystore.properties`（已在 `android/.gitignore` 中忽略）：
+
+```properties
+storeFile=dreamina-release.jks
+storePassword=你的密钥库密码
+keyAlias=dreamina
+keyPassword=你的私钥密码
+```
+
+### 2. 打包并发布新版本
+
+**方式 A：在 Web 管理后台上传发布（最直观）**
+
+1. 使用一键脚本打包新版本 APK（自动递增版本号）：
+
+```powershell
+.\scripts\release_android.ps1 -VersionCode 2 -VersionName "1.1.0"
+```
+
+2. 打开管理后台 **「系统配置 → Android 客户端更新发布」**，上传刚生成的 APK（或填写外部 CDN/GitHub Releases 下载地址），填写更新日志与是否强制更新，点击发布即可。
+
+**方式 B：命令行一键构建并直接上传发布**
+
+```powershell
+.\scripts\release_android.ps1 `
+  -VersionCode 2 `
+  -VersionName "1.1.0" `
+  -ReleaseNotes "- 新增应用内检查更新`n- 优化移动端体验" `
+  -Upload `
+  -AdminToken "<管理员登录 JWT>"
+```
+
+> 生产环境部署时请同步更新 Nginx 配置（`dreamina_studio_tls.conf`），以确保 `/api/admin/app-releases/android` 支持最大 155 MiB 的 APK 上传。

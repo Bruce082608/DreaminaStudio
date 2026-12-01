@@ -401,6 +401,11 @@ def cleanup_orphaned_references(
             logger.warning(
                 "Failed to remove orphaned reference file %s", material_path, exc_info=True
             )
+        try:
+            from . import media_thumbs
+        except ImportError:  # pragma: no cover - flat layout fallback
+            import media_thumbs
+        media_thumbs.remove_upload_thumbnail(str(record.get("userId") or ""), reference_id)
         removed += 1
     if removed:
         scope = f" for user {user_id}" if user_id else ""

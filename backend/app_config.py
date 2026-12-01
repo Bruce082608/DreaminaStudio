@@ -45,6 +45,8 @@ NOTIFICATION_SETTINGS_FILE = DATA_DIR / "notification_settings.json"
 TRANSACTIONS_FILE = DATA_DIR / "credit_transactions.json"
 UPLOADS_DIR = DATA_DIR / "uploads"
 AVATARS_DIR = DATA_DIR / "avatars"
+APP_RELEASES_DIR = Path(os.getenv("DREAMINA_APP_RELEASES_DIR", DATA_DIR / "app_releases")).expanduser()
+MAX_APK_UPLOAD_BYTES = max(10 * 1024 * 1024, int(os.getenv("DREAMINA_MAX_APK_UPLOAD_BYTES", str(150 * 1024 * 1024))))
 OUTPUTS_DIR = Path(os.getenv("DREAMINA_OUTPUTS_DIR", DATA_DIR / "outputs")).expanduser()
 JIMENG_ACCOUNTS_DIR = Path(
     os.getenv("DREAMINA_JIMENG_ACCOUNTS_DIR", DATA_DIR / "jimeng-accounts")

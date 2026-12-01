@@ -19,7 +19,7 @@ import { canChooseDownloadDirectory } from '../utils/downloadDirectory';
 import { canShareFile, downloadHistoryItem, downloadLocationMessage, shareFile } from '../utils/historyDownloads';
 import ReferenceMentionTextarea, { PromptResizeHandle } from '../components/ReferenceMentionTextarea';
 import AssetLibraryPanel from '../components/AssetLibraryPanel';
-import { loadAssetBlob } from '../utils/assetBlobs';
+import { loadAssetThumbUrl } from '../utils/assetBlobs';
 import {
   hasDuplicateExplicitRoleNames,
   isAssetDrag,
@@ -670,21 +670,26 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       setApiError(`该任务最多上传 ${imageReferenceLimit} 个参考图片。`);
       return;
     }
-    let blob;
-    try {
-      blob = await loadAssetBlob(asset.id, auth?.token);
-    } catch (error) {
-      setApiError(`读取资产失败：${error.message}`);
-      return;
+    let url = asset.thumbUrl || '';
+    let ownsBlobUrl = false;
+    if (!url) {
+      try {
+        url = await loadAssetThumbUrl(asset.id, auth?.token, { sessionKey: auth?.user?.id });
+        ownsBlobUrl = true;
+      } catch (error) {
+        setApiError(`读取资产失败：${error.message}`);
+        return;
+      }
+      imageUrls.current.add(url);
     }
-    const url = URL.createObjectURL(blob);
-    imageUrls.current.add(url);
     setReferences((current) => {
       const currentImages = current.filter((item) => item.mediaKind === 'image');
-      // Re-check against the latest list: the blob load above is async.
+      // Re-check against the latest list: the thumbnail load above may be async.
       if (current.some((item) => item.uploadId === asset.id) || currentImages.length >= imageReferenceLimit) {
-        URL.revokeObjectURL(url);
-        imageUrls.current.delete(url);
+        if (ownsBlobUrl) {
+          URL.revokeObjectURL(url);
+          imageUrls.current.delete(url);
+        }
         return current;
       }
       const takenRoles = resolveReferenceRoleNames(currentImages, libraryAssetNamesRef.current);
@@ -711,7 +716,9 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   function sendAssetToAgent(asset) {
     if (!asset?.id) return;
     setAgentAssetQueue((current) => (
-      current.some((item) => item.id === asset.id) ? current : [...current, { id: asset.id, name: asset.name }]
+      current.some((item) => item.id === asset.id)
+        ? current
+        : [...current, { id: asset.id, name: asset.name, ...(asset.thumbUrl ? { thumbUrl: asset.thumbUrl } : {}) }]
     ));
     updateAgentOpen(true);
   }
@@ -1156,8 +1163,10 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
 
   function releaseReference(item) {
     uploads.cancel(item.uploadKey);
-    URL.revokeObjectURL(item.url);
-    imageUrls.current.delete(item.url);
+    if (item.url?.startsWith('blob:')) {
+      URL.revokeObjectURL(item.url);
+      imageUrls.current.delete(item.url);
+    }
   }
 
   function referenceKindLimit(limits, kind) {
@@ -1252,10 +1261,11 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     ].filter((slot) => Boolean(slot.uploadId));
     const results = await Promise.allSettled(
       slots.map(async (slot, index) => {
-        const blob = await apiBlobRequest(`/agent/uploads/${encodeURIComponent(slot.uploadId)}`, {
-          authToken: auth?.token,
-        });
-        const url = URL.createObjectURL(blob);
+        const url = slot.kind === 'image'
+          ? await loadAssetThumbUrl(slot.uploadId, auth?.token, { sessionKey: auth?.user?.id })
+          : URL.createObjectURL(await apiBlobRequest(`/agent/uploads/${encodeURIComponent(slot.uploadId)}`, {
+            authToken: auth?.token,
+          }));
         return {
           id: `history-${project.id}-${slot.uploadId}-${index}`,
           name: slot.name,

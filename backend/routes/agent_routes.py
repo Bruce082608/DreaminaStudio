@@ -14,13 +14,14 @@ import secrets
 from pathlib import Path
 from typing import Annotated, List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, StreamingResponse
 
 try:
-    from .. import agent_service, app_config, runtime_state, video_service, upload_service, history_service
+    from .. import agent_service, app_config, media_thumbs, runtime_state, video_service, upload_service, history_service
     from .. import follow_up_service, run_retries
+    from ..auth import sign_upload_thumb_url
     from ..state_store import IdempotencyConflictError, UploadQuotaError
     from ..event_bus import user_topic
     from ..agent_service import persist_uploaded_reference
@@ -53,9 +54,10 @@ try:
     from ..media_probe import probe_iso_media_duration
     from ..runtime_state import event_bus, uploaded_references
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, app_config, runtime_state, video_service, upload_service, history_service
+    import agent_service, app_config, media_thumbs, runtime_state, video_service, upload_service, history_service
     import follow_up_service
     import run_retries
+    from auth import sign_upload_thumb_url
     from state_store import IdempotencyConflictError, UploadQuotaError
     from event_bus import user_topic
     from agent_service import persist_uploaded_reference
@@ -252,8 +254,16 @@ async def upload_agent_reference(
     image: UploadFile = File(...),
     current_user: UserRecord = Depends(get_current_user),
     idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    background_tasks: BackgroundTasks = None,
 ):
     reference = await _store_upload(image, current_user, idempotency_key=idempotency_key)
+    if background_tasks is not None and reference.mediaType == "image":
+        background_tasks.add_task(
+            media_thumbs.ensure_upload_thumbnail,
+            Path(reference.path),
+            reference.userId,
+            reference.id,
+        )
     return AgentUploadResponse(
         id=reference.id,
         name=reference.name,
@@ -268,14 +278,19 @@ async def upload_agent_reference(
 
 
 def _library_asset(record: dict) -> LibraryAsset:
-    path = Path(record.get("path") or "")
+    media_type = record.get("mediaType") or "image"
+    size = int(record.get("sizeBytes") or 0)
+    if size <= 0:
+        path = Path(record.get("path") or "")
+        size = path.stat().st_size if path.is_file() else 0
     return LibraryAsset(
         id=record["id"],
         name=record.get("name") or record["id"],
-        mediaType=record.get("mediaType") or "image",
-        size=path.stat().st_size if path.is_file() else 0,
+        mediaType=media_type,
+        size=size,
         createdAt=float(record.get("createdAt") or 0.0),
         category=normalize_library_category(record.get("libraryCategory")),
+        thumbUrl=sign_upload_thumb_url(record["id"]) if media_type == "image" else None,
     )
 
 
@@ -296,7 +311,10 @@ def _owned_library_reference(asset_id: str, user_id: str) -> UploadedReference:
 @router.get("/agent/assets", response_model=List[LibraryAsset])
 def list_library_assets(current_user: UserRecord = Depends(get_current_user)):
     # Newest first from the store, then by the user's saved order.
-    records = app_config.get_state_store().list_uploaded_references(user_id=current_user.id)
+    records = app_config.get_state_store().list_uploaded_references(
+        user_id=current_user.id,
+        library_only=True,
+    )
     records = [record for record in records if record.get("inLibrary") and record["id"] in uploaded_references]
     return [_library_asset(record) for record in sorted(records, key=_library_sort_key)]
 
@@ -307,12 +325,20 @@ async def upload_library_asset(
     category: Optional[str] = Form(default=None),
     current_user: UserRecord = Depends(get_current_user),
     idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    background_tasks: BackgroundTasks = None,
 ):
     if category is not None and normalize_library_category(category) != category:
         raise HTTPException(status_code=400, detail="资产分类只能是角色或场景")
     reference = await _store_upload(
         image, current_user, in_library=True, library_category=category, idempotency_key=idempotency_key,
     )
+    if background_tasks is not None and reference.mediaType == "image":
+        background_tasks.add_task(
+            media_thumbs.ensure_upload_thumbnail,
+            Path(reference.path),
+            reference.userId,
+            reference.id,
+        )
     return _library_asset(app_config.get_state_store().get_uploaded_reference(reference.id))
 
 
@@ -362,7 +388,10 @@ def rename_library_asset(
         # category keeps the order it is shown in.
         others = [
             uploaded_references[record["id"]]
-            for record in app_config.get_state_store().list_uploaded_references(user_id=current_user.id)
+            for record in app_config.get_state_store().list_uploaded_references(
+                user_id=current_user.id,
+                library_only=True,
+            )
             if record.get("inLibrary") and record["id"] in uploaded_references
             and normalize_library_category(record.get("libraryCategory")) == payload.category
         ]
@@ -393,15 +422,11 @@ def delete_library_asset(
             Path(updated.path).unlink(missing_ok=True)
         except OSError:
             logger.warning("Failed to remove library asset file %s", updated.path, exc_info=True)
+        media_thumbs.remove_upload_thumbnail(updated.userId, asset_id)
     return None
 
 
-@router.get("/agent/uploads/{image_id}")
-@router.head("/agent/uploads/{image_id}")
-def get_agent_reference(
-    image_id: str,
-    current_user: UserRecord = Depends(get_current_user),
-):
+def _resolve_owned_upload_file(image_id: str, current_user: UserRecord) -> tuple[UploadedReference, Path]:
     reference = uploaded_references.get(image_id)
     if not reference or reference.userId != current_user.id:
         raise HTTPException(status_code=404, detail="参考素材不存在")
@@ -418,6 +443,37 @@ def get_agent_reference(
         raise HTTPException(status_code=404, detail="参考素材不存在") from exc
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="参考素材不存在")
+    return reference, file_path
+
+
+@router.get("/agent/uploads/{image_id}/thumb")
+def get_agent_reference_thumbnail(
+    image_id: str,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    reference, file_path = _resolve_owned_upload_file(image_id, current_user)
+    if reference.mediaType != "image":
+        raise HTTPException(status_code=404, detail="参考素材缩略图不可用")
+    thumbnail = media_thumbs.ensure_upload_thumbnail(file_path, current_user.id, image_id)
+    if thumbnail is None:
+        raise HTTPException(status_code=404, detail="参考素材缩略图不可用")
+    return FileResponse(
+        thumbnail,
+        media_type=media_thumbs.thumbnail_media_type(thumbnail),
+        headers={
+            "Cache-Control": "private, max-age=86400, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/agent/uploads/{image_id}")
+@router.head("/agent/uploads/{image_id}")
+def get_agent_reference(
+    image_id: str,
+    current_user: UserRecord = Depends(get_current_user),
+):
+    _reference, file_path = _resolve_owned_upload_file(image_id, current_user)
 
     media_types = {
         ".jpg": "image/jpeg",
@@ -440,7 +496,7 @@ def get_agent_reference(
         file_path,
         media_type=media_type,
         headers={
-            "Cache-Control": "private, max-age=300",
+            "Cache-Control": "private, max-age=86400, immutable",
             "X-Content-Type-Options": "nosniff",
         },
     )

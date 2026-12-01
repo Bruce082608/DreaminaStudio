@@ -70,6 +70,7 @@ public final class DreaminaNativePlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("isNative", true);
         result.put("platform", "android");
+        result.put("packageName", context.getPackageName());
         result.put("versionName", versionName);
         result.put("versionCode", versionCode);
         result.put("serverUrl", cfg.serverUrl);
@@ -241,17 +242,21 @@ public final class DreaminaNativePlugin extends Plugin {
 
     @PluginMethod
     public void openExternalUrl(PluginCall call) {
-        String url = call.getString("url", "");
-        if (url == null || url.trim().isEmpty()) {
+        String rawUrl = call.getString("url", "");
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
             call.reject("链接为空。");
             return;
+        }
+        String resolvedUrl = rawUrl.trim();
+        if (resolvedUrl.startsWith("/")) {
+            resolvedUrl = LocalProxyServer.getInstance(getContext()).resolveUpstreamUrl(resolvedUrl);
         }
         Activity activity = getActivity();
         if (activity == null) {
             call.reject("无法打开外部链接。");
             return;
         }
-        Uri uri = Uri.parse(url.trim());
+        Uri uri = Uri.parse(resolvedUrl);
         activity.runOnUiThread(() -> {
             try {
                 CustomTabsIntent customTabs = new CustomTabsIntent.Builder()
@@ -270,6 +275,172 @@ public final class DreaminaNativePlugin extends Plugin {
                 }
             }
         });
+    }
+
+    @PluginMethod
+    public void checkInstallPermission(PluginCall call) {
+        AppUpdateManager manager = AppUpdateManager.getInstance(getContext());
+        JSObject result = new JSObject();
+        result.put("canInstall", manager.canRequestPackageInstalls());
+        result.put("hasPendingApk", manager.hasPendingApk());
+        result.put("pendingVersionCode", manager.getPendingVersionCode());
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void openInstallPermissionSettings(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("页面不可用，无法打开系统安装权限设置。");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                AppUpdateManager.getInstance(getContext()).openInstallPermissionSettings(activity);
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject("无法打开系统安装权限设置：" + ex.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadAndInstallUpdate(PluginCall call) {
+        String url = call.getString("url", "");
+        String fileName = call.getString("fileName", "");
+        String sha256 = call.getString("sha256", "");
+        long versionCode = call.getInt("versionCode", 0);
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("更新包下载地址为空。");
+            return;
+        }
+
+        AppUpdateManager manager = AppUpdateManager.getInstance(getContext());
+        ioExecutor.execute(() -> {
+            try {
+                AppUpdateManager.DownloadOutcome outcome = manager.downloadAndVerify(
+                    url,
+                    fileName,
+                    sha256,
+                    versionCode,
+                    (status, downloadedBytes, totalBytes, percent, message) ->
+                        emitUpdateProgress(status, downloadedBytes, totalBytes, percent, message)
+                );
+
+                if ("cancelled".equals(outcome.status)) {
+                    JSObject res = new JSObject();
+                    res.put("status", "cancelled");
+                    call.resolve(res);
+                    return;
+                }
+
+                if (!manager.canRequestPackageInstalls()) {
+                    emitUpdateProgress(
+                        "permission_required",
+                        outcome.totalBytes,
+                        outcome.totalBytes,
+                        100,
+                        "请先在系统设置中开启「允许安装未知应用」权限"
+                    );
+                    JSObject res = new JSObject();
+                    res.put("status", "permission_required");
+                    res.put("sha256", outcome.sha256);
+                    res.put("downloadedBytes", outcome.totalBytes);
+                    call.resolve(res);
+                    return;
+                }
+
+                Activity activity = getActivity();
+                if (activity == null) {
+                    call.reject("应用页面不可用，请重试。");
+                    return;
+                }
+                activity.runOnUiThread(() -> {
+                    try {
+                        manager.launchApkInstaller(activity, outcome.apkFile);
+                        emitUpdateProgress(
+                            "installing",
+                            outcome.totalBytes,
+                            outcome.totalBytes,
+                            100,
+                            "正在打开系统安装程序…"
+                        );
+                        JSObject res = new JSObject();
+                        res.put("status", "installing");
+                        res.put("sha256", outcome.sha256);
+                        res.put("downloadedBytes", outcome.totalBytes);
+                        call.resolve(res);
+                    } catch (Exception ex) {
+                        String msg = ex.getMessage() != null ? ex.getMessage() : "拉起系统安装程序失败";
+                        emitUpdateProgress("error", outcome.totalBytes, outcome.totalBytes, 100, msg);
+                        call.reject(msg);
+                    }
+                });
+            } catch (Exception ex) {
+                String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                emitUpdateProgress("error", 0L, -1L, 0, msg);
+                call.reject(msg);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelUpdateDownload(PluginCall call) {
+        boolean cancelled = AppUpdateManager.getInstance(getContext()).cancelDownload();
+        JSObject result = new JSObject();
+        result.put("cancelled", cancelled);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void installPendingUpdate(PluginCall call) {
+        AppUpdateManager manager = AppUpdateManager.getInstance(getContext());
+        File pending = manager.getPendingApkFile();
+        if (pending == null) {
+            JSObject result = new JSObject();
+            result.put("status", "no_pending_apk");
+            call.resolve(result);
+            return;
+        }
+        if (!manager.canRequestPackageInstalls()) {
+            JSObject result = new JSObject();
+            result.put("status", "permission_required");
+            call.resolve(result);
+            return;
+        }
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("应用页面不可用，请重试。");
+            return;
+        }
+        long size = pending.length();
+        String sha256 = manager.getPendingSha256();
+        activity.runOnUiThread(() -> {
+            try {
+                manager.launchApkInstaller(activity, pending);
+                emitUpdateProgress("installing", size, size, 100, "正在打开系统安装程序…");
+                JSObject result = new JSObject();
+                result.put("status", "installing");
+                result.put("sha256", sha256);
+                call.resolve(result);
+            } catch (Exception ex) {
+                String msg = ex.getMessage() != null ? ex.getMessage() : "拉起系统安装程序失败";
+                emitUpdateProgress("error", size, size, 100, msg);
+                call.reject(msg);
+            }
+        });
+    }
+
+    private void emitUpdateProgress(String status, long downloadedBytes, long totalBytes, int percent, String message) {
+        JSObject payload = new JSObject();
+        payload.put("status", status);
+        payload.put("downloadedBytes", downloadedBytes);
+        payload.put("totalBytes", totalBytes);
+        payload.put("percent", percent);
+        if (message != null && !message.isEmpty()) {
+            payload.put("message", message);
+        }
+        notifyListeners("appUpdateProgress", payload);
     }
 
     @PluginMethod

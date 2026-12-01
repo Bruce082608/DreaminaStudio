@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -6,10 +8,20 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend import agent_service, app_config, main
+from backend import agent_service, app_config, auth, main, media_thumbs
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\nasset-library-test"
 TEN_DAYS = 10 * 24 * 3600
+HAS_FFMPEG = bool(shutil.which("ffmpeg"))
+
+
+def make_large_png(directory: Path, name: str = "large.png") -> bytes:
+    path = directory / name
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x346abf:s=1600x900", "-frames:v", "1", str(path)],
+        check=True,
+    )
+    return path.read_bytes()
 
 
 class AssetLibraryTest(unittest.TestCase):
@@ -286,6 +298,80 @@ class AssetLibraryTest(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn(asset_id, lines[0])
         self.assertIn("主角.png", lines[0])
+
+    def test_upload_response_returns_stable_bucketed_thumb_url_and_long_cache_headers(self):
+        with patch.object(app_config, "THUMB_URL_BUCKET_SECONDS", 86400), patch.object(auth.time, "time", return_value=86400 * 20 + 10):
+            asset = self.upload(name="hero.png").json()
+        with patch.object(app_config, "THUMB_URL_BUCKET_SECONDS", 86400), patch.object(auth.time, "time", return_value=86400 * 21 - 10):
+            listed = self.client.get("/agent/assets", headers=self.headers(self.owner)).json()
+        self.assertTrue(asset["thumbUrl"].startswith(f"/api/thumbs/_assets/{asset['id']}?expires="))
+        self.assertEqual(listed[0]["thumbUrl"], asset["thumbUrl"])
+
+        original = self.client.get(f"/agent/uploads/{asset['id']}", headers=self.headers(self.owner))
+        self.assertEqual(original.status_code, 200)
+        self.assertIn("immutable", original.headers["cache-control"])
+        self.assertIn("max-age=86400", original.headers["cache-control"])
+
+    @unittest.skipUnless(HAS_FFMPEG, "ffmpeg is required for asset thumbnails")
+    def test_asset_thumbnail_routes_cache_isolation_and_cleanup(self):
+        large_png = make_large_png(self.data_dir)
+        asset = self.upload(name="poster.png", content=large_png).json()
+        asset_id = asset["id"]
+        thumb_path = asset["thumbUrl"].removeprefix("/api")
+
+        # Background task pre-generated the thumbnail on upload; serving reuses it.
+        with patch.object(media_thumbs, "_encode_upload_thumbnail", wraps=media_thumbs._encode_upload_thumbnail) as encode:
+            signed_resp = self.client.get(thumb_path)
+            auth_resp = self.client.get(f"/agent/uploads/{asset_id}/thumb", headers=self.headers(self.owner))
+        self.assertEqual(signed_resp.status_code, 200, signed_resp.text)
+        self.assertEqual(auth_resp.status_code, 200, auth_resp.text)
+        self.assertEqual(encode.call_count, 0)
+        self.assertIn(signed_resp.headers["content-type"], {"image/webp", "image/jpeg"})
+        self.assertIn("immutable", signed_resp.headers["cache-control"])
+        self.assertLess(len(signed_resp.content), len(large_png))
+        self.assertEqual(signed_resp.content, auth_resp.content)
+
+        # Auth endpoint isolates users and requires login.
+        self.assertEqual(self.client.get(f"/agent/uploads/{asset_id}/thumb").status_code, 401)
+        self.assertEqual(self.client.get(f"/agent/uploads/{asset_id}/thumb", headers=self.headers(self.other)).status_code, 404)
+
+        # Bad/expired/wrong-domain signatures are rejected.
+        self.assertEqual(
+            self.client.get(f"/thumbs/_assets/{asset_id}", params={"expires": int(time.time()) + 3600, "signature": "bad"}).status_code,
+            403,
+        )
+        expired_at = int(time.time()) - 10
+        expired_sig = main.sign_download_path(
+            f"{auth.ASSET_THUMB_SIGNATURE_PREFIX}{asset_id}", expired_at, auth.asset_thumb_url_signing_key(),
+        )
+        self.assertEqual(
+            self.client.get(f"/thumbs/_assets/{asset_id}", params={"expires": expired_at, "signature": expired_sig}).status_code,
+            403,
+        )
+        wrong_key_sig = main.sign_download_path(
+            f"{auth.ASSET_THUMB_SIGNATURE_PREFIX}{asset_id}", int(time.time()) + 3600, auth.thumb_url_signing_key(),
+        )
+        self.assertEqual(
+            self.client.get(f"/thumbs/_assets/{asset_id}", params={"expires": int(time.time()) + 3600, "signature": wrong_key_sig}).status_code,
+            403,
+        )
+
+        # Deleting the unused asset removes both the original and cached thumbnail.
+        thumb_dir = self.data_dir / "uploads" / self.owner.id / media_thumbs.THUMB_DIR_NAME
+        self.assertTrue(any(thumb_dir.glob(f"{asset_id}.*")))
+        self.assertEqual(self.client.delete(f"/agent/assets/{asset_id}", headers=self.headers(self.owner)).status_code, 204)
+        self.assertFalse(any(thumb_dir.glob(f"{asset_id}.*")))
+        self.assertEqual(self.client.get(thumb_path).status_code, 404)
+
+    @unittest.skipUnless(HAS_FFMPEG, "ffmpeg is required for asset thumbnails")
+    def test_backfill_uploads_generates_missing_thumbnails(self):
+        large_png = make_large_png(self.data_dir, "backfill.png")
+        asset = self.upload(name="backfill.png", content=large_png).json()
+        media_thumbs.remove_upload_thumbnail(self.owner.id, asset["id"])
+        first = media_thumbs.backfill_uploads()
+        second = media_thumbs.backfill_uploads()
+        self.assertEqual(first, {"made": 1, "skipped": 0, "failed": 0})
+        self.assertEqual(second, {"made": 0, "skipped": 1, "failed": 0})
 
 
 if __name__ == "__main__":

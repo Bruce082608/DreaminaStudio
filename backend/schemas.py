@@ -711,6 +711,7 @@ class LibraryAsset(BaseModel):
     size: int = 0
     createdAt: float = 0.0
     category: LibraryCategory = DEFAULT_LIBRARY_CATEGORY
+    thumbUrl: Optional[str] = None
 
 
 class LibraryAssetRenamePayload(BaseModel):

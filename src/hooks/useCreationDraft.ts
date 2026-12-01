@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import type { CreationDraft, DraftReference } from '../types/studio';
 import { defaultDraft, persistTextFallback, readDraft, saveDraft } from '../utils/draftStorage';
 import { apiBlobRequest } from '../utils/api';
+import { loadAssetThumbUrl } from '../utils/assetBlobs';
 
 type SetValue<K extends keyof CreationDraft> = CreationDraft[K] | ((value: CreationDraft[K]) => CreationDraft[K]);
 type Action = { type: 'restore'; draft: CreationDraft } | { type: 'set'; key: keyof CreationDraft; value: unknown };
@@ -62,11 +63,15 @@ export default function useCreationDraft(userId: string, token: string, objectUr
           while (remote.length && !cancelled) {
             const item = remote.shift()!;
             try {
-              const blob = await apiBlobRequest('/agent/uploads/' + encodeURIComponent(item.uploadId), {
-                authToken: currentToken.current, signal: controller.signal, requestPolicy: { timeoutMs: 12000 },
-              });
-              if (cancelled) return;
-              const url = URL.createObjectURL(blob);
+              const url = item.mediaKind === 'image'
+                ? await loadAssetThumbUrl(item.uploadId!, currentToken.current, {
+                  signal: controller.signal,
+                  sessionKey: userId,
+                })
+                : URL.createObjectURL(await apiBlobRequest('/agent/uploads/' + encodeURIComponent(item.uploadId!), {
+                  authToken: currentToken.current, signal: controller.signal, requestPolicy: { timeoutMs: 12000 },
+                }));
+              if (cancelled) { URL.revokeObjectURL(url); return; }
               restoredUrls.push(url); ownedUrls.add(url);
               setters.setReferences((current) => {
                 if (!current.some((reference) => reference.id === item.id)) { URL.revokeObjectURL(url); ownedUrls.delete(url); return current; }

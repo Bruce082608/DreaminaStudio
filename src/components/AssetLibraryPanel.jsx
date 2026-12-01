@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
-import { forgetAsset, rememberAssetBlob } from '../utils/assetBlobs';
+import { forgetAsset, rememberAssetBlob, sessionIdentity } from '../utils/assetBlobs';
 import useAssetThumb from '../hooks/useAssetThumb';
 import ImagePreviewDialog from './ImagePreviewDialog';
 import useUploads from '../hooks/useUploads';
@@ -51,6 +51,9 @@ const NOT_DRAGGABLE_SELECTOR = '.asset-tile-actions, input, .upload-retry, .asse
 function AssetTile({
   asset,
   token,
+  sessionKey,
+  enabled,
+  scrollRootRef,
   canUseInComposer,
   composerHint,
   onUseInComposer,
@@ -62,7 +65,12 @@ function AssetTile({
   onMoveCategory,
   reorder,
 }) {
-  const { ref, url, failed } = useAssetThumb(asset.id, token, asset.previewUrl);
+  const { ref, url, failed, onError } = useAssetThumb(asset.id, token, asset.previewUrl, false, {
+    enabled,
+    rootRef: scrollRootRef,
+    thumbUrl: asset.thumbUrl,
+    sessionKey,
+  });
   const [renaming, setRenaming] = useState(false);
   const [draftName, setDraftName] = useState(asset.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -126,7 +134,7 @@ function AssetTile({
         aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
         title="点击查看全图；拖动调整顺序"
       >
-        {url && !failed ? <img src={url} alt="" draggable={false} /> : <Images size={18} aria-hidden="true" />}
+        {url && !failed ? <img src={url} alt="" draggable={false} loading="lazy" decoding="async" onError={onError} /> : <Images size={18} aria-hidden="true" />}
         {pending ? <span className="asset-tile-overlay"><Loader2 className="spin" size={16} /></span> : null}
         {errored ? <span className="asset-tile-overlay"><AlertTriangle size={16} /></span> : null}
       </button>
@@ -214,9 +222,9 @@ function AssetTile({
   );
 }
 
-function AssetImagePreview({ asset, token, onClose }) {
+function AssetImagePreview({ asset, token, sessionKey, onClose }) {
   // Card thumbnails are reduced; the modal explicitly requests original bytes.
-  const { ref, url, failed } = useAssetThumb(asset.id, token, asset.previewUrl, true);
+  const { ref, url, failed } = useAssetThumb(asset.id, token, asset.previewUrl, true, { sessionKey });
   const [imageFailed, setImageFailed] = useState(false);
 
   return (
@@ -378,6 +386,9 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   onAssetsChange,
 }) {
   const token = auth?.token;
+  const sessionKey = auth?.user?.id || sessionIdentity(token);
+  const tokenRef = useRef(token);
+  useEffect(() => { tokenRef.current = token; }, [token]);
   const uploads = useUploads(token);
   const selectionVersion = useRef(0);
   useEffect(() => () => { selectionVersion.current += 1; }, []);
@@ -410,11 +421,12 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   });
 
   const refresh = useCallback(async () => {
-    if (!token) return;
+    const currentToken = tokenRef.current;
+    if (!currentToken || !sessionKey) return;
     setLoading(true);
     setLoadError('');
     try {
-      const list = await apiRequest('/agent/assets', { authToken: token });
+      const list = await apiRequest('/agent/assets', { authToken: currentToken });
       setAssets((current) => [
         ...current.filter((item) => item.status !== 'ready'),
         ...(Array.isArray(list) ? list : []).map((item) => ({ ...item, status: 'ready' })),
@@ -424,7 +436,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [sessionKey]);
 
   useEffect(() => {
     refresh();
@@ -452,7 +464,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
         onStatus: (status) => setAssets((current) => current.map((item) => item.id === placeholder.id ? { ...item, status, error: '' } : item)),
       });
       // Seed the cache with the local file so the new tile needs no download.
-      rememberAssetBlob(saved.id, placeholder.file, token);
+      rememberAssetBlob(saved.id, placeholder.file, tokenRef.current, sessionKey);
       setAssets((current) => current.map((item) => (
         item.id === placeholder.id ? { ...saved, previewUrl: '', status: 'ready' } : item
       )));
@@ -969,6 +981,9 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
                 key={asset.id}
                 asset={asset}
                 token={token}
+                sessionKey={sessionKey}
+                enabled={open}
+                scrollRootRef={bodyRef}
                 canUseInComposer={canUseInComposer}
                 composerHint={composerHint}
                 onUseInComposer={onUseInComposer}
@@ -1008,7 +1023,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
       ) : null}
       <PanelResizeHandle panelRef={panelRef} {...panelWidth} />
       {open && previewAsset ? (
-        <AssetImagePreview key={previewAsset.id} asset={previewAsset} token={token} onClose={() => setPreviewAssetId(null)} />
+        <AssetImagePreview key={previewAsset.id} asset={previewAsset} token={token} sessionKey={sessionKey} onClose={() => setPreviewAssetId(null)} />
       ) : null}
     </aside>
   );

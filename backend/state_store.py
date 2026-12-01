@@ -3042,12 +3042,22 @@ class StateStore:
                 raise RecordNotFoundError("Uploaded reference not found")
             return self._decode_uploaded_reference(row)
 
-    def list_uploaded_references(self, *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_uploaded_references(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        library_only: bool = False,
+    ) -> List[Dict[str, Any]]:
         sql = "SELECT * FROM uploaded_references"
+        clauses: List[str] = []
         parameters: List[Any] = []
         if user_id:
-            sql += " WHERE user_id = ?"
+            clauses.append("user_id = ?")
             parameters.append(user_id)
+        if library_only:
+            clauses.append("COALESCE(json_extract(payload, '$.inLibrary'), 0) = 1")
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at DESC"
         with self.connection() as connection:
             return [

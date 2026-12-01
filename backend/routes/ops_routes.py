@@ -26,7 +26,9 @@ try:
         get_state_store,
     )
     from ..auth import (
+        ASSET_THUMB_SIGNATURE_PREFIX,
         THUMB_SIGNATURE_PREFIX,
+        asset_thumb_url_signing_key,
         normalize_output_relative_path,
         output_url_signing_key,
         provider_media_signing_key,
@@ -34,6 +36,7 @@ try:
     )
     from ..deps import require_admin
     from ..jimeng_cli import cli_public_status
+    from ..runtime_state import uploaded_references
     from ..schemas import UserRecord
     from ..security_utils import verify_download_signature
     from ..settings_service import load_agent_settings
@@ -46,7 +49,9 @@ except ImportError:  # pragma: no cover - flat layout fallback
         get_state_store,
     )
     from auth import (
+        ASSET_THUMB_SIGNATURE_PREFIX,
         THUMB_SIGNATURE_PREFIX,
+        asset_thumb_url_signing_key,
         normalize_output_relative_path,
         output_url_signing_key,
         provider_media_signing_key,
@@ -54,6 +59,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from deps import require_admin
     from jimeng_cli import cli_public_status
+    from runtime_state import uploaded_references
     from schemas import UserRecord
     from security_utils import verify_download_signature
     from settings_service import load_agent_settings
@@ -214,6 +220,45 @@ def download_output(file_path: str, expires: int, signature: str, download: bool
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+@router.get("/thumbs/_assets/{image_id}", response_class=FileResponse)
+def download_asset_thumbnail(image_id: str, expires: int, signature: str):
+    """Small cached WebP/JPEG thumbnail of an uploaded reference image."""
+    cleaned = str(image_id or "").strip()
+    if not cleaned or "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    if not verify_download_signature(
+        f"{ASSET_THUMB_SIGNATURE_PREFIX}{cleaned}",
+        expires,
+        signature,
+        asset_thumb_url_signing_key(),
+    ):
+        raise HTTPException(status_code=403, detail="Thumbnail link is invalid or expired")
+
+    reference = uploaded_references.get(cleaned)
+    if not reference or reference.mediaType != "image":
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    source = Path(reference.path).resolve()
+    user_upload_root = (app_config.UPLOADS_DIR / reference.userId).resolve()
+    try:
+        source.relative_to(user_upload_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Thumbnail not found") from exc
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    thumbnail = media_thumbs.ensure_upload_thumbnail(source, reference.userId, cleaned)
+    if thumbnail is None:
+        raise HTTPException(status_code=404, detail="Thumbnail is not available")
+    max_age = max(0, int(expires) - int(time.time()))
+    return FileResponse(
+        thumbnail,
+        media_type=media_thumbs.thumbnail_media_type(thumbnail),
+        headers={
+            "Cache-Control": f"private, max-age={max_age}, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
 
 @router.get("/thumbs/{file_path:path}", response_class=FileResponse)
 def download_output_thumbnail(file_path: str, expires: int, signature: str):

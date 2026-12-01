@@ -1,1 +1,9 @@
-export { loadAssetBlob, rememberAssetBlob, loadAssetThumbUrl, forgetAsset, clearMediaCache } from './mediaCache.js';
+export {
+  loadAssetBlob,
+  rememberAssetBlob,
+  loadAssetThumbBlob,
+  loadAssetThumbUrl,
+  forgetAsset,
+  clearMediaCache,
+  sessionIdentity,
+} from './mediaCache.js';

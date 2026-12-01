@@ -201,6 +201,90 @@ export async function triggerNativeHaptic(style = 'light') {
   }
 }
 
+export async function checkInstallPermission() {
+  if (!isNativeAndroid()) {
+    return { canInstall: false, hasPendingApk: false, pendingVersionCode: 0 };
+  }
+  return DreaminaNative.checkInstallPermission();
+}
+
+export async function openInstallPermissionSettings() {
+  if (!isNativeAndroid()) {
+    throw new Error('仅在 Android 客户端中支持打开系统安装权限设置。');
+  }
+  return DreaminaNative.openInstallPermissionSettings();
+}
+
+export async function downloadAndInstallUpdate({ url, fileName = '', sha256 = '', versionCode = 0 }) {
+  if (!isNativeAndroid()) {
+    throw new Error('仅在 Android 客户端中支持应用内下载安装更新。');
+  }
+  return DreaminaNative.downloadAndInstallUpdate({ url, fileName, sha256, versionCode });
+}
+
+export async function cancelUpdateDownload() {
+  if (!isNativeAndroid()) {
+    return { cancelled: false };
+  }
+  try {
+    return await DreaminaNative.cancelUpdateDownload();
+  } catch {
+    return { cancelled: false };
+  }
+}
+
+export async function installPendingUpdate() {
+  if (!isNativeAndroid()) {
+    return { status: 'no_pending_apk' };
+  }
+  return DreaminaNative.installPendingUpdate();
+}
+
+export function onAppUpdateProgress(listener) {
+  if (!isNativeAndroid() || typeof listener !== 'function') {
+    return () => {};
+  }
+  let removed = false;
+  let handle = null;
+  Promise.resolve(DreaminaNative.addListener('appUpdateProgress', listener))
+    .then((nextHandle) => {
+      if (removed) {
+        nextHandle?.remove?.();
+      } else {
+        handle = nextHandle;
+      }
+    })
+    .catch(() => {});
+  return () => {
+    removed = true;
+    handle?.remove?.();
+  };
+}
+
+export function onNativeAppResume(listener) {
+  if (!isNativeAndroid() || typeof listener !== 'function') {
+    return () => {};
+  }
+  let removed = false;
+  let handle = null;
+  import('@capacitor/app')
+    .then(({ App: CapApp }) => CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) listener();
+    }))
+    .then((nextHandle) => {
+      if (removed) {
+        nextHandle?.remove?.();
+      } else {
+        handle = nextHandle;
+      }
+    })
+    .catch(() => {});
+  return () => {
+    removed = true;
+    handle?.remove?.();
+  };
+}
+
 export async function hideNativeSplash() {
   if (!isNativeApp()) return;
   try {

@@ -4,7 +4,9 @@
 export const ASSET_DRAG_TYPE = 'application/x-dreamina-asset';
 
 export function writeDraggedAsset(dataTransfer, asset) {
-  dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify({ id: asset.id, name: asset.name }));
+  const payload = { id: asset.id, name: asset.name };
+  if (typeof asset.thumbUrl === 'string' && asset.thumbUrl) payload.thumbUrl = asset.thumbUrl;
+  dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(payload));
   dataTransfer.effectAllowed = 'copy';
 }
 
@@ -18,7 +20,9 @@ export function readDraggedAsset(dataTransfer) {
   try {
     const parsed = JSON.parse(raw);
     if (typeof parsed?.id !== 'string' || !parsed.id) return null;
-    return { id: parsed.id, name: typeof parsed.name === 'string' ? parsed.name : parsed.id };
+    const result = { id: parsed.id, name: typeof parsed.name === 'string' ? parsed.name : parsed.id };
+    if (typeof parsed.thumbUrl === 'string' && parsed.thumbUrl) result.thumbUrl = parsed.thumbUrl;
+    return result;
   } catch {
     return null;
   }

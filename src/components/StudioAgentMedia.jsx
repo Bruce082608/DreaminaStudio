@@ -1,38 +1,54 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Film, ImageIcon, Loader2, Music, X } from 'lucide-react';
-import { loadAssetThumbUrl } from '../utils/assetBlobs';
+import { loadAssetThumbUrl, sessionIdentity } from '../utils/assetBlobs';
 import { formatUserError } from '../utils/userErrors';
 
 function useReferenceImageUrl(reference, token) {
+  const tokenRef = useRef(token);
+  useEffect(() => { tokenRef.current = token; }, [token]);
+  const effectiveSession = sessionIdentity(token);
+  const directKey = !reference.previewUrl && reference.mediaType === 'image' && reference.thumbUrl
+    ? `${reference.id}:${reference.thumbUrl}` : '';
+  const [directFailedKey, setDirectFailedKey] = useState('');
+  const useDirect = Boolean(directKey) && directFailedKey !== directKey;
   const [loaded, setLoaded] = useState({ id: '', url: '', failed: false });
-  const needsFetch = !reference.previewUrl && reference.mediaType === 'image' && Boolean(reference.id) && Boolean(token);
+  const needsFetch = !reference.previewUrl && !useDirect && reference.mediaType === 'image' && Boolean(reference.id) && Boolean(effectiveSession);
   useEffect(() => {
     if (!needsFetch) return undefined;
     let cancelled = false;
     let ownedUrl = '';
-    loadAssetThumbUrl(reference.id, token)
+    const controller = new AbortController();
+    const currentToken = tokenRef.current;
+    if (!currentToken) return undefined;
+    loadAssetThumbUrl(reference.id, currentToken, { signal: controller.signal })
       .then((url) => {
         if (cancelled) URL.revokeObjectURL(url);
         else { ownedUrl = url; setLoaded({ id: reference.id, url, failed: false }); }
       })
       .catch(() => {
-        if (!cancelled) setLoaded({ id: reference.id, url: '', failed: true });
+        if (!cancelled && !controller.signal.aborted) setLoaded({ id: reference.id, url: '', failed: true });
       });
     return () => {
       cancelled = true;
+      controller.abort();
       if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
-  }, [needsFetch, reference.id, token]);
-  if (reference.previewUrl) return { url: reference.previewUrl, failed: false };
-  if (loaded.id !== reference.id) return { url: '', failed: false };
-  return loaded;
+  }, [needsFetch, reference.id, effectiveSession]);
+  const onError = useCallback(() => {
+    if (useDirect && directKey) setDirectFailedKey(directKey);
+    else if (reference.id) setLoaded({ id: reference.id, url: '', failed: true });
+  }, [useDirect, directKey, reference.id]);
+  if (reference.previewUrl) return { url: reference.previewUrl, failed: false, onError: undefined };
+  if (useDirect) return { url: reference.thumbUrl, failed: false, onError };
+  if (loaded.id !== reference.id) return { url: '', failed: false, onError };
+  return { ...loaded, onError };
 }
 
 const KIND_ICONS = { image: ImageIcon, video: Film, audio: Music };
 
 /** A small tile for an attached image, video or audio file. */
 export function ReferenceTile({ reference, token, label, onRemove, onRetry, compact = false }) {
-  const { url, failed } = useReferenceImageUrl(reference, token);
+  const { url, failed, onError } = useReferenceImageUrl(reference, token);
   const Icon = KIND_ICONS[reference.mediaType] || ImageIcon;
   const uploading = ['queued', 'uploading'].includes(reference.status);
   const hasError = Boolean(reference.error) || failed;
@@ -44,7 +60,7 @@ export function ReferenceTile({ reference, token, label, onRemove, onRetry, comp
       title={reference.error ? formatUserError(reference.error) : reference.name}
     >
       <span className="agent-reference-visual">
-        {url && !failed ? <img src={url} alt="" /> : <Icon size={compact ? 13 : 16} />}
+        {url && !failed ? <img src={url} alt="" loading="lazy" decoding="async" onError={onError} /> : <Icon size={compact ? 13 : 16} />}
         {uploading ? <span className="agent-reference-overlay"><Loader2 className="spin" size={14} /></span> : null}
         {reference.error ? <span className="agent-reference-overlay"><AlertTriangle size={14} /></span> : null}
       </span>

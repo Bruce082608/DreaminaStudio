@@ -3,16 +3,16 @@ import { Clapperboard, ImagePlus, Images, Loader2, X } from 'lucide-react';
 import useAssetThumb from '../../hooks/useAssetThumb';
 import { apiRequest } from '../../utils/api';
 import { ASSET_CATEGORIES, ASSET_IMAGE_ACCEPT, assetCategory, isAssetImageFile } from '../../utils/assetLibrary';
-import { rememberAssetBlob } from '../../utils/assetBlobs';
+import { rememberAssetBlob, sessionIdentity } from '../../utils/assetBlobs';
 import { MAX_DIRECTOR_ATTACHMENTS } from '../../utils/studioAgentAttachments';
 import { createUploadKey } from '../../utils/uploads';
 import { formatUserError } from '../../utils/userErrors';
 
 function ReferenceThumbnail({ asset, token }) {
-  const { ref, url, failed } = useAssetThumb(asset.id, token);
+  const { ref, url, failed, onError } = useAssetThumb(asset.id, token, '', false, { thumbUrl: asset.thumbUrl });
   return (
     <span className="inspiration-reference-thumb" ref={ref}>
-      {url && !failed ? <img src={url} alt="" /> : <Images size={17} aria-hidden="true" />}
+      {url && !failed ? <img src={url} alt="" loading="lazy" decoding="async" onError={onError} /> : <Images size={17} aria-hidden="true" />}
     </span>
   );
 }
@@ -44,10 +44,16 @@ export default function DirectorBriefEditor({
     section.current?.focus();
   }, []);
 
+  const tokenRef = useRef(token);
+  useEffect(() => { tokenRef.current = token; }, [token]);
+  const sessionKey = sessionIdentity(token);
+
   useEffect(() => {
-    if (uploading) return undefined;
+    if (uploading || !sessionKey) return undefined;
+    const currentToken = tokenRef.current;
+    if (!currentToken) return undefined;
     const controller = new AbortController();
-    apiRequest('/agent/assets', { authToken: token, signal: controller.signal })
+    apiRequest('/agent/assets', { authToken: currentToken, signal: controller.signal })
       .then((list) => {
         if (!controller.signal.aborted) setCatalog({ assets: list, error: '' });
       })
@@ -55,7 +61,7 @@ export default function DirectorBriefEditor({
         if (!controller.signal.aborted) setCatalog({ assets: null, error: formatUserError(error.message) });
       });
     return () => controller.abort();
-  }, [token, reload, uploading]);
+  }, [sessionKey, reload, uploading]);
 
   function changeReferences(update) {
     onChange((current) => ({ ...current, references: update(current.references || []) }));
@@ -63,7 +69,10 @@ export default function DirectorBriefEditor({
 
   function addReference(asset) {
     changeReferences((current) => current.length >= MAX_DIRECTOR_ATTACHMENTS || current.some(({ id }) => id === asset.id)
-      ? current : [...current, { id: asset.id, name: asset.name, category: assetCategory(asset), role: '' }]);
+      ? current : [
+        ...current,
+        { id: asset.id, name: asset.name, category: assetCategory(asset), role: '', ...(asset.thumbUrl ? { thumbUrl: asset.thumbUrl } : {}) },
+      ]);
   }
 
   function removeReference(id) {
