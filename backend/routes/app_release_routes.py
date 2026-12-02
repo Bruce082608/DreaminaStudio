@@ -1,28 +1,70 @@
-"""Public & admin routes for Android app update checks, APK downloads, and release publishing."""
+"""Public & admin routes for Android APK releases, instant OTA Web bundles, and GitHub cloud builds."""
 from __future__ import annotations
 
+import secrets
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 try:
-    from .. import app_release_service
-    from ..deps import require_admin
+    from .. import app_config, app_release_service
+    from ..deps import get_current_user, require_admin
     from ..schemas import UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
+    import app_config
     import app_release_service
-    from deps import require_admin
+    from deps import get_current_user, require_admin
     from schemas import UserRecord
 
 router = APIRouter()
 
 
+class OtaPublishLiveRequest(BaseModel):
+    releaseNotes: str = ""
+    forceReload: bool = False
+    minNativeVersionCode: int = Field(default=2, ge=1, le=2_147_483_647)
+    label: str = ""
+
+
+class OtaRollbackRequest(BaseModel):
+    bundleVersion: int = Field(..., ge=1, le=2_147_483_647)
+
+
+class CloudBuildTriggerRequest(BaseModel):
+    versionName: str
+    versionCode: Optional[int] = Field(default=None, ge=1, le=2_147_483_647)
+    minSupportedVersionCode: int = Field(default=0, ge=0, le=2_147_483_647)
+    forceUpdate: bool = False
+    releaseNotes: str = ""
+    ref: str = "main"
+
+
+def require_admin_or_release_token(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_release_token: Optional[str] = Header(default=None, alias="X-Release-Token"),
+) -> str:
+    configured = str(getattr(app_config, "APP_RELEASE_UPLOAD_TOKEN", "") or "").strip()
+    if x_release_token and configured and len(configured) >= 16:
+        if secrets.compare_digest(x_release_token.strip(), configured):
+            return "ci-release-bot"
+        raise HTTPException(status_code=401, detail="发布上传令牌无效。")
+    current_user = get_current_user(authorization=authorization, request=request)
+    admin_user = require_admin(current_user=current_user)
+    return admin_user.email
+
+
 @router.get("/app/android/latest")
 def get_android_latest_release(
     currentVersionCode: Optional[int] = Query(default=None, ge=0, le=2_147_483_647),
+    currentWebVersion: Optional[int] = Query(default=0, ge=0, le=2_147_483_647),
 ):
-    return app_release_service.get_public_android_update(currentVersionCode)
+    return app_release_service.get_public_android_update(
+        current_version_code=currentVersionCode,
+        current_web_version=currentWebVersion,
+    )
 
 
 @router.get("/app/android/download/{filename}", response_class=FileResponse)
@@ -31,6 +73,21 @@ def download_android_apk(filename: str):
     return FileResponse(
         target,
         media_type="application/vnd.android.package-archive",
+        filename=target.name,
+        content_disposition_type="attachment",
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/app/android/ota/{filename}", response_class=FileResponse)
+def download_android_ota_bundle(filename: str):
+    target = app_release_service.resolve_ota_file_path(filename)
+    return FileResponse(
+        target,
+        media_type="application/zip",
         filename=target.name,
         content_disposition_type="attachment",
         headers={
@@ -56,7 +113,7 @@ async def publish_admin_android_release(
     sha256: Optional[str] = Form(None),
     fileSize: Optional[int] = Form(None),
     apk: Optional[UploadFile] = File(None),
-    admin_user: UserRecord = Depends(require_admin),
+    publisher: str = Depends(require_admin_or_release_token),
 ):
     return await app_release_service.publish_android_release(
         version_code=versionCode,
@@ -68,10 +125,63 @@ async def publish_admin_android_release(
         sha256=sha256,
         file_size=fileSize,
         apk_file=apk,
-        publisher_email=admin_user.email,
+        publisher_email=publisher,
     )
 
 
 @router.delete("/admin/app-releases/android")
 def withdraw_admin_android_release(_: UserRecord = Depends(require_admin)):
     return app_release_service.withdraw_android_release()
+
+
+@router.post("/admin/app-releases/android/ota/publish-live")
+def publish_admin_android_ota_live(
+    payload: OtaPublishLiveRequest,
+    publisher: str = Depends(require_admin_or_release_token),
+):
+    return app_release_service.publish_ota_from_web_dist(
+        release_notes=payload.releaseNotes,
+        force_reload=payload.forceReload,
+        min_native_version_code=payload.minNativeVersionCode,
+        label=payload.label,
+        publisher_email=publisher,
+    )
+
+
+@router.post("/admin/app-releases/android/ota/rollback")
+def rollback_admin_android_ota(
+    payload: OtaRollbackRequest,
+    admin_user: UserRecord = Depends(require_admin),
+):
+    return app_release_service.rollback_ota_release(
+        target_bundle_version=payload.bundleVersion,
+        publisher_email=admin_user.email,
+    )
+
+
+@router.delete("/admin/app-releases/android/ota")
+def withdraw_admin_android_ota(_: UserRecord = Depends(require_admin)):
+    return app_release_service.withdraw_ota_release()
+
+
+@router.post("/admin/app-releases/android/cloud-build")
+async def trigger_admin_android_cloud_build(
+    payload: CloudBuildTriggerRequest,
+    _: UserRecord = Depends(require_admin),
+):
+    return await app_release_service.trigger_github_android_build(
+        version_name=payload.versionName,
+        version_code=payload.versionCode,
+        min_supported_version_code=payload.minSupportedVersionCode,
+        force_update=payload.forceUpdate,
+        release_notes=payload.releaseNotes,
+        ref=payload.ref,
+    )
+
+
+@router.get("/admin/app-releases/android/cloud-build/runs")
+async def get_admin_android_cloud_build_runs(
+    limit: int = Query(default=6, ge=1, le=10),
+    _: UserRecord = Depends(require_admin),
+):
+    return await app_release_service.list_github_android_builds(limit=limit)

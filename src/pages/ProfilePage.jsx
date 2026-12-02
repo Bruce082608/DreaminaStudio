@@ -44,6 +44,7 @@ import {
   getLastUpdateCheck,
   openUpdateDialog,
   subscribeLastUpdateCheck,
+  triggerOtaUpdate,
 } from '../utils/appUpdater';
 import { getNativeAppInfo, isNativeAndroid, showNativeToast } from '../utils/nativeBridge';
 import '../styles/workspace.css';
@@ -137,11 +138,18 @@ export default function ProfilePage({
       setUpdateSnapshot(result);
       if (result.hasUpdate && result.latest) {
         openUpdateDialog(result);
+      } else if (result.ota?.hasUpdate && result.ota?.latest) {
+        triggerOtaUpdate(result.ota);
+        setUpdateCheckMessage({
+          tone: 'ok',
+          text: `发现新热更新（${result.ota.latest.label || `热更 #${result.ota.latest.bundleVersion}`}），正在后台准备并提示刷新…`,
+        });
       } else {
         const versionLabel = result.currentVersionName || nativeInfo?.versionName || '1.0.0';
-        const message = result.available
-          ? `当前已是最新版本（v${versionLabel}）`
-          : '服务器暂未发布新版本安装包，当前已是最新状态。';
+        const otaSuffix = result.currentWebVersion > 0 ? ` · 热更 #${result.currentWebVersion}` : '';
+        const message = (result.available || result.ota?.available)
+          ? `当前已是最新版本（v${versionLabel}${otaSuffix}）`
+          : '服务器暂未发布新版本，当前已是最新状态。';
         setUpdateCheckMessage({ tone: 'ok', text: message });
         await showNativeToast(message);
       }
@@ -447,16 +455,21 @@ export default function ProfilePage({
                   </button>
                 </div>
               </SettingRow>
-              <SettingRow hint="支持应用内自动检测、校验并安装最新版本 APK" label="客户端版本">
+              <SettingRow hint="日常更新支持秒级无感热更新，底层升级支持应用内直装" label="客户端版本">
                 <div>
                   <div className="profile-readonly">
                     <span>
                       Android v{nativeInfo?.versionName || '1.0.0'}
                       {nativeInfo?.versionCode ? ` (Build ${nativeInfo.versionCode})` : ''}
+                      {nativeInfo?.webVersion > 0 ? ` · 热更 #${nativeInfo.webVersion}` : ''}
                     </span>
                     {updateSnapshot?.hasUpdate && updateSnapshot?.latest ? (
                       <span className="profile-update-badge">
                         新版本 v{updateSnapshot.latest.versionName}
+                      </span>
+                    ) : updateSnapshot?.ota?.hasUpdate && updateSnapshot?.ota?.latest ? (
+                      <span className="profile-update-badge">
+                        有热更新
                       </span>
                     ) : null}
                     <button
@@ -468,7 +481,7 @@ export default function ProfilePage({
                       {checkingUpdate ? <Loader2 className="spin" size={14} /> : <RefreshCw size={14} />}
                       {checkingUpdate
                         ? '正在检查…'
-                        : (updateSnapshot?.hasUpdate ? '立即更新' : '检查更新')}
+                        : ((updateSnapshot?.hasUpdate || updateSnapshot?.ota?.hasUpdate) ? '立即更新' : '检查更新')}
                     </button>
                   </div>
                   {updateCheckMessage ? (

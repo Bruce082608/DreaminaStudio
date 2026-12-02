@@ -35,6 +35,9 @@ class AppReleasesTest(unittest.TestCase):
             patch.object(app_config, "UPLOADS_DIR", self.data_dir / "uploads"),
             patch.object(app_config, "OUTPUTS_DIR", self.data_dir / "outputs"),
             patch.object(app_config, "APP_RELEASES_DIR", self.data_dir / "app_releases"),
+            patch.object(app_config, "APP_OTA_DIR", self.data_dir / "app_ota"),
+            patch.object(app_config, "WEB_DIST_DIR", self.data_dir / "web_dist"),
+            patch.object(app_config, "APP_RELEASE_UPLOAD_TOKEN", "ci-super-secret-release-token-123456"),
             patch.object(app_config, "MAX_APK_UPLOAD_BYTES", 5 * 1024 * 1024),
             patch.object(app_config, "_state_store_cache", None),
             patch.object(app_config, "_migrated_store_paths", set()),
@@ -250,6 +253,118 @@ class AppReleasesTest(unittest.TestCase):
         after_withdraw = self.client.get("/app/android/latest?currentVersionCode=1").json()
         self.assertFalse(after_withdraw["available"])
         self.assertFalse(after_withdraw["hasUpdate"])
+
+    def _populate_web_dist(self, html: str = "<html><body>v1</body></html>", js: str = "console.log('v1');"):
+        dist = self.data_dir / "web_dist"
+        (dist / "assets").mkdir(parents=True, exist_ok=True)
+        (dist / "index.html").write_text(html, encoding="utf-8")
+        (dist / "assets" / "index-abc.js").write_text(js, encoding="utf-8")
+        # Large background wallpaper video should be excluded from OTA zip (served via APK fallback).
+        (dist / "assets" / "auth-wallpaper-ijCVjpjK.mp4").write_bytes(b"0" * 4096)
+
+    def test_ota_publish_from_web_dist_download_and_rollback(self):
+        self._populate_web_dist("<html>v1</html>", "console.log('v1');")
+
+        # Admin state detects unpublished web dist changes
+        admin_before = self.client.get(
+            "/admin/app-releases/android",
+            headers=self._headers(self.admin.email),
+        ).json()
+        self.assertTrue(admin_before["webDist"]["available"])
+        self.assertTrue(admin_before["webDist"]["hasUnpublishedChanges"])
+        self.assertEqual(admin_before["webDist"]["fileCount"], 2)
+
+        # One-click publish OTA #1
+        pub1 = self.client.post(
+            "/admin/app-releases/android/ota/publish-live",
+            headers=self._headers(self.admin.email),
+            json={"releaseNotes": "修复工作台排版", "forceReload": False, "minNativeVersionCode": 2, "label": "2026.12.01"},
+        )
+        self.assertEqual(pub1.status_code, 200, pub1.text)
+        body1 = pub1.json()
+        ota1 = body1["otaCurrent"]
+        self.assertEqual(ota1["bundleVersion"], 1)
+        self.assertEqual(ota1["fileCount"], 2)
+        self.assertFalse(body1["webDist"]["hasUnpublishedChanges"])
+
+        # Old native Build 1 does NOT receive OTA (below minNativeVersionCode=2)
+        old_native = self.client.get("/app/android/latest?currentVersionCode=1&currentWebVersion=0").json()
+        self.assertTrue(old_native["ota"]["available"])
+        self.assertFalse(old_native["ota"]["hasUpdate"])
+
+        # OTA-capable Build 2 on webVersion=0 receives OTA #1
+        b2_check = self.client.get("/app/android/latest?currentVersionCode=2&currentWebVersion=0").json()
+        self.assertTrue(b2_check["ota"]["hasUpdate"])
+        self.assertFalse(b2_check["ota"]["mustReload"])
+        self.assertEqual(b2_check["ota"]["latest"]["bundleVersion"], 1)
+
+        # Already on webVersion=1 => up to date
+        b2_same = self.client.get("/app/android/latest?currentVersionCode=2&currentWebVersion=1").json()
+        self.assertFalse(b2_same["ota"]["hasUpdate"])
+
+        # Download OTA zip & verify contents and SHA-256 (excluding large wallpaper video)
+        ota_path = ota1["downloadUrl"].removeprefix("/api")
+        dl = self.client.get(ota_path)
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(hashlib.sha256(dl.content).hexdigest(), ota1["sha256"])
+        with zipfile.ZipFile(io.BytesIO(dl.content), "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("index.html", names)
+            self.assertIn("assets/index-abc.js", names)
+            self.assertNotIn("assets/auth-wallpaper-ijCVjpjK.mp4", names)
+
+        # Publish OTA #2 after updating web dist
+        self._populate_web_dist("<html>v2</html>", "console.log('v2');")
+        pub2 = self.client.post(
+            "/admin/app-releases/android/ota/publish-live",
+            headers=self._headers(self.admin.email),
+            json={"releaseNotes": "v2 改动", "forceReload": True, "minNativeVersionCode": 2},
+        )
+        self.assertEqual(pub2.status_code, 200)
+        self.assertEqual(pub2.json()["otaCurrent"]["bundleVersion"], 2)
+
+        # Rollback to OTA #1 creates monotonically increasing bundleVersion #3 with v1 bytes
+        rb = self.client.post(
+            "/admin/app-releases/android/ota/rollback",
+            headers=self._headers(self.admin.email),
+            json={"bundleVersion": 1},
+        )
+        self.assertEqual(rb.status_code, 200, rb.text)
+        ota3 = rb.json()["otaCurrent"]
+        self.assertEqual(ota3["bundleVersion"], 3)
+        self.assertEqual(ota3["sha256"], ota1["sha256"])
+        self.assertTrue(ota3["forceReload"])
+
+        # Path traversal blocked on OTA download
+        self.assertEqual(self.client.get("/app/android/ota/..%2Fusers.json").status_code, 404)
+
+    def test_release_upload_token_allows_ci_apk_and_ota_publish(self):
+        apk_bytes = build_fake_apk(b"ci-release-apk")
+        bad_token = self.client.post(
+            "/admin/app-releases/android",
+            headers={"X-Release-Token": "wrong-token"},
+            data={"versionCode": "2", "versionName": "1.1.0"},
+            files={"apk": ("app.apk", apk_bytes, "application/vnd.android.package-archive")},
+        )
+        self.assertEqual(bad_token.status_code, 401)
+
+        ok_ci = self.client.post(
+            "/admin/app-releases/android",
+            headers={"X-Release-Token": "ci-super-secret-release-token-123456"},
+            data={"versionCode": "2", "versionName": "1.1.0", "releaseNotes": "CI 自动发布"},
+            files={"apk": ("app.apk", apk_bytes, "application/vnd.android.package-archive")},
+        )
+        self.assertEqual(ok_ci.status_code, 200, ok_ci.text)
+        self.assertEqual(ok_ci.json()["current"]["publishedBy"], "ci-release-bot")
+
+        self._populate_web_dist("<html>ci-ota</html>", "console.log('ci');")
+        ok_ota = self.client.post(
+            "/admin/app-releases/android/ota/publish-live",
+            headers={"X-Release-Token": "ci-super-secret-release-token-123456"},
+            json={"releaseNotes": "CI 自动热更"},
+        )
+        self.assertEqual(ok_ota.status_code, 200, ok_ota.text)
+        self.assertEqual(ok_ota.json()["otaCurrent"]["publishedBy"], "ci-release-bot")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ export const SKIP_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 let lastCheckSnapshot = null;
 const snapshotListeners = new Set();
 const openDialogListeners = new Set();
+const triggerOtaListeners = new Set();
 
 function getDefaultStorage() {
   try {
@@ -102,9 +103,17 @@ export function clearSkippedUpdate(storage = getDefaultStorage()) {
 
 export function evaluateUpdateResponse(
   payload,
-  { currentVersionCode = 0, currentVersionName = '', force = false, nowMs = Date.now(), storage = getDefaultStorage() } = {},
+  {
+    currentVersionCode = 0,
+    currentVersionName = '',
+    currentWebVersion = 0,
+    force = false,
+    nowMs = Date.now(),
+    storage = getDefaultStorage(),
+  } = {},
 ) {
   const currentCode = Math.max(0, Number(currentVersionCode) || 0);
+  const currentWeb = Math.max(0, Number(currentWebVersion) || 0);
   const available = Boolean(payload?.available && payload?.latest);
   const latest = available ? payload.latest : null;
   const latestCode = latest ? Math.max(0, Number(latest.versionCode) || 0) : 0;
@@ -127,6 +136,22 @@ export function evaluateUpdateResponse(
   const skipped = hasUpdate && !mustUpdate && isUpdateSkipped(latestCode, nowMs, storage);
   const shouldPrompt = hasUpdate && (mustUpdate || force || !skipped);
 
+  const rawOta = payload?.ota && typeof payload.ota === 'object' ? payload.ota : null;
+  const otaAvailable = Boolean(rawOta?.available && rawOta?.latest);
+  const otaLatest = otaAvailable ? rawOta.latest : null;
+  const otaVersion = otaLatest ? Math.max(0, Number(otaLatest.bundleVersion) || 0) : 0;
+  const otaMinNative = otaLatest ? Math.max(1, Number(otaLatest.minNativeVersionCode) || 2) : 2;
+  const otaHasUpdate = Boolean(
+    otaAvailable
+    && !mustUpdate
+    && (
+      typeof rawOta?.hasUpdate === 'boolean'
+        ? rawOta.hasUpdate
+        : (currentCode >= otaMinNative && otaVersion > currentWeb)
+    ),
+  );
+  const otaMustReload = Boolean(otaHasUpdate && (Boolean(rawOta?.mustReload) || Boolean(otaLatest?.forceReload)));
+
   return {
     available,
     latest,
@@ -134,8 +159,15 @@ export function evaluateUpdateResponse(
     mustUpdate,
     skipped,
     shouldPrompt,
+    ota: {
+      available: otaAvailable,
+      hasUpdate: otaHasUpdate,
+      mustReload: otaMustReload,
+      latest: otaLatest,
+    },
     currentVersionCode: currentCode,
     currentVersionName: String(currentVersionName || ''),
+    currentWebVersion: currentWeb,
     checkedAt: nowMs,
   };
 }
@@ -178,6 +210,23 @@ export function subscribeOpenUpdateDialog(listener) {
   return () => openDialogListeners.delete(listener);
 }
 
+export function triggerOtaUpdate(otaPayload) {
+  if (!otaPayload?.latest) return;
+  triggerOtaListeners.forEach((listener) => {
+    try {
+      listener(otaPayload);
+    } catch {
+      // Keep notifying other subscribers.
+    }
+  });
+}
+
+export function subscribeTriggerOtaUpdate(listener) {
+  if (typeof listener !== 'function') return () => {};
+  triggerOtaListeners.add(listener);
+  return () => triggerOtaListeners.delete(listener);
+}
+
 export async function checkForAndroidUpdate({ force = false, signal } = {}) {
   if (!isNativeAndroid()) {
     return {
@@ -187,16 +236,21 @@ export async function checkForAndroidUpdate({ force = false, signal } = {}) {
       mustUpdate: false,
       skipped: false,
       shouldPrompt: false,
+      ota: { available: false, hasUpdate: false, mustReload: false, latest: null },
       currentVersionCode: 0,
       currentVersionName: '',
+      currentWebVersion: 0,
       checkedAt: Date.now(),
     };
   }
   const appInfo = await getNativeAppInfo();
   const currentVersionCode = Math.max(0, Number(appInfo?.versionCode) || 0);
   const currentVersionName = String(appInfo?.versionName || '1.0.0');
-  const query = currentVersionCode > 0 ? `?currentVersionCode=${encodeURIComponent(currentVersionCode)}` : '';
-  const payload = await apiRequest(`/app/android/latest${query}`, {
+  const currentWebVersion = Math.max(0, Number(appInfo?.webVersion) || 0);
+  const params = new URLSearchParams();
+  if (currentVersionCode > 0) params.set('currentVersionCode', String(currentVersionCode));
+  params.set('currentWebVersion', String(currentWebVersion));
+  const payload = await apiRequest(`/app/android/latest?${params.toString()}`, {
     signal,
     requestPolicy: {
       requestLabel: '检查客户端更新',
@@ -206,9 +260,16 @@ export async function checkForAndroidUpdate({ force = false, signal } = {}) {
     },
   });
   const result = {
-    ...evaluateUpdateResponse(payload, { currentVersionCode, currentVersionName, force }),
+    ...evaluateUpdateResponse(payload, {
+      currentVersionCode,
+      currentVersionName,
+      currentWebVersion,
+      force,
+    }),
     serverUrl: String(appInfo?.serverUrl || ''),
     apiPrefix: typeof appInfo?.apiPrefix === 'string' ? appInfo.apiPrefix : '/api',
+    pendingWebVersion: Math.max(0, Number(appInfo?.pendingWebVersion) || 0),
+    pendingWebVersionLabel: String(appInfo?.pendingWebVersionLabel || ''),
   };
   setLastUpdateCheck(result);
   return result;

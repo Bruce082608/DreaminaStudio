@@ -1,4 +1,4 @@
-"""Self-hosted Android APK release storage, validation, and version resolution."""
+"""Self-hosted Android APK release + instant OTA Web bundle storage, validation, and cloud build integration."""
 from __future__ import annotations
 
 import hashlib
@@ -6,12 +6,14 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
+import httpx
 from fastapi import HTTPException, UploadFile
 
 try:
@@ -25,29 +27,58 @@ logger = logging.getLogger("dreamina_backend")
 
 ANDROID_RELEASE_META_KEY = "android_app_release_state"
 SAFE_APK_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\.apk$")
+SAFE_OTA_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\.zip$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 MAX_RELEASE_NOTES_LENGTH = 4000
 MAX_HISTORY_ITEMS = 12
+MAX_OTA_HISTORY_ITEMS = 15
 KEEP_HOSTED_APK_FILES = 3
+KEEP_OTA_BUNDLE_FILES = 5
+OTA_MIN_NATIVE_DEFAULT = 2
+OTA_SKIPPED_VIDEO_RE = re.compile(r"^assets/auth-wallpaper-[A-Za-z0-9_-]+\.mp4$", re.IGNORECASE)
 
 
 def _releases_dir() -> Path:
     return Path(app_config.APP_RELEASES_DIR).expanduser()
 
 
+def _ota_dir() -> Path:
+    return Path(app_config.APP_OTA_DIR).expanduser()
+
+
+def _web_dist_dir() -> Path:
+    return Path(app_config.WEB_DIST_DIR).expanduser()
+
+
 def _max_apk_bytes() -> int:
     return int(getattr(app_config, "MAX_APK_UPLOAD_BYTES", 150 * 1024 * 1024))
+
+
+def _max_ota_bytes() -> int:
+    return int(getattr(app_config, "MAX_OTA_BUNDLE_BYTES", 50 * 1024 * 1024))
 
 
 def _load_state() -> Dict[str, Any]:
     stored = get_state_store().get_metadata(ANDROID_RELEASE_META_KEY)
     if not isinstance(stored, dict):
-        return {"current": None, "history": []}
+        return {
+            "current": None,
+            "history": [],
+            "otaCurrent": None,
+            "otaHistory": [],
+            "otaResetEpoch": 0,
+        }
     current = stored.get("current") if isinstance(stored.get("current"), dict) else None
     history = stored.get("history") if isinstance(stored.get("history"), list) else []
+    ota_current = stored.get("otaCurrent") if isinstance(stored.get("otaCurrent"), dict) else None
+    ota_history = stored.get("otaHistory") if isinstance(stored.get("otaHistory"), list) else []
     return {
         "current": current,
         "history": [item for item in history if isinstance(item, dict)][:MAX_HISTORY_ITEMS],
+        "otaCurrent": ota_current,
+        "otaHistory": [item for item in ota_history if isinstance(item, dict)][:MAX_OTA_HISTORY_ITEMS],
+        "otaResetEpoch": int(stored.get("otaResetEpoch") or 0),
     }
 
 
@@ -55,6 +86,9 @@ def _save_state(state: Dict[str, Any]) -> Dict[str, Any]:
     payload = {
         "current": state.get("current"),
         "history": list(state.get("history") or [])[:MAX_HISTORY_ITEMS],
+        "otaCurrent": state.get("otaCurrent"),
+        "otaHistory": list(state.get("otaHistory") or [])[:MAX_OTA_HISTORY_ITEMS],
+        "otaResetEpoch": int(state.get("otaResetEpoch") or 0),
     }
     get_state_store().set_metadata(ANDROID_RELEASE_META_KEY, payload)
     return payload
@@ -164,6 +198,30 @@ def _prune_old_apk_files(state: Dict[str, Any]) -> None:
                 logger.warning("Could not prune superseded APK file %s", child)
 
 
+def _prune_old_ota_files(state: Dict[str, Any]) -> None:
+    ota_dir = _ota_dir()
+    if not ota_dir.is_dir():
+        return
+    keep_names: List[str] = []
+    current = state.get("otaCurrent")
+    if isinstance(current, dict) and current.get("fileName"):
+        keep_names.append(str(current["fileName"]))
+    for entry in state.get("otaHistory") or []:
+        if len(keep_names) >= KEEP_OTA_BUNDLE_FILES:
+            break
+        if isinstance(entry, dict) and entry.get("fileName"):
+            fname = str(entry["fileName"])
+            if fname not in keep_names:
+                keep_names.append(fname)
+    keep_set = set(keep_names)
+    for child in ota_dir.iterdir():
+        if child.is_file() and child.suffix.lower() == ".zip" and child.name not in keep_set:
+            try:
+                child.unlink()
+            except OSError:
+                logger.warning("Could not prune superseded OTA bundle %s", child)
+
+
 def resolve_apk_file_path(filename: str) -> Path:
     cleaned = str(filename or "").strip()
     if not SAFE_APK_FILENAME_RE.match(cleaned):
@@ -176,6 +234,21 @@ def resolve_apk_file_path(filename: str) -> Path:
         raise HTTPException(status_code=404, detail="安装包不存在。") from exc
     if not target.is_file():
         raise HTTPException(status_code=404, detail="安装包不存在。")
+    return target
+
+
+def resolve_ota_file_path(filename: str) -> Path:
+    cleaned = str(filename or "").strip()
+    if not SAFE_OTA_FILENAME_RE.match(cleaned):
+        raise HTTPException(status_code=404, detail="热更新包不存在。")
+    root = _ota_dir().resolve()
+    target = (root / cleaned).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="热更新包不存在。") from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="热更新包不存在。")
     return target
 
 
@@ -196,43 +269,169 @@ def _hosted_file_available(record: Optional[Dict[str, Any]]) -> bool:
     return candidate.is_file()
 
 
-def get_public_android_update(current_version_code: Optional[int] = None) -> Dict[str, Any]:
+def _ota_file_available(record: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(record, dict):
+        return False
+    file_name = str(record.get("fileName") or "").strip()
+    if not file_name or not SAFE_OTA_FILENAME_RE.match(file_name):
+        return False
+    root = _ota_dir().resolve()
+    candidate = (root / file_name).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return False
+    return candidate.is_file()
+
+
+def _collect_web_dist_files(dist_root: Path, exclude_large_video: bool = True) -> Tuple[List[Tuple[str, Path]], int, int, float, str]:
+    root = dist_root.resolve()
+    index_file = root / "index.html"
+    if not root.is_dir() or not index_file.is_file():
+        return [], 0, 0, 0.0, ""
+
+    files: List[Tuple[str, Path]] = []
+    total_bytes = 0
+    excluded_bytes = 0
+    latest_mtime = 0.0
+
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        parts = rel.split("/")
+        if any(part.startswith(".") for part in parts):
+            continue
+        if rel.endswith(".map"):
+            continue
+        stat = path.stat()
+        if exclude_large_video and OTA_SKIPPED_VIDEO_RE.match(rel):
+            excluded_bytes += stat.st_size
+            continue
+        files.append((rel, path))
+        total_bytes += stat.st_size
+        if stat.st_mtime > latest_mtime:
+            latest_mtime = stat.st_mtime
+
+    hasher = hashlib.sha256()
+    for rel, path in files:
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\0")
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(256 * 1024)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+        hasher.update(b"\n")
+
+    return files, total_bytes, excluded_bytes, latest_mtime, hasher.hexdigest()
+
+
+def inspect_web_dist(ota_current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    dist_dir = _web_dist_dir()
+    files, total_bytes, excluded_bytes, latest_mtime, content_hash = _collect_web_dist_files(dist_dir)
+    available = len(files) > 0
+    current_hash = str((ota_current or {}).get("contentHash") or "")
+    has_unpublished = bool(available and (not ota_current or not _ota_file_available(ota_current) or content_hash != current_hash))
+    return {
+        "available": available,
+        "path": str(dist_dir),
+        "fileCount": len(files),
+        "totalBytes": total_bytes,
+        "excludedVideoBytes": excluded_bytes,
+        "modifiedAt": latest_mtime,
+        "contentHash": content_hash[:16] if content_hash else "",
+        "hasUnpublishedChanges": has_unpublished,
+    }
+
+
+def get_github_cloud_build_config() -> Dict[str, Any]:
+    repo = str(getattr(app_config, "GITHUB_RELEASE_REPO", "") or "").strip()
+    token = str(getattr(app_config, "GITHUB_RELEASE_TOKEN", "") or "").strip()
+    workflow = str(getattr(app_config, "GITHUB_RELEASE_WORKFLOW", "android-release.yml") or "android-release.yml").strip()
+    upload_token = str(getattr(app_config, "APP_RELEASE_UPLOAD_TOKEN", "") or "").strip()
+    repo_valid = bool(GITHUB_REPO_RE.match(repo))
+    return {
+        "configured": bool(repo_valid and token),
+        "repo": repo if repo_valid else "",
+        "workflow": workflow,
+        "hasUploadToken": len(upload_token) >= 16,
+    }
+
+
+def get_public_android_update(
+    current_version_code: Optional[int] = None,
+    current_web_version: Optional[int] = None,
+) -> Dict[str, Any]:
     state = _load_state()
     current = state.get("current")
-    if not _hosted_file_available(current):
-        return {
-            "available": False,
-            "latest": None,
-            "hasUpdate": False,
-            "mustUpdate": False,
-        }
-    latest = {
-        "versionCode": int(current["versionCode"]),
-        "versionName": str(current["versionName"]),
-        "minSupportedVersionCode": int(current.get("minSupportedVersionCode") or 0),
-        "forceUpdate": bool(current.get("forceUpdate")),
-        "releaseNotes": str(current.get("releaseNotes") or ""),
-        "downloadUrl": str(current["downloadUrl"]),
-        "fileName": str(current.get("fileName") or f"DreaminaStudio-v{current['versionName']}.apk"),
-        "fileSize": int(current.get("fileSize") or 0),
-        "sha256": str(current.get("sha256") or ""),
-        "sourceType": str(current.get("sourceType") or "hosted"),
-        "publishedAt": float(current.get("publishedAt") or 0),
-    }
+    apk_available = _hosted_file_available(current)
+    latest = None
     has_update = False
     must_update = False
-    if current_version_code is not None and current_version_code > 0:
-        has_update = latest["versionCode"] > current_version_code
-        if has_update:
-            must_update = bool(
-                latest["forceUpdate"]
-                or (latest["minSupportedVersionCode"] > 0 and current_version_code < latest["minSupportedVersionCode"])
-            )
+
+    if apk_available:
+        latest = {
+            "versionCode": int(current["versionCode"]),
+            "versionName": str(current["versionName"]),
+            "minSupportedVersionCode": int(current.get("minSupportedVersionCode") or 0),
+            "forceUpdate": bool(current.get("forceUpdate")),
+            "releaseNotes": str(current.get("releaseNotes") or ""),
+            "downloadUrl": str(current["downloadUrl"]),
+            "fileName": str(current.get("fileName") or f"DreaminaStudio-v{current['versionName']}.apk"),
+            "fileSize": int(current.get("fileSize") or 0),
+            "sha256": str(current.get("sha256") or ""),
+            "sourceType": str(current.get("sourceType") or "hosted"),
+            "publishedAt": float(current.get("publishedAt") or 0),
+        }
+        if current_version_code is not None and current_version_code > 0:
+            has_update = latest["versionCode"] > current_version_code
+            if has_update:
+                must_update = bool(
+                    latest["forceUpdate"]
+                    or (latest["minSupportedVersionCode"] > 0 and current_version_code < latest["minSupportedVersionCode"])
+                )
+
+    ota_current = state.get("otaCurrent")
+    ota_available = _ota_file_available(ota_current)
+    ota_latest = None
+    ota_has_update = False
+    ota_must_reload = False
+
+    if ota_available:
+        min_native = int(ota_current.get("minNativeVersionCode") or OTA_MIN_NATIVE_DEFAULT)
+        bundle_ver = int(ota_current["bundleVersion"])
+        ota_latest = {
+            "bundleVersion": bundle_ver,
+            "label": str(ota_current.get("label") or f"热更 #{bundle_ver}"),
+            "minNativeVersionCode": min_native,
+            "forceReload": bool(ota_current.get("forceReload")),
+            "releaseNotes": str(ota_current.get("releaseNotes") or ""),
+            "downloadUrl": str(ota_current["downloadUrl"]),
+            "fileName": str(ota_current["fileName"]),
+            "fileSize": int(ota_current.get("fileSize") or 0),
+            "fileCount": int(ota_current.get("fileCount") or 0),
+            "sha256": str(ota_current.get("sha256") or ""),
+            "publishedAt": float(ota_current.get("publishedAt") or 0),
+        }
+        client_native = int(current_version_code or 0)
+        client_web = max(0, int(current_web_version or 0))
+        if not must_update and client_native >= min_native and bundle_ver > client_web:
+            ota_has_update = True
+            ota_must_reload = bool(ota_latest["forceReload"])
+
     return {
-        "available": True,
+        "available": apk_available,
         "latest": latest,
         "hasUpdate": has_update,
         "mustUpdate": must_update,
+        "ota": {
+            "available": ota_available,
+            "hasUpdate": ota_has_update,
+            "mustReload": ota_must_reload,
+            "latest": ota_latest,
+        },
     }
 
 
@@ -241,10 +440,20 @@ def get_admin_android_release_state() -> Dict[str, Any]:
     current = state.get("current")
     if current and not _hosted_file_available(current):
         current = {**current, "fileMissing": True}
+    ota_current = state.get("otaCurrent")
+    if ota_current and not _ota_file_available(ota_current):
+        ota_current = {**ota_current, "fileMissing": True}
+    ota_history = []
+    for item in state.get("otaHistory") or []:
+        ota_history.append({**item, "canRollback": _ota_file_available(item)})
     return {
         "current": current,
         "history": state.get("history") or [],
         "maxUploadBytes": _max_apk_bytes(),
+        "otaCurrent": ota_current,
+        "otaHistory": ota_history,
+        "webDist": inspect_web_dist(state.get("otaCurrent")),
+        "cloudBuild": get_github_cloud_build_config(),
     }
 
 
@@ -340,7 +549,6 @@ async def publish_android_release(
             "publishedBy": publisher_email,
         }
     elif existing and _hosted_file_available(existing):
-        # Allow editing release notes / forceUpdate / version metadata without re-uploading APK.
         record = {
             **existing,
             **base,
@@ -358,20 +566,256 @@ async def publish_android_release(
         )
     ]
     history.insert(0, record)
-    saved = _save_state({"current": record, "history": history[:MAX_HISTORY_ITEMS]})
+    saved = _save_state({**state, "current": record, "history": history[:MAX_HISTORY_ITEMS]})
     _prune_old_apk_files(saved)
-    return {
-        "current": saved["current"],
-        "history": saved["history"],
-        "maxUploadBytes": _max_apk_bytes(),
-    }
+    return get_admin_android_release_state()
 
 
 def withdraw_android_release() -> Dict[str, Any]:
     state = _load_state()
-    saved = _save_state({"current": None, "history": state.get("history") or []})
+    _save_state({**state, "current": None})
+    return get_admin_android_release_state()
+
+
+def _next_ota_version(state: Dict[str, Any]) -> int:
+    highest = 0
+    current = state.get("otaCurrent")
+    if isinstance(current, dict):
+        highest = max(highest, int(current.get("bundleVersion") or 0))
+    for item in state.get("otaHistory") or []:
+        if isinstance(item, dict):
+            highest = max(highest, int(item.get("bundleVersion") or 0))
+    return highest + 1
+
+
+def publish_ota_from_web_dist(
+    *,
+    release_notes: str = "",
+    force_reload: bool = False,
+    min_native_version_code: int = OTA_MIN_NATIVE_DEFAULT,
+    label: str = "",
+    publisher_email: str = "",
+) -> Dict[str, Any]:
+    notes = str(release_notes or "").replace("\r\n", "\n").strip()
+    if len(notes) > MAX_RELEASE_NOTES_LENGTH:
+        raise HTTPException(status_code=400, detail=f"更新说明不能超过 {MAX_RELEASE_NOTES_LENGTH} 个字符。")
+
+    try:
+        min_native = int(min_native_version_code)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="最低原生版本号必须是正整数。") from exc
+    if min_native < 1:
+        min_native = OTA_MIN_NATIVE_DEFAULT
+
+    dist_dir = _web_dist_dir()
+    files, _raw_bytes, _excluded_bytes, _mtime, content_hash = _collect_web_dist_files(dist_dir)
+    if not files:
+        raise HTTPException(
+            status_code=400,
+            detail=f"未在服务器网站目录（{dist_dir}）找到可打包的前端构建产物（缺少 index.html）。请先部署前端静态资源。",
+        )
+
+    state = _load_state()
+    next_version = _next_ota_version(state)
+    clean_label = str(label or "").strip()[:48] or f"热更 #{next_version}"
+
+    ota_dir = _ota_dir()
+    ota_dir.mkdir(parents=True, exist_ok=True)
+    temp_path = ota_dir / f".ota-{secrets.token_hex(8)}.tmp"
+    max_bytes = _max_ota_bytes()
+
+    try:
+        with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            for rel, src_path in files:
+                archive.write(src_path, arcname=rel)
+        zip_size = temp_path.stat().st_size
+        if zip_size == 0:
+            raise HTTPException(status_code=500, detail="生成的热更新包为空。")
+        if zip_size > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"热更新包体积（{zip_size // (1024 * 1024)} MB）超过 {max_bytes // (1024 * 1024)} MB 上限。",
+            )
+        hasher = hashlib.sha256()
+        with temp_path.open("rb") as fh:
+            while True:
+                chunk = fh.read(1024 * 1024)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+        digest = hasher.hexdigest()
+        final_name = f"dreamina-ota-v{next_version}-{digest[:8]}.zip"
+        final_path = ota_dir / final_name
+        os.replace(temp_path, final_path)
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+    record = {
+        "bundleVersion": next_version,
+        "label": clean_label,
+        "minNativeVersionCode": min_native,
+        "forceReload": bool(force_reload),
+        "releaseNotes": notes,
+        "fileName": final_name,
+        "downloadUrl": f"/api/app/android/ota/{final_name}",
+        "fileSize": zip_size,
+        "fileCount": len(files),
+        "sha256": digest,
+        "contentHash": content_hash,
+        "publishedAt": time.time(),
+        "publishedBy": publisher_email,
+    }
+    ota_history = [record, *(state.get("otaHistory") or [])][:MAX_OTA_HISTORY_ITEMS]
+    saved = _save_state({**state, "otaCurrent": record, "otaHistory": ota_history})
+    _prune_old_ota_files(saved)
+    return get_admin_android_release_state()
+
+
+def rollback_ota_release(*, target_bundle_version: int, publisher_email: str = "") -> Dict[str, Any]:
+    state = _load_state()
+    target = None
+    for item in state.get("otaHistory") or []:
+        if int(item.get("bundleVersion") or 0) == int(target_bundle_version):
+            target = item
+            break
+    if not target or not _ota_file_available(target):
+        raise HTTPException(status_code=404, detail="指定的历史热更新包不存在或已被清理，无法回滚。")
+
+    src_path = resolve_ota_file_path(str(target["fileName"]))
+    next_version = _next_ota_version(state)
+    digest = str(target.get("sha256") or "")
+    final_name = f"dreamina-ota-v{next_version}-{(digest[:8] or secrets.token_hex(4))}.zip"
+    final_path = _ota_dir() / final_name
+    shutil.copy2(src_path, final_path)
+
+    record = {
+        **target,
+        "bundleVersion": next_version,
+        "label": f"回滚至 #{target['bundleVersion']} ({target.get('label') or ''})".strip()[:48],
+        "fileName": final_name,
+        "downloadUrl": f"/api/app/android/ota/{final_name}",
+        "forceReload": True,
+        "releaseNotes": f"已回滚到历史热更新 #{target['bundleVersion']}",
+        "publishedAt": time.time(),
+        "publishedBy": publisher_email,
+    }
+    ota_history = [record, *(state.get("otaHistory") or [])][:MAX_OTA_HISTORY_ITEMS]
+    saved = _save_state({**state, "otaCurrent": record, "otaHistory": ota_history})
+    _prune_old_ota_files(saved)
+    return get_admin_android_release_state()
+
+
+def withdraw_ota_release() -> Dict[str, Any]:
+    state = _load_state()
+    _save_state({
+        **state,
+        "otaCurrent": None,
+        "otaResetEpoch": int(state.get("otaResetEpoch") or 0) + 1,
+    })
+    return get_admin_android_release_state()
+
+
+async def trigger_github_android_build(
+    *,
+    version_name: str,
+    version_code: Optional[int] = None,
+    min_supported_version_code: int = 0,
+    force_update: bool = False,
+    release_notes: str = "",
+    ref: str = "main",
+) -> Dict[str, Any]:
+    cfg = get_github_cloud_build_config()
+    if not cfg["configured"]:
+        raise HTTPException(
+            status_code=400,
+            detail="尚未在后端 .env 配置 DREAMINA_GITHUB_TOKEN，无法触发 GitHub 云端构建。",
+        )
+
+    cleaned_name = str(version_name or "").strip()
+    if not cleaned_name or len(cleaned_name) > 40:
+        raise HTTPException(status_code=400, detail="请填写有效的版本名称（例如 1.2.0）。")
+
+    state = _load_state()
+    inferred_code = int((state.get("current") or {}).get("versionCode") or 1) + 1
+    code = int(version_code) if version_code and int(version_code) > 0 else inferred_code
+    min_code = max(0, int(min_supported_version_code or 0))
+    if min_code > code:
+        raise HTTPException(status_code=400, detail="最低兼容版本号不能大于本次构建版本号。")
+
+    url = f"https://api.github.com/repos/{cfg['repo']}/actions/workflows/{cfg['workflow']}/dispatches"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {app_config.GITHUB_RELEASE_TOKEN}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    payload = {
+        "ref": str(ref or "main").strip() or "main",
+        "inputs": {
+            "version_code": str(code),
+            "version_name": cleaned_name,
+            "min_supported_version_code": str(min_code),
+            "force_update": "true" if force_update else "false",
+            "release_notes": str(release_notes or "").strip()[:1000],
+            "publish_to_server": "true",
+        },
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"连接 GitHub Actions 失败：{exc}") from exc
+
+    if resp.status_code not in {200, 201, 204}:
+        detail = resp.text[:240] if resp.text else f"HTTP {resp.status_code}"
+        raise HTTPException(status_code=502, detail=f"触发 GitHub Actions 失败（HTTP {resp.status_code}）：{detail}")
+
     return {
-        "current": saved["current"],
-        "history": saved["history"],
-        "maxUploadBytes": _max_apk_bytes(),
+        "dispatched": True,
+        "repo": cfg["repo"],
+        "workflow": cfg["workflow"],
+        "versionCode": code,
+        "versionName": cleaned_name,
+        "actionsUrl": f"https://github.com/{cfg['repo']}/actions/workflows/{cfg['workflow']}",
+    }
+
+
+async def list_github_android_builds(limit: int = 6) -> Dict[str, Any]:
+    cfg = get_github_cloud_build_config()
+    if not cfg["configured"]:
+        return {"configured": False, "runs": [], "actionsUrl": ""}
+
+    url = f"https://api.github.com/repos/{cfg['repo']}/actions/workflows/{cfg['workflow']}/runs"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {app_config.GITHUB_RELEASE_TOKEN}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(url, headers=headers, params={"per_page": max(1, min(10, int(limit)))})
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"查询 GitHub 构建状态失败：{exc}") from exc
+
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"查询 GitHub 构建状态失败（HTTP {resp.status_code}）")
+
+    data = resp.json()
+    runs = []
+    for item in (data.get("workflow_runs") or [])[:limit]:
+        runs.append({
+            "id": item.get("id"),
+            "runNumber": item.get("run_number"),
+            "status": item.get("status") or "",
+            "conclusion": item.get("conclusion") or "",
+            "displayTitle": item.get("display_title") or item.get("name") or "",
+            "htmlUrl": item.get("html_url") or "",
+            "createdAt": item.get("created_at") or "",
+            "updatedAt": item.get("updated_at") or "",
+            "headSha": str(item.get("head_sha") or "")[:7],
+        })
+    return {
+        "configured": True,
+        "runs": runs,
+        "actionsUrl": f"https://github.com/{cfg['repo']}/actions/workflows/{cfg['workflow']}",
     }

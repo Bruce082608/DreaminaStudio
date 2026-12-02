@@ -261,6 +261,59 @@ export function onAppUpdateProgress(listener) {
   };
 }
 
+export async function downloadOtaUpdate({ url, bundleVersion, label = '', sha256 = '' }) {
+  if (!isNativeAndroid()) {
+    throw new Error('仅在 Android 客户端中支持应用内热更新。');
+  }
+  return DreaminaNative.downloadOtaUpdate({ url, bundleVersion, label, sha256 });
+}
+
+export async function applyOtaUpdate(hash = '') {
+  if (!isNativeAndroid()) {
+    return { applied: false };
+  }
+  return DreaminaNative.applyOtaUpdate({ hash });
+}
+
+export async function confirmNativeOtaBundle() {
+  if (!isNativeAndroid()) {
+    return { confirmed: false, webVersion: 0 };
+  }
+  try {
+    return await DreaminaNative.confirmOtaBundle();
+  } catch {
+    return { confirmed: false, webVersion: 0 };
+  }
+}
+
+export async function resetNativeOtaBundle() {
+  if (!isNativeAndroid()) {
+    return { reset: false };
+  }
+  return DreaminaNative.resetOtaBundle();
+}
+
+export function onOtaUpdateProgress(listener) {
+  if (!isNativeAndroid() || typeof listener !== 'function') {
+    return () => {};
+  }
+  let removed = false;
+  let handle = null;
+  Promise.resolve(DreaminaNative.addListener('otaUpdateProgress', listener))
+    .then((nextHandle) => {
+      if (removed) {
+        nextHandle?.remove?.();
+      } else {
+        handle = nextHandle;
+      }
+    })
+    .catch(() => {});
+  return () => {
+    removed = true;
+    handle?.remove?.();
+  };
+}
+
 export function onNativeAppResume(listener) {
   if (!isNativeAndroid() || typeof listener !== 'function') {
     return () => {};

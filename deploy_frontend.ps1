@@ -14,6 +14,10 @@ param(
     [string]$RemoteNginxConfFile = "dreamina_studio.conf",
     [string]$SshKey = "",
     [string]$SiteUrl = "https://dreaminastudio.xyz",
+    [string]$ReleaseToken = $env:DREAMINA_RELEASE_UPLOAD_TOKEN,
+    [string]$OtaNotes = "",
+    [switch]$PublishOta,
+    [switch]$ForceOtaReload,
     [switch]$SkipNginxConfig,
     [switch]$KeepArchive
 )
@@ -136,6 +140,22 @@ rm -f '$remoteArchive'
         Write-Host "API OK: $apiUrl ($($apiResponse.status))" -ForegroundColor Green
     } catch {
         Write-Host "API check skipped/failed: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+
+    if ($PublishOta) {
+        if (-not $ReleaseToken -or -not $ReleaseToken.Trim()) {
+            throw "PublishOta requires -ReleaseToken or `$env:DREAMINA_RELEASE_UPLOAD_TOKEN."
+        }
+        Write-Step "Publishing Android OTA hot-update from live web dist"
+        $otaUrl = "$($SiteUrl.TrimEnd('/'))/api/admin/app-releases/android/ota/publish-live"
+        $otaBody = @{
+            releaseNotes = $OtaNotes
+            forceReload = [bool]$ForceOtaReload
+            minNativeVersionCode = 2
+        } | ConvertTo-Json -Compress
+        $otaRes = Invoke-RestMethod -Uri $otaUrl -Method Post -Headers @{ "X-Release-Token" = $ReleaseToken.Trim() } -ContentType "application/json; charset=utf-8" -Body $otaBody -TimeoutSec 60
+        $otaVer = $otaRes.otaCurrent.bundleVersion
+        Write-Host "Android OTA published: #$otaVer ($($otaRes.otaCurrent.fileSize) bytes)" -ForegroundColor Green
     }
 
     Write-Host ""

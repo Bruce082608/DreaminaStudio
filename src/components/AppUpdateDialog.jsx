@@ -20,11 +20,14 @@ import {
   markUpdateSkipped,
   resolveBrowserDownloadUrl,
   subscribeOpenUpdateDialog,
+  subscribeTriggerOtaUpdate,
 } from '../utils/appUpdater';
 import {
+  applyOtaUpdate,
   cancelUpdateDownload,
   checkInstallPermission,
   downloadAndInstallUpdate,
+  downloadOtaUpdate,
   installPendingUpdate,
   isNativeAndroid,
   onAppUpdateProgress,
@@ -38,9 +41,105 @@ import {
 import '../styles/app-update.css';
 
 const AUTO_CHECK_DELAY_MS = 1400;
+const RESUME_CHECK_COOLDOWN_MS = 3 * 60 * 1000;
 
 export default function AppUpdateDialog() {
   const [activeUpdate, setActiveUpdate] = useState(null);
+  const [otaBanner, setOtaBanner] = useState(null);
+  const lastCheckAtRef = useRef(0);
+  const stagingVersionRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const stageOtaSilently = useCallback(async (otaInfo, { showDownloading = false } = {}) => {
+    const latest = otaInfo?.latest;
+    const bundleVersion = Number(latest?.bundleVersion) || 0;
+    if (!latest?.downloadUrl || bundleVersion <= 0) return;
+    if (stagingVersionRef.current === bundleVersion) return;
+    stagingVersionRef.current = bundleVersion;
+
+    const label = String(latest.label || `热更 #${bundleVersion}`);
+    const releaseNotes = String(latest.releaseNotes || '').split('\n')[0]?.trim() || '';
+    const mustReload = Boolean(otaInfo.mustReload || latest.forceReload);
+
+    if (showDownloading && mountedRef.current) {
+      setOtaBanner({
+        status: 'downloading',
+        bundleVersion,
+        label,
+        releaseNotes,
+        mustReload,
+      });
+    }
+
+    try {
+      const staged = await downloadOtaUpdate({
+        url: latest.downloadUrl,
+        bundleVersion,
+        label,
+        sha256: latest.sha256 || '',
+      });
+      if (!mountedRef.current) return;
+      if (staged?.status === 'ready') {
+        if (mustReload) {
+          setOtaBanner({
+            status: 'applying',
+            bundleVersion,
+            label,
+            releaseNotes,
+            mustReload: true,
+          });
+          window.setTimeout(() => {
+            void applyOtaUpdate(window.location.hash || '');
+          }, 1100);
+        } else {
+          setOtaBanner({
+            status: 'ready',
+            bundleVersion,
+            label,
+            releaseNotes,
+            mustReload: false,
+          });
+        }
+      }
+    } catch {
+      stagingVersionRef.current = 0;
+      if (showDownloading && mountedRef.current) {
+        setOtaBanner(null);
+        await showNativeToast('热更新下载失败，请稍后重试');
+      }
+    }
+  }, []);
+
+  const runSilentCheck = useCallback((signal) => {
+    lastCheckAtRef.current = Date.now();
+    checkForAndroidUpdate({ force: false, signal })
+      .then((result) => {
+        if (!mountedRef.current || !result) return;
+        if (result.shouldPrompt && result.latest) {
+          setActiveUpdate(result);
+        } else if (result.ota?.hasUpdate && result.ota?.latest) {
+          void stageOtaSilently(result.ota, { showDownloading: false });
+        } else if (result.pendingWebVersion > 0) {
+          setOtaBanner((prev) => prev || {
+            status: 'ready',
+            bundleVersion: result.pendingWebVersion,
+            label: result.pendingWebVersionLabel || `热更 #${result.pendingWebVersion}`,
+            releaseNotes: '',
+            mustReload: false,
+          });
+        }
+      })
+      .catch(() => {
+        // Silent background checks should never disrupt normal use.
+      });
+  }, [stageOtaSilently]);
 
   useEffect(() => {
     if (!isNativeAndroid()) return undefined;
@@ -51,34 +150,96 @@ export default function AppUpdateDialog() {
       }
     });
 
+    const unsubscribeOta = subscribeTriggerOtaUpdate((otaInfo) => {
+      stagingVersionRef.current = 0;
+      void stageOtaSilently(otaInfo, { showDownloading: true });
+    });
+
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      checkForAndroidUpdate({ force: false, signal: controller.signal })
-        .then((result) => {
-          if (result?.shouldPrompt) {
-            setActiveUpdate(result);
-          }
-        })
-        .catch(() => {
-          // Silent background startup check should never disrupt normal launch.
-        });
+      runSilentCheck(controller.signal);
     }, AUTO_CHECK_DELAY_MS);
+
+    const unsubscribeResume = onNativeAppResume(() => {
+      if (Date.now() - lastCheckAtRef.current < RESUME_CHECK_COOLDOWN_MS) return;
+      runSilentCheck(undefined);
+    });
 
     return () => {
       unsubscribeOpen();
+      unsubscribeOta();
+      unsubscribeResume();
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, []);
+  }, [runSilentCheck, stageOtaSilently]);
 
-  if (!activeUpdate?.latest) return null;
+  const handleApplyOtaNow = useCallback(async () => {
+    if (!otaBanner || otaBanner.status === 'applying') return;
+    setOtaBanner((prev) => (prev ? { ...prev, status: 'applying' } : prev));
+    void triggerNativeHaptic('light');
+    try {
+      await applyOtaUpdate(window.location.hash || '');
+    } catch {
+      if (mountedRef.current) {
+        setOtaBanner((prev) => (prev ? { ...prev, status: 'ready' } : prev));
+        await showNativeToast('刷新失败，重启 App 后将自动生效');
+      }
+    }
+  }, [otaBanner]);
 
   return (
-    <AppUpdateSheet
-      key={`${activeUpdate.latest.versionCode}-${activeUpdate.checkedAt || 0}`}
-      update={activeUpdate}
-      onClose={() => setActiveUpdate(null)}
-    />
+    <>
+      {activeUpdate?.latest ? (
+        <AppUpdateSheet
+          key={`${activeUpdate.latest.versionCode}-${activeUpdate.checkedAt || 0}`}
+          update={activeUpdate}
+          onClose={() => setActiveUpdate(null)}
+        />
+      ) : null}
+      {otaBanner && !activeUpdate?.latest ? createPortal(
+        <aside
+          className={`app-ota-banner${otaBanner.mustReload ? ' is-force' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="app-ota-banner-icon" aria-hidden="true">
+            {otaBanner.status === 'ready' ? <Sparkles size={16} /> : <Loader2 size={16} className="spin" />}
+          </span>
+          <div className="app-ota-banner-copy">
+            <strong>
+              {otaBanner.status === 'downloading'
+                ? `正在准备更新（${otaBanner.label}）…`
+                : otaBanner.status === 'applying'
+                  ? `正在刷新应用（${otaBanner.label}）…`
+                  : `新版本 ${otaBanner.label} 已就绪`}
+            </strong>
+            {otaBanner.releaseNotes ? <small>{otaBanner.releaseNotes}</small> : null}
+          </div>
+          {otaBanner.status === 'ready' ? (
+            <button
+              type="button"
+              className="app-ota-banner-action"
+              onClick={() => void handleApplyOtaNow()}
+            >
+              <RefreshCw size={13} />
+              立即刷新
+            </button>
+          ) : null}
+          {!otaBanner.mustReload && otaBanner.status !== 'applying' ? (
+            <button
+              type="button"
+              className="app-ota-banner-close"
+              aria-label="稍后刷新"
+              onClick={() => setOtaBanner(null)}
+            >
+              <X size={16} />
+            </button>
+          ) : null}
+        </aside>,
+        document.body,
+      ) : null}
+    </>
   );
 }
 

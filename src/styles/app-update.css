@@ -362,3 +362,99 @@
     border-radius: var(--studio-radius-card);
   }
 }
+
+/* Floating non-intrusive OTA hot-update ready toast banner */
+.app-ota-banner {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--mobile-tabbar-height, 4.2rem) + var(--app-safe-bottom) + 0.75rem);
+  z-index: calc(var(--studio-z-dialog, 1300) + 30);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: min(calc(100vw - 1.5rem), 28rem);
+  padding: 0.6rem 0.65rem 0.6rem 0.85rem;
+  border: 1px solid color-mix(in srgb, var(--studio-brand) 38%, var(--studio-line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--studio-surface) 95%, var(--studio-brand-soft));
+  color: var(--studio-ink);
+  box-shadow: var(--studio-shadow-pop);
+  backdrop-filter: blur(12px);
+  animation: studio-sheet-up var(--studio-base) var(--studio-ease-out) backwards;
+}
+
+.app-ota-banner.is-force {
+  border-color: var(--studio-brand);
+}
+
+.app-ota-banner-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 999px;
+  background: var(--studio-brand-soft);
+  color: var(--studio-brand-ink);
+}
+
+.app-ota-banner-copy {
+  display: grid;
+  gap: 0.08rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.app-ota-banner-copy strong {
+  overflow: hidden;
+  color: var(--studio-ink);
+  font-size: var(--studio-text-xs);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-ota-banner-copy small {
+  overflow: hidden;
+  color: var(--studio-muted);
+  font-size: 0.7rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-ota-banner-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  flex: none;
+  min-height: 2.25rem;
+  padding: 0 0.85rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--studio-accent);
+  color: var(--studio-on-ink);
+  font-size: var(--studio-text-xs);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.app-ota-banner-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--studio-muted);
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .app-ota-banner-action,
+  .app-ota-banner-close {
+    min-height: 2.5rem;
+  }
+}

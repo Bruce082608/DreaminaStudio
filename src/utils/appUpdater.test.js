@@ -133,3 +133,61 @@ test('triggers mustUpdate when currentVersionCode is below minSupportedVersionCo
   assert.equal(res.mustUpdate, true);
   assert.equal(res.shouldPrompt, true);
 });
+
+test('evaluates OTA web bundle updates respecting minNativeVersionCode and mustUpdate precedence', () => {
+  const storage = createMemoryStorage();
+  const otaPayload = {
+    available: false,
+    latest: null,
+    ota: {
+      available: true,
+      latest: {
+        bundleVersion: 4,
+        label: '2026.12.01 #4',
+        minNativeVersionCode: 2,
+        forceReload: false,
+        downloadUrl: '/api/app/android/ota/dreamina-ota-v4.zip',
+        sha256: 'a'.repeat(64),
+      },
+    },
+  };
+
+  // Build 1 below minNativeVersionCode -> no OTA
+  const oldNative = evaluateUpdateResponse(otaPayload, {
+    currentVersionCode: 1,
+    currentWebVersion: 0,
+    storage,
+  });
+  assert.equal(oldNative.ota.hasUpdate, false);
+
+  // Build 2 on webVersion 2 -> gets OTA #4
+  const eligible = evaluateUpdateResponse(otaPayload, {
+    currentVersionCode: 2,
+    currentWebVersion: 2,
+    storage,
+  });
+  assert.equal(eligible.ota.hasUpdate, true);
+  assert.equal(eligible.ota.mustReload, false);
+
+  // Already on webVersion 4 -> up to date
+  const current = evaluateUpdateResponse(otaPayload, {
+    currentVersionCode: 2,
+    currentWebVersion: 4,
+    storage,
+  });
+  assert.equal(current.ota.hasUpdate, false);
+
+  // Forced APK update suppresses OTA so user upgrades APK first
+  const forcedApk = evaluateUpdateResponse(
+    {
+      ...otaPayload,
+      available: true,
+      hasUpdate: true,
+      mustUpdate: true,
+      latest: { versionCode: 3, versionName: '2.0.0', forceUpdate: true },
+    },
+    { currentVersionCode: 2, currentWebVersion: 0, storage },
+  );
+  assert.equal(forcedApk.mustUpdate, true);
+  assert.equal(forcedApk.ota.hasUpdate, false);
+});

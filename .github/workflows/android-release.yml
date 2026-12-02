@@ -1,0 +1,177 @@
+name: Build & Publish Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Version name (e.g. 1.2.0)"
+        required: true
+        type: string
+      version_code:
+        description: "Integer versionCode (leave empty to auto-increment from live server)"
+        required: false
+        type: string
+        default: ""
+      min_supported_version_code:
+        description: "Minimum supported versionCode (0 = no limit)"
+        required: false
+        type: string
+        default: "0"
+      force_update:
+        description: "Force all older clients to update"
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: "Release notes shown in the mobile upgrade sheet"
+        required: false
+        type: string
+        default: ""
+      publish_to_server:
+        description: "Automatically upload signed APK to production server"
+        required: false
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "android-v*"
+
+jobs:
+  build-android:
+    name: Build signed Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreaminastudio.xyz' }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_MIN_CODE: ${{ inputs.min_supported_version_code }}
+          INPUT_FORCE: ${{ inputs.force_update }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="${INPUT_VERSION_NAME:-}"
+          if [ -z "$VERSION_NAME" ] && [[ "${GITHUB_REF_NAME:-}" == android-v* ]]; then
+            VERSION_NAME="${GITHUB_REF_NAME#android-v}"
+          fi
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          fi
+
+          VERSION_CODE="${INPUT_VERSION_CODE:-}"
+          if [ -z "$VERSION_CODE" ]; then
+            LATEST_CODE="$(curl -fsSL "${SERVER_URL%/}/api/app/android/latest" | python3 -c "import json,sys; d=json.load(sys.stdin); print(int((d.get('latest') or {}).get('versionCode') or 1))" || echo 1)"
+            VERSION_CODE="$((LATEST_CODE + 1))"
+          fi
+
+          MIN_CODE="${INPUT_MIN_CODE:-0}"
+          FORCE_UPDATE="${INPUT_FORCE:-false}"
+
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "min_code=${MIN_CODE}" >> "$GITHUB_OUTPUT"
+          echo "force_update=${FORCE_UPDATE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "release_notes<<EOF_NOTES"
+            printf '%s\n' "${INPUT_NOTES:-}"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release: v${VERSION_NAME} (Build ${VERSION_CODE}), force=${FORCE_UPDATE}"
+
+      - name: Install frontend dependencies & sync Capacitor Android
+        run: |
+          npm ci
+          npm run android:sync
+
+      - name: Configure release signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_B64:-}" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret. Configure signing secrets in Repository Settings -> Secrets."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > android/dreamina-release.jks
+          cat > android/keystore.properties <<EOF
+          storeFile=dreamina-release.jks
+          storePassword=${STORE_PASS}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASS}
+          EOF
+
+      - name: Build signed Release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease \
+            "-PAPP_VERSION_CODE=${{ steps.meta.outputs.version_code }}" \
+            "-PAPP_VERSION_NAME=${{ steps.meta.outputs.version_name }}"
+
+      - name: Prepare named APK artifact
+        id: apk
+        run: |
+          set -euo pipefail
+          SRC="android/app/build/outputs/apk/release/app-release.apk"
+          NAMED="android/app/build/outputs/apk/release/DreaminaStudio-v${{ steps.meta.outputs.version_name }}.apk"
+          cp "$SRC" "$NAMED"
+          SHA256="$(sha256sum "$NAMED" | awk '{print $1}')"
+          echo "path=${NAMED}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          ls -lh "$NAMED"
+          echo "SHA-256: $SHA256"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DreaminaStudio-v${{ steps.meta.outputs.version_name }}-b${{ steps.meta.outputs.version_code }}
+          path: ${{ steps.apk.outputs.path }}
+          retention-days: 30
+
+      - name: Publish signed APK to production server
+        if: ${{ inputs.publish_to_server != false }}
+        env:
+          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreaminastudio.xyz' }}
+          UPLOAD_TOKEN: ${{ secrets.DREAMINA_RELEASE_UPLOAD_TOKEN }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPLOAD_TOKEN:-}" ]; then
+            echo "::warning::DREAMINA_RELEASE_UPLOAD_TOKEN secret is not set; skipping automatic server upload."
+            exit 0
+          fi
+          curl --fail-with-body -sS -X POST \
+            -H "X-Release-Token: ${UPLOAD_TOKEN}" \
+            -F "versionCode=${{ steps.meta.outputs.version_code }}" \
+            -F "versionName=${{ steps.meta.outputs.version_name }}" \
+            -F "minSupportedVersionCode=${{ steps.meta.outputs.min_code }}" \
+            -F "forceUpdate=${{ steps.meta.outputs.force_update }}" \
+            -F "releaseNotes=${RELEASE_NOTES}" \
+            -F "apk=@${{ steps.apk.outputs.path }};type=application/vnd.android.package-archive" \
+            "${SERVER_URL%/}/api/admin/app-releases/android"
+          echo ""
+          echo "Published v${{ steps.meta.outputs.version_name }} (Build ${{ steps.meta.outputs.version_code }}) to ${SERVER_URL}"
+
+      - name: Clean up signing secrets
+        if: always()
+        run: rm -f android/dreamina-release.jks android/keystore.properties

@@ -67,12 +67,17 @@ public final class DreaminaNativePlugin extends Plugin {
         } catch (Exception ignored) {
             // Keep defaults.
         }
+        OtaBundleManager ota = OtaBundleManager.getInstance(context);
         JSObject result = new JSObject();
         result.put("isNative", true);
         result.put("platform", "android");
         result.put("packageName", context.getPackageName());
         result.put("versionName", versionName);
         result.put("versionCode", versionCode);
+        result.put("webVersion", ota.getActiveVersion());
+        result.put("webVersionLabel", ota.getActiveLabel());
+        result.put("pendingWebVersion", ota.getPendingVersion());
+        result.put("pendingWebVersionLabel", ota.getPendingLabel());
         result.put("serverUrl", cfg.serverUrl);
         result.put("apiPrefix", cfg.apiPrefix);
         result.put("localProxyUrl", LocalProxyServer.getInstance(context).getBaseUrl());
@@ -441,6 +446,124 @@ public final class DreaminaNativePlugin extends Plugin {
             payload.put("message", message);
         }
         notifyListeners("appUpdateProgress", payload);
+    }
+
+    @PluginMethod
+    public void downloadOtaUpdate(PluginCall call) {
+        String url = call.getString("url", "");
+        int bundleVersion = call.getInt("bundleVersion", 0);
+        String label = call.getString("label", "");
+        String sha256 = call.getString("sha256", "");
+        if (url == null || url.trim().isEmpty() || bundleVersion <= 0) {
+            call.reject("热更新参数无效。");
+            return;
+        }
+        OtaBundleManager manager = OtaBundleManager.getInstance(getContext());
+        ioExecutor.execute(() -> {
+            try {
+                OtaBundleManager.StageResult staged = manager.downloadAndStage(
+                    url,
+                    bundleVersion,
+                    label,
+                    sha256,
+                    (status, downloadedBytes, totalBytes, percent, message) ->
+                        emitOtaProgress(status, downloadedBytes, totalBytes, percent, message)
+                );
+                JSObject result = new JSObject();
+                result.put("status", "ready");
+                result.put("bundleVersion", staged.bundleVersion);
+                result.put("label", staged.label);
+                result.put("sha256", staged.sha256);
+                result.put("downloadedBytes", staged.downloadedBytes);
+                call.resolve(result);
+            } catch (Exception ex) {
+                String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                emitOtaProgress("error", 0L, -1L, 0, msg);
+                call.reject(msg);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void applyOtaUpdate(PluginCall call) {
+        String hash = call.getString("hash", "");
+        OtaBundleManager manager = OtaBundleManager.getInstance(getContext());
+        boolean applied = manager.applyPendingOta();
+        if (!applied) {
+            JSObject result = new JSObject();
+            result.put("applied", false);
+            call.resolve(result);
+            return;
+        }
+        Activity activity = getActivity();
+        if (activity == null || getBridge() == null || getBridge().getWebView() == null) {
+            JSObject result = new JSObject();
+            result.put("applied", true);
+            result.put("reloaded", false);
+            call.resolve(result);
+            return;
+        }
+        String baseUrl = LocalProxyServer.getInstance(getContext()).getBaseUrl();
+        String suffix = (hash != null && hash.startsWith("#")) ? hash : "";
+        String targetUrl = baseUrl + "/" + suffix;
+        activity.runOnUiThread(() -> {
+            try {
+                getBridge().getWebView().clearCache(true);
+                getBridge().getWebView().loadUrl(targetUrl);
+            } catch (Exception ignored) {
+                // Next launch will still serve the newly activated OTA bundle.
+            }
+            JSObject result = new JSObject();
+            result.put("applied", true);
+            result.put("reloaded", true);
+            result.put("webVersion", manager.getActiveVersion());
+            call.resolve(result);
+        });
+    }
+
+    @PluginMethod
+    public void confirmOtaBundle(PluginCall call) {
+        int confirmedVersion = OtaBundleManager.getInstance(getContext()).confirmActiveOta();
+        JSObject result = new JSObject();
+        result.put("confirmed", true);
+        result.put("webVersion", confirmedVersion);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void resetOtaBundle(PluginCall call) {
+        OtaBundleManager.getInstance(getContext()).resetToBundled();
+        Activity activity = getActivity();
+        if (activity != null && getBridge() != null && getBridge().getWebView() != null) {
+            String baseUrl = LocalProxyServer.getInstance(getContext()).getBaseUrl() + "/";
+            activity.runOnUiThread(() -> {
+                try {
+                    getBridge().getWebView().clearCache(true);
+                    getBridge().getWebView().loadUrl(baseUrl);
+                } catch (Exception ignored) {
+                    // Best effort reload.
+                }
+                JSObject result = new JSObject();
+                result.put("reset", true);
+                call.resolve(result);
+            });
+            return;
+        }
+        JSObject result = new JSObject();
+        result.put("reset", true);
+        call.resolve(result);
+    }
+
+    private void emitOtaProgress(String status, long downloadedBytes, long totalBytes, int percent, String message) {
+        JSObject payload = new JSObject();
+        payload.put("status", status);
+        payload.put("downloadedBytes", downloadedBytes);
+        payload.put("totalBytes", totalBytes);
+        payload.put("percent", percent);
+        if (message != null && !message.isEmpty()) {
+            payload.put("message", message);
+        }
+        notifyListeners("otaUpdateProgress", payload);
     }
 
     @PluginMethod

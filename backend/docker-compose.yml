@@ -127,10 +127,15 @@ services:
       DREAMINA_ARK_MAX_CONCURRENCY: ${DREAMINA_ARK_MAX_CONCURRENCY:-3}
       DREAMINA_ARK_MODEL_IDS: ${DREAMINA_ARK_MODEL_IDS:-}
       DREAMINA_COMFY_WORKER_TOKEN: ${DREAMINA_COMFY_WORKER_TOKEN:-}
+      DREAMINA_WEB_DIST_DIR: ${DREAMINA_WEB_DIST_DIR:-/app/web-dist}
+      DREAMINA_RELEASE_UPLOAD_TOKEN: ${DREAMINA_RELEASE_UPLOAD_TOKEN:-}
+      DREAMINA_GITHUB_REPO: ${DREAMINA_GITHUB_REPO:-Bruce082608/DreaminaStudio}
+      DREAMINA_GITHUB_TOKEN: ${DREAMINA_GITHUB_TOKEN:-}
     volumes:
       - ./data:/app/data:rw,Z
       - ./outputs:/app/outputs:rw,Z
       - ./dreamina-cli-home:/app/runtime-home:rw,Z
+      - ${DREAMINA_HOST_WEB_DIST_DIR:-/var/www/dreamina_studio}:/app/web-dist:ro
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m

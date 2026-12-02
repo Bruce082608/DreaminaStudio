@@ -77,27 +77,30 @@ keyAlias=dreamina
 keyPassword=你的私钥密码
 ```
 
-### 2. 打包并发布新版本
+### 2. 日常功能 / 界面更新：后台一键秒推热更新（OTA，无需打 APK）
 
-**方式 A：在 Web 管理后台上传发布（最直观）**
+对于所有前端页面、交互、模型与功能更新（未改动 `android/` 底层 Java 代码）：
 
-1. 使用一键脚本打包新版本 APK（自动递增版本号）：
+1. 正常部署新版前端到线上服务器（`.\deploy_frontend.ps1 -ServerIp <IP>`）。
+2. 在 Web 管理后台打开 **「系统配置 → Android 客户端自动化更新中心」**，点击 **「一键推送更新到所有 App」**（也可部署时附加 `-PublishOta` 自动推送）。
+3. 后端直接从服务器已部署的前端目录打包 ~1 MB 轻量化热更包并校验 SHA-256，所有 `v1.1.0+` 手机端自动在后台静默下载，并在 App 内轻提示「新版本已就绪 · 点击立即刷新」（支持强制立即刷新与 2 次启动失败自动回滚）。
+
+### 3. 底层原生代码更新：GitHub Actions 云端一键打签名 APK 并自动上架
+
+已内置工作流 `.github/workflows/android-release.yml`：
+
+- 在 GitHub 仓库 Settings → Secrets 配置：
+  - `ANDROID_KEYSTORE_BASE64`（`[Convert]::ToBase64String([IO.File]::ReadAllBytes('android\dreamina-release.jks'))`）
+  - `ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`
+  - `DREAMINA_RELEASE_UPLOAD_TOKEN`（与服务器 `backend/.env` 中同名值一致）
+- 在服务器 `backend/.env` 配置 `DREAMINA_GITHUB_TOKEN`（具备 Actions 写入权限的 Fine-grained PAT）后，即可直接在管理后台点击 **「一键云端打包并推送 APK」**，约 2–3 分钟自动签名编译并上架。
+
+### 4. 本地手动打包发布（备用）
 
 ```powershell
-.\scripts\release_android.ps1 -VersionCode 2 -VersionName "1.1.0"
+.\scripts\release_android.ps1 -VersionCode 3 -VersionName "1.2.0"
 ```
 
-2. 打开管理后台 **「系统配置 → Android 客户端更新发布」**，上传刚生成的 APK（或填写外部 CDN/GitHub Releases 下载地址），填写更新日志与是否强制更新，点击发布即可。
+或在命令行附加 `-Upload -AdminToken "<管理员JWT>"` 直传后台。
 
-**方式 B：命令行一键构建并直接上传发布**
-
-```powershell
-.\scripts\release_android.ps1 `
-  -VersionCode 2 `
-  -VersionName "1.1.0" `
-  -ReleaseNotes "- 新增应用内检查更新`n- 优化移动端体验" `
-  -Upload `
-  -AdminToken "<管理员登录 JWT>"
-```
-
-> 生产环境部署时请同步更新 Nginx 配置（`dreamina_studio_tls.conf`），以确保 `/api/admin/app-releases/android` 支持最大 155 MiB 的 APK 上传。
+> 生产环境部署时请确保 Nginx 配置（`dreamina_studio_tls.conf`）包含 `/api/admin/app-releases/android`（155 MiB 上传）和 `/api/app/android/ota/`、`backend/docker-compose.yml` 挂载 `/var/www/dreamina_studio:/app/web-dist:ro`。

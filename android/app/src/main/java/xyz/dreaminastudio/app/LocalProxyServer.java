@@ -7,6 +7,8 @@ import android.util.Log;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -89,6 +91,7 @@ public final class LocalProxyServer {
     private final Context appContext;
     private final AssetManager assets;
     private final ServerConfigStore configStore;
+    private final OtaBundleManager otaManager;
     private final OkHttpClient apiClient;
     private final OkHttpClient streamClient;
     private final OkHttpClient mediaClient;
@@ -102,6 +105,8 @@ public final class LocalProxyServer {
         this.appContext = context.getApplicationContext();
         this.assets = this.appContext.getAssets();
         this.configStore = ServerConfigStore.getInstance(this.appContext);
+        this.otaManager = OtaBundleManager.getInstance(this.appContext);
+        this.otaManager.prepareOnStartup();
 
         ConnectionPool pool = new ConnectionPool(12, 5, TimeUnit.MINUTES);
         this.apiClient = new OkHttpClient.Builder()
@@ -554,11 +559,22 @@ public final class LocalProxyServer {
             relPath = "index.html";
         }
 
+        File otaFile = otaManager.resolveStaticFile(relPath);
+        if (otaFile != null) {
+            serveDiskFile(method, relPath, otaFile, headers, out);
+            return;
+        }
+
         String assetPath = ASSETS_PREFIX + "/" + relPath;
         if (!assetFileExists(assetPath)) {
             // SPA fallback for routes without a file extension
             String lastSegment = relPath.contains("/") ? relPath.substring(relPath.lastIndexOf('/') + 1) : relPath;
             if (!lastSegment.contains(".")) {
+                File otaIndex = otaManager.resolveStaticFile("index.html");
+                if (otaIndex != null) {
+                    serveDiskFile(method, "index.html", otaIndex, headers, out);
+                    return;
+                }
                 assetPath = ASSETS_PREFIX + "/index.html";
                 relPath = "index.html";
             } else {
@@ -636,6 +652,76 @@ public final class LocalProxyServer {
                     while ((r = assetIn.read(buf)) != -1) {
                         out.write(buf, 0, r);
                     }
+                }
+            }
+        }
+        out.flush();
+    }
+
+    private void serveDiskFile(
+        String method,
+        String relPath,
+        File diskFile,
+        Map<String, List<String>> headers,
+        OutputStream out
+    ) throws IOException {
+        String mimeType = guessMimeType(relPath);
+        long totalLength = diskFile.length();
+        String rangeHeader = getFirstHeader(headers, "range");
+
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLength > 0) {
+            long[] range = parseRangeHeader(rangeHeader, totalLength);
+            if (range == null) {
+                StringBuilder head = new StringBuilder();
+                head.append("HTTP/1.1 416 Range Not Satisfiable\r\n");
+                head.append("Content-Range: bytes */").append(totalLength).append("\r\n");
+                head.append("Connection: close\r\n\r\n");
+                out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+                return;
+            }
+            long start = range[0];
+            long end = range[1];
+            long partLen = end - start + 1;
+
+            StringBuilder head = new StringBuilder();
+            head.append("HTTP/1.1 206 Partial Content\r\n");
+            head.append("Content-Type: ").append(mimeType).append("\r\n");
+            head.append("Accept-Ranges: bytes\r\n");
+            head.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(totalLength).append("\r\n");
+            head.append("Content-Length: ").append(partLen).append("\r\n");
+            head.append("Cache-Control: no-cache\r\n");
+            head.append("Connection: close\r\n\r\n");
+            out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+            if (!"HEAD".equals(method)) {
+                try (InputStream fileIn = new FileInputStream(diskFile)) {
+                    skipFully(fileIn, start);
+                    copyExact(fileIn, out, partLen);
+                }
+            }
+            out.flush();
+            return;
+        }
+
+        StringBuilder head = new StringBuilder();
+        head.append("HTTP/1.1 200 OK\r\n");
+        head.append("Content-Type: ").append(mimeType).append("\r\n");
+        head.append("Accept-Ranges: bytes\r\n");
+        head.append("Content-Length: ").append(totalLength).append("\r\n");
+        if (relPath.startsWith("assets/")) {
+            head.append("Cache-Control: public, max-age=31536000, immutable\r\n");
+        } else {
+            head.append("Cache-Control: no-cache\r\n");
+        }
+        head.append("Connection: close\r\n\r\n");
+        out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+
+        if (!"HEAD".equals(method)) {
+            try (InputStream fileIn = new FileInputStream(diskFile)) {
+                byte[] buf = new byte[16 * 1024];
+                int r;
+                while ((r = fileIn.read(buf)) != -1) {
+                    out.write(buf, 0, r);
                 }
             }
         }

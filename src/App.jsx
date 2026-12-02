@@ -21,7 +21,7 @@ import { clearUserDrafts } from './utils/draftStorage';
 import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import { runViewTransition } from './utils/motion';
-import { hideNativeSplash, initNativeAndroidRuntime } from './utils/nativeBridge';
+import { confirmNativeOtaBundle, hideNativeSplash, initNativeAndroidRuntime } from './utils/nativeBridge';
 import lazyPreload from './utils/lazyPreload';
 import './styles/legacy-app.css';
 import './styles/application.css';
@@ -112,6 +112,7 @@ export default function App() {
 
   useEffect(() => {
     void hideNativeSplash();
+    void confirmNativeOtaBundle();
     return initNativeAndroidRuntime({
       onFallbackBack: () => {
         const current = getPageFromHash();

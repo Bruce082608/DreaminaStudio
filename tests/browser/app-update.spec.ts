@@ -24,12 +24,14 @@ async function assertNoHorizontalOverflow(page: Page) {
 
 async function installAndroidBridgeMock(
   page: Page,
-  { versionCode = 1, versionName = '1.0.0', requireInstallPermission = false } = {},
+  { versionCode = 1, versionName = '1.0.0', webVersion = 0, requireInstallPermission = false } = {},
 ) {
-  await page.addInitScript(({ vCode, vName, needPerm }) => {
+  await page.addInitScript(({ vCode, vName, wVer, needPerm }) => {
     const listeners = new Map<string, Array<(payload: unknown) => void>>();
     let permissionGranted = !needPerm;
     let hasPendingApk = false;
+    let appliedOtaCount = 0;
+    let confirmedOtaCount = 0;
     let cbSeq = 1;
 
     const emit = (eventName: string, payload: unknown) => {
@@ -37,6 +39,10 @@ async function installAndroidBridgeMock(
       list.forEach((fn) => fn(payload));
     };
 
+    (window as unknown as Record<string, unknown>).__OTA_STATS__ = () => ({
+      appliedOtaCount,
+      confirmedOtaCount,
+    });
     (window as unknown as Record<string, unknown>).androidBridge = {};
     (window as unknown as Record<string, unknown>).Capacitor = {
       PluginHeaders: [
@@ -53,6 +59,10 @@ async function installAndroidBridgeMock(
             { name: 'downloadAndInstallUpdate', rtype: 'promise' },
             { name: 'cancelUpdateDownload', rtype: 'promise' },
             { name: 'installPendingUpdate', rtype: 'promise' },
+            { name: 'downloadOtaUpdate', rtype: 'promise' },
+            { name: 'applyOtaUpdate', rtype: 'promise' },
+            { name: 'confirmOtaBundle', rtype: 'promise' },
+            { name: 'resetOtaBundle', rtype: 'promise' },
             { name: 'addListener', rtype: 'callback' },
             { name: 'removeListener', rtype: 'promise' },
           ],
@@ -66,7 +76,7 @@ async function installAndroidBridgeMock(
         }
         return String(cbSeq++);
       },
-      nativePromise: async (_plugin: string, method: string) => {
+      nativePromise: async (_plugin: string, method: string, options?: Record<string, unknown>) => {
         if (method === 'getAppInfo') {
           return {
             isNative: true,
@@ -74,9 +84,30 @@ async function installAndroidBridgeMock(
             packageName: 'xyz.dreaminastudio.app',
             versionName: vName,
             versionCode: vCode,
+            webVersion: wVer,
+            webVersionLabel: wVer > 0 ? `热更 #${wVer}` : '',
+            pendingWebVersion: 0,
+            pendingWebVersionLabel: '',
             serverUrl: 'https://dreaminastudio.xyz',
             apiPrefix: '/api',
           };
+        }
+        if (method === 'confirmOtaBundle') {
+          confirmedOtaCount += 1;
+          return { confirmed: true, webVersion: wVer };
+        }
+        if (method === 'downloadOtaUpdate') {
+          await new Promise((r) => setTimeout(r, 40));
+          return {
+            status: 'ready',
+            bundleVersion: Number(options?.bundleVersion || 1),
+            label: String(options?.label || '热更 #1'),
+            sha256: String(options?.sha256 || 'd'.repeat(64)),
+          };
+        }
+        if (method === 'applyOtaUpdate') {
+          appliedOtaCount += 1;
+          return { applied: true, reloaded: true, webVersion: 1 };
         }
         if (method === 'checkInstallPermission') {
           return { canInstall: permissionGranted, hasPendingApk, pendingVersionCode: hasPendingApk ? 2 : 0 };
@@ -107,17 +138,51 @@ async function installAndroidBridgeMock(
         return {};
       },
     };
-  }, { vCode: versionCode, vName: versionName, needPerm: requireInstallPermission });
+  }, { vCode: versionCode, vName: versionName, wVer: webVersion, needPerm: requireInstallPermission });
 }
 
 async function mockCommonApi(
   page: Page,
-  { latestRelease, initialAdminRelease = null }: { latestRelease?: Record<string, unknown> | null; initialAdminRelease?: Record<string, unknown> | null } = {},
+  {
+    latestRelease = null,
+    latestOta = null,
+    initialAdminRelease = null,
+  }: {
+    latestRelease?: Record<string, unknown> | null;
+    latestOta?: Record<string, unknown> | null;
+    initialAdminRelease?: Record<string, unknown> | null;
+  } = {},
 ) {
-  let adminReleaseState: { current: Record<string, unknown> | null; history: Array<Record<string, unknown>>; maxUploadBytes: number } = {
+  let adminReleaseState: {
+    current: Record<string, unknown> | null;
+    history: Array<Record<string, unknown>>;
+    maxUploadBytes: number;
+    otaCurrent: Record<string, unknown> | null;
+    otaHistory: Array<Record<string, unknown>>;
+    webDist: Record<string, unknown>;
+    cloudBuild: Record<string, unknown>;
+  } = {
     current: initialAdminRelease,
     history: initialAdminRelease ? [initialAdminRelease] : [],
     maxUploadBytes: 150 * 1024 * 1024,
+    otaCurrent: null,
+    otaHistory: [],
+    webDist: {
+      available: true,
+      path: '/app/web-dist',
+      fileCount: 42,
+      totalBytes: 1_150_000,
+      excludedVideoBytes: 7_647_380,
+      modifiedAt: Math.floor(Date.now() / 1000),
+      contentHash: 'abcdef1234567890',
+      hasUnpublishedChanges: true,
+    },
+    cloudBuild: {
+      configured: false,
+      repo: 'Bruce082608/DreaminaStudio',
+      workflow: 'android-release.yml',
+      hasUploadToken: true,
+    },
   };
 
   await page.addInitScript((session) => {
@@ -169,14 +234,61 @@ async function mockCommonApi(
     if (path === '/admin/notifications/config') return reply({});
 
     if (path === '/app/android/latest') {
-      if (!latestRelease) {
-        return reply({ available: false, latest: null, hasUpdate: false, mustUpdate: false });
-      }
       const currentCode = Number(url.searchParams.get('currentVersionCode') || '0');
-      const latestCode = Number(latestRelease.versionCode || 0);
-      const hasUpdate = currentCode > 0 && latestCode > currentCode;
-      const mustUpdate = Boolean(hasUpdate && latestRelease.forceUpdate);
-      return reply({ available: true, latest: latestRelease, hasUpdate, mustUpdate });
+      const currentWeb = Number(url.searchParams.get('currentWebVersion') || '0');
+      const latestCode = latestRelease ? Number(latestRelease.versionCode || 0) : 0;
+      const hasUpdate = Boolean(latestRelease && currentCode > 0 && latestCode > currentCode);
+      const mustUpdate = Boolean(hasUpdate && latestRelease?.forceUpdate);
+
+      const otaMinNative = latestOta ? Number(latestOta.minNativeVersionCode || 2) : 2;
+      const otaVer = latestOta ? Number(latestOta.bundleVersion || 0) : 0;
+      const otaHasUpdate = Boolean(latestOta && !mustUpdate && currentCode >= otaMinNative && otaVer > currentWeb);
+      const otaMustReload = Boolean(otaHasUpdate && latestOta?.forceReload);
+
+      return reply({
+        available: Boolean(latestRelease),
+        latest: latestRelease,
+        hasUpdate,
+        mustUpdate,
+        ota: {
+          available: Boolean(latestOta),
+          hasUpdate: otaHasUpdate,
+          mustReload: otaMustReload,
+          latest: latestOta,
+        },
+      });
+    }
+
+    if (path === '/admin/app-releases/android/ota/publish-live' && method === 'POST') {
+      const body = route.request().postDataJSON() || {};
+      const nextVer = (adminReleaseState.otaHistory.length || 0) + 1;
+      const nextOta = {
+        bundleVersion: nextVer,
+        label: body.label || `热更 #${nextVer}`,
+        minNativeVersionCode: 2,
+        forceReload: Boolean(body.forceReload),
+        releaseNotes: body.releaseNotes || '',
+        fileName: `dreamina-ota-v${nextVer}-abcd1234.zip`,
+        downloadUrl: `/api/app/android/ota/dreamina-ota-v${nextVer}-abcd1234.zip`,
+        fileSize: 980_000,
+        fileCount: 42,
+        sha256: 'd'.repeat(64),
+        publishedAt: Math.floor(Date.now() / 1000),
+        publishedBy: adminUser.email,
+        canRollback: true,
+      };
+      adminReleaseState = {
+        ...adminReleaseState,
+        otaCurrent: nextOta,
+        otaHistory: [nextOta, ...adminReleaseState.otaHistory],
+        webDist: { ...adminReleaseState.webDist, hasUnpublishedChanges: false },
+      };
+      return reply(adminReleaseState);
+    }
+
+    if (path === '/admin/app-releases/android/ota' && method === 'DELETE') {
+      adminReleaseState = { ...adminReleaseState, otaCurrent: null };
+      return reply(adminReleaseState);
     }
 
     if (path === '/admin/app-releases/android') {
@@ -332,5 +444,58 @@ test('ProfilePage manual update check reports up-to-date status on Android', asy
 
   await section.getByRole('button', { name: '检查更新' }).click();
   await expect(section).toContainText('当前已是最新版本（v1.1.0）');
+  await assertNoHorizontalOverflow(page);
+});
+
+test('native Android silently stages OTA hot-update and prompts a lightweight refresh banner', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await installAndroidBridgeMock(page, { versionCode: 2, versionName: '1.1.0', webVersion: 0 });
+  await mockCommonApi(page, {
+    latestOta: {
+      bundleVersion: 1,
+      label: '2026.12.02 体验优化',
+      minNativeVersionCode: 2,
+      forceReload: false,
+      releaseNotes: '优化移动端视频预览与排队提示',
+      downloadUrl: '/api/app/android/ota/dreamina-ota-v1-abcd1234.zip',
+      fileName: 'dreamina-ota-v1-abcd1234.zip',
+      fileSize: 980_000,
+      sha256: 'd'.repeat(64),
+      publishedAt: 1764600000,
+    },
+  });
+
+  await page.goto('/#/profile');
+
+  const banner = page.locator('.app-ota-banner');
+  await expect(banner).toBeVisible({ timeout: 6000 });
+  await expect(banner).toContainText('新版本 2026.12.02 体验优化 已就绪');
+  await expect(banner).toContainText('优化移动端视频预览与排队提示');
+  await assertNoHorizontalOverflow(page);
+
+  await banner.getByRole('button', { name: '立即刷新' }).click();
+  const stats = await page.evaluate(() => (window as unknown as { __OTA_STATS__: () => { appliedOtaCount: number; confirmedOtaCount: number } }).__OTA_STATS__());
+  expect(stats.confirmedOtaCount).toBeGreaterThanOrEqual(1);
+  expect(stats.appliedOtaCount).toBe(1);
+});
+
+test('Admin Console one-click OTA push updates status cleanly on 360px phone', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await mockCommonApi(page, { initialAdminRelease: null });
+
+  await page.goto('/#/admin');
+  await page.getByRole('button', { name: '打开后台导航' }).click();
+  await page.getByRole('button', { name: '系统配置', exact: true }).click();
+
+  const otaCard = page.locator('.admin-release-ota-hero');
+  await expect(otaCard).toBeVisible();
+  await expect(otaCard).toContainText('检测到网站有新改动');
+  await assertNoHorizontalOverflow(page);
+
+  await otaCard.getByLabel(/更新摘要/).fill('修复创作台布局细节');
+  await otaCard.getByRole('button', { name: '一键推送更新到所有 App' }).click();
+
+  await expect(otaCard).toContainText('已推送热更新');
+  await expect(otaCard).toContainText('已与线上网站同步');
   await assertNoHorizontalOverflow(page);
 });
