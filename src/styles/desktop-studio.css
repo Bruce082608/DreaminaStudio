@@ -336,29 +336,35 @@
   font-weight: 500;
 }
 
-/* Web header controls, resized to the bar. */
-.dt-titlebar .theme-toggle,
-.dt-titlebar .notification-bell {
+/* Web header controls, resized to the bar. The web header rules (workspace.css)
+   also match these buttons, so the title-bar icons take one extra level of
+   specificity to stay flat and even. */
+:root.is-native-desktop .dt-titlebar .theme-toggle,
+:root.is-native-desktop .dt-titlebar .notification-bell {
   width: 30px;
   height: 30px;
   min-height: 0;
-  border-color: transparent;
+  border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   box-shadow: none;
   color: var(--studio-muted);
 }
 
-.dt-titlebar .theme-toggle:hover,
-.dt-titlebar .notification-bell:hover,
-.dt-titlebar .notification-bell.has-unread {
+:root.is-native-desktop .dt-titlebar .theme-toggle:hover,
+:root.is-native-desktop .dt-titlebar .notification-bell:hover {
   border-color: transparent;
   background: var(--dt-chrome-hover);
   color: var(--studio-ink);
 }
 
-.dt-titlebar .theme-toggle svg,
-.dt-titlebar .notification-bell svg {
+/* Unread shows as the red count badge alone; the button itself stays flat. */
+:root.is-native-desktop .dt-titlebar .notification-bell.has-unread {
+  color: var(--studio-ink);
+}
+
+:root.is-native-desktop .dt-titlebar .theme-toggle svg,
+:root.is-native-desktop .dt-titlebar .notification-bell svg {
   width: 16px;
   height: 16px;
 }
@@ -447,11 +453,14 @@
   position: static;
 }
 
+/* Floats above the trigger with fixed positioning (the rail clips its own
+   overflow); DesktopSettings sets left / bottom from the trigger's position. */
 .dt-settings-bottom .dt-menu {
+  position: fixed;
   top: auto;
   right: auto;
-  bottom: calc(100% + 0.45rem);
-  left: 0;
+  bottom: 4.5rem;
+  left: 0.625rem;
   --menu-shift: calc(0.66 * var(--studio-rise));
   transform-origin: bottom left;
 }
@@ -1119,7 +1128,7 @@
   border-radius: 4px;
   background: rgb(20 20 18 / 72%);
   color: #ffffff;
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   line-height: 1.35;
 }
 
@@ -1157,7 +1166,7 @@
   align-items: center;
   gap: 0.35rem;
   color: var(--studio-faint);
-  font-size: 0.7rem;
+  font-size: var(--studio-text-xs);
 }
 
 .dt-ref-item-state.is-error {
@@ -1170,7 +1179,7 @@
   border-radius: 4px;
   background: var(--studio-danger-soft);
   color: var(--studio-danger-ink);
-  font-size: 0.68rem;
+  font-size: var(--studio-text-xs);
   cursor: pointer;
 }
 
@@ -2220,7 +2229,7 @@
   border-radius: 999px;
   background: transparent;
   color: var(--studio-faint);
-  font-size: 0.72rem;
+  font-size: var(--studio-text-xs);
   font-weight: 500;
   line-height: 1.3;
   cursor: pointer;
@@ -2546,7 +2555,7 @@
   gap: 0.25rem;
   padding: 0.45rem 0.5rem;
   color: var(--studio-faint);
-  font-size: 0.78rem;
+  font-size: var(--studio-text-xs);
 }
 
 .dt-rail-empty-note button {
@@ -2556,7 +2565,7 @@
   border-radius: 999px;
   background: transparent;
   color: var(--studio-muted);
-  font-size: 0.74rem;
+  font-size: var(--studio-text-xs);
   cursor: pointer;
 }
 
@@ -2621,7 +2630,7 @@
   padding: 1px 6px;
   background: var(--studio-brand-soft);
   color: var(--studio-brand-ink);
-  font-size: 0.7865rem;
+  font-size: var(--studio-text-xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   animation: studio-badge-pop var(--studio-slow) var(--studio-ease-spring) backwards;
@@ -3160,6 +3169,11 @@
   }
 }
 
+/* The asset library's header, tabs and tiles share one left edge in the desktop column. */
+:root.is-native-desktop .asset-library-panel .asset-library-body {
+  padding-inline: 0;
+}
+
 /* ---------- credits / profile / admin under the title bar ---------- */
 
 .dt-subpage {
@@ -3193,6 +3207,12 @@
 .dt-subpage .admin-shell .admin-sidebar {
   top: calc(var(--dt-titlebar-h) + 1px);
   height: auto;
+}
+
+/* The sticky profile column sticks to the scroll area under the title bar,
+   not to the web header's offset, so it starts level with the content. */
+.dt-subpage .profile-shell .profile-aside {
+  top: 1.25rem;
 }
 
 @media (max-width: 900px) {

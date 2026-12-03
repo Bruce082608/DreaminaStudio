@@ -149,7 +149,13 @@ export default function ParamsPopover({ count, customSize, disabled, duration, r
                     ) : null}
                   </div>
                 ) : (
-                  <div className="single-params-ratios" role="radiogroup" aria-label="画幅">
+                  // Rows stay even: up to five tiles share one row, more split into two balanced rows (no lone tile).
+                  <div
+                    className="single-params-ratios"
+                    role="radiogroup"
+                    aria-label="画幅"
+                    style={{ gridTemplateColumns: `repeat(${ratio.options.length <= 5 ? ratio.options.length : Math.ceil(ratio.options.length / 2)}, minmax(0, 1fr))` }}
+                  >
                     {ratio.options.map((option) => (
                       <button
                         aria-checked={ratio.value === option}

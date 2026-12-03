@@ -119,7 +119,7 @@ export default function DesktopReferencePicker({
               }}
             >
               <Icon className="single-dropdown-trigger-icon" size={18} />
-              <span>{label}</span>
+              <span>{hasItems ? label : `添加${label}`}</span>
               <strong>{count}/{max}</strong>
             </button>
           );

@@ -115,6 +115,12 @@
   font-weight: 400;
 }
 
+/* The file name reads as secondary text, like the other field hints. */
+.inspiration-inline input[type='file'] {
+  color: var(--studio-muted);
+  font-size: var(--studio-text-sm);
+}
+
 .inspiration-inline input[type='file']::file-selector-button {
   margin-right: .55rem;
   padding: .25rem .5rem;

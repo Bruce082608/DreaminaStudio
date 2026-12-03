@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CircleHelp, LogOut, MonitorDown, RefreshCw, Server, Settings, Shield, Type, UserRound } from 'lucide-react';
 import usePresence from '../../hooks/usePresence';
 import {
@@ -22,6 +22,9 @@ export default function DesktopSettings({
   onLogout,
 }) {
   const [open, setOpen] = useState(false);
+  // A bottom menu is positioned from the trigger, so the rail's overflow
+  // clip never cuts it off.
+  const [anchor, setAnchor] = useState(null);
   const [textSize, setTextSize] = useState(getDesktopTextSize);
   const [appInfo, setAppInfo] = useState(null);
   const [shortcut, setShortcut] = useState(null);
@@ -38,6 +41,18 @@ export default function DesktopSettings({
   const versionLabel = appInfo?.versionName
     ? `v${appInfo.versionName}${appInfo.localWebLabel ? ` · ${appInfo.localWebLabel}` : ''}`
     : '';
+
+  useLayoutEffect(() => {
+    if (!open || placement !== 'bottom') return;
+    const trigger = buttonRef.current;
+    if (!trigger) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const railRect = trigger.closest('.dt-rail')?.getBoundingClientRect();
+    setAnchor({
+      left: Math.round((railRect?.left ?? triggerRect.left) + 10),
+      bottom: Math.round(window.innerHeight - triggerRect.top + 8),
+    });
+  }, [open, placement]);
 
   useEffect(() => {
     let active = true;
@@ -134,6 +149,7 @@ export default function DesktopSettings({
           data-state={menu.state}
           inert={menu.closing || undefined}
           aria-label="桌面设置"
+          style={placement === 'bottom' && anchor ? { left: anchor.left, bottom: anchor.bottom } : undefined}
         >
           <h2>设置</h2>
           {onShowProfile ? (

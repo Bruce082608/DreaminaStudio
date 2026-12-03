@@ -7,6 +7,7 @@ import { formatUserError } from '../../utils/userErrors';
 import { StudioInspirationIcon } from '../StudioIcons';
 import DirectorBriefEditor from './DirectorBriefEditor';
 import { motionReduced } from '../../utils/motionPreference';
+import { isAdminRole } from '../../utils/roles';
 import '../../styles/inspiration.css';
 
 const statuses = { queued: '等待拆解', running: '正在拆解', completed: '已完成', failed: '拆解失败' };
@@ -396,7 +397,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
             {useLink ? <p className="inspiration-note">{downloadFromBilibili
               ? `系统会自动下载 B 站的画面和音轨，再开始拆解。视频需在 ${config.maxVideoSeconds} 秒以内。`
               : '直接提交链接，系统会尝试读取可用的音画、字幕或网页资料。'}</p> : null}
-            {hasLink && config?.linkAvailable === false ? <p className="inspiration-note">当前分析服务需要 DeepSeek 官方配置或链接素材服务才能读取链接。</p> : null}
+            {hasLink && config?.linkAvailable === false ? <p className="inspiration-note">{isAdminRole(auth?.user?.role) ? '当前分析服务需要 DeepSeek 官方配置或链接素材服务才能读取链接。' : '暂时无法读取这个链接，请直接上传视频文件。'}</p> : null}
             {showUpload ? <>
               <label>参考视频<input ref={fileInput} type="file" accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm" disabled={Boolean(submission) || config?.videoAvailable === false} onChange={(event) => setFile(event.target.files[0] || null)} /></label>
               {file ? <button type="button" className="inspiration-button" disabled={Boolean(submission)} onClick={() => {
@@ -418,7 +419,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
                 ? '开始拆解时，视频关键帧、待转写的音轨和填写的资料会提交给 DeepSeek。'
                 : '开始拆解时，所选素材会提交给阿里云百炼进行分析。'}
             </p> : null}
-            {config && !config.analysisAvailable ? <p className="inspiration-note">配置后台「AI 导演」的 DeepSeek 官方密钥后即可拆解。</p> : null}
+            {config && !config.analysisAvailable ? <p className="inspiration-note">{isAdminRole(auth?.user?.role) ? '配置后台「AI 导演」的 DeepSeek 官方密钥后即可拆解。' : '视频拆解暂未开放，请稍后再试。'}</p> : null}
             {serviceError ? <p role="alert" className="inspiration-error">{serviceError}</p> : null}
             <button className="inspiration-button primary" type="submit" disabled={Boolean(submission) || !config?.analysisAvailable || !hasInput}>
               {submission ? <Loader2 size={16} className="spin" /> : <FileVideo size={16} />}{submission || (useLink ? '读取链接并拆解' : '开始拆解')}
@@ -436,7 +437,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
                 {following ? <span className="inspiration-note">打开时自动查找「{following}」</span> : null}
               </div>
             ) : null}
-            {config && !config.searchAvailable ? <p className="inspiration-note">B 站搜索尚未配置，也可直接提交视频或字幕。</p> : null}
+            {config && !config.searchAvailable ? <p className="inspiration-note">{isAdminRole(auth?.user?.role) ? 'B 站搜索尚未配置，也可直接提交视频或字幕。' : '参考视频搜索暂不可用，可直接提交视频或字幕。'}</p> : null}
             {searching ? <p role="status" className="inspiration-note">正在搜索 B 站…</p> : null}
             {searchError ? <p role="alert" className="inspiration-error">{searchError}</p> : null}
             {candidates?.length ? <>

@@ -1068,8 +1068,16 @@ const WorkspaceHistory = memo(function WorkspaceHistory({
             </div>
             {!items.length ? (
               <div className="history-empty">
-                <span>{history.loading ? '正在加载历史…' : '没有符合条件的文件夹'}</span>
-                {history.loading ? null : <button type="button" onClick={() => changeFilter('all', '')}>清除筛选</button>}
+                {history.loading ? <span>正在加载历史…</span> : null}
+                {!history.loading && (query || category !== 'all') ? (
+                  <>
+                    <span>没有符合条件的文件夹</span>
+                    <button type="button" onClick={() => changeFilter('all', '')}>清除筛选</button>
+                  </>
+                ) : null}
+                {!history.loading && !query && category === 'all' ? (
+                  <span>还没有生成记录。完成的作品会保存到所选的输出文件夹，并显示在这里。</span>
+                ) : null}
               </div>
             ) : null}
             {history.nextCursor ? (
