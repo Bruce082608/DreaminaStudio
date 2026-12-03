@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 from pydantic_ai.models.function import FunctionModel
 
 from backend import app_config, billing_service, main, recharge_codes, studio_agent, studio_gateway
-from backend.schemas import RechargeDecision
 from backend.test_studio_agent import IsolatedDataMixin, ScriptedModel, chat_body, stream_events, user_message
 
 
@@ -186,12 +185,20 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         self.assertFalse(cleared.json()["apiKeySet"])
         self.assertFalse(cleared.json()["enabled"])
 
+    def redeem_package(self, member, package_id):
+        """Buy a package the 链动小铺 way: an admin issues a code and the member redeems it."""
+        package = billing_service.get_recharge_package(package_id)
+        batch = recharge_codes.create_recharge_code_batch(
+            recharge_codes.RechargeCodeBatchInput(
+                packageId=package.id, quantity=1, credits=package.credits, priceCny=package.priceCny,
+            ),
+            self.admin,
+        )
+        recharge_codes.redeem_recharge_code(recharge_codes.RechargeCodeInput(code=batch["codes"][0]), member)
+
     def test_only_completed_qualifying_purchases_unlock_gateway(self):
         self.assertEqual(self.enable().status_code, 200)
-        request = billing_service.submit_recharge_request(self.member, "creator_500")
-        billing_service.recharge_user_credits(self.member.email, "team_3000")
-        standard = billing_service.submit_recharge_request(self.member, "starter_100")
-        billing_service.decide_recharge_request(standard.id, RechargeDecision(approved=True), self.admin)
+        self.redeem_package(self.member, "starter_100")
         access = self.request("GET", "/studio-agent/models", user=self.member)
         self.assertEqual(access.json(), {"uncensoredEnabled": True, "uncensoredEligible": False})
         refused = self.chat(modelChoice="uncensored")
@@ -199,7 +206,7 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(refused.json()["detail"], "由于成本原因，无审查模型的使用仅开放给plus充值档位及以上用户。")
         self.assertEqual(len(self.calls), 1)
 
-        billing_service.decide_recharge_request(request.id, RechargeDecision(approved=True), self.admin)
+        self.redeem_package(self.member, "creator_500")
         access = self.request("GET", "/studio-agent/models", user=self.member)
         self.assertEqual(access.json(), {"uncensoredEnabled": True, "uncensoredEligible": True})
         sent = self.chat(modelChoice="uncensored")
@@ -231,8 +238,7 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         self.assertFalse(saved.json()["enabled"])
         self.assertEqual(saved.json()["protocol"], "Chat Completions")
 
-        purchase = billing_service.submit_recharge_request(self.member, "creator_500")
-        billing_service.decide_recharge_request(purchase.id, RechargeDecision(approved=True), self.admin)
+        self.redeem_package(self.member, "creator_500")
         member_access = self.request("GET", "/studio-agent/models", user=self.member)
         self.assertEqual(member_access.json(), {"uncensoredEnabled": False, "uncensoredEligible": False})
         self.assertEqual(self.chat(modelChoice="uncensored").status_code, 503)
@@ -257,8 +263,7 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertEqual(saved.json()["protocol"], "Chat Completions")
         self.assertEqual(studio_gateway.load_settings().protocol, "chat_completions")
-        purchase = billing_service.submit_recharge_request(self.member, "creator_500")
-        billing_service.decide_recharge_request(purchase.id, RechargeDecision(approved=True), self.admin)
+        self.redeem_package(self.member, "creator_500")
         sent = self.chat(modelChoice="uncensored")
         self.assertIn("测试回复", sent.text)
         self.assertEqual(len(self.calls), 6)

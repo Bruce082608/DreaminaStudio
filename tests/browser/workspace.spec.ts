@@ -2331,7 +2331,7 @@ test('an admin can preview, color, send and review a top banner below the editor
     localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
   }, adminAuth);
   await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
-  await page.route(/\/api\/admin\/(agent\/runs|credit-transactions|recharge-requests)(\?|$)/,
+  await page.route(/\/api\/admin\/(agent\/runs|credit-transactions)(\?|$)/,
     (route) => route.fulfill({ json: [] }));
   await page.route('**/api/admin/users', (route) => route.fulfill({ json: [user] }));
   await page.route('**/api/admin/notifications/banners?*', (route) =>
@@ -2394,7 +2394,6 @@ test('a top banner appears live and stays dismissed on another device', async ({
   const dismissalGate = new Promise<void>((resolve) => { finishDismissal = resolve; });
   async function mockBanner(target: Page) {
     const { errors } = await app(target);
-    await target.route('**/api/billing/recharge-requests', (route) => route.fulfill({ json: [] }));
     await target.route('**/api/notifications/banner', (route) =>
       route.fulfill({ json: published && !dismissed ? banner : null }));
     await target.route('**/api/notifications/stream?**', (route) => route.fulfill({
@@ -2474,7 +2473,7 @@ test('admin user activity refreshes separately from sign-in data', async ({ page
   await page.route('**/api/admin/users', (route) => route.fulfill({
     json: [{ ...user, loginCount: 7, lastLoginAt, lastActiveAt }],
   }));
-  await page.route(/\/api\/admin\/(agent\/runs|credit-transactions|recharge-requests)(\?|$)/,
+  await page.route(/\/api\/admin\/(agent\/runs|credit-transactions)(\?|$)/,
     (route) => route.fulfill({ json: [] }));
   await page.clock.install();
   await page.goto('/#/admin');
@@ -2507,7 +2506,7 @@ test('the director admin can choose an exact model ID discovered for a draft API
     localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
   }, adminAuth);
   await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
-  await page.route(/\/api\/admin\/(users|agent\/runs|credit-transactions|recharge-requests)(\?|$)/,
+  await page.route(/\/api\/admin\/(users|agent\/runs|credit-transactions)(\?|$)/,
     (route) => route.fulfill({ json: [] }));
   await page.route('**/api/admin/providers/status', (route) => route.fulfill({
     json: { minimax: {}, ark: {}, comfyui: { queued: 0, running: [] } },
@@ -2549,7 +2548,7 @@ test('admin users show uploaded avatars and fall back to initials', async ({ pag
     localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
   }, adminAuth);
   await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
-  await page.route(/\/api\/admin\/(agent\/runs|credit-transactions|recharge-requests)(\?|$)/,
+  await page.route(/\/api\/admin\/(agent\/runs|credit-transactions)(\?|$)/,
     (route) => route.fulfill({ json: [] }));
   await page.route('**/api/admin/users', (route) => route.fulfill({
     json: [
@@ -2597,7 +2596,7 @@ test('admin tasks collapse frequent submitters and keep expanded tasks visible t
   }, adminAuth);
   await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
   await page.route('**/api/admin/users', (route) => route.fulfill({ json: [busyUser, otherUser] }));
-  await page.route(/\/api\/admin\/(credit-transactions|recharge-requests)(\?|$)/,
+  await page.route(/\/api\/admin\/(credit-transactions)(\?|$)/,
     (route) => route.fulfill({ json: [] }));
   await page.route('**/api/admin/agent/runs?*', (route) => route.fulfill({ json: runs }));
 
@@ -2630,7 +2629,7 @@ test('admin tasks collapse frequent submitters and keep expanded tasks visible t
   await expect(panel.getByText('频繁提交用户任务 3')).toBeVisible();
 });
 
-test('an admin can update recharge pricing and the payment dialog uses the saved amount', async ({ page }) => {
+test('an admin can update recharge pricing and the credits page shows the saved price', async ({ page }) => {
   const adminAuth = { ...auth, user: { ...user, role: 'admin' } };
   const pricing = { id: 'starter_100', label: 'Standard', credits: 100, priceCny: 8, originalPriceCny: 12 };
   const saved = { ...pricing, credits: 120, priceCny: 9.25, originalPriceCny: null };
@@ -2645,13 +2644,11 @@ test('an admin can update recharge pricing and the payment dialog uses the saved
         return route.fulfill({ json: adminAuth });
       case '/billing/me':
         return route.fulfill({ json: {
-          balance: 1000, transactions: [], packages: [current], rechargeQuotes: { [current.id]: 'checkout-quote' },
+          balance: 1000, transactions: [], packages: [current],
         } });
       case '/admin/users':
       case '/admin/agent/runs':
       case '/admin/credit-transactions':
-      case '/admin/recharge-requests':
-      case '/billing/recharge-requests':
       case '/notifications':
         return route.fulfill({ json: [] });
       case '/admin/pricing':
@@ -2681,11 +2678,7 @@ test('an admin can update recharge pricing and the payment dialog uses the saved
   await expect(form.getByRole('status')).toHaveText('已保存');
   await page.goto('/#/credits');
   await expect(page.getByText('1元=13积分', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '立即充值' }).click();
-  const payment = page.getByRole('dialog', { name: '确认充值 Standard' });
-  await expect(payment.getByText('9.25元', { exact: true })).toBeVisible();
-  await expect(payment.getByText('120 积分')).toBeVisible();
-  await expect(payment.getByRole('list')).toContainText('我已付款，提交审核');
+  await expect(page.getByRole('button', { name: '暂未开放购买' })).toBeDisabled();
 });
 
 test('a shop code can be recovered from checkout and redeemed from the mobile credits page', async ({ page, context }) => {
@@ -2715,7 +2708,6 @@ test('a shop code can be recovered from checkout and redeemed from the mobile cr
     switch (path) {
       case '/auth/refresh': return route.fulfill({ json: auth });
       case '/billing/me': return route.fulfill({ json: overview });
-      case '/billing/recharge-requests':
       case '/notifications': return route.fulfill({ json: [] });
       case '/notifications/stream': return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' });
       case '/billing/redeem': {
@@ -2775,7 +2767,6 @@ test('a shop code can be recovered from checkout and redeemed from the mobile cr
   await expect(redeem.getByRole('status')).toHaveText('已兑换 50 积分。');
   await expect(codeInput).toHaveValue('');
   await expect(page.getByRole('region', { name: '余额变动' }).getByText('兑换码到账')).toBeVisible();
-  await expect(page.getByRole('img', { name: '支付宝收款码' })).toHaveCount(0);
 });
 
 test('a previously assigned trial checkout can still be recovered', async ({ page }) => {
@@ -2792,7 +2783,6 @@ test('a previously assigned trial checkout can still be recovered', async ({ pag
     switch (path) {
       case '/auth/refresh': return route.fulfill({ json: auth });
       case '/billing/me': return route.fulfill({ json: overview });
-      case '/billing/recharge-requests':
       case '/notifications': return route.fulfill({ json: [] });
       case '/notifications/stream': return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' });
       case '/billing/first-trial/checkout':
@@ -2832,7 +2822,6 @@ test('the super admin downloads a code batch as one card per line', async ({ pag
       case '/admin/users':
       case '/admin/agent/runs':
       case '/admin/credit-transactions':
-      case '/admin/recharge-requests':
       case '/notifications': return route.fulfill({ json: [] });
       case '/admin/pricing': return route.fulfill({ json: {
         videoModels: {}, imageModels: {}, imageUpscale: {}, videoResolutionMultipliers: {}, multiframePer5Seconds: 15,
@@ -3300,7 +3289,6 @@ async function mockAccount(page: Page, settings = accountSettings) {
 test('the site theme persists across routes and styles dialogs mounted outside the page', async ({ page }) => {
   const { errors } = await app(page);
   await mockAccount(page);
-  await page.route('**/api/billing/recharge-requests', (route) => route.fulfill({ json: [] }));
 
   const root = page.locator('html');
   const toggle = page.getByRole('button', { name: '深色模式' });

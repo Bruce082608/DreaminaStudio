@@ -312,7 +312,7 @@ class PricingExternalizationTest(unittest.TestCase):
                 {"starter_50": new_url},
             )
 
-        # 8. In non-redeem mode, disabling blocks quotes and POST /billing/recharge returns 409.
+        # 8. Without the redeem entrance the credits page publishes no purchase links, and the retired POST /billing/recharge is gone.
         with patch.object(app_config, "ENABLE_REDEEM_RECHARGE", False):
             self.client.patch(
                 "/admin/recharge-packages/starter_50/enabled",
@@ -320,13 +320,14 @@ class PricingExternalizationTest(unittest.TestCase):
                 json={"enabled": False},
             )
             overview = self.client.get("/billing/me", headers=buyer_headers).json()
-            self.assertNotIn("starter_50", overview["rechargeQuotes"])
-            attempt = self.client.post(
+            self.assertFalse(overview["redeemRechargeEnabled"])
+            self.assertEqual(overview["rechargeProductUrls"], {})
+            retired = self.client.post(
                 "/billing/recharge",
                 headers=buyer_headers,
                 json={"packageId": "starter_50"},
             )
-            self.assertEqual(attempt.status_code, 409)
+            self.assertEqual(retired.status_code, 404)
 
     @unittest.skipIf(sync_live_pricing is None, "scripts package not present in container")
     def test_sync_live_pricing_script_writes_snapshot_file(self):

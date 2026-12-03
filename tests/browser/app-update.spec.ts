@@ -230,7 +230,7 @@ async function mockCommonApi(
     if (path === '/admin/agent/config') return reply({ jimengMode: 'cli', jimengCliAvailable: true });
     if (path === '/admin/agent/status') return reply({ runningRuns: 0, failedRuns: 0, queueSize: 0, recentRuns: [] });
     if (path === '/admin/billing') return reply({ packages: [], pricing: {}, stats: {} });
-    if (path === '/admin/recharge-requests' || path === '/admin/credit-transactions') return reply([]);
+    if (path === '/admin/credit-transactions') return reply([]);
     if (path === '/admin/notifications/config') return reply({});
 
     if (path === '/app/android/latest') {

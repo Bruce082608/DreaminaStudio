@@ -78,7 +78,6 @@ async function setupMobileApp(page: Page, { signedIn = true } = {}) {
         firstRechargeAvailable: true,
       });
     }
-    if (path === '/billing/recharge-requests') return reply([]);
     if (path === '/agent/upload-policy') {
       return reply({
         maxFileBytes: { image: 10485760, video: 209715200, audio: 31457280 },
@@ -172,8 +171,7 @@ async function setupMobileApp(page: Page, { signedIn = true } = {}) {
       });
     }
     if (
-      path === '/admin/recharge-requests'
-      || path === '/admin/agent/runs'
+      path === '/admin/agent/runs'
       || path === '/admin/jimeng-accounts'
       || path === '/admin/recharge-codes'
     ) {

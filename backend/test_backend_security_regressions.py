@@ -114,8 +114,9 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             self.assertTrue(billing["redeemRechargeEnabled"])
             self.assertFalse(billing["workspacePetAwake"])
             self.assertEqual(billing["rechargeProductUrls"], {"starter_100": product_url})
+            # The retired manual review endpoint no longer exists.
             legacy = self.client.post("/billing/recharge", headers=buyer_headers, json={"packageId": "starter_100"})
-            self.assertEqual(legacy.status_code, 409)
+            self.assertEqual(legacy.status_code, 404)
             self.assertEqual(self.client.post(batches_path, headers=buyer_headers, json=payload).status_code, 403)
             trial = self.client.post(batches_path, headers=admin_headers, json={**payload, "packageId": "first_trial_50"})
             self.assertEqual(trial.status_code, 400)
@@ -335,164 +336,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(downloaded.status_code, 200, downloaded.text)
         self.assertEqual(downloaded.headers["content-type"], "video/mp4")
 
-    def test_disabled_self_service_recharge_requires_single_admin_approval(self):
-        user = self.add_user(
-            user_id="user-recharge",
-            email="recharge@example.com",
-            balance=15,
-        )
-        admin = self.add_user(
-            user_id="admin-recharge",
-            email="admin@example.com",
-            role="admin",
-            balance=0,
-        )
-
-        with (
-            patch.object(app_config, "IS_PRODUCTION", True),
-            patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False),
-        ):
-            submitted = self.client.post(
-                "/billing/recharge",
-                json={"packageId": "starter_100"},
-                headers=self.auth_headers(user.email),
-            )
-
-            self.assertEqual(submitted.status_code, 200, submitted.text)
-            submission = submitted.json()
-            request_record = submission["request"]
-            self.assertEqual(request_record["status"], "pending")
-            self.assertEqual(request_record["priceCny"], 8)
-            self.assertEqual(submission["billing"]["balance"], 15)
-            self.assertFalse(submission["billing"]["workspacePetAwake"])
-            self.assertEqual(
-                {
-                    item["id"]: (item["label"], item["credits"], item["priceCny"])
-                    for item in submission["billing"]["packages"]
-                },
-                {
-                    "starter_50": ("Light", 50, 2.5),
-                    "starter_100": ("Standard", 100, 8),
-                    "creator_500": ("Plus", 500, 38),
-                    "studio_1000": ("Pro", 1000, 74),
-                    "team_3000": ("Max", 3000, 218),
-                },
-            )
-            self.assertEqual(
-                main.get_state_store().get_user(user_id=user.id)["creditBalance"],
-                15,
-            )
-            self.assertEqual(main.load_credit_transactions(), [])
-            admin_notifications = self.client.get(
-                "/notifications",
-                headers=self.auth_headers(admin.email),
-            )
-            self.assertEqual(admin_notifications.status_code, 200, admin_notifications.text)
-            self.assertEqual(len(admin_notifications.json()), 1)
-            self.assertEqual(admin_notifications.json()[0]["type"], "recharge_pending")
-            self.assertEqual(admin_notifications.json()[0]["entityId"], request_record["id"])
-            self.assertNotIn(user.email, admin_notifications.json()[0]["message"])
-            qq_deliveries = main.get_state_store().list_due_notification_deliveries(
-                channel="qq_group",
-                now=time.time() + 1,
-            )
-            self.assertEqual(len(qq_deliveries), 1)
-            self.assertEqual(qq_deliveries[0]["eventKey"], f"recharge:{request_record['id']}:pending:qq_group")
-
-            decision_url = (
-                f"/admin/recharge-requests/{request_record['id']}/decision"
-            )
-            edit_url = "/admin/recharge-packages/starter_100"
-            edit = {"credits": 120, "priceCny": "9.25", "originalPriceCny": None}
-            quotes = submission["billing"]["rechargeQuotes"]
-            self.assertEqual(self.client.put(edit_url, json=edit, headers=self.auth_headers(user.email)).status_code, 403)
-            self.assertEqual(self.client.put(
-                edit_url, json={**edit, "priceCny": "9.251"}, headers=self.auth_headers(admin.email),
-            ).status_code, 422)
-            changed = self.client.put(edit_url, json=edit, headers=self.auth_headers(admin.email))
-            self.assertEqual(changed.status_code, 200, changed.text)
-            self.assertEqual(changed.json()["priceCny"], 9.25)
-            self.assertEqual(changed.json()["credits"], 120)
-            next_billing = self.client.get("/billing/me", headers=self.auth_headers(user.email)).json()
-            self.assertIn(changed.json(), next_billing["packages"])
-            with self.subTest("approval uses the existing request, not the current menu"):
-                approved = self.client.post(
-                    decision_url,
-                    json={"approved": True, "adminNote": "payment verified"},
-                    headers=self.auth_headers(admin.email),
-                )
-                repeated = self.client.post(
-                    decision_url,
-                    json={"approved": True, "adminNote": "duplicate callback"},
-                    headers=self.auth_headers(admin.email),
-                )
-            recharge_records = self.client.get(
-                "/admin/credit-transactions",
-                params={"transaction_type": "recharge"},
-                headers=self.auth_headers(admin.email),
-            )
-            recharge_requests = self.client.get(
-                "/admin/recharge-requests",
-                headers=self.auth_headers(admin.email),
-            )
-            user_notifications = self.client.get(
-                "/notifications",
-                headers=self.auth_headers(user.email),
-            )
-            approved_billing = self.client.get("/billing/me", headers=self.auth_headers(user.email)).json()
-
-        self.assertEqual(approved.status_code, 200, approved.text)
-        self.assertEqual(repeated.status_code, 200, repeated.text)
-        self.assertEqual(approved.json()["status"], "approved")
-        self.assertEqual(repeated.json(), approved.json())
-        self.assertTrue(approved_billing["workspacePetAwake"])
-        self.assertEqual(recharge_records.status_code, 200, recharge_records.text)
-        self.assertEqual(recharge_requests.status_code, 200, recharge_requests.text)
-        self.assertEqual(len(recharge_records.json()), 1)
-        self.assertEqual(recharge_records.json()[0]["userEmail"], user.email)
-        self.assertEqual(len(recharge_requests.json()), 1)
-        self.assertEqual(recharge_requests.json()[0]["status"], "approved")
-        self.assertEqual(user_notifications.status_code, 200, user_notifications.text)
-        self.assertEqual(len(user_notifications.json()), 1)
-        self.assertEqual(user_notifications.json()[0]["type"], "recharge_approved")
-        self.assertIn("100", user_notifications.json()[0]["message"])
-
-        stored_user = main.get_state_store().get_user(user_id=user.id)
-        recharge_transactions = [
-            transaction
-            for transaction in main.load_credit_transactions()
-            if transaction.type == "recharge"
-        ]
-        self.assertEqual(stored_user["creditBalance"], 115)
-        self.assertEqual(stored_user["rechargeCount"], 1)
-        self.assertEqual(stored_user["lifetimeRechargeCny"], 8)
-        self.assertEqual(len(recharge_transactions), 1)
-        self.assertEqual(recharge_transactions[0].amount, 100)
-
-        with patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False):
-            headers = self.auth_headers(user.email)
-            quote = quotes["starter_100"]
-            wrong_package = self.client.post(
-                "/billing/recharge", json={"packageId": "creator_500", "quote": quote}, headers=headers,
-            )
-            self.assertEqual(wrong_package.status_code, 400, wrong_package.text)
-            invalid_signature = self.client.post(
-                "/billing/recharge", json={"packageId": "starter_100", "quote": quote + "x"}, headers=headers,
-            )
-            self.assertEqual(invalid_signature.status_code, 400, invalid_signature.text)
-            quoted = self.client.post(
-                "/billing/recharge", json={"packageId": "starter_100", "quote": quote}, headers=headers,
-            )
-            self.assertEqual(quoted.status_code, 200, quoted.text)
-            self.assertEqual(quoted.json()["request"]["priceCny"], 8)
-            self.assertEqual(quoted.json()["request"]["credits"], 100)
-        self.assertEqual(recharge_transactions[0].priceCny, 8)
-        self.assertEqual(
-            recharge_transactions[0].runId,
-            f"recharge:{approved.json()['id']}",
-        )
-
-    def test_admin_can_pause_registration_and_new_recharge_requests(self):
+    def test_admin_can_pause_registration_and_recharge_entrance(self):
         admin = self.add_user(
             user_id="admin-site-controls",
             email="admin-site-controls@example.com",
@@ -534,18 +378,6 @@ class BackendSecurityRegressionTest(unittest.TestCase):
                 main.REGISTRATION_CLOSED_MESSAGE,
             )
 
-            recharge = self.client.post(
-                "/billing/recharge",
-                headers=user_headers,
-                json={"packageId": "starter_100"},
-            )
-            self.assertEqual(recharge.status_code, 503, recharge.text)
-            self.assertEqual(recharge.json()["detail"], main.RECHARGE_CLOSED_MESSAGE)
-            self.assertEqual(
-                main.get_state_store().list_recharge_requests(user_id=user.id),
-                [],
-            )
-
             forbidden = self.client.put(
                 "/admin/submission-control",
                 headers=user_headers,
@@ -564,69 +396,6 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             self.assertEqual(restored.status_code, 200, restored.text)
             self.assertTrue(restored.json()["registrationEnabled"])
             self.assertTrue(restored.json()["rechargeEnabled"])
-
-    def test_retired_trial_request_can_still_be_approved(self):
-        user = self.add_user(
-            user_id="user-first-trial-independent",
-            email="first-trial@example.com",
-            balance=15,
-        )
-        admin = self.add_user(
-            user_id="admin-first-trial-independent",
-            email="first-trial-admin@example.com",
-            role="admin",
-            balance=0,
-        )
-
-        with (
-            patch.object(app_config, "IS_PRODUCTION", True),
-            patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False),
-        ):
-            starter = self.client.post(
-                "/billing/recharge",
-                json={"packageId": "starter_100"},
-                headers=self.auth_headers(user.email),
-            )
-            starter_request = starter.json()["request"]
-            self.client.post(
-                f"/admin/recharge-requests/{starter_request['id']}/decision",
-                json={"approved": True},
-                headers=self.auth_headers(admin.email),
-            )
-
-            after_starter = self.client.get(
-                "/billing/me",
-                headers=self.auth_headers(user.email),
-            )
-            first_trial_request = main.get_state_store().create_recharge_request({
-                "id": "old-trial-request", "userId": user.id, "userEmail": user.email,
-                "packageId": "first_trial_50", "packageLabel": "首充体验", "credits": 50, "priceCny": 1,
-            })
-            first_trial_approved = self.client.post(
-                f"/admin/recharge-requests/{first_trial_request['id']}/decision",
-                json={"approved": True},
-                headers=self.auth_headers(admin.email),
-            )
-            after_first_trial = self.client.get(
-                "/billing/me",
-                headers=self.auth_headers(user.email),
-            )
-            duplicate_first_trial = self.client.post(
-                "/billing/recharge",
-                json={"packageId": "first_trial_50"},
-                headers=self.auth_headers(user.email),
-            )
-
-        self.assertEqual(starter.status_code, 200, starter.text)
-        self.assertTrue(after_starter.json()["firstRechargeAvailable"])
-        self.assertEqual(first_trial_approved.status_code, 200, first_trial_approved.text)
-        self.assertEqual(first_trial_approved.json()["priceCny"], 1)
-        self.assertFalse(after_first_trial.json()["firstRechargeAvailable"])
-        self.assertEqual(duplicate_first_trial.status_code, 400)
-        self.assertEqual(
-            main.get_state_store().get_user(user_id=user.id)["creditBalance"],
-            165,
-        )
 
     def test_admin_self_grant_is_super_admin_only_audited_and_idempotent(self):
         super_admin = self.add_user(
@@ -851,27 +620,12 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
         self.assertEqual(cannot_demote_self.status_code, 403, cannot_demote_self.text)
 
-        # Ordinary admin cannot revoke super_admin sessions or approve their own recharge request.
+        # Ordinary admin cannot revoke super_admin sessions.
         revoke_super = self.client.post(
             f"/admin/users/{super_admin.id}/revoke-sessions",
             headers=self.auth_headers(member.email),
         )
         self.assertEqual(revoke_super.status_code, 403, revoke_super.text)
-
-        with patch.object(app_config, "ENABLE_SELF_SERVICE_RECHARGE", False):
-            own_recharge = self.client.post(
-                "/billing/recharge",
-                json={"packageId": "creator_500"},
-                headers=self.auth_headers(member.email),
-            )
-        self.assertEqual(own_recharge.status_code, 200, own_recharge.text)
-        own_request_id = own_recharge.json()["request"]["id"]
-        self_approve = self.client.post(
-            f"/admin/recharge-requests/{own_request_id}/decision",
-            json={"approved": True, "adminNote": "自审测试"},
-            headers=self.auth_headers(member.email),
-        )
-        self.assertEqual(self_approve.status_code, 403, self_approve.text)
 
         # Super admin can demote admin -> user, immediately revoking console access.
         demoted = self.client.put(

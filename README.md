@@ -258,13 +258,13 @@ DREAMINA_CORS_ORIGINS=https://dreaminastudio.com,https://www.dreaminastudio.com
 
 `DREAMINA_AUTH_TOKEN_TTL_SECONDS` 控制登录 token 有效期，`DREAMINA_LOGIN_RATE_LIMIT_WINDOW_SECONDS` 和 `DREAMINA_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` 控制登录失败限流。
 
-生产环境默认关闭公开注册（`DREAMINA_ALLOW_PUBLIC_REGISTRATION=false`）和无支付凭证的直接入账（`DREAMINA_ENABLE_SELF_SERVICE_RECHARGE=false`），并限制单用户上传总量和普通模型同时生成数，不限制每日任务创建数量。开放注册前应配置验证码或邀请机制，并根据业务容量调整 `.env` 中的配额。
+生产环境默认关闭公开注册（`DREAMINA_ALLOW_PUBLIC_REGISTRATION=false`），并限制单用户上传总量和普通模型同时生成数，不限制每日任务创建数量。开放注册前应配置验证码或邀请机制，并根据业务容量调整 `.env` 中的配额。
 
 ### 链动小铺兑换码充值
 
 1. 发布新后端和前端。套餐实售价以站内「积分与充值 → 充值套餐」为准，并在链动小铺对应商品里核对到账积分和售价。
 2. 超级管理员在「积分与充值 → 兑换码」生成一批常规套餐的码并下载 TXT。在链动小铺对应商品点击「加卡 → TXT导入」，每行一枚，付款后每份发一枚。TXT 含可兑换的明文，请只用于导入对应店铺库存。
-3. 在后端 `.env` 设置 `DREAMINA_ENABLE_REDEEM_RECHARGE=true` 以启用兑换入口、停止接收新的人工充值申请。保留现有待审核申请处理入口。把已上架并有库存的商品加入 `DREAMINA_LDXP_PRODUCTS`，格式与示例见 `backend/.env.example`。站内只有在套餐积分和售价与配置相同的情况下才显示购买链接。修改商品时请同步更新两边的价格与配置。
+3. 在后端 `.env` 设置 `DREAMINA_ENABLE_REDEEM_RECHARGE=true` 以启用站内的「去购买」和兑换入口（未设置或为 `false` 时积分页不显示购买入口）。把已上架并有库存的商品加入 `DREAMINA_LDXP_PRODUCTS`，格式与示例见 `backend/.env.example`。站内只有在套餐积分和售价与配置相同的情况下才显示购买链接。修改商品时请同步更新两边的价格与配置。
 4. 用小额套餐验证付款出码、登录兑换和再次提交只到账一次。临时停卖时同时在链动小铺下架商品并关闭站内购买入口，已售出的兑换码仍可在积分页使用。退款前在小铺核对订单，再到站内查码；未兑换的码可作废，已兑换的退款按售后规则处理。
 
 Light（`starter_50`）为 50 积分常规档，可重复购买。旧首充名额已停止发放，已发放的首充兑换码仍仅限原绑定账号使用。

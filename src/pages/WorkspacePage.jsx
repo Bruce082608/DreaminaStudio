@@ -2227,9 +2227,6 @@ function Workspace({
   }
 
   function handleHeaderNotification(notification) {
-    if (['recharge_approved', 'recharge_rejected'].includes(notification.type)) {
-      refreshBilling().catch((requestError) => setBillingError(requestError.message));
-    }
     if (notification.type === 'submission_paused') {
       setSubmissionControl((current) => ({
         ...current,

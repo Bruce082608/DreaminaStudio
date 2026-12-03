@@ -19,7 +19,7 @@ test('admin reports visualize expenses and manage one-off and monthly entries', 
     const path = url.pathname.slice(4);
     if (path === '/auth/refresh') return route.fulfill({ json: auth });
     if (path === '/notifications/stream') return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' });
-    if (['/admin/users', '/admin/agent/runs', '/admin/credit-transactions', '/admin/recharge-requests', '/notifications'].includes(path)) {
+    if (['/admin/users', '/admin/agent/runs', '/admin/credit-transactions', '/notifications'].includes(path)) {
       return route.fulfill({ json: [] });
     }
     if (path === endpoint) {

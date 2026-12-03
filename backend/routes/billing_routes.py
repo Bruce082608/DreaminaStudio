@@ -12,37 +12,29 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
 try:
     from .. import app_config, recharge_codes
-    from ..auth import assert_recharge_enabled, assert_redeem_allowed, record_redeem_failure
-    from ..billing import BillingOverview, GenerationPricing, PublicRechargePackage, RechargePayload
+    from ..auth import assert_redeem_allowed, record_redeem_failure
+    from ..billing import BillingOverview, GenerationPricing, PublicRechargePackage
     from ..billing_service import (
         build_billing_overview,
-        get_state_store,
         list_public_recharge_packages,
-        load_users,
         load_generation_pricing,
-        recharge_user_credits,
-        submit_recharge_request,
     )
     from ..deps import get_current_user, require_super_admin
     from ..roles import is_admin_role
-    from ..schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
+    from ..schemas import UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     import recharge_codes
-    from auth import assert_recharge_enabled, assert_redeem_allowed, record_redeem_failure
-    from billing import BillingOverview, GenerationPricing, PublicRechargePackage, RechargePayload
+    from auth import assert_redeem_allowed, record_redeem_failure
+    from billing import BillingOverview, GenerationPricing, PublicRechargePackage
     from billing_service import (
         build_billing_overview,
-        get_state_store,
         list_public_recharge_packages,
-        load_users,
         load_generation_pricing,
-        recharge_user_credits,
-        submit_recharge_request,
     )
     from deps import get_current_user, require_super_admin
     from roles import is_admin_role
-    from schemas import RechargeRequestRecord, RechargeSubmission, UserRecord
+    from schemas import UserRecord
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -111,31 +103,6 @@ def get_public_recharge_packages():
 @router.get("/billing/me", response_model=BillingOverview)
 def get_billing_overview(current_user: UserRecord = Depends(get_current_user)):
     return build_billing_overview(current_user)
-
-
-@router.post("/billing/recharge", response_model=RechargeSubmission)
-def create_recharge(payload: RechargePayload, current_user: UserRecord = Depends(get_current_user)):
-    if app_config.ENABLE_REDEEM_RECHARGE:
-        raise HTTPException(status_code=409, detail="充值已改用兑换码，请前往积分页。旧收款码付款请联系客服核实。")
-    assert_recharge_enabled()
-    request_record: Optional[RechargeRequestRecord] = None
-    if app_config.ENABLE_SELF_SERVICE_RECHARGE:
-        recharge_user_credits(current_user.email, payload.packageId, quote=payload.quote)
-    else:
-        request_record = submit_recharge_request(current_user, payload.packageId, quote=payload.quote)
-    refreshed_user = load_users()[current_user.email.lower()]
-    return RechargeSubmission(
-        billing=build_billing_overview(refreshed_user),
-        request=request_record,
-    )
-
-
-@router.get("/billing/recharge-requests", response_model=List[RechargeRequestRecord])
-def get_my_recharge_requests(current_user: UserRecord = Depends(get_current_user)):
-    return [
-        RechargeRequestRecord(**item)
-        for item in get_state_store().list_recharge_requests(user_id=current_user.id, limit=50)
-    ]
 
 
 @router.post("/billing/redeem", response_model=recharge_codes.RechargeCodeResult)

@@ -18,8 +18,8 @@ try:
     from .event_bus import user_topic
     from .roles import is_admin_role
     from .runtime_state import event_bus
-    from .schemas import NotificationSettings, RechargeRequestRecord
-    from .settings_service import load_notification_settings, mask_notification_email, notification_id_for
+    from .schemas import NotificationSettings
+    from .settings_service import load_notification_settings, notification_id_for
 except ImportError:  # pragma: no cover - flat layout fallback
     from app_config import (
         QQ_BOT_API_BASE,
@@ -30,8 +30,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from event_bus import user_topic
     from roles import is_admin_role
     from runtime_state import event_bus
-    from schemas import NotificationSettings, RechargeRequestRecord
-    from settings_service import load_notification_settings, mask_notification_email, notification_id_for
+    from schemas import NotificationSettings
+    from settings_service import load_notification_settings, notification_id_for
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -55,99 +55,6 @@ _qq_access_token_cache: Dict[str, Any] = {
     "accessToken": None,
     "expiresAt": 0.0,
 }
-
-def create_admin_recharge_notifications(
-    request_record: RechargeRequestRecord,
-    *,
-    connection: Any,
-) -> None:
-    store = get_state_store()
-    admin_users = [
-        user for user in store.list_users(status="active", limit=500)
-        if is_admin_role(user.get("role"))
-    ]
-    for admin_user in admin_users:
-        event_key = f"recharge:{request_record.id}:pending:admin:{admin_user['id']}"
-        created = store.create_notification(
-            {
-                "id": notification_id_for(event_key),
-                "eventKey": event_key,
-                "recipientUserId": admin_user["id"],
-                "type": "recharge_pending",
-                "severity": "urgent",
-                "title": "新的充值申请待审核",
-                "message": (
-                    f"{mask_notification_email(request_record.userEmail)} 申请"
-                    f"{request_record.packageLabel}，{request_record.credits} 积分 / "
-                    f"{request_record.priceCny:g} 元。"
-                ),
-                "actionPath": "#/admin",
-                "entityId": request_record.id,
-                "createdAt": request_record.createdAt,
-            },
-            connection=connection,
-        )
-        publish_notification_event(created)
-
-    qq_event_key = f"recharge:{request_record.id}:pending:qq_group"
-    store.enqueue_notification_delivery(
-        {
-            "id": f"delivery-{hashlib.sha256(qq_event_key.encode('utf-8')).hexdigest()[:24]}",
-            "eventKey": qq_event_key,
-            "channel": "qq_group",
-            "payload": {
-                "content": (
-                    "【Dreamina Studio 充值提醒】\n"
-                    f"用户：{mask_notification_email(request_record.userEmail)}\n"
-                    f"套餐：{request_record.packageLabel}\n"
-                    f"积分：{request_record.credits}\n"
-                    f"金额：{request_record.priceCny:g} 元\n"
-                    f"申请号：{request_record.id[-12:]}\n"
-                    "请登录管理后台完成审核。"
-                )
-            },
-            "createdAt": request_record.createdAt,
-            "nextAttemptAt": request_record.createdAt,
-        },
-        connection=connection,
-    )
-
-
-def create_user_recharge_notification(
-    request_record: RechargeRequestRecord,
-    *,
-    approved: bool,
-    connection: Any,
-) -> None:
-    outcome = "approved" if approved else "rejected"
-    recipient = get_state_store().get_user(user_id=request_record.userId, connection=connection)
-    preferences = (recipient.get("settings") or {}).get("notifications") or {}
-    if preferences.get("recharge") is False:
-        return
-    event_key = f"recharge:{request_record.id}:{outcome}:user:{request_record.userId}"
-    title = "充值积分已到账" if approved else "充值申请未通过"
-    message = (
-        f"{request_record.packageLabel}已到账，已增加 {request_record.credits} 积分。"
-        if approved
-        else f"{request_record.packageLabel}申请未通过。{request_record.adminNote or ''}".strip()
-    )
-    created = get_state_store().create_notification(
-        {
-            "id": notification_id_for(event_key),
-            "eventKey": event_key,
-            "recipientUserId": request_record.userId,
-            "type": f"recharge_{outcome}",
-            "severity": "success" if approved else "warning",
-            "title": title,
-            "message": message,
-            "actionPath": "#/credits",
-            "entityId": request_record.id,
-            "createdAt": request_record.handledAt or time.time(),
-        },
-        connection=connection,
-    )
-    publish_notification_event(created)
-
 
 def validate_qq_notification_settings(settings: NotificationSettings) -> None:
     if not settings.qqBotEnabled:

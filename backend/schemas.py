@@ -226,32 +226,6 @@ class AuthResponse(BaseModel):
     user: PublicUser
 
 
-class RechargeRequestRecord(BaseModel):
-    id: str
-    userId: str
-    userEmail: str
-    packageId: str
-    packageLabel: str
-    credits: int
-    priceCny: float
-    originalPriceCny: Optional[float] = None
-    status: str = "pending"
-    createdAt: float
-    handledAt: Optional[float] = None
-    handledBy: Optional[str] = None
-    adminNote: Optional[str] = None
-
-
-class RechargeDecision(BaseModel):
-    approved: bool
-    adminNote: Optional[str] = Field(default=None, max_length=500)
-
-
-class RechargeSubmission(BaseModel):
-    billing: BillingOverview
-    request: Optional[RechargeRequestRecord] = None
-
-
 ADMIN_BANNER_TYPE = "admin_banner"
 ADMIN_BANNER_MESSAGE_LIMIT = 160
 BANNER_INTERNAL_PATHS = {"#/create", "#/credits", "#/profile"}
@@ -954,7 +928,6 @@ class NotificationPreferences(BaseModel):
 
     taskCompleted: bool = True
     taskFailed: bool = True
-    recharge: bool = True
     lowBalance: bool = True
 
 

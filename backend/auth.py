@@ -124,10 +124,6 @@ def avatar_url_signing_key() -> bytes:
     return derive_subkey(_master_auth_secret(), "avatar-download")
 
 
-def recharge_quote_signing_key() -> bytes:
-    return derive_subkey(_master_auth_secret(), "recharge-quote")
-
-
 # User Auth Helpers
 # ==========================================
 
@@ -318,16 +314,6 @@ def assert_public_registration_enabled() -> None:
         raise HTTPException(
             status_code=503,
             detail=control.registrationMessage,
-            headers={"Retry-After": "3600"},
-        )
-
-
-def assert_recharge_enabled() -> None:
-    control = load_submission_control()
-    if not control.rechargeEnabled:
-        raise HTTPException(
-            status_code=503,
-            detail=control.rechargeMessage,
             headers={"Retry-After": "3600"},
         )
 

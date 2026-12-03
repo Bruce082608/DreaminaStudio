@@ -3,7 +3,6 @@
   gap: 1.2rem;
 }
 
-
 .admin-pricing-config {
   margin-top: 1rem;
   padding: 1rem;
@@ -386,7 +385,7 @@
 
 .admin-billing-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
 }
 
@@ -459,34 +458,6 @@
 
 .admin-credit-transaction-list article > div:last-child strong {
   color: #4d731b;
-}
-
-.admin-recharge-actions {
-  display: flex !important;
-  grid-auto-flow: column;
-  gap: 0.35rem !important;
-}
-
-.admin-recharge-actions button {
-  display: inline-grid;
-  width: 2rem;
-  height: 2rem;
-  place-items: center;
-  border: 1px solid #77963f;
-  border-radius: 0.3rem;
-  background: #eff7df;
-  color: #355313;
-}
-
-.admin-recharge-actions button.reject {
-  border-color: #bd7e74;
-  background: #fff0ed;
-  color: #852d24;
-}
-
-.admin-recharge-actions button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
 }
 
 .admin-notification-config {

@@ -1,6 +1,4 @@
 """User persistence, credit ledger and recharge workflows."""
-import hashlib
-import hmac
 import json
 import logging
 import re
@@ -21,7 +19,7 @@ try:
         DEFAULT_ADMIN_PASSWORD,
         get_state_store,
     )
-    from .auth import decode_base64url, encode_base64url, hash_password, user_to_public
+    from .auth import hash_password, user_to_public
     from .billing import (
         BillingOverview,
         CreditTransaction,
@@ -35,11 +33,10 @@ try:
         default_generation_pricing,
     )
     from .file_utils import atomic_write_json
-    from .notification_service import create_admin_recharge_notifications, create_user_recharge_notification
     from .roles import ASSIGNABLE_ROLES, SUPER_ADMIN_ROLE, is_admin_role, is_super_admin_role
     from .runtime_state import _data_lock
     from .schemas import *  # noqa: F401,F403
-    from .schemas import RechargeRequestRecord, UserRecord
+    from .schemas import UserRecord
     from .state_store import IdempotencyConflictError, RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -49,7 +46,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         DEFAULT_ADMIN_PASSWORD,
         get_state_store,
     )
-    from auth import decode_base64url, encode_base64url, hash_password, user_to_public
+    from auth import hash_password, user_to_public
     from billing import (
         BillingOverview,
         CreditTransaction,
@@ -63,11 +60,10 @@ except ImportError:  # pragma: no cover - flat layout fallback
         default_generation_pricing,
     )
     from file_utils import atomic_write_json
-    from notification_service import create_admin_recharge_notifications, create_user_recharge_notification
     from roles import ASSIGNABLE_ROLES, SUPER_ADMIN_ROLE, is_admin_role, is_super_admin_role
     from runtime_state import _data_lock
     from schemas import *  # noqa: F401,F403
-    from schemas import RechargeRequestRecord, UserRecord
+    from schemas import UserRecord
     from state_store import IdempotencyConflictError, RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
@@ -301,35 +297,6 @@ def set_recharge_package_enabled(package_id: str, enabled: bool) -> RechargePack
         updated = current.model_copy(update={"enabled": bool(enabled)})
     _sync_pricing_file_mirror()
     return updated
-
-
-def _recharge_quote_signature(payload: str) -> str:
-    try:
-        from .auth import recharge_quote_signing_key
-    except ImportError:  # pragma: no cover - flat layout fallback
-        from auth import recharge_quote_signing_key
-
-    message = f"recharge-quote:{payload}".encode("utf-8")
-    return hmac.new(recharge_quote_signing_key(), message, hashlib.sha256).hexdigest()
-
-
-def _create_recharge_quote(user: UserRecord, package: RechargePackage) -> str:
-    values = package.model_dump(include={"credits", "priceCny", "originalPriceCny"})
-    expires_at = int(time.time()) + 3600
-    payload = encode_base64url(json.dumps([user.id, package.id, values, expires_at]).encode("utf-8"))
-    return f"{payload}.{_recharge_quote_signature(payload)}"
-
-
-def _read_recharge_quote(user: UserRecord, package: RechargePackage, quote: str) -> RechargePackage:
-    payload, _, signature = quote.partition(".")
-    if not hmac.compare_digest(_recharge_quote_signature(payload).encode("ascii"), signature.encode("utf-8")):
-        raise HTTPException(status_code=400, detail="充值报价无效，请刷新充值页面")
-    user_id, package_id, values, expires_at = json.loads(decode_base64url(payload))
-    if user_id != user.id or package_id != package.id:
-        raise HTTPException(status_code=400, detail="充值报价与当前套餐或账号不匹配")
-    if expires_at <= time.time():
-        raise HTTPException(status_code=409, detail="充值报价已过期。若已付款，请联系客服核对到账")
-    return package.model_copy(update=values)
 
 
 def _coerce_stored_generation_pricing(stored: Any, *, source_label: str) -> GenerationPricing:
@@ -674,6 +641,8 @@ def user_has_purchased_package(
 def user_has_paid_director_tier(user_id: str) -> bool:
     """Require a completed Plus, Pro or Max purchase through a verified recharge route."""
     eligible_packages = ("creator_500", "studio_1000", "team_3000")
+    # Approved requests from the retired manual review channel still count, so
+    # paid members keep their tier. Nothing writes to recharge_requests any more.
     with get_state_store().connection() as connection:
         return connection.execute(
             """SELECT 1 FROM recharge_requests
@@ -790,14 +759,6 @@ def build_billing_overview(user: UserRecord) -> BillingOverview:
         firstTrialCheckoutAvailable=has_trial_checkout,
         pricing=load_generation_pricing(),
         packages=visible_packages,
-        rechargeQuotes=(
-            {} if app_config.ENABLE_REDEEM_RECHARGE
-            else {
-                package.id: _create_recharge_quote(user, package)
-                for package in packages
-                if package.enabled
-            }
-        ),
         redeemRechargeEnabled=app_config.ENABLE_REDEEM_RECHARGE,
         rechargeProductUrls=recharge_product_urls(packages) if app_config.ENABLE_REDEEM_RECHARGE else {},
         transactions=get_user_transactions(user),
@@ -941,168 +902,6 @@ def calculate_generation_credit_cost(request) -> int:
         [duration],
         request.resolution,
     )
-
-def recharge_user_credits(
-    email: str,
-    package_id: str,
-    *,
-    request_id: Optional[str] = None,
-    quote: Optional[str] = None,
-) -> CreditTransaction:
-    store = get_state_store()
-    with _data_lock, store.transaction() as connection:
-        try:
-            user_data = store.get_user(email=email, connection=connection)
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="用户不存在") from exc
-        user = UserRecord(**user_data)
-        package = get_recharge_package(package_id, connection=connection)
-        if not package.enabled:
-            raise HTTPException(status_code=409, detail="该充值档位暂未开放购买")
-        if quote and _read_recharge_quote(user, package, quote) != package:
-            raise HTTPException(status_code=409, detail="套餐定价已更新，请关闭付款窗口并刷新后重试")
-        if package.firstPurchaseOnly and user_has_purchased_package(user, package.id):
-            raise HTTPException(status_code=400, detail="首充体验每位用户限购一次")
-        next_balance = user.creditBalance + package.credits
-        transaction = create_credit_transaction(
-            user,
-            "recharge",
-            package.credits,
-            next_balance,
-            f"{package.label}：{package.credits} 积分",
-            package_id=package.id,
-            run_id=f"recharge:{request_id}" if request_id else None,
-            price_cny=package.priceCny,
-            original_price_cny=package.originalPriceCny,
-        )
-        result = store.apply_credit_change(
-            user_id=user.id,
-            amount=package.credits,
-            transaction=jsonable_encoder(transaction),
-            user_updates={
-                "rechargeCount": user.rechargeCount + 1,
-                "lifetimeRechargeCny": round(user.lifetimeRechargeCny + package.priceCny, 2),
-            },
-            connection=connection,
-        )
-        return CreditTransaction(**result["transaction"])
-
-
-def submit_recharge_request(user: UserRecord, package_id: str, quote: Optional[str] = None) -> RechargeRequestRecord:
-    store = get_state_store()
-    with store.transaction() as connection:
-        package = get_recharge_package(package_id, connection=connection)
-        if package.firstPurchaseOnly and user_has_purchased_package(user, package.id):
-            raise HTTPException(status_code=400, detail="首充体验每位用户限购一次")
-        # Users may already have paid the amount displayed before an administrator changed it.
-        existing = store.get_pending_recharge_request(user.id, package.id, connection=connection)
-        if existing:
-            return RechargeRequestRecord(**existing)
-        if not package.enabled:
-            raise HTTPException(status_code=409, detail="该充值档位暂未开放购买")
-        if quote:
-            package = _read_recharge_quote(user, package, quote)
-        request = RechargeRequestRecord(
-            id=f"recharge-request-{int(time.time() * 1000)}-{secrets.token_hex(4)}",
-            userId=user.id,
-            userEmail=user.email,
-            packageId=package.id,
-            packageLabel=package.label,
-            credits=package.credits,
-            priceCny=package.priceCny,
-            originalPriceCny=package.originalPriceCny,
-            createdAt=time.time(),
-        )
-        persisted = RechargeRequestRecord(**store.create_recharge_request(
-            jsonable_encoder(request),
-            connection=connection,
-        ))
-        if persisted.id == request.id:
-            create_admin_recharge_notifications(persisted, connection=connection)
-        return persisted
-
-
-def decide_recharge_request(
-    request_id: str,
-    decision: RechargeDecision,
-    admin: UserRecord,
-) -> RechargeRequestRecord:
-    store = get_state_store()
-    with _data_lock, store.transaction() as connection:
-        try:
-            request_data = store.get_recharge_request(request_id, connection=connection)
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="充值申请不存在") from exc
-        request_record = RechargeRequestRecord(**request_data)
-        if request_record.status != "pending":
-            return request_record
-        if decision.approved and request_record.userId == admin.id:
-            try:
-                acting_admin_data = store.get_user(user_id=admin.id, connection=connection)
-            except RecordNotFoundError as exc:
-                raise HTTPException(status_code=404, detail="管理员账号不存在") from exc
-            if not is_super_admin_role(acting_admin_data.get("role")):
-                raise HTTPException(status_code=403, detail="只有超级管理员才能通过自己的充值申请")
-        if not decision.approved:
-            rejected = store.update_recharge_request(
-                request_id,
-                status="rejected",
-                handled_by=admin.id,
-                admin_note=decision.adminNote,
-                connection=connection,
-            )
-            rejected_record = RechargeRequestRecord(**rejected)
-            create_user_recharge_notification(
-                rejected_record,
-                approved=False,
-                connection=connection,
-            )
-            return rejected_record
-
-        package = billing.get_recharge_package(request_record.packageId, include_legacy=True)
-        try:
-            user_data = store.get_user(user_id=request_record.userId)
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="充值用户不存在") from exc
-        user = UserRecord(**user_data)
-        if package.firstPurchaseOnly and user_has_purchased_package(user, package.id):
-            raise HTTPException(status_code=409, detail="首充体验每位用户限购一次")
-        transaction = create_credit_transaction(
-            user,
-            "recharge",
-            request_record.credits,
-            user.creditBalance + request_record.credits,
-            f"管理员确认充值：{request_record.packageLabel} / {request_record.credits} 积分",
-            package_id=package.id,
-            run_id=f"recharge:{request_record.id}",
-            price_cny=request_record.priceCny,
-            original_price_cny=request_record.originalPriceCny,
-        )
-        store.apply_credit_change(
-            user_id=user.id,
-            amount=request_record.credits,
-            transaction=jsonable_encoder(transaction),
-            user_updates={
-                "rechargeCount": user.rechargeCount + 1,
-                "lifetimeRechargeCny": round(user.lifetimeRechargeCny + request_record.priceCny, 2),
-            },
-            connection=connection,
-        )
-        approved = store.update_recharge_request(
-            request_id,
-            status="approved",
-            handled_by=admin.id,
-            admin_note=decision.adminNote,
-            connection=connection,
-        )
-        approved_record = RechargeRequestRecord(**approved)
-        create_user_recharge_notification(
-            approved_record,
-            approved=True,
-            connection=connection,
-        )
-        return approved_record
-
 
 def grant_admin_self_credits(
     admin: UserRecord,

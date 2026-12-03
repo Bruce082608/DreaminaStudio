@@ -772,33 +772,6 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(self.store.get_user(user_id=user["id"])["creditBalance"], 20)
         self.assertEqual(len(self.store.list_credit_transactions()), 20)
 
-    def test_concurrent_pending_recharge_requests_collapse_to_one(self):
-        user = self.add_user()
-
-        def create_request(index):
-            return self.store.create_recharge_request(
-                {
-                    "id": f"recharge-request-{index}",
-                    "userId": user["id"],
-                    "userEmail": user["email"],
-                    "packageId": "starter_100",
-                    "packageLabel": "轻量补给",
-                    "credits": 100,
-                    "priceCny": 6,
-                    "status": "pending",
-                    "createdAt": 3000.0 + index,
-                }
-            )
-
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            results = list(executor.map(create_request, range(12)))
-
-        self.assertEqual(len({item["id"] for item in results}), 1)
-        self.assertEqual(
-            len(self.store.list_recharge_requests(user_id=user["id"], status="pending")),
-            1,
-        )
-
     def test_notifications_and_delivery_outbox_are_persistent_and_idempotent(self):
         user = self.add_user()
         notification_payload = {

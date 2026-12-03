@@ -128,17 +128,6 @@ class PrivacySecurityHardeningTest(unittest.TestCase):
         with patch.object(Path, "open", side_effect=AssertionError("disk probe should be cached")):
             self.assertTrue(ops_routes.probe_writable_directory(probe_dir))
 
-    def test_payment_qr_completely_removed(self):
-        repo_root = Path(__file__).resolve().parent.parent
-        self.assertFalse((repo_root / "public" / "alipay-payment-qr.jpg").exists())
-        self.assertEqual(self.client.get("/billing/payment-qr").status_code, 404)
-        member = self.add_user(user_id="qr-user", email="qr-user@example.com")
-        (self.data_dir / "alipay-payment-qr.jpg").write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
-        self.assertEqual(
-            self.client.get("/billing/payment-qr", headers=self.headers(member.email)).status_code,
-            404,
-        )
-
     def test_hkdf_subkey_domain_separation_and_nosniff_media_headers(self):
         subkeys = {
             auth.auth_token_signing_key(),
@@ -146,9 +135,8 @@ class PrivacySecurityHardeningTest(unittest.TestCase):
             auth.thumb_url_signing_key(),
             auth.provider_media_signing_key(),
             auth.avatar_url_signing_key(),
-            auth.recharge_quote_signing_key(),
         }
-        self.assertEqual(len(subkeys), 6)
+        self.assertEqual(len(subkeys), 5)
 
         output_file = self.outputs_dir / "run-hkdf" / "scene-1" / "clip.mp4"
         output_file.parent.mkdir(parents=True)

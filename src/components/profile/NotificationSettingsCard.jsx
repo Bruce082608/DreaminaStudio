@@ -1,13 +1,12 @@
 import { useId, useState } from 'react';
 import { ProfileSection, SaveFooter, Switch } from './ProfileParts';
 
-const DEFAULT_PREFERENCES = { taskCompleted: true, taskFailed: true, recharge: true, lowBalance: true };
+const DEFAULT_PREFERENCES = { taskCompleted: true, taskFailed: true, lowBalance: true };
 const MAX_THRESHOLD = 1000000;
 
 const OPTIONS = [
   { key: 'taskCompleted', label: '任务完成', hint: '视频或图片生成完成时提醒' },
   { key: 'taskFailed', label: '任务失败', hint: '生成失败、且不再自动重试时提醒' },
-  { key: 'recharge', label: '充值结果', hint: '充值到账或申请未通过时提醒' },
 ];
 
 /** Which optional notices arrive in the bell, and the low-balance line. */

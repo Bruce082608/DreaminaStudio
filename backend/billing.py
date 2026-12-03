@@ -158,11 +158,6 @@ DEFAULT_LOCAL_VIDEO_CREDITS = 10
 DEFAULT_CREDIT_YUAN_HINT = 0.076
 
 
-class RechargePayload(BaseModel):
-    packageId: str
-    quote: Optional[str] = Field(default=None, max_length=1024)
-
-
 class RechargePackage(BaseModel):
     id: str
     label: str
@@ -251,7 +246,6 @@ class BillingOverview(BaseModel):
     firstTrialCheckoutAvailable: bool = False
     pricing: GenerationPricing
     packages: List[RechargePackage]
-    rechargeQuotes: Dict[str, str] = Field(default_factory=dict)
     redeemRechargeEnabled: bool = False
     rechargeProductUrls: Dict[str, str] = Field(default_factory=dict)
     transactions: List[CreditTransaction] = Field(default_factory=list)

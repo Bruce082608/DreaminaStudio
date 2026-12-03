@@ -568,7 +568,7 @@
 .admin-shell .admin-credit-summary label { display: grid; gap: 0.35rem; min-width: 0; }
 .admin-shell .admin-credit-summary label span { color: var(--a-text-2); font-size: 0.75rem; font-weight: 550; }
 .admin-shell .admin-credit-summary input { width: 100%; padding: 0 0.7rem; }
-.admin-shell .admin-billing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 0; }
+.admin-shell .admin-billing-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin: 0; }
 .admin-shell .admin-billing-grid > section { display: grid; align-content: start; gap: 0.75rem; min-width: 0; padding: 1.25rem; border: 1px solid var(--a-border); border-radius: var(--a-radius); background: var(--a-surface); box-shadow: var(--a-shadow); }
 .admin-shell :is(.admin-recharge-list, .admin-credit-transaction-list) { display: grid; gap: 0; max-height: 32rem; margin: 0 -0.5rem; overflow-y: auto; }
 .admin-shell :is(.admin-recharge-list, .admin-credit-transaction-list) > p { margin: 0; padding: 1.5rem 0.5rem; color: var(--a-faint); font-size: 0.8rem; text-align: center; }
@@ -580,9 +580,6 @@
 .admin-shell :is(.admin-recharge-list, .admin-credit-transaction-list) article span { color: var(--a-text-2); font-size: 0.75rem; }
 .admin-shell :is(.admin-recharge-list, .admin-credit-transaction-list) article small { color: var(--a-faint); font-size: 0.7rem; }
 .admin-shell .admin-credit-transaction-list article > div:last-child strong { color: var(--a-good); font-variant-numeric: tabular-nums; }
-.admin-shell .admin-recharge-actions { display: flex; gap: 0.35rem; }
-.admin-shell .admin-recharge-actions button { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 1px solid var(--a-good-border); border-radius: var(--a-radius-sm); background: var(--a-good-bg); color: var(--a-good); cursor: pointer; }
-.admin-shell .admin-recharge-actions button.reject { border-color: var(--a-bad-border); background: var(--a-bad-bg); color: var(--a-bad); }
 
 .admin-shell :is(.admin-pricing-group, .admin-video-model-card, .admin-extra-pricing-card) { border-color: var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-sunken); box-shadow: none; }
 .admin-shell .admin-pricing-config label > span { color: var(--a-muted); font-weight: 500; }
@@ -875,15 +872,8 @@
     min-height: 2.75rem;
   }
 
-  .admin-shell .admin-recharge-actions {
-    gap: 0.6rem;
-  }
-
-  .admin-shell .admin-recharge-actions button {
-    min-width: 2.75rem;
-    min-height: 2.75rem;
-  }
-
+  
+  
   .admin-shell .admin-link-button,
   .admin-shell .admin-task-details summary {
     min-height: 2.4rem;

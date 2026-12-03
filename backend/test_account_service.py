@@ -53,7 +53,7 @@ class SettingsApiTest(AccountTestBase):
             "resolution": "2k", "duration": 5, "folderKey": "folder:abc123",
         })
         saved = self.save_settings(notifications={
-            "taskCompleted": False, "taskFailed": True, "recharge": True, "lowBalance": True,
+            "taskCompleted": False, "taskFailed": True, "lowBalance": True,
         }, lowBalanceThreshold=300)
 
         self.assertEqual(saved["creationDefaults"]["taskType"], "text2image")
@@ -76,12 +76,12 @@ class SettingsApiTest(AccountTestBase):
 
     def test_malformed_stored_section_falls_back_to_defaults(self):
         self.store.update_user_metadata(self.user.id, changes={"settings": {
-            "creationDefaults": {"taskType": "broken"}, "notifications": {"recharge": False},
+            "creationDefaults": {"taskType": "broken"}, "notifications": {"lowBalance": False},
             "lowBalanceThreshold": "lots",
         }})
         settings = account_service.load_settings(self.store.get_user(user_id=self.user.id))
         self.assertEqual(settings.creationDefaults.taskType, "text2video")
-        self.assertFalse(settings.notifications.recharge)
+        self.assertFalse(settings.notifications.lowBalance)
         self.assertEqual(settings.lowBalanceThreshold, 100)
 
 
@@ -213,7 +213,7 @@ class TaskNotificationTest(AccountTestBase):
         self.assertEqual(failed[0]["title"], "图片生成失败")
 
     def test_preferences_director_runs_and_cancellations_stay_silent(self):
-        self.save_settings(notifications={"taskCompleted": False, "taskFailed": True, "recharge": True, "lowBalance": True})
+        self.save_settings(notifications={"taskCompleted": False, "taskFailed": True, "lowBalance": True})
         self.finish(self.run_payload("quiet-run"), "completed")
         self.finish(self.run_payload("director-run", idempotencyKey="studio-plan:abc:0"), "failed")
         self.finish(self.run_payload("cancelled-run"), "failed", stage="cancelled")
@@ -241,7 +241,7 @@ class LowBalanceTest(AccountTestBase):
         self.assertEqual([notice["entityId"] for notice in notices], ["t2"])
         self.assertIn("90", notices[0]["message"])
 
-        self.save_settings(notifications={"taskCompleted": True, "taskFailed": True, "recharge": True, "lowBalance": False})
+        self.save_settings(notifications={"taskCompleted": True, "taskFailed": True, "lowBalance": False})
         account_service.notify_low_balance(self.user.id, balance_before=150, balance_after=10, transaction_id="t4")
         self.assertEqual(len(self.notifications("low_balance")), 1)
 
@@ -255,26 +255,6 @@ class LowBalanceTest(AccountTestBase):
         notices = self.notifications("low_balance")
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]["actionPath"], "#/credits")
-
-
-class RechargeNotificationTest(AccountTestBase):
-    def test_recharge_results_respect_the_preference(self):
-        from backend.notification_service import create_user_recharge_notification
-        from backend.schemas import RechargeRequestRecord
-
-        def decide(request_id):
-            record = RechargeRequestRecord(
-                id=request_id, userId=self.user.id, userEmail=self.user.email, packageId="p",
-                packageLabel="体验包", credits=100, priceCny=10, status="approved",
-                createdAt=time.time(), handledAt=time.time(),
-            )
-            with self.store.transaction() as connection:
-                create_user_recharge_notification(record, approved=True, connection=connection)
-
-        decide("recharge-1")
-        self.save_settings(notifications={"taskCompleted": True, "taskFailed": True, "recharge": False, "lowBalance": True})
-        decide("recharge-2")
-        self.assertEqual([n["entityId"] for n in self.notifications("recharge_approved")], ["recharge-1"])
 
 
 if __name__ == "__main__":

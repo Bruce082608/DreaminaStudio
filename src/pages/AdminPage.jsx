@@ -93,7 +93,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const [agentConfigError, setAgentConfigError] = useState('');
   const [isSavingAgentConfig, setIsSavingAgentConfig] = useState(false);
   const [adminBilling, setAdminBilling] = useState(null);
-  const [rechargeRequests, setRechargeRequests] = useState([]);
   const [creditTransactions, setCreditTransactions] = useState([]);
   const [billingActionKey, setBillingActionKey] = useState('');
   const [billingMessage, setBillingMessage] = useState('');
@@ -194,20 +193,17 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     const [
       nextNotificationConfig,
       nextAdminBilling,
-      nextRechargeRequests,
       nextCreditTransactions,
       nextGenerationPricing,
     ] = await Promise.all([
       apiRequest('/admin/notification-config', { authToken: auth.token }),
       apiRequest('/billing/me', { authToken: auth.token }),
-      apiRequest('/admin/recharge-requests', { authToken: auth.token }),
       apiRequest('/admin/credit-transactions?limit=200', { authToken: auth.token }),
       apiRequest('/admin/pricing', { authToken: auth.token }),
     ]);
     loadedSectionsRef.current.billing = true;
     setNotificationConfig(nextNotificationConfig);
     setAdminBilling(nextAdminBilling);
-    setRechargeRequests(nextRechargeRequests);
     setCreditTransactions(nextCreditTransactions);
     setGenerationPricing(nextGenerationPricing);
     return nextAdminBilling;
@@ -228,14 +224,12 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
           nextConfig,
           nextAgentStatus,
           nextJimengPool,
-          nextRechargeRequests,
           nextSubmissionControl,
         ] = await Promise.all([
           apiRequest('/admin/stats', { authToken: auth?.token }),
           apiRequest('/admin/agent/config', { authToken: auth?.token }),
           apiRequest('/admin/agent/status', { authToken: auth?.token }),
           isSuperAdmin ? apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }) : Promise.resolve(null),
-          apiRequest('/admin/recharge-requests', { authToken: auth?.token }),
           apiRequest('/admin/submission-control', { authToken: auth?.token }),
         ]);
 
@@ -244,7 +238,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
           setAgentConfig(nextConfig);
           setAgentStatus(nextAgentStatus);
           setJimengPool(nextJimengPool);
-          setRechargeRequests(nextRechargeRequests);
           setSubmissionControl(nextSubmissionControl);
           setAgentForm({
             jimengMode: nextConfig.jimengMode,
@@ -564,7 +557,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         nextConfig,
         nextAgentStatus,
         nextJimengPool,
-        nextRechargeRequests,
         nextSubmissionControl,
         nextAgentRuns,
       ] = await Promise.all([
@@ -572,7 +564,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         apiRequest('/admin/agent/config', { authToken: auth?.token }),
         apiRequest('/admin/agent/status', { authToken: auth?.token }),
         isSuperAdmin ? apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }) : Promise.resolve(null),
-        apiRequest('/admin/recharge-requests', { authToken: auth?.token }),
         apiRequest('/admin/submission-control', { authToken: auth?.token }),
         needsTasks ? apiRequest('/admin/agent/runs?limit=500', { authToken: auth?.token }) : Promise.resolve(null),
         needsUsers ? loadUsersSection(true) : Promise.resolve(null),
@@ -583,7 +574,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       setAgentConfig(nextConfig);
       setAgentStatus(nextAgentStatus);
       setJimengPool(nextJimengPool);
-      setRechargeRequests(nextRechargeRequests);
       setSubmissionControl(nextSubmissionControl);
       if (nextAgentRuns !== null) setAgentRuns(nextAgentRuns);
       setAgentForm((current) => ({
@@ -598,23 +588,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     } finally {
       setIsLoading(false);
     }
-  }
-
-  async function refreshAdminBillingData() {
-    const [nextStats, nextUsers, nextAdminBilling, nextRechargeRequests, nextCreditTransactions, nextGenerationPricing] = await Promise.all([
-      apiRequest('/admin/stats', { authToken: auth?.token }),
-      apiRequest('/admin/users', { authToken: auth?.token }),
-      apiRequest('/billing/me', { authToken: auth?.token }),
-      apiRequest('/admin/recharge-requests', { authToken: auth?.token }),
-      apiRequest('/admin/credit-transactions?limit=200', { authToken: auth?.token }),
-      apiRequest('/admin/pricing', { authToken: auth?.token }),
-    ]);
-    setStats(nextStats);
-    setUsers(nextUsers);
-    setAdminBilling(nextAdminBilling);
-    setRechargeRequests(nextRechargeRequests);
-    setCreditTransactions(nextCreditTransactions);
-    setGenerationPricing(nextGenerationPricing);
   }
 
   async function handleModelToggle(model, enabled) {
@@ -811,29 +784,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     }
   }
 
-  async function handleRechargeDecision(requestId, approved) {
-    setBillingActionKey(requestId);
-    setBillingMessage('');
-    setBillingError('');
-
-    try {
-      await apiRequest(`/admin/recharge-requests/${encodeURIComponent(requestId)}/decision`, {
-        method: 'POST',
-        authToken: auth?.token,
-        body: JSON.stringify({
-          approved,
-          adminNote: approved ? '管理员后台确认充值' : '管理员后台拒绝充值',
-        }),
-      });
-      await refreshAdminBillingData();
-      setBillingMessage(approved ? '充值申请已通过，积分已到账。' : '充值申请已拒绝。');
-    } catch (requestError) {
-      setBillingError(requestError.message);
-    } finally {
-      setBillingActionKey('');
-    }
-  }
-
   async function handleNotificationConfigSave(payload) {
     setNotificationConfigAction('save');
     setNotificationConfigMessage('');
@@ -919,7 +869,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         );
       } else {
         setSiteControlMessage(
-          saved.rechargeEnabled ? '已恢复用户充值。' : '已停止新的充值申请，已有申请仍可继续审核。',
+          saved.rechargeEnabled ? '已恢复用户充值。' : '已暂停售卖，已售出的兑换码仍可兑换。',
         );
       }
     } catch (requestError) {
@@ -948,10 +898,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     ].filter(Boolean).join(' ').toLowerCase();
     return matchesUser && matchesStatus && (!normalizedTaskSearch || searchText.includes(normalizedTaskSearch));
   }), [agentRuns, normalizedTaskSearch, taskStatusFilter, taskUserFilter, usersById]);
-  const pendingRechargeCount = useMemo(
-    () => rechargeRequests.filter((request) => request.status === 'pending').length,
-    [rechargeRequests],
-  );
   const recentRuns = useMemo(
     () => (agentRuns.length > 0 ? agentRuns : (agentStatus?.recentRuns || [])).slice(0, 6),
     [agentRuns, agentStatus?.recentRuns],
@@ -1000,7 +946,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       label: '已入账充值金额',
       value: `¥${formatNumber(stats?.rechargeRevenueCny ?? 0)}`,
       icon: CreditCard,
-      detail: pendingRechargeCount ? `${pendingRechargeCount} 条充值待审核` : '没有待审核的充值',
+      detail: '按充值到账记录汇总',
     },
     {
       label: '用户积分余额',
@@ -1051,7 +997,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   ];
 
   const todoItems = [
-    { id: 'billing', icon: CreditCard, label: '充值待审核', count: pendingRechargeCount, tone: pendingRechargeCount ? 'warn' : '' },
     { id: 'tasks', icon: Loader2, label: '运行中任务', count: runningRunCount, tone: runningRunCount ? 'active' : '' },
     { id: 'tasks', status: 'failed', icon: AlertTriangle, label: '失败任务', count: failedRunCount, tone: failedRunCount ? 'bad' : '' },
     ...(isSuperAdmin ? [
@@ -1063,7 +1008,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     { id: 'overview', label: '运营概览', icon: BarChart3, description: '平台运行状态、关键指标与待处理事项' },
     { id: 'tasks', label: '任务管理', icon: Workflow, description: '用户提交记录、生成进度与全站提交开关' },
     { id: 'users', label: '用户管理', icon: Users, description: '账号、角色、积分与登录状态' },
-    { id: 'billing', label: '积分与充值', icon: CreditCard, description: '充值审核、套餐与模型定价、充值通知' },
+    { id: 'billing', label: '积分与充值', icon: CreditCard, description: '积分流水、充值套餐、兑换码与模型定价' },
     { id: 'operating', label: '营业分析', icon: TrendingUp, description: '充值收入、成本开销和每日及每月收支' },
     { id: 'notifications', label: '通知发送', icon: Megaphone, description: '向指定用户或全站发送站内通知' },
     { id: 'agent', label: '服务配置', icon: Bot, description: '即梦生成服务、AI 导演与第三方模型通道' },
@@ -1129,7 +1074,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                   >
                     <Icon size={16} />
                     <span><strong>{item.label}</strong></span>
-                    {item.id === 'billing' && pendingRechargeCount > 0 ? <em className="admin-nav-count" aria-label={`${pendingRechargeCount} 条待审核`}>{pendingRechargeCount}</em> : null}
                   </button>
                 );
               })}
@@ -1163,22 +1107,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
           </div>
           <div className="admin-topbar-actions">
             <ThemeToggle />
-            <NotificationCenter
-              auth={auth}
-              onNotification={(notification) => {
-                if (notification.type === 'recharge_pending') {
-                  refreshAdminBillingData().catch((requestError) => setBillingError(requestError.message));
-                }
-              }}
-              onOpenNotification={(notification) => {
-                if (notification.type === 'recharge_pending') {
-                  switchAdminView('billing');
-                  refreshAdminBillingData().catch((requestError) => setBillingError(requestError.message));
-                  return true;
-                }
-                return false;
-              }}
-            />
+            <NotificationCenter auth={auth} />
             <button className="ghost-button admin-sync-button" onClick={refreshAdminData} disabled={isLoading} title="重新加载后台数据">
               {isLoading ? <Loader2 className="spin" size={15} /> : <RefreshCw size={15} />}
               <span>同步数据</span>
@@ -1533,14 +1462,12 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               actionKey={billingActionKey}
               billing={adminBilling}
               canSelfGrant={isSuperAdmin}
-              currentUserId={auth?.user?.id || ''}
               error={billingError}
               message={billingMessage}
               notificationAction={notificationConfigAction}
               notificationConfig={notificationConfig}
               notificationError={notificationConfigError}
               notificationMessage={notificationConfigMessage}
-              onDecision={handleRechargeDecision}
               onGrant={handleAdminSelfGrant}
               onSaveNotificationConfig={handleNotificationConfigSave}
               onSavePricing={handlePricingSave}
@@ -1597,7 +1524,6 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               pricingAction={pricingAction}
               pricingError={pricingError}
               pricingMessage={pricingMessage}
-              rechargeRequests={rechargeRequests}
               transactions={creditTransactions}
             />
           ) : null}
@@ -1796,7 +1722,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                       <p>
                         {submissionControl?.rechargeEnabled === false
                           ? submissionControl.rechargeMessage || RECHARGE_CLOSED_MESSAGE
-                          : '关闭后不能提交新的充值申请，已有申请仍可审核，管理员加积分不受影响。'}
+                          : '关闭后积分页不再显示购买链接，已售出的兑换码仍可兑换，管理员加积分不受影响。'}
                       </p>
                     </div>
                   </div>

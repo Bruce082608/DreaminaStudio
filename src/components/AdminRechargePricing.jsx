@@ -262,12 +262,12 @@ export default function AdminRechargePricing({
       <div className="admin-billing-subhead">
         <div>
           <strong id="admin-recharge-pricing-title">充值套餐管理与定价</strong>
-          <small>可修改档位名称、角标、价格、购买链接及上下架状态；上下架开关即时生效。已有申请和已生成的兑换码按原金额和积分处理。</small>
+          <small>可修改档位名称、角标、价格、购买链接及上下架状态；上下架开关即时生效。已生成的兑换码按原金额和积分处理。</small>
         </div>
         <Coins size={18} />
       </div>
       <div className="admin-model-overview">
-        <p>{redeemRechargeEnabled ? '当前为链动小铺兑换码模式：档位需同时处于「已上线」且绑定有效小铺链接，前台才显示「去购买」。' : '当前为站内审核充值模式：开启开关后用户即可提交充值申请。'}</p>
+        <p>{redeemRechargeEnabled ? '当前为链动小铺兑换码模式：档位需同时处于「已上线」且绑定有效小铺链接，前台才显示「去购买」。' : '当前未开启兑换码充值入口（DREAMINA_ENABLE_REDEEM_RECHARGE），积分页不显示购买链接。'}</p>
         <div>
           <span><i className="listed-dot" />{openCount} 个可购买</span>
           <span>{closedCount} 个暂未开放</span>

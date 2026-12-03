@@ -36,7 +36,6 @@ try:
         RechargePackagePricing,
     )
     from ..billing_service import (
-        decide_recharge_request,
         export_pricing_snapshot,
         grant_admin_self_credits,
         grant_user_credits,
@@ -82,8 +81,6 @@ try:
         PublicUser,
         RECHARGE_CLOSED_MESSAGE,
         REGISTRATION_CLOSED_MESSAGE,
-        RechargeDecision,
-        RechargeRequestRecord,
         SUBMISSION_CONTROL_METADATA_KEY,
         SUBMISSION_PAUSED_MESSAGE,
         SubmissionControlAdminResult,
@@ -125,7 +122,6 @@ except ImportError:  # pragma: no cover - flat layout fallback
         RechargePackagePricing,
     )
     from billing_service import (
-        decide_recharge_request,
         export_pricing_snapshot,
         grant_admin_self_credits,
         grant_user_credits,
@@ -171,8 +167,6 @@ except ImportError:  # pragma: no cover - flat layout fallback
         PublicUser,
         RECHARGE_CLOSED_MESSAGE,
         REGISTRATION_CLOSED_MESSAGE,
-        RechargeDecision,
-        RechargeRequestRecord,
         SUBMISSION_CONTROL_METADATA_KEY,
         SUBMISSION_PAUSED_MESSAGE,
         SubmissionControlAdminResult,
@@ -217,19 +211,6 @@ async def update_model_availability(
         return set_model_availability(model, payload.enabled)
 
 
-@router.get("/admin/recharge-requests", response_model=List[RechargeRequestRecord])
-def get_admin_recharge_requests(
-    status: Optional[str] = None,
-    _: UserRecord = Depends(require_admin),
-):
-    if status and status not in {"pending", "approved", "rejected"}:
-        raise HTTPException(status_code=400, detail="不支持的充值申请状态")
-    return [
-        RechargeRequestRecord(**item)
-        for item in get_state_store().list_recharge_requests(status=status, limit=200)
-    ]
-
-
 @router.put("/admin/recharge-packages/{package_id}", response_model=RechargePackage)
 def update_recharge_package_pricing(
     package_id: str, payload: RechargePackagePricing, _: UserRecord = Depends(require_admin),
@@ -242,15 +223,6 @@ def update_recharge_package_enabled(
     package_id: str, payload: RechargePackageEnabledUpdate, _: UserRecord = Depends(require_admin),
 ):
     return set_recharge_package_enabled(package_id, payload.enabled)
-
-
-@router.post("/admin/recharge-requests/{request_id}/decision", response_model=RechargeRequestRecord)
-def handle_recharge_request(
-    request_id: str,
-    decision: RechargeDecision,
-    admin: UserRecord = Depends(require_admin),
-):
-    return decide_recharge_request(request_id, decision, admin)
 
 
 @router.get("/admin/credit-transactions", response_model=List[CreditTransaction])

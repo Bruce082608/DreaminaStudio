@@ -560,15 +560,8 @@
   text-decoration: none;
 }
 
-/* Ledger + requests */
-.credits-shell .credits-ledger-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(18rem, 0.85fr);
-  align-items: start;
-  gap: 0.75rem;
-}
-
-.credits-shell .credits-ledger-layout .credits-section {
+/* The balance ledger is the page's only card row now: keep the card look it had inside the two-column layout. */
+.credits-shell .credits-ledger-section {
   padding: 1.1rem 1.2rem 0.4rem;
   border: 1px solid var(--studio-line);
   border-radius: var(--studio-radius-card);
@@ -576,19 +569,11 @@
   box-shadow: var(--studio-shadow-soft);
 }
 
-.credits-shell .credits-ledger-layout .credits-section-heading {
+.credits-shell .credits-ledger-section .credits-section-heading {
   margin-bottom: 0.5rem;
 }
 
-.credits-shell .credits-request-note {
-  margin: 0 0 0.65rem;
-  color: var(--studio-muted);
-  font-size: var(--studio-text-sm);
-  line-height: 1.5;
-}
-
-.credits-shell .credit-ledger-list,
-.credits-shell .credit-request-list {
+.credits-shell .credit-ledger-list{
   display: grid;
 }
 
@@ -603,8 +588,7 @@
   overscroll-behavior-y: contain;
 }
 
-.credits-shell .credit-ledger-list article,
-.credits-shell .credit-request-list article {
+.credits-shell .credit-ledger-list article{
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -614,29 +598,25 @@
   border-top: 1px solid var(--studio-line-soft);
 }
 
-.credits-shell .credit-ledger-list article > div:first-child,
-.credits-shell .credit-request-list article > div {
+.credits-shell .credit-ledger-list article > div:first-child{
   display: grid;
   gap: 0.15rem;
   min-width: 0;
 }
 
-.credits-shell .credit-ledger-list article strong,
-.credits-shell .credit-request-list article strong {
+.credits-shell .credit-ledger-list article strong{
   color: var(--studio-n800);
   font-size: var(--studio-text-md);
   font-weight: 600;
 }
 
-.credits-shell .credit-ledger-list article span,
-.credits-shell .credit-request-list article > div span {
+.credits-shell .credit-ledger-list article span{
   overflow-wrap: anywhere;
   color: var(--studio-muted);
   font-size: var(--studio-text-xs);
 }
 
-.credits-shell .credit-ledger-list article small,
-.credits-shell .credit-request-list article small {
+.credits-shell .credit-ledger-list article small{
   color: var(--studio-faint);
   font-size: var(--studio-text-xs);
   font-variant-numeric: tabular-nums;
@@ -673,37 +653,9 @@
   text-align: center;
 }
 
-.credits-shell .status-pill {
-  min-width: 0;
-  padding: 0.2rem 0.55rem;
-  border: 0;
-  border-radius: 999px;
-  background: var(--studio-n150);
-  color: var(--studio-n600);
-  font-size: var(--studio-text-xs);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.credits-shell .status-pill.done {
-  background: var(--studio-success-soft);
-  color: var(--studio-success);
-}
-
-.credits-shell .status-pill.queued {
-  background: var(--studio-brand-soft);
-  color: var(--studio-brand-ink);
-}
-
-.credits-shell .status-pill.failed {
-  background: var(--studio-danger-soft);
-  color: var(--studio-danger);
-}
-
 /* ---------- dialogs (portalled, inside .studio-layer) ---------- */
 
-.payment-modal-backdrop,
-.contact-modal-backdrop {
+.contact-modal-backdrop{
   position: fixed;
   inset: 0;
   z-index: var(--studio-z-dialog);
@@ -720,8 +672,7 @@
   z-index: calc(var(--studio-z-dialog) + 10);
 }
 
-.payment-modal,
-.contact-modal {
+.contact-modal{
   border: 1px solid var(--studio-n300);
   border-radius: var(--studio-radius-card);
   background: var(--studio-surface);
@@ -730,20 +681,12 @@
   animation: credits-dialog-in var(--studio-slow) var(--studio-ease);
 }
 
-.payment-modal {
-  width: min(100%, 46rem);
-  max-height: calc(100vh - 2rem);
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
-}
-
 .contact-modal {
   width: min(100%, 26rem);
   overflow: hidden;
 }
 
-.payment-modal > header,
-.contact-modal > header {
+.contact-modal > header{
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -753,35 +696,25 @@
   background: var(--studio-surface);
 }
 
-.payment-modal > header {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-}
-
-.payment-modal > header > div,
-.contact-modal > header > div {
+.contact-modal > header > div{
   display: grid;
   gap: 0.15rem;
   min-width: 0;
 }
 
-.payment-modal > header span,
-.contact-modal > header span {
+.contact-modal > header span{
   color: var(--studio-faint);
   font-size: var(--studio-text-xs);
 }
 
-.payment-modal > header h2,
-.contact-modal > header h2 {
+.contact-modal > header h2{
   margin: 0;
   color: var(--studio-ink);
   font-size: var(--studio-text-lg);
   font-weight: 600;
 }
 
-.payment-modal-close,
-.contact-modal > header button {
+.contact-modal > header button{
   display: grid;
   flex: 0 0 auto;
   place-items: center;
@@ -795,207 +728,17 @@
   transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
 }
 
-.payment-modal-close:hover:not(:disabled),
-.contact-modal > header button:hover {
+.contact-modal > header button:hover{
   background: var(--studio-n150);
   color: var(--studio-n800);
 }
 
-.payment-modal-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.payment-order-panel {
-  display: grid;
-  align-content: center;
-  gap: 1rem;
-  min-width: 0;
-  padding: 1.4rem;
-}
-
-.payment-order-panel > span {
-  color: var(--studio-faint);
-  font-size: var(--studio-text-xs);
-}
-
-.payment-order-panel > strong {
-  color: var(--studio-ink);
-  font-size: 2.25rem;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.05;
-}
-
-.payment-order-panel > strong small {
-  color: var(--studio-faint);
-  font-size: var(--studio-text-sm);
-  font-weight: 500;
-  letter-spacing: 0;
-}
-
-.payment-order-panel dl {
-  display: grid;
-  margin: 0;
-  border-top: 1px solid var(--studio-line);
-}
-
-.payment-order-panel dl > div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.6rem 0;
-  border-bottom: 1px solid var(--studio-line);
-}
-
-.payment-order-panel dt {
-  color: var(--studio-faint);
-  font-size: var(--studio-text-xs);
-}
-
-.payment-order-panel dd {
-  margin: 0;
-  color: var(--studio-n800);
-  font-size: var(--studio-text-sm);
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-  text-align: right;
-}
-
-.payment-order-steps,
-.payment-review-state p {
-  margin: 0;
-  color: var(--studio-muted);
-  font-size: var(--studio-text-sm);
-  line-height: 1.65;
-}
-
-.payment-order-steps {
-  display: grid;
-  gap: 0.35rem;
-  padding-inline-start: 1.4rem;
-  list-style: decimal outside;
-}
-
-.payment-modal-error {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--studio-danger-line);
-  border-radius: var(--studio-radius-control);
-  background: var(--studio-danger-soft);
-  color: var(--studio-danger-ink);
-  font-size: var(--studio-text-sm);
-}
-
-.payment-support-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4rem;
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--studio-brand-ink);
-  font-size: var(--studio-text-sm);
-  font-weight: 500;
-}
-
-.payment-support-link:hover {
-  color: var(--studio-brand);
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-}
-
-.payment-modal-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 0.5fr) minmax(0, 1fr);
-  gap: 0.6rem;
-}
-
-.payment-modal-actions button,
-.payment-review-state button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4rem;
-  min-height: 2.5rem;
-  padding: 0 0.9rem;
-  border: 1px solid var(--studio-line);
-  border-radius: var(--studio-radius-control);
-  background: var(--studio-surface);
-  color: var(--studio-n700);
-  font-size: var(--studio-text-sm);
-  font-weight: 500;
-  transition: background var(--studio-fast) ease, border-color var(--studio-fast) ease;
-}
-
-.payment-modal-actions button:hover:not(:disabled),
-.payment-review-state button:hover:not(:disabled) {
-  border-color: var(--studio-n300);
-  background: var(--studio-n100);
-}
-
-.payment-modal .payment-confirm-button {
-  border-color: var(--studio-ink);
-  background: var(--studio-ink);
-  color: var(--studio-on-ink);
-  font-weight: 600;
-}
-
-.payment-modal .payment-confirm-button:hover:not(:disabled) {
-  border-color: var(--studio-n700);
-  background: var(--studio-n700);
-}
-
-.payment-modal button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.payment-review-state {
-  display: grid;
-  justify-items: center;
-  gap: 0.9rem;
-  max-width: 30rem;
-  margin: 0 auto;
-  padding: 2.5rem 1.5rem;
-  text-align: center;
-}
-
-.payment-review-state > span,
-.contact-modal-icon {
+.contact-modal-icon{
   display: grid;
   width: 3.25rem;
   height: 3.25rem;
   place-items: center;
   border-radius: 50%;
-}
-
-.payment-review-state > span {
-  background: var(--studio-success-soft);
-  color: var(--studio-success);
-}
-
-.payment-review-state > strong {
-  color: var(--studio-ink);
-  font-size: var(--studio-text-xl);
-  font-weight: 600;
-}
-
-.payment-review-actions {
-  display: flex;
-  justify-content: center;
-  gap: 0.6rem;
-  margin-top: 0.4rem;
-}
-
-.payment-review-actions button {
-  min-width: 9rem;
 }
 
 .contact-modal-body {
@@ -1090,14 +833,12 @@
   background: var(--studio-n700);
 }
 
-.payment-modal-backdrop[data-state='closing'],
-.contact-modal-backdrop[data-state='closing'] {
+.contact-modal-backdrop[data-state='closing']{
   pointer-events: none;
   animation: studio-fade-out var(--studio-base) var(--studio-ease-in) both;
 }
 
-.payment-modal-backdrop[data-state='closing'] .payment-modal,
-.contact-modal-backdrop[data-state='closing'] .contact-modal {
+.contact-modal-backdrop[data-state='closing'] .contact-modal{
   animation: studio-pop-out var(--studio-base) var(--studio-ease-in) both;
 }
 
@@ -1114,10 +855,8 @@
   }
 }
 
-:root[data-motion='reduce'] .payment-modal-backdrop,
 :root[data-motion='reduce'] .contact-modal-backdrop,
-:root[data-motion='reduce'] .payment-modal,
-:root[data-motion='reduce'] .contact-modal {
+:root[data-motion='reduce'] .contact-modal{
   animation-duration: var(--studio-fast);
 }
 
@@ -1126,12 +865,6 @@
 @media (max-width: 1080px) {
   .credits-shell .credit-package-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 960px) {
-  .credits-shell .credits-ledger-layout {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1232,45 +965,27 @@
     min-height: 2.75rem;
   }
 
-  .credits-shell .credits-ledger-layout .credits-section {
-    padding-inline: 1rem;
-  }
-
-  .payment-modal-backdrop,
-  .contact-modal-backdrop {
+  
+  .contact-modal-backdrop{
     align-items: start;
     overflow-y: auto;
     padding: calc(0.6rem + var(--app-safe-top)) max(0.6rem, var(--app-safe-right)) calc(0.75rem + var(--app-safe-bottom)) max(0.6rem, var(--app-safe-left));
   }
 
-  .payment-modal,
-  .contact-modal {
+  .contact-modal{
     max-height: calc(100dvh - 1.35rem - var(--app-safe-top) - var(--app-safe-bottom));
     overflow-y: auto;
   }
 
-  .payment-modal-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .payment-order-panel {
-    padding: 1.15rem;
-  }
-
-  .payment-modal-actions {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .payment-modal-actions button,
-  .payment-review-state button,
+  
+  
+  
   .contact-group-number button,
-  .contact-modal-done,
-  .payment-support-link {
+.contact-modal-done{
     min-height: 2.75rem;
   }
 
-  .payment-modal-close,
-  .contact-modal > header button {
+  .contact-modal > header button{
     width: 2.75rem;
     height: 2.75rem;
   }
@@ -1280,15 +995,8 @@
     overscroll-behavior-y: auto;
   }
 
-  .payment-review-actions {
-    flex-direction: column;
-    width: 100%;
-  }
-
-  .payment-review-actions button {
-    width: 100%;
-  }
-
+  
+  
   .contact-modal-body {
     padding: 1.25rem 1rem 1rem;
   }

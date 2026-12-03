@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, BellRing, Check, Clapperboard, Coins, CreditCard, Download, Gauge, Image, Loader2, Package, Plus, Save, Send, Upload, Video, X } from 'lucide-react';
+import { AlertTriangle, BellRing, Check, Clapperboard, Coins, CreditCard, Download, Gauge, Image, Loader2, Package, Plus, Save, Send, Upload, Video } from 'lucide-react';
 import { apiRequest } from '../utils/api';
-import { formatCny, formatDate, formatNumber } from '../utils/formatters';
+import { formatDate, formatNumber } from '../utils/formatters';
 import { arkEstimatedCostYuan, calculateArkCreditCost, calculateMinimaxCreditCost, minimaxEstimatedCostFen, modelDisplayName, novelFinalizeModel, novelUpscaleModel, videoModelDisplayNames, videoUpscaleModeLabels } from '../config/creation';
 import '../styles/admin-billing.css';
 import AdminRechargePricing from './AdminRechargePricing';
@@ -11,12 +11,6 @@ import AdminSubTabs, { AdminTabPanel } from './AdminSubTabs';
 const transactionLabels = {
   admin_grant: '管理员自助加分',
   recharge: '用户充值到账',
-};
-
-const requestLabels = {
-  approved: '已通过',
-  pending: '待审核',
-  rejected: '已拒绝',
 };
 
 const MINIMAX_MODELS = ['minimax_h3', 'minimax_h3_highspeed', 'minimax_h3_lite', 'minimax_h3_max'];
@@ -220,14 +214,12 @@ export default function AdminBillingPanel({
   authToken,
   billing,
   canSelfGrant = false,
-  currentUserId = '',
   error,
   message,
   notificationAction,
   notificationConfig,
   notificationError,
   notificationMessage,
-  onDecision,
   onGrant,
   onPricingSnapshotImported,
   onSaveNotificationConfig,
@@ -238,7 +230,6 @@ export default function AdminBillingPanel({
   pricingAction,
   pricingError,
   pricingMessage,
-  rechargeRequests,
   transactions,
   availability,
   modelAction,
@@ -256,7 +247,7 @@ export default function AdminBillingPanel({
     qqBotGroupOpenId: notificationConfig?.qqBotGroupOpenId || '',
   }));
   const [pricingForm, setPricingForm] = useState(pricing);
-  const [section, setSection] = useState('billing-recharge');
+  const [section, setSection] = useState('billing-ledger');
   const [snapshotInfo, setSnapshotInfo] = useState(null);
   const [snapshotRevision, setSnapshotRevision] = useState(0);
   const billingTransactions = useMemo(
@@ -340,13 +331,12 @@ export default function AdminBillingPanel({
   const modelEntries = Object.entries(availability?.enabled || {});
   const listedCount = modelEntries.filter(([, enabled]) => enabled).length;
   const pricesChanged = JSON.stringify(pricingForm) !== JSON.stringify(pricing);
-  const pendingCount = rechargeRequests.filter((item) => item.status === 'pending').length;
   const billingTabs = [
-    { id: 'billing-recharge', label: '充值审核', icon: Coins, badge: pendingCount || null },
+    { id: 'billing-ledger', label: '积分流水', icon: Coins },
     { id: 'billing-packages', label: '充值套餐', icon: Package },
     ...(canSelfGrant ? [{ id: 'billing-codes', label: '兑换码', icon: CreditCard }] : []),
     { id: 'billing-models', label: '模型定价', icon: Gauge, badge: pricesChanged ? '未保存' : null },
-    { id: 'billing-notify', label: '充值通知', icon: BellRing },
+    { id: 'billing-notify', label: 'QQ 群通知', icon: BellRing },
   ];
   function listingSwitch(model, label) {
     return <ModelListingSwitch model={model} label={label} availability={availability} action={modelAction} onToggle={onModelToggle} />;
@@ -356,7 +346,7 @@ export default function AdminBillingPanel({
     <section className="billing-admin-panel admin-page-stack">
       <AdminSubTabs label="积分与充值分区" tabs={billingTabs} active={section} onChange={setSection} />
 
-      <AdminTabPanel id="billing-recharge" active={section}>
+      <AdminTabPanel id="billing-ledger" active={section}>
       <div className="admin-credit-summary">
         <div>
           <span>我的可用积分</span>
@@ -407,57 +397,6 @@ export default function AdminBillingPanel({
       ) : null}
 
       <div className="admin-billing-grid">
-        <section>
-          <div className="admin-billing-subhead">
-            <div>
-              <span>充值申请</span>
-              <strong>{rechargeRequests.length} 条记录</strong>
-            </div>
-            <Coins size={18} />
-          </div>
-          <div className="admin-recharge-list">
-            {rechargeRequests.length === 0 ? (
-              <p>暂无充值申请。</p>
-            ) : (
-              rechargeRequests.map((requestItem) => (
-                <article key={requestItem.id}>
-                  <div>
-                    <strong>{requestItem.userEmail}</strong>
-                    <span>{requestItem.packageLabel} / {requestItem.credits} 积分 / {formatCny(requestItem.priceCny)}</span>
-                    <small>{formatDate(requestItem.createdAt)}</small>
-                  </div>
-                  <div>
-                    <span className={`status-pill ${requestItem.status === 'approved' ? 'done' : requestItem.status === 'rejected' ? 'failed' : 'queued'}`}>
-                      {requestLabels[requestItem.status] || requestItem.status}
-                    </span>
-                    {requestItem.status === 'pending' ? (
-                      <div className="admin-recharge-actions">
-                        <button
-                          type="button"
-                          title={!canSelfGrant && currentUserId && requestItem.userId === currentUserId ? '只有超级管理员才能通过自己的充值申请' : '通过充值申请'}
-                          disabled={Boolean(actionKey) || Boolean(!canSelfGrant && currentUserId && requestItem.userId === currentUserId)}
-                          onClick={() => onDecision(requestItem.id, true)}
-                        >
-                          {actionKey === requestItem.id ? <Loader2 className="spin" size={15} /> : <Check size={15} />}
-                        </button>
-                        <button
-                          className="reject"
-                          type="button"
-                          title="拒绝充值申请"
-                          disabled={Boolean(actionKey)}
-                          onClick={() => onDecision(requestItem.id, false)}
-                        >
-                          <X size={15} />
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                </article>
-              ))
-            )}
-          </div>
-        </section>
-
         <section>
           <div className="admin-billing-subhead">
             <div>
@@ -764,7 +703,7 @@ export default function AdminBillingPanel({
       <section className="admin-notification-config">
         <div className="admin-billing-subhead">
           <div>
-            <span>充值通知</span>
+            <span>QQ 群通知</span>
             <strong>QQ 群机器人</strong>
           </div>
           <BellRing size={18} />
@@ -777,7 +716,7 @@ export default function AdminBillingPanel({
               onChange={(event) => updateQqForm('qqBotEnabled', event.target.checked)}
             />
             <span aria-hidden="true" />
-            <strong>启用 QQ 群充值提醒</strong>
+            <strong>启用 QQ 群告警推送</strong>
           </label>
           <label>
             <span>机器人 AppID</span>

@@ -54,7 +54,6 @@ from pydantic_ai.usage import UsageLimits  # noqa: E402
 
 try:
     from . import app_config, studio_actions, studio_media_review, studio_plan_preferences, video_service, studio_context, studio_gateway
-    from .app_config import get_state_store
     from .billing_service import get_user_transactions, load_generation_pricing
     from .dreamina_capabilities import (
         PER_SECOND_VIDEO_INPUT_PROVIDERS,
@@ -87,7 +86,6 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import video_service
     import studio_context
     import studio_gateway
-    from app_config import get_state_store
     from billing_service import get_user_transactions, load_generation_pricing
     from dreamina_capabilities import (
         PER_SECOND_VIDEO_INPUT_PROVIDERS,
@@ -250,7 +248,7 @@ INSTRUCTIONS = """
 - 只能使用属于当前用户的素材 id。尚未出图的素材使用本方案 reference_images 中定义的 asset:代号。
 
 ## 其他操作
-- 积分：get_my_balance、estimate_cost、get_billing_records（积分流水和充值记录）。
+- 积分：get_my_balance、estimate_cost、get_billing_records（积分流水）。
 - 任务：list_my_runs、get_run_status。
 - 取消排队中的任务用 propose_cancel_runs，删除已结束的历史记录用 propose_delete_runs。
   这两个工具只会生成确认卡片，用户点确认后才会执行；删除无法恢复，要提醒用户。
@@ -803,10 +801,9 @@ async def propose_delete_runs(ctx: RunContext[StudioAgentDeps], run_ids: List[st
 
 @studio_agent.tool
 async def get_billing_records(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]:
-    """查询积分余额、最近的积分流水（扣费、退款、充值）和充值申请记录。"""
+    """查询积分余额和最近的积分流水（扣费、退款、充值）。"""
     user = ctx.deps.user
     transactions = await run_blocking('director_transactions', get_user_transactions, user, limit=20)
-    recharges = await run_blocking('director_recharges', get_state_store().list_recharge_requests, user_id=user.id, limit=10)
     return {
         "creditBalance": await run_blocking('director_balance', video_service.get_balance, user),
         "transactions": [
@@ -819,16 +816,6 @@ async def get_billing_records(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any
                 "createdAt": _iso_time(item.createdAt),
             }
             for item in transactions
-        ],
-        "rechargeRequests": [
-            {
-                "package": item.get("packageLabel"),
-                "credits": item.get("credits"),
-                "priceCny": item.get("priceCny"),
-                "status": item.get("status"),
-                "createdAt": _iso_time(item.get("createdAt")),
-            }
-            for item in recharges
         ],
     }
 
