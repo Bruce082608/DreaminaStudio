@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { formatNumber } from '../../utils/formatters';
+import { placePopoverWithinViewport } from '../../utils/popoverPlacement';
 import { ratioBox } from '../../utils/ratioBox';
 import usePresence from '../../hooks/usePresence';
+import { ComposerParamsIcon } from './ComposerIcons';
 
 /**
  * One toolbar button for every output parameter (画幅 / 分辨率 / 时长 / 张数 /
@@ -36,6 +38,27 @@ export default function ParamsPopover({ count, customSize, disabled, duration, r
   }, [isOpen]);
 
   const customActive = Boolean(customSize?.enabled);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return undefined;
+    const panelEl = panelRef.current;
+    const trigger = triggerRef.current;
+    if (!panelEl || !trigger) return undefined;
+    const placePanel = () => {
+      placePopoverWithinViewport(panelEl, trigger, {
+        align: 'start',
+        scrollSelector: '.single-params-body',
+      });
+    };
+    placePanel();
+    window.addEventListener('resize', placePanel);
+    window.addEventListener('scroll', placePanel, { passive: true });
+    return () => {
+      window.removeEventListener('resize', placePanel);
+      window.removeEventListener('scroll', placePanel);
+    };
+  }, [isOpen, customActive]);
+
   const summary = [
     customActive
       ? (customSize.width && customSize.height ? `${customSize.width}×${customSize.height}` : '自定义尺寸')
@@ -60,9 +83,10 @@ export default function ParamsPopover({ count, customSize, disabled, duration, r
         disabled={disabled}
         onClick={() => setIsOpen((open) => !open)}
         ref={triggerRef}
+        title={`生成参数：${summary.join(' · ')}`}
         type="button"
       >
-        <SlidersHorizontal className="single-dropdown-trigger-icon" size={15} />
+        <ComposerParamsIcon className="single-dropdown-trigger-icon" size={18} />
         <strong>{summary.join(' · ')}</strong>
         <ChevronDown className="single-dropdown-chevron" size={14} />
       </button>

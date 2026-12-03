@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { Clapperboard, Image as ImageIcon } from 'lucide-react';
 import useSlidingIndicator from '../../hooks/useSlidingIndicator';
 import { motionReduced } from '../../utils/motionPreference';
+import { ComposerImageIcon, ComposerVideoIcon } from '../StudioIcons';
 
 const KINDS = [
-  { key: 'video', label: '视频', icon: Clapperboard },
-  { key: 'image', label: '图片', icon: ImageIcon },
+  { key: 'video', label: '视频', icon: ComposerVideoIcon },
+  { key: 'image', label: '图片', icon: ComposerImageIcon },
 ];
 
 /**
@@ -74,7 +74,7 @@ export default function TaskTypeSwitch({ disabled, isAvailable, onChange, option
               role="radio"
               type="button"
             >
-              <Icon size={15} />
+              <Icon size={16} />
               {label}
             </button>
           );

@@ -49,11 +49,16 @@ APP_RELEASES_DIR = Path(os.getenv("DREAMINA_APP_RELEASES_DIR", DATA_DIR / "app_r
 APP_OTA_DIR = Path(os.getenv("DREAMINA_APP_OTA_DIR", DATA_DIR / "app_ota")).expanduser()
 WEB_DIST_DIR = Path(os.getenv("DREAMINA_WEB_DIST_DIR", Path(__file__).resolve().parent.parent / "dist")).expanduser()
 MAX_APK_UPLOAD_BYTES = max(10 * 1024 * 1024, int(os.getenv("DREAMINA_MAX_APK_UPLOAD_BYTES", str(150 * 1024 * 1024))))
+MAX_DESKTOP_UPLOAD_BYTES = max(10 * 1024 * 1024, int(os.getenv("DREAMINA_MAX_DESKTOP_UPLOAD_BYTES", str(250 * 1024 * 1024))))
 MAX_OTA_BUNDLE_BYTES = max(5 * 1024 * 1024, int(os.getenv("DREAMINA_MAX_OTA_BUNDLE_BYTES", str(50 * 1024 * 1024))))
 APP_RELEASE_UPLOAD_TOKEN = os.getenv("DREAMINA_RELEASE_UPLOAD_TOKEN", "").strip()
 GITHUB_RELEASE_REPO = os.getenv("DREAMINA_GITHUB_REPO", "Bruce082608/DreaminaStudio").strip()
 GITHUB_RELEASE_TOKEN = os.getenv("DREAMINA_GITHUB_TOKEN", "").strip()
 GITHUB_RELEASE_WORKFLOW = os.getenv("DREAMINA_GITHUB_ANDROID_WORKFLOW", "android-release.yml").strip()
+GITHUB_DESKTOP_WORKFLOW = os.getenv("DREAMINA_GITHUB_DESKTOP_WORKFLOW", "desktop-release.yml").strip()
+GITHUB_DESKTOP_MACOS_WORKFLOW = os.getenv(
+    "DREAMINA_GITHUB_DESKTOP_MACOS_WORKFLOW", "desktop-macos-release.yml"
+).strip()
 OUTPUTS_DIR = Path(os.getenv("DREAMINA_OUTPUTS_DIR", DATA_DIR / "outputs")).expanduser()
 JIMENG_ACCOUNTS_DIR = Path(
     os.getenv("DREAMINA_JIMENG_ACCOUNTS_DIR", DATA_DIR / "jimeng-accounts")

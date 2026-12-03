@@ -1,0 +1,114 @@
+name: Build & Publish Windows Desktop EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Version name (e.g. 1.0.0)"
+        required: true
+        type: string
+        default: "1.0.0"
+      version_code:
+        description: "Integer versionCode"
+        required: false
+        type: string
+        default: "2"
+      min_supported_version_code:
+        description: "Minimum supported versionCode (older clients forced to update)"
+        required: false
+        type: string
+        default: "0"
+      force_update:
+        description: "Force users to update to this build"
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: "Release notes shown on Home download modal & desktop updater"
+        required: false
+        type: string
+        default: ""
+      publish_to_server:
+        description: "Automatically upload EXE to production server"
+        required: false
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "desktop-v*"
+
+jobs:
+  build-windows-desktop:
+    name: Build Windows x64 Single-File EXE
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pillow & frontend dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          npm ci
+
+      - name: Build single-file Windows EXE
+        shell: pwsh
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_MIN_SUPPORTED: ${{ inputs.min_supported_version_code }}
+          INPUT_FORCE_UPDATE: ${{ inputs.force_update }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          $verName = if ($env:INPUT_VERSION_NAME) { $env:INPUT_VERSION_NAME } elseif ($env:GITHUB_REF_NAME -like 'desktop-v*') { $env:GITHUB_REF_NAME.Substring(9) } else { "1.1.0" }
+          $verCode = if ($env:INPUT_VERSION_CODE) { [int]$env:INPUT_VERSION_CODE } else { [int]$env:GITHUB_RUN_NUMBER }
+          $minSup = if ($env:INPUT_MIN_SUPPORTED) { [int]$env:INPUT_MIN_SUPPORTED } else { 0 }
+          $forceFlag = ($env:INPUT_FORCE_UPDATE -eq 'true')
+          .\scripts\release_desktop.ps1 -VersionCode $verCode -VersionName $verName -MinSupportedVersionCode $minSup -ForceUpdate:$forceFlag -ReleaseNotes $env:INPUT_NOTES -SkipPublicCopy
+
+      - name: Upload EXE workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DreaminaStudio-Windows-x64
+          path: desktop/dist/*.exe
+          retention-days: 30
+
+      - name: Publish EXE to production server
+        if: ${{ inputs.publish_to_server != false }}
+        shell: pwsh
+        env:
+          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreaminastudio.xyz' }}
+          UPLOAD_TOKEN: ${{ secrets.DREAMINA_RELEASE_UPLOAD_TOKEN }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_MIN_SUPPORTED: ${{ inputs.min_supported_version_code }}
+          INPUT_FORCE_UPDATE: ${{ inputs.force_update }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if (-not $env:UPLOAD_TOKEN) {
+            Write-Warning "DREAMINA_RELEASE_UPLOAD_TOKEN not set; skipping upload."
+            exit 0
+          }
+          $exe = Get-ChildItem desktop/dist/*.exe | Select-Object -First 1
+          $verName = if ($env:INPUT_VERSION_NAME) { $env:INPUT_VERSION_NAME } elseif ($env:GITHUB_REF_NAME -like 'desktop-v*') { $env:GITHUB_REF_NAME.Substring(9) } else { "1.1.0" }
+          $verCode = if ($env:INPUT_VERSION_CODE) { [int]$env:INPUT_VERSION_CODE } else { [int]$env:GITHUB_RUN_NUMBER }
+          $minSup = if ($env:INPUT_MIN_SUPPORTED) { [int]$env:INPUT_MIN_SUPPORTED } else { 0 }
+          $forceStr = if ($env:INPUT_FORCE_UPDATE -eq 'true') { "true" } else { "false" }
+          & curl.exe --fail-with-body -sS -X POST `
+            -H "X-Release-Token: $($env:UPLOAD_TOKEN)" `
+            -F "versionCode=$verCode" `
+            -F "versionName=$verName" `
+            -F "minSupportedVersionCode=$minSup" `
+            -F "forceUpdate=$forceStr" `
+            -F "releaseNotes=$($env:INPUT_NOTES)" `
+            -F "exe=@$($exe.FullName);type=application/vnd.microsoft.portable-executable" `
+            "$($env:SERVER_URL.TrimEnd('/'))/api/admin/app-releases/desktop"

@@ -1118,16 +1118,19 @@ body.is-resizing-prompt * {
 }
 
 .workspace-shell .single-composer-toolbar {
+  position: relative;
   display: flex;
-  align-items: flex-end;
+  flex-wrap: nowrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 0.6rem;
+  gap: 0.5rem;
   padding: 0.6rem 0.7rem 0.7rem;
 }
 
 .workspace-shell .single-toolbar-options {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 0.4rem;
   min-width: 0;
@@ -1135,12 +1138,19 @@ body.is-resizing-prompt * {
 
 .workspace-shell .single-toolbar-control {
   position: relative;
+  flex: 0 0 auto;
   height: 2.375rem;
   border: 1px solid var(--studio-line);
   border-radius: var(--studio-radius-control);
   background: var(--studio-n50);
   color: var(--studio-muted);
   transition: background var(--studio-fast) ease, border-color var(--studio-fast) ease, box-shadow var(--studio-fast) ease;
+}
+
+.workspace-shell .single-dropdown-control.is-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .workspace-shell .single-toolbar-control:hover,
@@ -1232,6 +1242,43 @@ body.is-resizing-prompt * {
   color: var(--studio-muted);
 }
 
+.workspace-shell .composer-studio-icon {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.workspace-shell .single-dropdown-trigger-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 2.5px;
+  border: 1px solid var(--studio-line-soft);
+  border-radius: 6px;
+  background: var(--studio-surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.workspace-shell .single-dropdown-trigger-logo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.workspace-shell .single-dropdown-trigger-logo.logo-jimeng,
+.workspace-shell .single-dropdown-trigger-logo.logo-novel {
+  border-color: transparent;
+  background: #0b0d12;
+}
+
+.workspace-shell .single-dropdown-trigger-logo.logo-comfyui {
+  border-color: transparent;
+  background: #172dd7;
+}
+
 .workspace-shell .single-dropdown-trigger > span,
 .workspace-shell .single-reference-trigger > span {
   color: var(--studio-faint);
@@ -1274,76 +1321,135 @@ body.is-resizing-prompt * {
 }
 
 /* The composer reports its own width (WorkspacePage watches it), so the
-   toolbar adapts to the space left by the side panels, not to the window. */
-.workspace-shell .single-composer.is-medium .single-dropdown-trigger > span,
-.workspace-shell .single-composer.is-medium .single-reference-trigger > span,
-.workspace-shell .single-composer.is-narrow .single-dropdown-trigger > span,
-.workspace-shell .single-composer.is-narrow .single-reference-trigger > span,
+   toolbar adapts smoothly on a single row to the space left by side panels. */
 .workspace-shell .single-composer.is-narrow .single-composer-clear > span {
   display: none;
 }
 
-.workspace-shell .single-composer.is-narrow .single-composer-toolbar {
-  flex-direction: column;
-  align-items: stretch;
+.workspace-shell .single-composer:is([data-toolbar-density='medium'], [data-toolbar-density='compact-params'], [data-toolbar-density='compact-icons']) :is(.single-dropdown-trigger > span:not(.single-dropdown-trigger-logo), .single-reference-trigger > span) {
+  display: none;
 }
 
-/* Popovers anchor to the whole options row here: a panel hung from one
-   chip would run off the side of a narrow composer. */
-.workspace-shell .single-composer.is-narrow .single-toolbar-options {
-  position: relative;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.workspace-shell .single-composer:is([data-toolbar-density='medium'], [data-toolbar-density='compact-params'], [data-toolbar-density='compact-icons']) .single-reference-trigger {
+  padding: 0 0.5rem;
 }
 
-.workspace-shell .single-composer.is-narrow .single-toolbar-control {
-  position: static;
-  min-width: 0;
-}
-
-.workspace-shell .single-composer.is-narrow .single-reference-group {
-  grid-column: 1 / -1;
-}
-
-.workspace-shell .single-composer.is-narrow .single-reference-trigger {
-  flex: 1 1 0;
-  justify-content: center;
-}
-
-.workspace-shell .single-composer.is-narrow .single-toolbar-options > :only-child,
-.workspace-shell .single-composer.is-narrow .single-toolbar-options:not(:has(> .single-reference-group)) > :last-child:nth-child(odd),
-.workspace-shell .single-composer.is-narrow .single-toolbar-options:has(> .single-reference-group) > :last-child:nth-child(even) {
-  grid-column: 1 / -1;
-}
-
-.workspace-shell .single-composer.is-narrow .single-dropdown-trigger > strong {
-  flex: 1 1 auto;
-  max-width: none;
-  text-align: left;
-}
-
-.workspace-shell .single-composer.is-narrow .single-toolbar-options .single-dropdown-menu {
-  right: 0;
-  left: 0;
+.workspace-shell .single-composer:is([data-toolbar-density='compact-params'], [data-toolbar-density='compact-icons']) .single-params-control {
+  aspect-ratio: 1;
   width: auto;
+  background: var(--studio-surface);
+  box-shadow: var(--studio-shadow-soft);
 }
 
-.workspace-shell .single-composer.is-narrow .single-submit-button {
+.workspace-shell .single-composer:is([data-toolbar-density='compact-params'], [data-toolbar-density='compact-icons']) .single-params-control .composer-studio-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.workspace-shell .single-composer:is([data-toolbar-density='compact-params'], [data-toolbar-density='compact-icons']) .single-params-control .single-dropdown-trigger {
   justify-content: center;
-  min-height: 2.75rem;
+  padding: 0;
 }
 
-.workspace-shell .single-composer-hint {
-  margin: -0.2rem 0 0;
-  padding: 0 0.9rem 0.7rem;
-  color: var(--studio-faint);
+.workspace-shell .single-composer:is([data-toolbar-density='compact-params'], [data-toolbar-density='compact-icons']) .single-params-control :is(.single-dropdown-trigger > strong, .single-dropdown-chevron) {
+  display: none;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-composer-toolbar {
+  gap: 0.35rem;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-toolbar-options {
+  gap: 0.3rem;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-dropdown-control.is-model {
+  flex: 0 0 auto;
+  aspect-ratio: 1;
+  width: auto;
+  background: var(--studio-surface);
+  box-shadow: var(--studio-shadow-soft);
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-dropdown-control.is-model .single-dropdown-trigger-logo {
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 7px;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-dropdown-control.is-model .composer-studio-icon,
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-reference-trigger .composer-studio-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-reference-group {
+  background: var(--studio-surface);
+  box-shadow: var(--studio-shadow-soft);
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-dropdown-control.is-model .single-dropdown-trigger {
+  justify-content: center;
+  padding: 0;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-dropdown-control.is-model :is(.single-dropdown-trigger > strong, .single-dropdown-chevron) {
+  display: none;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-reference-trigger {
+  gap: 0.25rem;
+  padding: 0 0.45rem;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-reference-trigger:not(.has-items) {
+  padding: 0 0.52rem;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-reference-trigger:not(.has-items) > strong {
+  display: none;
+}
+
+.workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-submit-button {
+  gap: 0.4rem;
+  padding: 0 0.3rem 0 0.68rem;
+}
+
+.workspace-shell .single-submit-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.workspace-shell .single-submit-blocker-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.55rem);
+  z-index: var(--studio-z-menu);
+  width: max-content;
+  max-width: min(20rem, calc(100vw - 2rem));
+  padding: 0.48rem 0.72rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  color: var(--studio-ink);
   font-size: var(--studio-text-xs);
-  line-height: 1.5;
-  text-align: right;
+  line-height: 1.45;
+  box-shadow: var(--studio-shadow-pop);
+  transform-origin: bottom right;
+  animation: studio-menu-in var(--studio-base) var(--studio-ease-out) backwards;
 }
 
-.workspace-shell .single-composer-hint.is-blocking {
-  color: var(--studio-muted);
+.workspace-shell .single-submit-blocker-popover::after {
+  content: "";
+  position: absolute;
+  right: 1.4rem;
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  border-right: 1px solid var(--studio-line);
+  border-bottom: 1px solid var(--studio-line);
+  background: var(--studio-surface);
+  transform: rotate(45deg);
 }
 
 .workspace-shell .single-dropdown-menu {
@@ -1386,11 +1492,15 @@ body.is-resizing-prompt * {
 }
 
 @media (min-width: 721px) {
+  .workspace-shell .single-dropdown-menu {
+    max-height: min(34rem, var(--dropdown-available-height, 100svh));
+  }
+
   .workspace-shell .single-choice-menu {
     max-height: min(24rem, var(--dropdown-available-height, 100svh));
   }
 
-  .workspace-shell .single-choice-menu[data-placement='above'] {
+  .workspace-shell .single-dropdown-menu[data-placement='above'] {
     top: auto;
     bottom: calc(100% + 0.5rem);
   }
@@ -1422,6 +1532,12 @@ body.is-resizing-prompt * {
   width: 21.5rem;
   max-height: min(34rem, calc(100svh - 6rem));
   grid-template-rows: minmax(0, 1fr);
+}
+
+@media (min-width: 721px) {
+  .workspace-shell .single-params-panel {
+    max-height: min(34rem, var(--dropdown-available-height, 100svh));
+  }
 }
 
 .workspace-shell .single-params-body {
@@ -1852,7 +1968,7 @@ body.is-resizing-prompt * {
 }
 
 /* Pressing gives way a little; the label and icon swap with a short fade. */
-.workspace-shell .single-submit-button:active:not(:disabled) {
+.workspace-shell .single-submit-button:active:not(:disabled, .is-blocked) {
   scale: 0.97;
 }
 
@@ -1900,21 +2016,28 @@ body.is-resizing-prompt * {
   height: 1.2rem;
 }
 
-.workspace-shell .single-submit-button:hover:not(:disabled) {
+.workspace-shell .single-submit-button:hover:not(:disabled, .is-blocked) {
   background: var(--studio-ink-hover);
 }
 
-.workspace-shell .single-submit-button:disabled {
+.workspace-shell .single-submit-button:disabled,
+.workspace-shell .single-submit-button.is-blocked {
   background: var(--studio-n150);
   box-shadow: none;
   color: var(--studio-n500);
 }
 
-.workspace-shell .single-submit-button:disabled .single-submit-cost {
+.workspace-shell .single-submit-button.is-blocked {
+  cursor: not-allowed;
+}
+
+.workspace-shell .single-submit-button:disabled .single-submit-cost,
+.workspace-shell .single-submit-button.is-blocked .single-submit-cost {
   color: var(--studio-n500);
 }
 
-.workspace-shell .single-submit-button:disabled .single-submit-icon {
+.workspace-shell .single-submit-button:disabled .single-submit-icon,
+.workspace-shell .single-submit-button.is-blocked .single-submit-icon {
   background: var(--studio-n300);
   color: var(--studio-n100);
 }
@@ -2590,6 +2713,12 @@ body.is-resizing-prompt * {
   padding: 1rem;
   background: rgba(20, 20, 19, 0.42);
   backdrop-filter: blur(6px);
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) backwards;
+}
+
+.workspace-support-backdrop[data-state='closing'] {
+  pointer-events: none;
+  animation: studio-fade-out 150ms var(--studio-ease-in) both;
 }
 
 .workspace-support-dialog {
@@ -2600,6 +2729,12 @@ body.is-resizing-prompt * {
   background: var(--studio-surface);
   color: var(--studio-n800);
   box-shadow: var(--studio-shadow);
+  animation: studio-dialog-in 240ms var(--studio-ease-out) backwards;
+}
+
+.workspace-support-dialog[data-state='closing'] {
+  pointer-events: none;
+  animation: studio-dialog-out 150ms var(--studio-ease-in) both;
 }
 
 .workspace-support-dialog > header {
@@ -2641,11 +2776,17 @@ body.is-resizing-prompt * {
   border-radius: 50%;
   background: transparent;
   color: var(--studio-n500);
+  cursor: pointer;
+  transition: background var(--studio-fast) ease, color var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
 }
 
 .workspace-support-dialog header button:hover {
   background: var(--studio-n150);
   color: var(--studio-n800);
+}
+
+.workspace-support-dialog header button:active {
+  transform: scale(0.92);
 }
 
 .workspace-support-dialog > p {
@@ -2692,11 +2833,17 @@ body.is-resizing-prompt * {
   color: var(--studio-n700);
   font-size: var(--studio-text-xs);
   font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--studio-fast) ease, background var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
 }
 
 .workspace-support-group > button:hover {
   border-color: var(--studio-n400);
   background: var(--studio-n150);
+}
+
+.workspace-support-group > button:active {
+  transform: scale(0.97);
 }
 
 .workspace-support-copy-error {
@@ -2867,7 +3014,7 @@ body.is-resizing-prompt * {
   }
 
   .workspace-shell .single-toolbar-options .single-dropdown-menu,
-  .workspace-shell .single-composer.is-narrow .single-toolbar-options .single-dropdown-menu,
+  .workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-toolbar-options .single-dropdown-menu,
   .workspace-shell .single-dropdown-menu,
   .workspace-shell .single-dropdown-menu.align-end {
     position: fixed;

@@ -53,10 +53,10 @@
 .inspiration-header div > svg {
   width: 2rem;
   height: 2rem;
-  padding: .375rem;
+  padding: 0;
+  border: 0;
   border-radius: var(--studio-radius-control);
-  background: var(--studio-surface-soft);
-  color: var(--studio-n700);
+  background: transparent;
 }
 .inspiration-header h2 { font-size: var(--studio-text-lg); font-weight: 600; }
 .inspiration-icon {

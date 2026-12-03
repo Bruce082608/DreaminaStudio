@@ -41,7 +41,7 @@ function MagicTitle() {
   );
 }
 
-function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
+function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   const isRegister = mode === 'register';
   const [siteControl, setSiteControl] = useState(null);
   const [name, setName] = useState('');
@@ -217,10 +217,22 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode }) {
     <main className={`auth-shell${isRegister ? ' auth-register' : ''}`}>
       <AuthBackground />
       <nav className="intro-nav auth-nav" aria-label="账号导航">
-        <div className="brand-mark">
-          <BrandLogo />
-          <span className="studio-brand-copy"><strong>Dreamina Studio</strong><small>AI VIDEO WORKSPACE</small></span>
-        </div>
+        {onShowHome ? (
+          <button
+            className="brand-mark brand-button"
+            type="button"
+            onClick={onShowHome}
+            title="返回首页介绍"
+          >
+            <BrandLogo />
+            <span className="studio-brand-copy"><strong>Dreamina Studio</strong><small>AI VIDEO WORKSPACE</small></span>
+          </button>
+        ) : (
+          <div className="brand-mark">
+            <BrandLogo />
+            <span className="studio-brand-copy"><strong>Dreamina Studio</strong><small>AI VIDEO WORKSPACE</small></span>
+          </div>
+        )}
         <div className="auth-nav-actions">
           {nativeAndroid ? (
             <button

@@ -103,6 +103,783 @@ async function app(page: Page, options: {authFailure?: boolean; chat?: boolean; 
   return {errors,requests,uploads};
 }
 
+test('Windows studio previews a recent task above the composer without replacing the draft', async ({ page }) => {
+  const { errors } = await app(page);
+  const run = {
+    id: 'desktop-recent', idea: '雨后街道的电影海报', creationMode: 'single', taskType: 'text2image',
+    mediaType: 'image', status: 'completed', stage: 'completed', createdAt: 1, updatedAt: 1,
+    scenes: [{ status: 'completed', mediaUrls: ['/desktop-result.png'] }],
+  };
+  await page.route('**/api/agent/runs?limit=20', (route) => route.fulfill({ json: [run] }));
+  await page.route('**/desktop-result.png', (route) => route.fulfill({ body: png, contentType: 'image/png' }));
+  await page.goto('/?desktop=1#/create');
+
+  const navigation = page.getByRole('navigation', { name: '工作台导航' });
+  const composer = page.locator('.single-composer');
+  const prompt = composer.getByRole('textbox', { name: /提示词/ });
+  await expect(page.getByRole('heading', { name: /(凌晨好|上午好|下午好|晚上好)，Browser User/ })).toBeVisible();
+  await expect(page.locator('.dt-canvas-tile')).toHaveCount(0);
+  await prompt.fill('还在编辑的草稿');
+
+  const recent = navigation.getByRole('button', { name: /雨后街道的电影海报/ });
+  await recent.click();
+  const result = page.locator('.single-result-panel');
+  await expect(result.getByText(run.idea)).toBeVisible();
+  await expect(result.getByRole('img', { name: '生成结果 1' })).toBeVisible();
+  await expect(recent).toHaveAttribute('aria-current', 'true');
+  await expect(prompt).toHaveValue('还在编辑的草稿');
+  expect((await result.boundingBox())!.y).toBeLessThan((await composer.boundingBox())!.y);
+  expect(errors).toEqual([]);
+});
+
+test('Windows studio opens project folders and remembers collapsed navigation', async ({ page }) => {
+  const { errors } = await app(page);
+  await page.setViewportSize({ width: 920, height: 620 });
+  const folders = [
+    { key: 'folder:unfiled', name: '未归档', runCount: 0, system: true },
+    { key: 'folder:frames', name: '镜头项目', runCount: 0 },
+  ];
+  await page.route('**/api/agent/folders', (route) => route.fulfill({ json: { folders } }));
+  await page.route('**/api/agent/history/group?**', (route) => {
+    expect(new URL(route.request().url()).searchParams.get('key')).toBe('folder:frames');
+    return route.fulfill({ json: { title: folders[1].name, runs: [], total: 0 } });
+  });
+  await page.goto('/?desktop=1#/create');
+
+  const navigation = page.getByRole('navigation', { name: '工作台导航' });
+  const prompt = page.locator('.single-composer textarea');
+  await prompt.fill('跨视图保留');
+  await navigation.getByRole('button', { name: /镜头项目/ }).click();
+  await expect(page.getByRole('heading', { name: '镜头项目' })).toBeVisible();
+  await expect(navigation.getByRole('button', { name: '任务记录' })).toHaveAttribute('aria-current', 'page');
+  await expect(prompt).toBeHidden();
+  await page.getByRole('button', { name: '在此文件夹创作' }).first().click();
+  await expect(prompt).toBeVisible();
+  await expect(prompt).toHaveValue('跨视图保留');
+  await expect(page.locator('.single-clip-stage').getByRole('button', { name: /镜头项目/ })).toBeVisible();
+
+  await page.getByRole('button', { name: '收起侧栏' }).click();
+  await expect(navigation.getByRole('button', { name: /镜头项目/ })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('button', { name: '展开侧栏' })).toHaveAttribute('aria-expanded', 'false');
+  await navigation.getByRole('button', { name: '任务记录' }).click();
+  await expect(page.getByRole('searchbox', { name: '搜索历史记录' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('Windows studio swaps the central view and switches between creation and director modes', async ({ page }) => {
+  await app(page, { chat: true });
+  await page.setViewportSize({ width: 920, height: 620 });
+  const plan = {
+    kind: 'generation_plan', actionId: 'desktop-plan', title: '晨雾短片', status: 'pending', updatedAt: 1,
+    remainingCredits: 10,
+    shots: [{ index: 0, title: '桥下推镜', mediaType: 'video', duration: 5, credits: 10, prompt: '晨雾中的石桥' }],
+  };
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: { ...plan, shots: undefined }, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/desktop-plan', (route) => route.fulfill({ json: plan }));
+  await page.goto('/?desktop=1#/create');
+  const navigation = page.getByRole('navigation', { name: '工作台导航' });
+  const modeSwitch = page.getByRole('radiogroup', { name: '工作模式' });
+  const createMode = modeSwitch.getByRole('radio', { name: '创作' });
+  const directorMode = modeSwitch.getByRole('radio', { name: '导演' });
+  await expect(createMode).toHaveAttribute('aria-checked', 'true');
+  await expect(directorMode).toHaveAttribute('aria-checked', 'false');
+  await expect(navigation.getByRole('button', { name: '创作台' })).toHaveCount(0);
+  await expect(navigation.getByRole('button', { name: /AI 导演/ })).toHaveCount(0);
+
+  const composer = page.locator('.single-composer');
+  const prompt = composer.getByRole('textbox', { name: /提示词/ });
+  const welcome = page.getByRole('heading', { name: /(凌晨好|上午好|下午好|晚上好)，Browser User/ });
+  await expect(page.locator('.reference-mention-hint')).toHaveCount(0);
+  await expect(page.locator('.draft-save-status')).toHaveCount(0);
+  const welcomeBox = (await welcome.boundingBox())!;
+  expect(welcomeBox.y + welcomeBox.height / 2).toBeLessThan(340);
+  const bottom = async (locator: typeof composer) => {
+    const rect = (await locator.boundingBox())!;
+    return rect.y + rect.height;
+  };
+  await prompt.fill('保留创作草稿');
+  await expect(composer).toBeInViewport();
+  expect((await composer.boundingBox())!.y).toBeGreaterThan((await welcome.boundingBox())!.y);
+  const idleBottom = await bottom(composer);
+  const grip = composer.getByRole('separator', { name: '调整提示词输入框高度' });
+  const { x, y, width, height } = (await grip.boundingBox())!;
+  const startHeight = (await prompt.boundingBox())!.height;
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width / 2, y + height / 2 - 40, { steps: 5 });
+  await page.mouse.up();
+  expect((await prompt.boundingBox())!.height).toBeGreaterThan(startHeight + 20);
+  expect(await bottom(composer)).toBeGreaterThanOrEqual(idleBottom - 2);
+
+  await directorMode.click();
+  await expect(directorMode).toHaveAttribute('aria-checked', 'true');
+  const agent = page.getByRole('main', { name: 'AI 导演' });
+  const agentPrompt = agent.getByRole('textbox', { name: '给 AI 导演发消息' });
+  await agentPrompt.fill('保留导演草稿');
+  const toggle = agent.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ });
+  await expect(welcome).toBeHidden();
+  const agentBottom = await bottom(agent.locator('.agent-composer'));
+  expect(agentBottom).toBeGreaterThan(595);
+  expect(agentBottom).toBeLessThanOrEqual(620);
+  await toggle.click();
+  await expect(agent.getByText('桥下推镜', { exact: true })).toBeVisible();
+  await navigation.getByRole('button', { name: '打开资产库' }).click();
+  const library = page.getByRole('main', { name: '资产库' });
+  await expect(library).toBeVisible();
+  expect(Math.abs((await library.boundingBox())!.width - (await page.locator('.workspace-body').boundingBox())!.width)).toBeLessThanOrEqual(1);
+  await expect(agentPrompt).toBeHidden();
+  await navigation.getByRole('button', { name: '找灵感' }).click();
+  await expect(page.getByRole('heading', { name: '找灵感' })).toBeVisible();
+  await expect(library).toBeHidden();
+  await createMode.click();
+  await expect(createMode).toHaveAttribute('aria-checked', 'true');
+  await expect(prompt).toHaveValue('保留创作草稿');
+  await directorMode.click();
+  await expect(agentPrompt).toHaveValue('保留导演草稿');
+});
+
+test('Windows studio keeps settings and credits at the foot and scrolls recent tasks below folders', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 920, height: 620 });
+  const runs = Array.from({ length: 20 }, (_, index) => ({
+    id: `desktop-run-${index}`, idea: `本地预览任务 ${index + 1}`, creationMode: 'single',
+    taskType: 'text2video', mediaType: 'video', status: 'completed', createdAt: 20 - index, updatedAt: 20 - index,
+  }));
+  await page.route('**/api/agent/runs?limit=20', (route) => route.fulfill({ json: runs }));
+  await page.goto('/?desktop=1#/create');
+  const navigation = page.getByRole('navigation', { name: '工作台导航' });
+  const folders = navigation.getByRole('region', { name: '项目文件夹' });
+  const recent = navigation.getByRole('list', { name: '最近任务' });
+  const settings = navigation.getByRole('button', { name: '设置', exact: true });
+  const credits = navigation.getByRole('button', { name: /积分中心/ });
+  await expect(credits).toBeInViewport();
+  await expect(settings).toBeInViewport();
+  await expect(page.getByRole('banner').getByRole('button', { name: /设置|积分/ })).toHaveCount(0);
+  await expect(recent.getByRole('listitem')).toHaveCount(20);
+  await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-weight', '400');
+  await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-size', '14.52px');
+  await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-weight', '400');
+  await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-size', '13.31px');
+  expect((await folders.boundingBox())!.y).toBeLessThan((await recent.boundingBox())!.y);
+  await recent.hover();
+  await page.mouse.wheel(0, 1400);
+  await expect(recent.getByRole('button', { name: /本地预览任务 20/ })).toBeInViewport();
+  await expect(credits).toBeInViewport();
+  await page.keyboard.press('Control+,');
+  const panel = navigation.getByRole('region', { name: '桌面设置' });
+  await expect(panel.getByRole('button', { name: '账号与偏好' })).toBeVisible();
+  expect((await panel.boundingBox())!.x).toBeGreaterThanOrEqual(0);
+  await panel.getByRole('button', { name: '深色模式' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await panel.getByRole('button', { name: /服务器连接/ }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(settings).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('Windows studio collapses and expands sidebar sections with persistence', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 920, height: 620 });
+  const folders = [
+    { key: 'folder:unfiled', name: '未归档', runCount: 2, system: true },
+    { key: 'folder:frames', name: '镜头项目', runCount: 1 },
+  ];
+  const runs = [
+    {
+      id: 'desktop-recent-1',
+      idea: '雨后霓虹长镜头',
+      creationMode: 'single',
+      taskType: 'text2video',
+      mediaType: 'video',
+      status: 'completed',
+      createdAt: 10,
+      updatedAt: 10,
+    },
+  ];
+  await page.route('**/api/agent/folders', (route) => route.fulfill({ json: { folders } }));
+  await page.route('**/api/agent/runs?limit=20', (route) => route.fulfill({ json: runs }));
+  await page.goto('/?desktop=1#/create');
+
+  const navigation = page.getByRole('navigation', { name: '工作台导航' });
+  const folderToggle = navigation.getByRole('button', { name: '项目文件夹' });
+  const recentToggle = navigation.getByRole('button', { name: '最近任务' });
+
+  await expect(folderToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(recentToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(navigation.locator('#dt-folder-list')).toBeVisible();
+  await expect(navigation.locator('#dt-recent-list')).toBeVisible();
+
+  await folderToggle.click();
+  await expect(folderToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(navigation.locator('#dt-folder-list')).toHaveCount(0);
+  await expect(navigation.locator('#dt-recent-list')).toBeVisible();
+
+  await recentToggle.click();
+  await expect(recentToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(navigation.locator('#dt-recent-list')).toHaveCount(0);
+
+  await page.reload();
+  await expect(folderToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(recentToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(navigation.locator('#dt-folder-list')).toHaveCount(0);
+  await expect(navigation.locator('#dt-recent-list')).toHaveCount(0);
+
+  await folderToggle.click();
+  await recentToggle.click();
+  await expect(folderToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(recentToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(navigation.locator('#dt-folder-list')).toBeVisible();
+  await expect(navigation.locator('#dt-recent-list')).toBeVisible();
+});
+
+test('Windows studio keeps long app versions inside their settings row', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 920, height: 620 });
+  const version = '1.1.0-workspace-layout-preview-' + '1234567890'.repeat(8);
+  await page.addInitScript((versionName) => {
+    Object.assign(window, { __DREAMINA_DESKTOP_INFO__: { versionName } });
+  }, version);
+  await page.goto('/?desktop=1#/create');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+
+  const panel = page.getByRole('region', { name: '桌面设置' });
+  await panel.getByRole('combobox', { name: '界面字号' }).selectOption('120');
+  const update = panel.getByRole('button', { name: /检查更新/ });
+  const versionLine = update.getByText(`v${version}`, { exact: true });
+  await expect(versionLine).toHaveAttribute('title', `v${version}`);
+  const layout = await panel.evaluate((element) => {
+    const rows = Array.from(element.querySelectorAll('.dt-menu-item')).map((row) => row.getBoundingClientRect());
+    const updateLabel = element.querySelector('.dt-settings-update > span')!;
+    const version = element.querySelector('.dt-settings-version')!;
+    const menu = element.getBoundingClientRect();
+    return {
+      withinViewport: menu.left >= 0 && menu.right <= innerWidth && menu.top >= 0 && menu.bottom <= innerHeight,
+      rowsOverlap: rows.some((row, index) => index > 0 && row.top < rows[index - 1].bottom),
+      singleLineLabel: updateLabel.getBoundingClientRect().height <= parseFloat(getComputedStyle(updateLabel).lineHeight) + 1,
+      versionTruncates: version.scrollWidth > version.clientWidth && getComputedStyle(version).textOverflow === 'ellipsis',
+    };
+  });
+  expect(layout).toEqual({ withinViewport: true, rowsOverlap: false, singleLineLabel: true, versionTruncates: true });
+});
+
+test('Windows studio changes and restores the interface text size without changing the font family', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 920, height: 620 });
+  await page.addInitScript(() => localStorage.setItem('dreamina_desktop_font', 'song'));
+  await page.goto('/?desktop=1#/create');
+  const workspace = page.locator('.workspace-shell');
+  const settings = page.getByRole('button', { name: '设置', exact: true });
+  const size = page.getByRole('combobox', { name: '界面字号' });
+  const navigation = page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: '任务记录', exact: true });
+  const prompt = page.locator('.single-composer').getByRole('textbox', { name: /提示词/ });
+  await settings.click();
+  await expect(size).toHaveValue('100');
+  await expect(navigation).toHaveCSS('font-size', '14.52px');
+  await expect(prompt).toHaveCSS('font-size', '14px');
+  const originalFamily = await prompt.evaluate((element) => getComputedStyle(element).fontFamily);
+  await expect(workspace).not.toHaveCSS('font-family', /SimSun/);
+  await size.selectOption('90');
+  await expect(navigation).toHaveCSS('font-size', '13.068px');
+  await size.selectOption('110');
+  await expect(navigation).toHaveCSS('font-size', '15.972px');
+  await size.selectOption('120');
+  await expect(navigation).toHaveCSS('font-size', '17.424px');
+  await expect(prompt).toHaveCSS('font-size', '16.8px');
+  await expect(prompt).toHaveCSS('font-family', originalFamily);
+
+  await page.reload();
+  await expect(navigation).toHaveCSS('font-size', '17.424px');
+  await expect(page.getByRole('button', { name: '生成', exact: true })).toBeInViewport();
+  await settings.click();
+  await expect(size).toHaveValue('120');
+
+  await page.goto('/?desktop=0#/create');
+  await expect(workspace).not.toHaveClass(/dt-workspace/);
+  await expect(page.locator('html')).toHaveCSS('font-size', '16px');
+});
+
+test('Windows studio keeps missing-input hints on the compact composer toolbar', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 920, height: 620 });
+  await page.goto('/?desktop=1#/create');
+  const composer = page.locator('.single-composer');
+  await composer.getByRole('textbox', { name: /提示词/ }).fill('从古桥上俯拍清晨的水面');
+  expect((await composer.boundingBox())!.height).toBeLessThan(175);
+
+  await page.getByRole('tab', { name: '图生视频' }).click();
+  const toolbar = composer.locator('.single-composer-toolbar');
+  const blockerText = '请先上传该任务需要的输入图片';
+  const submit = toolbar.getByRole('button', { name: '生成', exact: true });
+  await expect(composer.getByText(blockerText)).toHaveCount(0);
+  await expect(submit).not.toHaveAttribute('disabled', '');
+  await expect(submit).toHaveAttribute('aria-disabled', 'true');
+
+  const btnBox = (await submit.boundingBox())!;
+  await page.mouse.click(btnBox.x + btnBox.width / 2, btnBox.y + btnBox.height / 2);
+  const blockerPopover = toolbar.getByRole('alert');
+  await expect(blockerPopover).toHaveText(blockerText);
+  const popoverBox = (await blockerPopover.boundingBox())!;
+  const submitBox = (await submit.boundingBox())!;
+  expect(popoverBox.y + popoverBox.height).toBeLessThan(submitBox.y);
+
+  await page.getByRole('tab', { name: '全能参考' }).click();
+  await expect(composer.getByRole('alert')).toHaveCount(0);
+  await expect(composer.locator('.single-dropdown-control.is-model')).toHaveCount(0);
+  await expect(composer.locator('.single-params-control')).toHaveCount(0);
+  await page.setViewportSize({ width: 760, height: 620 });
+
+  const toolbarMetrics = await toolbar.evaluate((node) => {
+    const controls = [
+      node.querySelector('.single-reference-group'),
+      node.querySelector('.single-submit-button'),
+    ].filter(Boolean) as HTMLElement[];
+    const rects = controls.map((el) => el.getBoundingClientRect());
+    const centers = rects.map((r) => r.top + r.height / 2);
+    return {
+      count: rects.length,
+      centerSpread: Math.max(...centers) - Math.min(...centers),
+      overlaps: rects.some((r, i) => i > 0 && r.left < rects[i - 1].right - 1),
+    };
+  });
+  expect(toolbarMetrics.count).toBe(2);
+  expect(toolbarMetrics.centerSpread).toBeLessThanOrEqual(4);
+  expect(toolbarMetrics.overlaps).toBe(false);
+  await expect(toolbar.locator('.single-reference-trigger .composer-studio-icon')).toHaveCount(3);
+
+  const foot = page.locator('.dt-composer-foot');
+  const footMetrics = await foot.evaluate((node) => {
+    const controls = [
+      node.querySelector('.folder-picker'),
+      node.querySelector('.single-dropdown-control.is-model'),
+      node.querySelector('.single-params-control'),
+      node.querySelector('.single-composer-clear'),
+    ].filter(Boolean) as HTMLElement[];
+    const rects = controls.map((el) => el.getBoundingClientRect());
+    const centers = rects.map((r) => r.top + r.height / 2);
+    const paramsRect = node.querySelector('.single-params-control')?.getBoundingClientRect();
+    return {
+      count: rects.length,
+      centerSpread: Math.max(...centers) - Math.min(...centers),
+      paramsWidth: paramsRect ? paramsRect.width : 0,
+      overlaps: rects.some((r, i) => i > 0 && r.left < rects[i - 1].right - 1),
+    };
+  });
+  expect(footMetrics.count).toBe(4);
+  expect(footMetrics.centerSpread).toBeLessThanOrEqual(4);
+  expect(footMetrics.paramsWidth).toBeLessThanOrEqual(44);
+  expect(footMetrics.overlaps).toBe(false);
+
+  await expect(foot.locator('.single-dropdown-control.is-model .single-dropdown-trigger-logo img')).toBeVisible();
+  await expect(foot.locator('.single-params-control .composer-studio-icon')).toBeVisible();
+
+  await foot.locator('.single-params-control .single-dropdown-trigger').click();
+  const paramsDialog = foot.getByRole('dialog', { name: '生成参数' });
+  await expect(paramsDialog).toBeVisible();
+  const paramsBox = (await paramsDialog.boundingBox())!;
+  expect(paramsBox.x).toBeGreaterThanOrEqual(8);
+  expect(paramsBox.x + paramsBox.width).toBeLessThanOrEqual(760 - 8);
+  expect(paramsBox.y).toBeGreaterThanOrEqual(0);
+  expect(paramsBox.y + paramsBox.height).toBeLessThanOrEqual(620);
+
+  await foot.locator('.single-dropdown-control.is-model .single-dropdown-trigger').click();
+  const modelMenu = foot.locator('.single-choice-menu');
+  await expect(modelMenu).toBeVisible();
+  const modelBox = (await modelMenu.boundingBox())!;
+  expect(modelBox.x).toBeGreaterThanOrEqual(8);
+  expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(760 - 8);
+});
+
+test('Windows studio checks and applies local frontend updates without restart', async ({ page }) => {
+  await app(page);
+  await page.addInitScript(() => {
+    const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    (window as unknown as Record<string, unknown>).__LOCAL_UPDATE_RPC__ = rpcCalls;
+    (window as unknown as Record<string, unknown>).__DREAMINA_DESKTOP__ = true;
+    (window as unknown as Record<string, unknown>).__DREAMINA_DESKTOP_INFO__ = {
+      platform: 'windows',
+      arch: 'x64',
+      versionName: '1.1.0-local-preview',
+      versionCode: 2,
+      webVersion: 0,
+      localDevAvailable: true,
+      localWebLabel: '',
+      serverUrl: window.location.origin,
+      apiPrefix: '/api',
+      autoCheckUpdates: false,
+    };
+    (window as unknown as Record<string, unknown>).chrome = {
+      webview: {
+        postMessage(raw: string) {
+          const msg = JSON.parse(raw);
+          if (msg.method) {
+            rpcCalls.push({ method: msg.method, params: msg.params || {} });
+          }
+          let result: unknown = { ok: true };
+          if (msg.method === 'app:getInfo') {
+            result = (window as unknown as Record<string, unknown>).__DREAMINA_DESKTOP_INFO__;
+          } else if (msg.method === 'desktop:getShortcutStatus') {
+            result = { desktopExists: false, startMenuExists: false };
+          } else if (msg.method === 'localUpdate:check') {
+            result = {
+              available: true,
+              hasUpdate: true,
+              shortHash: 'abc12345',
+              label: '本地热更 abc12345',
+              fingerprint: 'a'.repeat(64),
+              revision: 1,
+              built: true,
+            };
+          } else if (msg.method === 'localUpdate:apply') {
+            result = { applied: true, shortHash: 'abc12345', label: '本地热更 abc12345', revision: 1 };
+          }
+          queueMicrotask(() => {
+            const receive = (window as unknown as Record<string, (payload: unknown) => void>).__dreaminaDesktopReceive;
+            receive?.({ id: msg.id, result });
+          });
+        },
+      },
+    };
+  });
+
+  await page.goto('/?desktop=1#/create');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: /检查更新/ }).click();
+
+  await expect.poll(async () => page.evaluate(() => (
+    (window as unknown as Record<string, Array<{ method: string; params: Record<string, unknown> }>>).__LOCAL_UPDATE_RPC__
+      .filter((entry) => entry.method.startsWith('localUpdate:'))
+  ))).toEqual([
+    { method: 'localUpdate:check', params: { allowBuild: true } },
+    { method: 'localUpdate:apply', params: { hash: '#/create' } },
+  ]);
+});
+
+test('Windows studio shows welcome greeting, renders submitted task in main stage, and scrolls up to view history', async ({ page }) => {
+  const { errors } = await app(page);
+  await page.setViewportSize({ width: 1200, height: 760 });
+  const historyRuns = [
+    {
+      id: 'hist-old', idea: '旧历史任务：湖畔日出', creationMode: 'single', taskType: 'text2video',
+      mediaType: 'video', status: 'completed', stage: 'completed', createdAt: 100, updatedAt: 100,
+      scenes: [{ status: 'completed' }],
+    },
+    {
+      id: 'hist-newer', idea: '新历史任务：雨夜霓虹', creationMode: 'single', taskType: 'text2video',
+      mediaType: 'video', status: 'completed', stage: 'completed', createdAt: 200, updatedAt: 200,
+      scenes: [{ status: 'completed' }],
+    },
+  ];
+  await page.route('**/api/agent/runs?limit=20', (route) => route.fulfill({ json: historyRuns }));
+  await page.route('**/api/agent/runs', async (route) => {
+    const req = route.request();
+    if (req.method() === 'POST') {
+      const body = req.postDataJSON() as Record<string, unknown>;
+      return route.fulfill({
+        json: {
+          ...body,
+          id: 'run-submitted',
+          creationMode: 'single',
+          taskType: body.taskType || 'text2video',
+          mediaType: 'video',
+          status: 'queued',
+          stage: 'queued',
+          progress: 0,
+          createdAt: 300,
+          updatedAt: 300,
+          scenes: [],
+        },
+      });
+    }
+    return route.fulfill({ json: historyRuns });
+  });
+  await page.route('**/api/agent/runs/run-submitted', (route) => route.fulfill({
+    json: {
+      id: 'run-submitted',
+      idea: '新提交的晨雾山谷',
+      creationMode: 'single',
+      taskType: 'text2video',
+      mediaType: 'video',
+      status: 'queued',
+      stage: 'queued',
+      progress: 0,
+      createdAt: 300,
+      updatedAt: 300,
+      scenes: [],
+    },
+  }));
+
+  await page.goto('/?desktop=1#/create');
+  const welcomeTitle = page.getByRole('heading', { name: /(凌晨好|上午好|下午好|晚上好)，Browser User/ });
+  await expect(welcomeTitle).toBeVisible();
+  await expect(page.locator('.dt-welcome').getByText(/Browser User/)).toBeVisible();
+  await expect(page.locator('.dt-canvas-tile')).toHaveCount(0);
+  await expect(page.locator('.dt-timeline')).toHaveCount(0);
+  await expect(page.locator('.dt-welcome-history-hint')).toHaveCount(0);
+
+  const stageScroll = page.locator('.dt-stage-scroll');
+  const overflowMetrics = await stageScroll.evaluate((node) => ({
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+    scrollTop: node.scrollTop,
+  }));
+  expect(overflowMetrics.scrollHeight).toBeLessThanOrEqual(overflowMetrics.clientHeight);
+  const welcomeBeforeWheel = (await welcomeTitle.boundingBox())!.y;
+  await welcomeTitle.hover();
+  await page.mouse.wheel(0, -400);
+  await page.mouse.wheel(0, 400);
+  expect(await stageScroll.evaluate((node) => node.scrollTop)).toBe(0);
+  expect((await welcomeTitle.boundingBox())!.y).toBeCloseTo(welcomeBeforeWheel, 0);
+
+  const prompt = page.locator('.single-composer').getByRole('textbox', { name: /提示词/ });
+  await prompt.fill('新提交的晨雾山谷');
+  await page.getByRole('button', { name: '生成', exact: true }).click();
+
+  const resultPanel = page.locator('.single-result-panel');
+  await expect(resultPanel).toBeVisible();
+  await expect(resultPanel.getByText('新提交的晨雾山谷')).toBeVisible();
+  await expect(welcomeTitle).toHaveCount(0);
+  await expect(resultPanel).toBeInViewport();
+
+  await stageScroll.evaluate((node) => {
+    node.scrollTop = 0;
+    node.dispatchEvent(new Event('scroll'));
+  });
+
+  const oldCard = page.locator('.dt-timeline-item', { hasText: '旧历史任务：湖畔日出' });
+  const newerCard = page.locator('.dt-timeline-item', { hasText: '新历史任务：雨夜霓虹' });
+  await expect(oldCard).toBeInViewport();
+  await expect(newerCard).toBeInViewport();
+  expect((await oldCard.boundingBox())!.y).toBeLessThan((await newerCard.boundingBox())!.y);
+  expect((await newerCard.boundingBox())!.y).toBeLessThan((await resultPanel.boundingBox())!.y);
+
+  const jumpButton = page.getByRole('button', { name: '回到当前任务' });
+  await expect(jumpButton).toBeVisible();
+
+  await page.locator('.dt-composer-foot .single-dropdown-control.is-model .single-dropdown-trigger').click();
+  const modelMenu = page.locator('.dt-composer-foot .single-choice-menu');
+  await expect(modelMenu).toBeVisible();
+  const menuBox = (await modelMenu.boundingBox())!;
+  const hitsMenuTop = await page.evaluate(
+    ({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest('.single-choice-menu')),
+    { x: menuBox.x + menuBox.width / 2, y: menuBox.y + 12 },
+  );
+  expect(hitsMenuTop).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(modelMenu).toHaveCount(0);
+
+  await jumpButton.click();
+  await expect(resultPanel).toBeInViewport();
+  await expect(jumpButton).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('Windows studio filters failed runs by default and supports sidebar pin, rename, and delete', async ({ page }) => {
+  const { errors } = await app(page);
+  await page.setViewportSize({ width: 1100, height: 680 });
+  const runs = [
+    {
+      id: 'run-live', idea: '正在生成中的海边长镜头', creationMode: 'single', taskType: 'text2video',
+      mediaType: 'video', status: 'generating', stage: 'jimeng_generating', progress: 45, createdAt: 400, updatedAt: 400, scenes: [],
+    },
+    {
+      id: 'run-done', idea: '清晨石桥电影成片', creationMode: 'single', taskType: 'text2video',
+      mediaType: 'video', status: 'completed', stage: 'completed', createdAt: 300, updatedAt: 300,
+      scenes: [{ status: 'completed' }],
+    },
+    {
+      id: 'run-failed', idea: '已失败的任务记录', creationMode: 'single', taskType: 'text2video',
+      mediaType: 'video', status: 'failed', stage: 'failed', createdAt: 200, updatedAt: 200, scenes: [],
+    },
+    {
+      id: 'run-cancelled', idea: '已取消的任务记录', creationMode: 'single', taskType: 'text2video',
+      mediaType: 'video', status: 'cancelled', stage: 'cancelled', createdAt: 100, updatedAt: 100, scenes: [],
+    },
+  ];
+  const deletedIds: string[] = [];
+  await page.route('**/api/agent/runs?active=true', (route) => route.fulfill({ json: [runs[0]] }));
+  await page.route('**/api/agent/runs?limit=20', (route) => route.fulfill({ json: runs }));
+  await page.route('**/api/agent/runs/*', async (route) => {
+    const req = route.request();
+    const id = req.url().split('/').pop() || '';
+    if (req.method() === 'DELETE') {
+      deletedIds.push(id);
+      return route.fulfill({ status: 204, body: '' });
+    }
+    const found = runs.find((item) => item.id === id);
+    return route.fulfill({ json: found || runs[1] });
+  });
+
+  await page.goto('/?desktop=1#/create');
+  const navigation = page.getByRole('navigation', { name: '工作台导航' });
+  const recent = navigation.getByRole('list', { name: '最近任务' });
+  const timeline = page.locator('.dt-timeline');
+
+  await expect(recent.getByRole('listitem')).toHaveCount(2);
+  await expect(recent.getByText('正在生成中的海边长镜头')).toBeVisible();
+  await expect(recent.getByText('清晨石桥电影成片')).toBeVisible();
+  await expect(recent.getByText('已失败的任务记录')).toHaveCount(0);
+  await expect(recent.getByText('已取消的任务记录')).toHaveCount(0);
+  await expect(timeline).toHaveCount(0);
+  await expect(page.locator('.dt-welcome-history-hint')).toHaveCount(0);
+
+  const filterToggle = navigation.getByRole('button', { name: '显示失败任务' });
+  await filterToggle.click();
+  await expect(recent.getByRole('listitem')).toHaveCount(4);
+  await expect(recent.getByText('已失败的任务记录')).toBeVisible();
+  await expect(timeline).toHaveCount(0);
+  await navigation.getByRole('button', { name: '隐藏失败任务' }).click();
+  await expect(recent.getByRole('listitem')).toHaveCount(2);
+
+  // Pin completed run above the generating run and verify persistence.
+  const doneRow = recent.locator('.dt-rail-project-row', { hasText: '清晨石桥电影成片' });
+  await doneRow.hover();
+  await doneRow.getByRole('button', { name: '任务操作' }).click();
+  const menu = page.getByRole('menu', { name: '任务操作' });
+  await menu.getByRole('menuitem', { name: '置顶' }).click();
+  await expect(recent.locator('.dt-rail-project-row').first()).toHaveAttribute('data-pinned', 'true');
+  await expect(recent.locator('.dt-rail-project-row').first()).toContainText('清晨石桥电影成片');
+
+  await page.reload();
+  await expect(recent.locator('.dt-rail-project-row').first()).toHaveAttribute('data-pinned', 'true');
+  await expect(recent.locator('.dt-rail-project-row').first()).toContainText('清晨石桥电影成片');
+
+  // Rename and verify it updates sidebar, persistence, and active preview.
+  const pinnedDoneRow = recent.locator('.dt-rail-project-row').first();
+  await pinnedDoneRow.hover();
+  await pinnedDoneRow.getByRole('button', { name: '任务操作' }).click();
+  await page.getByRole('menu', { name: '任务操作' }).getByRole('menuitem', { name: '重命名' }).click();
+  const renameInput = recent.getByRole('textbox', { name: '重命名任务' });
+  await renameInput.fill('晨雾成片终版');
+  await renameInput.press('Enter');
+  await expect(recent.locator('.dt-rail-project-row').first()).toContainText('晨雾成片终版');
+
+  await page.reload();
+  await expect(recent.locator('.dt-rail-project-row').first()).toContainText('晨雾成片终版');
+  await recent.getByRole('button', { name: /晨雾成片终版/ }).click();
+  await expect(page.locator('.single-result-panel .single-section-heading strong')).toHaveText('晨雾成片终版');
+  await expect(timeline.getByText('已失败的任务记录')).toHaveCount(0);
+  await expect(timeline.getByText('已取消的任务记录')).toHaveCount(0);
+  await navigation.getByRole('button', { name: '显示失败任务' }).click();
+  await expect(timeline.getByText('已失败的任务记录')).toBeVisible();
+  await navigation.getByRole('button', { name: '隐藏失败任务' }).click();
+  await expect(timeline.getByText('已失败的任务记录')).toHaveCount(0);
+
+  // In-flight task cannot be deleted; completed task deletes after confirmation.
+  const liveRow = recent.locator('.dt-rail-project-row', { hasText: '正在生成中的海边长镜头' });
+  await liveRow.hover();
+  await liveRow.getByRole('button', { name: '任务操作' }).click();
+  await expect(page.getByRole('menu', { name: '任务操作' }).getByRole('menuitem', { name: '删除' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+
+  const renamedRow = recent.locator('.dt-rail-project-row', { hasText: '晨雾成片终版' });
+  await renamedRow.hover();
+  await renamedRow.getByRole('button', { name: '任务操作' }).click();
+  await page.getByRole('menu', { name: '任务操作' }).getByRole('menuitem', { name: '删除' }).click();
+  await page.getByRole('menu', { name: '任务操作' }).getByRole('menuitem', { name: '确认删除' }).click();
+
+  await expect.poll(() => deletedIds).toEqual(['run-done']);
+  await expect(recent.getByRole('listitem')).toHaveCount(1);
+  await expect(recent.getByText('晨雾成片终版')).toHaveCount(0);
+  await expect(page.locator('.single-result-panel')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('Windows studio collapses uploaded references into a toolbar counter and opens a floating popover', async ({ page }) => {
+  const { errors } = await app(page);
+  await page.setViewportSize({ width: 1100, height: 680 });
+  await page.goto('/?desktop=1#/create');
+
+  await page.getByRole('radiogroup', { name: '生成类型' }).getByRole('radio', { name: '图片' }).click();
+  await page.getByRole('tab', { name: '图生图' }).click();
+
+  const composer = page.locator('.single-composer');
+  const beforeHeight = (await composer.boundingBox())!.height;
+
+  const fileInput = composer.locator('.dt-ref-picker input[type="file"]');
+  const makeImage = (name: string) => ({ name, mimeType: 'image/png', buffer: png });
+  await fileInput.setInputFiles([makeImage('ref-one.png'), makeImage('ref-two.png'), makeImage('ref-three.png')]);
+
+  await expect(page.locator('.single-reference-list')).toHaveCount(0);
+  const trigger = composer.locator('.single-reference-trigger').first();
+  await expect(trigger).toContainText('3/10');
+  const afterHeight = (await composer.boundingBox())!.height;
+  expect(Math.abs(afterHeight - beforeHeight)).toBeLessThanOrEqual(4);
+
+  await trigger.click();
+  const popover = composer.getByRole('dialog', { name: '已添加的参考图片' });
+  await expect(popover).toBeVisible();
+  await expect(popover.locator('.dt-ref-item')).toHaveCount(3);
+  const addButton = popover.getByRole('button', { name: '继续添加' });
+  await expect(addButton).toBeEnabled();
+
+  const popoverBox = (await popover.boundingBox())!;
+  expect(popoverBox.x).toBeGreaterThanOrEqual(8);
+  expect(popoverBox.y).toBeGreaterThanOrEqual(0);
+  expect(popoverBox.x + popoverBox.width).toBeLessThanOrEqual(1100 - 8);
+  expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(680);
+
+  await fileInput.setInputFiles([makeImage('ref-four.png')]);
+  await expect(trigger).toContainText('4/10');
+  await expect(popover.locator('.dt-ref-item')).toHaveCount(4);
+
+  await popover.getByRole('button', { name: '移除ref-one.png' }).click();
+  await expect(trigger).toContainText('3/10');
+  await expect(popover.locator('.dt-ref-item')).toHaveCount(3);
+
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('Windows studio resizes the left sidebar within bounds and persists width', async ({ page }) => {
+  const { errors } = await app(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/?desktop=1#/create');
+
+  const navigation = page.getByRole('navigation', { name: '工作台导航' });
+  const handle = navigation.getByRole('separator', { name: '调整左侧导航栏宽度' });
+  await expect(handle).toBeVisible();
+
+  const initialWidth = (await navigation.boundingBox())!.width;
+  expect(initialWidth).toBeGreaterThanOrEqual(190);
+  expect(initialWidth).toBeLessThanOrEqual(225);
+
+  const dragBy = async (dx: number) => {
+    const box = (await handle.boundingBox())!;
+    const startX = box.x + box.width / 2;
+    const startY = box.y + box.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + dx, startY, { steps: 6 });
+    await page.mouse.up();
+  };
+
+  await dragBy(80);
+  const widened = (await navigation.boundingBox())!.width;
+  expect(widened).toBeGreaterThan(initialWidth + 55);
+  expect(widened).toBeLessThanOrEqual(340);
+
+  await dragBy(300);
+  expect((await navigation.boundingBox())!.width).toBeLessThanOrEqual(340);
+
+  await dragBy(-400);
+  expect((await navigation.boundingBox())!.width).toBeGreaterThanOrEqual(176);
+
+  await dragBy(84);
+  const persistedTarget = (await navigation.boundingBox())!.width;
+  expect(persistedTarget).toBeGreaterThan(220);
+
+  await page.reload();
+  const afterReload = (await navigation.boundingBox())!.width;
+  expect(Math.abs(afterReload - persistedTarget)).toBeLessThanOrEqual(4);
+
+  await handle.dblclick();
+  await expect.poll(async () => Math.abs((await navigation.boundingBox())!.width - initialWidth)).toBeLessThanOrEqual(4);
+  expect(errors).toEqual([]);
+});
+
 test('workspace pet quietly wakes after the first paid recharge', async ({ page }) => {
   await app(page);
   await page.clock.install();
@@ -339,6 +1116,8 @@ test('returning users see the workspace without a guide or website menu entry', 
   await app(page, { signedOut: true });
   await page.route('**/api/auth/login', (route) => route.fulfill({ json: auth }));
   await page.goto('/#/');
+  await expect(page).toHaveURL(/#\/home$/);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
   await expect(page).toHaveURL(/#\/login$/);
   await page.getByLabel('邮箱', { exact: true }).fill(user.email);
   await page.getByPlaceholder('请输入密码').fill('browser-test-password');
@@ -3238,6 +4017,81 @@ test.describe('motion', () => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.getByRole('region', { name: '界面动效' }).getByRole('combobox', { name: '动态效果' }).selectOption('reduce');
     await expect.poll(state).toEqual({ motion: 'reduce', rise: '0px' });
+  });
+
+  test('Windows studio rail indicator, settings menu, section collapse and dialogs animate cleanly', async ({ page }) => {
+    await app(page);
+    await page.route('**/api/agent/folders', (route) => route.fulfill({
+      json: {
+        folders: [
+          { key: 'folder:unfiled', name: '未归档', runCount: 1, system: true },
+          { key: 'folder:motion', name: '动效项目', runCount: 2 },
+        ],
+      },
+    }));
+    await page.goto('/?desktop=1#/create');
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion)).toBe('full');
+
+    const modeSwitch = page.getByRole('radiogroup', { name: '工作模式' });
+    await expect(modeSwitch).toHaveAttribute('data-indicator', 'ready');
+    const directorRadio = modeSwitch.getByRole('radio', { name: '导演' });
+    await directorRadio.click();
+    await expect.poll(() => modeSwitch.evaluate((node) => node.getAnimations({ subtree: true })
+      .some((animation) => (animation as CSSTransition).transitionProperty === 'translate'))).toBe(true);
+    const targetX = await directorRadio.evaluate((node) => `${Math.round((node as HTMLElement).offsetLeft)}px`);
+    await expect.poll(() => modeSwitch.evaluate((node) => {
+      const x = getComputedStyle(node, '::before').translate.split(' ')[0];
+      return `${Math.round(parseFloat(x))}px`;
+    })).toBe(targetX);
+    await modeSwitch.getByRole('radio', { name: '创作' }).click();
+
+    const navigation = page.getByRole('navigation', { name: '工作台导航' });
+    const railNav = navigation.locator('.dt-rail-nav');
+    const tasksButton = navigation.getByRole('button', { name: '任务记录' });
+    await tasksButton.click();
+    await expect(railNav).toHaveAttribute('data-indicator', 'ready');
+
+    const assetsButton = navigation.getByRole('button', { name: /资产库/ });
+    await assetsButton.click();
+    await expect.poll(() => railNav.evaluate((node) => node.getAnimations({ subtree: true })
+      .some((animation) => (animation as CSSTransition).transitionProperty === 'translate'))).toBe(true);
+    const targetY = await assetsButton.evaluate((node) => {
+      const navRect = node.closest('.dt-rail-nav')!.getBoundingClientRect();
+      return `${Math.round(node.getBoundingClientRect().top - navRect.top)}px`;
+    });
+    await expect.poll(() => railNav.evaluate((node) => {
+      const parts = getComputedStyle(node, '::before').translate.split(' ');
+      const y = parts[1] ?? parts[0];
+      return `${Math.round(parseFloat(y))}px`;
+    })).toBe(targetY);
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.transition ?? '')).toBe('');
+
+    const folderToggle = navigation.getByRole('button', { name: '项目文件夹' });
+    const folderList = navigation.locator('#dt-folder-list');
+    await expect(folderList).toBeVisible();
+    await folderToggle.click();
+    await expect(folderList).toHaveAttribute('data-state', 'closing');
+    await expect(folderList).toHaveCount(0);
+
+    const settingsTrigger = navigation.getByRole('button', { name: '设置', exact: true });
+    await settingsTrigger.click();
+    const menu = navigation.getByRole('region', { name: '桌面设置' });
+    await expect(menu).toBeVisible();
+    expect(await menu.evaluate((node) => node.getAnimations().map((animation) => (animation as CSSAnimation).animationName)))
+      .toContain('studio-menu-in');
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveAttribute('data-state', 'closing');
+    await expect(menu).toHaveCount(0);
+
+    await settingsTrigger.click();
+    await menu.getByRole('button', { name: /服务器连接/ }).click();
+    const dialog = page.locator('.server-sheet');
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate((node) => node.getAnimations().map((animation) => (animation as CSSAnimation).animationName)))
+      .toContain('studio-dialog-in');
+    await dialog.getByRole('button', { name: '关闭服务器配置' }).click();
+    await expect(dialog).toHaveAttribute('data-state', 'closing');
+    await expect(dialog).toHaveCount(0);
   });
 });
 

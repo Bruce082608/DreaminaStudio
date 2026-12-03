@@ -24,6 +24,7 @@
   --studio-focus-blur: 12px;
   --studio-focus-scale: 1.02;
   --studio-land-scale: 1.06;
+  --studio-sheet-shift: 100%;
   --studio-stagger: 30ms;
 }
 
@@ -34,6 +35,7 @@
   --studio-focus-blur: 0px;
   --studio-focus-scale: 1;
   --studio-land-scale: 1;
+  --studio-sheet-shift: 0%;
   --studio-stagger: 0ms;
   --studio-reveal: var(--studio-fast);
 }
@@ -52,8 +54,8 @@
 /* Menus and popovers: set --menu-shift to the direction they open in. */
 @keyframes studio-menu-in { from { opacity: 0; scale: var(--studio-scale-from); translate: 0 var(--menu-shift, 0); } }
 @keyframes studio-menu-out { to { opacity: 0; scale: var(--studio-scale-from); translate: 0 var(--menu-shift, 0); } }
-@keyframes studio-sheet-up { from { translate: 0 100%; } }
-@keyframes studio-sheet-down { to { translate: 0 100%; } }
+@keyframes studio-sheet-up { from { translate: 0 var(--studio-sheet-shift); } }
+@keyframes studio-sheet-down { to { translate: 0 var(--studio-sheet-shift); } }
 @keyframes studio-sweep { from { translate: -100% 0; } to { translate: 100% 0; } }
 @keyframes studio-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 @keyframes studio-badge-pop { from { scale: 0.4; opacity: 0; } }
@@ -63,6 +65,13 @@
   20% { translate: -3px 0; }
   45% { translate: 2px 0; }
   70% { translate: -1px 0; }
+}
+@keyframes studio-dialog-in { from { opacity: 0; scale: 0.96; translate: 0 var(--studio-rise); } }
+@keyframes studio-dialog-out { to { opacity: 0; scale: 0.97; translate: 0 calc(0.5 * var(--studio-rise)); } }
+@keyframes studio-crumb-in { from { opacity: 0; translate: calc(-1 * var(--studio-rise)) 0; } }
+@keyframes studio-live-pulse {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 38%, transparent); }
+  55% { opacity: 0.85; box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent); }
 }
 
 /* Children of .motion-stagger rise in one after another; set --i on each. */
@@ -97,9 +106,10 @@
    (src/utils/motionPreference.js). Spatial motion, loops and transitions stop;
    animations on .motion-fade elements keep a short duration, since with the
    distance tokens above at zero they only fade. */
-:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell) *:not(.motion-fade),
-:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell) *::before,
-:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell) *::after,
+:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell, .dt-shell),
+:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell, .dt-shell) *:not(.motion-fade),
+:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell, .dt-shell) *::before,
+:root[data-motion='reduce'] :is(.auth-shell, .workspace-shell, .admin-shell, .dt-shell) *::after,
 :root[data-motion='reduce'] .motion-scope *:not(.motion-fade) {
   animation-duration: 0.01ms !important;
   animation-delay: 0s !important;
@@ -252,11 +262,107 @@
   animation: studio-theme-reveal 520ms var(--studio-ease-in-out) both;
 }
 
-:root[data-transition='theme'] .app-header {
+:root[data-transition='theme'] .app-header,
+:root[data-transition='theme'] .dt-titlebar,
+:root[data-transition='theme'] .dt-rail,
+:root[data-transition='theme'] .dt-auth-art,
+:root[data-transition='theme'] .dt-workspace > .workspace-body {
   view-transition-name: none;
 }
 
 @keyframes studio-theme-reveal {
   from { clip-path: circle(0 at var(--theme-x, 100%) var(--theme-y, 0)); }
   to { clip-path: circle(var(--theme-r, 150vmax) at var(--theme-x, 100%) var(--theme-y, 0)); }
+}
+
+/* ---------- desktop client transitions ---------- */
+:root:is([data-transition='route'], [data-transition='dt-view']) .dt-titlebar {
+  view-transition-name: dt-titlebar;
+}
+
+::view-transition-group(dt-titlebar) {
+  animation-duration: 0s;
+}
+
+::view-transition-old(dt-titlebar) {
+  display: none;
+}
+
+::view-transition-new(dt-titlebar) {
+  animation: none;
+}
+
+:root[data-transition='route'] .dt-auth-art {
+  view-transition-name: dt-auth-art;
+}
+
+::view-transition-group(dt-auth-art) {
+  animation-duration: 0s;
+}
+
+::view-transition-old(dt-auth-art) {
+  display: none;
+}
+
+::view-transition-new(dt-auth-art) {
+  animation: none;
+}
+
+::view-transition-old(dt-auth-art):only-child {
+  display: block;
+  animation: studio-fade-out var(--studio-base) var(--studio-ease-in) both;
+}
+
+:root[data-transition='dt-view'] .dt-rail {
+  view-transition-name: dt-rail;
+}
+
+::view-transition-group(dt-rail) {
+  animation-duration: 0s;
+}
+
+::view-transition-old(dt-rail) {
+  display: none;
+}
+
+::view-transition-new(dt-rail) {
+  animation: none;
+}
+
+:root[data-transition='dt-view'] .dt-workspace > .workspace-body {
+  view-transition-name: dt-canvas;
+}
+
+:root[data-transition='dt-view']::view-transition-group(root) {
+  animation-duration: 0s;
+}
+
+:root[data-transition='dt-view']::view-transition-old(root) {
+  display: none;
+}
+
+:root[data-transition='dt-view']::view-transition-new(root) {
+  animation: none;
+}
+
+::view-transition-group(dt-canvas) {
+  animation-duration: 260ms;
+  animation-timing-function: var(--studio-ease-out);
+  overflow: clip;
+}
+
+::view-transition-old(dt-canvas) {
+  animation: dt-canvas-out 140ms var(--studio-ease-in) both;
+}
+
+::view-transition-new(dt-canvas) {
+  animation: dt-canvas-in 260ms var(--studio-ease-out) both;
+}
+
+@keyframes dt-canvas-out {
+  to { opacity: 0; scale: 0.992; }
+}
+
+@keyframes dt-canvas-in {
+  from { opacity: 0; translate: 0 var(--studio-rise); }
 }

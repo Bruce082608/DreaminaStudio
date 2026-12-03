@@ -1,0 +1,156 @@
+name: Build & Publish macOS Desktop DMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Version name (e.g. 1.1.0)"
+        required: true
+        type: string
+        default: "1.1.0"
+      version_code:
+        description: "Integer versionCode"
+        required: false
+        type: string
+        default: "2"
+      min_supported_version_code:
+        description: "Minimum supported versionCode (older clients forced to update)"
+        required: false
+        type: string
+        default: "0"
+      force_update:
+        description: "Force users to update to this build"
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: "Release notes shown on Home download modal & desktop updater"
+        required: false
+        type: string
+        default: ""
+      publish_to_server:
+        description: "Automatically upload DMG to production server"
+        required: false
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "desktop-macos-v*"
+      - "desktop-v*"
+
+jobs:
+  build-macos-desktop:
+    name: Build macOS Universal DMG (Apple Silicon + Intel)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pillow & frontend dependencies
+        run: |
+          python3 -m pip install --quiet pillow
+          npm ci
+
+      - name: Build Universal macOS DMG
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_MIN_SUPPORTED: ${{ inputs.min_supported_version_code }}
+          INPUT_FORCE_UPDATE: ${{ inputs.force_update }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if [[ -n "$INPUT_VERSION_NAME" ]]; then
+            VER_NAME="$INPUT_VERSION_NAME"
+          elif [[ "${GITHUB_REF_NAME:-}" == desktop-macos-v* ]]; then
+            VER_NAME="${GITHUB_REF_NAME#desktop-macos-v}"
+          elif [[ "${GITHUB_REF_NAME:-}" == desktop-v* ]]; then
+            VER_NAME="${GITHUB_REF_NAME#desktop-v}"
+          else
+            VER_NAME="1.1.0"
+          fi
+
+          if [[ -n "$INPUT_VERSION_CODE" ]]; then
+            VER_CODE="$INPUT_VERSION_CODE"
+          else
+            VER_CODE="${GITHUB_RUN_NUMBER:-2}"
+          fi
+
+          MIN_SUP="${INPUT_MIN_SUPPORTED:-0}"
+          EXTRA_ARGS=()
+          if [[ "${INPUT_FORCE_UPDATE:-false}" == "true" ]]; then
+            EXTRA_ARGS+=(--force-update)
+          fi
+          if [[ -n "${INPUT_NOTES:-}" ]]; then
+            EXTRA_ARGS+=(--release-notes "$INPUT_NOTES")
+          fi
+
+          chmod +x scripts/release_desktop_macos.sh
+          bash scripts/release_desktop_macos.sh \
+            --version-code "$VER_CODE" \
+            --version-name "$VER_NAME" \
+            --min-supported-version-code "$MIN_SUP" \
+            --skip-public-copy \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload DMG workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DreaminaStudio-macOS-Universal
+          path: desktop/macos/dist/*.dmg
+          retention-days: 30
+
+      - name: Publish DMG to production server
+        if: ${{ inputs.publish_to_server != false }}
+        env:
+          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreaminastudio.xyz' }}
+          UPLOAD_TOKEN: ${{ secrets.DREAMINA_RELEASE_UPLOAD_TOKEN }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_MIN_SUPPORTED: ${{ inputs.min_supported_version_code }}
+          INPUT_FORCE_UPDATE: ${{ inputs.force_update }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if [[ -z "${UPLOAD_TOKEN:-}" ]]; then
+            echo "::warning::DREAMINA_RELEASE_UPLOAD_TOKEN not set; skipping upload."
+            exit 0
+          fi
+
+          DMG_FILE="$(ls desktop/macos/dist/*.dmg | head -n 1)"
+          if [[ -n "$INPUT_VERSION_NAME" ]]; then
+            VER_NAME="$INPUT_VERSION_NAME"
+          elif [[ "${GITHUB_REF_NAME:-}" == desktop-macos-v* ]]; then
+            VER_NAME="${GITHUB_REF_NAME#desktop-macos-v}"
+          elif [[ "${GITHUB_REF_NAME:-}" == desktop-v* ]]; then
+            VER_NAME="${GITHUB_REF_NAME#desktop-v}"
+          else
+            VER_NAME="1.1.0"
+          fi
+
+          if [[ -n "$INPUT_VERSION_CODE" ]]; then
+            VER_CODE="$INPUT_VERSION_CODE"
+          else
+            VER_CODE="${GITHUB_RUN_NUMBER:-2}"
+          fi
+
+          MIN_SUP="${INPUT_MIN_SUPPORTED:-0}"
+          FORCE_STR="$([[ "${INPUT_FORCE_UPDATE:-false}" == "true" ]] && echo "true" || echo "false")"
+
+          curl --fail-with-body -sS -X POST \
+            -H "X-Release-Token: ${UPLOAD_TOKEN}" \
+            -F "versionCode=${VER_CODE}" \
+            -F "versionName=${VER_NAME}" \
+            -F "minSupportedVersionCode=${MIN_SUP}" \
+            -F "forceUpdate=${FORCE_STR}" \
+            -F "arch=universal" \
+            -F "releaseNotes=${INPUT_NOTES:-}" \
+            -F "dmg=@${DMG_FILE};type=application/x-apple-diskimage" \
+            "${SERVER_URL%/}/api/admin/app-releases/desktop/macos"

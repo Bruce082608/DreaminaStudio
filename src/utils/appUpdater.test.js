@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   SKIP_COOLDOWN_MS,
+  buildLocalDesktopUpdateResult,
   clearSkippedUpdate,
   evaluateUpdateResponse,
   formatFileSize,
@@ -38,6 +39,14 @@ test('resolves browser download URLs for production, local backend, and external
   assert.equal(
     resolveBrowserDownloadUrl('https://cdn.example.com/app.apk', 'https://dreaminastudio.xyz', '/api'),
     'https://cdn.example.com/app.apk',
+  );
+  assert.equal(
+    resolveBrowserDownloadUrl('/downloads/DreaminaStudio-v1.1.0-win-x64.exe', 'https://dreaminastudio.xyz', '/api'),
+    'https://dreaminastudio.xyz/downloads/DreaminaStudio-v1.1.0-win-x64.exe',
+  );
+  assert.equal(
+    resolveBrowserDownloadUrl('/api/app/desktop/download/DreaminaStudio-v1.1.0-macos-universal.dmg', 'https://dreaminastudio.xyz', '/api'),
+    'https://dreaminastudio.xyz/api/app/desktop/download/DreaminaStudio-v1.1.0-macos-universal.dmg',
   );
 });
 
@@ -190,4 +199,126 @@ test('evaluates OTA web bundle updates respecting minNativeVersionCode and mustU
   );
   assert.equal(forcedApk.mustUpdate, true);
   assert.equal(forcedApk.ota.hasUpdate, false);
+});
+
+test('evaluates desktop native exe and OTA updates symmetrically', () => {
+  const storage = createMemoryStorage();
+  const desktopPayload = {
+    available: true,
+    hasUpdate: true,
+    mustUpdate: false,
+    latest: {
+      versionCode: 3,
+      versionName: '1.2.0',
+      minSupportedVersionCode: 1,
+      forceUpdate: false,
+      platform: 'windows',
+      downloadUrl: '/api/app/desktop/download/DreaminaStudio-v1.2.0.exe',
+    },
+    ota: {
+      available: true,
+      hasUpdate: true,
+      mustReload: false,
+      latest: {
+        bundleVersion: 5,
+        label: '2026.12.02 #5',
+        minNativeVersionCode: 2,
+        forceReload: false,
+        downloadUrl: '/api/app/android/ota/dreamina-ota-v5.zip',
+      },
+    },
+  };
+
+  const res = evaluateUpdateResponse(desktopPayload, {
+    currentVersionCode: 2,
+    currentVersionName: '1.1.0',
+    currentWebVersion: 2,
+    storage,
+  });
+  assert.equal(res.hasUpdate, true);
+  assert.equal(res.shouldPrompt, true);
+  assert.equal(res.ota.hasUpdate, true);
+});
+
+test('builds local desktop hot-update results with manual and background reload modes', () => {
+  const manual = buildLocalDesktopUpdateResult(
+    {
+      available: true,
+      hasUpdate: true,
+      shortHash: 'a1b2c3d4',
+      label: '本地热更 a1b2c3d4',
+      fingerprint: 'f'.repeat(64),
+      revision: 3,
+      built: true,
+    },
+    { currentVersionCode: 2, currentVersionName: '1.1.0', force: true, nowMs: 12345 },
+  );
+  assert.equal(manual.hasUpdate, false);
+  assert.equal(manual.shouldPrompt, false);
+  assert.equal(manual.ota.hasUpdate, true);
+  assert.equal(manual.ota.mustReload, true);
+  assert.equal(manual.ota.isLocal, true);
+  assert.equal(manual.ota.latest.sourceType, 'local');
+  assert.equal(manual.ota.latest.bundleVersion, 3);
+  assert.match(manual.ota.latest.releaseNotes, /自动编译/);
+
+  const silent = buildLocalDesktopUpdateResult(
+    {
+      available: true,
+      hasUpdate: true,
+      shortHash: 'deadbeef',
+      fingerprint: 'e'.repeat(64),
+      revision: 1,
+      built: false,
+    },
+    { currentVersionCode: 2, currentVersionName: '1.1.0', force: false, nowMs: 12346 },
+  );
+  assert.equal(silent.ota.hasUpdate, true);
+  assert.equal(silent.ota.mustReload, false);
+  assert.equal(silent.ota.isLocal, true);
+  assert.equal(silent.ota.latest.label, '本地热更 deadbeef');
+  assert.match(silent.ota.latest.releaseNotes, /无需重启/);
+});
+
+test('evaluates macOS desktop DMG and OTA updates cleanly', () => {
+  const storage = createMemoryStorage();
+  const macPayload = {
+    available: true,
+    hasUpdate: true,
+    mustUpdate: false,
+    latest: {
+      versionCode: 3,
+      versionName: '1.2.0',
+      minSupportedVersionCode: 1,
+      forceUpdate: false,
+      platform: 'macos',
+      arch: 'universal',
+      downloadUrl: '/api/app/desktop/download/DreaminaStudio-v1.2.0-macos-universal.dmg',
+    },
+    ota: {
+      available: true,
+      hasUpdate: true,
+      mustReload: false,
+      latest: {
+        bundleVersion: 6,
+        label: '2026.12.03 #6',
+        minNativeVersionCode: 2,
+        forceReload: false,
+        downloadUrl: '/api/app/android/ota/dreamina-ota-v6.zip',
+      },
+    },
+  };
+
+  const res = evaluateUpdateResponse(macPayload, {
+    currentVersionCode: 2,
+    currentVersionName: '1.1.0',
+    currentWebVersion: 3,
+    storage,
+  });
+  assert.equal(res.available, true);
+  assert.equal(res.hasUpdate, true);
+  assert.equal(res.shouldPrompt, true);
+  assert.equal(res.latest.platform, 'macos');
+  assert.equal(res.latest.arch, 'universal');
+  assert.equal(res.ota.hasUpdate, true);
 });

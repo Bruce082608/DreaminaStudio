@@ -1,5 +1,6 @@
 import { apiRequest } from './api';
-import { getNativeAppInfo, isNativeAndroid } from './nativeBridge';
+import { desktopCheckLocalUpdate, isRealDesktopHost } from './desktopBridge';
+import { getNativeAppInfo, isNativeAndroid, isNativeDesktop } from './nativeBridge';
 
 export const SKIPPED_UPDATE_STORAGE_KEY = 'dreamina_android_skipped_update';
 export const SKIP_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -48,6 +49,9 @@ export function resolveBrowserDownloadUrl(downloadUrl, serverUrl = '', apiPrefix
   const base = String(serverUrl || '').trim().replace(/\/+$/, '');
   const normalizedPrefix = String(apiPrefix || '').trim().replace(/\/+$/, '');
   let path = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  if (path.startsWith('/downloads/')) {
+    return base ? `${base}${path}` : path;
+  }
   if (path === '/api') {
     path = normalizedPrefix || '/';
   } else if (path.startsWith('/api/')) {
@@ -273,4 +277,185 @@ export async function checkForAndroidUpdate({ force = false, signal } = {}) {
   };
   setLastUpdateCheck(result);
   return result;
+}
+
+export function buildLocalDesktopUpdateResult(
+  localResult,
+  {
+    currentVersionCode = 0,
+    currentVersionName = '',
+    currentWebVersion = 0,
+    force = false,
+    serverUrl = '',
+    apiPrefix = '/api',
+    pendingWebVersion = 0,
+    pendingWebVersionLabel = '',
+    nowMs = Date.now(),
+  } = {},
+) {
+  const revision = Math.max(1, Number(localResult?.revision) || 1);
+  const shortHash = String(localResult?.shortHash || '').trim();
+  const label = String(localResult?.label || (shortHash ? `本地热更 ${shortHash}` : '本地热更')).trim();
+  return {
+    available: false,
+    latest: null,
+    hasUpdate: false,
+    mustUpdate: false,
+    skipped: false,
+    shouldPrompt: false,
+    ota: {
+      available: true,
+      hasUpdate: true,
+      mustReload: Boolean(force),
+      isLocal: true,
+      latest: {
+        bundleVersion: revision,
+        label,
+        releaseNotes: localResult?.built
+          ? '已自动编译本地前端更改并准备热更新'
+          : '检测到本地前端构建更新，无需重启客户端',
+        downloadUrl: 'local://dist',
+        sha256: String(localResult?.fingerprint || ''),
+        sourceType: 'local',
+        forceReload: Boolean(force),
+      },
+    },
+    localUpdate: localResult,
+    localDevAvailable: true,
+    localWebLabel: label,
+    platform: 'windows',
+    currentVersionCode: Math.max(0, Number(currentVersionCode) || 0),
+    currentVersionName: String(currentVersionName || ''),
+    currentWebVersion: Math.max(0, Number(currentWebVersion) || 0),
+    serverUrl: String(serverUrl || ''),
+    apiPrefix: typeof apiPrefix === 'string' ? apiPrefix : '/api',
+    pendingWebVersion: Math.max(0, Number(pendingWebVersion) || 0),
+    pendingWebVersionLabel: String(pendingWebVersionLabel || ''),
+    checkedAt: nowMs,
+  };
+}
+
+export async function checkForDesktopUpdate({ force = false, signal } = {}) {
+  if (!isNativeDesktop()) {
+    return {
+      available: false,
+      latest: null,
+      hasUpdate: false,
+      mustUpdate: false,
+      skipped: false,
+      shouldPrompt: false,
+      ota: { available: false, hasUpdate: false, mustReload: false, latest: null },
+      currentVersionCode: 0,
+      currentVersionName: '',
+      currentWebVersion: 0,
+      checkedAt: Date.now(),
+    };
+  }
+  const appInfo = await getNativeAppInfo();
+  const platform = appInfo?.platform === 'macos' ? 'macos' : 'windows';
+  const currentVersionCode = Math.max(0, Number(appInfo?.versionCode) || 0);
+  const currentVersionName = String(appInfo?.versionName || '1.0.0');
+  const currentWebVersion = Math.max(0, Number(appInfo?.webVersion) || 0);
+
+  let localResult = null;
+  if (platform === 'windows' && isRealDesktopHost()) {
+    try {
+      localResult = await desktopCheckLocalUpdate({ allowBuild: Boolean(force) });
+    } catch (error) {
+      if (force) throw error;
+    }
+    if (localResult?.hasUpdate) {
+      const localUpdateResult = buildLocalDesktopUpdateResult(localResult, {
+        currentVersionCode,
+        currentVersionName,
+        currentWebVersion,
+        force,
+        serverUrl: appInfo?.serverUrl,
+        apiPrefix: appInfo?.apiPrefix,
+        pendingWebVersion: appInfo?.pendingWebVersion,
+        pendingWebVersionLabel: appInfo?.pendingWebVersionLabel,
+      });
+      setLastUpdateCheck(localUpdateResult);
+      return localUpdateResult;
+    }
+  }
+
+  const params = new URLSearchParams();
+  if (platform === 'macos') params.set('platform', 'macos');
+  if (currentVersionCode > 0) params.set('currentVersionCode', String(currentVersionCode));
+  params.set('currentWebVersion', String(currentWebVersion));
+
+  const payload = await apiRequest(`/app/desktop/latest?${params.toString()}`, {
+    signal,
+    requestPolicy: {
+      requestLabel: '检查桌面端更新',
+      timeoutMs: 10000,
+      maxRetries: 1,
+      retryDelayMs: 500,
+    },
+  });
+
+  let mergedPayload = payload && typeof payload === 'object' ? payload : { available: false, latest: null };
+  if (!mergedPayload.available) {
+    const fallbackManifestUrl = platform === 'macos'
+      ? '/downloads/desktop-macos-manifest.json'
+      : '/downloads/desktop-manifest.json';
+    const fallbackName = platform === 'macos'
+      ? 'DreaminaStudio-macos-universal.dmg'
+      : 'DreaminaStudio-win-x64.exe';
+    try {
+      const manifestResp = await fetch(fallbackManifestUrl, { signal, cache: 'no-cache' });
+      if (manifestResp.ok) {
+        const manifest = await manifestResp.json();
+        if (manifest?.downloadUrl && Number(manifest.versionCode) > 0) {
+          mergedPayload = {
+            ...mergedPayload,
+            available: true,
+            latest: {
+              versionCode: Number(manifest.versionCode),
+              versionName: String(manifest.versionName || '1.0.0'),
+              minSupportedVersionCode: Number(manifest.minSupportedVersionCode) || 0,
+              forceUpdate: Boolean(manifest.forceUpdate),
+              releaseNotes: String(manifest.releaseNotes || ''),
+              downloadUrl: String(manifest.downloadUrl),
+              fileName: String(manifest.fileName || fallbackName),
+              fileSize: Number(manifest.fileSize) || 0,
+              sha256: String(manifest.sha256 || ''),
+              sourceType: 'static',
+              platform,
+              arch: String(manifest.arch || (platform === 'macos' ? 'universal' : 'x64')),
+              publishedAt: Number(manifest.publishedAt) || 0,
+            },
+          };
+        }
+      }
+    } catch {
+      // Static fallback is optional.
+    }
+  }
+
+  const result = {
+    ...evaluateUpdateResponse(mergedPayload, {
+      currentVersionCode,
+      currentVersionName,
+      currentWebVersion,
+      force,
+    }),
+    localDevAvailable: Boolean(localResult?.available),
+    localWebLabel: String(localResult?.activeLabel || appInfo?.localWebLabel || ''),
+    platform,
+    serverUrl: String(appInfo?.serverUrl || ''),
+    apiPrefix: typeof appInfo?.apiPrefix === 'string' ? appInfo.apiPrefix : '/api',
+    pendingWebVersion: Math.max(0, Number(appInfo?.pendingWebVersion) || 0),
+    pendingWebVersionLabel: String(appInfo?.pendingWebVersionLabel || ''),
+  };
+  setLastUpdateCheck(result);
+  return result;
+}
+
+export async function checkForNativeUpdate({ force = false, signal } = {}) {
+  if (isNativeDesktop()) {
+    return checkForDesktopUpdate({ force, signal });
+  }
+  return checkForAndroidUpdate({ force, signal });
 }

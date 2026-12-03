@@ -47,3 +47,9 @@ backend/.env
 tools/comfy_worker/worker_config.json
 tools/comfy_worker/PAUSE
 tools/comfy_worker/.venv/
+
+# Desktop build cache & intermediate files
+desktop/.cache/
+desktop/build/
+desktop/macos/build/
+desktop/macos/dist/

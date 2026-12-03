@@ -255,8 +255,7 @@ body.asset-panel-resizing * {
   width: 1.9rem;
   height: 1.9rem;
   border-radius: var(--studio-radius-control);
-  background: var(--studio-ink);
-  color: var(--studio-on-ink);
+  background: transparent;
 }
 
 .asset-library-panel .asset-library-title {

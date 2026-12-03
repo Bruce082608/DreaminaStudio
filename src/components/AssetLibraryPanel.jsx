@@ -21,6 +21,7 @@ import { apiRequest } from '../utils/api';
 import { forgetAsset, rememberAssetBlob, sessionIdentity } from '../utils/assetBlobs';
 import useAssetThumb from '../hooks/useAssetThumb';
 import ImagePreviewDialog from './ImagePreviewDialog';
+import { StudioAssetsIcon } from './StudioIcons';
 import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
 import {
@@ -291,7 +292,7 @@ function maxPanelWidth() {
 }
 
 /** Width the user dragged to, kept per browser; the layout reads it as --asset-width. */
-function usePanelWidth(panelRef) {
+function usePanelWidth(panelRef, workspaceMode) {
   const [initialWidth] = useState(readStoredWidth);
   const preferredRef = useRef(initialWidth);
   const [width, setWidth] = useState(DEFAULT_PANEL_WIDTH);
@@ -315,12 +316,13 @@ function usePanelWidth(panelRef) {
   }, []);
 
   useEffect(() => {
+    if (workspaceMode) return undefined;
     apply(preferredRef.current);
     // Re-fit the saved width when the window shrinks or grows.
     const handleResize = () => apply(preferredRef.current);
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [apply]);
+  }, [apply, workspaceMode]);
 
   return { width, apply, commit };
 }
@@ -376,6 +378,7 @@ function PanelResizeHandle({ width, apply, commit, panelRef }) {
 const AssetLibraryPanel = memo(function AssetLibraryPanel({
   auth,
   open,
+  workspaceMode = false,
   revision,
   onClose,
   canUseInComposer,
@@ -401,7 +404,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   const [previewAssetId, setPreviewAssetId] = useState(null);
   const fileInputRef = useRef(null);
   const panelRef = useRef(null);
-  const panelWidth = usePanelWidth(panelRef);
+  const panelWidth = usePanelWidth(panelRef, workspaceMode);
   const previewUrls = useRef(new Set());
   const bodyRef = useRef(null);
   const [category, setCategory] = useState(readStoredCategory);
@@ -828,8 +831,9 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   const totalBytes = assets.reduce((sum, item) => sum + (item.status === 'ready' ? Number(item.size) || 0 : 0), 0);
   const previewAsset = assets.find((item) => item.id === previewAssetId);
 
+  const Panel = workspaceMode ? 'main' : 'aside';
   return (
-    <aside
+    <Panel
       ref={panelRef}
       className={`asset-library-panel ${open ? 'open' : ''} ${dragging ? 'dragging' : ''}`}
       aria-label="资产库"
@@ -853,7 +857,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
       }}
     >
       <header className="asset-library-header">
-        <span className="asset-library-mark"><Images size={16} /></span>
+        <span className="asset-library-mark"><StudioAssetsIcon size={22} /></span>
         <span className="asset-library-title">
           <strong>资产库</strong>
           <small>{readyCount ? `${readyCount} 张图片 · ${formatAssetSize(totalBytes)}` : '保存常用图片素材'}</small>
@@ -862,9 +866,11 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
           <button type="button" className="asset-icon-button" onClick={() => fileInputRef.current?.click()} title={`添加图片到「${categoryLabel}」`} aria-label={`添加图片到「${categoryLabel}」`}>
             <Plus size={16} />
           </button>
-          <button type="button" className="asset-icon-button" onClick={() => { setPreviewAssetId(null); onClose(); }} title="收起资产库" aria-label="收起资产库">
-            <X size={16} />
-          </button>
+          {!workspaceMode ? (
+            <button type="button" className="asset-icon-button" onClick={() => { setPreviewAssetId(null); onClose(); }} title="收起资产库" aria-label="收起资产库">
+              <X size={16} />
+            </button>
+          ) : null}
         </span>
         <input
           ref={fileInputRef}
@@ -1021,11 +1027,11 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
         </div>,
         document.body,
       ) : null}
-      <PanelResizeHandle panelRef={panelRef} {...panelWidth} />
+      {!workspaceMode ? <PanelResizeHandle panelRef={panelRef} {...panelWidth} /> : null}
       {open && previewAsset ? (
         <AssetImagePreview key={previewAsset.id} asset={previewAsset} token={token} sessionKey={sessionKey} onClose={() => setPreviewAssetId(null)} />
       ) : null}
-    </aside>
+    </Panel>
   );
 });
 

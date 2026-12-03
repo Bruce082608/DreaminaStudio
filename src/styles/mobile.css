@@ -142,6 +142,17 @@
     animation: studio-pop-in var(--studio-slow) var(--studio-ease-spring);
   }
 
+  .mobile-tab:not(.active) .mobile-tab-icon .studio-icon {
+    opacity: 0.72;
+    filter: saturate(0.72);
+    transition: opacity var(--studio-fast) ease, filter var(--studio-fast) ease;
+  }
+
+  .mobile-tab.active .mobile-tab-icon .studio-icon {
+    opacity: 1;
+    filter: saturate(1.08);
+  }
+
   .mobile-tab:focus-visible {
     outline: 2px solid var(--studio-brand);
     outline-offset: -4px;

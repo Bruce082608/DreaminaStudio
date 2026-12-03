@@ -1,5 +1,30 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { handleBackPress, registerBackHandler } from './backNavigation';
+import {
+  DESKTOP_SERVER_PRESETS,
+  desktopApplyOtaUpdate,
+  desktopCancelUpdateDownload,
+  desktopConfirmOtaBundle,
+  desktopDownloadAndInstallUpdate,
+  desktopDownloadOtaUpdate,
+  desktopGetAppInfo,
+  desktopGetServerConfig,
+  desktopOpenExternalUrl,
+  desktopProbeServer,
+  desktopResetOtaBundle,
+  desktopSaveMedia,
+  desktopSetServerConfig,
+  desktopShowNotification,
+  desktopSyncTheme,
+  initNativeDesktopRuntime,
+  isNativeDesktop,
+  isRealDesktopHost,
+  onDesktopAppResume,
+  onDesktopOtaProgress,
+  onDesktopUpdateProgress,
+} from './desktopBridge';
+
+export { initNativeDesktopRuntime, isNativeDesktop, isRealDesktopHost };
 
 const DreaminaNative = registerPlugin('DreaminaNative');
 
@@ -21,6 +46,7 @@ const DEFAULT_SERVER_PRESETS = [
 ];
 
 export function isNativeApp() {
+  if (isNativeDesktop()) return true;
   try {
     return Capacitor.isNativePlatform();
   } catch {
@@ -37,10 +63,13 @@ export function isNativeAndroid() {
 }
 
 export function getDefaultServerPresets() {
-  return DEFAULT_SERVER_PRESETS;
+  return isNativeDesktop() ? DESKTOP_SERVER_PRESETS : DEFAULT_SERVER_PRESETS;
 }
 
 export async function getNativeAppInfo() {
+  if (isNativeDesktop()) {
+    return desktopGetAppInfo();
+  }
   if (!isNativeAndroid()) {
     return {
       isNative: false,
@@ -74,6 +103,9 @@ export async function getNativeAppInfo() {
 }
 
 export async function getServerConfig() {
+  if (isNativeDesktop()) {
+    return desktopGetServerConfig();
+  }
   if (!isNativeAndroid()) {
     return {
       serverUrl: typeof window !== 'undefined' ? window.location.origin : '',
@@ -85,15 +117,21 @@ export async function getServerConfig() {
 }
 
 export async function setServerConfig({ serverUrl, apiPrefix }) {
+  if (isNativeDesktop()) {
+    return desktopSetServerConfig({ serverUrl, apiPrefix });
+  }
   if (!isNativeAndroid()) {
-    throw new Error('仅在 Android 客户端中支持切换后端服务器地址。');
+    throw new Error('仅在客户端中支持切换后端服务器地址。');
   }
   return DreaminaNative.setServerConfig({ serverUrl, apiPrefix });
 }
 
 export async function probeServer(serverUrl) {
+  if (isNativeDesktop()) {
+    return desktopProbeServer(serverUrl);
+  }
   if (!isNativeAndroid()) {
-    throw new Error('仅在 Android 客户端中支持检测服务器连通性。');
+    throw new Error('仅在客户端中支持检测服务器连通性。');
   }
   return DreaminaNative.probeServer({ serverUrl });
 }
@@ -113,6 +151,10 @@ export function holdDarkSystemBars() {
 
 export async function syncNativeSystemBars(theme) {
   pageTheme = theme;
+  if (isNativeDesktop()) {
+    await desktopSyncTheme(theme);
+    return;
+  }
   await applySystemBars();
 }
 
@@ -141,6 +183,18 @@ function blobToBase64(blob) {
 }
 
 export async function saveNativeMedia({ url = '', blob = null, filename, mimeType = '', authToken = '' }) {
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    const payload = { filename, mimeType: mimeType || blob?.type || '' };
+    if (url && !blob) {
+      payload.url = url;
+      if (authToken) payload.authToken = authToken;
+    } else if (blob) {
+      payload.base64Data = await blobToBase64(blob);
+    } else {
+      throw new Error('没有可保存的媒体文件。');
+    }
+    return desktopSaveMedia(payload);
+  }
   if (!isNativeAndroid()) return null;
   const payload = { filename, mimeType: mimeType || blob?.type || '' };
   if (url && !blob) {
@@ -170,6 +224,9 @@ export async function shareNativeMedia({ url = '', blob = null, filename, mimeTy
 
 export async function openNativeExternalUrl(url) {
   if (!url) return false;
+  if (isNativeDesktop()) {
+    return desktopOpenExternalUrl(url);
+  }
   if (!isNativeAndroid()) {
     window.open(url, '_blank', 'noopener,noreferrer');
     return true;
@@ -184,7 +241,12 @@ export async function openNativeExternalUrl(url) {
 }
 
 export async function showNativeToast(message, duration = 'short') {
-  if (!message || !isNativeAndroid()) return;
+  if (!message) return;
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    await desktopShowNotification({ title: 'Dreamina Studio', body: message });
+    return;
+  }
+  if (!isNativeAndroid()) return;
   try {
     await DreaminaNative.showToast({ message, duration });
   } catch {
@@ -216,13 +278,19 @@ export async function openInstallPermissionSettings() {
 }
 
 export async function downloadAndInstallUpdate({ url, fileName = '', sha256 = '', versionCode = 0 }) {
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    return desktopDownloadAndInstallUpdate({ url, fileName, sha256, versionCode });
+  }
   if (!isNativeAndroid()) {
-    throw new Error('仅在 Android 客户端中支持应用内下载安装更新。');
+    throw new Error('仅在原生客户端中支持应用内下载安装更新。');
   }
   return DreaminaNative.downloadAndInstallUpdate({ url, fileName, sha256, versionCode });
 }
 
 export async function cancelUpdateDownload() {
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    return desktopCancelUpdateDownload();
+  }
   if (!isNativeAndroid()) {
     return { cancelled: false };
   }
@@ -241,7 +309,13 @@ export async function installPendingUpdate() {
 }
 
 export function onAppUpdateProgress(listener) {
-  if (!isNativeAndroid() || typeof listener !== 'function') {
+  if (typeof listener !== 'function') {
+    return () => {};
+  }
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    return onDesktopUpdateProgress(listener);
+  }
+  if (!isNativeAndroid()) {
     return () => {};
   }
   let removed = false;
@@ -262,13 +336,19 @@ export function onAppUpdateProgress(listener) {
 }
 
 export async function downloadOtaUpdate({ url, bundleVersion, label = '', sha256 = '' }) {
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    return desktopDownloadOtaUpdate({ url, bundleVersion, label, sha256 });
+  }
   if (!isNativeAndroid()) {
-    throw new Error('仅在 Android 客户端中支持应用内热更新。');
+    throw new Error('仅在原生客户端中支持应用内热更新。');
   }
   return DreaminaNative.downloadOtaUpdate({ url, bundleVersion, label, sha256 });
 }
 
 export async function applyOtaUpdate(hash = '') {
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    return desktopApplyOtaUpdate(hash);
+  }
   if (!isNativeAndroid()) {
     return { applied: false };
   }
@@ -276,6 +356,9 @@ export async function applyOtaUpdate(hash = '') {
 }
 
 export async function confirmNativeOtaBundle() {
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    return desktopConfirmOtaBundle();
+  }
   if (!isNativeAndroid()) {
     return { confirmed: false, webVersion: 0 };
   }
@@ -287,6 +370,9 @@ export async function confirmNativeOtaBundle() {
 }
 
 export async function resetNativeOtaBundle() {
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    return desktopResetOtaBundle();
+  }
   if (!isNativeAndroid()) {
     return { reset: false };
   }
@@ -294,7 +380,13 @@ export async function resetNativeOtaBundle() {
 }
 
 export function onOtaUpdateProgress(listener) {
-  if (!isNativeAndroid() || typeof listener !== 'function') {
+  if (typeof listener !== 'function') {
+    return () => {};
+  }
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    return onDesktopOtaProgress(listener);
+  }
+  if (!isNativeAndroid()) {
     return () => {};
   }
   let removed = false;
@@ -315,7 +407,13 @@ export function onOtaUpdateProgress(listener) {
 }
 
 export function onNativeAppResume(listener) {
-  if (!isNativeAndroid() || typeof listener !== 'function') {
+  if (typeof listener !== 'function') {
+    return () => {};
+  }
+  if (isNativeDesktop() && isRealDesktopHost()) {
+    return onDesktopAppResume(listener);
+  }
+  if (!isNativeAndroid()) {
     return () => {};
   }
   let removed = false;
@@ -339,7 +437,7 @@ export function onNativeAppResume(listener) {
 }
 
 export async function hideNativeSplash() {
-  if (!isNativeApp()) return;
+  if (!isNativeAndroid()) return;
   try {
     const { SplashScreen } = await import('@capacitor/splash-screen');
     await SplashScreen.hide();

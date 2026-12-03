@@ -12,7 +12,6 @@ import {
   ArrowRight,
   ArrowUp,
   BellRing,
-  Bot,
   Brain,
   BrainCircuit,
   Check,
@@ -28,6 +27,7 @@ import {
   MessageSquarePlus,
   PanelRightClose,
   Paperclip,
+  Plus,
   RotateCcw,
   ShieldCheck,
   ShieldOff,
@@ -42,6 +42,7 @@ import { createUploadKey } from '../utils/uploads';
 import { registerNativeBackHandler } from '../utils/nativeBridge';
 import StudioAgentActionCard from './StudioAgentActionCard';
 import { SingleDropdownControl } from './workspace/WorkspaceControls';
+import { StudioDirectorIcon } from './StudioIcons';
 import { ReferenceTile } from './StudioAgentMedia';
 import { assetCategory, isAssetDrag, readDraggedAsset } from '../utils/assetLibrary';
 import { clampWidth, dockedSidebarWidth, DOCKED_QUERY } from '../utils/panelWidth';
@@ -99,7 +100,7 @@ function panelDimensions(preferred) {
 }
 
 /** Width the user dragged to, kept per browser; the layout reads it as --agent-width. */
-function usePanelWidth(panelRef, assetsOpen) {
+function usePanelWidth(panelRef, assetsOpen, workspaceMode) {
   const [initialWidth] = useState(() => Number(readStored(WIDTH_STORAGE_KEY)) || DEFAULT_PANEL_WIDTH);
   const preferredRef = useRef(initialWidth);
   const [size, setSize] = useState(() => panelDimensions(initialWidth));
@@ -119,6 +120,7 @@ function usePanelWidth(panelRef, assetsOpen) {
   }, []);
 
   useEffect(() => {
+    if (workspaceMode) return undefined;
     apply(preferredRef.current);
     // Re-fit the saved width when the window shrinks or grows.
     const handleResize = () => apply(preferredRef.current);
@@ -130,7 +132,7 @@ function usePanelWidth(panelRef, assetsOpen) {
       window.removeEventListener('resize', handleResize);
       observer?.disconnect();
     };
-  }, [apply, panelRef, assetsOpen]);
+  }, [apply, panelRef, assetsOpen, workspaceMode]);
 
   return { width: size.width, maxWidth: size.maxWidth, splitPlan: size.canSplit && size.width === size.maxWidth, apply, commit };
 }
@@ -725,6 +727,7 @@ function ChatPane({
   planHost,
   planVisible = true,
   reviewHost = null,
+  workspaceMode = false,
   splitPlan,
   initialUpdatedAt,
   initialReasoningEffort,
@@ -748,8 +751,10 @@ function ChatPane({
   const draftKey = directorDraftKey(userId, conversationId);
   const [restoredDraft] = useState(() => readDirectorDraft(draftKey));
   const [input, setInput] = useState(restoredDraft?.input || '');
-  const floatingPlan = useMediaQuery('(min-width: 900px) and (hover: hover) and (pointer: fine)');
-  const desktopReview = useMediaQuery('(min-width: 900px)');
+  const canFloatPlan = useMediaQuery('(min-width: 900px) and (hover: hover) and (pointer: fine)');
+  const wideViewport = useMediaQuery('(min-width: 900px)');
+  const floatingPlan = !workspaceMode && canFloatPlan;
+  const desktopReview = !workspaceMode && wideViewport;
   const coarsePointer = useMediaQuery('(hover: none) and (pointer: coarse)');
   const [reviewId, setReviewId] = useState(null);
   const [inspiration, setInspiration] = useState(initialInspiration || restoredDraft?.inspiration || null);
@@ -1267,6 +1272,145 @@ function ChatPane({
       {...actionCards} onOpenRun={openResult} />
   );
 
+  const composerAttachments = attachments.length ? (
+    <div className="agent-composer-attachments">
+      {attachments.map((item) => (
+        <ReferenceTile
+          key={item.localId}
+          reference={item}
+          token={token}
+          onRemove={() => removeAttachment(item.localId)}
+          onRetry={item.status === 'error' ? () => uploadAttachment(item) : undefined}
+        />
+      ))}
+    </div>
+  ) : null;
+
+  const composerInspiration = inspiration ? (
+    <div className="agent-inspiration-brief">
+      <details><summary>已带入灵感简报</summary><p>{inspirationText}</p></details>
+      <button type="button" className="agent-icon-button" aria-label="移除灵感简报" onClick={() => setInspiration(null)}>
+        <Trash2 size={14} />
+      </button>
+    </div>
+  ) : null;
+
+  const composerTextarea = (
+    <textarea
+      ref={textareaRef}
+      style={composerHeight ? { height: composerHeight, maxHeight: 'none' } : undefined}
+      aria-label="给 AI 导演发消息"
+      placeholder={composerQuestion ? '也可以直接写下你的答案…' : videoMode === 'frames2video'
+        ? '描述你想做的视频。可附上首尾帧，缺少的画面由导演准备。'
+        : coarsePointer ? '描述你想做的视频，可附上参考图、视频、音频'
+          : workspaceMode ? '描述你想做的视频，或拖入参考素材…' : '描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片'}
+      rows={workspaceMode && !composerQuestion ? 1 : (composerQuestion ? 2 : 3)}
+      value={input}
+      onChange={(event) => setInput(event.target.value)}
+      onKeyDown={handleKeyDown}
+      onPaste={handlePaste}
+    />
+  );
+
+  const composerFileInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept={ATTACHMENT_ACCEPT}
+      multiple
+      hidden
+      onChange={(event) => {
+        addFiles(event.target.files);
+        event.target.value = '';
+      }}
+    />
+  );
+
+  const composerTools = (
+    <div className="agent-composer-tools">
+      <SingleDropdownControl compact type="director" label="导演模型" icon={ShieldCheck}
+        value={waitingForModelAccess ? 'uncensored' : modelChoice}
+        disabled={busy || directorWorking}
+        describedBy={showModelNotice ? modelNoticeId : undefined}
+        options={[
+          { value: 'normal', label: '正常', description: '默认模型，适合日常创作', icon: ShieldCheck },
+          {
+            value: 'uncensored', label: '无审查', description: '对话限制更少', icon: ShieldOff,
+            meta: uncensoredStatus, metaIcon: modelAccess ? LockKeyhole : undefined,
+          },
+        ]}
+        onChange={(choice) => {
+          const blocked = choice === 'uncensored' && !modelAccess?.uncensoredEligible;
+          setShowModelRequirement(blocked);
+          if (!blocked) setDraftModelChoice(choice === savedModelChoice ? null : choice);
+        }} />
+      <SingleDropdownControl compact type="director" label="分镜生成方式" icon={Clapperboard}
+        value={videoMode} options={VIDEO_MODE_OPTIONS} disabled={busy || directorWorking}
+        onChange={(choice) => setDraftVideoMode(choice === savedVideoMode ? null : choice)} />
+      <SingleDropdownControl compact align="end" type="director" label="思考强度" icon={Brain}
+        value={reasoningEffort} options={REASONING_OPTIONS} disabled={busy || directorWorking}
+        onChange={setReasoningEffort} />
+    </div>
+  );
+
+  const composerContextUsage = (
+    <div
+      // Plenty of room left: only the thin bar shows, the numbers stay in the tooltip.
+      className={context?.omittedTurns > 0
+        ? 'agent-context-usage trimmed'
+        : context?.percent >= 90 ? 'agent-context-usage near-limit'
+          : context && context.percent < CONTEXT_QUIET_BELOW ? 'agent-context-usage is-quiet' : 'agent-context-usage'}
+      title={contextTitle(context)}
+      aria-label={context
+        ? `对话历史占用约 ${Math.round(context.used).toLocaleString()} / ${context.max.toLocaleString()} tokens`
+          + (context.omittedTurns > 0 ? `，已省略较早的 ${context.omittedTurns} 轮对话` : '')
+        : '正在读取上下文占用'}
+    >
+      <span className="agent-context-summary">{context ? (
+        <>
+          <span className="agent-context-label">历史 ≈ </span>
+          {context.omittedTurns > 0 ? (
+            // The bar is full while turns are being left out; say so before the numbers.
+            <>
+              <span className="agent-context-trimmed">已省略较早 {context.omittedTurns} 轮</span>
+              {' · ' + formatContextTokens(context.used) + ' / ' + formatContextTokens(context.max)}
+            </>
+          ) : formatContextTokens(context.used) + ' / ' + formatContextTokens(context.max) + ' · ' + context.percent.toFixed(1) + '%'}
+        </>
+      ) : '上下文读取中…'}</span>
+      {context ? <span className="agent-context-track" role="progressbar" aria-label="上下文占用" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(context.percent.toFixed(1))}>
+        <i style={{ width: context.percent + '%' }} />
+      </span> : null}
+    </div>
+  );
+
+  const composerSendButton = busy ? (
+    <button className="agent-send stop" type="button" title="停止回复" aria-label="停止回复" onClick={stop}>
+      <Square size={12} />
+    </button>
+  ) : (
+    <button
+      className="agent-send"
+      type="submit"
+      title="发送"
+      aria-label="发送"
+      disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || uploading || waitingForModelAccess || Boolean(choiceFeedback)}
+    >
+      <ArrowUp size={16} />
+    </button>
+  );
+
+  const composerModelNotice = (
+    <div id={modelNoticeId} role="status" aria-atomic="true">
+      {showModelNotice ? (
+        <p className={modelAccess === null ? 'agent-model-notice is-pending' : 'agent-model-notice'}>
+          {modelAccess === null ? <Loader2 className="spin" size={13} /> : <LockKeyhole size={13} />}
+          <span>{modelNotice}</span>
+        </p>
+      ) : null}
+    </div>
+  );
+
   return (
     <>
       {floatingPlan && planHost ? createPortal(pinnedCard, planHost) : pinnedCard}
@@ -1279,22 +1423,56 @@ function ChatPane({
         </div> : null}
         {pageError ? <p role="alert" className="agent-error">{pageError} <button type="button" onClick={() => changeMessagePage(false)}>读取最新消息</button></p> : null}
         {messages.length === 0 ? (
-          <div className="agent-welcome">
-            <h2>你想拍什么？</h2>
-            <p>写下想法或放入参考图，先看分镜和预算。</p>
-            <div className="agent-starters">
-              {DIRECTOR_STARTERS.map((starter) => (
-                <button key={starter.title} type="button" onClick={() => fillStarter(starter)}>
-                  <img src={starter.image} alt="" />
-                  <span>{starter.title}<ArrowRight size={16} /></span>
-                </button>
-              ))}
+          workspaceMode ? (
+            <div className="agent-welcome is-desktop-claude">
+              <div className="dt-agent-empty-stack">
+                <div className="dt-agent-empty-card has-mascot">
+                  <span className="dt-agent-mascot" aria-hidden="true">
+                    <StudioDirectorIcon size={24} />
+                  </span>
+                  {DIRECTOR_STARTERS.map((starter, index) => {
+                    const Icon = index === 0 ? Clapperboard : WandSparkles;
+                    return (
+                      <button key={starter.title} type="button" className="dt-agent-empty-row" onClick={() => fillStarter(starter)}>
+                        <Icon size={15} aria-hidden="true" />
+                        <span>{starter.title}</span>
+                        <ArrowRight size={14} className="dt-agent-empty-arrow" aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="dt-agent-empty-card">
+                  <button type="button" className="dt-agent-empty-row" onClick={() => fillStarter({ text: '我还有多少积分？最近都花在哪了？' })}>
+                    <Zap size={15} aria-hidden="true" />
+                    <span>查积分</span>
+                    <ArrowRight size={14} className="dt-agent-empty-arrow" aria-hidden="true" />
+                  </button>
+                  <button type="button" className="dt-agent-empty-row" onClick={() => fillStarter({ text: '我最近的生成任务进度怎么样？' })}>
+                    <History size={15} aria-hidden="true" />
+                    <span>查任务进度</span>
+                    <ArrowRight size={14} className="dt-agent-empty-arrow" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="agent-quick-queries">
-              <button type="button" onClick={() => fillStarter({ text: '我还有多少积分？最近都花在哪了？' })}>查积分</button>
-              <button type="button" onClick={() => fillStarter({ text: '我最近的生成任务进度怎么样？' })}>查任务进度</button>
+          ) : (
+            <div className="agent-welcome">
+              <h2>你想拍什么？</h2>
+              <p>写下想法或放入参考图，先看分镜和预算。</p>
+              <div className="agent-starters">
+                {DIRECTOR_STARTERS.map((starter) => (
+                  <button key={starter.title} type="button" onClick={() => fillStarter(starter)}>
+                    <img src={starter.image} alt="" />
+                    <span>{starter.title}<ArrowRight size={16} /></span>
+                  </button>
+                ))}
+              </div>
+              <div className="agent-quick-queries">
+                <button type="button" onClick={() => fillStarter({ text: '我还有多少积分？最近都花在哪了？' })}>查积分</button>
+                <button type="button" onClick={() => fillStarter({ text: '我最近的生成任务进度怎么样？' })}>查任务进度</button>
+              </div>
             </div>
-          </div>
+          )
         ) : null}
         <PromptFillContext.Provider value={promptFill}>
           <ActionCardContext.Provider value={actionCards}>
@@ -1338,7 +1516,7 @@ function ChatPane({
       ) : null}
 
       <form
-        className={`agent-composer${dragging ? ' dragging' : ''}${composerQuestion ? ' has-question' : ''}`}
+        className={`agent-composer${workspaceMode ? ' is-desktop-composer' : ''}${dragging ? ' dragging' : ''}${composerQuestion ? ' has-question' : ''}`}
         onSubmit={(event) => {
           event.preventDefault();
           submitDraft();
@@ -1354,146 +1532,71 @@ function ChatPane({
         }}
         onDrop={handleDrop}
       >
-        <ComposerResizeHandle textareaRef={textareaRef} height={composerHeight} onChange={setComposerHeight} />
-        {inspiration ? (
-          <div className="agent-inspiration-brief">
-            <details><summary>已带入灵感简报</summary><p>{inspirationText}</p></details>
-            <button type="button" className="agent-icon-button" aria-label="移除灵感简报" onClick={() => setInspiration(null)}>
-              <Trash2 size={14} />
-            </button>
-          </div>
-        ) : null}
-        {attachments.length ? (
-          <div className="agent-composer-attachments">
-            {attachments.map((item) => (
-              <ReferenceTile
-                key={item.localId}
-                reference={item}
-                token={token}
-                onRemove={() => removeAttachment(item.localId)}
-                onRetry={item.status === 'error' ? () => uploadAttachment(item) : undefined}
-              />
-            ))}
-          </div>
-        ) : null}
-        {attachError ? <p className="agent-attach-error" role="alert">{formatUserError(attachError)}</p> : null}
-        {composerQuestion ? (
-          <ComposerQuestion key={composerQuestion.id} question={composerQuestion} selectedAnswer={choiceFeedback?.answer}
-            disabled={busy || uploading || pageLoading || overLimit} onAnswer={answerClarification} />
-        ) : null}
-        <textarea
-          ref={textareaRef}
-          style={composerHeight ? { height: composerHeight, maxHeight: 'none' } : undefined}
-          aria-label="给 AI 导演发消息"
-          placeholder={composerQuestion ? '也可以直接写下你的答案…' : videoMode === 'frames2video'
-            ? '描述你想做的视频。可附上首尾帧，缺少的画面由导演准备。'
-            : coarsePointer ? '描述你想做的视频，可附上参考图、视频、音频'
-              : '描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片'}
-          rows={composerQuestion ? 2 : 3}
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-        />
-        {composerStatus ? <p className={overLimit ? 'agent-composer-status over' : 'agent-composer-status'} role="status">{composerStatus}</p> : null}
-        <div id={modelNoticeId} role="status" aria-atomic="true">
-          {showModelNotice ? (
-            <p className={modelAccess === null ? 'agent-model-notice is-pending' : 'agent-model-notice'}>
-              {modelAccess === null ? <Loader2 className="spin" size={13} /> : <LockKeyhole size={13} />}
-              <span>{modelNotice}</span>
-            </p>
-          ) : null}
-        </div>
-        <div className="agent-composer-footer">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={ATTACHMENT_ACCEPT}
-            multiple
-            hidden
-            onChange={(event) => {
-              addFiles(event.target.files);
-              event.target.value = '';
-            }}
-          />
-          <button
-            type="button"
-            className="agent-attach-button"
-            title="上传参考图、视频或音频"
-            aria-label="上传参考素材"
-            disabled={attachments.length >= MAX_ATTACHMENTS}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Paperclip size={15} />
-          </button>
-          <div className="agent-composer-tools">
-            <SingleDropdownControl compact type="director" label="导演模型" icon={ShieldCheck}
-              value={waitingForModelAccess ? 'uncensored' : modelChoice}
-              disabled={busy || directorWorking}
-              describedBy={showModelNotice ? modelNoticeId : undefined}
-              options={[
-                { value: 'normal', label: '正常', description: '默认模型，适合日常创作', icon: ShieldCheck },
-                {
-                  value: 'uncensored', label: '无审查', description: '对话限制更少', icon: ShieldOff,
-                  meta: uncensoredStatus, metaIcon: modelAccess ? LockKeyhole : undefined,
-                },
-              ]}
-              onChange={(choice) => {
-                const blocked = choice === 'uncensored' && !modelAccess?.uncensoredEligible;
-                setShowModelRequirement(blocked);
-                if (!blocked) setDraftModelChoice(choice === savedModelChoice ? null : choice);
-              }} />
-            <SingleDropdownControl compact type="director" label="分镜生成方式" icon={Clapperboard}
-              value={videoMode} options={VIDEO_MODE_OPTIONS} disabled={busy || directorWorking}
-              onChange={(choice) => setDraftVideoMode(choice === savedVideoMode ? null : choice)} />
-            <SingleDropdownControl compact align="end" type="director" label="思考强度" icon={Brain}
-              value={reasoningEffort} options={REASONING_OPTIONS} disabled={busy || directorWorking}
-              onChange={setReasoningEffort} />
-          </div>
-          <div
-            // Plenty of room left: only the thin bar shows, the numbers stay in the tooltip.
-            className={context?.omittedTurns > 0
-              ? 'agent-context-usage trimmed'
-              : context?.percent >= 90 ? 'agent-context-usage near-limit'
-                : context && context.percent < CONTEXT_QUIET_BELOW ? 'agent-context-usage is-quiet' : 'agent-context-usage'}
-            title={contextTitle(context)}
-            aria-label={context
-              ? `对话历史占用约 ${Math.round(context.used).toLocaleString()} / ${context.max.toLocaleString()} tokens`
-                + (context.omittedTurns > 0 ? `，已省略较早的 ${context.omittedTurns} 轮对话` : '')
-              : '正在读取上下文占用'}
-          >
-            <span className="agent-context-summary">{context ? (
-              <>
-                <span className="agent-context-label">历史 ≈ </span>
-                {context.omittedTurns > 0 ? (
-                  // The bar is full while turns are being left out; say so before the numbers.
-                  <>
-                    <span className="agent-context-trimmed">已省略较早 {context.omittedTurns} 轮</span>
-                    {' · ' + formatContextTokens(context.used) + ' / ' + formatContextTokens(context.max)}
-                  </>
-                ) : formatContextTokens(context.used) + ' / ' + formatContextTokens(context.max) + ' · ' + context.percent.toFixed(1) + '%'}
-              </>
-            ) : '上下文读取中…'}</span>
-            {context ? <span className="agent-context-track" role="progressbar" aria-label="上下文占用" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(context.percent.toFixed(1))}>
-              <i style={{ width: context.percent + '%' }} />
-            </span> : null}
-          </div>
-          {busy ? (
-            <button className="agent-send stop" type="button" title="停止回复" aria-label="停止回复" onClick={stop}>
-              <Square size={12} />
-            </button>
-          ) : (
-            <button
-              className="agent-send"
-              type="submit"
-              title="发送"
-              aria-label="发送"
-              disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || uploading || waitingForModelAccess || Boolean(choiceFeedback)}
-            >
-              <ArrowUp size={16} />
-            </button>
-          )}
-        </div>
+        {workspaceMode ? (
+          <>
+            <div className="dt-agent-card">
+              <ComposerResizeHandle textareaRef={textareaRef} height={composerHeight} onChange={setComposerHeight} />
+              {composerInspiration}
+              {composerAttachments}
+              {attachError ? <p className="agent-attach-error" role="alert">{formatUserError(attachError)}</p> : null}
+              {composerQuestion ? (
+                <ComposerQuestion key={composerQuestion.id} question={composerQuestion} selectedAnswer={choiceFeedback?.answer}
+                  disabled={busy || uploading || pageLoading || overLimit} onAnswer={answerClarification} />
+              ) : null}
+              <div className="dt-agent-input-row">
+                {composerFileInput}
+                <button
+                  type="button"
+                  className="agent-attach-button"
+                  title="上传参考图、视频或音频"
+                  aria-label="上传参考素材"
+                  disabled={attachments.length >= MAX_ATTACHMENTS}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Plus size={17} />
+                </button>
+                {composerTextarea}
+                {composerSendButton}
+              </div>
+            </div>
+            {composerStatus ? <p className={overLimit ? 'agent-composer-status over' : 'agent-composer-status'} role="status">{composerStatus}</p> : null}
+            {composerModelNotice}
+            <div className="dt-agent-subbar">
+              {composerTools}
+              {composerContextUsage}
+            </div>
+          </>
+        ) : (
+          <>
+            <ComposerResizeHandle textareaRef={textareaRef} height={composerHeight} onChange={setComposerHeight} />
+            {composerInspiration}
+            {composerAttachments}
+            {attachError ? <p className="agent-attach-error" role="alert">{formatUserError(attachError)}</p> : null}
+            {composerQuestion ? (
+              <ComposerQuestion key={composerQuestion.id} question={composerQuestion} selectedAnswer={choiceFeedback?.answer}
+                disabled={busy || uploading || pageLoading || overLimit} onAnswer={answerClarification} />
+            ) : null}
+            {composerTextarea}
+            {composerStatus ? <p className={overLimit ? 'agent-composer-status over' : 'agent-composer-status'} role="status">{composerStatus}</p> : null}
+            {composerModelNotice}
+            <div className="agent-composer-footer">
+              {composerFileInput}
+              <button
+                type="button"
+                className="agent-attach-button"
+                title="上传参考图、视频或音频"
+                aria-label="上传参考素材"
+                disabled={attachments.length >= MAX_ATTACHMENTS}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip size={15} />
+              </button>
+              {composerTools}
+              {composerContextUsage}
+              {composerSendButton}
+            </div>
+          </>
+        )}
       </form>
     </>
   );
@@ -1529,6 +1632,7 @@ function ConversationHistory({ conversations, loading, error, activeId, onSelect
 const StudioAgentSidebar = memo(function StudioAgentSidebar({
   auth,
   open,
+  workspaceMode = false,
   assetsOpen,
   onClose,
   canFillPrompt,
@@ -1572,7 +1676,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   const selectionVersion = useRef(0);
   const lastInspiration = useRef(null);
   const panelRef = useRef(null);
-  const panelWidth = usePanelWidth(panelRef, assetsOpen);
+  const panelWidth = usePanelWidth(panelRef, assetsOpen, workspaceMode);
   const [planHost, setPlanHost] = useState(null);
 
   const startNewConversation = useCallback((initialInspiration = null) => {
@@ -1708,20 +1812,22 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
     return true;
   }, { layer: 'drawer-view' }) : undefined), [open, view]);
 
+  const Panel = workspaceMode ? 'main' : 'aside';
+  const activeConversationTitle = conversations.find((item) => item.id === conversation?.id)?.title || '';
   return (
-    <aside ref={panelRef} className={`studio-agent-panel ${open ? 'open' : ''}`} aria-label="AI 导演" aria-hidden={!open}>
+    <Panel ref={panelRef} className={`studio-agent-panel ${open ? 'open' : ''}`} aria-label="AI 导演" aria-hidden={!open}>
       <div className="agent-plan-host" ref={setPlanHost} hidden={!open || view !== 'chat'} />
-      <PanelResizeHandle panelRef={panelRef} {...panelWidth} />
+      {!workspaceMode ? <PanelResizeHandle panelRef={panelRef} {...panelWidth} /> : null}
       <header className="agent-panel-header">
         {view === 'history' ? (
           <button type="button" className="agent-icon-button" title="返回对话" aria-label="返回对话" onClick={() => setView('chat')}>
             <ChevronLeft size={16} />
           </button>
-        ) : (
-          <span className="agent-panel-mark"><Bot size={16} /></span>
-        )}
+        ) : !workspaceMode ? (
+          <span className="agent-panel-mark"><StudioDirectorIcon size={22} /></span>
+        ) : null}
         <span className="agent-panel-title">
-          <strong>{view === 'history' ? '历史对话' : 'AI 导演'}</strong>
+          <strong>{view === 'history' ? '历史对话' : (workspaceMode ? (activeConversationTitle || '新会话') : 'AI 导演')}</strong>
           {view === 'history' ? <small>选择一个对话继续，只保留最近 20 个</small> : null}
         </span>
         <div className="agent-panel-actions">
@@ -1747,9 +1853,11 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
           >
             <MessageSquarePlus size={15} />
           </button>
-          <button type="button" className="agent-icon-button" title="收起" aria-label="收起 AI 导演" onClick={onClose}>
-            <PanelRightClose size={15} />
-          </button>
+          {!workspaceMode ? (
+            <button type="button" className="agent-icon-button" title="收起" aria-label="收起 AI 导演" onClick={onClose}>
+              <PanelRightClose size={15} />
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -1786,7 +1894,8 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
             planHost={planHost}
             planVisible={open && view === 'chat'}
             reviewHost={reviewHost}
-            splitPlan={panelWidth.splitPlan}
+            workspaceMode={workspaceMode}
+            splitPlan={!workspaceMode && panelWidth.splitPlan}
             initialUpdatedAt={conversation.updatedAt}
             initialReasoningEffort={conversation.reasoningEffort}
             initialVideoMode={conversation.videoMode}
@@ -1812,7 +1921,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
       {!unavailable && view === 'chat' && !conversation ? (
         <p className="agent-history-state"><Loader2 className="spin" size={14} /> 正在准备...</p>
       ) : null}
-    </aside>
+    </Panel>
   );
 });
 

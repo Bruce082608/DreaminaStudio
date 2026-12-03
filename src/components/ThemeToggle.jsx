@@ -58,7 +58,7 @@ export function ThemeProvider({ children }) {
   return <ThemeContext value={{ theme, toggleTheme }}>{children}</ThemeContext>;
 }
 
-export default function ThemeToggle({ menuItem = false }) {
+export default function ThemeToggle({ menuItem = false, labeled = menuItem, className = menuItem ? undefined : 'theme-toggle' }) {
   const { theme, toggleTheme } = useContext(ThemeContext);
   const dark = theme === 'dark';
   const Icon = dark ? Sun : Moon;
@@ -67,7 +67,7 @@ export default function ThemeToggle({ menuItem = false }) {
       aria-checked={menuItem ? dark : undefined}
       aria-label="深色模式"
       aria-pressed={menuItem ? undefined : dark}
-      className={menuItem ? undefined : 'theme-toggle'}
+      className={className}
       onClick={(event) => {
         const box = event.currentTarget.getBoundingClientRect();
         toggleTheme({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
@@ -77,7 +77,7 @@ export default function ThemeToggle({ menuItem = false }) {
       type="button"
     >
       <Icon size={17} aria-hidden="true" />
-      {menuItem ? '深色模式' : null}
+      {labeled ? '深色模式' : null}
     </button>
   );
 }

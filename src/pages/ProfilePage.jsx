@@ -10,6 +10,7 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  MonitorDown,
   MonitorSmartphone,
   RefreshCw,
   Server,
@@ -28,7 +29,7 @@ import MotionSettingCard from '../components/profile/MotionSettingCard';
 import NotificationSettingsCard from '../components/profile/NotificationSettingsCard';
 import PasswordCard from '../components/profile/PasswordCard';
 import TwoFactorCard from '../components/profile/TwoFactorCard';
-import { ProfileSection, SaveFooter, SettingRow, StatusLine } from '../components/profile/ProfileParts';
+import { ProfileSection, SaveFooter, SettingRow, StatusLine, Switch } from '../components/profile/ProfileParts';
 import ProfileUsageCard from '../components/profile/ProfileUsageCard';
 import { formatJoinDate } from '../components/profile/profileFormat';
 import useModelAvailability from '../hooks/useModelAvailability';
@@ -40,13 +41,28 @@ import { formatNumber } from '../utils/formatters';
 import { isAdminRole, roleDisplayLabel } from '../utils/roles';
 import { motionReduced } from '../utils/motionPreference';
 import {
-  checkForAndroidUpdate,
+  checkForNativeUpdate,
   getLastUpdateCheck,
   openUpdateDialog,
   subscribeLastUpdateCheck,
   triggerOtaUpdate,
 } from '../utils/appUpdater';
-import { getNativeAppInfo, isNativeAndroid, showNativeToast } from '../utils/nativeBridge';
+import {
+  getNativeAppInfo,
+  isNativeAndroid,
+  isNativeDesktop,
+  isRealDesktopHost,
+  showNativeToast,
+} from '../utils/nativeBridge';
+import {
+  desktopCreateShortcut,
+  desktopGetPreferences,
+  desktopGetShortcutStatus,
+  desktopRemoveShortcut,
+  desktopSetPreferences,
+  onDesktopShortcutChange,
+  requestDesktopAssets,
+} from '../utils/desktopBridge';
 import '../styles/workspace.css';
 import '../styles/profile.css';
 
@@ -115,7 +131,14 @@ export default function ProfilePage({
   const [loginsError, setLoginsError] = useState('');
   const [folders, setFolders] = useState([]);
   const nativeAndroid = isNativeAndroid();
+  const nativeDesktop = isNativeDesktop();
+  const realDesktopHost = nativeDesktop && isRealDesktopHost();
+  const isNativeClient = nativeAndroid || nativeDesktop;
   const [nativeInfo, setNativeInfo] = useState(null);
+  const [shortcutStatus, setShortcutStatus] = useState(null);
+  const [desktopPrefs, setDesktopPrefs] = useState({ closeToTray: false, autoCheckUpdates: true });
+  const [shortcutBusy, setShortcutBusy] = useState(false);
+  const [prefsBusy, setPrefsBusy] = useState(false);
   const [serverSheetOpen, setServerSheetOpen] = useState(false);
   const [updateSnapshot, setUpdateSnapshot] = useState(() => getLastUpdateCheck());
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -124,17 +147,29 @@ export default function ProfilePage({
   const [activeSection, setActiveSection] = useActiveSection(Boolean(settings));
 
   useEffect(() => {
-    if (!nativeAndroid) return undefined;
+    if (!isNativeClient) return undefined;
     getNativeAppInfo().then(setNativeInfo).catch(() => {});
-    return subscribeLastUpdateCheck(setUpdateSnapshot);
-  }, [nativeAndroid]);
+    const unsubUpdate = subscribeLastUpdateCheck(setUpdateSnapshot);
+    let unsubShortcut = () => {};
+    if (realDesktopHost) {
+      desktopGetShortcutStatus().then(setShortcutStatus).catch(() => {});
+      desktopGetPreferences().then(setDesktopPrefs).catch(() => {});
+      unsubShortcut = onDesktopShortcutChange((st) => {
+        if (st) setShortcutStatus(st);
+      });
+    }
+    return () => {
+      unsubUpdate();
+      unsubShortcut();
+    };
+  }, [isNativeClient, realDesktopHost]);
 
   async function handleCheckAppUpdate() {
-    if (!nativeAndroid || checkingUpdate) return;
+    if (!isNativeClient || checkingUpdate) return;
     setCheckingUpdate(true);
     setUpdateCheckMessage(null);
     try {
-      const result = await checkForAndroidUpdate({ force: true });
+      const result = await checkForNativeUpdate({ force: true });
       setUpdateSnapshot(result);
       if (result.hasUpdate && result.latest) {
         openUpdateDialog(result);
@@ -146,9 +181,11 @@ export default function ProfilePage({
         });
       } else {
         const versionLabel = result.currentVersionName || nativeInfo?.versionName || '1.0.0';
-        const otaSuffix = result.currentWebVersion > 0 ? ` · 热更 #${result.currentWebVersion}` : '';
-        const message = (result.available || result.ota?.available)
-          ? `当前已是最新版本（v${versionLabel}${otaSuffix}）`
+        const webSuffix = result.localWebLabel
+          ? ` · ${result.localWebLabel}`
+          : (result.currentWebVersion > 0 ? ` · 热更 #${result.currentWebVersion}` : '');
+        const message = (result.available || result.ota?.available || result.localDevAvailable)
+          ? `当前已是最新版本（v${versionLabel}${webSuffix}）`
           : '服务器暂未发布新版本，当前已是最新状态。';
         setUpdateCheckMessage({ tone: 'ok', text: message });
         await showNativeToast(message);
@@ -158,6 +195,51 @@ export default function ProfilePage({
       setUpdateCheckMessage({ tone: 'error', text: message });
     } finally {
       setCheckingUpdate(false);
+    }
+  }
+
+  async function handlePlaceShortcut() {
+    if (!realDesktopHost || shortcutBusy) return;
+    setShortcutBusy(true);
+    setUpdateCheckMessage(null);
+    try {
+      const next = await desktopCreateShortcut({ includeStartMenu: true });
+      setShortcutStatus(next);
+      const msg = '已在桌面和开始菜单创建 Dreamina Studio 快捷方式。';
+      setUpdateCheckMessage({ tone: 'ok', text: msg });
+      await showNativeToast(msg);
+    } catch (cause) {
+      setUpdateCheckMessage({ tone: 'error', text: cause?.message || '创建桌面快捷方式失败。' });
+    } finally {
+      setShortcutBusy(false);
+    }
+  }
+
+  async function handleRemoveShortcut() {
+    if (!realDesktopHost || shortcutBusy) return;
+    setShortcutBusy(true);
+    setUpdateCheckMessage(null);
+    try {
+      const next = await desktopRemoveShortcut();
+      setShortcutStatus(next);
+      setUpdateCheckMessage({ tone: 'ok', text: '已移除桌面快捷方式。' });
+    } catch (cause) {
+      setUpdateCheckMessage({ tone: 'error', text: cause?.message || '移除桌面快捷方式失败。' });
+    } finally {
+      setShortcutBusy(false);
+    }
+  }
+
+  async function handleToggleDesktopPref(changes) {
+    if (!realDesktopHost || prefsBusy) return;
+    setPrefsBusy(true);
+    try {
+      const next = await desktopSetPreferences(changes);
+      setDesktopPrefs((prev) => ({ ...prev, ...next }));
+    } catch (cause) {
+      setUpdateCheckMessage({ tone: 'error', text: cause?.message || '保存桌面端偏好失败。' });
+    } finally {
+      setPrefsBusy(false);
     }
   }
 
@@ -267,6 +349,11 @@ export default function ProfilePage({
   }
 
   function openAssetLibrary() {
+    if (nativeDesktop) {
+      requestDesktopAssets();
+      onShowCreate();
+      return;
+    }
     try {
       window.localStorage.setItem(ASSETS_OPEN_STORAGE_KEY, '1');
     } catch {
@@ -363,7 +450,7 @@ export default function ProfilePage({
           </section>
 
           <nav className="profile-card profile-nav" aria-label="个人中心分区">
-            {(nativeAndroid ? [...SECTIONS, { id: 'profile-app-server', label: '服务器', icon: Server }] : SECTIONS).map(({ id, label, icon: Icon }) => (
+            {(isNativeClient ? [...SECTIONS, { id: 'profile-app-server', label: nativeDesktop ? '桌面端与更新' : '服务器', icon: Server }] : SECTIONS).map(({ id, label, icon: Icon }) => (
               <button
                 aria-current={activeSection === id ? 'true' : undefined}
                 key={id}
@@ -436,11 +523,13 @@ export default function ProfilePage({
           <PasswordCard id="profile-password" onUpdate={updateProfile} />
           <TwoFactorCard auth={auth} id="profile-2fa" onAuthUpdated={onAuthUpdated} />
           <DevicesCard error={loginsError} id="profile-devices" logins={logins} onRevoke={revokeOtherSessions} />
-          {nativeAndroid ? (
+          {isNativeClient ? (
             <ProfileSection
-              description="当前为 Android 原生客户端。可在此切换线上服务器、本地开发后端或自定义局域网地址。"
+              description={nativeDesktop
+                ? '当前为 Windows 桌面客户端。可在此检查更新、将快捷方式放到桌面，或切换连接的后端服务器。'
+                : '当前为 Android 原生客户端。可在此切换线上服务器、本地开发后端或自定义局域网地址。'}
               id="profile-app-server"
-              title="客户端与服务器"
+              title={nativeDesktop ? '桌面客户端与自动更新' : '客户端与服务器'}
             >
               <SettingRow hint="支持线上服务与本地调试无缝切换" label="当前后端地址">
                 <div className="profile-readonly">
@@ -455,11 +544,16 @@ export default function ProfilePage({
                   </button>
                 </div>
               </SettingRow>
-              <SettingRow hint="日常更新支持秒级无感热更新，底层升级支持应用内直装" label="客户端版本">
+              <SettingRow
+                hint={nativeDesktop
+                  ? '支持秒级热更新与整包自动替换重启'
+                  : '日常更新支持秒级无感热更新，底层升级支持应用内直装'}
+                label="客户端版本"
+              >
                 <div>
                   <div className="profile-readonly">
                     <span>
-                      Android v{nativeInfo?.versionName || '1.0.0'}
+                      {nativeDesktop ? 'Windows' : 'Android'} v{nativeInfo?.versionName || (nativeDesktop ? '1.1.0' : '1.0.0')}
                       {nativeInfo?.versionCode ? ` (Build ${nativeInfo.versionCode})` : ''}
                       {nativeInfo?.webVersion > 0 ? ` · 热更 #${nativeInfo.webVersion}` : ''}
                     </span>
@@ -494,11 +588,55 @@ export default function ProfilePage({
                   ) : null}
                 </div>
               </SettingRow>
+              {realDesktopHost ? (
+                <>
+                  <SettingRow hint="将客户端安装到本地程序目录并在桌面和开始菜单生成图标" label="桌面快捷方式">
+                    <div className="profile-readonly">
+                      <span>{shortcutStatus?.desktopExists ? '已放到桌面' : '尚未创建桌面快捷方式'}</span>
+                      <button
+                        className="profile-secondary"
+                        disabled={shortcutBusy}
+                        onClick={() => void handlePlaceShortcut()}
+                        type="button"
+                      >
+                        <MonitorDown size={14} />
+                        {shortcutStatus?.desktopExists ? '重新放到桌面' : '一键放到桌面'}
+                      </button>
+                      {shortcutStatus?.desktopExists ? (
+                        <button
+                          className="profile-link-button"
+                          disabled={shortcutBusy}
+                          onClick={() => void handleRemoveShortcut()}
+                          type="button"
+                        >
+                          移除桌面快捷方式
+                        </button>
+                      ) : null}
+                    </div>
+                  </SettingRow>
+                  <SettingRow hint="启动及恢复窗口时自动检查客户端更新与热更新" label="自动获取更新">
+                    <Switch
+                      checked={desktopPrefs.autoCheckUpdates !== false}
+                      disabled={prefsBusy}
+                      label="自动获取更新"
+                      onChange={(checked) => void handleToggleDesktopPref({ autoCheckUpdates: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow hint="开启后点击右上角关闭按钮会收起到系统托盘继续运行" label="关闭窗口最小化到托盘">
+                    <Switch
+                      checked={Boolean(desktopPrefs.closeToTray)}
+                      disabled={prefsBusy}
+                      label="关闭窗口最小化到托盘"
+                      onChange={(checked) => void handleToggleDesktopPref({ closeToTray: checked })}
+                    />
+                  </SettingRow>
+                </>
+              ) : null}
             </ProfileSection>
           ) : null}
         </div>
       </main>
-      {nativeAndroid ? (
+      {isNativeClient ? (
         <ServerConfigSheet
           open={serverSheetOpen}
           onClose={() => setServerSheetOpen(false)}

@@ -1,7 +1,8 @@
-import { Bot, Coins, Images, Lightbulb } from 'lucide-react';
+import { Coins } from 'lucide-react';
 import BrandLogo from '../BrandLogo';
 import CountUpNumber from '../CountUpNumber';
 import NotificationCenter from '../NotificationCenter';
+import { StudioAssetsIcon, StudioDirectorIcon, StudioInspirationIcon } from '../StudioIcons';
 import ThemeToggle from '../ThemeToggle';
 import useMediaQuery from '../../hooks/useMediaQuery';
 import { formatNumber } from '../../utils/formatters';
@@ -58,7 +59,7 @@ export default function WorkspaceHeader({
             title={inspirationOpen ? '收起找灵感' : '找灵感'}
             type="button"
           >
-            <Lightbulb size={16} />
+            <StudioInspirationIcon size={17} />
             <span>找灵感</span>
           </button>
           <button
@@ -69,7 +70,7 @@ export default function WorkspaceHeader({
             title={assetsOpen ? '收起资产库' : '打开资产库'}
             type="button"
           >
-            <Images size={16} />
+            <StudioAssetsIcon size={17} />
             <span>资产库</span>
           </button>
           <button
@@ -83,7 +84,7 @@ export default function WorkspaceHeader({
             title={agentOpen ? '收起 AI 导演' : '打开 AI 导演'}
             type="button"
           >
-            <Bot size={16} />
+            <StudioDirectorIcon size={17} />
             <span>AI 导演</span>
           </button>
         </div>

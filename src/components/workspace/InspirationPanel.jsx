@@ -1,9 +1,10 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, FileVideo, Lightbulb, Loader2, Pencil, Search, X } from 'lucide-react';
+import { ArrowUpRight, FileVideo, Loader2, Pencil, Search, X } from 'lucide-react';
 import { apiBlobRequest, apiRequest } from '../../utils/api';
 import useUploads from '../../hooks/useUploads';
 import { createUploadKey } from '../../utils/uploads';
 import { formatUserError } from '../../utils/userErrors';
+import { StudioInspirationIcon } from '../StudioIcons';
 import DirectorBriefEditor from './DirectorBriefEditor';
 import { motionReduced } from '../../utils/motionPreference';
 import '../../styles/inspiration.css';
@@ -376,7 +377,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
       onClose();
     }}>
       <header className="inspiration-header">
-        <div><Lightbulb size={20} /><h2 id={titleId} ref={heading} tabIndex={-1}>找灵感</h2></div>
+        <div><StudioInspirationIcon size={24} /><h2 id={titleId} ref={heading} tabIndex={-1}>找灵感</h2></div>
         <button className="inspiration-icon" type="button" aria-label="关闭找灵感" onClick={onClose}><X size={19} /></button>
       </header>
       <div className="inspiration-pane-switch inspiration-segments" role="group" aria-label="找灵感页面">

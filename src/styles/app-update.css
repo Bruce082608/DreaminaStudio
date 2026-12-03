@@ -10,6 +10,11 @@
   animation: studio-fade-in var(--studio-base) var(--studio-ease-out) backwards;
 }
 
+.app-update-backdrop[data-state='closing'] {
+  pointer-events: none;
+  animation: studio-fade-out 150ms var(--studio-ease-in) both;
+}
+
 .app-update-sheet {
   width: min(31rem, 100%);
   max-height: calc(100dvh - 1.5rem - var(--app-safe-top));
@@ -21,6 +26,11 @@
   color: var(--studio-text);
   box-shadow: var(--studio-shadow-pop);
   animation: studio-sheet-up var(--studio-slow) var(--studio-ease) backwards;
+}
+
+.app-update-sheet[data-state='closing'] {
+  pointer-events: none;
+  animation: studio-sheet-down 160ms var(--studio-ease-in) both;
 }
 
 .app-update-handle {
@@ -360,6 +370,11 @@
   .app-update-sheet {
     border: 1px solid var(--studio-line);
     border-radius: var(--studio-radius-card);
+    animation: studio-dialog-in 240ms var(--studio-ease-out) backwards;
+  }
+
+  .app-update-sheet[data-state='closing'] {
+    animation: studio-dialog-out 150ms var(--studio-ease-in) both;
   }
 }
 
@@ -381,7 +396,19 @@
   color: var(--studio-ink);
   box-shadow: var(--studio-shadow-pop);
   backdrop-filter: blur(12px);
-  animation: studio-sheet-up var(--studio-base) var(--studio-ease-out) backwards;
+  animation: studio-rise-in var(--studio-base) var(--studio-ease-out) backwards;
+}
+
+.app-ota-banner[data-state='closing'] {
+  pointer-events: none;
+  animation: app-ota-out 150ms var(--studio-ease-in) both;
+}
+
+@keyframes app-ota-out {
+  to {
+    opacity: 0;
+    translate: 0 10px;
+  }
 }
 
 .app-ota-banner.is-force {
@@ -457,4 +484,28 @@
   .app-ota-banner-close {
     min-height: 2.5rem;
   }
+}
+
+:root.is-native-desktop .app-update-handle {
+  display: none;
+}
+
+:root.is-native-desktop .app-update-sheet {
+  padding: 1.25rem 1.35rem;
+  border-radius: 16px;
+}
+
+:root.is-native-desktop .app-ota-banner {
+  left: auto;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  transform: none;
+  border-radius: 14px;
+}
+
+:root[data-motion='reduce'] .app-update-backdrop,
+:root[data-motion='reduce'] .app-update-sheet,
+:root[data-motion='reduce'] .app-ota-banner {
+  animation-duration: var(--studio-fast) !important;
+  transition: none !important;
 }

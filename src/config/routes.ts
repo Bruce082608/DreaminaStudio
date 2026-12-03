@@ -1,4 +1,5 @@
 export const ROOT_ROUTE = '#/';
+export const HOME_ROUTE = '#/home';
 export const CREATE_ROUTE = '#/create';
 export const LOGIN_ROUTE = '#/login';
 export const REGISTER_ROUTE = '#/register';
@@ -7,6 +8,7 @@ export const CREDITS_ROUTE = '#/credits';
 export const PROFILE_ROUTE = '#/profile';
 
 export type PageName =
+  | 'home'
   | 'create'
   | 'login'
   | 'register'
@@ -15,6 +17,8 @@ export type PageName =
   | 'profile';
 
 const routeMap: Record<string, PageName> = {
+  [ROOT_ROUTE]: 'home',
+  [HOME_ROUTE]: 'home',
   [CREATE_ROUTE]: 'create',
   [LOGIN_ROUTE]: 'login',
   [REGISTER_ROUTE]: 'register',
@@ -24,7 +28,8 @@ const routeMap: Record<string, PageName> = {
 };
 
 export function getPageFromHash(): PageName {
-  if (typeof window === 'undefined') return 'login';
+  if (typeof window === 'undefined') return 'home';
+  if (!window.location.hash) return 'home';
   return routeMap[window.location.hash] || 'login';
 }
 

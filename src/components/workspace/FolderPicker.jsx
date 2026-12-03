@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { Check, ChevronDown, Folder, FolderPlus, Inbox, Loader2, Search } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, FolderPlus, Loader2, Search } from 'lucide-react';
 import { isInsideSheet } from '../../utils/phoneSheet';
+import { placePopoverWithinViewport } from '../../utils/popoverPlacement';
 import { formatUserError } from '../../utils/userErrors';
 import PhoneSheetPortal from '../PhoneSheetPortal';
+import { StudioFolderIcon, StudioInboxIcon } from '../StudioIcons';
 import usePresence from '../../hooks/usePresence';
 
 const SEARCH_THRESHOLD = 8;
@@ -62,6 +64,26 @@ export default function FolderPicker({
     if (creating) nameRef.current?.focus({ preventScroll: true });
   }, [creating]);
 
+  useLayoutEffect(() => {
+    if (!isOpen) return undefined;
+    const menuEl = menuRef.current;
+    const trigger = triggerRef.current;
+    if (!menuEl || !trigger) return undefined;
+    const placeMenu = () => {
+      placePopoverWithinViewport(menuEl, trigger, {
+        align,
+        scrollSelector: '.single-dropdown-option-list',
+      });
+    };
+    placeMenu();
+    window.addEventListener('resize', placeMenu);
+    window.addEventListener('scroll', placeMenu, { passive: true });
+    return () => {
+      window.removeEventListener('resize', placeMenu);
+      window.removeEventListener('scroll', placeMenu);
+    };
+  }, [isOpen, align, creating, folders.length]);
+
   function toggle() {
     if (disabled) return;
     setIsOpen((open) => !open);
@@ -107,6 +129,7 @@ export default function FolderPicker({
   const needle = query.trim().toLowerCase();
   const visible = needle ? folders.filter((folder) => folder.name.toLowerCase().includes(needle)) : folders;
   const selectedFolder = folders.find((folder) => folder.key === selectedKey);
+  const SelectedFolderIcon = selectedFolder?.system ? StudioInboxIcon : StudioFolderIcon;
 
   return (
     <div className={`folder-picker ${isOpen ? 'is-open' : ''} ${className}`} ref={rootRef}>
@@ -124,7 +147,7 @@ export default function FolderPicker({
       >
         {children || (
           <>
-            <Folder size={14} />
+            <SelectedFolderIcon size={16} />
             <span>输出到</span>
             <strong>{selectedFolder?.name || '未归档'}</strong>
             <ChevronDown className="folder-picker-chevron" size={14} />
@@ -152,7 +175,7 @@ export default function FolderPicker({
           <div className="single-dropdown-option-list" role="listbox" aria-label={menuTitle}>
             {visible.map((folder) => {
               const isSelected = folder.key === selectedKey;
-              const Icon = folder.system ? Inbox : Folder;
+              const Icon = folder.system ? StudioInboxIcon : StudioFolderIcon;
               return (
                 <button
                   aria-disabled={folder.key === disabledKey || undefined}
@@ -163,7 +186,7 @@ export default function FolderPicker({
                   role="option"
                   type="button"
                 >
-                  <span className="single-dropdown-option-visual" aria-hidden="true"><Icon size={15} /></span>
+                  <span className="single-dropdown-option-visual" aria-hidden="true"><Icon size={16} /></span>
                   <strong className="single-dropdown-option-label">{folder.name}</strong>
                   <em>{folder.runCount ? `${folder.runCount} 条` : '空'}</em>
                   {isSelected ? <Check className="single-dropdown-check" size={15} /> : null}

@@ -1,9 +1,11 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Globe, Loader2, RefreshCw, Server, Smartphone, Wifi, X } from 'lucide-react';
+import { Check, Globe, Loader2, Monitor, RefreshCw, Server, Smartphone, Wifi, X } from 'lucide-react';
+import usePresence from '../hooks/usePresence';
 import {
   getDefaultServerPresets,
   getServerConfig,
+  isNativeDesktop,
   probeServer,
   registerNativeBackHandler,
   setServerConfig,
@@ -12,11 +14,22 @@ import {
 import '../styles/server-sheet.css';
 
 export default function ServerConfigSheet({ open, onClose, onSaved }) {
-  if (!open) return null;
-  return <ServerConfigSheetDialog onClose={onClose} onSaved={onSaved} />;
+  const sheetRef = useRef(null);
+  const sheet = usePresence(open, sheetRef);
+  if (!sheet.rendered) return null;
+  return (
+    <ServerConfigSheetDialog
+      open={open}
+      closing={sheet.closing}
+      state={sheet.state}
+      sheetRef={sheetRef}
+      onClose={onClose}
+      onSaved={onSaved}
+    />
+  );
 }
 
-function ServerConfigSheetDialog({ onClose, onSaved }) {
+function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSaved }) {
   const titleId = useId();
   const [presets, setPresets] = useState(getDefaultServerPresets);
   const [serverUrl, setServerUrl] = useState('https://dreaminastudio.xyz');
@@ -40,7 +53,13 @@ function ServerConfigSheetDialog({ onClose, onSaved }) {
         if (Array.isArray(cfg.presets) && cfg.presets.length) setPresets(cfg.presets);
       })
       .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
+  useEffect(() => {
+    if (!open) return undefined;
     const removeBack = registerNativeBackHandler(() => {
       onClose();
       return true;
@@ -50,11 +69,10 @@ function ServerConfigSheetDialog({ onClose, onSaved }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      active = false;
       removeBack();
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose]);
+  }, [open, onClose]);
 
   function applyPreset(preset) {
     setServerUrl(preset.serverUrl);
@@ -123,11 +141,13 @@ function ServerConfigSheetDialog({ onClose, onSaved }) {
   return createPortal(
     <div
       className="server-sheet-backdrop"
+      data-state={state}
+      inert={closing || undefined}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !closing) onClose();
       }}
     >
-      <section className="server-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <section ref={sheetRef} className="server-sheet" data-state={state} role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="server-sheet-handle" aria-hidden="true" />
         <header className="server-sheet-header">
           <div>
@@ -143,7 +163,7 @@ function ServerConfigSheetDialog({ onClose, onSaved }) {
           <div className="server-sheet-presets" role="group" aria-label="预设服务器">
             {presets.map((preset) => {
               const selected = serverUrl.trim().replace(/\/+$/, '') === preset.serverUrl;
-              const Icon = preset.id === 'production' ? Globe : Smartphone;
+              const Icon = preset.id === 'production' ? Globe : (isNativeDesktop() ? Monitor : Smartphone);
               return (
                 <button
                   key={preset.id}
@@ -178,7 +198,11 @@ function ServerConfigSheetDialog({ onClose, onSaved }) {
                 setError('');
               }}
             />
-            <small>支持线上域名、模拟器地址 (10.0.2.2:8000) 或同一局域网电脑 IP；系统会自动识别是否需要 /api 前缀。</small>
+            <small>
+              {isNativeDesktop()
+                ? '支持线上域名、本机后端 (127.0.0.1:8000) 或局域网服务器地址；系统会自动识别是否需要 /api 前缀。'
+                : '支持线上域名、模拟器地址 (10.0.2.2:8000) 或同一局域网电脑 IP；系统会自动识别是否需要 /api 前缀。'}
+            </small>
           </label>
 
           {probeStatus ? (

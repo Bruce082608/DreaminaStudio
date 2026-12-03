@@ -1,7 +1,7 @@
 import { apiRequest, apiRequestPolicies } from './api.js';
 import { discardEmptyDownload, reserveDownloadFile, writableDownloadDirectory } from './downloadDirectory.js';
 import { buildFolderItem, buildHistoryItems } from './historyGroups.js';
-import { isNativeAndroid, saveNativeMedia, shareNativeMedia, showNativeToast } from './nativeBridge.js';
+import { isNativeAndroid, isNativeDesktop, isRealDesktopHost, saveNativeMedia, shareNativeMedia, showNativeToast } from './nativeBridge.js';
 
 function mediaKind(run) {
   return run.mediaType || (/image/.test(run.taskType || '') ? 'image' : 'video');
@@ -246,12 +246,14 @@ export async function downloadHistoryItem(item, options = {}) {
   const singleFile = Number.isInteger(options.fileIndex);
   const archiveRequested = !singleFile && (item.kind !== 'run' || getHistoryDownloadFiles(item).length > 1);
   const nativeAndroid = isNativeAndroid();
-  const directory = nativeAndroid ? null : await writableDownloadDirectory(options.userId);
+  const nativeDesktop = isNativeDesktop() && isRealDesktopHost();
+  const nativeFileBridge = nativeAndroid || nativeDesktop;
+  const directory = nativeFileBridge ? null : await writableDownloadDirectory(options.userId);
   if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
   // Invoke the picker while the click still has user activation. Buffered ZIP
   // remains the compatible fallback for browsers without a writable file API.
   let fileHandle = null;
-  if (!nativeAndroid && !directory && archiveRequested && typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+  if (!nativeFileBridge && !directory && archiveRequested && typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
     try {
       fileHandle = await window.showSaveFilePicker({ suggestedName: safeName(item.title || item.run?.idea, '生成结果') + '.zip',
         types: [{ description: 'ZIP 归档', accept: { 'application/zip': ['.zip'] } }] });
@@ -271,19 +273,24 @@ export async function downloadHistoryItem(item, options = {}) {
       ? `${safeName(fresh.title || fresh.run?.idea, '生成结果')}.zip`
       : files[0].filename;
 
-    // Native Android: stream single video/image directly into system Gallery (MediaStore),
-    // and write multi-file ZIP archives into Download/Dreamina Studio.
-    if (nativeAndroid) {
+    // Native Android / Windows Desktop: stream single media or ZIP directly via host bridge.
+    if (nativeFileBridge) {
       if (!archive) {
         const saved = await saveNativeMedia({
           url: files[0].url,
           filename,
           authToken: options.authToken || '',
         });
+        if (saved?.cancelled) return { outcome: 'cancelled' };
         options.onProgress?.(1, 1);
-        const label = saved?.locationLabel || '系统相册';
-        void showNativeToast(`已保存到 ${label}`);
-        return { outcome: 'saved', locationLabel: label, filename: saved?.filename || filename };
+        const label = saved?.locationLabel || (nativeDesktop ? '本地下载目录' : '系统相册');
+        if (nativeAndroid) void showNativeToast(`已保存到 ${label}`);
+        return {
+          outcome: 'saved',
+          locationLabel: label,
+          filePath: saved?.filePath || '',
+          filename: saved?.filename || filename,
+        };
       }
       const blob = await createDownloadBlob(files, { ...options, archive: true, sink: null });
       if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
@@ -292,9 +299,15 @@ export async function downloadHistoryItem(item, options = {}) {
         filename,
         mimeType: 'application/zip',
       });
-      const label = saved?.locationLabel || '系统下载目录';
-      void showNativeToast(`已保存到 ${label}`);
-      return { outcome: 'saved', locationLabel: label, filename: saved?.filename || filename };
+      if (saved?.cancelled) return { outcome: 'cancelled' };
+      const label = saved?.locationLabel || (nativeDesktop ? '本地下载目录' : '系统下载目录');
+      if (nativeAndroid) void showNativeToast(`已保存到 ${label}`);
+      return {
+        outcome: 'saved',
+        locationLabel: label,
+        filePath: saved?.filePath || '',
+        filename: saved?.filename || filename,
+      };
     }
 
     if (directory) fileHandle = await reserveDownloadFile(directory, filename);

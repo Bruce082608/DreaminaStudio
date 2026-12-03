@@ -4,6 +4,7 @@ import {
   ADMIN_ROUTE,
   CREDITS_ROUTE,
   CREATE_ROUTE,
+  HOME_ROUTE,
   ROOT_ROUTE,
   LOGIN_ROUTE,
   PROFILE_ROUTE,
@@ -15,25 +16,46 @@ import useSessionRefresh from './hooks/useSessionRefresh';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
 import AppUpdateDialog from './components/AppUpdateDialog';
 import InstallAppHint from './components/InstallAppHint';
+import ServerConfigSheet from './components/ServerConfigSheet';
 import SiteNotificationBanner from './components/SiteNotificationBanner';
 import { clearMediaCache } from './utils/assetBlobs';
 import { clearUserDrafts } from './utils/draftStorage';
 import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import { runViewTransition } from './utils/motion';
-import { confirmNativeOtaBundle, hideNativeSplash, initNativeAndroidRuntime } from './utils/nativeBridge';
+import {
+  confirmNativeOtaBundle,
+  hideNativeSplash,
+  initNativeAndroidRuntime,
+  initNativeDesktopRuntime,
+  isNativeAndroid,
+  isNativeDesktop,
+} from './utils/nativeBridge';
 import lazyPreload from './utils/lazyPreload';
 import './styles/legacy-app.css';
 import './styles/application.css';
 
 // Pages load their code ahead of navigation, so a page change inside a View
 // Transition shows the new page rather than the loading fallback.
+const LandingPage = lazyPreload(() => import('./pages/LandingPage'));
 const AuthPage = lazyPreload(() => import('./pages/AuthPage'));
+const DesktopAuthPage = lazyPreload(() => import('./pages/DesktopAuthPage'));
+const DesktopWorkspacePage = lazyPreload(() => import('./pages/DesktopWorkspacePage'));
+const DesktopTitlebar = lazyPreload(() => import('./components/desktop/DesktopTitlebar'));
+const DesktopSettings = lazyPreload(() => import('./components/desktop/DesktopSettings'));
 const AdminPage = lazyPreload(() => import('./pages/AdminPage'));
 const CreditsPage = lazyPreload(() => import('./components/CreditsPage'));
 const Workspace = lazyPreload(() => import('./pages/WorkspacePage'));
 const ProfilePage = lazyPreload(() => import('./pages/ProfilePage'));
-const PAGE_CODE = { login: AuthPage, register: AuthPage, admin: AdminPage, credits: CreditsPage, create: Workspace, profile: ProfilePage };
+const PAGE_CODE = {
+  home: LandingPage,
+  login: AuthPage,
+  register: AuthPage,
+  admin: AdminPage,
+  credits: CreditsPage,
+  create: Workspace,
+  profile: ProfilePage,
+};
 const GUIDE_USER_KEY = 'dreamina_studio_pending_guide_user';
 
 function readGuideUser() {
@@ -56,13 +78,44 @@ function PageLoader() {
   );
 }
 
+function DesktopSubpageShell({ crumb, auth, onBack, onShowProfile, onShowAdmin, onLogout, children }) {
+  const [serverSheetOpen, setServerSheetOpen] = useState(false);
+
+  return (
+    <div className="dt-shell dt-subpage">
+      <DesktopTitlebar
+        crumb={crumb}
+        auth={auth}
+        onBackToWorkspace={onBack}
+        settings={<DesktopSettings
+          auth={auth}
+          onOpenServerConfig={() => setServerSheetOpen(true)}
+          onShowProfile={onShowProfile}
+          onShowAdmin={onShowAdmin}
+          onLogout={onLogout}
+        />}
+      />
+      <div className="dt-subpage-scroll">{children}</div>
+      <ServerConfigSheet
+        open={serverSheetOpen}
+        onClose={() => setServerSheetOpen(false)}
+        onSaved={() => window.location.reload()}
+      />
+    </div>
+  );
+}
+
 function getInitialPage() {
   const currentHash = typeof window === 'undefined' ? '' : window.location.hash;
   const storedAuth = readStoredAuth();
+  const isNativeClient = isNativeAndroid() || isNativeDesktop();
   if (!currentHash || currentHash === ROOT_ROUTE) {
-    return storedAuth?.user ? 'create' : 'login';
+    if (storedAuth?.user) return 'create';
+    return isNativeClient ? 'login' : 'home';
   }
-  return getPageFromHash();
+  const resolved = getPageFromHash();
+  if (resolved === 'home' && isNativeClient) return 'login';
+  return resolved;
 }
 
 export default function App() {
@@ -85,7 +138,11 @@ export default function App() {
         });
       };
       // Pages whose code is already here switch at once; others switch as soon as it arrives.
-      const code = PAGE_CODE[next];
+      const code = isNativeDesktop() && next === 'create'
+        ? DesktopWorkspacePage
+        : isNativeDesktop() && (next === 'login' || next === 'register')
+          ? DesktopAuthPage
+          : PAGE_CODE[next];
       if (!code || code.isLoaded()) show();
       else code.preload().then(show, show);
     };
@@ -93,10 +150,11 @@ export default function App() {
     window.addEventListener('hashchange', handleHashChange);
     if (!window.location.hash || window.location.hash === ROOT_ROUTE) {
       const storedAuth = readStoredAuth();
+      const isNativeClient = isNativeAndroid() || isNativeDesktop();
       window.history.replaceState(
         null,
         '',
-        storedAuth?.user ? CREATE_ROUTE : LOGIN_ROUTE,
+        storedAuth?.user ? CREATE_ROUTE : (isNativeClient ? LOGIN_ROUTE : HOME_ROUTE),
       );
     }
 
@@ -113,7 +171,8 @@ export default function App() {
   useEffect(() => {
     void hideNativeSplash();
     void confirmNativeOtaBundle();
-    return initNativeAndroidRuntime({
+    const cleanupDesktop = initNativeDesktopRuntime();
+    const cleanupAndroid = initNativeAndroidRuntime({
       onFallbackBack: () => {
         const current = getPageFromHash();
         if (current === 'register') {
@@ -127,6 +186,10 @@ export default function App() {
         return false;
       },
     });
+    return () => {
+      cleanupDesktop();
+      cleanupAndroid();
+    };
   }, []);
 
   function updateGuideUser(userId) {
@@ -162,20 +225,50 @@ export default function App() {
   }
 
   function renderPage() {
+    const desktopMode = isNativeDesktop();
+
+    if (page === 'home' && !isNativeAndroid() && !desktopMode) {
+      return (
+        <LandingPage
+          key="home"
+          onGoToLogin={() => goTo(LOGIN_ROUTE)}
+          onGoToRegister={() => goTo(REGISTER_ROUTE)}
+        />
+      );
+    }
+
     if (page === 'register') {
+      if (desktopMode) {
+        return (
+          <DesktopAuthPage
+            key="desktop-register"
+            mode="register"
+            onAuthSuccess={handleAuthSuccess}
+            onSwitchMode={() => goTo(LOGIN_ROUTE)}
+          />
+        );
+      }
       return (
         <AuthPage
           key="register"
           mode="register"
           onAuthSuccess={handleAuthSuccess}
           onSwitchMode={() => goTo(LOGIN_ROUTE)}
+          onShowHome={!isNativeAndroid() ? () => goTo(HOME_ROUTE) : undefined}
         />
       );
     }
 
     if (page === 'credits') {
       if (!auth?.user) {
-        return (
+        return desktopMode ? (
+          <DesktopAuthPage
+            key="desktop-credits-login"
+            mode="login"
+            onAuthSuccess={handleAuthSuccess}
+            onSwitchMode={() => goTo(REGISTER_ROUTE)}
+          />
+        ) : (
           <AuthPage
             key="credits-login"
             mode="login"
@@ -185,7 +278,7 @@ export default function App() {
         );
       }
 
-      return (
+      const content = (
         <CreditsPage
           auth={auth}
           onShowAdmin={() => goTo(ADMIN_ROUTE)}
@@ -193,11 +286,30 @@ export default function App() {
           onLogout={handleLogout}
         />
       );
+      return desktopMode ? (
+        <DesktopSubpageShell
+          crumb="积分中心"
+          auth={auth}
+          onBack={() => goTo(CREATE_ROUTE)}
+          onShowProfile={() => goTo(PROFILE_ROUTE)}
+          onShowAdmin={() => goTo(ADMIN_ROUTE)}
+          onLogout={handleLogout}
+        >
+          {content}
+        </DesktopSubpageShell>
+      ) : content;
     }
 
     if (page === 'profile') {
       if (!auth?.user) {
-        return (
+        return desktopMode ? (
+          <DesktopAuthPage
+            key="desktop-profile-login"
+            mode="login"
+            onAuthSuccess={handleAuthSuccess}
+            onSwitchMode={() => goTo(REGISTER_ROUTE)}
+          />
+        ) : (
           <AuthPage
             key="profile-login"
             mode="login"
@@ -206,7 +318,7 @@ export default function App() {
           />
         );
       }
-      return (
+      const content = (
         <ProfilePage
           auth={auth}
           onAuthUpdated={handleAuthUpdated}
@@ -216,26 +328,72 @@ export default function App() {
           onShowCredits={() => goTo(CREDITS_ROUTE)}
         />
       );
+      return desktopMode ? (
+        <DesktopSubpageShell
+          crumb="个人中心"
+          auth={auth}
+          onBack={() => goTo(CREATE_ROUTE)}
+          onShowProfile={() => goTo(PROFILE_ROUTE)}
+          onShowAdmin={() => goTo(ADMIN_ROUTE)}
+          onLogout={handleLogout}
+        >
+          {content}
+        </DesktopSubpageShell>
+      ) : content;
     }
 
     if (page === 'admin') {
-      return (
+      const content = (
         <AdminPage
           auth={auth}
           onShowCreate={() => goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE)}
           onLogout={handleLogout}
         />
       );
+      return desktopMode ? (
+        <DesktopSubpageShell
+          crumb="管理后台"
+          auth={auth}
+          onBack={() => goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE)}
+          onShowProfile={() => goTo(PROFILE_ROUTE)}
+          onShowAdmin={() => goTo(ADMIN_ROUTE)}
+          onLogout={handleLogout}
+        >
+          {content}
+        </DesktopSubpageShell>
+      ) : content;
     }
 
     if (page === 'create') {
       if (!auth?.user) {
-        return (
+        return desktopMode ? (
+          <DesktopAuthPage
+            key="desktop-create-login"
+            mode="login"
+            onAuthSuccess={handleAuthSuccess}
+            onSwitchMode={() => goTo(REGISTER_ROUTE)}
+          />
+        ) : (
           <AuthPage
             key="create-login"
             mode="login"
             onAuthSuccess={handleAuthSuccess}
             onSwitchMode={() => goTo(REGISTER_ROUTE)}
+          />
+        );
+      }
+
+      if (desktopMode) {
+        return (
+          <DesktopWorkspacePage
+            key={`desktop-${auth.user.id}`}
+            auth={auth}
+            showWelcomeGuide={guideUserId === auth.user.id}
+            onDismissWelcomeGuide={() => updateGuideUser(null)}
+            onShowAdmin={() => goTo(ADMIN_ROUTE)}
+            onShowCredits={() => goTo(CREDITS_ROUTE)}
+            onShowProfile={() => goTo(PROFILE_ROUTE)}
+            onLogout={handleLogout}
           />
         );
       }
@@ -255,17 +413,29 @@ export default function App() {
       );
     }
 
+    if (desktopMode) {
+      return (
+        <DesktopAuthPage
+          key="desktop-login"
+          mode="login"
+          onAuthSuccess={handleAuthSuccess}
+          onSwitchMode={() => goTo(REGISTER_ROUTE)}
+        />
+      );
+    }
+
     return (
       <AuthPage
         key="login"
         mode="login"
         onAuthSuccess={handleAuthSuccess}
         onSwitchMode={() => goTo(REGISTER_ROUTE)}
+        onShowHome={!isNativeAndroid() ? () => goTo(HOME_ROUTE) : undefined}
       />
     );
   }
 
-  const showBanner = auth?.user && ['create', 'credits', 'profile'].includes(page);
+  const showBanner = !isNativeDesktop() && auth?.user && ['create', 'credits', 'profile'].includes(page);
 
   return <>{auth?.user && sessionRefresh.warning ? <div className="session-warning" role="status">{sessionRefresh.warning} <button type="button" onClick={sessionRefresh.retry}>重试连接</button></div> : null}
     {showBanner ? <SiteNotificationBanner key={auth.user.id} token={auth.token} /> : null}

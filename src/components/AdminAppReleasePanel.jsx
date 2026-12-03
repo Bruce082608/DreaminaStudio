@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { formatFileSize, formatReleaseDate } from '../utils/appUpdater';
+import AdminDesktopReleaseCard from './AdminDesktopReleaseCard';
 import '../styles/admin-app-release.css';
 
 function buildFullDownloadUrl(downloadUrl) {
@@ -479,6 +480,7 @@ export default function AdminAppReleasePanel({ auth }) {
     : '';
 
   return (
+    <>
     <section className="admin-release-panel" aria-label="Android 客户端版本发布">
       <div className="admin-section-title admin-release-section-head">
         <div>
@@ -1154,5 +1156,14 @@ export default function AdminAppReleasePanel({ auth }) {
         </article>
       ) : null}
     </section>
+    {/* Its own section, so the Android panel holds only Android fields. */}
+    <section className="admin-release-panel-desktop" aria-label="Windows 客户端版本发布">
+      <div className="admin-section-title">
+        <h2>Windows 桌面客户端发布</h2>
+        <p>上传本地构建的 .exe 后，首页下载与桌面端自动更新即时同步</p>
+      </div>
+      <AdminDesktopReleaseCard token={token} />
+    </section>
+    </>
   );
 }

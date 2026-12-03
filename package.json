@@ -15,7 +15,10 @@
     "pricing:sync": "python scripts/sync_live_pricing.py",
     "android:sync": "vite build && npx cap sync android",
     "android:open": "npx cap open android",
-    "android:icons": "python scripts/generate_android_assets.py"
+    "android:icons": "python scripts/generate_android_assets.py",
+    "desktop:icon": "python scripts/generate_desktop_icon.py",
+    "desktop:build": "powershell -ExecutionPolicy Bypass -File scripts/release_desktop.ps1",
+    "desktop:install": "powershell -ExecutionPolicy Bypass -File scripts/release_desktop.ps1 -PlaceOnDesktop"
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.135",
@@ -29,6 +32,8 @@
     "ai": "7.0.132",
     "fflate": "0.8.3",
     "lucide-react": "^1.18.0",
+    "motion": "^14.14.0",
+    "qrcode": "^1.5.4",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
     "react-markdown": "10.1.0",

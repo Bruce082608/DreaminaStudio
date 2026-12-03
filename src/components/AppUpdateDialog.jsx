@@ -13,14 +13,16 @@ import {
   X,
 } from 'lucide-react';
 import {
-  checkForAndroidUpdate,
+  checkForNativeUpdate,
   clearSkippedUpdate,
   formatFileSize,
   formatReleaseDate,
   markUpdateSkipped,
+  openUpdateDialog,
   resolveBrowserDownloadUrl,
   subscribeOpenUpdateDialog,
   subscribeTriggerOtaUpdate,
+  triggerOtaUpdate,
 } from '../utils/appUpdater';
 import {
   applyOtaUpdate,
@@ -28,8 +30,11 @@ import {
   checkInstallPermission,
   downloadAndInstallUpdate,
   downloadOtaUpdate,
+  getNativeAppInfo,
   installPendingUpdate,
   isNativeAndroid,
+  isNativeDesktop,
+  isRealDesktopHost,
   onAppUpdateProgress,
   onNativeAppResume,
   openInstallPermissionSettings,
@@ -38,17 +43,32 @@ import {
   showNativeToast,
   triggerNativeHaptic,
 } from '../utils/nativeBridge';
+import { desktopApplyLocalUpdate, onDesktopTrayCheckUpdate } from '../utils/desktopBridge';
+import usePresence from '../hooks/usePresence';
 import '../styles/app-update.css';
 
-const AUTO_CHECK_DELAY_MS = 1400;
-const RESUME_CHECK_COOLDOWN_MS = 3 * 60 * 1000;
+const ANDROID_AUTO_CHECK_DELAY_MS = 1400;
+const ANDROID_RESUME_COOLDOWN_MS = 3 * 60 * 1000;
+const DESKTOP_AUTO_CHECK_DELAY_MS = 1800;
+const DESKTOP_RESUME_COOLDOWN_MS = 5 * 60 * 1000;
+const DESKTOP_POLL_INTERVAL_MS = 30 * 60 * 1000;
 
 export default function AppUpdateDialog() {
-  const [activeUpdate, setActiveUpdate] = useState(null);
-  const [otaBanner, setOtaBanner] = useState(null);
+  const [updateState, setUpdateState] = useState({ open: false, data: null });
+  const [otaState, setOtaState] = useState({ open: false, data: null });
   const lastCheckAtRef = useRef(0);
-  const stagingVersionRef = useRef(0);
+  const stagingKeyRef = useRef('');
   const mountedRef = useRef(true);
+  const updateSheetRef = useRef(null);
+  const otaBannerRef = useRef(null);
+
+  const activeUpdate = updateState.data;
+  const updateOpen = Boolean(updateState.open && activeUpdate?.latest);
+  const updatePresence = usePresence(updateOpen, updateSheetRef);
+
+  const otaBanner = otaState.data;
+  const otaOpen = Boolean(otaState.open && otaBanner && !updateOpen);
+  const otaPresence = usePresence(otaOpen, otaBannerRef);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -59,22 +79,64 @@ export default function AppUpdateDialog() {
 
   const stageOtaSilently = useCallback(async (otaInfo, { showDownloading = false } = {}) => {
     const latest = otaInfo?.latest;
+    const isLocal = Boolean(otaInfo?.isLocal || latest?.sourceType === 'local');
     const bundleVersion = Number(latest?.bundleVersion) || 0;
-    if (!latest?.downloadUrl || bundleVersion <= 0) return;
-    if (stagingVersionRef.current === bundleVersion) return;
-    stagingVersionRef.current = bundleVersion;
+    if (!isLocal && (!latest?.downloadUrl || bundleVersion <= 0)) return;
 
-    const label = String(latest.label || `热更 #${bundleVersion}`);
-    const releaseNotes = String(latest.releaseNotes || '').split('\n')[0]?.trim() || '';
-    const mustReload = Boolean(otaInfo.mustReload || latest.forceReload);
+    const stagingKey = isLocal
+      ? String(latest?.sha256 || `local-${bundleVersion}`)
+      : String(bundleVersion);
+    if (stagingKeyRef.current === stagingKey) return;
+    stagingKeyRef.current = stagingKey;
+
+    const label = String(latest?.label || (isLocal ? '本地热更' : `热更 #${bundleVersion}`));
+    const releaseNotes = String(latest?.releaseNotes || '').split('\n')[0]?.trim() || '';
+    const mustReload = Boolean(otaInfo.mustReload || latest?.forceReload);
+
+    if (isLocal) {
+      if (mustReload) {
+        if (mountedRef.current) {
+          setOtaState({
+            open: true,
+            data: {
+              status: 'applying',
+              bundleVersion,
+              label,
+              releaseNotes,
+              mustReload: true,
+              isLocal: true,
+            },
+          });
+        }
+        window.setTimeout(() => {
+          void desktopApplyLocalUpdate(window.location.hash || '');
+        }, 250);
+      } else if (mountedRef.current) {
+        setOtaState({
+          open: true,
+          data: {
+            status: 'ready',
+            bundleVersion,
+            label,
+            releaseNotes,
+            mustReload: false,
+            isLocal: true,
+          },
+        });
+      }
+      return;
+    }
 
     if (showDownloading && mountedRef.current) {
-      setOtaBanner({
-        status: 'downloading',
-        bundleVersion,
-        label,
-        releaseNotes,
-        mustReload,
+      setOtaState({
+        open: true,
+        data: {
+          status: 'downloading',
+          bundleVersion,
+          label,
+          releaseNotes,
+          mustReload,
+        },
       });
     }
 
@@ -88,30 +150,36 @@ export default function AppUpdateDialog() {
       if (!mountedRef.current) return;
       if (staged?.status === 'ready') {
         if (mustReload) {
-          setOtaBanner({
-            status: 'applying',
-            bundleVersion,
-            label,
-            releaseNotes,
-            mustReload: true,
+          setOtaState({
+            open: true,
+            data: {
+              status: 'applying',
+              bundleVersion,
+              label,
+              releaseNotes,
+              mustReload: true,
+            },
           });
           window.setTimeout(() => {
             void applyOtaUpdate(window.location.hash || '');
           }, 1100);
         } else {
-          setOtaBanner({
-            status: 'ready',
-            bundleVersion,
-            label,
-            releaseNotes,
-            mustReload: false,
+          setOtaState({
+            open: true,
+            data: {
+              status: 'ready',
+              bundleVersion,
+              label,
+              releaseNotes,
+              mustReload: false,
+            },
           });
         }
       }
     } catch {
-      stagingVersionRef.current = 0;
+      stagingKeyRef.current = '';
       if (showDownloading && mountedRef.current) {
-        setOtaBanner(null);
+        setOtaState((prev) => ({ ...prev, open: false }));
         await showNativeToast('热更新下载失败，请稍后重试');
       }
     }
@@ -119,21 +187,24 @@ export default function AppUpdateDialog() {
 
   const runSilentCheck = useCallback((signal) => {
     lastCheckAtRef.current = Date.now();
-    checkForAndroidUpdate({ force: false, signal })
+    checkForNativeUpdate({ force: false, signal })
       .then((result) => {
         if (!mountedRef.current || !result) return;
         if (result.shouldPrompt && result.latest) {
-          setActiveUpdate(result);
+          setUpdateState({ open: true, data: result });
         } else if (result.ota?.hasUpdate && result.ota?.latest) {
           void stageOtaSilently(result.ota, { showDownloading: false });
         } else if (result.pendingWebVersion > 0) {
-          setOtaBanner((prev) => prev || {
-            status: 'ready',
-            bundleVersion: result.pendingWebVersion,
-            label: result.pendingWebVersionLabel || `热更 #${result.pendingWebVersion}`,
-            releaseNotes: '',
-            mustReload: false,
-          });
+          setOtaState((prev) => (prev.open && prev.data ? prev : {
+            open: true,
+            data: {
+              status: 'ready',
+              bundleVersion: result.pendingWebVersion,
+              label: result.pendingWebVersionLabel || `热更 #${result.pendingWebVersion}`,
+              releaseNotes: '',
+              mustReload: false,
+            },
+          }));
         }
       })
       .catch(() => {
@@ -142,64 +213,128 @@ export default function AppUpdateDialog() {
   }, [stageOtaSilently]);
 
   useEffect(() => {
-    if (!isNativeAndroid()) return undefined;
+    const androidHost = isNativeAndroid();
+    const desktopHost = isNativeDesktop() && isRealDesktopHost();
+    if (!androidHost && !desktopHost) return undefined;
 
     const unsubscribeOpen = subscribeOpenUpdateDialog((result) => {
       if (result?.latest) {
-        setActiveUpdate(result);
+        setUpdateState({ open: true, data: result });
       }
     });
 
     const unsubscribeOta = subscribeTriggerOtaUpdate((otaInfo) => {
-      stagingVersionRef.current = 0;
+      stagingKeyRef.current = '';
       void stageOtaSilently(otaInfo, { showDownloading: true });
     });
 
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      runSilentCheck(controller.signal);
-    }, AUTO_CHECK_DELAY_MS);
+    let initialTimer = 0;
+    let pollTimer = 0;
+    let unsubscribeResume = () => {};
+    let unsubscribeTray = () => {};
 
-    const unsubscribeResume = onNativeAppResume(() => {
-      if (Date.now() - lastCheckAtRef.current < RESUME_CHECK_COOLDOWN_MS) return;
-      runSilentCheck(undefined);
-    });
+    if (androidHost) {
+      initialTimer = window.setTimeout(() => {
+        runSilentCheck(controller.signal);
+      }, ANDROID_AUTO_CHECK_DELAY_MS);
+
+      unsubscribeResume = onNativeAppResume(() => {
+        if (Date.now() - lastCheckAtRef.current < ANDROID_RESUME_COOLDOWN_MS) return;
+        runSilentCheck(undefined);
+      });
+    } else if (desktopHost) {
+      unsubscribeTray = onDesktopTrayCheckUpdate(() => {
+        checkForNativeUpdate({ force: true })
+          .then((result) => {
+            if (!mountedRef.current || !result) return;
+            if (result.hasUpdate && result.latest) {
+              openUpdateDialog(result);
+            } else if (result.ota?.hasUpdate && result.ota?.latest) {
+              triggerOtaUpdate(result.ota);
+            } else {
+              const ver = result.currentVersionName || '1.1.0';
+              const webSuffix = result.localWebLabel
+                ? ` · ${result.localWebLabel}`
+                : (result.currentWebVersion > 0 ? ` · 热更 #${result.currentWebVersion}` : '');
+              void showNativeToast(`当前已是最新版本（v${ver}${webSuffix}）`);
+            }
+          })
+          .catch(() => {
+            void showNativeToast('检查更新失败，请检查网络连接后重试');
+          });
+      });
+
+      getNativeAppInfo()
+        .then((info) => {
+          if (!mountedRef.current || controller.signal.aborted) return;
+          if (info?.autoCheckUpdates === false) return;
+
+          initialTimer = window.setTimeout(() => {
+            runSilentCheck(controller.signal);
+          }, DESKTOP_AUTO_CHECK_DELAY_MS);
+
+          pollTimer = window.setInterval(() => {
+            runSilentCheck(undefined);
+          }, DESKTOP_POLL_INTERVAL_MS);
+
+          unsubscribeResume = onNativeAppResume(() => {
+            if (Date.now() - lastCheckAtRef.current < DESKTOP_RESUME_COOLDOWN_MS) return;
+            runSilentCheck(undefined);
+          });
+        })
+        .catch(() => {});
+    }
 
     return () => {
       unsubscribeOpen();
       unsubscribeOta();
       unsubscribeResume();
-      window.clearTimeout(timer);
+      unsubscribeTray();
+      window.clearTimeout(initialTimer);
+      window.clearInterval(pollTimer);
       controller.abort();
     };
   }, [runSilentCheck, stageOtaSilently]);
 
   const handleApplyOtaNow = useCallback(async () => {
     if (!otaBanner || otaBanner.status === 'applying') return;
-    setOtaBanner((prev) => (prev ? { ...prev, status: 'applying' } : prev));
+    const isLocal = Boolean(otaBanner.isLocal);
+    setOtaState((prev) => (prev.data ? { ...prev, data: { ...prev.data, status: 'applying' } } : prev));
     void triggerNativeHaptic('light');
     try {
-      await applyOtaUpdate(window.location.hash || '');
+      if (isLocal) {
+        await desktopApplyLocalUpdate(window.location.hash || '');
+      } else {
+        await applyOtaUpdate(window.location.hash || '');
+      }
     } catch {
       if (mountedRef.current) {
-        setOtaBanner((prev) => (prev ? { ...prev, status: 'ready' } : prev));
-        await showNativeToast('刷新失败，重启 App 后将自动生效');
+        setOtaState((prev) => (prev.data ? { ...prev, data: { ...prev.data, status: 'ready' } } : prev));
+        await showNativeToast('刷新失败，重启应用后将自动生效');
       }
     }
   }, [otaBanner]);
 
   return (
     <>
-      {activeUpdate?.latest ? (
+      {activeUpdate?.latest && updatePresence.rendered ? (
         <AppUpdateSheet
           key={`${activeUpdate.latest.versionCode}-${activeUpdate.checkedAt || 0}`}
           update={activeUpdate}
-          onClose={() => setActiveUpdate(null)}
+          open={updateOpen}
+          closing={updatePresence.closing}
+          state={updatePresence.state}
+          sheetRef={updateSheetRef}
+          onClose={() => setUpdateState((prev) => ({ ...prev, open: false }))}
         />
       ) : null}
-      {otaBanner && !activeUpdate?.latest ? createPortal(
+      {otaBanner && otaPresence.rendered ? createPortal(
         <aside
+          ref={otaBannerRef}
           className={`app-ota-banner${otaBanner.mustReload ? ' is-force' : ''}`}
+          data-state={otaPresence.state}
+          inert={otaPresence.closing || undefined}
           role="status"
           aria-live="polite"
         >
@@ -231,7 +366,7 @@ export default function AppUpdateDialog() {
               type="button"
               className="app-ota-banner-close"
               aria-label="稍后刷新"
-              onClick={() => setOtaBanner(null)}
+              onClick={() => setOtaState((prev) => ({ ...prev, open: false }))}
             >
               <X size={16} />
             </button>
@@ -243,16 +378,20 @@ export default function AppUpdateDialog() {
   );
 }
 
-function AppUpdateSheet({ update, onClose }) {
+function AppUpdateSheet({ update, open, closing, state, sheetRef, onClose }) {
   const titleId = useId();
   const latest = update.latest;
   const mustUpdate = Boolean(update.mustUpdate);
+  const isWindows = update.platform === 'windows';
+  const isMacos = update.platform === 'macos';
+  const isDesktop = isWindows || isMacos;
 
   const [phase, setPhase] = useState('available');
   const [progress, setProgress] = useState({
     downloadedBytes: 0,
     totalBytes: Number(latest.fileSize) || -1,
     percent: 0,
+    speedBps: 0,
     message: '',
   });
   const [errorMessage, setErrorMessage] = useState('');
@@ -291,6 +430,7 @@ function AppUpdateSheet({ update, onClose }) {
       downloadedBytes: 0,
       totalBytes: Number(latest.fileSize) || -1,
       percent: 0,
+      speedBps: 0,
       message: '',
     });
   }, [latest.fileSize]);
@@ -302,6 +442,7 @@ function AppUpdateSheet({ update, onClose }) {
       downloadedBytes: 0,
       totalBytes: Number(latest.fileSize) || -1,
       percent: 0,
+      speedBps: 0,
       message: '正在连接下载服务器…',
     });
     clearSkippedUpdate();
@@ -391,6 +532,7 @@ function AppUpdateSheet({ update, onClose }) {
           downloadedBytes: Number(event.downloadedBytes) || 0,
           totalBytes: Number(event.totalBytes) || Number(latest.fileSize) || -1,
           percent: typeof event.percent === 'number' ? event.percent : -1,
+          speedBps: Number(event.speedBps) || 0,
           message: String(event.message || ''),
         });
       } else if (status === 'verifying') {
@@ -425,6 +567,14 @@ function AppUpdateSheet({ update, onClose }) {
         .catch(() => {});
     });
 
+    return () => {
+      unsubscribeProgress();
+      unsubscribeResume();
+    };
+  }, [handleInstallPending, latest.fileSize]);
+
+  useEffect(() => {
+    if (!open) return undefined;
     const removeBack = registerNativeBackHandler(() => {
       if (mustUpdate) {
         if (phaseRef.current === 'downloading') {
@@ -451,17 +601,16 @@ function AppUpdateSheet({ update, onClose }) {
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      unsubscribeProgress();
-      unsubscribeResume();
       removeBack();
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [handleCancelDownload, handleDismiss, handleInstallPending, latest.fileSize, mustUpdate]);
+  }, [open, handleCancelDownload, handleDismiss, mustUpdate]);
 
   const sizeLabel = formatFileSize(latest.fileSize);
   const dateLabel = formatReleaseDate(latest.publishedAt);
   const downloadedLabel = formatFileSize(progress.downloadedBytes);
   const totalLabel = formatFileSize(progress.totalBytes > 0 ? progress.totalBytes : latest.fileSize);
+  const speedLabel = progress.speedBps > 0 ? `${formatFileSize(progress.speedBps)}/s` : '';
   const determinate = progress.percent >= 0 && progress.percent <= 100;
   const noteLines = String(latest.releaseNotes || '')
     .split('\n')
@@ -471,14 +620,18 @@ function AppUpdateSheet({ update, onClose }) {
   return createPortal(
     <div
       className="app-update-backdrop"
+      data-state={state}
+      inert={closing || undefined}
       onClick={(event) => {
-        if (event.target === event.currentTarget && canDismiss) {
+        if (event.target === event.currentTarget && canDismiss && !closing) {
           handleDismiss();
         }
       }}
     >
       <section
+        ref={sheetRef}
         className="app-update-sheet"
+        data-state={state}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -492,7 +645,9 @@ function AppUpdateSheet({ update, onClose }) {
               {mustUpdate ? <AlertTriangle size={13} /> : <Sparkles size={13} />}
               {mustUpdate ? '重要版本升级' : '发现新版本'}
             </span>
-            <h2 id={titleId}>Dreamina Studio v{latest.versionName}</h2>
+            <h2 id={titleId}>
+              {isDesktop ? `Dreamina Studio 桌面端 v${latest.versionName}` : `Dreamina Studio v${latest.versionName}`}
+            </h2>
             <p className="app-update-meta">
               <span>当前 v{update.currentVersionName || '1.0.0'}</span>
               <span aria-hidden="true">→</span>
@@ -530,7 +685,9 @@ function AppUpdateSheet({ update, onClose }) {
                 ))}
               </ul>
             ) : (
-              <p className="app-update-notes-empty">优化移动端体验与系统稳定性，建议及时更新。</p>
+              <p className="app-update-notes-empty">
+                {isDesktop ? '优化桌面端体验与系统稳定性，建议及时更新。' : '优化移动端体验与系统稳定性，建议及时更新。'}
+              </p>
             )}
           </div>
 
@@ -555,9 +712,9 @@ function AppUpdateSheet({ update, onClose }) {
                   style={determinate || phase === 'verifying' ? { width: `${phase === 'verifying' ? 100 : progress.percent}%` } : undefined}
                 />
               </div>
-              {phase === 'downloading' && (downloadedLabel || totalLabel) ? (
+              {phase === 'downloading' && (downloadedLabel || totalLabel || speedLabel) ? (
                 <div className="app-update-progress-bytes">
-                  {downloadedLabel || '0 KB'}{totalLabel ? ` / ${totalLabel}` : ''}
+                  {downloadedLabel || '0 KB'}{totalLabel ? ` / ${totalLabel}` : ''}{speedLabel ? ` · ${speedLabel}` : ''}
                 </div>
               ) : null}
             </div>
@@ -577,8 +734,20 @@ function AppUpdateSheet({ update, onClose }) {
             <div className="app-update-notice is-success" role="status">
               <CheckCircle2 size={17} />
               <div>
-                <strong>已拉起系统安装程序</strong>
-                <p>请在弹出的 Android 系统安装界面点击「更新 / 安装」。如不小心关闭，可点击下方按钮重新拉起。</p>
+                <strong>
+                  {isWindows
+                    ? '校验通过，正在自动替换并重启客户端…'
+                    : isMacos
+                      ? '校验通过，正在打开 macOS 安装包…'
+                      : '已拉起系统安装程序'}
+                </strong>
+                <p>
+                  {isWindows
+                    ? '程序将在几秒内完成自我替换并自动重新打开，请稍候。'
+                    : isMacos
+                      ? '请在打开的 .dmg 窗口中将 Dreamina Studio 拖入 Applications 完成替换升级。'
+                      : '请在弹出的 Android 系统安装界面点击「更新 / 安装」。如不小心关闭，可点击下方按钮重新拉起。'}
+                </p>
               </div>
             </div>
           ) : null}
@@ -599,7 +768,7 @@ function AppUpdateSheet({ update, onClose }) {
                   onClick={() => void startDownload()}
                 >
                   <ArrowDownToLine size={16} />
-                  立即更新{sizeLabel ? `（${sizeLabel}）` : ''}
+                  {isWindows ? '立即更新并重启' : '立即更新'}{sizeLabel ? `（${sizeLabel}）` : ''}
                 </button>
                 {!mustUpdate ? (
                   <button
@@ -650,7 +819,7 @@ function AppUpdateSheet({ update, onClose }) {
               </>
             ) : null}
 
-            {phase === 'installing' ? (
+            {phase === 'installing' && !isWindows ? (
               <>
                 <button
                   type="button"
@@ -702,7 +871,7 @@ function AppUpdateSheet({ update, onClose }) {
               onClick={() => void handleBrowserDownload()}
             >
               <ExternalLink size={13} />
-              改用浏览器下载安装包
+              {isWindows ? '改用浏览器下载 .exe' : '改用浏览器下载安装包'}
             </button>
             {latest.sha256 ? (
               <span className="app-update-sha-tag" title={`SHA-256: ${latest.sha256}`}>

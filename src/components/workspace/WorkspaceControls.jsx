@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, LogOut, Shield, UserRound, Zap } from 'lucide-react';
 import { formatQueueEta, formatQueueNumber, isOfficialQueueInfo, providerQueueLabels } from '../../utils/queueFormat';
+import { placePopoverWithinViewport } from '../../utils/popoverPlacement';
 import { isAdminRole } from '../../utils/roles';
 import ThemeToggle from '../ThemeToggle';
 import usePresence from '../../hooks/usePresence';
@@ -184,6 +185,7 @@ export function SingleDropdownControl({
   const menu = usePresence(isOpen, menuRef);
   const selectedIndex = Math.max(options.findIndex((option) => option.value === value), 0);
   const selectedOption = options[selectedIndex] || options[0];
+  const triggerLogo = type === 'model' ? providerLogos[selectedOption?.group] : null;
   // Compact triggers have no label, so the choice's own icon says what it is.
   const TriggerIcon = (compact && selectedOption?.icon) || Icon;
   // Only groups that hold options are shown; a single group renders as a flat list.
@@ -197,16 +199,14 @@ export function SingleDropdownControl({
 
   useLayoutEffect(() => {
     if (!isOpen) return undefined;
-    const menu = menuRef.current;
+    const menuEl = menuRef.current;
     const trigger = triggerRef.current;
+    if (!menuEl || !trigger) return undefined;
     const placeMenu = () => {
-      const { top, bottom } = trigger.getBoundingClientRect();
-      const below = window.innerHeight - bottom;
-      const list = listRef.current;
-      const desiredHeight = menu.offsetHeight + list.scrollHeight - list.clientHeight;
-      const above = below < desiredHeight + 16 && top > below;
-      menu.dataset.placement = above ? 'above' : 'below';
-      menu.style.setProperty('--dropdown-available-height', `${Math.max(0, (above ? top : below) - 16)}px`);
+      placePopoverWithinViewport(menuEl, trigger, {
+        align,
+        scrollSelector: '.single-dropdown-option-list',
+      });
     };
     placeMenu();
     window.addEventListener('resize', placeMenu);
@@ -215,7 +215,7 @@ export function SingleDropdownControl({
       window.removeEventListener('resize', placeMenu);
       window.removeEventListener('scroll', placeMenu);
     };
-  }, [isOpen, view]);
+  }, [isOpen, view, align]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -351,10 +351,16 @@ export function SingleDropdownControl({
         onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
         ref={triggerRef}
-        title={compact ? label : undefined}
+        title={`${label}：${selectedOption?.label || ''}`}
         type="button"
       >
-        <TriggerIcon className="single-dropdown-trigger-icon" size={15} aria-hidden="true" />
+        {triggerLogo ? (
+          <span className={`single-dropdown-trigger-logo logo-${selectedOption.group}`} aria-hidden="true">
+            <img alt="" src={triggerLogo} />
+          </span>
+        ) : (
+          <TriggerIcon className="single-dropdown-trigger-icon" size={18} aria-hidden="true" />
+        )}
         {!compact ? <span>{label}</span> : null}
         <strong>{selectedOption?.label}</strong>
         <ChevronDown className="single-dropdown-chevron" size={14} />

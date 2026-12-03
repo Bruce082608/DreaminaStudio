@@ -26,16 +26,23 @@ except ImportError:  # pragma: no cover - flat layout fallback
 logger = logging.getLogger("dreamina_backend")
 
 ANDROID_RELEASE_META_KEY = "android_app_release_state"
+DESKTOP_RELEASE_META_KEY = "desktop_app_release_state"
+DESKTOP_MACOS_RELEASE_META_KEY = "desktop_macos_app_release_state"
 SAFE_APK_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\.apk$")
+SAFE_DESKTOP_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\.exe$")
+SAFE_DESKTOP_MACOS_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\.(dmg|zip)$", re.IGNORECASE)
 SAFE_OTA_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\.zip$")
+VALID_MACOS_ARCHES = {"universal", "arm64", "x64"}
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 MAX_RELEASE_NOTES_LENGTH = 4000
 MAX_HISTORY_ITEMS = 12
 MAX_OTA_HISTORY_ITEMS = 15
 KEEP_HOSTED_APK_FILES = 3
+KEEP_HOSTED_DESKTOP_FILES = 3
 KEEP_OTA_BUNDLE_FILES = 5
 OTA_MIN_NATIVE_DEFAULT = 2
+DESKTOP_OTA_MIN_NATIVE_DEFAULT = 2
 OTA_SKIPPED_VIDEO_RE = re.compile(r"^assets/auth-wallpaper-[A-Za-z0-9_-]+\.mp4$", re.IGNORECASE)
 
 
@@ -304,6 +311,8 @@ def _collect_web_dist_files(dist_root: Path, exclude_large_video: bool = True) -
             continue
         if rel.endswith(".map"):
             continue
+        if parts[0].lower() == "downloads":
+            continue
         stat = path.stat()
         if exclude_large_video and OTA_SKIPPED_VIDEO_RE.match(rel):
             excluded_bytes += stat.st_size
@@ -346,18 +355,35 @@ def inspect_web_dist(ota_current: Optional[Dict[str, Any]] = None) -> Dict[str, 
     }
 
 
-def get_github_cloud_build_config() -> Dict[str, Any]:
+def _get_github_cloud_build_config(workflow: str) -> Dict[str, Any]:
     repo = str(getattr(app_config, "GITHUB_RELEASE_REPO", "") or "").strip()
     token = str(getattr(app_config, "GITHUB_RELEASE_TOKEN", "") or "").strip()
-    workflow = str(getattr(app_config, "GITHUB_RELEASE_WORKFLOW", "android-release.yml") or "android-release.yml").strip()
+    clean_workflow = str(workflow or "").strip()
     upload_token = str(getattr(app_config, "APP_RELEASE_UPLOAD_TOKEN", "") or "").strip()
     repo_valid = bool(GITHUB_REPO_RE.match(repo))
     return {
-        "configured": bool(repo_valid and token),
+        "configured": bool(repo_valid and token and clean_workflow),
         "repo": repo if repo_valid else "",
-        "workflow": workflow,
+        "workflow": clean_workflow,
         "hasUploadToken": len(upload_token) >= 16,
     }
+
+
+def get_github_cloud_build_config() -> Dict[str, Any]:
+    workflow = str(getattr(app_config, "GITHUB_RELEASE_WORKFLOW", "android-release.yml") or "android-release.yml").strip()
+    return _get_github_cloud_build_config(workflow)
+
+
+def get_github_desktop_cloud_build_config() -> Dict[str, Any]:
+    workflow = str(getattr(app_config, "GITHUB_DESKTOP_WORKFLOW", "desktop-release.yml") or "desktop-release.yml").strip()
+    return _get_github_cloud_build_config(workflow)
+
+
+def get_github_desktop_macos_cloud_build_config() -> Dict[str, Any]:
+    workflow = str(
+        getattr(app_config, "GITHUB_DESKTOP_MACOS_WORKFLOW", "desktop-macos-release.yml") or "desktop-macos-release.yml"
+    ).strip()
+    return _get_github_cloud_build_config(workflow)
 
 
 def get_public_android_update(
@@ -716,8 +742,10 @@ def withdraw_ota_release() -> Dict[str, Any]:
     return get_admin_android_release_state()
 
 
-async def trigger_github_android_build(
+async def _trigger_github_workflow_build(
     *,
+    cfg: Dict[str, Any],
+    current_record: Optional[Dict[str, Any]],
     version_name: str,
     version_code: Optional[int] = None,
     min_supported_version_code: int = 0,
@@ -725,7 +753,6 @@ async def trigger_github_android_build(
     release_notes: str = "",
     ref: str = "main",
 ) -> Dict[str, Any]:
-    cfg = get_github_cloud_build_config()
     if not cfg["configured"]:
         raise HTTPException(
             status_code=400,
@@ -736,8 +763,7 @@ async def trigger_github_android_build(
     if not cleaned_name or len(cleaned_name) > 40:
         raise HTTPException(status_code=400, detail="请填写有效的版本名称（例如 1.2.0）。")
 
-    state = _load_state()
-    inferred_code = int((state.get("current") or {}).get("versionCode") or 1) + 1
+    inferred_code = int((current_record or {}).get("versionCode") or 1) + 1
     code = int(version_code) if version_code and int(version_code) > 0 else inferred_code
     min_code = max(0, int(min_supported_version_code or 0))
     if min_code > code:
@@ -780,8 +806,7 @@ async def trigger_github_android_build(
     }
 
 
-async def list_github_android_builds(limit: int = 6) -> Dict[str, Any]:
-    cfg = get_github_cloud_build_config()
+async def _list_github_workflow_builds(*, cfg: Dict[str, Any], limit: int = 6) -> Dict[str, Any]:
     if not cfg["configured"]:
         return {"configured": False, "runs": [], "actionsUrl": ""}
 
@@ -819,3 +844,708 @@ async def list_github_android_builds(limit: int = 6) -> Dict[str, Any]:
         "runs": runs,
         "actionsUrl": f"https://github.com/{cfg['repo']}/actions/workflows/{cfg['workflow']}",
     }
+
+
+async def trigger_github_android_build(
+    *,
+    version_name: str,
+    version_code: Optional[int] = None,
+    min_supported_version_code: int = 0,
+    force_update: bool = False,
+    release_notes: str = "",
+    ref: str = "main",
+) -> Dict[str, Any]:
+    state = _load_state()
+    return await _trigger_github_workflow_build(
+        cfg=get_github_cloud_build_config(),
+        current_record=state.get("current"),
+        version_name=version_name,
+        version_code=version_code,
+        min_supported_version_code=min_supported_version_code,
+        force_update=force_update,
+        release_notes=release_notes,
+        ref=ref,
+    )
+
+
+async def list_github_android_builds(limit: int = 6) -> Dict[str, Any]:
+    return await _list_github_workflow_builds(cfg=get_github_cloud_build_config(), limit=limit)
+
+
+async def trigger_github_desktop_build(
+    *,
+    version_name: str,
+    version_code: Optional[int] = None,
+    min_supported_version_code: int = 0,
+    force_update: bool = False,
+    release_notes: str = "",
+    ref: str = "main",
+) -> Dict[str, Any]:
+    state = _load_desktop_state()
+    return await _trigger_github_workflow_build(
+        cfg=get_github_desktop_cloud_build_config(),
+        current_record=state.get("current"),
+        version_name=version_name,
+        version_code=version_code,
+        min_supported_version_code=min_supported_version_code,
+        force_update=force_update,
+        release_notes=release_notes,
+        ref=ref,
+    )
+
+
+async def list_github_desktop_builds(limit: int = 6) -> Dict[str, Any]:
+    return await _list_github_workflow_builds(cfg=get_github_desktop_cloud_build_config(), limit=limit)
+
+
+async def trigger_github_desktop_macos_build(
+    *,
+    version_name: str,
+    version_code: Optional[int] = None,
+    min_supported_version_code: int = 0,
+    force_update: bool = False,
+    release_notes: str = "",
+    ref: str = "main",
+) -> Dict[str, Any]:
+    state = _load_desktop_macos_state()
+    return await _trigger_github_workflow_build(
+        cfg=get_github_desktop_macos_cloud_build_config(),
+        current_record=state.get("current"),
+        version_name=version_name,
+        version_code=version_code,
+        min_supported_version_code=min_supported_version_code,
+        force_update=force_update,
+        release_notes=release_notes,
+        ref=ref,
+    )
+
+
+async def list_github_desktop_macos_builds(limit: int = 6) -> Dict[str, Any]:
+    return await _list_github_workflow_builds(cfg=get_github_desktop_macos_cloud_build_config(), limit=limit)
+
+
+def _max_desktop_bytes() -> int:
+    return int(getattr(app_config, "MAX_DESKTOP_UPLOAD_BYTES", 250 * 1024 * 1024))
+
+
+def normalize_desktop_platform(raw: Optional[str]) -> str:
+    cleaned = str(raw or "").strip().lower()
+    if cleaned in {"", "win", "windows"}:
+        return "windows"
+    if cleaned in {"mac", "macos", "darwin", "osx"}:
+        return "macos"
+    raise HTTPException(status_code=400, detail="不支持的桌面平台类型，请使用 windows 或 macos。")
+
+
+def normalize_macos_arch(raw: Optional[str]) -> str:
+    cleaned = str(raw or "").strip().lower()
+    if cleaned in {"", "universal"}:
+        return "universal"
+    if cleaned in {"arm64", "apple-silicon", "m1", "aarch64"}:
+        return "arm64"
+    if cleaned in {"x64", "x86_64", "intel"}:
+        return "x64"
+    raise HTTPException(status_code=400, detail="不支持的 macOS 架构类型，请使用 universal、arm64 或 x64。")
+
+
+def _load_platform_desktop_state(meta_key: str) -> Dict[str, Any]:
+    stored = get_state_store().get_metadata(meta_key)
+    if not isinstance(stored, dict):
+        return {"current": None, "history": []}
+    current = stored.get("current") if isinstance(stored.get("current"), dict) else None
+    history = stored.get("history") if isinstance(stored.get("history"), list) else []
+    return {
+        "current": current,
+        "history": [item for item in history if isinstance(item, dict)][:MAX_HISTORY_ITEMS],
+    }
+
+
+def _save_platform_desktop_state(meta_key: str, state: Dict[str, Any]) -> Dict[str, Any]:
+    payload = {
+        "current": state.get("current"),
+        "history": list(state.get("history") or [])[:MAX_HISTORY_ITEMS],
+    }
+    get_state_store().set_metadata(meta_key, payload)
+    return payload
+
+
+def _load_desktop_state() -> Dict[str, Any]:
+    return _load_platform_desktop_state(DESKTOP_RELEASE_META_KEY)
+
+
+def _save_desktop_state(state: Dict[str, Any]) -> Dict[str, Any]:
+    return _save_platform_desktop_state(DESKTOP_RELEASE_META_KEY, state)
+
+
+def _load_desktop_macos_state() -> Dict[str, Any]:
+    return _load_platform_desktop_state(DESKTOP_MACOS_RELEASE_META_KEY)
+
+
+def _save_desktop_macos_state(state: Dict[str, Any]) -> Dict[str, Any]:
+    return _save_platform_desktop_state(DESKTOP_MACOS_RELEASE_META_KEY, state)
+
+
+def _validate_exe_binary(path: Path) -> None:
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(2)
+        if header != b"MZ":
+            raise HTTPException(status_code=400, detail="上传文件缺少有效的 Windows 可执行文件头（MZ），不是合法的 .exe 程序。")
+    except HTTPException:
+        raise
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail="无法读取上传的 Windows 桌面安装包。") from exc
+
+
+def _validate_macos_package(path: Path, ext: str) -> None:
+    cleaned_ext = ext.lower()
+    if cleaned_ext == ".zip":
+        try:
+            with zipfile.ZipFile(path, "r") as archive:
+                names = archive.namelist()
+            if not any(".app/" in name.replace("\\", "/") for name in names):
+                raise HTTPException(status_code=400, detail="上传的 .zip 压缩包中未包含有效的 .app 应用包。")
+        except HTTPException:
+            raise
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise HTTPException(status_code=400, detail="上传文件不是有效的 macOS .zip 安装包。") from exc
+        return
+
+    if cleaned_ext == ".dmg":
+        try:
+            size = path.stat().st_size
+            if size < 512:
+                raise HTTPException(status_code=400, detail="上传的 .dmg 文件过小，不是有效的 macOS 磁盘映像。")
+            with path.open("rb") as fh:
+                head = fh.read(64)
+                fh.seek(size - 512)
+                trailer_magic = fh.read(4)
+                hfs_magic = b""
+                if size >= 1028:
+                    fh.seek(1024)
+                    hfs_magic = fh.read(2)
+            is_valid_dmg = (
+                trailer_magic == b"koly"
+                or head.startswith((b"xar!", b"BZh", b"\x78\x01", b"\x78\x9c", b"\x78\xda"))
+                or (len(head) >= 36 and head[32:36] == b"NXSB")
+                or hfs_magic in {b"H+", b"HX"}
+            )
+            if not is_valid_dmg:
+                raise HTTPException(status_code=400, detail="上传文件缺少有效的 macOS DMG 映像特征，请上传标准 .dmg 文件。")
+        except HTTPException:
+            raise
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail="无法读取上传的 macOS 桌面安装包。") from exc
+        return
+
+    raise HTTPException(status_code=400, detail="仅支持上传 .dmg 或 .zip 格式的 macOS 安装包。")
+
+
+def _hosted_release_file_available(record: Optional[Dict[str, Any]], filename_re: re.Pattern[str]) -> bool:
+    if not isinstance(record, dict):
+        return False
+    if record.get("sourceType") != "hosted":
+        return bool(record.get("downloadUrl"))
+    file_name = str(record.get("fileName") or "").strip()
+    if not file_name or not filename_re.match(file_name):
+        return False
+    root = _releases_dir().resolve()
+    candidate = (root / file_name).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return False
+    return candidate.is_file()
+
+
+def _hosted_desktop_file_available(record: Optional[Dict[str, Any]]) -> bool:
+    return _hosted_release_file_available(record, SAFE_DESKTOP_FILENAME_RE)
+
+
+def _hosted_desktop_macos_file_available(record: Optional[Dict[str, Any]]) -> bool:
+    return _hosted_release_file_available(record, SAFE_DESKTOP_MACOS_FILENAME_RE)
+
+
+def _prune_old_release_files(state: Dict[str, Any], filename_re: re.Pattern[str], label: str) -> None:
+    releases_dir = _releases_dir()
+    if not releases_dir.is_dir():
+        return
+    keep_names: List[str] = []
+    current = state.get("current")
+    if isinstance(current, dict) and current.get("sourceType") == "hosted" and current.get("fileName"):
+        keep_names.append(str(current["fileName"]))
+    for entry in state.get("history") or []:
+        if len(keep_names) >= KEEP_HOSTED_DESKTOP_FILES:
+            break
+        if isinstance(entry, dict) and entry.get("sourceType") == "hosted" and entry.get("fileName"):
+            fname = str(entry["fileName"])
+            if fname not in keep_names:
+                keep_names.append(fname)
+    keep_set = set(keep_names)
+    for child in releases_dir.iterdir():
+        if child.is_file() and filename_re.match(child.name) and child.name not in keep_set:
+            try:
+                child.unlink()
+            except OSError:
+                logger.warning("Could not prune superseded %s file %s", label, child)
+
+
+def _prune_old_desktop_files(state: Dict[str, Any]) -> None:
+    _prune_old_release_files(state, SAFE_DESKTOP_FILENAME_RE, "desktop EXE")
+
+
+def _prune_old_desktop_macos_files(state: Dict[str, Any]) -> None:
+    _prune_old_release_files(state, SAFE_DESKTOP_MACOS_FILENAME_RE, "desktop macOS")
+
+
+def _resolve_release_file(filename: str, *patterns: re.Pattern[str], detail: str = "桌面客户端安装包不存在。") -> Path:
+    cleaned = str(filename or "").strip()
+    if not any(pat.match(cleaned) for pat in patterns):
+        raise HTTPException(status_code=404, detail=detail)
+    root = _releases_dir().resolve()
+    target = (root / cleaned).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=detail) from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=detail)
+    return target
+
+
+def resolve_desktop_file_path(filename: str) -> Path:
+    return _resolve_release_file(filename, SAFE_DESKTOP_FILENAME_RE, SAFE_DESKTOP_MACOS_FILENAME_RE)
+
+
+def resolve_desktop_macos_file_path(filename: str) -> Path:
+    return _resolve_release_file(filename, SAFE_DESKTOP_MACOS_FILENAME_RE)
+
+
+def _resolve_ota_section(
+    *,
+    ota_current: Optional[Dict[str, Any]],
+    current_version_code: Optional[int],
+    current_web_version: Optional[int],
+    must_update: bool,
+    min_native_default: int,
+    enforce_min_native_floor: bool = False,
+) -> Dict[str, Any]:
+    ota_available = _ota_file_available(ota_current)
+    ota_latest = None
+    ota_has_update = False
+    ota_must_reload = False
+
+    if ota_available and isinstance(ota_current, dict):
+        raw_min_native = int(ota_current.get("minNativeVersionCode") or min_native_default)
+        min_native = max(min_native_default, raw_min_native) if enforce_min_native_floor else raw_min_native
+        bundle_ver = int(ota_current["bundleVersion"])
+        ota_latest = {
+            "bundleVersion": bundle_ver,
+            "label": str(ota_current.get("label") or f"热更 #{bundle_ver}"),
+            "minNativeVersionCode": min_native,
+            "forceReload": bool(ota_current.get("forceReload")),
+            "releaseNotes": str(ota_current.get("releaseNotes") or ""),
+            "downloadUrl": str(ota_current["downloadUrl"]),
+            "fileName": str(ota_current["fileName"]),
+            "fileSize": int(ota_current.get("fileSize") or 0),
+            "fileCount": int(ota_current.get("fileCount") or 0),
+            "sha256": str(ota_current.get("sha256") or ""),
+            "publishedAt": float(ota_current.get("publishedAt") or 0),
+        }
+        client_native = int(current_version_code or 0)
+        client_web = max(0, int(current_web_version or 0))
+        if not must_update and client_native >= min_native and bundle_ver > client_web:
+            ota_has_update = True
+            ota_must_reload = bool(ota_latest["forceReload"])
+
+    return {
+        "available": ota_available,
+        "hasUpdate": ota_has_update,
+        "mustReload": ota_must_reload,
+        "latest": ota_latest,
+    }
+
+
+def _build_public_desktop_update(
+    *,
+    state: Dict[str, Any],
+    filename_re: re.Pattern[str],
+    platform: str,
+    default_arch: str,
+    default_ext: str,
+    current_version_code: Optional[int] = None,
+    current_web_version: Optional[int] = None,
+) -> Dict[str, Any]:
+    current = state.get("current")
+    pkg_available = _hosted_release_file_available(current, filename_re)
+    latest = None
+    has_update = False
+    must_update = False
+
+    if pkg_available and isinstance(current, dict):
+        arch = str(current.get("arch") or default_arch)
+        fallback_prefix = "win" if platform == "windows" else "macos"
+        latest = {
+            "versionCode": int(current["versionCode"]),
+            "versionName": str(current["versionName"]),
+            "minSupportedVersionCode": int(current.get("minSupportedVersionCode") or 0),
+            "forceUpdate": bool(current.get("forceUpdate")),
+            "releaseNotes": str(current.get("releaseNotes") or ""),
+            "downloadUrl": str(current["downloadUrl"]),
+            "fileName": str(
+                current.get("fileName") or f"DreaminaStudio-v{current['versionName']}-{fallback_prefix}-{arch}{default_ext}"
+            ),
+            "fileSize": int(current.get("fileSize") or 0),
+            "sha256": str(current.get("sha256") or ""),
+            "sourceType": str(current.get("sourceType") or "hosted"),
+            "platform": platform,
+            "arch": arch,
+            "publishedAt": float(current.get("publishedAt") or 0),
+        }
+        if current_version_code is not None and current_version_code > 0:
+            has_update = latest["versionCode"] > current_version_code
+            if has_update:
+                must_update = bool(
+                    latest["forceUpdate"]
+                    or (latest["minSupportedVersionCode"] > 0 and current_version_code < latest["minSupportedVersionCode"])
+                )
+
+    shared_ota_state = _load_state()
+    ota = _resolve_ota_section(
+        ota_current=shared_ota_state.get("otaCurrent"),
+        current_version_code=current_version_code,
+        current_web_version=current_web_version,
+        must_update=must_update,
+        min_native_default=DESKTOP_OTA_MIN_NATIVE_DEFAULT,
+        enforce_min_native_floor=True,
+    )
+
+    return {
+        "available": pkg_available,
+        "latest": latest,
+        "hasUpdate": has_update,
+        "mustUpdate": must_update,
+        "ota": ota,
+    }
+
+
+def get_public_desktop_macos_update(
+    current_version_code: Optional[int] = None,
+    current_web_version: Optional[int] = None,
+) -> Dict[str, Any]:
+    return _build_public_desktop_update(
+        state=_load_desktop_macos_state(),
+        filename_re=SAFE_DESKTOP_MACOS_FILENAME_RE,
+        platform="macos",
+        default_arch="universal",
+        default_ext=".dmg",
+        current_version_code=current_version_code,
+        current_web_version=current_web_version,
+    )
+
+
+def get_public_desktop_update(
+    current_version_code: Optional[int] = None,
+    current_web_version: Optional[int] = None,
+    platform: str = "windows",
+) -> Dict[str, Any]:
+    normalized_platform = normalize_desktop_platform(platform)
+    if normalized_platform == "macos":
+        return get_public_desktop_macos_update(
+            current_version_code=current_version_code,
+            current_web_version=current_web_version,
+        )
+    return _build_public_desktop_update(
+        state=_load_desktop_state(),
+        filename_re=SAFE_DESKTOP_FILENAME_RE,
+        platform="windows",
+        default_arch="x64",
+        default_ext=".exe",
+        current_version_code=current_version_code,
+        current_web_version=current_web_version,
+    )
+
+
+def get_admin_desktop_release_state() -> Dict[str, Any]:
+    state = _load_desktop_state()
+    current = state.get("current")
+    if current and not _hosted_desktop_file_available(current):
+        current = {**current, "fileMissing": True}
+    return {
+        "current": current,
+        "history": state.get("history") or [],
+        "maxUploadBytes": _max_desktop_bytes(),
+        "cloudBuild": get_github_desktop_cloud_build_config(),
+    }
+
+
+def get_admin_desktop_macos_release_state() -> Dict[str, Any]:
+    state = _load_desktop_macos_state()
+    current = state.get("current")
+    if current and not _hosted_desktop_macos_file_available(current):
+        current = {**current, "fileMissing": True}
+    return {
+        "current": current,
+        "history": state.get("history") or [],
+        "maxUploadBytes": _max_desktop_bytes(),
+        "cloudBuild": get_github_desktop_macos_cloud_build_config(),
+    }
+
+
+async def publish_desktop_release(
+    *,
+    version_code: int,
+    version_name: str,
+    min_supported_version_code: int = 0,
+    force_update: bool = False,
+    release_notes: str = "",
+    external_url: Optional[str] = None,
+    sha256: Optional[str] = None,
+    file_size: Optional[int] = None,
+    exe_file: Optional[UploadFile] = None,
+    publisher_email: str = "",
+) -> Dict[str, Any]:
+    base = _validate_release_fields(
+        version_code=version_code,
+        version_name=version_name,
+        min_supported_version_code=min_supported_version_code,
+        force_update=force_update,
+        release_notes=release_notes,
+    )
+    state = _load_desktop_state()
+    existing = state.get("current")
+    now = time.time()
+
+    has_upload = exe_file is not None and bool(getattr(exe_file, "filename", None))
+    cleaned_external = str(external_url or "").strip()
+
+    if has_upload:
+        releases_dir = _releases_dir()
+        releases_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = releases_dir / f".upload-exe-{secrets.token_hex(8)}.tmp"
+        max_bytes = _max_desktop_bytes()
+        hasher = hashlib.sha256()
+        total_bytes = 0
+        try:
+            with temp_path.open("wb") as out_file:
+                while True:
+                    chunk = await exe_file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"Windows 桌面安装包超过 {max_bytes // (1024 * 1024)} MB 上限。",
+                        )
+                    hasher.update(chunk)
+                    out_file.write(chunk)
+            if total_bytes == 0:
+                raise HTTPException(status_code=400, detail="上传的 EXE 文件为空。")
+            _validate_exe_binary(temp_path)
+            digest = hasher.hexdigest()
+            safe_ver = _sanitize_version_token(base["versionName"])
+            final_name = f"DreaminaStudio-v{safe_ver}-b{base['versionCode']}-win-x64-{digest[:8]}.exe"
+            final_path = releases_dir / final_name
+            os.replace(temp_path, final_path)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
+
+        record = {
+            **base,
+            "sourceType": "hosted",
+            "platform": "windows",
+            "arch": "x64",
+            "fileName": final_name,
+            "downloadUrl": f"/api/app/desktop/download/{final_name}",
+            "fileSize": total_bytes,
+            "sha256": digest,
+            "publishedAt": now,
+            "publishedBy": publisher_email,
+        }
+    elif cleaned_external:
+        validated_url = _validate_external_url(cleaned_external)
+        validated_sha = _validate_optional_sha256(sha256)
+        parsed_size = 0
+        if file_size is not None and str(file_size).strip() != "":
+            try:
+                parsed_size = max(0, int(file_size))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="安装包大小必须是整数（字节）。") from exc
+        url_name = Path(urlparse(validated_url).path).name
+        fallback_name = url_name if url_name.lower().endswith(".exe") else f"DreaminaStudio-v{_sanitize_version_token(base['versionName'])}-win-x64.exe"
+        record = {
+            **base,
+            "sourceType": "external",
+            "platform": "windows",
+            "arch": "x64",
+            "fileName": fallback_name,
+            "downloadUrl": validated_url,
+            "fileSize": parsed_size,
+            "sha256": validated_sha,
+            "publishedAt": now,
+            "publishedBy": publisher_email,
+        }
+    elif existing and _hosted_desktop_file_available(existing):
+        record = {
+            **existing,
+            **base,
+            "publishedAt": now,
+            "publishedBy": publisher_email or str(existing.get("publishedBy") or ""),
+        }
+    else:
+        raise HTTPException(status_code=400, detail="请上传 Windows .exe 程序，或填写外部下载链接。")
+
+    history = [
+        item for item in (state.get("history") or [])
+        if not (
+            int(item.get("versionCode") or 0) == record["versionCode"]
+            and str(item.get("fileName") or "") == record["fileName"]
+        )
+    ]
+    history.insert(0, record)
+    saved = _save_desktop_state({**state, "current": record, "history": history[:MAX_HISTORY_ITEMS]})
+    _prune_old_desktop_files(saved)
+    return get_admin_desktop_release_state()
+
+
+async def publish_desktop_macos_release(
+    *,
+    version_code: int,
+    version_name: str,
+    min_supported_version_code: int = 0,
+    force_update: bool = False,
+    release_notes: str = "",
+    arch: str = "universal",
+    external_url: Optional[str] = None,
+    sha256: Optional[str] = None,
+    file_size: Optional[int] = None,
+    package_file: Optional[UploadFile] = None,
+    publisher_email: str = "",
+) -> Dict[str, Any]:
+    base = _validate_release_fields(
+        version_code=version_code,
+        version_name=version_name,
+        min_supported_version_code=min_supported_version_code,
+        force_update=force_update,
+        release_notes=release_notes,
+    )
+    normalized_arch = normalize_macos_arch(arch)
+    state = _load_desktop_macos_state()
+    existing = state.get("current")
+    now = time.time()
+
+    has_upload = package_file is not None and bool(getattr(package_file, "filename", None))
+    cleaned_external = str(external_url or "").strip()
+
+    if has_upload:
+        raw_name = Path(str(getattr(package_file, "filename", "") or "")).name
+        ext = Path(raw_name).suffix.lower()
+        if ext not in {".dmg", ".zip"}:
+            raise HTTPException(status_code=400, detail="macOS 桌面安装包仅支持 .dmg 或 .zip 格式。")
+        releases_dir = _releases_dir()
+        releases_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = releases_dir / f".upload-mac-{secrets.token_hex(8)}.tmp"
+        max_bytes = _max_desktop_bytes()
+        hasher = hashlib.sha256()
+        total_bytes = 0
+        try:
+            with temp_path.open("wb") as out_file:
+                while True:
+                    chunk = await package_file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"macOS 桌面安装包超过 {max_bytes // (1024 * 1024)} MB 上限。",
+                        )
+                    hasher.update(chunk)
+                    out_file.write(chunk)
+            if total_bytes == 0:
+                raise HTTPException(status_code=400, detail="上传的 macOS 安装包文件为空。")
+            _validate_macos_package(temp_path, ext)
+            digest = hasher.hexdigest()
+            safe_ver = _sanitize_version_token(base["versionName"])
+            final_name = f"DreaminaStudio-v{safe_ver}-b{base['versionCode']}-macos-{normalized_arch}-{digest[:8]}{ext}"
+            final_path = releases_dir / final_name
+            os.replace(temp_path, final_path)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
+
+        record = {
+            **base,
+            "sourceType": "hosted",
+            "platform": "macos",
+            "arch": normalized_arch,
+            "fileName": final_name,
+            "downloadUrl": f"/api/app/desktop/download/{final_name}",
+            "fileSize": total_bytes,
+            "sha256": digest,
+            "publishedAt": now,
+            "publishedBy": publisher_email,
+        }
+    elif cleaned_external:
+        validated_url = _validate_external_url(cleaned_external)
+        validated_sha = _validate_optional_sha256(sha256)
+        parsed_size = 0
+        if file_size is not None and str(file_size).strip() != "":
+            try:
+                parsed_size = max(0, int(file_size))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="安装包大小必须是整数（字节）。") from exc
+        url_name = Path(urlparse(validated_url).path).name
+        fallback_name = (
+            url_name
+            if url_name.lower().endswith((".dmg", ".zip"))
+            else f"DreaminaStudio-v{_sanitize_version_token(base['versionName'])}-macos-{normalized_arch}.dmg"
+        )
+        record = {
+            **base,
+            "sourceType": "external",
+            "platform": "macos",
+            "arch": normalized_arch,
+            "fileName": fallback_name,
+            "downloadUrl": validated_url,
+            "fileSize": parsed_size,
+            "sha256": validated_sha,
+            "publishedAt": now,
+            "publishedBy": publisher_email,
+        }
+    elif existing and _hosted_desktop_macos_file_available(existing):
+        record = {
+            **existing,
+            **base,
+            "arch": normalized_arch,
+            "publishedAt": now,
+            "publishedBy": publisher_email or str(existing.get("publishedBy") or ""),
+        }
+    else:
+        raise HTTPException(status_code=400, detail="请上传 macOS .dmg / .zip 安装包，或填写外部下载链接。")
+
+    history = [
+        item for item in (state.get("history") or [])
+        if not (
+            int(item.get("versionCode") or 0) == record["versionCode"]
+            and str(item.get("fileName") or "") == record["fileName"]
+        )
+    ]
+    history.insert(0, record)
+    saved = _save_desktop_macos_state({**state, "current": record, "history": history[:MAX_HISTORY_ITEMS]})
+    _prune_old_desktop_macos_files(saved)
+    return get_admin_desktop_macos_release_state()
+
+
+def withdraw_desktop_release() -> Dict[str, Any]:
+    state = _load_desktop_state()
+    _save_desktop_state({**state, "current": None})
+    return get_admin_desktop_release_state()
+
+
+def withdraw_desktop_macos_release() -> Dict[str, Any]:
+    state = _load_desktop_macos_state()
+    _save_desktop_macos_state({**state, "current": None})
+    return get_admin_desktop_macos_release_state()

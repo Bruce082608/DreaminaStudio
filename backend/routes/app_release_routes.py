@@ -185,3 +185,204 @@ async def get_admin_android_cloud_build_runs(
     _: UserRecord = Depends(require_admin),
 ):
     return await app_release_service.list_github_android_builds(limit=limit)
+
+
+def _desktop_media_type(path_name: str) -> str:
+    lowered = path_name.lower()
+    if lowered.endswith(".dmg"):
+        return "application/x-apple-diskimage"
+    if lowered.endswith(".zip"):
+        return "application/zip"
+    return "application/vnd.microsoft.portable-executable"
+
+
+@router.get("/app/desktop/latest")
+def get_desktop_latest_release(
+    currentVersionCode: Optional[int] = Query(default=None, ge=0, le=2_147_483_647),
+    currentWebVersion: Optional[int] = Query(default=0, ge=0, le=2_147_483_647),
+    platform: str = Query(default="windows"),
+):
+    return app_release_service.get_public_desktop_update(
+        current_version_code=currentVersionCode,
+        current_web_version=currentWebVersion,
+        platform=platform,
+    )
+
+
+@router.get("/app/desktop/macos/latest")
+def get_desktop_macos_latest_release(
+    currentVersionCode: Optional[int] = Query(default=None, ge=0, le=2_147_483_647),
+    currentWebVersion: Optional[int] = Query(default=0, ge=0, le=2_147_483_647),
+):
+    return app_release_service.get_public_desktop_macos_update(
+        current_version_code=currentVersionCode,
+        current_web_version=currentWebVersion,
+    )
+
+
+@router.get("/app/desktop/download/{filename}", response_class=FileResponse)
+def download_desktop_exe(filename: str):
+    target = app_release_service.resolve_desktop_file_path(filename)
+    return FileResponse(
+        target,
+        media_type=_desktop_media_type(target.name),
+        filename=target.name,
+        content_disposition_type="attachment",
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/app/desktop/macos/download/{filename}", response_class=FileResponse)
+def download_desktop_macos_package(filename: str):
+    target = app_release_service.resolve_desktop_macos_file_path(filename)
+    return FileResponse(
+        target,
+        media_type=_desktop_media_type(target.name),
+        filename=target.name,
+        content_disposition_type="attachment",
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/app/desktop/ota/{filename}", response_class=FileResponse)
+def download_desktop_ota_bundle(filename: str):
+    target = app_release_service.resolve_ota_file_path(filename)
+    return FileResponse(
+        target,
+        media_type="application/zip",
+        filename=target.name,
+        content_disposition_type="attachment",
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/admin/app-releases/desktop")
+def get_admin_desktop_release(_: UserRecord = Depends(require_admin)):
+    return app_release_service.get_admin_desktop_release_state()
+
+
+@router.post("/admin/app-releases/desktop/cloud-build")
+async def trigger_admin_desktop_cloud_build(
+    payload: CloudBuildTriggerRequest,
+    _: UserRecord = Depends(require_admin),
+):
+    return await app_release_service.trigger_github_desktop_build(
+        version_name=payload.versionName,
+        version_code=payload.versionCode,
+        min_supported_version_code=payload.minSupportedVersionCode,
+        force_update=payload.forceUpdate,
+        release_notes=payload.releaseNotes,
+        ref=payload.ref,
+    )
+
+
+@router.get("/admin/app-releases/desktop/cloud-build/runs")
+async def get_admin_desktop_cloud_build_runs(
+    limit: int = Query(default=6, ge=1, le=10),
+    _: UserRecord = Depends(require_admin),
+):
+    return await app_release_service.list_github_desktop_builds(limit=limit)
+
+
+@router.post("/admin/app-releases/desktop")
+async def publish_admin_desktop_release(
+    versionCode: int = Form(...),
+    versionName: str = Form(...),
+    minSupportedVersionCode: int = Form(0),
+    forceUpdate: bool = Form(False),
+    releaseNotes: str = Form(""),
+    externalUrl: Optional[str] = Form(None),
+    sha256: Optional[str] = Form(None),
+    fileSize: Optional[int] = Form(None),
+    exe: Optional[UploadFile] = File(None),
+    publisher: str = Depends(require_admin_or_release_token),
+):
+    return await app_release_service.publish_desktop_release(
+        version_code=versionCode,
+        version_name=versionName,
+        min_supported_version_code=minSupportedVersionCode,
+        force_update=forceUpdate,
+        release_notes=releaseNotes,
+        external_url=externalUrl,
+        sha256=sha256,
+        file_size=fileSize,
+        exe_file=exe,
+        publisher_email=publisher,
+    )
+
+
+@router.delete("/admin/app-releases/desktop")
+def withdraw_admin_desktop_release(_: UserRecord = Depends(require_admin)):
+    return app_release_service.withdraw_desktop_release()
+
+
+@router.get("/admin/app-releases/desktop/macos")
+def get_admin_desktop_macos_release(_: UserRecord = Depends(require_admin)):
+    return app_release_service.get_admin_desktop_macos_release_state()
+
+
+@router.post("/admin/app-releases/desktop/macos/cloud-build")
+async def trigger_admin_desktop_macos_cloud_build(
+    payload: CloudBuildTriggerRequest,
+    _: UserRecord = Depends(require_admin),
+):
+    return await app_release_service.trigger_github_desktop_macos_build(
+        version_name=payload.versionName,
+        version_code=payload.versionCode,
+        min_supported_version_code=payload.minSupportedVersionCode,
+        force_update=payload.forceUpdate,
+        release_notes=payload.releaseNotes,
+        ref=payload.ref,
+    )
+
+
+@router.get("/admin/app-releases/desktop/macos/cloud-build/runs")
+async def get_admin_desktop_macos_cloud_build_runs(
+    limit: int = Query(default=6, ge=1, le=10),
+    _: UserRecord = Depends(require_admin),
+):
+    return await app_release_service.list_github_desktop_macos_builds(limit=limit)
+
+
+@router.post("/admin/app-releases/desktop/macos")
+async def publish_admin_desktop_macos_release(
+    versionCode: int = Form(...),
+    versionName: str = Form(...),
+    minSupportedVersionCode: int = Form(0),
+    forceUpdate: bool = Form(False),
+    releaseNotes: str = Form(""),
+    arch: str = Form("universal"),
+    externalUrl: Optional[str] = Form(None),
+    sha256: Optional[str] = Form(None),
+    fileSize: Optional[int] = Form(None),
+    dmg: Optional[UploadFile] = File(None),
+    package: Optional[UploadFile] = File(None),
+    publisher: str = Depends(require_admin_or_release_token),
+):
+    return await app_release_service.publish_desktop_macos_release(
+        version_code=versionCode,
+        version_name=versionName,
+        min_supported_version_code=minSupportedVersionCode,
+        force_update=forceUpdate,
+        release_notes=releaseNotes,
+        arch=arch,
+        external_url=externalUrl,
+        sha256=sha256,
+        file_size=fileSize,
+        package_file=dmg or package,
+        publisher_email=publisher,
+    )
+
+
+@router.delete("/admin/app-releases/desktop/macos")
+def withdraw_admin_desktop_macos_release(_: UserRecord = Depends(require_admin)):
+    return app_release_service.withdraw_desktop_macos_release()

@@ -117,7 +117,7 @@ function useAutoHeight(textareaRef, value, enabled) {
 // Drag bar for a ReferenceMentionTextarea with `autoHeight`, connected through
 // the textarea's `sizeRef`. Drag it (or use the arrow keys) to set the height;
 // double-click it to go back to following the text.
-export function PromptResizeHandle({ className = '', label = '调整提示词输入框高度', sizeRef }) {
+export function PromptResizeHandle({ className = '', label = '调整提示词输入框高度', sizeRef, growUp = false }) {
   const drag = useRef(null);
   const [dragging, setDragging] = useState(false);
   const [aria, setAria] = useState(null);
@@ -147,7 +147,8 @@ export function PromptResizeHandle({ className = '', label = '调整提示词输
   function handlePointerMove(event) {
     const current = drag.current;
     if (!current || current.pointerId !== event.pointerId) return;
-    sizeRef.current?.resize(current.startHeight + event.clientY - current.startY);
+    const delta = event.clientY - current.startY;
+    sizeRef.current?.resize(current.startHeight + (growUp ? -delta : delta));
     sync();
   }
 
@@ -161,7 +162,7 @@ export function PromptResizeHandle({ className = '', label = '调整提示词输
     const sizer = sizeRef.current;
     const bounds = sizer?.bounds();
     if (!bounds) return;
-    const step = event.shiftKey ? 96 : 24;
+    const step = (event.shiftKey ? 96 : 24) * (growUp ? -1 : 1);
     const next = {
       ArrowUp: sizer.height() - step,
       ArrowDown: sizer.height() + step,
@@ -219,6 +220,7 @@ export default function ReferenceMentionTextarea({
   disabled = false,
   images = [],
   mentionEnabled = true,
+  showMentionHint = true,
   onChange,
   placeholder = '',
   sizeRef,
@@ -335,7 +337,7 @@ export default function ReferenceMentionTextarea({
         }}
         placeholder={placeholder}
       />
-      {!disabled && mentionEnabled ? <span className="reference-mention-hint">@ 调用参考图</span> : null}
+      {!disabled && mentionEnabled && showMentionHint ? <span className="reference-mention-hint">@ 调用参考图</span> : null}
       {menuOpen ? (
         <div
           className={`reference-mention-menu ${openAbove ? 'is-above' : ''}`}

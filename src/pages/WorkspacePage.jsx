@@ -1,8 +1,10 @@
 import '../styles/workspace.css';
 import '../styles/reference-mentions.css';
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, ImagePlus, Info, Lightbulb, Loader2, Music, RotateCcw, Trash2, X, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, FolderOpen, ImagePlus, Info, Loader2, Music, RotateCcw, Trash2, X } from 'lucide-react';
+import { ComposerAudioIcon, ComposerImageIcon, ComposerModelIcon, ComposerVideoIcon } from '../components/workspace/ComposerIcons';
+import { StudioInspirationIcon } from '../components/StudioIcons';
 import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, getTaskRatios, getTaskResolutions, getTaskTypeOption, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
@@ -17,7 +19,18 @@ import RunMedia from '../components/RunMedia';
 import ImagePreviewDialog from '../components/ImagePreviewDialog';
 import { canChooseDownloadDirectory } from '../utils/downloadDirectory';
 import { canShareFile, downloadHistoryItem, downloadLocationMessage, shareFile } from '../utils/historyDownloads';
+import {
+  normalizeDesktopTaskPrefs,
+  pruneDesktopTaskPrefs,
+  readDesktopTaskPrefs,
+  renameDesktopRun,
+  resolveDesktopRunTitle,
+  selectDesktopRuns,
+  togglePinnedRun,
+  writeDesktopTaskPrefs,
+} from '../utils/desktopTaskPrefs';
 import ReferenceMentionTextarea, { PromptResizeHandle } from '../components/ReferenceMentionTextarea';
+import DesktopReferencePicker from '../components/desktop/DesktopReferencePicker';
 import AssetLibraryPanel from '../components/AssetLibraryPanel';
 import { loadAssetThumbUrl } from '../utils/assetBlobs';
 import {
@@ -50,8 +63,10 @@ import { motionReduced } from '../utils/motionPreference';
 import { canViewTransition, imageReady, runViewTransition, transitionState } from '../utils/motion';
 import lazyPreload from '../utils/lazyPreload';
 import useMediaQuery from '../hooks/useMediaQuery';
+import usePresence from '../hooks/usePresence';
 import { PHONE_QUERY, takeMobileViewRequest } from '../utils/mobileNav';
 import { registerNativeBackHandler, showNativeToast } from '../utils/nativeBridge';
+import { desktopRevealFile, desktopShowNotification, takeDesktopAssetsRequest } from '../utils/desktopBridge';
 import '../styles/mobile.css';
 import WelcomeGuide from '../components/workspace/WelcomeGuide';
 import SampleVideos from '../components/workspace/SampleVideos';
@@ -76,7 +91,7 @@ function InspirationLoading() {
   return (
     <section className="inspiration-inline is-loading" aria-busy="true" aria-label="找灵感">
       <header className="inspiration-header">
-        <div><Lightbulb size={20} /><h2>找灵感</h2></div>
+        <div><StudioInspirationIcon size={24} /><h2>找灵感</h2></div>
       </header>
       <span className="inspiration-skeleton" aria-hidden="true" />
       <span className="inspiration-skeleton" aria-hidden="true" />
@@ -93,8 +108,6 @@ function isDockedLayout() {
 }
 
 function readInitialAssetsOpen() {
-  // Below the docked breakpoint the library is a full-height drawer; never
-  // open the page already covered by it.
   if (!isDockedLayout()) return false;
   try {
     const stored = window.localStorage.getItem(ASSETS_OPEN_STORAGE_KEY);
@@ -114,6 +127,24 @@ function readInitialAgentOpen() {
     // Fall through to the screen-size default.
   }
   return true;
+}
+
+function scrollWorkspace(options) {
+  const column = document.querySelector('.dt-workspace .workspace-main-area');
+  if (column) column.scrollTo(options);
+  else window.scrollTo(options);
+}
+
+function droppedFileKind(file) {
+  const type = String(file?.type || '');
+  if (type.startsWith('image/')) return 'image';
+  if (type.startsWith('video/')) return 'video';
+  if (type.startsWith('audio/')) return 'audio';
+  return '';
+}
+
+function hasDraggedFiles(dataTransfer) {
+  return Array.from(dataTransfer?.types || []).includes('Files');
 }
 
 const REFERENCE_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/x-png', 'image/webp']);
@@ -219,7 +250,25 @@ function mergeRunSnapshot(current, run) {
   ].sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0));
 }
 
-function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, showWelcomeGuide, onDismissWelcomeGuide }) {
+function Workspace({
+  auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, showWelcomeGuide, onDismissWelcomeGuide,
+  // Windows client: renders the title bar and rail in place of the web header.
+  desktopChrome = null,
+  desktopCanvas: DesktopCanvas = null,
+  desktopNotices = null,
+}) {
+  const desktop = typeof desktopChrome === 'function';
+  const [desktopView, setDesktopView] = useState(() => desktop && takeDesktopAssetsRequest() ? 'assets' : 'create');
+  const [desktopStageScrollSignal, setDesktopStageScrollSignal] = useState({ id: 0, smooth: false });
+  const requestDesktopStageBottom = useCallback((smooth = false) => {
+    setDesktopStageScrollSignal((current) => ({ id: current.id + 1, smooth }));
+  }, []);
+  const desktopViewRef = useRef(desktopView);
+  useEffect(() => {
+    desktopViewRef.current = desktopView;
+  }, [desktopView]);
+  const historyNavigationRef = useRef(null);
+  const WorkspaceView = desktop ? 'div' : Fragment;
   const uploads = useUploads(auth?.token);
   const uploadSelectionVersion = useRef(0);
   const submission = useSubmission();
@@ -326,7 +375,26 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   const [deletingProjectId, setDeletingProjectId] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const confirmDeleteTimerRef = useRef(null);
+  const desktopUserKey = auth?.user?.id || 'guest';
+  const [desktopTaskPrefsState, setDesktopTaskPrefsState] = useState(() => ({
+    userId: desktopUserKey,
+    prefs: desktop ? readDesktopTaskPrefs(desktopUserKey) : normalizeDesktopTaskPrefs(null),
+  }));
+  const desktopTaskPrefs = desktop
+    ? (desktopTaskPrefsState.userId === desktopUserKey
+      ? desktopTaskPrefsState.prefs
+      : readDesktopTaskPrefs(desktopUserKey))
+    : desktopTaskPrefsState.prefs;
+  const updateDesktopTaskPrefs = useCallback((updater) => {
+    setDesktopTaskPrefsState((current) => {
+      const base = current.userId === desktopUserKey ? current.prefs : readDesktopTaskPrefs(desktopUserKey);
+      const next = writeDesktopTaskPrefs(desktopUserKey, updater(base));
+      return { userId: desktopUserKey, prefs: next };
+    });
+  }, [desktopUserKey]);
   const [supportDialogOpen, setSupportDialogOpen] = useState(false);
+  const supportDialogRef = useRef(null);
+  const supportDialog = usePresence(supportDialogOpen, supportDialogRef);
   const [supportCopyStatus, setSupportCopyStatus] = useState('');
 
   const taskOption = getTaskTypeOption(taskType);
@@ -449,7 +517,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   const runLocked = isSubmitting || !draftReady;
   // Phones get bottom tabs: 创作 (composer + current result), 任务 (progress
   // and history), AI 导演 (the full-screen drawer) and 我的 (profile page).
-  const isPhone = useMediaQuery(PHONE_QUERY);
+  const phoneViewport = useMediaQuery(PHONE_QUERY);
+  const isPhone = !desktop && phoneViewport;
   const isPhoneRef = useRef(isPhone);
   useEffect(() => { isPhoneRef.current = isPhone; }, [isPhone]);
   const [initialMobileRequest] = useState(takeMobileViewRequest);
@@ -464,10 +533,13 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   const [pendingShare, setPendingShare] = useState(null);
   const saveLabel = isPhone && shareSupported ? (canChooseDownloadDirectory() ? '保存' : '保存到相册') : '';
   const [mobileView, setMobileView] = useState(initialMobileRequest === 'tasks' ? 'tasks' : 'create');
-  const [agentOpen, setAgentOpen] = useState(() => initialMobileRequest === 'agent' || readInitialAgentOpen());
+  const [sidebarAgentOpen, setAgentOpen] = useState(() => !desktop && (initialMobileRequest === 'agent' || readInitialAgentOpen()));
+  const agentOpen = desktop ? desktopView === 'agent' : sidebarAgentOpen;
+  const [desktopPrimaryMode, setDesktopPrimaryMode] = useState('create');
   // Set when the history asks the sidebar to show one conversation.
   const [agentConversationRequest, setAgentConversationRequest] = useState(null);
-  const [inspirationOpen, setInspirationOpen] = useState(false);
+  const [inlineInspirationOpen, setInspirationOpen] = useState(false);
+  const inspirationOpen = desktop ? desktopView === 'inspiration' : inlineInspirationOpen;
   const [inspirationMounted, setInspirationMounted] = useState(false);
   const [planReviewHost, setPlanReviewHost] = useState(null);
   const [agentInspiration, setAgentInspiration] = useState(null);
@@ -481,6 +553,25 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   useEffect(() => {
     agentOpenRef.current = agentOpen;
   }, [agentOpen]);
+
+  const transitionDesktopView = useCallback((nextViewOrUpdater, afterUpdate) => {
+    const current = desktopViewRef.current;
+    const next = typeof nextViewOrUpdater === 'function' ? nextViewOrUpdater(current) : nextViewOrUpdater;
+    if (!next || next === current) {
+      afterUpdate?.();
+      return;
+    }
+    desktopViewRef.current = next;
+    runViewTransition(() => {
+      flushSync(() => {
+        if (next === 'create' || next === 'agent') setDesktopPrimaryMode(next);
+        if (next === 'agent') setAgentMounted(true);
+        if (next === 'inspiration') setInspirationMounted(true);
+        setDesktopView(next);
+      });
+      afterUpdate?.();
+    }, { kind: 'dt-view' });
+  }, []);
 
   // 找灵感 is fetched in the background soon after the workspace loads (at once
   // for new users, whose welcome guide ends by opening it), so the first open
@@ -500,6 +591,10 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   // make room (motion.css, studio-inspiration); closing reverses it.
   function setInspiration(next) {
     if (next === inspirationOpen) return;
+    if (desktop) {
+      transitionDesktopView(next ? 'inspiration' : 'create');
+      return;
+    }
     const focusInside = !next && document.activeElement?.closest?.('.inspiration-inline');
     const apply = () => {
       flushSync(() => {
@@ -509,8 +604,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         }
         setInspirationOpen(next);
       });
-      if (next) window.scrollTo({ top: 0, left: 0 });
-      else if (focusInside) document.querySelector('.header-toggle[aria-label="找灵感"]')?.focus({ preventScroll: true });
+      if (next) scrollWorkspace({ top: 0, left: 0 });
+      else if (focusInside) document.querySelector('.header-toggle[aria-label="找灵感"], .inspiration-header-button')?.focus({ preventScroll: true });
     };
     const run = () => runViewTransition(apply, { kind: 'unfold' });
     if (!next) {
@@ -533,8 +628,12 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   }
 
   function updateAgentOpen(nextOpen) {
-    setAgentOpen(nextOpen);
+    if (desktop) {
+      transitionDesktopView((view) => (nextOpen ? 'agent' : view === 'agent' ? 'create' : view));
+      return;
+    }
     if (nextOpen) setAgentMounted(true);
+    setAgentOpen(nextOpen);
     const docked = isDockedLayout();
     // Drawers overlap below the docked breakpoint, so only one may be open.
     if (nextOpen && !docked) setAssetsOpen(false);
@@ -548,7 +647,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   }
 
   function closeAgentIfDrawer() {
-    if (!isDockedLayout()) updateAgentOpen(false);
+    if (!desktop && !isDockedLayout()) updateAgentOpen(false);
   }
 
   function selectMobileTab(tab) {
@@ -576,7 +675,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   }
 
   // ---------- asset library ----------
-  const [assetsOpen, setAssetsOpen] = useState(readInitialAssetsOpen);
+  const [sidebarAssetsOpen, setAssetsOpen] = useState(() => !desktop && readInitialAssetsOpen());
+  const assetsOpen = desktop ? desktopView === 'assets' : sidebarAssetsOpen;
 
   useEffect(() => {
     const updateHeaderBottom = () => {
@@ -602,6 +702,11 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   }, []);
 
   useEffect(() => registerNativeBackHandler(() => {
+    if (desktop) {
+      if (!inspirationOpen && !assetsOpen && !agentOpen) return false;
+      transitionDesktopView('create');
+      return true;
+    }
     if (inspirationOpen) {
       setInspirationOpen(false);
       return true;
@@ -615,7 +720,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       return true;
     }
     return false;
-  }, { layer: 'drawer' }), [agentOpen, assetsOpen, inspirationOpen]);
+  }, { layer: 'drawer' }), [desktop, agentOpen, assetsOpen, inspirationOpen, transitionDesktopView]);
 
   useEffect(() => registerNativeBackHandler(() => {
     if (!isPhone || mobileView === 'create') return false;
@@ -627,13 +732,14 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   // Leaving the docked layout (window resize, tablet rotation) turns both
   // panels into overlapping drawers; keep the AI director and close the library.
   useEffect(() => {
+    if (desktop) return undefined;
     const query = window.matchMedia(DOCKED_QUERY);
     const handleChange = (event) => {
-      if (!event.matches) setAssetsOpen((open) => (open && agentOpenRef.current ? false : open));
+      if (!event.matches) setAssetsOpen((open) => open && !agentOpenRef.current);
     };
     query.addEventListener('change', handleChange);
     return () => query.removeEventListener('change', handleChange);
-  }, []);
+  }, [desktop]);
   // Library images waiting to be attached to the AI director's next message.
   const [agentAssetQueue, setAgentAssetQueue] = useState([]);
   const [assetDropActive, setAssetDropActive] = useState(false);
@@ -645,6 +751,10 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       : `「${taskOption.label}」不使用参考图，请切换到图生视频、全能参考等任务`;
 
   function updateAssetsOpen(nextOpen) {
+    if (desktop) {
+      transitionDesktopView((view) => (nextOpen ? 'assets' : view === 'assets' ? 'create' : view));
+      return;
+    }
     setAssetsOpen(nextOpen);
     const docked = isDockedLayout();
     if (nextOpen && !docked) setAgentOpen(false);
@@ -706,6 +816,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     });
     setApiError('');
     setApiStatus(`已将「${asset.name}」加入参考素材`);
+    if (desktop) focusComposer();
     if (isPhone) {
       setAssetsOpen(false);
       setMobileView('create');
@@ -758,6 +869,12 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   }
 
   function handleComposerDragOver(event) {
+    if (desktop && !isAssetDrag(event.dataTransfer) && hasDraggedFiles(event.dataTransfer)) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = runLocked || referenceKinds.length === 0 ? 'none' : 'copy';
+      setAssetDropActive(true);
+      return;
+    }
     if (!isAssetDrag(event.dataTransfer)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = runLocked || imageReferenceLimit <= 0 ? 'none' : 'copy';
@@ -765,6 +882,12 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   }
 
   function handleComposerDrop(event) {
+    if (desktop && !isAssetDrag(event.dataTransfer) && hasDraggedFiles(event.dataTransfer)) {
+      event.preventDefault();
+      setAssetDropActive(false);
+      addDroppedFiles(Array.from(event.dataTransfer.files || []));
+      return;
+    }
     if (!isAssetDrag(event.dataTransfer)) return;
     event.preventDefault();
     setAssetDropActive(false);
@@ -772,10 +895,37 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     if (asset) addAssetToComposer(asset);
   }
 
+  // Files dragged in from Explorer join the references of their kind, through
+  // the same checks as the upload buttons.
+  function addDroppedFiles(files) {
+    if (runLocked || files.length === 0) return;
+    const usable = new Set(referenceKinds.map((item) => item.kind));
+    const byKind = new Map();
+    let ignored = 0;
+    files.forEach((file) => {
+      const kind = droppedFileKind(file);
+      if (!kind || !usable.has(kind)) {
+        ignored += 1;
+        return;
+      }
+      byKind.set(kind, [...(byKind.get(kind) || []), file]);
+    });
+    const pending = Array.from(byKind, ([kind, kindFiles]) => (
+      handleReferenceUpload({ target: { files: kindFiles, value: '' } }, kind)
+    ));
+    Promise.all(pending).then(() => {
+      if (!ignored) return;
+      setApiError(referenceKinds.length === 0
+        ? `「${taskOption.label}」不使用参考素材，请切换到图生视频、全能参考等任务后再拖入`
+        : `已忽略 ${ignored} 个当前任务不支持的文件`);
+    });
+  }
+
   function fillPromptFromAgent(text) {
     if (runLocked || !text.trim()) return false;
     setIdea(text.trim());
     closeAgentIfDrawer();
+    if (desktop) focusComposer();
     return true;
   }
 
@@ -870,6 +1020,24 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     () => projects.filter((project) => project.creationMode === 'single'),
     [projects],
   );
+  const recentProjects = useMemo(() => desktop
+    ? [...singleProjects].sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0)).slice(0, 20)
+    : [], [desktop, singleProjects]);
+  const desktopSelectedRuns = useMemo(
+    () => (desktop ? selectDesktopRuns(recentProjects, desktopTaskPrefs) : {
+      sidebarRuns: [], feedRuns: [], pinnedSet: new Set(), hiddenFailedCount: 0,
+    }),
+    [desktop, desktopTaskPrefs, recentProjects],
+  );
+  const handleRenameDesktopProject = useCallback((runId, nextTitle) => {
+    updateDesktopTaskPrefs((current) => renameDesktopRun(current, runId, nextTitle));
+  }, [updateDesktopTaskPrefs]);
+  const handleTogglePinDesktopProject = useCallback((runId) => {
+    updateDesktopTaskPrefs((current) => togglePinnedRun(current, runId));
+  }, [updateDesktopTaskPrefs]);
+  const handleToggleShowFailedRuns = useCallback(() => {
+    updateDesktopTaskPrefs((current) => ({ ...current, showFailed: !current.showFailed }));
+  }, [updateDesktopTaskPrefs]);
   const inFlightCount = useMemo(
     () => projects.filter((project) => activeRunStatuses.has(project.status)).length,
     [projects],
@@ -900,15 +1068,32 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   // contain the fixed-position bottom sheets, so the width is measured instead.)
   const composerRef = useRef(null);
   const promptSizeRef = useRef(null);
-  const [composerSize, setComposerSize] = useState('wide');
+  const submitWrapRef = useRef(null);
+  const blockedHintTimerRef = useRef(0);
+  const [composerWidth, setComposerWidth] = useState(760);
+  const [rootFontSize, setRootFontSize] = useState(() => {
+    if (typeof document === 'undefined') return 16;
+    return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  });
+  const [blockedHintKey, setBlockedHintKey] = useState(null);
   useEffect(() => {
     const node = composerRef.current;
     if (!node || typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver(([entry]) => {
-      const width = entry.contentRect.width;
-      setComposerSize(width < 560 ? 'narrow' : width < 700 ? 'medium' : 'wide');
+      setComposerWidth(entry.contentRect.width);
     });
     observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver(() => {
+      setRootFontSize(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-desktop-text-size', 'style', 'class'],
+    });
     return () => observer.disconnect();
   }, []);
   const hasActiveResult = Boolean(activeRunId) && runStatus !== 'idle';
@@ -916,16 +1101,54 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   // Once there is work on the page the greeting steps back so results stay in view.
   const heroCompact = hasActiveResult || Number(historyTotal) > 0;
   const insufficientCreditsHint = `积分不足：本次需要 ${formatNumber(estimatedCreditCost, '0')} 积分，当前余额 ${formatNumber(creditBalance, '0')} 积分`;
-  // Why 生成 is unavailable, shown next to the button (a tooltip never shows on touch).
+  // Why 生成 is unavailable, shown as an on-demand popover when clicking submit.
+  const submitBlocked = submissionPaused || Boolean(draftError) || Boolean(availabilityError);
   const submitBlocker = submissionPaused
     ? '任务提交功能暂时关闭'
     : availabilityError || draftError || (hasEnoughCredits ? '' : `${insufficientCreditsHint}，点击按钮前往充值`);
-  const submitHint = isSubmitting ? '' : submitBlocker || perVideoPriceLabel;
+  const activeBlockedKey = submitBlocked && submitBlocker ? `${taskType}:${submitBlocker}` : '';
+  const blockedHintOpen = Boolean(activeBlockedKey) && blockedHintKey === activeBlockedKey;
+  const submitHintId = useId();
+  useEffect(() => {
+    if (!blockedHintOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (!submitWrapRef.current?.contains(event.target)) {
+        setBlockedHintKey(null);
+      }
+    };
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') {
+        setBlockedHintKey(null);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [blockedHintOpen]);
+  useEffect(() => () => window.clearTimeout(blockedHintTimerRef.current), []);
   const referenceKinds = [
-    { kind: 'image', label: '图片', icon: ImagePlus, count: imageRefs.length, max: referenceLimits.image[1] },
-    { kind: 'video', label: '视频', icon: Film, count: videoRefs.length, max: referenceLimits.video || 0 },
-    { kind: 'audio', label: '音频', icon: Music, count: audioRefs.length, max: referenceLimits.audio || 0 },
+    { kind: 'image', label: '图片', icon: ComposerImageIcon, count: imageRefs.length, max: referenceLimits.image[1] },
+    { kind: 'video', label: '视频', icon: ComposerVideoIcon, count: videoRefs.length, max: referenceLimits.video || 0 },
+    { kind: 'audio', label: '音频', icon: ComposerAudioIcon, count: audioRefs.length, max: referenceLimits.audio || 0 },
   ].filter((item) => item.max > 0);
+  const composerSize = composerWidth < 560 ? 'narrow' : composerWidth < 700 ? 'medium' : 'wide';
+  const widthRem = composerWidth / (rootFontSize || 16);
+  const refCostRem = referenceKinds.length === 0
+    ? 0
+    : referenceKinds.length === 1
+      ? 5.5
+      : referenceKinds.length * 3.8;
+  const availableRem = widthRem - refCostRem;
+  const toolbarDensity = availableRem >= 40
+    ? 'full'
+    : availableRem >= 34
+      ? 'medium'
+      : availableRem >= 24
+        ? 'compact-params'
+        : 'compact-icons';
   // One message under the composer at a time, most urgent first.
   const composerNotice = apiError
     ? { tone: 'danger', text: formatUserError(apiError), onDismiss: () => setApiError('') }
@@ -1016,7 +1239,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
             .filter((run) => run.creationMode === 'single')
             .sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0))
           : [];
-        setProjects(nextProjects);
+        setProjects((current) => desktop ? nextProjects.reduce(mergeRunSnapshot, current) : nextProjects);
       })
       .catch((error) => {
         if (isMounted) setHistoryError(error.message);
@@ -1028,7 +1251,24 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     return () => {
       isMounted = false;
     };
-  }, [auth?.token]);
+  }, [auth?.token, desktop]);
+
+  useEffect(() => {
+    if (!desktop) return undefined;
+    const controller = new AbortController();
+    apiRequest('/agent/runs?limit=20', {
+      authToken: auth?.token,
+      requestPolicy: apiRequestPolicies.agentRunStatus,
+      signal: controller.signal,
+    }).then((runs) => {
+      if (!Array.isArray(runs) || controller.signal.aborted) return;
+      const recent = runs.filter((run) => run.creationMode === 'single');
+      setProjects((current) => recent.reduce(mergeRunSnapshot, current));
+    }).catch(() => {
+      // Active tasks and the full history have their own loading and error states.
+    });
+    return () => controller.abort();
+  }, [auth?.token, desktop]);
 
   function clearTaskTimers() {
     timers.current.forEach((timer) => clearTimeout(timer));
@@ -1355,8 +1595,14 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       setRunStatus('idle');
       setQueueInfo(null);
       setApiStatus(statusMessage);
-      if (isPhoneRef.current) setMobileView('create');
-      requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+      if (desktop) {
+        transitionDesktopView('create', () => {
+          requestDesktopStageBottom(false);
+        });
+      } else {
+        if (isPhoneRef.current) setMobileView('create');
+        requestAnimationFrame(() => scrollWorkspace({ top: 0, behavior: 'smooth' }));
+      }
     } catch (error) {
       if (restoreDraftRequestRef.current === requestId) {
         setApiError(`无法恢复历史任务的参考素材：${error.message}`);
@@ -1379,7 +1625,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     if (!panel) return;
     revealResultRef.current = false;
     const { top } = panel.getBoundingClientRect();
-    const headerHeight = document.querySelector('.workspace-shell .app-header')?.offsetHeight || 0;
+    const headerHeight = document.querySelector('.workspace-shell :is(.app-header, .dt-titlebar)')?.offsetHeight || 0;
     if (top >= headerHeight && top < window.innerHeight * 0.6) return;
     const reduceMotion = motionReduced();
     panel.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
@@ -1394,17 +1640,31 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         project = await apiRequest(`/agent/runs/${encodeURIComponent(project.id)}${followRetry}`, { authToken: auth?.token });
       }
       if (requestId !== restoreDraftRequestRef.current || submissionInFlightRef.current) return;
-    } catch (error) { setApiError(error.message); return; }
-    revealResultRef.current = true;
-    setRevealRequest((count) => count + 1);
+    } catch (error) {
+      if (requestId === restoreDraftRequestRef.current) {
+        setApiError(error.message);
+        if (desktop) focusComposer();
+      }
+      return;
+    }
     // The result panel lives on the 创作 tab.
-    if (isPhoneRef.current) setMobileView('create');
+    if (desktop) {
+      transitionDesktopView('create', () => {
+        requestDesktopStageBottom(true);
+      });
+    } else {
+      revealResultRef.current = true;
+      setRevealRequest((count) => count + 1);
+      if (isPhoneRef.current) setMobileView('create');
+    }
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
-    references.forEach(releaseReference);
-    setReferences([]);
-    applyProjectDraftFields(project);
+    if (!desktop) {
+      references.forEach(releaseReference);
+      setReferences([]);
+      applyProjectDraftFields(project);
+    }
     setRetryRequestError(null);
 
     if (!syncAgentRun(project)) {
@@ -1427,6 +1687,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     const deleted = new Set(runIds);
     setProjects((current) => current.filter((project) => !deleted.has(project.id)));
     setConfirmDeleteId((current) => (deleted.has(current) ? '' : current));
+    if (desktop) updateDesktopTaskPrefs((current) => pruneDesktopTaskPrefs(current, runIds));
     if (!deleted.has(activeRunIdRef.current)) return;
     clearTaskTimers();
     setActiveRunId('');
@@ -1503,7 +1764,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       );
       if (result?.outcome === 'needs-tap') setPendingShare({ runId: activeProject.id, file: result.file });
       const message = downloadLocationMessage(result);
-      if (message) setResultDownloadStatus({ runId: activeProject.id, message });
+      if (message) setResultDownloadStatus({ runId: activeProject.id, message, filePath: result?.filePath || '' });
     } catch (error) {
       setResultDownloadStatus({
         runId: activeProject.id,
@@ -1767,6 +2028,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       // its inputs match the preceding task. Failed requests retain the key.
       submissionAttemptRef.current = { signature: '', key: '' };
       setApiStatus(`任务已创建：${agentRun.id}`);
+      if (desktop) requestDesktopStageBottom(true);
       syncAgentRun(agentRun);
       try {
         await refreshBilling();
@@ -1895,7 +2157,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     setIdea(sample.prompt);
     setRatio(sample.ratio);
     setDuration(sample.duration);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (desktop) focusComposer();
+    else scrollWorkspace({ top: 0, behavior: 'smooth' });
   }
 
   function applyInspiration(template) {
@@ -1906,17 +2169,151 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   }
 
   function handlePrimaryAction() {
-    if (runLocked || submissionPaused) return;
+    if (runLocked) return;
+    if (submitBlocked) {
+      if (activeBlockedKey) {
+        setBlockedHintKey(activeBlockedKey);
+        window.clearTimeout(blockedHintTimerRef.current);
+        blockedHintTimerRef.current = window.setTimeout(() => {
+          setBlockedHintKey(null);
+        }, 3500);
+      }
+      return;
+    }
     if (!hasEnoughCredits) {
       onShowCredits();
       return;
     }
+    setBlockedHintKey(null);
+    window.clearTimeout(blockedHintTimerRef.current);
     handleSubmit();
   }
+
+  // ---------- Windows client ----------
+  function showCreation() {
+    transitionDesktopView('create', () => {
+      requestDesktopStageBottom(false);
+    });
+  }
+
+  function focusComposer() {
+    transitionDesktopView('create', () => {
+      window.requestAnimationFrame(() => {
+        const composer = composerRef.current;
+        composer?.scrollIntoView({ block: 'nearest', behavior: motionReduced() ? 'auto' : 'smooth' });
+        (composer?.querySelector('textarea') || composer?.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true });
+      });
+    });
+  }
+
+  function startNewCreation() {
+    if (runLocked) return;
+    resetWorkspace();
+    requestDesktopStageBottom(false);
+    focusComposer();
+  }
+
+  function showTaskHistory(folderKey) {
+    if (folderKey) historyNavigationRef.current?.openFolder(folderKey);
+    else historyNavigationRef.current?.closeFolder();
+    transitionDesktopView('history', () => {
+      requestAnimationFrame(() => scrollWorkspace({ top: 0, behavior: 'auto' }));
+    });
+  }
+
+  function openSupportDialog() {
+    setSupportCopyStatus('');
+    setSupportDialogOpen(true);
+  }
+
+  function handleHeaderNotification(notification) {
+    if (['recharge_approved', 'recharge_rejected'].includes(notification.type)) {
+      refreshBilling().catch((requestError) => setBillingError(requestError.message));
+    }
+    if (notification.type === 'submission_paused') {
+      setSubmissionControl((current) => ({
+        ...current,
+        paused: true,
+        message: notification.message || SUBMISSION_PAUSED_MESSAGE,
+        updatedAt: notification.createdAt,
+      }));
+      setApiError(notification.message || SUBMISSION_PAUSED_MESSAGE);
+    }
+  }
+
+  // A system toast when a task ends while the window is in the background.
+  const notifiedStatusRef = useRef(new Map());
+  useEffect(() => {
+    if (!desktop) return;
+    const seen = notifiedStatusRef.current;
+    projects.forEach((project) => {
+      const previous = seen.get(project.id);
+      seen.set(project.id, project.status);
+      if (!previous || !activeRunStatuses.has(previous) || activeRunStatuses.has(project.status)) return;
+      if (document.visibilityState === 'visible' && document.hasFocus()) return;
+      const subject = String(project.idea || getTaskTypeOption(inferProjectTaskType(project))?.label || '创作任务').slice(0, 60);
+      if (project.status === 'completed') {
+        void desktopShowNotification({ title: '作品已生成', body: subject });
+      } else if (project.status === 'failed' && !project.autoRetry?.enabled) {
+        void desktopShowNotification({ title: '任务未完成', body: subject });
+      }
+    });
+  }, [desktop, projects]);
+
+  // Keyboard shortcuts; the handlers are read from panelHandlersRef so they stay current.
+  useEffect(() => {
+    if (!desktop) return undefined;
+    const onKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      const actions = panelHandlersRef.current;
+      const key = event.key.toLowerCase();
+      if (key === 'enter') {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!document.querySelector('.dt-studio-view:not([hidden])') || (target && target !== document.body && !target.closest('.single-composer'))) return;
+        actions.submitFromShortcut?.();
+      } else if (key === 'n' && !event.shiftKey) {
+        actions.startNewCreation?.();
+      } else if (key === 'b') {
+        actions.toggleAssets?.();
+      } else if (key === 'j') {
+        actions.toggleAgent?.();
+      } else if (key === 'i' && !event.shiftKey) {
+        actions.toggleInspiration?.();
+      } else {
+        return;
+      }
+      event.preventDefault();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [desktop]);
+
+  // A file dropped anywhere but a drop target would make WebView2 open it in
+  // place of the app, so stray file drops are swallowed.
+  useEffect(() => {
+    if (!desktop) return undefined;
+    const guard = (event) => {
+      if (event.defaultPrevented || !hasDraggedFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.type === 'dragover') event.dataTransfer.dropEffect = 'none';
+    };
+    window.addEventListener('dragover', guard);
+    window.addEventListener('drop', guard);
+    return () => {
+      window.removeEventListener('dragover', guard);
+      window.removeEventListener('drop', guard);
+    };
+  }, [desktop]);
 
   const panelHandlersRef = useRef({});
   useEffect(() => {
     panelHandlersRef.current = {
+      submitFromShortcut: handlePrimaryAction,
+      startNewCreation,
+      toggleAssets: () => updateAssetsOpen(!assetsOpen),
+      toggleAgent: () => updateAgentOpen(!agentOpen),
+      toggleInspiration: () => setInspiration(!inspirationOpen),
       updateAssetsOpen,
       addAssetToComposer,
       sendAssetToAgent,
@@ -1960,9 +2357,15 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
   );
   const handleUseFolderFromHistory = useCallback((key) => {
     panelHandlersRef.current.selectFolder(key);
+    if (desktop) {
+      transitionDesktopView('create', () => {
+        requestDesktopStageBottom(false);
+      });
+      return;
+    }
     if (isPhoneRef.current) setMobileView('create');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+    scrollWorkspace({ top: 0, behavior: 'smooth' });
+  }, [desktop, requestDesktopStageBottom, transitionDesktopView]);
 
   const handleCloseAgent = useCallback(() => panelHandlersRef.current.updateAgentOpen(false), []);
   const handleFillPromptFromAgent = useCallback((text) => panelHandlersRef.current.fillPromptFromAgent(text), []);
@@ -1974,28 +2377,395 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
     [],
   );
 
+  const activeResult = hasActiveResult ? (
+    <section className="single-result-panel" key={desktop ? (activeRunId || 'active-run') : undefined} aria-live="polite" ref={resultPanelRef}>
+      <div className="single-section-heading">
+        <div>
+          <span>当前任务 · {activeTaskOption.label}</span>
+          <strong>{desktop ? resolveDesktopRunTitle(activeProject, desktopTaskPrefs.titles, idea || activeTaskOption.label) : (activeProject?.idea || idea || activeTaskOption.label)}</strong>
+        </div>
+        <em className={`single-run-status ${runStatus}`}>{runStatusLabels[runStatus] || runStatus}</em>
+      </div>
+      <div className={`single-result-grid is-${composerSize}`}>
+        {activeMediaKind === 'image' ? (
+          <ImageResultGrid
+            aspect={activeImageAspect}
+            count={activeImageTileCount}
+            ratio={activeImageRatio}
+            overlay={activeMediaUrls.length > 0 ? null : (
+              <div className={`single-result-placeholder ${isGenerating ? 'is-generating' : ''}`}>
+                {isGenerating ? <Loader2 className="spin" size={28} /> : <ImagePlus size={28} />}
+                <span>
+                  {runStatus === 'failed'
+                    ? '生成未完成'
+                    : activeImageTileCount > 1 ? `正在生成 ${activeImageTileCount} 张图片` : '正在生成图片'}
+                </span>
+              </div>
+            )}
+          >
+            {activeMediaUrls.length > 0 ? (
+              activeMediaUrls.map((url, index) => {
+                const downloading = resultDownloads.has(resultDownloadKey(index));
+                return (
+                  <figure className="single-image-result" data-result-index={index} key={`${url}-${index}`} style={{ '--i': index }}>
+                    <RunMedia
+                      runId={activeRunId}
+                      token={auth?.token}
+                      kind="image"
+                      index={index}
+                      src={url}
+                      alt={`生成结果 ${index + 1}`}
+                      onOpenImage={(src, image) => openResultPreview({ runId: activeRunId, index, src }, image)}
+                    />
+                    <button
+                      className="single-image-download"
+                      aria-busy={downloading}
+                      disabled={downloading}
+                      onClick={() => downloadActiveResult(index)}
+                      type="button"
+                    >
+                      {downloading ? <Loader2 className="spin" size={14} /> : <Download size={14} />}
+                      {downloading ? '下载中…' : saveLabel ? '保存' : '下载'}
+                    </button>
+                  </figure>
+                );
+              })
+            ) : runStatus === 'failed' ? null : (
+              Array.from({ length: activeImageTileCount }, (_, index) => (
+                <div className="single-image-result is-pending" key={`pending-${index}`} aria-hidden="true" style={{ '--i': index }} />
+              ))
+            )}
+          </ImageResultGrid>
+        ) : (
+          <div
+            className="single-result-preview"
+            style={resultPreviewStyle(activeProject?.ratio || ratio)}
+          >
+            {finalVideoUrl ? (
+              <RunMedia runId={activeRunId} token={auth?.token} src={finalVideoUrl} controls />
+            ) : (
+              <div className={`single-result-placeholder ${isGenerating ? 'is-generating' : ''}`}>
+                {isGenerating ? <Loader2 className="spin" size={28} /> : <Film size={28} />}
+                <span>
+                  {runStatus === 'failed'
+                    ? (autoRetry?.enabled ? '等待重新提交' : '生成未完成')
+                    : '正在生成片段'}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+        <aside className="single-result-status" aria-label="任务信息">
+          <div className="single-result-state">
+            {runStatus !== 'completed' ? (
+              <LiveProgressBar
+                run={activeProject}
+                runStatus={runStatus}
+                progress={progress}
+                isGenerating={isGenerating}
+              />
+            ) : null}
+            <TaskStatusNote queue={queueInfo} stage={activeProject?.stage} />
+            {apiStatus === FOLLOW_UP_SUBMITTED ? <p className="single-stage-copy">{apiStatus}</p> : null}
+            {runStatus === 'queued' && activeRunId ? (
+              <button className="single-cancel-button" onClick={cancelQueuedRun} type="button">
+                <X size={15} />
+                取消生成
+              </button>
+            ) : null}
+            {runStatus === 'failed' && activeFailureReason ? (
+              <div className="scene-failure-notice" role="alert">
+                <AlertTriangle size={15} />
+                <div>
+                  <strong>失败原因</strong>
+                  <span>{formatGenerationError(activeFailureReason, Boolean(activeProject?.creditRefundedAt))}</span>
+                </div>
+              </div>
+            ) : null}
+            {activeProject?.creditRefundedAt && Number(activeProject.creditRefund) > 0 ? (
+              <div className="scene-refund-notice" role="status">
+                <BadgeCheck size={15} />
+                <span>已自动退回 <strong>{formatNumber(activeProject.creditRefund)} 积分</strong></span>
+              </div>
+            ) : null}
+            {autoRetry?.canStart && !autoRetry.enabled ? (
+              <button
+                aria-busy={retryChangingRunId === activeRunId}
+                className="single-result-action"
+                disabled={Boolean(retryChangingRunId)}
+                onClick={() => setRunAutoRetry(activeRunId, true)}
+                type="button"
+              >
+                {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} /> : <RotateCcw size={16} />}
+                自动重试
+              </button>
+            ) : null}
+            {autoRetry?.attempts > 0 ? (
+              <p className="single-stage-copy">已重试 {autoRetry.attempts} 次</p>
+            ) : null}
+            {autoRetryError ? (
+              <p className="single-result-retry-error" role="alert">{formatUserError(autoRetryError)}</p>
+            ) : null}
+          </div>
+          <dl className="single-result-params">
+            <div>
+              <dt>类型</dt>
+              <dd>{activeTaskOption.label}</dd>
+            </div>
+            <div>
+              <dt>模型</dt>
+              <dd>{modelDisplayName(activeTaskType, activeProject ? activeProject.jimengModel : jimengModel)}</dd>
+            </div>
+            {(activeProject ? activeProject.ratio : (showRatioControl ? ratio : '')) ? (
+              <div>
+                <dt>画幅</dt>
+                <dd>{activeProject ? activeProject.ratio : ratio}</dd>
+              </div>
+            ) : null}
+            {(activeProject?.resolution || resolution) ? (
+              <div>
+                <dt>分辨率</dt>
+                <dd>{activeProject?.resolution || resolution}</dd>
+              </div>
+            ) : null}
+            {activeMediaKind === 'video' ? (
+              <div>
+                <dt>时长</dt>
+                <dd>{formatProjectDuration(activeProject?.duration || duration)}</dd>
+              </div>
+            ) : (
+              <div>
+                <dt>数量</dt>
+                <dd>{Number(activeProject?.generateNum || (isImageGen ? generateNum : 1))} 张</dd>
+              </div>
+            )}
+          </dl>
+          {autoRetry?.enabled ? (
+            <button className="run-stop-retry" type="button" disabled={Boolean(retryChangingRunId)}
+              aria-busy={retryChangingRunId === activeRunId} onClick={() => setRunAutoRetry(activeRunId, false)}>
+              {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={15} /> : <X size={15} />}
+              取消自动提交
+            </button>
+          ) : autoRetry?.stopped ? <p className="single-stage-copy" role="status">已取消自动提交</p> : null}
+          {activeMediaKind === 'video' && finalVideoUrl ? (
+            <div className="single-result-actions">
+              <button
+                aria-busy={downloadingVideo}
+                className="single-result-action"
+                disabled={downloadingVideo}
+                onClick={() => downloadActiveResult()}
+                type="button"
+              >
+                {downloadingVideo ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
+                {downloadingVideo ? '下载中…' : saveLabel || '下载 MP4'}
+              </button>
+              <RunFollowUps
+                key={activeRunId}
+                availability={modelSettings.availability}
+                onCreated={handleFollowUpCreated}
+                pricing={billing?.pricing}
+                run={activeProject}
+                token={auth?.token}
+              />
+            </div>
+          ) : null}
+          {pendingShare?.runId === activeRunId ? (
+            <div className="single-share-ready" role="status">
+              <span>文件已下载好</span>
+              <button type="button" onClick={sharePendingFile}>
+                <Download size={15} />
+                点此保存
+              </button>
+            </div>
+          ) : null}
+          {resultDownloadStatus?.runId === activeRunId ? (
+            <p
+              className={resultDownloadStatus.error ? 'single-result-download-error' : 'single-stage-copy'}
+              role={resultDownloadStatus.error ? 'alert' : 'status'}
+            >
+              {resultDownloadStatus.message}
+              {desktop && resultDownloadStatus.filePath ? (
+                <button
+                  className="single-reveal-file"
+                  onClick={() => void desktopRevealFile(resultDownloadStatus.filePath)}
+                  type="button"
+                >
+                  <FolderOpen size={13} />
+                  在文件夹中显示
+                </button>
+              ) : null}
+            </p>
+          ) : null}
+        </aside>
+      </div>
+    </section>
+  ) : null;
+
+  const composerMetaControls = (
+    <>
+      <FolderPicker
+        disabled={runLocked}
+        folders={outputFolders.folders}
+        menuTitle="输出到文件夹"
+        onCreate={outputFolders.create}
+        onSelect={outputFolders.select}
+        selectedKey={outputFolders.selectedKey}
+      />
+      <span className="draft-save-status" role="status" title={draftSaveStatus}>{draftSaveStatus}</span>
+      <button
+        className="single-composer-clear"
+        disabled={runLocked}
+        onClick={resetWorkspace}
+        title="清空提示词、素材和参数，开始新的创作"
+        type="button"
+      >
+        <Eraser size={14} />
+        <span>清空</span>
+      </button>
+    </>
+  );
+
+  const composerModelAndParams = (
+    <>
+      {taskModelValues.length > 0 ? (
+        <SingleDropdownControl
+          icon={ComposerModelIcon}
+          label="模型"
+          value={jimengModel}
+          onChange={applyModel}
+          disabled={runLocked}
+          type="model"
+          groups={modelProviderGroups}
+          options={taskModelValues.map((value) => {
+            const previewRes = getTaskResolutions(taskType, value).includes(resolution)
+              ? resolution
+              : getTaskResolutions(taskType, value)[0];
+            const previewDuration = getTaskDurationRange(taskType, value)
+              ? clampToRange(duration, getTaskDurationRange(taskType, value))
+              : duration;
+            const perVideoCost = isPerVideoModel(value)
+              ? calculateTaskCreditCost(
+                { ...draft, model: value, resolution: previewRes, duration: previewDuration },
+                livePricing,
+              )
+              : null;
+            const novelPrice = isNovelModel(value)
+              ? novelVideoPricePer5Seconds(value, previewRes, livePricing)
+              : null;
+            return {
+              value,
+              group: modelProvider(value),
+              label: modelDisplayName(taskType, value),
+              menuLabel: modelMenuLabel(taskType, value),
+              disabled: !isModelAvailable(taskType, value, modelSettings.availability),
+              meta: !isModelAvailable(taskType, value, modelSettings.availability) ? '已下架' : mediaKind === 'image'
+                ? getTaskResolutions(taskType, value).join(' / ')
+                : isPerVideoModel(value)
+                  ? (perVideoCost == null ? '按条计价' : `按条计价 · 约 ${perVideoCost} 积分`)
+                  : isNovelModel(value)
+                    ? (novelPrice == null ? '—' : `${novelPrice}积分 / 5秒`)
+                    : (activeVideoPrices[value] == null ? '—' : `${activeVideoPrices[value]}积分 / 5秒`),
+            };
+          })}
+        />
+      ) : null}
+      <ParamsPopover
+        disabled={runLocked}
+        ratio={allowedRatios.length > 0 ? { value: ratio, options: allowedRatios, onChange: setRatio } : null}
+        resolution={allowedResolutions.length > 0 ? {
+          value: resolution,
+          onChange: setResolution,
+          options: allowedResolutions.map((value) => {
+            const optionCost = perVideoModel || isNovelModel(jimengModel)
+              ? calculateTaskCreditCost({ ...draft, resolution: value }, livePricing)
+              : null;
+            return {
+              value,
+              label: value,
+              meta: isImageGen
+                ? `${(activeImagePrices[jimengModel] || {})[value] ?? '—'} 积分 / 张`
+                : isUpscale
+                  ? `${activeUpscalePrices[value] ?? '—'} 积分 / 次`
+                  : perVideoModel || isNovelModel(jimengModel)
+                    ? (optionCost == null ? '—' : `本条 ${optionCost} 积分`)
+                    : !livePricing
+                      ? '—'
+                      : (activeResolutionMultipliers[value] || 1) > 1
+                        ? `积分 ×${activeResolutionMultipliers[value]}`
+                        : '标准计费',
+            };
+          }),
+        } : null}
+        duration={durationRange ? {
+          value: duration, min: durationRange[0], max: durationRange[1], onChange: setDuration,
+        } : null}
+        count={isImageGen ? {
+          value: generateNum, max: getGenerateNumRange(jimengModel)[1], onChange: (value) => setGenerateNum(Number(value)),
+        } : null}
+        customSize={customSizeAllowed ? {
+          enabled: useCustomSize,
+          onToggle: (enabled) => setUseCustomSize(enabled),
+          width: customWidth,
+          height: customHeight,
+          onWidth: setCustomWidth,
+          onHeight: setCustomHeight,
+          limits: activeSizeLimits,
+        } : null}
+      />
+    </>
+  );
+
   return (
-    <div className={`workspace-shell ${isPhone ? 'has-mobile-tabbar' : ''}`}>
+    <div className={`workspace-shell ${desktop ? 'dt-shell dt-workspace' : ''} ${isPhone ? 'has-mobile-tabbar' : ''}`}>
+      {desktop ? desktopChrome({
+        auth,
+        creditBalance,
+        onLogout,
+        onNotification: handleHeaderNotification,
+        onShowAdmin,
+        onShowCredits,
+        onShowProfile,
+        onOpenSupport: openSupportDialog,
+        agentOpen,
+        assetsOpen,
+        inspirationOpen,
+        view: desktopView,
+        primaryMode: desktopPrimaryMode,
+        projects: desktopSelectedRuns.sidebarRuns,
+        customTitles: desktopTaskPrefs.titles,
+        pinnedIds: desktopSelectedRuns.pinnedSet,
+        hiddenFailedCount: desktopSelectedRuns.hiddenFailedCount,
+        showFailedRuns: desktopTaskPrefs.showFailed,
+        deletingProjectId,
+        activeRunId,
+        folders: outputFolders.folders,
+        creationLocked: runLocked,
+        taskCount: inFlightCount,
+        serviceState,
+        serviceStateLabel,
+        onCreate: showCreation,
+        onOpenAgent: () => updateAgentOpen(true),
+        onNewCreation: startNewCreation,
+        onShowTasks: () => showTaskHistory(),
+        onOpenProject: handleOpenProject,
+        onRenameProject: handleRenameDesktopProject,
+        onTogglePinProject: handleTogglePinDesktopProject,
+        onDeleteProject: handleDeleteProject,
+        onToggleShowFailedRuns: handleToggleShowFailedRuns,
+        onOpenFolder: showTaskHistory,
+        onToggleAgent: () => updateAgentOpen(!agentOpen),
+        onToggleAssets: () => updateAssetsOpen(!assetsOpen),
+        onToggleInspiration: () => setInspiration(!inspirationOpen),
+        onPreloadAgent: loadStudioAgentSidebar,
+        onPreloadInspiration: preloadInspiration,
+      }) : (
       <WorkspaceHeader
         agentOpen={agentOpen}
         assetsOpen={assetsOpen}
         auth={auth}
         creditBalance={creditBalance}
         onLogout={onLogout}
-        onNotification={(notification) => {
-          if (['recharge_approved', 'recharge_rejected'].includes(notification.type)) {
-            refreshBilling().catch((requestError) => setBillingError(requestError.message));
-          }
-          if (notification.type === 'submission_paused') {
-            setSubmissionControl((current) => ({
-              ...current,
-              paused: true,
-              message: notification.message || SUBMISSION_PAUSED_MESSAGE,
-              updatedAt: notification.createdAt,
-            }));
-            setApiError(notification.message || SUBMISSION_PAUSED_MESSAGE);
-          }
-        }}
+        onNotification={handleHeaderNotification}
         onPreloadAgent={loadStudioAgentSidebar}
         onShowAdmin={onShowAdmin}
         onShowCredits={onShowCredits}
@@ -2008,6 +2778,8 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         serviceState={serviceState}
         serviceStateLabel={serviceStateLabel}
       />
+      )}
+      {desktop && desktopNotices ? <div className="dt-notices">{desktopNotices}</div> : null}
       {showWelcomeGuide ? <WelcomeGuide onDismiss={onDismissWelcomeGuide} onOpenInspiration={openInspiration} /> : null}
 
       {submissionPaused ? (
@@ -2020,10 +2792,12 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         </div>
       ) : null}
 
-      <div className={`workspace-body ${agentOpen ? 'agent-open' : ''} ${assetsOpen ? 'assets-open' : ''}`}>
+      <div className={`workspace-body ${!desktop && agentOpen ? 'agent-open' : ''} ${!desktop && assetsOpen ? 'assets-open' : ''}`}
+        data-desktop-view={desktop ? desktopView : undefined}>
       <AssetLibraryPanel
         auth={auth}
         open={assetsOpen}
+        workspaceMode={desktop}
         revision={assetLibraryRevision}
         onClose={handleCloseAssets}
         canUseInComposer={!composerAssetHint}
@@ -2033,29 +2807,48 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         onAssetDeleted={handlePanelAssetDeleted}
         onAssetsChange={handleLibraryAssetsChange}
       />
-      <button
+      {!desktop ? <button
         className={`asset-library-backdrop ${assetsOpen ? 'open' : ''}`}
         type="button"
         aria-label="收起资产库"
         aria-hidden={!assetsOpen}
         tabIndex={assetsOpen ? 0 : -1}
         onClick={() => updateAssetsOpen(false)}
-      />
-      <div className="workspace-main-area">
+      /> : null}
+      <div className="workspace-main-area" hidden={desktop && (agentOpen || assetsOpen)}>
         <main className={`single-workspace ${isPhone ? `mobile-view-${mobileView}` : ''}`}>
           <p className="sr-only" aria-live="polite">{apiStatus}</p>
-          {inspirationMounted ? (
+          <WorkspaceView {...(desktop ? { className: `dt-studio-view ${hasActiveResult ? 'is-active' : 'is-idle'}`, hidden: desktopView !== 'create' } : {})}>
+          {!desktop && inspirationMounted ? (
             <Suspense fallback={inspirationOpen ? <InspirationLoading /> : null}>
               <InspirationPanel auth={auth} open={inspirationOpen} onClose={() => setInspiration(false)} onHandoff={sendInspirationToAgent} onLibraryChange={refreshAssetLibrary} />
             </Suspense>
           ) : null}
           {/* The AI 导演's opened plan is placed here (StudioAgentActionCard). */}
-          <div className="agent-review-host" ref={setPlanReviewHost} />
+          {!desktop ? <div className="agent-review-host" ref={setPlanReviewHost} /> : (
+            DesktopCanvas ? (
+              <DesktopCanvas
+                userName={auth?.user?.name || ''}
+                token={auth?.token}
+                activeRunId={activeRunId}
+                activeResult={activeResult}
+                historyRuns={desktopSelectedRuns.feedRuns}
+                customTitles={desktopTaskPrefs.titles}
+                historyTotal={historyTotal}
+                scrollSignal={desktopStageScrollSignal}
+                restoringProjectId={restoringProjectId}
+                disabled={runLocked}
+                onOpenProject={handleOpenProject}
+                onRestoreProject={handleRestoreProjectForEditing}
+                onShowAllHistory={showTaskHistory}
+              />
+            ) : null
+          )}
           <section className={`single-clip-stage ${heroCompact ? 'is-compact' : ''}`}>
-            <div className="single-clip-title">
+            {!desktop ? <div className="single-clip-title">
               <h1>你好，想创作什么？</h1>
               <p>描述你的创意并选好输出文件夹，提交后在这里跟踪排队、预览与下载。</p>
-            </div>
+            </div> : null}
 
             <TaskTypeSwitch
               disabled={runLocked}
@@ -2067,6 +2860,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
 
             <div
               className={`single-composer is-${composerSize} ${assetDropActive ? 'asset-drop-active' : ''}`}
+              data-toolbar-density={toolbarDensity}
               ref={composerRef}
               onDragOver={handleComposerDragOver}
               onDragLeave={(event) => {
@@ -2074,27 +2868,11 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
               }}
               onDrop={handleComposerDrop}
             >
-              <div className="single-composer-head">
-                <FolderPicker
-                  disabled={runLocked}
-                  folders={outputFolders.folders}
-                  menuTitle="输出到文件夹"
-                  onCreate={outputFolders.create}
-                  onSelect={outputFolders.select}
-                  selectedKey={outputFolders.selectedKey}
-                />
-                <span className="draft-save-status" role="status" title={draftSaveStatus}>{draftSaveStatus}</span>
-                <button
-                  className="single-composer-clear"
-                  disabled={runLocked}
-                  onClick={resetWorkspace}
-                  title="清空提示词、素材和参数，开始新的创作"
-                  type="button"
-                >
-                  <Eraser size={14} />
-                  <span>清空</span>
-                </button>
-              </div>
+              {!desktop ? (
+                <div className="single-composer-head">
+                  {composerMetaControls}
+                </div>
+              ) : null}
               {(!isPhone || mobileView === 'create') ? (
                 <WorkspacePet key={petAwake ? 'awake' : 'asleep'} awake={petAwake} userId={auth.user.id} />
               ) : null}
@@ -2107,6 +2885,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                     onChange={setIdea}
                     images={mentionImages}
                     mentionEnabled={isMultimodal}
+                    showMentionHint={!desktop}
                     placeholder={PROMPT_PLACEHOLDERS[taskType] || ''}
                     disabled={runLocked}
                     sizeRef={promptSizeRef}
@@ -2120,7 +2899,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
                 )}
               </div>
 
-              {references.length > 0 ? (
+              {!desktop && references.length > 0 ? (
                 <div className="single-reference-list" aria-label="已添加的参考素材">
                   {references.map((item) => {
                     const imageOrder = item.mediaKind === 'image'
@@ -2253,144 +3032,113 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
               <div className="single-composer-toolbar">
                 <div className="single-toolbar-options">
                   {referenceKinds.length > 0 ? (
-                    <div
-                      aria-label="参考素材"
-                      className={`single-toolbar-control single-reference-group ${runLocked ? 'is-disabled' : ''}`}
-                      role="group"
-                    >
-                      {referenceKinds.map(({ kind, label, icon: Icon, count, max }) => (
-                        <label
-                          className={`single-reference-trigger ${count > 0 ? 'has-items' : ''}`}
-                          key={kind}
-                          title={`添加参考${label}（最多 ${max} 个）`}
-                        >
-                          <input
-                            accept={REFERENCE_MEDIA_ACCEPT[kind]}
-                            aria-label={`添加参考${label}，已添加 ${count} 个，最多 ${max} 个`}
-                            disabled={runLocked}
-                            multiple={max > 1}
-                            onChange={(event) => handleReferenceUpload(event, kind)}
-                            type="file"
-                          />
-                          <Icon className="single-dropdown-trigger-icon" size={15} />
-                          <span>{label}</span>
-                          <strong>{count}/{max}</strong>
-                        </label>
-                      ))}
-                    </div>
+                    desktop ? (
+                      <DesktopReferencePicker
+                        referenceKinds={referenceKinds}
+                        references={references}
+                        imageRefs={imageRefs}
+                        resolvedImageRoles={resolvedImageRoles}
+                        taskType={taskType}
+                        isMultimodal={isMultimodal}
+                        isMultiframe={isMultiframe}
+                        runLocked={runLocked}
+                        acceptMap={REFERENCE_MEDIA_ACCEPT}
+                        onUpload={handleReferenceUpload}
+                        onRemove={removeReference}
+                        onMove={moveReference}
+                        onUpdateRole={updateReferenceRole}
+                        onRetryUpload={(item) => uploadReference(item).catch((error) => setApiError(error.message))}
+                      />
+                    ) : (
+                      <div
+                        aria-label="参考素材"
+                        className={`single-toolbar-control single-reference-group ${runLocked ? 'is-disabled' : ''}`}
+                        role="group"
+                      >
+                        {referenceKinds.map(({ kind, label, icon: Icon, count, max }) => (
+                          <label
+                            className={`single-reference-trigger ${count > 0 ? 'has-items' : ''}`}
+                            key={kind}
+                            title={`添加参考${label}（最多 ${max} 个）`}
+                          >
+                            <input
+                              accept={REFERENCE_MEDIA_ACCEPT[kind]}
+                              aria-label={`添加参考${label}，已添加 ${count} 个，最多 ${max} 个`}
+                              disabled={runLocked}
+                              multiple={max > 1}
+                              onChange={(event) => handleReferenceUpload(event, kind)}
+                              type="file"
+                            />
+                            <Icon className="single-dropdown-trigger-icon" size={18} />
+                            <span>{label}</span>
+                            <strong>{count}/{max}</strong>
+                          </label>
+                        ))}
+                      </div>
+                    )
                   ) : null}
-                  {taskModelValues.length > 0 ? (
-                    <SingleDropdownControl
-                      icon={Zap}
-                      label="模型"
-                      value={jimengModel}
-                      onChange={applyModel}
-                      disabled={runLocked}
-                      type="model"
-                      groups={modelProviderGroups}
-                      options={taskModelValues.map((value) => {
-                        const previewRes = getTaskResolutions(taskType, value).includes(resolution)
-                          ? resolution
-                          : getTaskResolutions(taskType, value)[0];
-                        const previewDuration = getTaskDurationRange(taskType, value)
-                          ? clampToRange(duration, getTaskDurationRange(taskType, value))
-                          : duration;
-                        const perVideoCost = isPerVideoModel(value)
-                          ? calculateTaskCreditCost(
-                            { ...draft, model: value, resolution: previewRes, duration: previewDuration },
-                            livePricing,
-                          )
-                          : null;
-                        const novelPrice = isNovelModel(value)
-                          ? novelVideoPricePer5Seconds(value, previewRes, livePricing)
-                          : null;
-                        return {
-                          value,
-                          group: modelProvider(value),
-                          label: modelDisplayName(taskType, value),
-                          menuLabel: modelMenuLabel(taskType, value),
-                          disabled: !isModelAvailable(taskType, value, modelSettings.availability),
-                          meta: !isModelAvailable(taskType, value, modelSettings.availability) ? '已下架' : mediaKind === 'image'
-                            ? getTaskResolutions(taskType, value).join(' / ')
-                            : isPerVideoModel(value)
-                              ? (perVideoCost == null ? '按条计价' : `按条计价 · 约 ${perVideoCost} 积分`)
-                              : isNovelModel(value)
-                                ? (novelPrice == null ? '—' : `${novelPrice}积分 / 5秒`)
-                                : (activeVideoPrices[value] == null ? '—' : `${activeVideoPrices[value]}积分 / 5秒`),
-                        };
-                      })}
-                    />
-                  ) : null}
-                  <ParamsPopover
-                    disabled={runLocked}
-                    ratio={allowedRatios.length > 0 ? { value: ratio, options: allowedRatios, onChange: setRatio } : null}
-                    resolution={allowedResolutions.length > 0 ? {
-                      value: resolution,
-                      onChange: setResolution,
-                      options: allowedResolutions.map((value) => {
-                        const optionCost = perVideoModel || isNovelModel(jimengModel)
-                          ? calculateTaskCreditCost({ ...draft, resolution: value }, livePricing)
-                          : null;
-                        return {
-                          value,
-                          label: value,
-                          meta: isImageGen
-                            ? `${(activeImagePrices[jimengModel] || {})[value] ?? '—'} 积分 / 张`
-                            : isUpscale
-                              ? `${activeUpscalePrices[value] ?? '—'} 积分 / 次`
-                              : perVideoModel || isNovelModel(jimengModel)
-                                ? (optionCost == null ? '—' : `本条 ${optionCost} 积分`)
-                                : !livePricing
-                                  ? '—'
-                                  : (activeResolutionMultipliers[value] || 1) > 1
-                                    ? `积分 ×${activeResolutionMultipliers[value]}`
-                                    : '标准计费',
-                        };
-                      }),
-                    } : null}
-                    duration={durationRange ? {
-                      value: duration, min: durationRange[0], max: durationRange[1], onChange: setDuration,
-                    } : null}
-                    count={isImageGen ? {
-                      value: generateNum, max: getGenerateNumRange(jimengModel)[1], onChange: (value) => setGenerateNum(Number(value)),
-                    } : null}
-                    customSize={customSizeAllowed ? {
-                      enabled: useCustomSize,
-                      onToggle: (enabled) => setUseCustomSize(enabled),
-                      width: customWidth,
-                      height: customHeight,
-                      onWidth: setCustomWidth,
-                      onHeight: setCustomHeight,
-                      limits: activeSizeLimits,
-                    } : null}
-                  />
+                  {!desktop ? composerModelAndParams : null}
                 </div>
 
-                <button
-                  aria-label={submitLabel}
-                  className={`single-submit-button ${!hasEnoughCredits && !isSubmitting ? 'is-warning' : ''} ${submitAccepted ? 'is-submitted' : ''}`}
-                  disabled={runLocked || submissionPaused || Boolean(draftError) || Boolean(availabilityError)}
-                  onClick={handlePrimaryAction}
-                  title={submitBlocker || `提交${taskOption.label}任务`}
-                  type="button"
-                >
-                  <span className="single-submit-cost" title={perVideoPriceLabel || undefined}>
-                    {estimatedCreditCost === null ? '读取报价' : `${estimatedCreditCost} 积分`}
-                  </span>
-                  <strong key={submitLabel}>{submitLabel}</strong>
-                  <span className="single-submit-icon" aria-hidden="true">
-                    {isSubmitting ? <Loader2 className="spin" size={16} />
-                      : submitAccepted ? <Check key="done" size={16} /> : <ArrowUp key="ready" size={16} />}
-                  </span>
-                </button>
+                <div className="single-submit-wrap" ref={submitWrapRef}>
+                  {blockedHintOpen && submitBlocked && submitBlocker ? (
+                    <div
+                      className="single-submit-blocker-popover"
+                      id={submitHintId}
+                      role="alert"
+                    >
+                      {submitBlocker}
+                    </div>
+                  ) : null}
+                  <button
+                    aria-label={submitLabel}
+                    aria-disabled={submitBlocked || undefined}
+                    aria-describedby={blockedHintOpen && submitBlocked && submitBlocker ? submitHintId : undefined}
+                    className={`single-submit-button ${submitBlocked ? 'is-blocked' : ''} ${!hasEnoughCredits && !isSubmitting && !submitBlocked ? 'is-warning' : ''} ${submitAccepted ? 'is-submitted' : ''}`}
+                    disabled={runLocked}
+                    onClick={handlePrimaryAction}
+                    title={submitBlocker || `提交${taskOption.label}任务`}
+                    type="button"
+                  >
+                    <span className="single-submit-cost" title={perVideoPriceLabel || undefined}>
+                      {estimatedCreditCost === null ? '读取报价' : `${estimatedCreditCost} 积分`}
+                    </span>
+                    <strong key={submitLabel}>{submitLabel}</strong>
+                    <span className="single-submit-icon" aria-hidden="true">
+                      {isSubmitting ? <Loader2 className="spin" size={16} />
+                        : submitAccepted ? <Check key="done" size={16} /> : <ArrowUp key="ready" size={16} />}
+                    </span>
+                  </button>
+                </div>
               </div>
-              {submitHint ? (
-                <p className={`single-composer-hint ${submitBlocker ? 'is-blocking' : ''}`} role="status">
-                  {submitHint}
-                </p>
-              ) : null}
-              {showPromptField ? <PromptResizeHandle sizeRef={promptSizeRef} /> : null}
+              {showPromptField ? <PromptResizeHandle sizeRef={promptSizeRef} growUp={desktop} /> : null}
             </div>
+
+            {desktop ? (
+              <div className="dt-composer-foot" data-foot-compact={widthRem < 34 ? 'true' : undefined}>
+                <FolderPicker
+                  disabled={runLocked}
+                  folders={outputFolders.folders}
+                  menuTitle="输出到文件夹"
+                  onCreate={outputFolders.create}
+                  onSelect={outputFolders.select}
+                  selectedKey={outputFolders.selectedKey}
+                />
+                <div className="dt-composer-foot-right">
+                  {composerModelAndParams}
+                  <button
+                    className="single-composer-clear"
+                    disabled={runLocked}
+                    onClick={resetWorkspace}
+                    title="清空提示词、素材和参数，开始新的创作"
+                    type="button"
+                  >
+                    <Eraser size={14} />
+                    <span>清空</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
             {composerNotice ? (
               <div
@@ -2408,7 +3156,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
             ) : null}
           </section>
 
-          {showInspiration ? (
+          {!desktop && showInspiration ? (
             <section className="single-inspiration">
               <div className="single-section-heading">
                 <div>
@@ -2445,219 +3193,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
             </section>
           ) : null}
 
-          {hasActiveResult ? (
-            <section className="single-result-panel" aria-live="polite" ref={resultPanelRef}>
-              <div className="single-section-heading">
-                <div>
-                  <span>当前任务 · {activeTaskOption.label}</span>
-                  <strong>{activeProject?.idea || idea || activeTaskOption.label}</strong>
-                </div>
-                <em className={`single-run-status ${runStatus}`}>{runStatusLabels[runStatus] || runStatus}</em>
-              </div>
-              <div className={`single-result-grid is-${composerSize}`}>
-                {activeMediaKind === 'image' ? (
-                  <ImageResultGrid
-                    aspect={activeImageAspect}
-                    count={activeImageTileCount}
-                    ratio={activeImageRatio}
-                    overlay={activeMediaUrls.length > 0 ? null : (
-                      <div className={`single-result-placeholder ${isGenerating ? 'is-generating' : ''}`}>
-                        {isGenerating ? <Loader2 className="spin" size={28} /> : <ImagePlus size={28} />}
-                        <span>
-                          {runStatus === 'failed'
-                            ? '生成未完成'
-                            : activeImageTileCount > 1 ? `正在生成 ${activeImageTileCount} 张图片` : '正在生成图片'}
-                        </span>
-                      </div>
-                    )}
-                  >
-                    {activeMediaUrls.length > 0 ? (
-                      activeMediaUrls.map((url, index) => {
-                        const downloading = resultDownloads.has(resultDownloadKey(index));
-                        return (
-                          <figure className="single-image-result" data-result-index={index} key={`${url}-${index}`} style={{ '--i': index }}>
-                            <RunMedia
-                              runId={activeRunId}
-                              token={auth?.token}
-                              kind="image"
-                              index={index}
-                              src={url}
-                              alt={`生成结果 ${index + 1}`}
-                              onOpenImage={(src, image) => openResultPreview({ runId: activeRunId, index, src }, image)}
-                            />
-                            <button
-                              className="single-image-download"
-                              aria-busy={downloading}
-                              disabled={downloading}
-                              onClick={() => downloadActiveResult(index)}
-                              type="button"
-                            >
-                              {downloading ? <Loader2 className="spin" size={14} /> : <Download size={14} />}
-                              {downloading ? '下载中…' : saveLabel ? '保存' : '下载'}
-                            </button>
-                          </figure>
-                        );
-                      })
-                    ) : runStatus === 'failed' ? null : (
-                      Array.from({ length: activeImageTileCount }, (_, index) => (
-                        <div className="single-image-result is-pending" key={`pending-${index}`} aria-hidden="true" style={{ '--i': index }} />
-                      ))
-                    )}
-                  </ImageResultGrid>
-                ) : (
-                  <div
-                    className="single-result-preview"
-                    style={resultPreviewStyle(activeProject?.ratio || ratio)}
-                  >
-                    {finalVideoUrl ? (
-                      <RunMedia runId={activeRunId} token={auth?.token} src={finalVideoUrl} controls />
-                    ) : (
-                      <div className={`single-result-placeholder ${isGenerating ? 'is-generating' : ''}`}>
-                        {isGenerating ? <Loader2 className="spin" size={28} /> : <Film size={28} />}
-                        <span>
-                          {runStatus === 'failed'
-                            ? (autoRetry?.enabled ? '等待重新提交' : '生成未完成')
-                            : '正在生成片段'}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
-                <aside className="single-result-status" aria-label="任务信息">
-                  <div className="single-result-state">
-                    {runStatus !== 'completed' ? (
-                      <LiveProgressBar
-                        run={activeProject}
-                        runStatus={runStatus}
-                        progress={progress}
-                        isGenerating={isGenerating}
-                      />
-                    ) : null}
-                    <TaskStatusNote queue={queueInfo} stage={activeProject?.stage} />
-                    {apiStatus === FOLLOW_UP_SUBMITTED ? <p className="single-stage-copy">{apiStatus}</p> : null}
-                    {runStatus === 'queued' && activeRunId ? (
-                      <button className="single-cancel-button" onClick={cancelQueuedRun} type="button">
-                        <X size={15} />
-                        取消生成
-                      </button>
-                    ) : null}
-                    {runStatus === 'failed' && activeFailureReason ? (
-                      <div className="scene-failure-notice" role="alert">
-                        <AlertTriangle size={15} />
-                        <div>
-                          <strong>失败原因</strong>
-                          <span>{formatGenerationError(activeFailureReason, Boolean(activeProject?.creditRefundedAt))}</span>
-                        </div>
-                      </div>
-                    ) : null}
-                    {activeProject?.creditRefundedAt && Number(activeProject.creditRefund) > 0 ? (
-                      <div className="scene-refund-notice" role="status">
-                        <BadgeCheck size={15} />
-                        <span>已自动退回 <strong>{formatNumber(activeProject.creditRefund)} 积分</strong></span>
-                      </div>
-                    ) : null}
-                    {autoRetry?.canStart && !autoRetry.enabled ? (
-                      <button
-                        aria-busy={retryChangingRunId === activeRunId}
-                        className="single-result-action"
-                        disabled={Boolean(retryChangingRunId)}
-                        onClick={() => setRunAutoRetry(activeRunId, true)}
-                        type="button"
-                      >
-                        {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} /> : <RotateCcw size={16} />}
-                        自动重试
-                      </button>
-                    ) : null}
-                    {autoRetry?.attempts > 0 ? (
-                      <p className="single-stage-copy">已重试 {autoRetry.attempts} 次</p>
-                    ) : null}
-                    {autoRetryError ? (
-                      <p className="single-result-retry-error" role="alert">{formatUserError(autoRetryError)}</p>
-                    ) : null}
-                  </div>
-                  <dl className="single-result-params">
-                    <div>
-                      <dt>类型</dt>
-                      <dd>{activeTaskOption.label}</dd>
-                    </div>
-                    <div>
-                      <dt>模型</dt>
-                      <dd>{modelDisplayName(activeTaskType, activeProject ? activeProject.jimengModel : jimengModel)}</dd>
-                    </div>
-                    {(activeProject ? activeProject.ratio : (showRatioControl ? ratio : '')) ? (
-                      <div>
-                        <dt>画幅</dt>
-                        <dd>{activeProject ? activeProject.ratio : ratio}</dd>
-                      </div>
-                    ) : null}
-                    {(activeProject?.resolution || resolution) ? (
-                      <div>
-                        <dt>分辨率</dt>
-                        <dd>{activeProject?.resolution || resolution}</dd>
-                      </div>
-                    ) : null}
-                    {activeMediaKind === 'video' ? (
-                      <div>
-                        <dt>时长</dt>
-                        <dd>{formatProjectDuration(activeProject?.duration || duration)}</dd>
-                      </div>
-                    ) : (
-                      <div>
-                        <dt>数量</dt>
-                        <dd>{Number(activeProject?.generateNum || (isImageGen ? generateNum : 1))} 张</dd>
-                      </div>
-                    )}
-                  </dl>
-                  {autoRetry?.enabled ? (
-                    <button className="run-stop-retry" type="button" disabled={Boolean(retryChangingRunId)}
-                      aria-busy={retryChangingRunId === activeRunId} onClick={() => setRunAutoRetry(activeRunId, false)}>
-                      {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={15} /> : <X size={15} />}
-                      取消自动提交
-                    </button>
-                  ) : autoRetry?.stopped ? <p className="single-stage-copy" role="status">已取消自动提交</p> : null}
-                  {activeMediaKind === 'video' && finalVideoUrl ? (
-                    <div className="single-result-actions">
-                      <button
-                        aria-busy={downloadingVideo}
-                        className="single-result-action"
-                        disabled={downloadingVideo}
-                        onClick={() => downloadActiveResult()}
-                        type="button"
-                      >
-                        {downloadingVideo ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
-                        {downloadingVideo ? '下载中…' : saveLabel || '下载 MP4'}
-                      </button>
-                      <RunFollowUps
-                        key={activeRunId}
-                        availability={modelSettings.availability}
-                        onCreated={handleFollowUpCreated}
-                        pricing={billing?.pricing}
-                        run={activeProject}
-                        token={auth?.token}
-                      />
-                    </div>
-                  ) : null}
-                  {pendingShare?.runId === activeRunId ? (
-                    <div className="single-share-ready" role="status">
-                      <span>文件已下载好</span>
-                      <button type="button" onClick={sharePendingFile}>
-                        <Download size={15} />
-                        点此保存
-                      </button>
-                    </div>
-                  ) : null}
-                  {resultDownloadStatus?.runId === activeRunId ? (
-                    <p
-                      className={resultDownloadStatus.error ? 'single-result-download-error' : 'single-stage-copy'}
-                      role={resultDownloadStatus.error ? 'alert' : 'status'}
-                    >
-                      {resultDownloadStatus.message}
-                    </p>
-                  ) : null}
-                </aside>
-              </div>
-            </section>
-          ) : null}
+          {desktop ? null : activeResult}
 
           {resultImagePreview ? (
             <ImagePreviewDialog
@@ -2673,8 +3209,10 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
               />
             </ImagePreviewDialog>
           ) : null}
+          </WorkspaceView>
 
-          {showSampleVideos ? <SampleVideos disabled={runLocked} onUse={applySampleVideo} /> : null}
+          <WorkspaceView {...(desktop ? { className: 'dt-history-view', hidden: desktopView !== 'history' } : {})}>
+          {!desktop && showSampleVideos ? <SampleVideos disabled={runLocked} onUse={applySampleVideo} /> : null}
 
           {isPhone && mobileView === 'tasks' ? (
             <MobileTaskList
@@ -2708,17 +3246,27 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
             pageSize={HISTORY_PAGE_SIZE}
             folders={outputFolders}
             onUseFolder={handleUseFolderFromHistory}
+            navigationRef={desktop ? historyNavigationRef : undefined}
           />
+          {desktop && showSampleVideos ? <SampleVideos disabled={runLocked} onUse={applySampleVideo} /> : null}
+          </WorkspaceView>
+          {desktop && inspirationMounted ? (
+            <div className="dt-inspiration-view" hidden={!inspirationOpen}>
+              <Suspense fallback={inspirationOpen ? <InspirationLoading /> : null}>
+                <InspirationPanel auth={auth} open={inspirationOpen} onClose={() => setInspiration(false)} onHandoff={sendInspirationToAgent} onLibraryChange={refreshAssetLibrary} />
+              </Suspense>
+            </div>
+          ) : null}
         </main>
       </div>
-      <button
+      {!desktop ? <button
         className={`studio-agent-backdrop ${agentOpen ? 'open' : ''}`}
         type="button"
         aria-label="收起 AI 导演"
         aria-hidden={!agentOpen}
         tabIndex={agentOpen ? 0 : -1}
         onClick={() => updateAgentOpen(false)}
-      />
+      /> : null}
       {agentMounted ? (
         <Suspense
           fallback={(
@@ -2732,6 +3280,7 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
           <StudioAgentSidebar
             auth={auth}
             open={agentOpen}
+            workspaceMode={desktop}
             assetsOpen={assetsOpen}
             onClose={handleCloseAgent}
             canFillPrompt={!runLocked}
@@ -2750,17 +3299,16 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
       ) : null}
       </div>
 
-      <button
-        aria-label="遇到问题？联系开发者"
-        className="workspace-support-fab"
-        onClick={() => {
-          setSupportCopyStatus('');
-          setSupportDialogOpen(true);
-        }}
-        type="button"
-      >
-        <CircleHelp size={20} />
-      </button>
+      {desktop ? null : (
+        <button
+          aria-label="遇到问题？联系开发者"
+          className="workspace-support-fab"
+          onClick={openSupportDialog}
+          type="button"
+        >
+          <CircleHelp size={20} />
+        </button>
+      )}
 
       {isPhone ? (
         <MobileTabBar
@@ -2771,17 +3319,21 @@ function Workspace({ auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, 
         />
       ) : null}
 
-      {supportDialogOpen ? (
+      {supportDialog.rendered ? (
         <div
           className="workspace-support-backdrop"
+          data-state={supportDialog.state}
+          inert={supportDialog.closing || undefined}
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setSupportDialogOpen(false);
+            if (event.target === event.currentTarget && !supportDialog.closing) setSupportDialogOpen(false);
           }}
         >
           <section
             aria-labelledby="workspace-support-title"
             aria-modal="true"
             className="workspace-support-dialog"
+            data-state={supportDialog.state}
+            ref={supportDialogRef}
             role="dialog"
           >
             <header>

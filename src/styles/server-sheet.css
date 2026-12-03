@@ -10,6 +10,11 @@
   animation: studio-fade-in var(--studio-base) var(--studio-ease-out) backwards;
 }
 
+.server-sheet-backdrop[data-state='closing'] {
+  pointer-events: none;
+  animation: studio-fade-out 150ms var(--studio-ease-in) both;
+}
+
 .server-sheet {
   width: min(32rem, 100%);
   max-height: calc(100dvh - 1.5rem - var(--app-safe-top));
@@ -21,6 +26,11 @@
   color: var(--studio-text);
   box-shadow: var(--studio-shadow-pop);
   animation: studio-sheet-up var(--studio-slow) var(--studio-ease) backwards;
+}
+
+.server-sheet[data-state='closing'] {
+  pointer-events: none;
+  animation: studio-sheet-down 160ms var(--studio-ease-in) both;
 }
 
 .server-sheet-handle {
@@ -66,10 +76,18 @@
   border-radius: var(--studio-radius-control);
   background: transparent;
   color: var(--studio-muted);
+  cursor: pointer;
+  transition: background var(--studio-fast) ease, color var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
+}
+
+.server-sheet-close:hover {
+  background: var(--studio-surface-soft);
+  color: var(--studio-ink);
 }
 
 .server-sheet-close:active {
   background: var(--studio-surface-soft);
+  transform: scale(0.94);
 }
 
 .server-sheet-body {
@@ -95,7 +113,17 @@
   background: var(--studio-bg);
   color: var(--studio-text);
   text-align: left;
-  transition: border-color var(--studio-fast) ease, background var(--studio-fast) ease;
+  cursor: pointer;
+  transition: border-color var(--studio-fast) ease, background var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
+}
+
+.server-preset-card:hover:not(.is-selected) {
+  border-color: var(--studio-line-hover);
+  background: var(--studio-surface-soft);
+}
+
+.server-preset-card:active {
+  transform: scale(0.99);
 }
 
 .server-preset-card.is-selected {
@@ -135,6 +163,7 @@
 
 .server-preset-check {
   color: var(--studio-brand);
+  animation: studio-badge-pop var(--studio-base) var(--studio-ease-spring) backwards;
 }
 
 .server-sheet-field {
@@ -179,6 +208,7 @@
   border-radius: var(--studio-radius-control);
   font-size: var(--studio-text-sm);
   line-height: 1.45;
+  animation: studio-rise-in var(--studio-base) var(--studio-ease-out) backwards;
 }
 
 .server-sheet-status.is-ok {
@@ -211,6 +241,22 @@
   border-radius: var(--studio-radius-control);
   font-size: var(--studio-text-sm);
   font-weight: 600;
+  cursor: pointer;
+  transition: background var(--studio-fast) ease, border-color var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
+}
+
+.server-sheet-secondary:hover:not(:disabled) {
+  border-color: var(--studio-line-strong);
+  background: var(--studio-surface-soft);
+}
+
+.server-sheet-primary:hover:not(:disabled) {
+  background: var(--studio-accent-strong);
+}
+
+.server-sheet-secondary:active:not(:disabled),
+.server-sheet-primary:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .server-sheet-secondary {
@@ -261,5 +307,18 @@
   .server-sheet {
     border: 1px solid var(--studio-line);
     border-radius: var(--studio-radius-card);
+    animation: studio-dialog-in 240ms var(--studio-ease-out) backwards;
   }
+
+  .server-sheet[data-state='closing'] {
+    animation: studio-dialog-out 150ms var(--studio-ease-in) both;
+  }
+}
+
+:root[data-motion='reduce'] .server-sheet-backdrop,
+:root[data-motion='reduce'] .server-sheet,
+:root[data-motion='reduce'] .server-sheet-status,
+:root[data-motion='reduce'] .server-preset-check {
+  animation-duration: var(--studio-fast) !important;
+  transition: none !important;
 }

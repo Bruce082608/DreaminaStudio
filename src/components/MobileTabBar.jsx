@@ -1,13 +1,18 @@
-import { Bot, CircleUserRound, ListChecks, Sparkles } from 'lucide-react';
 import { requestMobileView } from '../utils/mobileNav';
 import { triggerNativeHaptic } from '../utils/nativeBridge';
+import {
+  StudioCreateIcon,
+  StudioDirectorIcon,
+  StudioProfileIcon,
+  StudioTasksIcon,
+} from './StudioIcons';
 import '../styles/mobile.css';
 
 const TABS = [
-  { id: 'create', label: '创作', icon: Sparkles },
-  { id: 'tasks', label: '任务', icon: ListChecks },
-  { id: 'agent', label: 'AI 导演', icon: Bot },
-  { id: 'me', label: '我的', icon: CircleUserRound },
+  { id: 'create', label: '创作', icon: StudioCreateIcon },
+  { id: 'tasks', label: '任务', icon: StudioTasksIcon },
+  { id: 'agent', label: 'AI 导演', icon: StudioDirectorIcon },
+  { id: 'me', label: '我的', icon: StudioProfileIcon },
 ];
 
 /**
@@ -55,7 +60,7 @@ export default function MobileTabBar({ active, taskCount = 0, onSelect, onPreloa
             type="button"
           >
             <span className="mobile-tab-icon">
-              <Icon size={22} strokeWidth={selected ? 2.2 : 1.8} aria-hidden="true" />
+              <Icon size={22} aria-hidden="true" />
               {badge ? <span className="mobile-tab-badge" aria-hidden="true">{badge > 99 ? '99+' : badge}</span> : null}
             </span>
             <span className="mobile-tab-label">{label}</span>

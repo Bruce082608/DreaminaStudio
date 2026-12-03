@@ -1,11 +1,12 @@
 import { useMemo } from 'react';
 import {
-  AlertTriangle, ChevronRight, CircleCheck, Film, ImageIcon, Loader2, RotateCcw, Sparkles,
+  AlertTriangle, ChevronRight, CircleCheck, Loader2, RotateCcw,
 } from 'lucide-react';
 import useLiveProgress from '../hooks/useLiveProgress';
 import { getTaskTypeOption, modelDisplayName } from '../config/creation';
 import { activeRunStatuses, runStageLabel, runStatusLabels } from '../utils/appConstants';
 import { formatProjectDuration } from '../utils/queueFormat';
+import { ComposerImageIcon, ComposerVideoIcon, StudioCreateIcon } from './StudioIcons';
 
 const RECENT_LIMIT = 6;
 
@@ -37,7 +38,7 @@ function TaskCard({ run, onOpen }) {
   const progress = useLiveProgress(run, run.progress);
   const option = getTaskTypeOption(run.taskType);
   const isImage = (run.mediaType || option.kind) === 'image';
-  const MediaIcon = isImage ? ImageIcon : Film;
+  const MediaIcon = isImage ? ComposerImageIcon : ComposerVideoIcon;
   const failed = run.status === 'failed';
   const retrying = failed && run.autoRetry?.enabled;
   const meta = [
@@ -104,7 +105,7 @@ export default function MobileTaskList({ projects, loading, onOpen, onCreate }) 
         </ul>
       ) : (
         <div className="mobile-tasks-empty">
-          {loading ? <Loader2 className="spin" size={20} /> : <Sparkles size={20} />}
+          {loading ? <Loader2 className="spin" size={20} /> : <StudioCreateIcon size={22} />}
           <p>{loading ? '正在读取任务…' : '没有正在生成的任务'}</p>
           {!loading ? <button type="button" onClick={onCreate}>去创作</button> : null}
         </div>

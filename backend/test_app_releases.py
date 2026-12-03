@@ -22,6 +22,23 @@ def build_fake_apk(payload: bytes = b"fake-dex-bytes", include_manifest: bool = 
     return buf.getvalue()
 
 
+def build_fake_dmg(payload: bytes = b"DREAMINA_MACOS_DMG") -> bytes:
+    body = payload.ljust(2048, b"\x00")
+    trailer = b"koly" + (b"\x00" * 508)
+    return body + trailer
+
+
+def build_fake_macos_zip(include_app_bundle: bool = True) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        if include_app_bundle:
+            archive.writestr("Dreamina Studio.app/Contents/Info.plist", b"<plist></plist>")
+            archive.writestr("Dreamina Studio.app/Contents/MacOS/DreaminaStudio", b"macho-stub")
+        else:
+            archive.writestr("README.txt", b"not an app bundle")
+    return buf.getvalue()
+
+
 class AppReleasesTest(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -365,6 +382,268 @@ class AppReleasesTest(unittest.TestCase):
         )
         self.assertEqual(ok_ota.status_code, 200, ok_ota.text)
         self.assertEqual(ok_ota.json()["otaCurrent"]["publishedBy"], "ci-release-bot")
+
+    def test_desktop_exe_publish_download_and_ota_excludes_downloads_dir(self):
+        # Empty desktop state initially
+        empty = self.client.get("/app/desktop/latest?currentVersionCode=1")
+        self.assertEqual(empty.status_code, 200)
+        self.assertFalse(empty.json()["available"])
+
+        # Reject non-PE binary
+        bad = self.client.post(
+            "/admin/app-releases/desktop",
+            headers=self._headers(self.admin.email),
+            data={"versionCode": "1", "versionName": "1.0.0"},
+            files={"exe": ("bad.exe", b"NOT_AN_EXE_PAYLOAD", "application/octet-stream")},
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # Publish valid PE stub
+        exe_bytes = b"MZ" + b"\x90\x00" + b"DREAMINA_DESKTOP_TEST_PAYLOAD" * 64
+        expected_sha = hashlib.sha256(exe_bytes).hexdigest()
+        pub = self.client.post(
+            "/admin/app-releases/desktop",
+            headers=self._headers(self.admin.email),
+            data={
+                "versionCode": "2",
+                "versionName": "1.0.0",
+                "releaseNotes": "- 首发极简 Windows 桌面客户端\n- 支持本地一键保存与多通道创作",
+            },
+            files={"exe": ("DreaminaStudio.exe", exe_bytes, "application/vnd.microsoft.portable-executable")},
+        )
+        self.assertEqual(pub.status_code, 200, pub.text)
+        current = pub.json()["current"]
+        self.assertEqual(current["versionCode"], 2)
+        self.assertEqual(current["sha256"], expected_sha)
+        self.assertTrue(current["downloadUrl"].startswith("/api/app/desktop/download/"))
+
+        latest = self.client.get("/app/desktop/latest?currentVersionCode=1")
+        self.assertEqual(latest.status_code, 200)
+        latest_body = latest.json()
+        self.assertTrue(latest_body["available"])
+        self.assertTrue(latest_body["hasUpdate"])
+        self.assertEqual(latest_body["latest"]["sha256"], expected_sha)
+
+        dl_path = latest_body["latest"]["downloadUrl"].removeprefix("/api")
+        dl = self.client.get(dl_path)
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(dl.content, exe_bytes)
+
+        # Path traversal blocked
+        self.assertEqual(self.client.get("/app/desktop/download/..%2Fusers.json").status_code, 404)
+
+        # OTA packaging ignores dist/downloads/* so desktop .exe never enters Android OTA zip
+        self._populate_web_dist("<html>ota-clean</html>", "console.log('clean');")
+        downloads_dir = self.data_dir / "web_dist" / "downloads"
+        downloads_dir.mkdir(parents=True, exist_ok=True)
+        (downloads_dir / "DreaminaStudio.exe").write_bytes(exe_bytes)
+        ota_resp = self.client.post(
+            "/admin/app-releases/android/ota/publish-live",
+            headers=self._headers(self.admin.email),
+            json={"releaseNotes": "skip downloads check"},
+        )
+        self.assertEqual(ota_resp.status_code, 200, ota_resp.text)
+        ota_name = ota_resp.json()["otaCurrent"]["fileName"]
+        with zipfile.ZipFile(self.data_dir / "app_ota" / ota_name, "r") as zf:
+            self.assertFalse(any(name.startswith("downloads/") for name in zf.namelist()))
+
+        # Withdraw desktop release
+        wd = self.client.delete("/admin/app-releases/desktop", headers=self._headers(self.admin.email))
+        self.assertEqual(wd.status_code, 200)
+        self.assertIsNone(wd.json()["current"])
+
+    def test_desktop_latest_includes_shared_ota_for_v2_clients(self):
+        self._populate_web_dist("<html>desktop-ota-v1</html>", "console.log('desktop-ota');")
+        ota_resp = self.client.post(
+            "/admin/app-releases/android/ota/publish-live",
+            headers=self._headers(self.admin.email),
+            json={"releaseNotes": "桌面同步热更", "forceReload": False, "minNativeVersionCode": 2, "label": "2026.12.02"},
+        )
+        self.assertEqual(ota_resp.status_code, 200, ota_resp.text)
+        ota_info = ota_resp.json()["otaCurrent"]
+
+        # Build 1 has no OTA support
+        b1 = self.client.get("/app/desktop/latest?currentVersionCode=1&currentWebVersion=0").json()
+        self.assertTrue(b1["ota"]["available"])
+        self.assertFalse(b1["ota"]["hasUpdate"])
+
+        # Build 2 on webVersion=0 gets OTA #1 and can download via either endpoint
+        b2 = self.client.get("/app/desktop/latest?currentVersionCode=2&currentWebVersion=0").json()
+        self.assertTrue(b2["ota"]["available"])
+        self.assertTrue(b2["ota"]["hasUpdate"])
+        self.assertFalse(b2["ota"]["mustReload"])
+        self.assertEqual(b2["ota"]["latest"]["bundleVersion"], 1)
+
+        dl_shared = self.client.get(b2["ota"]["latest"]["downloadUrl"].removeprefix("/api"))
+        self.assertEqual(dl_shared.status_code, 200)
+        self.assertEqual(hashlib.sha256(dl_shared.content).hexdigest(), ota_info["sha256"])
+
+        dl_desktop_alias = self.client.get(f"/app/desktop/ota/{ota_info['fileName']}")
+        self.assertEqual(dl_desktop_alias.status_code, 200)
+        self.assertEqual(dl_desktop_alias.content, dl_shared.content)
+
+        # Already on currentWebVersion=1 -> up to date
+        b2_current = self.client.get("/app/desktop/latest?currentVersionCode=2&currentWebVersion=1").json()
+        self.assertFalse(b2_current["ota"]["hasUpdate"])
+
+        # Forced EXE update suppresses OTA so user upgrades EXE first
+        exe_bytes = b"MZ" + b"\x90\x00" + b"FORCE_UPDATE_EXE" * 16
+        pub = self.client.post(
+            "/admin/app-releases/desktop",
+            headers=self._headers(self.admin.email),
+            data={
+                "versionCode": "3",
+                "versionName": "1.2.0",
+                "forceUpdate": "true",
+                "releaseNotes": "强制底层升级",
+            },
+            files={"exe": ("DreaminaStudio.exe", exe_bytes, "application/vnd.microsoft.portable-executable")},
+        )
+        self.assertEqual(pub.status_code, 200, pub.text)
+        forced = self.client.get("/app/desktop/latest?currentVersionCode=2&currentWebVersion=0").json()
+        self.assertTrue(forced["hasUpdate"])
+        self.assertTrue(forced["mustUpdate"])
+        self.assertFalse(forced["ota"]["hasUpdate"])
+
+    def test_desktop_macos_dmg_zip_publish_isolation_and_ota(self):
+        # Empty initially via both unified and dedicated routes
+        empty_query = self.client.get("/app/desktop/latest?platform=macos&currentVersionCode=1")
+        self.assertEqual(empty_query.status_code, 200)
+        self.assertFalse(empty_query.json()["available"])
+
+        empty_direct = self.client.get("/app/desktop/macos/latest?currentVersionCode=1")
+        self.assertEqual(empty_direct.status_code, 200)
+        self.assertFalse(empty_direct.json()["available"])
+
+        # Unsupported platform rejected
+        bad_platform = self.client.get("/app/desktop/latest?platform=linux")
+        self.assertEqual(bad_platform.status_code, 400)
+
+        # Reject invalid .dmg and invalid .zip without .app bundle
+        bad_dmg = self.client.post(
+            "/admin/app-releases/desktop/macos",
+            headers=self._headers(self.admin.email),
+            data={"versionCode": "2", "versionName": "1.1.0"},
+            files={"dmg": ("bad.dmg", b"NOT_A_DMG", "application/x-apple-diskimage")},
+        )
+        self.assertEqual(bad_dmg.status_code, 400)
+
+        bad_zip = self.client.post(
+            "/admin/app-releases/desktop/macos",
+            headers=self._headers(self.admin.email),
+            data={"versionCode": "2", "versionName": "1.1.0"},
+            files={"dmg": ("bad.zip", build_fake_macos_zip(include_app_bundle=False), "application/zip")},
+        )
+        self.assertEqual(bad_zip.status_code, 400)
+
+        # Publish Windows EXE first to ensure macOS operations stay isolated
+        exe_bytes = b"MZ" + b"\x90\x00" + b"WIN_STUB" * 32
+        win_pub = self.client.post(
+            "/admin/app-releases/desktop",
+            headers=self._headers(self.admin.email),
+            data={"versionCode": "2", "versionName": "1.1.0"},
+            files={"exe": ("DreaminaStudio-win.exe", exe_bytes, "application/vnd.microsoft.portable-executable")},
+        )
+        self.assertEqual(win_pub.status_code, 200, win_pub.text)
+
+        # Publish valid macOS Universal DMG via CI release token
+        dmg_bytes = build_fake_dmg(b"MACOS_UNIVERSAL_DMG_V2")
+        expected_dmg_sha = hashlib.sha256(dmg_bytes).hexdigest()
+        mac_pub = self.client.post(
+            "/admin/app-releases/desktop/macos",
+            headers={"X-Release-Token": "ci-super-secret-release-token-123456"},
+            data={
+                "versionCode": "2",
+                "versionName": "1.1.0",
+                "minSupportedVersionCode": "1",
+                "arch": "universal",
+                "releaseNotes": "- 新增 macOS 通用版 (.dmg)\n- 原生支持 Apple Silicon 与 Intel",
+            },
+            files={"dmg": ("DreaminaStudio-v1.1.0-macos-universal.dmg", dmg_bytes, "application/x-apple-diskimage")},
+        )
+        self.assertEqual(mac_pub.status_code, 200, mac_pub.text)
+        mac_current = mac_pub.json()["current"]
+        self.assertEqual(mac_current["platform"], "macos")
+        self.assertEqual(mac_current["arch"], "universal")
+        self.assertEqual(mac_current["sha256"], expected_dmg_sha)
+        self.assertEqual(mac_current["publishedBy"], "ci-release-bot")
+        self.assertTrue(mac_current["fileName"].endswith(".dmg"))
+
+        # Check /app/desktop/latest?platform=macos and /app/desktop/macos/latest
+        latest_q = self.client.get("/app/desktop/latest?platform=macos&currentVersionCode=1").json()
+        self.assertTrue(latest_q["available"])
+        self.assertTrue(latest_q["hasUpdate"])
+        self.assertFalse(latest_q["mustUpdate"])
+        self.assertEqual(latest_q["latest"]["platform"], "macos")
+        self.assertEqual(latest_q["latest"]["arch"], "universal")
+        self.assertEqual(latest_q["latest"]["sha256"], expected_dmg_sha)
+
+        latest_d = self.client.get("/app/desktop/macos/latest?currentVersionCode=2").json()
+        self.assertTrue(latest_d["available"])
+        self.assertFalse(latest_d["hasUpdate"])
+
+        # Download via both /app/desktop/download/{filename} and /app/desktop/macos/download/{filename}
+        dl_1 = self.client.get(mac_current["downloadUrl"].removeprefix("/api"))
+        self.assertEqual(dl_1.status_code, 200)
+        self.assertEqual(dl_1.content, dmg_bytes)
+        self.assertIn("application/x-apple-diskimage", dl_1.headers.get("content-type", ""))
+
+        dl_2 = self.client.get(f"/app/desktop/macos/download/{mac_current['fileName']}")
+        self.assertEqual(dl_2.status_code, 200)
+        self.assertEqual(dl_2.content, dmg_bytes)
+
+        # Path traversal rejected
+        self.assertEqual(self.client.get("/app/desktop/macos/download/..%2Fusers.json").status_code, 404)
+
+        # Shared OTA appears on macOS latest endpoint for Build 2+
+        self._populate_web_dist("<html>mac-ota</html>", "console.log('mac-ota');")
+        ota_pub = self.client.post(
+            "/admin/app-releases/android/ota/publish-live",
+            headers=self._headers(self.admin.email),
+            json={"releaseNotes": "macOS 同步热更", "minNativeVersionCode": 2, "label": "2026.12.03"},
+        )
+        self.assertEqual(ota_pub.status_code, 200)
+        mac_with_ota = self.client.get("/app/desktop/latest?platform=macos&currentVersionCode=2&currentWebVersion=0").json()
+        self.assertTrue(mac_with_ota["ota"]["available"])
+        self.assertTrue(mac_with_ota["ota"]["hasUpdate"])
+
+        # Publish valid macOS .zip bundle via `package` field & arm64 arch
+        zip_bytes = build_fake_macos_zip(include_app_bundle=True)
+        zip_pub = self.client.post(
+            "/admin/app-releases/desktop/macos",
+            headers=self._headers(self.admin.email),
+            data={"versionCode": "3", "versionName": "1.2.0", "arch": "arm64"},
+            files={"package": ("DreaminaStudio-arm64.zip", zip_bytes, "application/zip")},
+        )
+        self.assertEqual(zip_pub.status_code, 200, zip_pub.text)
+        self.assertEqual(zip_pub.json()["current"]["arch"], "arm64")
+        self.assertTrue(zip_pub.json()["current"]["fileName"].endswith(".zip"))
+
+        # Withdraw macOS release leaves Windows release intact
+        wd_mac = self.client.delete("/admin/app-releases/desktop/macos", headers=self._headers(self.admin.email))
+        self.assertEqual(wd_mac.status_code, 200)
+        self.assertIsNone(wd_mac.json()["current"])
+
+        win_still_active = self.client.get("/app/desktop/latest?currentVersionCode=1").json()
+        self.assertTrue(win_still_active["available"])
+        self.assertEqual(win_still_active["latest"]["platform"], "windows")
+
+        # External URL publish for macOS
+        ext_pub = self.client.post(
+            "/admin/app-releases/desktop/macos",
+            headers=self._headers(self.admin.email),
+            data={
+                "versionCode": "4",
+                "versionName": "1.3.0",
+                "arch": "universal",
+                "externalUrl": "https://cdn.example.com/DreaminaStudio-v1.3.0-macos-universal.dmg",
+                "sha256": "b" * 64,
+                "fileSize": "12345678",
+            },
+        )
+        self.assertEqual(ext_pub.status_code, 200, ext_pub.text)
+        self.assertEqual(ext_pub.json()["current"]["sourceType"], "external")
+        self.assertEqual(ext_pub.json()["current"]["platform"], "macos")
 
 
 if __name__ == "__main__":

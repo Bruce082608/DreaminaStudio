@@ -50,13 +50,26 @@ function PreviewPrompt({ text, animate }) {
   );
 }
 
-export default function AuthStudioPreview() {
-  const [index, setIndex] = useState(0);
+export default function AuthStudioPreview({
+  activeIndex,
+  onActiveIndexChange,
+  variant = 'default',
+}) {
+  const [internalIndex, setInternalIndex] = useState(0);
+  const isControlled = typeof activeIndex === 'number';
+  const index = isControlled ? activeIndex : internalIndex;
+  const setIndex = (next) => {
+    const resolved = typeof next === 'function' ? next(index) : next;
+    const bounded = ((resolved % examples.length) + examples.length) % examples.length;
+    if (!isControlled) setInternalIndex(bounded);
+    onActiveIndexChange?.(bounded);
+  };
+
   const [autoPlay, setAutoPlay] = useState(true);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [animate, setAnimate] = useState(() => !document.hidden && !motionReduced() && window.matchMedia(WIDE_QUERY).matches);
-  const example = examples[index];
+  const example = examples[index] || examples[0];
   const rotating = animate && autoPlay && !hovered && !focused;
 
   useEffect(() => {
@@ -74,13 +87,17 @@ export default function AuthStudioPreview() {
 
   useEffect(() => {
     if (!rotating) return undefined;
-    const timer = window.setTimeout(() => setIndex((index + 1) % examples.length), ROTATION_MS);
+    const timer = window.setTimeout(() => {
+      const next = (index + 1) % examples.length;
+      if (!isControlled) setInternalIndex(next);
+      onActiveIndexChange?.(next);
+    }, ROTATION_MS);
     return () => window.clearTimeout(timer);
-  }, [index, rotating]);
+  }, [index, rotating, isControlled, onActiveIndexChange]);
 
   return (
     <section
-      className="auth-studio-preview"
+      className={`auth-studio-preview${variant === 'codex' ? ' is-codex-dock' : ''}`}
       aria-label="创作演示"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}

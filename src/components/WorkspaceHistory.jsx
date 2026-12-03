@@ -1,18 +1,13 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Bot,
   Check,
   Download,
   Ellipsis,
   ExternalLink,
-  Film,
-  Folder,
   FolderInput,
   FolderOpen,
   FolderPlus,
-  ImagePlus,
-  Inbox,
   ListChecks,
   Loader2,
   MessageSquareText,
@@ -23,6 +18,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  ComposerImageIcon,
+  ComposerVideoIcon,
+  StudioDirectorIcon,
+  StudioFolderIcon,
+  StudioInboxIcon,
+} from './StudioIcons';
 import { getTaskTypeOption, taskMediaKind } from '../config/creation';
 import { apiRequest } from '../utils/api';
 import { activeRunStatuses, runStatusLabels } from '../utils/appConstants';
@@ -99,12 +101,12 @@ function RunOriginalPreview({ run, iconSize, token }) {
     const previewUrl = scene?.mediaUrls?.[0] || run.finalVideoUrl || scene?.videoUrl;
     return previewUrl
       ? <RunMedia runId={run.id} token={token} src={previewUrl} kind="image" preview />
-      : <span className="single-history-placeholder"><ImagePlus size={iconSize} /></span>;
+      : <span className="single-history-placeholder"><ComposerImageIcon size={iconSize} /></span>;
   }
   const previewUrl = run.finalVideoUrl || scene?.videoUrl || scene?.mediaUrls?.[0];
   return previewUrl
     ? <RunMedia runId={run.id} token={token} src={previewUrl} iconSize={iconSize} preview />
-    : <span className="single-history-placeholder"><Film size={iconSize} /></span>;
+    : <span className="single-history-placeholder"><ComposerVideoIcon size={iconSize} /></span>;
 }
 
 // A finished result needs no badge; only states that want attention get one.
@@ -441,9 +443,9 @@ function groupProgress(group) {
 }
 
 function GroupKind({ group }) {
-  if (group.kind === 'director') return <span className="history-folder-kind"><Bot size={12} />AI 导演</span>;
-  if (group.system) return <span className="history-folder-kind"><Inbox size={12} />默认文件夹</span>;
-  return <span className="history-folder-kind"><Folder size={12} />文件夹</span>;
+  if (group.kind === 'director') return <span className="history-folder-kind"><StudioDirectorIcon size={14} />AI 导演</span>;
+  if (group.system) return <span className="history-folder-kind"><StudioInboxIcon size={14} />默认文件夹</span>;
+  return <span className="history-folder-kind"><StudioFolderIcon size={14} />文件夹</span>;
 }
 
 function FolderCard({ group, active, isOutput, token, userId, renaming, confirmingDelete, handlers, index = 0 }) {
@@ -785,6 +787,7 @@ const WorkspaceHistory = memo(function WorkspaceHistory({
   onTotalChanged,
   onUseFolder,
   folders,
+  navigationRef,
   pageSize = DEFAULT_PAGE_SIZE,
 }) {
   const history = useHistory(token, projects, pageSize);
@@ -863,18 +866,20 @@ const WorkspaceHistory = memo(function WorkspaceHistory({
     return () => clearTimeout(timer);
   }, [deleteFolderId]);
 
-  function openFolder(id) {
+  const openFolder = useCallback((id) => {
     setFolderLimit(FOLDER_PAGE_SIZE);
     setRenamingId('');
+    setGroupError('');
     setOpenGroupId(id);
     // On phones the folder takes over the 任务 tab, so it starts at its top.
     if (window.matchMedia?.(PHONE_QUERY).matches) window.scrollTo({ top: 0, behavior: 'auto' });
-  }
+  }, []);
 
-  function closeFolder() {
+  const closeFolder = useCallback(() => {
     setOpenGroupId('');
     setRenamingId('');
-  }
+  }, []);
+  useImperativeHandle(navigationRef, () => ({ openFolder, closeFolder }), [openFolder, closeFolder]);
 
   // Back closes the open folder before it leaves 任务; hidden panels don't take the press.
   const panelRef = useRef(null);
@@ -981,7 +986,7 @@ const WorkspaceHistory = memo(function WorkspaceHistory({
     );
   }
 
-  const hasContent = items.length > 0 || history.loading || history.error || query || category !== 'all' || openGroupId;
+  const hasContent = navigationRef || items.length > 0 || history.loading || history.error || query || category !== 'all' || openGroupId;
 
   return (
     <>

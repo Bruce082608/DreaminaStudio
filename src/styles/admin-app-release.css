@@ -1,6 +1,8 @@
-.admin-release-panel {
+.admin-release-panel,
+.admin-release-panel-desktop {
   display: grid;
   gap: 0.9rem;
+  min-width: 0;
 }
 
 .admin-release-section-head {
@@ -534,6 +536,7 @@
 }
 
 .admin-release-field input,
+.admin-release-field select,
 .admin-release-field textarea {
   width: 100%;
   min-width: 0;
@@ -546,7 +549,8 @@
   font-size: var(--studio-text-sm);
 }
 
-.admin-release-field input {
+.admin-release-field input,
+.admin-release-field select {
   min-height: 2.65rem;
 }
 
