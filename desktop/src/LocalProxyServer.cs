@@ -443,14 +443,10 @@ namespace DreaminaStudio.Desktop
             sb.Append("Content-Type: ").Append(mime).Append("\r\n");
             sb.Append("Content-Length: ").Append(length).Append("\r\n");
             sb.Append("Accept-Ranges: bytes\r\n");
-            if (isLocalOverride)
-            {
-                sb.Append("Cache-Control: no-store, no-cache, must-revalidate\r\n");
-            }
-            else
-            {
-                sb.Append("Cache-Control: ").Append(lookup == "/index.html" ? "no-cache" : "public, max-age=86400").Append("\r\n");
-            }
+            // Vite fingerprints assets under /assets/. The entry document and public files
+            // keep their URLs when a different bundle is activated.
+            bool cacheable = !isLocalOverride && lookup.StartsWith("/assets/", StringComparison.Ordinal);
+            sb.Append("Cache-Control: ").Append(cacheable ? "public, max-age=86400" : "no-store").Append("\r\n");
             sb.Append("Connection: close\r\n\r\n");
 
             byte[] headBytes = Encoding.ASCII.GetBytes(sb.ToString());

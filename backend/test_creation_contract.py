@@ -4,13 +4,38 @@ import sys
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+from fastapi.testclient import TestClient
 from backend import dreamina_capabilities as c, billing, billing_service
+from backend.creation_contract import build_creation_contract
+try:
+    from backend.main import app
+except ImportError:  # pragma: no cover - flat layout fallback
+    from main import app
 
 ROOT=Path(__file__).resolve().parent.parent
 
 class CreationContractTest(unittest.TestCase):
     def test_generated_contract_matches_authoritative_backend(self):
         subprocess.run([sys.executable,str(ROOT/'scripts/export_creation_contract.py'),'--check'],check=True,cwd=ROOT,capture_output=True)
+
+    def test_build_creation_contract_matches_export_script(self):
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from scripts.export_creation_contract import contract as export_contract
+        self.assertEqual(build_creation_contract(), export_contract())
+
+    def test_public_creation_contract_endpoint(self):
+        client = TestClient(app)
+        try:
+            response = client.get('/creation-contract')
+        finally:
+            client.close()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('max-age=300', response.headers.get('cache-control', ''))
+        payload = response.json()
+        for key in ('version', 'imageModelOptions', 'videoModelSpecs', 'videoTaskModels', 'modelProviders', 'novel', 'arkPricing', 'minimaxPricing'):
+            self.assertIn(key, payload)
+        self.assertEqual(payload, json.loads(json.dumps(build_creation_contract())))
 
     def test_every_task_model_resolution_and_duration_boundary_matches_frontend(self):
         samples=[]

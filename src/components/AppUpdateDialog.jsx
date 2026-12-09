@@ -57,7 +57,7 @@ export default function AppUpdateDialog() {
   const [updateState, setUpdateState] = useState({ open: false, data: null });
   const [otaState, setOtaState] = useState({ open: false, data: null });
   const lastCheckAtRef = useRef(0);
-  const stagingKeyRef = useRef('');
+  const stagingRef = useRef(null);
   const mountedRef = useRef(true);
   const updateSheetRef = useRef(null);
   const otaBannerRef = useRef(null);
@@ -77,6 +77,19 @@ export default function AppUpdateDialog() {
     };
   }, []);
 
+  const applyStagedOta = useCallback(async (isLocal) => {
+    try {
+      const hash = window.location.hash || '';
+      const result = isLocal ? await desktopApplyLocalUpdate(hash) : await applyOtaUpdate(hash);
+      if (result?.applied === false) throw new Error('热更新尚未就绪，请重新检查更新。');
+    } catch (cause) {
+      if (mountedRef.current) {
+        setOtaState((prev) => (prev.data ? { ...prev, data: { ...prev.data, status: 'ready' } } : prev));
+        await showNativeToast(cause?.message || '刷新失败，请重试。');
+      }
+    }
+  }, []);
+
   const stageOtaSilently = useCallback(async (otaInfo, { showDownloading = false } = {}) => {
     const latest = otaInfo?.latest;
     const isLocal = Boolean(otaInfo?.isLocal || latest?.sourceType === 'local');
@@ -86,8 +99,9 @@ export default function AppUpdateDialog() {
     const stagingKey = isLocal
       ? String(latest?.sha256 || `local-${bundleVersion}`)
       : String(bundleVersion);
-    if (stagingKeyRef.current === stagingKey) return;
-    stagingKeyRef.current = stagingKey;
+    if (stagingRef.current?.downloading || (stagingRef.current?.key === stagingKey && !showDownloading)) return;
+    const attempt = { key: stagingKey, downloading: !isLocal };
+    stagingRef.current = attempt;
 
     const label = String(latest?.label || (isLocal ? '本地热更' : `热更 #${bundleVersion}`));
     const releaseNotes = String(latest?.releaseNotes || '').split('\n')[0]?.trim() || '';
@@ -109,7 +123,7 @@ export default function AppUpdateDialog() {
           });
         }
         window.setTimeout(() => {
-          void desktopApplyLocalUpdate(window.location.hash || '');
+          void applyStagedOta(true);
         }, 250);
       } else if (mountedRef.current) {
         setOtaState({
@@ -161,7 +175,7 @@ export default function AppUpdateDialog() {
             },
           });
           window.setTimeout(() => {
-            void applyOtaUpdate(window.location.hash || '');
+            void applyStagedOta(false);
           }, 1100);
         } else {
           setOtaState({
@@ -176,14 +190,17 @@ export default function AppUpdateDialog() {
           });
         }
       }
-    } catch {
-      stagingKeyRef.current = '';
+    } catch (cause) {
+      stagingRef.current = null;
       if (showDownloading && mountedRef.current) {
         setOtaState((prev) => ({ ...prev, open: false }));
-        await showNativeToast('热更新下载失败，请稍后重试');
+        const detail = cause?.message?.trim();
+        await showNativeToast(detail || '热更新下载失败，请稍后重试');
       }
+    } finally {
+      attempt.downloading = false;
     }
-  }, []);
+  }, [applyStagedOta]);
 
   const runSilentCheck = useCallback((signal) => {
     lastCheckAtRef.current = Date.now();
@@ -224,7 +241,6 @@ export default function AppUpdateDialog() {
     });
 
     const unsubscribeOta = subscribeTriggerOtaUpdate((otaInfo) => {
-      stagingKeyRef.current = '';
       void stageOtaSilently(otaInfo, { showDownloading: true });
     });
 
@@ -297,24 +313,12 @@ export default function AppUpdateDialog() {
     };
   }, [runSilentCheck, stageOtaSilently]);
 
-  const handleApplyOtaNow = useCallback(async () => {
+  const handleApplyOtaNow = useCallback(() => {
     if (!otaBanner || otaBanner.status === 'applying') return;
-    const isLocal = Boolean(otaBanner.isLocal);
     setOtaState((prev) => (prev.data ? { ...prev, data: { ...prev.data, status: 'applying' } } : prev));
     void triggerNativeHaptic('light');
-    try {
-      if (isLocal) {
-        await desktopApplyLocalUpdate(window.location.hash || '');
-      } else {
-        await applyOtaUpdate(window.location.hash || '');
-      }
-    } catch {
-      if (mountedRef.current) {
-        setOtaState((prev) => (prev.data ? { ...prev, data: { ...prev.data, status: 'ready' } } : prev));
-        await showNativeToast('刷新失败，重启应用后将自动生效');
-      }
-    }
-  }, [otaBanner]);
+    void applyStagedOta(Boolean(otaBanner.isLocal));
+  }, [applyStagedOta, otaBanner]);
 
   return (
     <>

@@ -232,7 +232,7 @@ STUDIO_AGENT_MAX_MESSAGES_PER_HOUR = max(
 STUDIO_AGENT_MAX_STORED_MESSAGES = max(
     20, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_STORED_MESSAGES", "10000"))
 )
-# Each user keeps only this many AI 导演 conversations (newest first); older
+# Each user keeps this many unpinned AI 导演 conversations (newest first); older
 # ones are deleted when a new conversation starts and once at startup.
 STUDIO_AGENT_MAX_CONVERSATIONS = max(
     1, int(os.getenv("DREAMINA_STUDIO_AGENT_MAX_CONVERSATIONS", "20"))

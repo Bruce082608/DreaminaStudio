@@ -1,0 +1,1301 @@
+package xyz.dreaminastudio.feature.director
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import xyz.dreaminastudio.core.model.ActionApprovalPayload
+import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
+import xyz.dreaminastudio.core.model.DirectorContextUsage
+import xyz.dreaminastudio.core.model.DirectorConversationDetail
+import xyz.dreaminastudio.core.model.DirectorConversationSummary
+import xyz.dreaminastudio.core.model.DirectorMessagePart
+import xyz.dreaminastudio.core.model.DirectorModelAvailability
+import xyz.dreaminastudio.core.model.DirectorModelChoice
+import xyz.dreaminastudio.core.model.DirectorReasoningEffort
+import xyz.dreaminastudio.core.model.DirectorToolLabels
+import xyz.dreaminastudio.core.model.DirectorUiMessage
+import xyz.dreaminastudio.core.model.DirectorVideoMode
+import xyz.dreaminastudio.core.model.LibraryAsset
+import xyz.dreaminastudio.core.model.ServerConfig
+import xyz.dreaminastudio.core.model.ShotEditPayload
+import xyz.dreaminastudio.core.model.StudioActionView
+import xyz.dreaminastudio.core.model.StudioPlanShot
+import xyz.dreaminastudio.core.model.TakeGeneratePayload
+import xyz.dreaminastudio.core.model.TakeQuoteResponse
+import xyz.dreaminastudio.core.model.UploadedReferenceItem
+import xyz.dreaminastudio.core.network.ApiErrorParser
+import xyz.dreaminastudio.core.network.AuthRepository
+import xyz.dreaminastudio.core.network.DirectorChatStreamEvent
+import xyz.dreaminastudio.core.network.DirectorRepository
+import xyz.dreaminastudio.core.network.DreaminaJson
+import xyz.dreaminastudio.core.network.ServerConfigStore
+import xyz.dreaminastudio.core.network.UploadRepository
+import xyz.dreaminastudio.core.network.UploadState
+import xyz.dreaminastudio.core.network.VercelAiStreamParser
+import java.util.UUID
+
+data class ShotEditorTarget(
+    val actionId: String,
+    val shot: StudioPlanShot,
+)
+
+data class ShotTakesTarget(
+    val actionId: String,
+    val shot: StudioPlanShot,
+)
+
+data class DirectorUiState(
+    val conversationId: String = "",
+    val conversationTitle: String = "新对话",
+    val conversations: List<DirectorConversationSummary> = emptyList(),
+    val isLoadingConversations: Boolean = false,
+    val isLoadingConversation: Boolean = false,
+    val isStreaming: Boolean = false,
+    val directorWorking: Boolean = false,
+    val isFollowing: Boolean = false,
+    val reasoningEffort: DirectorReasoningEffort = DirectorReasoningEffort.HIGH,
+    val videoMode: DirectorVideoMode = DirectorVideoMode.PRESET,
+    val modelChoice: DirectorModelChoice = DirectorModelChoice.NORMAL,
+    val modelAvailability: DirectorModelAvailability = DirectorModelAvailability(),
+    val contextUsage: DirectorContextUsage? = null,
+    val draftInput: String = "",
+    val attachments: List<UploadedReferenceItem> = emptyList(),
+    val actionViews: Map<String, StudioActionView> = emptyMap(),
+    val busyActionIds: Set<String> = emptySet(),
+    val actionErrors: Map<String, String> = emptyMap(),
+    val activeClarification: DirectorClarificationQuestion? = null,
+    val pinnedPlanActionId: String? = null,
+    val editingShot: ShotEditorTarget? = null,
+    val isSavingShot: Boolean = false,
+    val shotEditorError: String? = null,
+    val takesSheet: ShotTakesTarget? = null,
+    val takesQuote: TakeQuoteResponse? = null,
+    val takesQuoteKind: String? = null,
+    val isLoadingTakesQuote: Boolean = false,
+    val takesError: String? = null,
+    val isStoppingRetries: Boolean = false,
+    val messages: List<DirectorUiMessage> = emptyList(),
+    val errorMessage: String? = null,
+    val bannerMessage: String? = null,
+) {
+    val hasUploadingAttachments: Boolean
+        get() = attachments.any { it.isUploading }
+
+    val canSend: Boolean
+        get() {
+            val hasText = draftInput.trim().isNotEmpty()
+            val hasReadyAttachment = attachments.any { !it.id.isNullOrBlank() && !it.isUploading && it.error == null }
+            return !isStreaming &&
+                !hasUploadingAttachments &&
+                !isLoadingConversation &&
+                attachments.none { it.error != null } &&
+                draftInput.length <= DirectorViewModel.MAX_MESSAGE_CHARS &&
+                (hasText || hasReadyAttachment)
+        }
+}
+
+object DirectorMessageReducer {
+    private val ACTIVE_RUN_STATUSES = setOf("queued", "generating", "reconciling")
+
+    fun extractActionViews(messages: List<DirectorUiMessage>): Map<String, StudioActionView> {
+        val result = linkedMapOf<String, StudioActionView>()
+        for (message in messages) {
+            if (message.role != "assistant") continue
+            for (part in message.parts) {
+                if (part !is DirectorMessagePart.ToolCall) continue
+                if (part.state != "output-available") continue
+                if (!DirectorToolLabels.isActionTool(part.toolName)) continue
+                val obj = part.output as? JsonObject ?: continue
+                val errStr = (obj["error"] as? JsonPrimitive)?.contentOrNull
+                if (!errStr.isNullOrBlank()) continue
+                val decoded = runCatching {
+                    DreaminaJson.instance.decodeFromJsonElement(StudioActionView.serializer(), obj)
+                }.getOrNull() ?: continue
+                if (decoded.actionId.isBlank()) continue
+                result[decoded.actionId] = mergeActionView(result[decoded.actionId], decoded)
+            }
+        }
+        return result
+    }
+
+    fun mergeActionView(existing: StudioActionView?, incoming: StudioActionView): StudioActionView {
+        if (existing == null) return incoming
+        if (incoming.updatedAt < existing.updatedAt) return existing
+        if (incoming.updatedAt == existing.updatedAt && existing.shots.isNotEmpty() && incoming.shots.isEmpty()) {
+            return existing
+        }
+        return incoming
+    }
+
+    fun findLatestClarification(messages: List<DirectorUiMessage>): DirectorClarificationQuestion? {
+        val last = messages.lastOrNull() ?: return null
+        if (last.role != "assistant") return null
+        for (i in last.parts.indices.reversed()) {
+            val part = last.parts[i] as? DirectorMessagePart.ToolCall ?: continue
+            val parsed = DirectorClarificationQuestion.fromToolCall(part)
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    fun findLatestPlanActionId(
+        messages: List<DirectorUiMessage>,
+        actionViews: Map<String, StudioActionView>,
+        fallbackActionId: String? = null,
+    ): String? {
+        var best: StudioActionView? = null
+        val extracted = extractActionViews(messages)
+        for ((id, extractedView) in extracted) {
+            val current = actionViews[id] ?: extractedView
+            if (current.kind != "generation_plan") continue
+            if (best == null || current.createdAt > best.createdAt) {
+                best = current
+            }
+        }
+        if (best != null) return best.actionId
+        val fallback = fallbackActionId?.takeIf { it.isNotBlank() }
+        if (fallback != null && (actionViews[fallback]?.kind == null || actionViews[fallback]?.kind == "generation_plan")) {
+            return fallback
+        }
+        return null
+    }
+
+    fun needsActionPolling(view: StudioActionView): Boolean {
+        if (view.status == "running") return true
+        val allShots = view.referenceShots + view.shots + view.videoShots
+        return allShots.any { shot ->
+            (shot.run?.status in ACTIVE_RUN_STATUSES) ||
+                shot.takes.any { it.status in ACTIVE_RUN_STATUSES }
+        }
+    }
+
+    fun actionChargeSignature(view: StudioActionView): String {
+        val allShots = view.referenceShots + view.shots + view.videoShots
+        val submittedOrRetried = allShots.sumOf { (it.attempt - 1).coerceAtLeast(0) + if (it.run != null) 1 else 0 }
+        val failedCount = allShots.count { it.state == "failed" }
+        val takesSig = allShots.flatMap { it.takes }.joinToString(",") { "${it.id}:${it.status}" }
+        return "$submittedOrRetried|$failedCount|$takesSig"
+    }
+
+    fun sortConversations(list: List<DirectorConversationSummary>): List<DirectorConversationSummary> =
+        list.sortedWith(
+            compareByDescending<DirectorConversationSummary> { it.pinnedAt ?: if (it.isPinned) Double.MAX_VALUE else 0.0 }
+                .thenByDescending { it.updatedAt },
+        )
+}
+
+class DirectorViewModel(
+    context: Context,
+    private val userId: String,
+    private val directorRepository: DirectorRepository,
+    private val uploadRepository: UploadRepository,
+    private val authRepository: AuthRepository,
+    private val serverConfigStore: ServerConfigStore,
+) : ViewModel() {
+
+    private val prefs: SharedPreferences = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _uiState = MutableStateFlow(DirectorUiState())
+    val uiState: StateFlow<DirectorUiState> = _uiState.asStateFlow()
+
+    val serverConfig: StateFlow<ServerConfig> = serverConfigStore.config
+
+    private var streamJob: Job? = null
+    private val uploadJobs = mutableMapOf<String, Job>()
+    private val lastChargeSignatures = mutableMapOf<String, String>()
+    private var lastServerUpdatedAt: Double = 0.0
+    private var selectionVersion: Long = 0L
+
+    init {
+        val storedId = loadStoredConversationId()
+        val initialId = storedId ?: UUID.randomUUID().toString().also(::saveStoredConversationId)
+        _uiState.update { it.copy(conversationId = initialId) }
+
+        viewModelScope.launch {
+            loadModelAvailability()
+        }
+        viewModelScope.launch {
+            refreshConversations()
+        }
+        if (storedId != null) {
+            openConversation(storedId, silentNotFound = true)
+        }
+
+        startActivityPollingLoop()
+        startActionPollingLoop()
+    }
+
+    private fun startActivityPollingLoop() {
+        viewModelScope.launch {
+            _uiState
+                .map { state -> state.conversationId to (state.isFollowing || state.directorWorking) }
+                .distinctUntilChanged()
+                .collect { (convId, shouldPoll) ->
+                    if (!shouldPoll || convId.isBlank()) return@collect
+                    while (true) {
+                        delay(POLL_INTERVAL_MS)
+                        val current = _uiState.value
+                        if (current.conversationId != convId || (!current.isFollowing && !current.directorWorking)) {
+                            break
+                        }
+                        directorRepository.getConversationActivity(convId).onSuccess { activity ->
+                            if (_uiState.value.conversationId != convId) return@onSuccess
+                            _uiState.update { state ->
+                                state.copy(
+                                    directorWorking = activity.directorWorking && !state.isStreaming,
+                                    isFollowing = activity.following,
+                                    contextUsage = activity.contextUsage ?: state.contextUsage,
+                                )
+                            }
+                            val remoteStamp = activity.updatedAt ?: 0.0
+                            if (activity.exists && remoteStamp > lastServerUpdatedAt && !_uiState.value.isStreaming) {
+                                reloadConversationQuietly(convId)
+                            }
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun startActionPollingLoop() {
+        viewModelScope.launch {
+            _uiState
+                .map { state ->
+                    state.actionViews.values
+                        .filter { DirectorMessageReducer.needsActionPolling(it) }
+                        .map { it.actionId }
+                        .sorted()
+                }
+                .distinctUntilChanged()
+                .collect { activeIds ->
+                    if (activeIds.isEmpty()) return@collect
+                    while (true) {
+                        delay(POLL_INTERVAL_MS)
+                        val latestIds = _uiState.value.actionViews.values
+                            .filter { DirectorMessageReducer.needsActionPolling(it) }
+                            .map { it.actionId }
+                        if (latestIds.isEmpty()) break
+                        latestIds.forEach { actionId ->
+                            refreshAction(actionId)
+                        }
+                    }
+                }
+        }
+    }
+
+    private suspend fun loadModelAvailability() {
+        directorRepository.getModels().onSuccess { availability ->
+            _uiState.update { state ->
+                val adjustedChoice = if (state.modelChoice == DirectorModelChoice.UNCENSORED && !availability.uncensoredEligible) {
+                    DirectorModelChoice.NORMAL
+                } else {
+                    state.modelChoice
+                }
+                state.copy(
+                    modelAvailability = availability,
+                    modelChoice = adjustedChoice,
+                )
+            }
+        }
+    }
+
+    fun updateDraftInput(text: String) {
+        _uiState.update { it.copy(draftInput = text) }
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun clearBanner() {
+        _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    fun applyStarter(text: String, videoMode: DirectorVideoMode? = null) {
+        _uiState.update { state ->
+            val nextDraft = if (state.draftInput.trim().isNotEmpty()) {
+                state.draftInput.trimEnd() + "\n" + text
+            } else {
+                text
+            }
+            state.copy(
+                draftInput = nextDraft,
+                videoMode = videoMode ?: state.videoMode,
+            )
+        }
+    }
+
+    fun sendMessage(overrideText: String? = null) {
+        val snapshot = _uiState.value
+        val text = (overrideText ?: snapshot.draftInput).trim()
+        if (snapshot.isStreaming) return
+        if (snapshot.hasUploadingAttachments) {
+            _uiState.update { it.copy(bannerMessage = "素材仍在上传中，请稍候") }
+            return
+        }
+        if (snapshot.attachments.any { it.error != null }) {
+            _uiState.update { it.copy(errorMessage = "请先重试或移除上传失败的素材，再发送消息") }
+            return
+        }
+        val readyRefs = snapshot.attachments.filter { !it.id.isNullOrBlank() && !it.isUploading && it.error == null }
+        val refIds = readyRefs.mapNotNull { it.id }
+        if (text.isEmpty() && refIds.isEmpty()) return
+        if (text.length > MAX_MESSAGE_CHARS) {
+            _uiState.update { it.copy(errorMessage = "消息内容不能超过 $MAX_MESSAGE_CHARS 字") }
+            return
+        }
+
+        val conversationId = snapshot.conversationId.ifBlank {
+            UUID.randomUUID().toString().also(::saveStoredConversationId)
+        }
+        val userMessageId = UUID.randomUUID().toString()
+        val assistantMessageId = "assistant-${UUID.randomUUID()}"
+
+        val userMessage = DirectorUiMessage(
+            id = userMessageId,
+            role = "user",
+            parts = if (text.isNotEmpty()) {
+                listOf(DirectorMessagePart.Text(id = "$userMessageId-text", text = text))
+            } else {
+                emptyList()
+            },
+            referenceIds = refIds,
+        )
+        val assistantPlaceholder = DirectorUiMessage(
+            id = assistantMessageId,
+            role = "assistant",
+            parts = emptyList(),
+        )
+
+        _uiState.update { state ->
+            state.copy(
+                conversationId = conversationId,
+                messages = state.messages + userMessage + assistantPlaceholder,
+                draftInput = if (overrideText == null) "" else state.draftInput,
+                attachments = emptyList(),
+                activeClarification = null,
+                errorMessage = null,
+                isStreaming = true,
+            )
+        }
+
+        streamJob?.cancel()
+        streamJob = viewModelScope.launch {
+            val discoveredActions = mutableSetOf<String>()
+            directorRepository.streamChat(
+                conversationId = conversationId,
+                userText = text,
+                userMessageId = userMessageId,
+                referenceIds = refIds,
+                reasoningEffort = snapshot.reasoningEffort,
+                videoMode = snapshot.videoMode,
+                modelChoice = snapshot.modelChoice,
+                assistantMessageId = assistantMessageId,
+            ).collect { event ->
+                when (event) {
+                    is DirectorChatStreamEvent.MessageUpdated -> {
+                        applyStreamingAssistantMessage(assistantMessageId, event.message, stillStreaming = true)
+                        val newlyExtracted = DirectorMessageReducer.extractActionViews(listOf(event.message))
+                        newlyExtracted.keys.filter { it !in discoveredActions }.forEach { actionId ->
+                            discoveredActions.add(actionId)
+                            viewModelScope.launch { refreshAction(actionId) }
+                        }
+                    }
+
+                    is DirectorChatStreamEvent.Completed -> {
+                        applyStreamingAssistantMessage(assistantMessageId, event.message, stillStreaming = false)
+                        _uiState.update { it.copy(isStreaming = false) }
+                        reloadConversationQuietly(conversationId)
+                        refreshConversations()
+                        checkActivityOnce(conversationId)
+                    }
+
+                    is DirectorChatStreamEvent.Failed -> {
+                        val partial = event.partialMessage
+                        _uiState.update { state ->
+                            val updatedMessages = if (partial != null && partial.parts.isNotEmpty()) {
+                                state.messages.map { if (it.id == assistantMessageId) partial else it }
+                            } else {
+                                state.messages.filterNot { it.id == assistantMessageId }
+                            }
+                            state.copy(
+                                messages = updatedMessages,
+                                isStreaming = false,
+                                errorMessage = event.error.message,
+                                activeClarification = DirectorMessageReducer.findLatestClarification(updatedMessages),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyStreamingAssistantMessage(
+        placeholderId: String,
+        updated: DirectorUiMessage,
+        stillStreaming: Boolean,
+    ) {
+        _uiState.update { state ->
+            val targetId = updated.id.ifBlank { placeholderId }
+            val normalized = updated.copy(id = targetId)
+            val replaced = state.messages.map { msg ->
+                if (msg.id == placeholderId || msg.id == targetId) normalized else msg
+            }
+            val extracted = DirectorMessageReducer.extractActionViews(replaced)
+            val mergedActions = state.actionViews.toMutableMap()
+            extracted.forEach { (id, view) ->
+                mergedActions[id] = DirectorMessageReducer.mergeActionView(mergedActions[id], view)
+            }
+            val latestPlanId = DirectorMessageReducer.findLatestPlanActionId(
+                messages = replaced,
+                actionViews = mergedActions,
+                fallbackActionId = state.pinnedPlanActionId,
+            )
+            val clarification = if (stillStreaming) {
+                state.activeClarification
+            } else {
+                DirectorMessageReducer.findLatestClarification(replaced)
+            }
+            state.copy(
+                messages = replaced,
+                actionViews = mergedActions,
+                pinnedPlanActionId = latestPlanId,
+                activeClarification = clarification,
+            )
+        }
+    }
+
+    fun stopStreaming() {
+        streamJob?.cancel()
+        streamJob = null
+        _uiState.update { state ->
+            val updatedMessages = state.messages.map { msg ->
+                if (msg.role != "assistant") {
+                    msg
+                } else {
+                    val closedParts = msg.parts.map { part ->
+                        when (part) {
+                            is DirectorMessagePart.Text -> part.copy(isStreaming = false)
+                            is DirectorMessagePart.Reasoning -> part.copy(isStreaming = false)
+                            is DirectorMessagePart.ToolCall -> part
+                        }
+                    }
+                    msg.copy(parts = closedParts)
+                }
+            }.filterNot { it.role == "assistant" && it.parts.isEmpty() }
+
+            state.copy(
+                messages = updatedMessages,
+                isStreaming = false,
+                activeClarification = DirectorMessageReducer.findLatestClarification(updatedMessages),
+            )
+        }
+    }
+
+    fun selectClarificationOption(option: String) {
+        val question = _uiState.value.activeClarification ?: return
+        val extra = _uiState.value.draftInput.trim()
+        val reply = listOf("「${question.question}」我选择：$option", extra)
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
+        _uiState.update { it.copy(draftInput = "") }
+        sendMessage(overrideText = reply)
+    }
+
+    fun newConversation() {
+        selectionVersion += 1
+        streamJob?.cancel()
+        streamJob = null
+        cancelAllUploads()
+        val newId = UUID.randomUUID().toString()
+        saveStoredConversationId(newId)
+        lastServerUpdatedAt = 0.0
+        lastChargeSignatures.clear()
+        _uiState.update { state ->
+            state.copy(
+                conversationId = newId,
+                conversationTitle = "新对话",
+                messages = emptyList(),
+                isLoadingConversation = false,
+                isStreaming = false,
+                directorWorking = false,
+                isFollowing = false,
+                contextUsage = null,
+                draftInput = "",
+                attachments = emptyList(),
+                actionViews = emptyMap(),
+                busyActionIds = emptySet(),
+                actionErrors = emptyMap(),
+                activeClarification = null,
+                pinnedPlanActionId = null,
+                editingShot = null,
+                takesSheet = null,
+                takesQuote = null,
+                takesQuoteKind = null,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun openConversation(id: String) {
+        openConversation(id = id, silentNotFound = false)
+    }
+
+    private fun openConversation(id: String, silentNotFound: Boolean) {
+        val version = ++selectionVersion
+        streamJob?.cancel()
+        streamJob = null
+        cancelAllUploads()
+        saveStoredConversationId(id)
+
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    conversationId = id,
+                    isLoadingConversation = true,
+                    isStreaming = false,
+                    errorMessage = null,
+                    editingShot = null,
+                    takesSheet = null,
+                    takesQuote = null,
+                    takesQuoteKind = null,
+                )
+            }
+            directorRepository.getConversation(id, limit = 50).fold(
+                onSuccess = { detail ->
+                    if (version != selectionVersion) return@fold
+                    applyConversationDetail(detail)
+                    checkActivityOnce(id)
+                },
+                onFailure = { throwable ->
+                    if (version != selectionVersion) return@fold
+                    val parsed = ApiErrorParser.parseThrowable(throwable)
+                    if (silentNotFound && parsed.statusCode == 404) {
+                        val freshId = UUID.randomUUID().toString()
+                        saveStoredConversationId(freshId)
+                        _uiState.update {
+                            it.copy(
+                                conversationId = freshId,
+                                conversationTitle = "新对话",
+                                isLoadingConversation = false,
+                                messages = emptyList(),
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingConversation = false,
+                                errorMessage = parsed.message,
+                            )
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    private suspend fun reloadConversationQuietly(conversationId: String) {
+        directorRepository.getConversation(conversationId, limit = 50).onSuccess { detail ->
+            if (_uiState.value.conversationId == conversationId && !_uiState.value.isStreaming) {
+                applyConversationDetail(detail)
+            }
+        }
+    }
+
+    private fun applyConversationDetail(detail: DirectorConversationDetail) {
+        val uiMessages = detail.messages.map { VercelAiStreamParser.parseWireMessage(it) }
+        val extracted = DirectorMessageReducer.extractActionViews(uiMessages)
+        lastServerUpdatedAt = detail.updatedAt
+
+        _uiState.update { state ->
+            val mergedActions = state.actionViews.toMutableMap()
+            extracted.forEach { (id, view) ->
+                mergedActions[id] = DirectorMessageReducer.mergeActionView(mergedActions[id], view)
+            }
+            val latestPlanId = DirectorMessageReducer.findLatestPlanActionId(
+                messages = uiMessages,
+                actionViews = mergedActions,
+                fallbackActionId = detail.latestPlan?.actionId,
+            )
+            state.copy(
+                conversationId = detail.id,
+                conversationTitle = detail.title.ifBlank { "新对话" },
+                messages = uiMessages,
+                isLoadingConversation = false,
+                reasoningEffort = DirectorReasoningEffort.fromRaw(detail.reasoningEffort),
+                videoMode = DirectorVideoMode.fromRaw(detail.videoMode),
+                modelChoice = DirectorModelChoice.fromRaw(detail.modelChoice),
+                contextUsage = detail.contextUsage,
+                actionViews = mergedActions,
+                pinnedPlanActionId = latestPlanId,
+                activeClarification = DirectorMessageReducer.findLatestClarification(uiMessages),
+            )
+        }
+
+        val actionIdsToRefresh = buildSet {
+            addAll(extracted.keys)
+            detail.latestPlan?.actionId?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        actionIdsToRefresh.forEach { actionId ->
+            viewModelScope.launch { refreshAction(actionId) }
+        }
+    }
+
+    private suspend fun checkActivityOnce(conversationId: String) {
+        directorRepository.getConversationActivity(conversationId).onSuccess { activity ->
+            if (_uiState.value.conversationId != conversationId) return@onSuccess
+            _uiState.update { state ->
+                state.copy(
+                    directorWorking = activity.directorWorking && !state.isStreaming,
+                    isFollowing = activity.following,
+                    contextUsage = activity.contextUsage ?: state.contextUsage,
+                )
+            }
+        }
+    }
+
+    fun refreshConversations() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingConversations = true) }
+            directorRepository.listConversations().fold(
+                onSuccess = { list ->
+                    val sorted = DirectorMessageReducer.sortConversations(list)
+                    _uiState.update { state ->
+                        val activeTitle = sorted.firstOrNull { it.id == state.conversationId }?.title
+                        state.copy(
+                            conversations = sorted,
+                            isLoadingConversations = false,
+                            conversationTitle = activeTitle?.takeIf { it.isNotBlank() } ?: state.conversationTitle,
+                        )
+                    }
+                },
+                onFailure = { throwable ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingConversations = false,
+                            bannerMessage = ApiErrorParser.parseThrowable(throwable).message,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun renameConversation(id: String, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            directorRepository.updateConversation(conversationId = id, title = clean).fold(
+                onSuccess = { updated ->
+                    _uiState.update { state ->
+                        val nextList = state.conversations.map { item ->
+                            if (item.id == id) {
+                                item.copy(
+                                    title = updated.title.ifBlank { clean },
+                                    pinnedAt = updated.pinnedAt ?: item.pinnedAt,
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                        state.copy(
+                            conversations = DirectorMessageReducer.sortConversations(nextList),
+                            conversationTitle = if (state.conversationId == id) {
+                                updated.title.ifBlank { clean }
+                            } else {
+                                state.conversationTitle
+                            },
+                            bannerMessage = "已重命名对话",
+                        )
+                    }
+                },
+                onFailure = { throwable ->
+                    _uiState.update { it.copy(bannerMessage = ApiErrorParser.parseThrowable(throwable).message) }
+                },
+            )
+        }
+    }
+
+    fun togglePinConversation(id: String, pinned: Boolean) {
+        viewModelScope.launch {
+            directorRepository.updateConversation(conversationId = id, pinned = pinned).fold(
+                onSuccess = { updated ->
+                    _uiState.update { state ->
+                        val nextList = state.conversations.map { item ->
+                            if (item.id == id) {
+                                item.copy(
+                                    pinned = pinned,
+                                    pinnedAt = if (pinned) (updated.pinnedAt ?: (System.currentTimeMillis() / 1000.0)) else null,
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                        state.copy(
+                            conversations = DirectorMessageReducer.sortConversations(nextList),
+                            bannerMessage = if (pinned) "已置顶对话" else "已取消置顶",
+                        )
+                    }
+                },
+                onFailure = { throwable ->
+                    _uiState.update { it.copy(bannerMessage = ApiErrorParser.parseThrowable(throwable).message) }
+                },
+            )
+        }
+    }
+
+    fun deleteConversation(id: String) {
+        viewModelScope.launch {
+            directorRepository.deleteConversation(id).fold(
+                onSuccess = {
+                    val wasCurrent = _uiState.value.conversationId == id
+                    _uiState.update { state ->
+                        state.copy(
+                            conversations = state.conversations.filterNot { it.id == id },
+                            bannerMessage = "对话已删除",
+                        )
+                    }
+                    if (wasCurrent) {
+                        newConversation()
+                    }
+                },
+                onFailure = { throwable ->
+                    _uiState.update { it.copy(bannerMessage = ApiErrorParser.parseThrowable(throwable).message) }
+                },
+            )
+        }
+    }
+
+    fun stopConversationRetries() {
+        val convId = _uiState.value.conversationId
+        if (convId.isBlank() || _uiState.value.isStoppingRetries) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isStoppingRetries = true) }
+            directorRepository.stopConversationRetries(convId).fold(
+                onSuccess = { result ->
+                    _uiState.update {
+                        it.copy(
+                            isStoppingRetries = false,
+                            bannerMessage = result.message.ifBlank { "已停止本对话重试" },
+                        )
+                    }
+                    checkActivityOnce(convId)
+                    _uiState.value.actionViews.keys.forEach { actionId ->
+                        launch { refreshAction(actionId) }
+                    }
+                },
+                onFailure = { throwable ->
+                    _uiState.update {
+                        it.copy(
+                            isStoppingRetries = false,
+                            bannerMessage = ApiErrorParser.parseThrowable(throwable).message,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun uploadAttachments(uris: List<Uri>, expectedKind: String? = null) {
+        if (uris.isEmpty()) return
+        val current = _uiState.value.attachments
+        val remainingRoom = (MAX_ATTACHMENTS - current.size).coerceAtLeast(0)
+        if (remainingRoom <= 0) {
+            _uiState.update { it.copy(bannerMessage = "每条消息最多附带 $MAX_ATTACHMENTS 个参考素材") }
+            return
+        }
+
+        val accepted = uris.take(remainingRoom)
+        if (uris.size > remainingRoom) {
+            _uiState.update { it.copy(bannerMessage = "每条消息最多附带 $MAX_ATTACHMENTS 个参考素材，超出部分已忽略") }
+        }
+
+        accepted.forEach { uri ->
+            val metadata = uploadRepository.readMetadata(uri)
+            val mime = metadata.mimeType?.lowercase().orEmpty()
+            val mediaType = when {
+                mime.startsWith("video/") -> "video"
+                mime.startsWith("audio/") -> "audio"
+                mime.startsWith("image/") -> "image"
+                !expectedKind.isNullOrBlank() -> expectedKind
+                else -> "image"
+            }
+            val localKey = "att-${UUID.randomUUID()}"
+            val pendingItem = UploadedReferenceItem(
+                localKey = localKey,
+                name = metadata.fileName,
+                mediaType = mediaType,
+                localUriString = uri.toString(),
+                isUploading = true,
+                uploadProgress = 0f,
+            )
+            _uiState.update { state ->
+                state.copy(attachments = state.attachments + pendingItem)
+            }
+            startUploadJob(localKey, uri)
+        }
+    }
+
+    private fun startUploadJob(localKey: String, uri: Uri) {
+        uploadJobs[localKey]?.cancel()
+        uploadJobs[localKey] = viewModelScope.launch {
+            uploadRepository.uploadReferenceFlow(uri).collect { uploadState ->
+                when (uploadState) {
+                    is UploadState.Progress -> {
+                        updateAttachment(localKey) { item ->
+                            item.copy(isUploading = true, uploadProgress = uploadState.fraction, error = null)
+                        }
+                    }
+
+                    is UploadState.Success -> {
+                        val res = uploadState.response
+                        updateAttachment(localKey) { item ->
+                            item.copy(
+                                id = res.id,
+                                name = res.name.ifBlank { item.name },
+                                mediaType = res.mediaType.ifBlank { item.mediaType },
+                                durationSeconds = res.durationSeconds,
+                                isUploading = false,
+                                uploadProgress = 1f,
+                                error = null,
+                            )
+                        }
+                    }
+
+                    is UploadState.Error -> {
+                        updateAttachment(localKey) { item ->
+                            item.copy(isUploading = false, error = uploadState.message)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun retryAttachmentUpload(localKey: String) {
+        val item = _uiState.value.attachments.firstOrNull { it.localKey == localKey } ?: return
+        val uriString = item.localUriString ?: return
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
+        updateAttachment(localKey) { it.copy(isUploading = true, uploadProgress = 0f, error = null) }
+        startUploadJob(localKey, uri)
+    }
+
+    fun removeAttachment(localKey: String) {
+        uploadJobs.remove(localKey)?.cancel()
+        _uiState.update { state ->
+            state.copy(attachments = state.attachments.filterNot { it.localKey == localKey })
+        }
+    }
+
+    fun attachLibraryAsset(asset: LibraryAsset) {
+        val current = _uiState.value.attachments
+        if (current.any { it.id == asset.id }) {
+            _uiState.update { it.copy(bannerMessage = "已附加资产「${asset.name}」") }
+            return
+        }
+        if (current.size >= MAX_ATTACHMENTS) {
+            _uiState.update { it.copy(bannerMessage = "每条消息最多附带 $MAX_ATTACHMENTS 个参考素材") }
+            return
+        }
+        val item = libraryAssetToReferenceItem(asset)
+        _uiState.update { state ->
+            state.copy(
+                attachments = state.attachments + item,
+                bannerMessage = "已附加资产「${asset.name}」",
+            )
+        }
+    }
+
+    fun startNewConversationWithBrief(briefText: String, assets: List<LibraryAsset>) {
+        newConversation()
+        val readyAttachments = assets
+            .distinctBy { it.id }
+            .take(MAX_ATTACHMENTS)
+            .map(::libraryAssetToReferenceItem)
+        _uiState.update { state ->
+            state.copy(
+                draftInput = briefText,
+                attachments = readyAttachments,
+                bannerMessage = "已载入制作简报，确认后即可发送",
+            )
+        }
+    }
+
+    private fun libraryAssetToReferenceItem(asset: LibraryAsset): UploadedReferenceItem {
+        val resolvedUrl = serverConfigStore.currentConfig.resolveUrl(
+            asset.thumbUrl?.takeIf { it.isNotBlank() } ?: "/agent/uploads/${asset.id}",
+        )
+        return UploadedReferenceItem(
+            localKey = "lib-${asset.id}",
+            id = asset.id,
+            name = asset.name.ifBlank { "资产" },
+            mediaType = asset.mediaType.ifBlank { "image" },
+            localUriString = resolvedUrl,
+            uploadProgress = 1f,
+            isUploading = false,
+        )
+    }
+
+    private fun updateAttachment(localKey: String, transform: (UploadedReferenceItem) -> UploadedReferenceItem) {
+        _uiState.update { state ->
+            state.copy(
+                attachments = state.attachments.map { if (it.localKey == localKey) transform(it) else it },
+            )
+        }
+    }
+
+    private fun cancelAllUploads() {
+        uploadJobs.values.forEach { it.cancel() }
+        uploadJobs.clear()
+    }
+
+    fun setReasoningEffort(effort: DirectorReasoningEffort) {
+        _uiState.update { it.copy(reasoningEffort = effort) }
+    }
+
+    fun setVideoMode(mode: DirectorVideoMode) {
+        _uiState.update { it.copy(videoMode = mode) }
+    }
+
+    fun setModelChoice(choice: DirectorModelChoice) {
+        val availability = _uiState.value.modelAvailability
+        if (choice == DirectorModelChoice.UNCENSORED && !availability.uncensoredEligible) {
+            val msg = when {
+                availability.uncensoredSetupRequired -> "无审查模型尚未完成配置，暂不可用"
+                else -> "无审查模型仅对 Plus 及以上充值档位用户开放"
+            }
+            _uiState.update { it.copy(bannerMessage = msg) }
+            return
+        }
+        _uiState.update { it.copy(modelChoice = choice) }
+    }
+
+    fun refreshAction(actionId: String) {
+        if (actionId.isBlank()) return
+        viewModelScope.launch {
+            directorRepository.getAction(actionId).onSuccess { latest ->
+                applyUpdatedActionView(latest)
+            }
+        }
+    }
+
+    private fun applyUpdatedActionView(latest: StudioActionView) {
+        val prevSignature = lastChargeSignatures[latest.actionId]
+        val nextSignature = DirectorMessageReducer.actionChargeSignature(latest)
+        lastChargeSignatures[latest.actionId] = nextSignature
+
+        _uiState.update { state ->
+            val merged = DirectorMessageReducer.mergeActionView(state.actionViews[latest.actionId], latest)
+            val nextViews = state.actionViews + (latest.actionId to merged)
+            val nextTakesSheet = state.takesSheet?.takeIf { it.actionId == latest.actionId }?.let { target ->
+                val updatedShot = (merged.referenceShots + merged.shots + merged.videoShots)
+                    .firstOrNull { it.index == target.shot.index }
+                if (updatedShot != null) target.copy(shot = updatedShot) else target
+            } ?: state.takesSheet
+
+            state.copy(
+                actionViews = nextViews,
+                takesSheet = nextTakesSheet,
+            )
+        }
+
+        if (prevSignature != null && prevSignature != nextSignature) {
+            viewModelScope.launch { authRepository.refreshSession() }
+        }
+    }
+
+    fun approveAction(actionId: String, payload: ActionApprovalPayload) {
+        viewModelScope.launch {
+            setActionBusy(actionId, busy = true, clearError = true)
+            directorRepository.approveAction(
+                actionId = actionId,
+                phase = payload.phase,
+                expectedCredits = payload.expectedCredits,
+                reviewRetries = payload.reviewRetries,
+            ).fold(
+                onSuccess = { updated ->
+                    applyUpdatedActionView(updated)
+                    setActionBusy(actionId, busy = false)
+                    authRepository.refreshSession()
+                    if (updated.kind == "generation_plan") {
+                        _uiState.update { it.copy(isFollowing = true) }
+                        checkActivityOnce(_uiState.value.conversationId)
+                    }
+                },
+                onFailure = { throwable ->
+                    val parsed = ApiErrorParser.parseThrowable(throwable)
+                    setActionBusy(actionId, busy = false, error = parsed.message)
+                    refreshAction(actionId)
+                },
+            )
+        }
+    }
+
+    fun dismissAction(actionId: String) {
+        viewModelScope.launch {
+            setActionBusy(actionId, busy = true, clearError = true)
+            directorRepository.dismissAction(actionId).fold(
+                onSuccess = { updated ->
+                    applyUpdatedActionView(updated)
+                    setActionBusy(actionId, busy = false)
+                },
+                onFailure = { throwable ->
+                    setActionBusy(actionId, busy = false, error = ApiErrorParser.parseThrowable(throwable).message)
+                    refreshAction(actionId)
+                },
+            )
+        }
+    }
+
+    fun toggleAutopilot(actionId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            setActionBusy(actionId, busy = true, clearError = true)
+            directorRepository.updateAutopilot(actionId, enabled).fold(
+                onSuccess = { updated ->
+                    applyUpdatedActionView(updated)
+                    setActionBusy(actionId, busy = false)
+                    checkActivityOnce(_uiState.value.conversationId)
+                },
+                onFailure = { throwable ->
+                    setActionBusy(actionId, busy = false, error = ApiErrorParser.parseThrowable(throwable).message)
+                },
+            )
+        }
+    }
+
+    fun openShotEditor(actionId: String, shot: StudioPlanShot) {
+        _uiState.update {
+            it.copy(
+                editingShot = ShotEditorTarget(actionId = actionId, shot = shot),
+                shotEditorError = null,
+            )
+        }
+    }
+
+    fun closeShotEditor() {
+        _uiState.update {
+            it.copy(
+                editingShot = null,
+                isSavingShot = false,
+                shotEditorError = null,
+            )
+        }
+    }
+
+    fun saveShotEdit(actionId: String, index: Int, payload: ShotEditPayload) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingShot = true, shotEditorError = null) }
+            setActionBusy(actionId, busy = true, clearError = true)
+            directorRepository.editShot(actionId = actionId, index = index, payload = payload).fold(
+                onSuccess = { updated ->
+                    applyUpdatedActionView(updated)
+                    setActionBusy(actionId, busy = false)
+                    _uiState.update {
+                        it.copy(
+                            editingShot = null,
+                            isSavingShot = false,
+                            shotEditorError = null,
+                            bannerMessage = "分镜修改已保存",
+                        )
+                    }
+                },
+                onFailure = { throwable ->
+                    val message = ApiErrorParser.parseThrowable(throwable).message
+                    setActionBusy(actionId, busy = false, error = message)
+                    _uiState.update {
+                        it.copy(
+                            isSavingShot = false,
+                            shotEditorError = message,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun openShotTakes(actionId: String, shot: StudioPlanShot) {
+        val latestShot = _uiState.value.actionViews[actionId]?.let { view ->
+            (view.referenceShots + view.shots + view.videoShots).firstOrNull { it.index == shot.index }
+        } ?: shot
+        _uiState.update {
+            it.copy(
+                takesSheet = ShotTakesTarget(actionId = actionId, shot = latestShot),
+                takesQuote = null,
+                takesQuoteKind = null,
+                takesError = null,
+            )
+        }
+    }
+
+    fun closeShotTakes() {
+        _uiState.update {
+            it.copy(
+                takesSheet = null,
+                takesQuote = null,
+                takesQuoteKind = null,
+                isLoadingTakesQuote = false,
+                takesError = null,
+            )
+        }
+    }
+
+    fun dismissTakesQuote() {
+        _uiState.update {
+            it.copy(takesQuote = null, takesQuoteKind = null)
+        }
+    }
+
+    fun quoteTake(actionId: String, index: Int, kind: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingTakesQuote = true,
+                    takesQuote = null,
+                    takesQuoteKind = kind,
+                    takesError = null,
+                )
+            }
+            directorRepository.quoteTake(actionId = actionId, index = index, kind = kind).fold(
+                onSuccess = { quote ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingTakesQuote = false,
+                            takesQuote = quote,
+                            takesQuoteKind = kind,
+                        )
+                    }
+                },
+                onFailure = { throwable ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingTakesQuote = false,
+                            takesQuoteKind = null,
+                            takesError = ApiErrorParser.parseThrowable(throwable).message,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun generateTake(actionId: String, index: Int, payload: TakeGeneratePayload) {
+        viewModelScope.launch {
+            setActionBusy(actionId, busy = true, clearError = true)
+            _uiState.update { it.copy(takesError = null) }
+            directorRepository.generateTake(actionId = actionId, index = index, payload = payload).fold(
+                onSuccess = { updated ->
+                    applyUpdatedActionView(updated)
+                    setActionBusy(actionId, busy = false)
+                    _uiState.update {
+                        it.copy(
+                            takesQuote = null,
+                            takesQuoteKind = null,
+                            bannerMessage = if (payload.kind == "frame") "已提交构图预览" else "已提交视频试拍",
+                        )
+                    }
+                    authRepository.refreshSession()
+                },
+                onFailure = { throwable ->
+                    val msg = ApiErrorParser.parseThrowable(throwable).message
+                    setActionBusy(actionId, busy = false, error = msg)
+                    _uiState.update { it.copy(takesError = msg) }
+                },
+            )
+        }
+    }
+
+    fun selectTake(actionId: String, index: Int, runId: String) {
+        viewModelScope.launch {
+            setActionBusy(actionId, busy = true, clearError = true)
+            _uiState.update { it.copy(takesError = null) }
+            directorRepository.selectTake(actionId = actionId, index = index, runId = runId).fold(
+                onSuccess = { updated ->
+                    applyUpdatedActionView(updated)
+                    setActionBusy(actionId, busy = false)
+                    _uiState.update { it.copy(bannerMessage = "已采用此版本") }
+                },
+                onFailure = { throwable ->
+                    val msg = ApiErrorParser.parseThrowable(throwable).message
+                    setActionBusy(actionId, busy = false, error = msg)
+                    _uiState.update { it.copy(takesError = msg) }
+                },
+            )
+        }
+    }
+
+    private fun setActionBusy(actionId: String, busy: Boolean, clearError: Boolean = false, error: String? = null) {
+        _uiState.update { state ->
+            val nextBusy = if (busy) state.busyActionIds + actionId else state.busyActionIds - actionId
+            val nextErrors = state.actionErrors.toMutableMap().apply {
+                if (clearError) remove(actionId)
+                if (error != null) put(actionId, error)
+            }
+            state.copy(
+                busyActionIds = nextBusy,
+                actionErrors = nextErrors,
+            )
+        }
+    }
+
+    private fun conversationStorageKey(): String =
+        if (userId.isNotBlank()) "active_conversation_$userId" else "active_conversation"
+
+    private fun loadStoredConversationId(): String? =
+        prefs.getString(conversationStorageKey(), null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun saveStoredConversationId(id: String) {
+        prefs.edit().putString(conversationStorageKey(), id).apply()
+    }
+
+    override fun onCleared() {
+        streamJob?.cancel()
+        cancelAllUploads()
+        super.onCleared()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "dreamina_director_prefs"
+        private const val POLL_INTERVAL_MS = 4000L
+        const val MAX_ATTACHMENTS = 9
+        const val MAX_MESSAGE_CHARS = 4000
+
+        fun factory(
+            context: Context,
+            userId: String,
+            directorRepository: DirectorRepository,
+            uploadRepository: UploadRepository,
+            authRepository: AuthRepository,
+            serverConfigStore: ServerConfigStore,
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return DirectorViewModel(
+                    context = context.applicationContext,
+                    userId = userId,
+                    directorRepository = directorRepository,
+                    uploadRepository = uploadRepository,
+                    authRepository = authRepository,
+                    serverConfigStore = serverConfigStore,
+                ) as T
+            }
+        }
+    }
+}

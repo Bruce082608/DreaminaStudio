@@ -14,6 +14,7 @@ try:
     from .. import app_config, recharge_codes
     from ..auth import assert_redeem_allowed, record_redeem_failure
     from ..billing import BillingOverview, GenerationPricing, PublicRechargePackage
+    from ..creation_contract import build_creation_contract
     from ..billing_service import (
         build_billing_overview,
         list_public_recharge_packages,
@@ -27,6 +28,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import recharge_codes
     from auth import assert_redeem_allowed, record_redeem_failure
     from billing import BillingOverview, GenerationPricing, PublicRechargePackage
+    from creation_contract import build_creation_contract
     from billing_service import (
         build_billing_overview,
         list_public_recharge_packages,
@@ -92,6 +94,13 @@ def get_public_model_availability(authorization: Optional[str] = Header(default=
 def get_public_generation_pricing():
     """Return the active model pricing for public pages such as the homepage."""
     return load_generation_pricing()
+
+
+@router.get("/creation-contract")
+def get_public_creation_contract(response: Response):
+    """Return the public creation capability and pricing contract."""
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return build_creation_contract()
 
 
 @router.get("/billing/packages", response_model=List[PublicRechargePackage])

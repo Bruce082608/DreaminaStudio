@@ -119,7 +119,7 @@ namespace DreaminaStudio.Desktop
             _configStore = configStore;
             _proxyServer = proxyServer;
             _otaManager = otaManager;
-            _localDevUpdater = new LocalDevUpdater(_proxyServer, _otaManager);
+            _localDevUpdater = new LocalDevUpdater(_proxyServer, _otaManager, _configStore.GetAppDataRoot());
             _activateEvent = activateEvent;
             _updateManager = new DesktopUpdateManager(_configStore.GetAppDataRoot());
             _versionName = versionName;
@@ -338,7 +338,16 @@ namespace DreaminaStudio.Desktop
             core.ProcessFailed += OnWebViewProcessFailed;
 
             _webViewReady = true;
-            core.Navigate(_proxyServer.BaseUrl + "/");
+            NavigateToWebBundle();
+        }
+
+        private void NavigateToWebBundle(string hash = "")
+        {
+            if (!_webViewReady || _webView.CoreWebView2 == null) return;
+            string version = _versionCode + "-" + _otaManager.ActiveVersion + "-" + _localDevUpdater.ActiveShortHash;
+            string route = hash.Trim();
+            if (route.Length > 0 && !route.StartsWith("#", StringComparison.Ordinal)) route = "#" + route;
+            _webView.CoreWebView2.Navigate(_proxyServer.BaseUrl + "/?web=" + version + route);
         }
 
         private void OnWebViewProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
@@ -736,18 +745,14 @@ namespace DreaminaStudio.Desktop
                     return await DownloadOtaAsync(p);
 
                 case "ota:apply":
+                    int previousWebVer = _otaManager.ActiveVersion;
                     int newWebVer = _otaManager.ApplyPendingNow();
-                    string rawHash = GetStr(p, "hash");
-                    string normalizedHash = "";
-                    if (!string.IsNullOrWhiteSpace(rawHash))
+                    if (newWebVer != previousWebVer)
                     {
-                        normalizedHash = rawHash.StartsWith("#", StringComparison.Ordinal) ? rawHash : "#" + rawHash;
+                        _localDevUpdater.Reset(_proxyServer, _otaManager);
+                        NavigateToWebBundle(GetStr(p, "hash"));
                     }
-                    if (_webView != null && _webView.CoreWebView2 != null)
-                    {
-                        _webView.CoreWebView2.Navigate(_proxyServer.BaseUrl + "/?ota=" + newWebVer + normalizedHash);
-                    }
-                    return new Dictionary<string, object> { { "applied", true }, { "webVersion", newWebVer } };
+                    return new Dictionary<string, object> { { "applied", newWebVer != previousWebVer }, { "webVersion", newWebVer } };
 
                 case "ota:confirm":
                     return _otaManager.ConfirmActive();
@@ -755,10 +760,7 @@ namespace DreaminaStudio.Desktop
                 case "ota:reset":
                     _otaManager.ResetToBundled(_versionCode);
                     _localDevUpdater.Reset(_proxyServer, _otaManager);
-                    if (_webView != null && _webView.CoreWebView2 != null)
-                    {
-                        _webView.CoreWebView2.Navigate(_proxyServer.BaseUrl + "/");
-                    }
+                    NavigateToWebBundle();
                     return new Dictionary<string, object> { { "reset", true } };
 
                 case "localUpdate:check":
@@ -769,19 +771,7 @@ namespace DreaminaStudio.Desktop
                     Dictionary<string, object> applied = _localDevUpdater.ApplyPending(_proxyServer);
                     if (applied.ContainsKey("applied") && Convert.ToBoolean(applied["applied"]))
                     {
-                        string localHash = GetStr(p, "hash");
-                        string normalizedLocalHash = "";
-                        if (!string.IsNullOrWhiteSpace(localHash))
-                        {
-                            normalizedLocalHash = localHash.StartsWith("#", StringComparison.Ordinal) ? localHash : "#" + localHash;
-                        }
-                        string shortHash = applied.ContainsKey("shortHash") && applied["shortHash"] != null
-                            ? Convert.ToString(applied["shortHash"])
-                            : "local";
-                        if (_webView != null && _webView.CoreWebView2 != null)
-                        {
-                            _webView.CoreWebView2.Navigate(_proxyServer.BaseUrl + "/?localUpdate=" + Uri.EscapeDataString(shortHash) + normalizedLocalHash);
-                        }
+                        NavigateToWebBundle(GetStr(p, "hash"));
                     }
                     return applied;
 
@@ -954,36 +944,32 @@ namespace DreaminaStudio.Desktop
             var payload = new Dictionary<string, object> { { "id", id } };
             if (error != null) payload["error"] = error;
             else payload["result"] = result;
-            string serialized = _json.Serialize(payload);
-            string script = "window.__dreaminaDesktopReceive && window.__dreaminaDesktopReceive(" + serialized + ");";
-            ExecuteScriptSafe(script);
+            ExecuteScriptSafe(() => "window.__dreaminaDesktopReceive && window.__dreaminaDesktopReceive(" + _json.Serialize(payload) + ");");
         }
 
         private void EmitJsEvent(string eventName, object payload)
         {
-            if (!_webViewReady || _webView.CoreWebView2 == null) return;
             var evt = new Dictionary<string, object>
             {
                 { "event", eventName },
                 { "payload", payload },
             };
-            string script = "window.__dreaminaDesktopEvent && window.__dreaminaDesktopEvent(" + _json.Serialize(evt) + ");";
-            ExecuteScriptSafe(script);
+            ExecuteScriptSafe(() => "window.__dreaminaDesktopEvent && window.__dreaminaDesktopEvent(" + _json.Serialize(evt) + ");");
         }
 
-        private void ExecuteScriptSafe(string script)
+        private void ExecuteScriptSafe(Func<string> getScript)
         {
             try
             {
-                if (IsDisposed || !_webViewReady) return;
+                if (IsDisposed || !IsHandleCreated) return;
                 if (InvokeRequired)
                 {
-                    BeginInvoke((Action)(() => ExecuteScriptSafe(script)));
+                    BeginInvoke((Action)(() => ExecuteScriptSafe(getScript)));
                     return;
                 }
-                if (_webView != null && _webView.CoreWebView2 != null)
+                if (_webViewReady && _webView.CoreWebView2 != null)
                 {
-                    _webView.CoreWebView2.ExecuteScriptAsync(script);
+                    _webView.CoreWebView2.ExecuteScriptAsync(getScript());
                 }
             }
             catch { }

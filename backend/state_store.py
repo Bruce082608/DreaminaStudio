@@ -500,6 +500,10 @@ class StateStore:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN video_mode TEXT NOT NULL DEFAULT 'preset'")
             if "model_choice" not in columns:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN model_choice TEXT NOT NULL DEFAULT 'normal'")
+            if "title_customized" not in columns:
+                connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN title_customized INTEGER NOT NULL DEFAULT 0")
+            if "pinned_at" not in columns:
+                connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN pinned_at REAL")
             self._mark_legacy_users_email_verified(connection)
         self._migrate_upload_metadata()
         self._migrate_history_index()
@@ -1761,6 +1765,7 @@ class StateStore:
             "id": row["id"],
             "userId": row["user_id"],
             "title": row["title"],
+            "pinnedAt": row["pinned_at"],
             "messageCount": row["message_count"],
             "reasoningEffort": row["reasoning_effort"],
             "videoMode": row["video_mode"],
@@ -1800,36 +1805,53 @@ class StateStore:
 
     def get_studio_conversation_metadata(self, conversation_id: str) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
-            row = connection.execute('''SELECT id,user_id,title,message_count,reasoning_effort,video_mode,model_choice,created_at,updated_at
+            row = connection.execute('''SELECT id,user_id,title,pinned_at,message_count,reasoning_effort,video_mode,model_choice,created_at,updated_at
                 FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
             return self._decode_studio_conversation(row, include_messages=False) if row else None
 
     def list_studio_conversations(
-        self, *, user_id: str, limit: Optional[int] = 30, offset: int = 0,
+        self, *, user_id: str, limit: Optional[int] = 30, offset: int = 0, unpinned_only: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Newest first; ``limit=None`` returns every row after ``offset``."""
+        """Pins first, then newest activity; ``limit=None`` returns all matching rows."""
+        pin_filter = "AND pinned_at IS NULL" if unpinned_only else ""
         with self.connection() as connection:
             return [
                 self._decode_studio_conversation(row, include_messages=False)
                 for row in connection.execute(
-                    """
-                    SELECT id, user_id, title, message_count, reasoning_effort, video_mode, model_choice, created_at, updated_at
+                    f"""
+                    SELECT id, user_id, title, pinned_at, message_count, reasoning_effort, video_mode, model_choice, created_at, updated_at
                     FROM studio_agent_conversations
-                    WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?
+                    WHERE user_id = ? {pin_filter} ORDER BY pinned_at DESC, updated_at DESC, id DESC LIMIT ? OFFSET ?
                     """,
                     (user_id, -1 if limit is None else max(1, int(limit)), max(0, int(offset))),
                 )
             ]
 
-    def list_users_with_more_conversations_than(self, count: int) -> List[str]:
+    def list_users_with_more_unpinned_conversations_than(self, count: int) -> List[str]:
         with self.connection() as connection:
             return [
                 row["user_id"]
                 for row in connection.execute(
-                    "SELECT user_id FROM studio_agent_conversations GROUP BY user_id HAVING COUNT(*) > ?",
+                    "SELECT user_id FROM studio_agent_conversations WHERE pinned_at IS NULL GROUP BY user_id HAVING COUNT(*) > ?",
                     (max(0, int(count)),),
                 )
             ]
+
+    def update_studio_conversation(
+        self, *, conversation_id: str, user_id: str, title: Optional[str], pinned: Optional[bool],
+    ) -> Optional[Dict[str, Any]]:
+        with self.transaction() as connection:
+            row = connection.execute(
+                """
+                UPDATE studio_agent_conversations
+                SET title = COALESCE(?, title), title_customized = title_customized OR ? IS NOT NULL,
+                    pinned_at = CASE WHEN ? IS NULL THEN pinned_at WHEN ? THEN COALESCE(pinned_at, ?) END
+                WHERE id = ? AND user_id = ?
+                RETURNING title, pinned_at
+                """,
+                (title, title, pinned, pinned, time.time(), conversation_id, user_id),
+            ).fetchone()
+            return {"id": conversation_id, "title": row["title"], "pinnedAt": row["pinned_at"]} if row else None
 
     def set_studio_conversation_options(
         self, *, conversation_id: str, user_id: str, reasoning_effort: str, video_mode: Optional[str] = None,
@@ -1864,7 +1886,7 @@ class StateStore:
                 """
                 UPDATE studio_agent_conversations
                 SET messages = ?, message_count = ?, updated_at = ?,
-                    title = COALESCE(?, title)
+                    title = CASE WHEN title_customized THEN title ELSE COALESCE(?, title) END
                 WHERE id = ? AND user_id = ?
                 """,
                 (messages_json, int(message_count), time.time(), title, conversation_id, user_id),
@@ -1888,7 +1910,8 @@ class StateStore:
             connection.execute(
                 """
                 UPDATE studio_agent_conversations
-                SET messages = ?, message_count = ?, updated_at = ?, title = COALESCE(?, title)
+                SET messages = ?, message_count = ?, updated_at = ?,
+                    title = CASE WHEN title_customized THEN title ELSE COALESCE(?, title) END
                 WHERE id = ? AND user_id = ?
                 """,
                 (json.dumps(history, ensure_ascii=False, separators=(",", ":")), len(history),

@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Loader2, MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Loader2, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
 import { getTaskTypeOption } from '../../config/creation';
 import usePresence from '../../hooks/usePresence';
 import { activeRunStatuses, runStatusLabels } from '../../utils/appConstants';
 import { MAX_DESKTOP_TASK_TITLE, resolveDesktopRunTitle } from '../../utils/desktopTaskPrefs';
 import { formatNumber } from '../../utils/formatters';
+import { formatUserError } from '../../utils/userErrors';
 import CountUpNumber from '../CountUpNumber';
 import {
   ComposerImageIcon,
@@ -19,15 +20,20 @@ import {
 
 const RAIL_SECTIONS_KEY = 'dreamina_desktop_rail_sections';
 
+function railProjectType(project) {
+  return getTaskTypeOption(project.taskType || (project.imageIds?.length ? 'multimodal2video' : 'text2video'));
+}
+
 function readRailSections() {
   try {
     const raw = JSON.parse(localStorage.getItem(RAIL_SECTIONS_KEY) || '{}');
     return {
       folders: Boolean(raw?.folders),
       recent: Boolean(raw?.recent),
+      conversations: Boolean(raw?.conversations),
     };
   } catch {
-    return { folders: false, recent: false };
+    return { folders: false, recent: false, conversations: false };
   }
 }
 
@@ -44,6 +50,11 @@ export default function DesktopRail({
   onResizeEnd,
   onResetWidth,
   view,
+  primaryMode,
+  agentHistory,
+  onOpenConversation,
+  onUpdateConversation,
+  onDeleteConversation,
   projects,
   customTitles = {},
   pinnedIds = new Set(),
@@ -52,11 +63,11 @@ export default function DesktopRail({
   deletingProjectId = '',
   activeRunId,
   folders,
-  creationLocked,
+  newSessionDisabled,
   assetsOpen,
   inspirationOpen,
   taskCount,
-  onNewCreation,
+  onNewSession,
   onShowTasks,
   onOpenProject,
   onRenameProject,
@@ -71,13 +82,14 @@ export default function DesktopRail({
   const [sectionCollapsed, setSectionCollapsed] = useState(readRailSections);
   const [resizing, setResizing] = useState(false);
   const [openMenu, setOpenMenu] = useState(null);
-  const [confirmDeleteRunId, setConfirmDeleteRunId] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingId, setEditingId] = useState('');
   const [editingValue, setEditingValue] = useState('');
   const railRef = useRef(null);
   const navRef = useRef(null);
   const folderListRef = useRef(null);
   const recentListRef = useRef(null);
+  const conversationListRef = useRef(null);
   const menuRef = useRef(null);
   const renameInputRef = useRef(null);
 
@@ -141,10 +153,17 @@ export default function DesktopRail({
     });
   }
 
+  const directorMode = primaryMode === 'agent';
+  const { conversations = [], loading: historyLoading = true, error: historyError, activeId: activeConversationId, pendingIds } = agentHistory || {};
+  const newSessionLabel = directorMode ? '新建会话' : '新建创作';
   const foldersCollapsed = Boolean(sectionCollapsed.folders);
   const recentCollapsed = Boolean(sectionCollapsed.recent);
+  const conversationsCollapsed = Boolean(sectionCollapsed.conversations);
+  const hasFolders = !directorMode && folders.length > 0;
+  // Recent tasks are listed in both modes; the director mode lists its conversations above them.
   const hasRecentSection = projects.length > 0 || hiddenFailedCount > 0 || showFailedRuns;
-  const folderList = usePresence(!collapsed && folders.length > 0 && !foldersCollapsed, folderListRef, { timeout: 240 });
+  const folderList = usePresence(!collapsed && hasFolders && !foldersCollapsed, folderListRef, { timeout: 240 });
+  const conversationList = usePresence(!collapsed && directorMode && !conversationsCollapsed, conversationListRef, { timeout: 240 });
   const recentList = usePresence(!collapsed && hasRecentSection && !recentCollapsed, recentListRef, { timeout: 240 });
 
   useEffect(() => {
@@ -163,7 +182,7 @@ export default function DesktopRail({
     if (!openMenu) return undefined;
     const closeMenu = () => {
       setOpenMenu(null);
-      setConfirmDeleteRunId('');
+      setConfirmDelete(false);
     };
     const handlePointerDown = (event) => {
       if (menuRef.current?.contains(event.target)) return;
@@ -171,60 +190,64 @@ export default function DesktopRail({
       closeMenu();
     };
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') closeMenu();
+      if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'j')) closeMenu();
     };
-    const recentEl = recentListRef.current;
+    const rail = railRef.current;
     document.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('resize', closeMenu);
-    recentEl?.addEventListener('scroll', closeMenu, { passive: true });
+    rail?.addEventListener('scroll', closeMenu, { capture: true, passive: true });
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('resize', closeMenu);
-      recentEl?.removeEventListener('scroll', closeMenu);
+      rail?.removeEventListener('scroll', closeMenu, true);
     };
   }, [openMenu]);
 
-  function openMenuAtRect(project, rect, clientPoint = null) {
+  function openMenuAtRect(item, rect, clientPoint = null) {
     const menuWidth = 152;
     const menuHeight = 132;
     const rawX = clientPoint ? clientPoint.x : rect.right - menuWidth;
     const rawY = clientPoint ? clientPoint.y : rect.bottom + 4;
     const x = Math.round(Math.max(8, Math.min(rawX, window.innerWidth - menuWidth - 8)));
     const y = Math.round(Math.max(8, Math.min(rawY, window.innerHeight - menuHeight - 8)));
-    setConfirmDeleteRunId('');
-    setOpenMenu({ projectId: project.id, x, y });
+    setConfirmDelete(false);
+    setOpenMenu({ key: item.key, id: item.id, conversation: item.conversation, x, y });
   }
 
-  function handleMenuTriggerClick(event, project) {
+  function handleMenuTriggerClick(event, item) {
     event.stopPropagation();
-    if (openMenu?.projectId === project.id) {
+    if (openMenu?.key === item.key) {
       setOpenMenu(null);
-      setConfirmDeleteRunId('');
+      setConfirmDelete(false);
       return;
     }
-    openMenuAtRect(project, event.currentTarget.getBoundingClientRect());
+    openMenuAtRect(item, event.currentTarget.getBoundingClientRect());
   }
 
-  function handleProjectContextMenu(event, project) {
-    if (editingId === project.id) return;
+  function handleItemContextMenu(event, item) {
+    if (editingId === item.key || item.pending) return;
     event.preventDefault();
-    openMenuAtRect(project, event.currentTarget.getBoundingClientRect(), { x: event.clientX, y: event.clientY });
+    openMenuAtRect(item, event.currentTarget.getBoundingClientRect(), { x: event.clientX, y: event.clientY });
   }
 
-  function startRename(project, currentTitle) {
+  function startRename(item) {
     setOpenMenu(null);
-    setConfirmDeleteRunId('');
-    setEditingId(project.id);
-    setEditingValue(currentTitle);
+    setConfirmDelete(false);
+    setEditingId(item.key);
+    setEditingValue(item.title);
   }
 
-  function commitRename(projectId) {
-    if (editingId !== projectId) return;
-    onRenameProject?.(projectId, editingValue);
-    setEditingId('');
-    setEditingValue('');
+  function commitRename(item) {
+    if (editingId !== item.key) return;
+    if (item.conversation) {
+      const title = editingValue.trim();
+      if (title && title !== item.title) onUpdateConversation(item.id, { title });
+    } else {
+      onRenameProject?.(item.id, editingValue);
+    }
+    cancelRename();
   }
 
   function cancelRename() {
@@ -232,7 +255,108 @@ export default function DesktopRail({
     setEditingValue('');
   }
 
-  const activeMenuProject = openMenu ? projects.find((item) => item.id === openMenu.projectId) || null : null;
+  function renderManagedRow({ item, current, icon, detail, placeholder, onOpen }) {
+    const isMenuOpen = openMenu?.key === item.key;
+    return (
+      <li
+        key={item.key}
+        className={`dt-rail-project-row${item.pinned ? ' is-pinned' : ''}${isMenuOpen ? ' is-menu-open' : ''}`}
+        data-pinned={item.pinned ? 'true' : undefined}
+        onContextMenu={(event) => handleItemContextMenu(event, item)}
+      >
+        {editingId === item.key ? (
+          <form
+            className="dt-rail-rename-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              commitRename(item);
+            }}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) commitRename(item);
+            }}
+          >
+            <input
+              ref={renameInputRef}
+              type="text"
+              className="dt-rail-rename-input"
+              aria-label={item.conversation ? '重命名会话' : '重命名任务'}
+              maxLength={item.conversation ? 80 : MAX_DESKTOP_TASK_TITLE}
+              placeholder={placeholder}
+              value={editingValue}
+              onChange={(event) => setEditingValue(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  cancelRename();
+                }
+              }}
+            />
+            <button type="submit" className="dt-rail-rename-btn" aria-label="保存名称" title="保存"
+              onMouseDown={(event) => event.preventDefault()}>
+              <Check size={13} aria-hidden="true" />
+            </button>
+            <button type="button" className="dt-rail-rename-btn" aria-label="取消重命名" title="取消"
+              onMouseDown={(event) => event.preventDefault()} onClick={cancelRename}>
+              <X size={13} aria-hidden="true" />
+            </button>
+          </form>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`dt-rail-item ${item.conversation ? 'dt-rail-conversation' : 'dt-rail-project'}`}
+              aria-current={current ? 'true' : undefined}
+              title={item.title}
+              onClick={onOpen}
+            >
+              {icon}
+              {detail ? <span><strong>{item.title}</strong><small>{detail}</small></span> : <span>{item.title}</span>}
+              {item.pinned ? <Pin size={12} className="dt-rail-pin-mark" aria-hidden="true" /> : null}
+              {item.active ? <i className="dt-rail-live" aria-hidden="true" /> : null}
+            </button>
+            <button
+              type="button"
+              className="dt-rail-project-more"
+              aria-label={item.conversation ? '会话操作' : '任务操作'}
+              aria-haspopup="menu"
+              aria-expanded={isMenuOpen}
+              title="重命名、置顶或删除"
+              disabled={item.pending}
+              onClick={(event) => handleMenuTriggerClick(event, item)}
+            >
+              <MoreHorizontal size={14} aria-hidden="true" />
+            </button>
+          </>
+        )}
+      </li>
+    );
+  }
+
+  function projectItem(project, type) {
+    return {
+      key: `project:${project.id}`,
+      id: project.id,
+      title: resolveDesktopRunTitle(project, customTitles, type.label),
+      pinned: pinnedIds.has(project.id),
+      active: activeRunStatuses.has(project.status),
+      deleting: deletingProjectId === project.id,
+      project,
+    };
+  }
+
+  function conversationItem({ id, title, pinnedAt }) {
+    return { key: `conversation:${id}`, id, title, pinned: Boolean(pinnedAt), pending: pendingIds?.has(id), conversation: true };
+  }
+
+  let menuItem = null;
+  if (openMenu?.conversation && directorMode && !conversationsCollapsed && !collapsed) {
+    const selected = conversations.find(({ id }) => id === openMenu.id);
+    if (selected) menuItem = conversationItem(selected);
+  } else if (openMenu && !openMenu.conversation && !recentCollapsed && !collapsed) {
+    const selected = projects.find(({ id }) => id === openMenu.id);
+    if (selected) menuItem = projectItem(selected, railProjectType(selected));
+  }
+  const menuLabel = menuItem?.conversation ? '会话操作' : '任务操作';
 
   useLayoutEffect(() => {
     const nav = navRef.current;
@@ -275,9 +399,16 @@ export default function DesktopRail({
       aria-label="工作台导航"
     >
       <div className="dt-rail-head">
-        <strong>工作空间</strong>
-        <button type="button" className="dt-rail-add" title="新建创作 (Ctrl+N)" aria-label="新建创作" disabled={creationLocked} onClick={onNewCreation}>
-          <Plus size={16} aria-hidden="true" />
+        <button
+          type="button"
+          className="dt-rail-item dt-rail-add"
+          title={`${newSessionLabel} (Ctrl+N)`}
+          aria-label={newSessionLabel}
+          disabled={newSessionDisabled}
+          onClick={onNewSession}
+        >
+          <Plus size={18} aria-hidden="true" />
+          <span>{newSessionLabel}</span>
         </button>
       </div>
 
@@ -326,7 +457,7 @@ export default function DesktopRail({
           </div>
         </div>
 
-        {!collapsed && folders.length > 0 ? (
+        {!collapsed && hasFolders ? (
           <section className={`dt-rail-section dt-rail-folders${foldersCollapsed ? ' is-collapsed' : ''}`} aria-labelledby="dt-folder-title">
             <h2 id="dt-folder-title">
               <button
@@ -354,6 +485,37 @@ export default function DesktopRail({
                     </li>
                   );
                 })}
+              </ul>
+            ) : null}
+          </section>
+        ) : null}
+
+        {!collapsed && directorMode ? (
+          <section className={`dt-rail-section dt-rail-conversations${conversationsCollapsed ? ' is-collapsed' : ''}`} aria-labelledby="dt-conversation-title">
+            <h2 id="dt-conversation-title">
+              <button
+                type="button"
+                className="dt-rail-section-toggle"
+                aria-expanded={!conversationsCollapsed}
+                aria-controls="dt-conversation-list"
+                onClick={() => toggleSection('conversations')}
+              >
+                <span>最近对话</span>
+                <ChevronDown className="dt-rail-section-chevron" size={14} aria-hidden="true" />
+              </button>
+            </h2>
+            {conversationList.rendered ? (
+              <ul id="dt-conversation-list" ref={conversationListRef} data-state={conversationList.state} inert={conversationList.closing || undefined} tabIndex={0} aria-labelledby="dt-conversation-title">
+                {historyError ? <li className="dt-rail-empty-note"><span role="status">{formatUserError(historyError)}</span></li> : null}
+                {!historyError && conversations.length === 0 ? (
+                  <li className="dt-rail-empty-note"><span role="status">{historyLoading ? '正在读取对话…' : '还没有历史对话'}</span></li>
+                ) : null}
+                {conversations.map((conversation) => renderManagedRow({
+                  item: conversationItem(conversation),
+                  current: conversation.id === activeConversationId,
+                  icon: <MessageSquare size={16} aria-hidden="true" />,
+                  onOpen: () => onOpenConversation(conversation.id),
+                }))}
               </ul>
             ) : null}
           </section>
@@ -397,98 +559,16 @@ export default function DesktopRail({
                     ) : null}
                   </li>
                 ) : projects.map((project) => {
-                  const type = getTaskTypeOption(project.taskType || (project.imageIds?.length ? 'multimodal2video' : 'text2video'));
+                  const type = railProjectType(project);
                   const Icon = project.mediaType === 'image' ? ComposerImageIcon : ComposerVideoIcon;
-                  const title = resolveDesktopRunTitle(project, customTitles, type.label);
-                  const isPinned = pinnedIds.has(project.id);
-                  const isMenuOpen = openMenu?.projectId === project.id;
-                  const isEditing = editingId === project.id;
-                  return (
-                    <li
-                      key={project.id}
-                      className={`dt-rail-project-row${isPinned ? ' is-pinned' : ''}${isMenuOpen ? ' is-menu-open' : ''}`}
-                      data-pinned={isPinned ? 'true' : undefined}
-                      onContextMenu={(event) => handleProjectContextMenu(event, project)}
-                    >
-                      {isEditing ? (
-                        <form
-                          className="dt-rail-rename-form"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            commitRename(project.id);
-                          }}
-                          onBlur={(event) => {
-                            if (!event.currentTarget.contains(event.relatedTarget)) commitRename(project.id);
-                          }}
-                        >
-                          <input
-                            ref={renameInputRef}
-                            type="text"
-                            className="dt-rail-rename-input"
-                            aria-label="重命名任务"
-                            maxLength={MAX_DESKTOP_TASK_TITLE}
-                            placeholder={project.idea?.trim() || type.label}
-                            value={editingValue}
-                            onChange={(event) => setEditingValue(event.target.value)}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Escape') {
-                                event.preventDefault();
-                                cancelRename();
-                              }
-                            }}
-                          />
-                          <button
-                            type="submit"
-                            className="dt-rail-rename-btn"
-                            aria-label="保存名称"
-                            title="保存"
-                            onMouseDown={(event) => event.preventDefault()}
-                          >
-                            <Check size={13} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="dt-rail-rename-btn"
-                            aria-label="取消重命名"
-                            title="取消"
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={cancelRename}
-                          >
-                            <X size={13} aria-hidden="true" />
-                          </button>
-                        </form>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="dt-rail-item dt-rail-project"
-                            aria-current={view === 'create' && activeRunId === project.id ? 'true' : undefined}
-                            title={title}
-                            onClick={() => onOpenProject(project)}
-                          >
-                            <Icon size={17} />
-                            <span>
-                              <strong>{title}</strong>
-                              <small>{type.label} · {runStatusLabels[project.status] || project.status}</small>
-                            </span>
-                            {isPinned ? <Pin size={12} className="dt-rail-pin-mark" aria-hidden="true" /> : null}
-                            {activeRunStatuses.has(project.status) ? <i className="dt-rail-live" aria-hidden="true" /> : null}
-                          </button>
-                          <button
-                            type="button"
-                            className="dt-rail-project-more"
-                            aria-label="任务操作"
-                            aria-haspopup="menu"
-                            aria-expanded={isMenuOpen}
-                            title="重命名、置顶或删除"
-                            onClick={(event) => handleMenuTriggerClick(event, project)}
-                          >
-                            <MoreHorizontal size={14} aria-hidden="true" />
-                          </button>
-                        </>
-                      )}
-                    </li>
-                  );
+                  return renderManagedRow({
+                    item: projectItem(project, type),
+                    current: view === 'create' && activeRunId === project.id,
+                    icon: <Icon size={17} />,
+                    detail: `${type.label} · ${runStatusLabels[project.status] || project.status}`,
+                    placeholder: project.idea?.trim() || type.label,
+                    onOpen: () => onOpenProject(project),
+                  });
                 })}
               </ul>
             ) : null}
@@ -523,64 +603,52 @@ export default function DesktopRail({
           onKeyDown={handleResizeKeyDown}
         />
       ) : null}
-      {activeMenuProject && typeof document !== 'undefined' ? createPortal((() => {
-        const type = getTaskTypeOption(activeMenuProject.taskType || (activeMenuProject.imageIds?.length ? 'multimodal2video' : 'text2video'));
-        const displayTitle = resolveDesktopRunTitle(activeMenuProject, customTitles, type.label);
-        const isPinned = pinnedIds.has(activeMenuProject.id);
-        const isActive = activeRunStatuses.has(activeMenuProject.status);
-        const isDeleting = deletingProjectId === activeMenuProject.id;
-        const confirming = confirmDeleteRunId === activeMenuProject.id;
-        return (
-          <div
-            ref={menuRef}
-            className="dt-rail-menu"
-            role="menu"
-            aria-label="任务操作"
-            style={{ left: openMenu.x, top: openMenu.y }}
+      {menuItem && typeof document !== 'undefined' ? createPortal(
+        <div
+          ref={menuRef}
+          className="dt-rail-menu"
+          role="menu"
+          aria-label={menuLabel}
+          style={{ left: openMenu.x, top: openMenu.y }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="dt-rail-menu-item"
+            onClick={() => {
+              if (menuItem.conversation) onUpdateConversation(menuItem.id, { pinned: !menuItem.pinned });
+              else onTogglePinProject?.(menuItem.id);
+              setOpenMenu(null);
+            }}
           >
-            <button
-              type="button"
-              role="menuitem"
-              className="dt-rail-menu-item"
-              onClick={() => {
-                onTogglePinProject?.(activeMenuProject.id);
+            {menuItem.pinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
+            <span>{menuItem.pinned ? '取消置顶' : '置顶'}</span>
+          </button>
+          <button type="button" role="menuitem" className="dt-rail-menu-item" onClick={() => startRename(menuItem)}>
+            <Pencil size={14} aria-hidden="true" />
+            <span>重命名</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={`dt-rail-menu-item is-danger${confirmDelete ? ' is-confirm' : ''}`}
+            disabled={menuItem.active || menuItem.deleting}
+            title={menuItem.active ? '进行中的任务不能删除' : confirmDelete ? '再次点击确认删除' : `删除${menuItem.conversation ? '会话' : '任务记录'}`}
+            onClick={() => {
+              if (confirmDelete) {
                 setOpenMenu(null);
-              }}
-            >
-              {isPinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
-              <span>{isPinned ? '取消置顶' : '置顶'}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="dt-rail-menu-item"
-              onClick={() => startRename(activeMenuProject, displayTitle)}
-            >
-              <Pencil size={14} aria-hidden="true" />
-              <span>重命名</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className={`dt-rail-menu-item is-danger${confirming ? ' is-confirm' : ''}`}
-              disabled={isActive || isDeleting}
-              title={isActive ? '进行中的任务不能删除' : confirming ? '再次点击确认删除' : '删除任务记录'}
-              onClick={() => {
-                if (confirming) {
-                  setOpenMenu(null);
-                  setConfirmDeleteRunId('');
-                  onDeleteProject?.(activeMenuProject);
-                } else {
-                  setConfirmDeleteRunId(activeMenuProject.id);
-                }
-              }}
-            >
-              {isDeleting ? <Loader2 className="spin" size={14} aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
-              <span>{isDeleting ? '删除中…' : confirming ? '确认删除' : '删除'}</span>
-            </button>
-          </div>
-        );
-      })(), document.body) : null}
+                setConfirmDelete(false);
+                if (menuItem.conversation) onDeleteConversation(menuItem.id);
+                else onDeleteProject?.(menuItem.project);
+              } else {
+                setConfirmDelete(true);
+              }
+            }}
+          >
+            {menuItem.deleting ? <Loader2 className="spin" size={14} aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
+            <span>{menuItem.deleting ? '删除中…' : confirmDelete ? '确认删除' : '删除'}</span>
+          </button>
+        </div>, document.body) : null}
     </nav>
   );
 }

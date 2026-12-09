@@ -1,6 +1,6 @@
-/* Installed-app (PWA & native Android Capacitor) safe-area and install-hint support.
+/* Installed-app (PWA) safe-area and install-hint support.
    index.html uses viewport-fit=cover, so content reaches behind system bars and cutouts.
-   Use --app-safe-* tokens so both WebView env() and Capacitor SystemBars variables apply. */
+   Use --app-safe-* tokens so both WebView env() and --safe-area-inset-* variables apply. */
 
 :root .workspace-shell,
 :root .admin-shell {

@@ -36,6 +36,7 @@ import useModelAvailability from '../hooks/useModelAvailability';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { PageMobileTabBar } from '../components/MobileTabBar';
 import { PHONE_QUERY } from '../utils/mobileNav';
+import { stashProfileAssetsReturn } from '../utils/desktopNavigation';
 import { apiRequest } from '../utils/api';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole, roleDisplayLabel } from '../utils/roles';
@@ -350,6 +351,8 @@ export default function ProfilePage({
 
   function openAssetLibrary() {
     if (nativeDesktop) {
+      // The library's 返回 goes back to this page.
+      stashProfileAssetsReturn(auth?.user?.id);
       requestDesktopAssets();
       onShowCreate();
       return;

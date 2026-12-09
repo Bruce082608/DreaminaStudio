@@ -1096,7 +1096,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         </div>
       </aside>
 
-      <section className="admin-main" inert={mobileMenuOpen || undefined}>
+      <section className={`admin-main${currentAdminView === 'users' ? ' admin-main-users' : ''}`} inert={mobileMenuOpen || undefined}>
         <header className="admin-topbar">
           <div className="admin-topbar-heading">
             <button ref={menuTriggerRef} className="admin-menu-trigger" type="button" aria-label="打开后台导航" aria-expanded={mobileMenuOpen} aria-controls="admin-navigation" onClick={() => setMobileMenuOpen(true)}><Menu size={19} /></button>

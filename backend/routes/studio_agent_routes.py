@@ -360,8 +360,31 @@ def list_conversations(current_user: UserRecord = Depends(get_current_user)) -> 
     ensure_enabled()
     return [
         {key: value for key, value in conversation.items() if key != "userId"}
-        for conversation in get_state_store().list_studio_conversations(user_id=current_user.id)
+        for conversation in get_state_store().list_studio_conversations(user_id=current_user.id, limit=None)
     ]
+
+
+class ConversationUpdate(BaseModel):
+    title: Optional[str] = Field(None, max_length=80)
+    pinned: Optional[bool] = None
+
+
+@router.patch("/conversations/{conversation_id}")
+async def update_conversation(
+    conversation_id: str, update: ConversationUpdate, current_user: UserRecord = Depends(get_current_user),
+) -> Dict[str, Any]:
+    ensure_enabled()
+    title = update.title.strip() if update.title is not None else None
+    if title == "" or (title is None and update.pinned is None):
+        raise HTTPException(status_code=422, detail="请提供会话名称或置顶状态")
+    if (current_user.id, conversation_id) in studio_conversations.deleting_conversations:
+        raise HTTPException(status_code=409, detail="对话正在删除")
+    result = get_state_store().update_studio_conversation(
+        conversation_id=conversation_id, user_id=current_user.id, title=title, pinned=update.pinned,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    return result
 
 
 @router.get("/conversations/{conversation_id}")
@@ -461,7 +484,8 @@ async def stop_conversation_retries(
 async def delete_conversation(conversation_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, bool]:
     ensure_enabled()
     get_owned_conversation(conversation_id, current_user)
-    await studio_conversations.delete_conversation(conversation_id, current_user)
+    if not await studio_conversations.delete_conversation(conversation_id, current_user):
+        raise HTTPException(status_code=409, detail="对话正在删除")
     return {"deleted": True}
 
 

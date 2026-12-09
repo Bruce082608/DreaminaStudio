@@ -1,0 +1,278 @@
+package xyz.dreaminastudio.feature.director
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import xyz.dreaminastudio.core.model.DirectorConversationSummary
+import xyz.dreaminastudio.core.model.DirectorMessagePart
+import xyz.dreaminastudio.core.model.DirectorUiMessage
+import xyz.dreaminastudio.core.model.StudioActionView
+import xyz.dreaminastudio.core.model.StudioPlanShot
+import xyz.dreaminastudio.core.model.StudioShotRunSummary
+import xyz.dreaminastudio.core.model.StudioShotTake
+
+class DirectorMarkdownAndReducerTest {
+
+    @Test
+    fun `parseMarkdownBlocks parses headings rules and paragraphs`() {
+        val md = """
+            # 分镜总览
+            ## 第一幕
+            ### 镜头 01
+            ---
+            晨雾笼罩古镇石桥，船夫缓缓摇橹穿过水面。
+            镜头缓慢推进。
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(5, blocks.size)
+        assertEquals(MarkdownBlock.Heading(1, "分镜总览"), blocks[0])
+        assertEquals(MarkdownBlock.Heading(2, "第一幕"), blocks[1])
+        assertEquals(MarkdownBlock.Heading(3, "镜头 01"), blocks[2])
+        assertEquals(MarkdownBlock.HorizontalRule, blocks[3])
+        assertEquals(
+            MarkdownBlock.Paragraph("晨雾笼罩古镇石桥，船夫缓缓摇橹穿过水面。\n镜头缓慢推进。"),
+            blocks[4],
+        )
+    }
+
+    @Test
+    fun `parseMarkdownBlocks parses bullet and ordered lists`() {
+        val md = """
+            - 主体：江南乌篷船
+            - 光影：清晨暖金色逆光
+
+            1. 建立远景
+            2. 人物近景特写
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(2, blocks.size)
+        assertEquals(
+            MarkdownBlock.BulletList(listOf("主体：江南乌篷船", "光影：清晨暖金色逆光")),
+            blocks[0],
+        )
+        assertEquals(
+            MarkdownBlock.OrderedList(listOf(1 to "建立远景", 2 to "人物近景特写")),
+            blocks[1],
+        )
+    }
+
+    @Test
+    fun `parseMarkdownBlocks parses blockquotes and fenced prompt blocks including streaming unclosed`() {
+        val md = """
+            > 导演说明：保持电影胶片质感
+
+            ```prompt
+            清晨薄雾中的江南水乡，一叶乌篷船缓缓驶过石拱桥。
+            ```
+
+            ```
+            正在流式输出中的第二段提示词
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(3, blocks.size)
+        assertEquals(MarkdownBlock.Blockquote(listOf("导演说明：保持电影胶片质感")), blocks[0])
+        assertEquals(
+            MarkdownBlock.FencedCode(
+                info = "prompt",
+                code = "清晨薄雾中的江南水乡，一叶乌篷船缓缓驶过石拱桥。",
+                isClosed = true,
+            ),
+            blocks[1],
+        )
+        assertEquals(
+            MarkdownBlock.FencedCode(
+                info = "",
+                code = "正在流式输出中的第二段提示词",
+                isClosed = false,
+            ),
+            blocks[2],
+        )
+    }
+
+    @Test
+    fun `parseInlineSpans parses bold italic code and links`() {
+        val spans = parseInlineSpans("请用 **电影感** 配合 *缓慢推镜* 和 `720p` 查看 [参考文档](https://dreaminastudio.xyz)")
+        assertEquals(
+            listOf(
+                InlineMarkdownSpan.Text("请用 "),
+                InlineMarkdownSpan.Bold("电影感"),
+                InlineMarkdownSpan.Text(" 配合 "),
+                InlineMarkdownSpan.Italic("缓慢推镜"),
+                InlineMarkdownSpan.Text(" 和 "),
+                InlineMarkdownSpan.Code("720p"),
+                InlineMarkdownSpan.Text(" 查看 "),
+                InlineMarkdownSpan.Link("参考文档", "https://dreaminastudio.xyz"),
+            ),
+            spans,
+        )
+    }
+
+    @Test
+    fun `extractActionViews extracts valid plan and skips errored outputs`() {
+        val validPlanOutput = JsonObject(
+            mapOf(
+                "actionId" to JsonPrimitive("act-1"),
+                "kind" to JsonPrimitive("generation_plan"),
+                "status" to JsonPrimitive("pending"),
+                "title" to JsonPrimitive("江南水乡短片"),
+                "totalCredits" to JsonPrimitive(30),
+                "updatedAt" to JsonPrimitive(100.0),
+            ),
+        )
+        val erroredPlanOutput = JsonObject(
+            mapOf(
+                "actionId" to JsonPrimitive("act-err"),
+                "kind" to JsonPrimitive("generation_plan"),
+                "error" to JsonPrimitive("参数无效"),
+            ),
+        )
+        val messages = listOf(
+            DirectorUiMessage(
+                id = "m1",
+                role = "assistant",
+                parts = listOf(
+                    DirectorMessagePart.ToolCall(
+                        toolCallId = "tc-1",
+                        toolName = "propose_production_plan",
+                        state = "output-available",
+                        output = validPlanOutput,
+                    ),
+                    DirectorMessagePart.ToolCall(
+                        toolCallId = "tc-2",
+                        toolName = "propose_production_plan",
+                        state = "output-available",
+                        output = erroredPlanOutput,
+                    ),
+                ),
+            ),
+        )
+
+        val extracted = DirectorMessageReducer.extractActionViews(messages)
+        assertEquals(1, extracted.size)
+        val plan = extracted["act-1"]
+        assertNotNull(plan)
+        assertEquals("江南水乡短片", plan?.title)
+        assertEquals(30, plan?.totalCredits)
+    }
+
+    @Test
+    fun `mergeActionView keeps newer timestamp and preserves shots on equal timestamp`() {
+        val existingWithShots = StudioActionView(
+            actionId = "act-1",
+            status = "running",
+            updatedAt = 200.0,
+            shots = listOf(StudioPlanShot(index = 0, title = "镜头 1")),
+        )
+        val staleIncoming = StudioActionView(
+            actionId = "act-1",
+            status = "pending",
+            updatedAt = 150.0,
+        )
+        val emptySameTimestamp = StudioActionView(
+            actionId = "act-1",
+            status = "running",
+            updatedAt = 200.0,
+            shots = emptyList(),
+        )
+        val newerIncoming = StudioActionView(
+            actionId = "act-1",
+            status = "completed",
+            updatedAt = 250.0,
+            shots = listOf(StudioPlanShot(index = 0, title = "镜头 1")),
+        )
+
+        assertEquals(existingWithShots, DirectorMessageReducer.mergeActionView(existingWithShots, staleIncoming))
+        assertEquals(existingWithShots, DirectorMessageReducer.mergeActionView(existingWithShots, emptySameTimestamp))
+        assertEquals(newerIncoming, DirectorMessageReducer.mergeActionView(existingWithShots, newerIncoming))
+    }
+
+    @Test
+    fun `findLatestClarification returns question only when last message is assistant`() {
+        val clarificationOutput = JsonObject(
+            mapOf(
+                "question" to JsonPrimitive("想要什么节奏的配乐？"),
+                "options" to JsonArray(
+                    listOf(
+                        JsonPrimitive("舒缓古风"),
+                        JsonPrimitive("现代电子"),
+                    ),
+                ),
+            ),
+        )
+        val assistantMsg = DirectorUiMessage(
+            id = "a1",
+            role = "assistant",
+            parts = listOf(
+                DirectorMessagePart.ToolCall(
+                    toolCallId = "q-1",
+                    toolName = "ask_clarification",
+                    state = "output-available",
+                    output = clarificationOutput,
+                ),
+            ),
+        )
+        val userFollowUp = DirectorUiMessage(
+            id = "u2",
+            role = "user",
+            parts = listOf(DirectorMessagePart.Text("t2", "舒缓古风")),
+        )
+
+        val active = DirectorMessageReducer.findLatestClarification(listOf(assistantMsg))
+        assertNotNull(active)
+        assertEquals("想要什么节奏的配乐？", active?.question)
+        assertEquals(listOf("舒缓古风", "现代电子"), active?.options)
+
+        assertNull(DirectorMessageReducer.findLatestClarification(listOf(assistantMsg, userFollowUp)))
+    }
+
+    @Test
+    fun `needsActionPolling detects running status active runs and active takes`() {
+        val completedView = StudioActionView(
+            actionId = "a1",
+            status = "completed",
+            shots = listOf(
+                StudioPlanShot(
+                    index = 0,
+                    run = StudioShotRunSummary(id = "r1", status = "completed"),
+                    takes = listOf(StudioShotTake(id = "t1", status = "completed")),
+                ),
+            ),
+        )
+        assertFalse(DirectorMessageReducer.needsActionPolling(completedView))
+
+        val runningPlan = completedView.copy(status = "running")
+        assertTrue(DirectorMessageReducer.needsActionPolling(runningPlan))
+
+        val activeTakePlan = completedView.copy(
+            shots = listOf(
+                StudioPlanShot(
+                    index = 0,
+                    takes = listOf(StudioShotTake(id = "t2", status = "generating")),
+                ),
+            ),
+        )
+        assertTrue(DirectorMessageReducer.needsActionPolling(activeTakePlan))
+    }
+
+    @Test
+    fun `sortConversations places pinned conversations first then orders by updatedAt`() {
+        val list = listOf(
+            DirectorConversationSummary(id = "1", title = "普通旧", updatedAt = 100.0),
+            DirectorConversationSummary(id = "2", title = "普通新", updatedAt = 300.0),
+            DirectorConversationSummary(id = "3", title = "置顶旧", pinned = true, pinnedAt = 50.0, updatedAt = 50.0),
+            DirectorConversationSummary(id = "4", title = "置顶新", pinned = true, pinnedAt = 150.0, updatedAt = 80.0),
+        )
+
+        val sorted = DirectorMessageReducer.sortConversations(list)
+        assertEquals(listOf("4", "3", "2", "1"), sorted.map { it.id })
+    }
+}

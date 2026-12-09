@@ -67,6 +67,18 @@ import usePresence from '../hooks/usePresence';
 import { PHONE_QUERY, takeMobileViewRequest } from '../utils/mobileNav';
 import { registerNativeBackHandler, showNativeToast } from '../utils/nativeBridge';
 import { desktopRevealFile, desktopShowNotification, takeDesktopAssetsRequest } from '../utils/desktopBridge';
+import {
+  backDesktopNav,
+  clearDesktopReturn,
+  closeDesktopNav,
+  desktopBackLabel,
+  desktopEntry,
+  initialDesktopNav,
+  openDesktopNav,
+  peekDesktopReturn,
+  setDesktopReturnEntries,
+  stashDesktopReturn,
+} from '../utils/desktopNavigation';
 import '../styles/mobile.css';
 import WelcomeGuide from '../components/workspace/WelcomeGuide';
 import SampleVideos from '../components/workspace/SampleVideos';
@@ -258,16 +270,40 @@ function Workspace({
   desktopNotices = null,
 }) {
   const desktop = typeof desktopChrome === 'function';
-  const [desktopView, setDesktopView] = useState(() => desktop && takeDesktopAssetsRequest() ? 'assets' : 'create');
+  // The desktop views and what 返回 goes back to (desktopNavigation.js).
+  const [desktopNav, setDesktopNav] = useState(() => {
+    if (!desktop) return initialDesktopNav();
+    const assetsRequested = takeDesktopAssetsRequest();
+    // Back from a subpage: the workspace remounts on the view it was left on.
+    const returned = peekDesktopReturn(auth?.user?.id);
+    if (returned) return returned;
+    return initialDesktopNav(assetsRequested ? 'assets' : 'create');
+  });
+  const desktopNavRef = useRef(desktopNav);
+  const desktopView = desktopNav.current.view;
+  const desktopPrimaryMode = desktopNav.current.primaryMode;
   const [desktopStageScrollSignal, setDesktopStageScrollSignal] = useState({ id: 0, smooth: false });
   const requestDesktopStageBottom = useCallback((smooth = false) => {
     setDesktopStageScrollSignal((current) => ({ id: current.id + 1, smooth }));
   }, []);
-  const desktopViewRef = useRef(desktopView);
-  useEffect(() => {
-    desktopViewRef.current = desktopView;
-  }, [desktopView]);
   const historyNavigationRef = useRef(null);
+  // A folder is only known to the history list, so it is read when the view is left.
+  const liveDesktopNav = useCallback(() => {
+    const nav = desktopNavRef.current;
+    if (nav.current.view !== 'history') return nav;
+    return {
+      ...nav,
+      current: desktopEntry('history', {
+        primaryMode: nav.current.primaryMode,
+        folderId: historyNavigationRef.current?.currentFolderId?.() || '',
+      }),
+    };
+  }, []);
+  useEffect(() => {
+    clearDesktopReturn();
+    const { current } = desktopNavRef.current;
+    if (current.view === 'history' && current.folderId) historyNavigationRef.current?.openFolder(current.folderId);
+  }, []);
   const WorkspaceView = desktop ? 'div' : Fragment;
   const uploads = useUploads(auth?.token);
   const uploadSelectionVersion = useRef(0);
@@ -535,9 +571,10 @@ function Workspace({
   const [mobileView, setMobileView] = useState(initialMobileRequest === 'tasks' ? 'tasks' : 'create');
   const [sidebarAgentOpen, setAgentOpen] = useState(() => !desktop && (initialMobileRequest === 'agent' || readInitialAgentOpen()));
   const agentOpen = desktop ? desktopView === 'agent' : sidebarAgentOpen;
-  const [desktopPrimaryMode, setDesktopPrimaryMode] = useState('create');
-  // Set when the history asks the sidebar to show one conversation.
+  // Set when the workspace history asks the sidebar to show one conversation.
   const [agentConversationRequest, setAgentConversationRequest] = useState(null);
+  const desktopAgentRef = useRef(null);
+  const [desktopAgentHistory, setDesktopAgentHistory] = useState(null);
   const [inlineInspirationOpen, setInspirationOpen] = useState(false);
   const inspirationOpen = desktop ? desktopView === 'inspiration' : inlineInspirationOpen;
   const [inspirationMounted, setInspirationMounted] = useState(false);
@@ -554,24 +591,60 @@ function Workspace({
     agentOpenRef.current = agentOpen;
   }, [agentOpen]);
 
-  const transitionDesktopView = useCallback((nextViewOrUpdater, afterUpdate) => {
-    const current = desktopViewRef.current;
-    const next = typeof nextViewOrUpdater === 'function' ? nextViewOrUpdater(current) : nextViewOrUpdater;
-    if (!next || next === current) {
+  // Every desktop view change goes through here. The ref moves at once, so a second
+  // change in the same tick builds on the first; the view renders in the transition.
+  const moveDesktopNav = useCallback((change, afterUpdate, { restoring = false } = {}) => {
+    const next = change(liveDesktopNav());
+    if (next.current.view === desktopNavRef.current.current.view) {
       afterUpdate?.();
       return;
     }
-    desktopViewRef.current = next;
+    // A subpage on the return stack is left by route; its 返回 restores the entries beneath it.
+    if (next.current.page) {
+      setDesktopReturnEntries(auth?.user?.id, next.stack);
+      const open = { profile: onShowProfile, credits: onShowCredits, admin: onShowAdmin }[next.current.page];
+      open?.();
+      return;
+    }
+    desktopNavRef.current = next;
     runViewTransition(() => {
       flushSync(() => {
-        if (next === 'create' || next === 'agent') setDesktopPrimaryMode(next);
-        if (next === 'agent') setAgentMounted(true);
-        if (next === 'inspiration') setInspirationMounted(true);
-        setDesktopView(next);
+        if (next.current.view === 'agent') setAgentMounted(true);
+        if (next.current.view === 'inspiration') setInspirationMounted(true);
+        setDesktopNav(next);
       });
+      // 返回 into 任务记录 shows the folder that was open when the view was left.
+      if (restoring && next.current.view === 'history') {
+        const history = historyNavigationRef.current;
+        if (next.current.folderId) history?.openFolder(next.current.folderId);
+        else history?.closeFolder();
+      }
       afterUpdate?.();
     }, { kind: 'dt-view' });
-  }, []);
+  }, [auth?.user?.id, liveDesktopNav, onShowAdmin, onShowCredits, onShowProfile]);
+
+  // `mode` makes a switch between 创作 and AI 导演 replace the current view; any other
+  // view is stacked, so 返回 can come back to it.
+  const openDesktopView = useCallback((view, afterUpdate, options) => {
+    moveDesktopNav((nav) => openDesktopNav(nav, view, options), afterUpdate);
+  }, [moveDesktopNav]);
+
+  // Closing a view that is showing returns to the view it was opened from.
+  const closeDesktopView = useCallback((view, afterUpdate) => {
+    moveDesktopNav((nav) => closeDesktopNav(nav, view), afterUpdate, { restoring: true });
+  }, [moveDesktopNav]);
+
+  // 返回 in the title bar and the back layer below.
+  const goBackDesktopView = useCallback(() => {
+    moveDesktopNav((nav) => backDesktopNav(nav), undefined, { restoring: true });
+  }, [moveDesktopNav]);
+
+  // Subpages (个人中心, 积分中心, 管理后台) leave the workspace, so the view they are
+  // opened from is kept for their 返回.
+  function goToSubpage(open) {
+    if (desktop) stashDesktopReturn(auth?.user?.id, liveDesktopNav());
+    open?.();
+  }
 
   // 找灵感 is fetched in the background soon after the workspace loads (at once
   // for new users, whose welcome guide ends by opening it), so the first open
@@ -592,7 +665,8 @@ function Workspace({
   function setInspiration(next) {
     if (next === inspirationOpen) return;
     if (desktop) {
-      transitionDesktopView(next ? 'inspiration' : 'create');
+      if (next) openDesktopView('inspiration');
+      else closeDesktopView('inspiration');
       return;
     }
     const focusInside = !next && document.activeElement?.closest?.('.inspiration-inline');
@@ -629,7 +703,8 @@ function Workspace({
 
   function updateAgentOpen(nextOpen) {
     if (desktop) {
-      transitionDesktopView((view) => (nextOpen ? 'agent' : view === 'agent' ? 'create' : view));
+      if (nextOpen) openDesktopView('agent', undefined, { mode: true });
+      else closeDesktopView('agent');
       return;
     }
     if (nextOpen) setAgentMounted(true);
@@ -704,7 +779,7 @@ function Workspace({
   useEffect(() => registerNativeBackHandler(() => {
     if (desktop) {
       if (!inspirationOpen && !assetsOpen && !agentOpen) return false;
-      transitionDesktopView('create');
+      goBackDesktopView();
       return true;
     }
     if (inspirationOpen) {
@@ -720,7 +795,7 @@ function Workspace({
       return true;
     }
     return false;
-  }, { layer: 'drawer' }), [desktop, agentOpen, assetsOpen, inspirationOpen, transitionDesktopView]);
+  }, { layer: 'drawer' }), [desktop, agentOpen, assetsOpen, inspirationOpen, goBackDesktopView]);
 
   useEffect(() => registerNativeBackHandler(() => {
     if (!isPhone || mobileView === 'create') return false;
@@ -752,7 +827,8 @@ function Workspace({
 
   function updateAssetsOpen(nextOpen) {
     if (desktop) {
-      transitionDesktopView((view) => (nextOpen ? 'assets' : view === 'assets' ? 'create' : view));
+      if (nextOpen) openDesktopView('assets');
+      else closeDesktopView('assets');
       return;
     }
     setAssetsOpen(nextOpen);
@@ -1596,7 +1672,7 @@ function Workspace({
       setQueueInfo(null);
       setApiStatus(statusMessage);
       if (desktop) {
-        transitionDesktopView('create', () => {
+        openDesktopView('create', () => {
           requestDesktopStageBottom(false);
         });
       } else {
@@ -1649,7 +1725,7 @@ function Workspace({
     }
     // The result panel lives on the 创作 tab.
     if (desktop) {
-      transitionDesktopView('create', () => {
+      openDesktopView('create', () => {
         requestDesktopStageBottom(true);
       });
     } else {
@@ -2181,7 +2257,7 @@ function Workspace({
       return;
     }
     if (!hasEnoughCredits) {
-      onShowCredits();
+      goToSubpage(onShowCredits);
       return;
     }
     setBlockedHintKey(null);
@@ -2191,13 +2267,13 @@ function Workspace({
 
   // ---------- Windows client ----------
   function showCreation() {
-    transitionDesktopView('create', () => {
+    openDesktopView('create', () => {
       requestDesktopStageBottom(false);
-    });
+    }, { mode: true });
   }
 
   function focusComposer() {
-    transitionDesktopView('create', () => {
+    openDesktopView('create', () => {
       window.requestAnimationFrame(() => {
         const composer = composerRef.current;
         composer?.scrollIntoView({ block: 'nearest', behavior: motionReduced() ? 'auto' : 'smooth' });
@@ -2213,10 +2289,19 @@ function Workspace({
     focusComposer();
   }
 
+  function startNewDesktopSession() {
+    if (desktopPrimaryMode === 'agent') {
+      if (desktopAgentHistory?.unavailable || !desktopAgentRef.current) return;
+      openDesktopView('agent', () => desktopAgentRef.current?.startNewConversation());
+    } else {
+      startNewCreation();
+    }
+  }
+
   function showTaskHistory(folderKey) {
     if (folderKey) historyNavigationRef.current?.openFolder(folderKey);
     else historyNavigationRef.current?.closeFolder();
-    transitionDesktopView('history', () => {
+    openDesktopView('history', () => {
       requestAnimationFrame(() => scrollWorkspace({ top: 0, behavior: 'auto' }));
     });
   }
@@ -2270,7 +2355,7 @@ function Workspace({
         if (!document.querySelector('.dt-studio-view:not([hidden])') || (target && target !== document.body && !target.closest('.single-composer'))) return;
         actions.submitFromShortcut?.();
       } else if (key === 'n' && !event.shiftKey) {
-        actions.startNewCreation?.();
+        actions.startNewDesktopSession?.();
       } else if (key === 'b') {
         actions.toggleAssets?.();
       } else if (key === 'j') {
@@ -2307,7 +2392,7 @@ function Workspace({
   useEffect(() => {
     panelHandlersRef.current = {
       submitFromShortcut: handlePrimaryAction,
-      startNewCreation,
+      startNewDesktopSession,
       toggleAssets: () => updateAssetsOpen(!assetsOpen),
       toggleAgent: () => updateAgentOpen(!agentOpen),
       toggleInspiration: () => setInspiration(!inspirationOpen),
@@ -2352,17 +2437,22 @@ function Workspace({
     (conversationId) => panelHandlersRef.current.openConversationFromHistory(conversationId),
     [],
   );
+  const handleOpenDesktopConversation = useCallback((conversationId) => {
+    openDesktopView('agent', () => desktopAgentRef.current?.selectConversation(conversationId));
+  }, [openDesktopView]);
+  const handleUpdateDesktopConversation = useCallback((id, changes) => desktopAgentRef.current?.manageConversation(id, changes), []);
+  const handleDeleteDesktopConversation = useCallback((id) => desktopAgentRef.current?.manageConversation(id), []);
   const handleUseFolderFromHistory = useCallback((key) => {
     panelHandlersRef.current.selectFolder(key);
     if (desktop) {
-      transitionDesktopView('create', () => {
+      openDesktopView('create', () => {
         requestDesktopStageBottom(false);
       });
       return;
     }
     if (isPhoneRef.current) setMobileView('create');
     scrollWorkspace({ top: 0, behavior: 'smooth' });
-  }, [desktop, requestDesktopStageBottom, transitionDesktopView]);
+  }, [desktop, openDesktopView, requestDesktopStageBottom]);
 
   const handleCloseAgent = useCallback(() => panelHandlersRef.current.updateAgentOpen(false), []);
   const handleFillPromptFromAgent = useCallback((text) => panelHandlersRef.current.fillPromptFromAgent(text), []);
@@ -2719,15 +2809,21 @@ function Workspace({
         creditBalance,
         onLogout,
         onNotification: handleHeaderNotification,
-        onShowAdmin,
-        onShowCredits,
-        onShowProfile,
+        onShowAdmin: () => goToSubpage(onShowAdmin),
+        onShowCredits: () => goToSubpage(onShowCredits),
+        onShowProfile: () => goToSubpage(onShowProfile),
         onOpenSupport: openSupportDialog,
         agentOpen,
         assetsOpen,
         inspirationOpen,
         view: desktopView,
         primaryMode: desktopPrimaryMode,
+        backLabel: desktopBackLabel(desktopNav),
+        onBack: goBackDesktopView,
+        agentHistory: desktopAgentHistory,
+        onOpenConversation: handleOpenDesktopConversation,
+        onUpdateConversation: handleUpdateDesktopConversation,
+        onDeleteConversation: handleDeleteDesktopConversation,
         projects: desktopSelectedRuns.sidebarRuns,
         customTitles: desktopTaskPrefs.titles,
         pinnedIds: desktopSelectedRuns.pinnedSet,
@@ -2736,13 +2832,13 @@ function Workspace({
         deletingProjectId,
         activeRunId,
         folders: outputFolders.folders,
-        creationLocked: runLocked,
+        newSessionDisabled: desktopPrimaryMode === 'agent' ? !desktopAgentHistory || desktopAgentHistory.unavailable : runLocked,
         taskCount: inFlightCount,
         serviceState,
         serviceStateLabel,
         onCreate: showCreation,
         onOpenAgent: () => updateAgentOpen(true),
-        onNewCreation: startNewCreation,
+        onNewSession: startNewDesktopSession,
         onShowTasks: () => showTaskHistory(),
         onOpenProject: handleOpenProject,
         onRenameProject: handleRenameDesktopProject,
@@ -3275,6 +3371,7 @@ function Workspace({
           )}
         >
           <StudioAgentSidebar
+            ref={desktop ? desktopAgentRef : undefined}
             auth={auth}
             open={agentOpen}
             workspaceMode={desktop}
@@ -3284,6 +3381,7 @@ function Workspace({
             onFillPrompt={handleFillPromptFromAgent}
             onOpenRun={handleOpenRunFromAgent}
             requestedConversation={agentConversationRequest}
+            onHistoryChange={desktop ? setDesktopAgentHistory : undefined}
             pendingAssets={agentAssetQueue}
             onPendingAssetsTaken={handleClearPendingAssets}
             pendingInspiration={agentInspiration}

@@ -1,5 +1,9 @@
 name: Build & Publish Android APK
 
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
 on:
   workflow_dispatch:
     inputs:
@@ -44,16 +48,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
           cache: gradle
+          cache-dependency-path: |
+            android-native/**/*.gradle*
+            android-native/gradle/libs.versions.toml
+            android-native/gradle/wrapper/gradle-wrapper.properties
 
       - name: Resolve release metadata
         id: meta
@@ -95,11 +98,6 @@ jobs:
 
           echo "Resolved release: v${VERSION_NAME} (Build ${VERSION_CODE}), force=${FORCE_UPDATE}"
 
-      - name: Install frontend dependencies & sync Capacitor Android
-        run: |
-          npm ci
-          npm run android:sync
-
       - name: Configure release signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -108,32 +106,47 @@ jobs:
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_B64:-}" ]; then
-            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret. Configure signing secrets in Repository Settings -> Secrets."
+          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${STORE_PASS:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASS:-}" ]; then
+            echo "::error::Missing one or more signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Configure signing secrets in Repository Settings -> Secrets."
             exit 1
           fi
-          printf '%s' "$KEYSTORE_B64" | base64 -d > android/dreamina-release.jks
-          cat > android/keystore.properties <<EOF
-          storeFile=dreamina-release.jks
-          storePassword=${STORE_PASS}
-          keyAlias=${KEY_ALIAS}
-          keyPassword=${KEY_PASS}
-          EOF
+          printf '%s' "$KEYSTORE_B64" | base64 -d > android-native/dreamina-release.jks
+          printf 'storeFile=dreamina-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$STORE_PASS" "$KEY_ALIAS" "$KEY_PASS" > android-native/keystore.properties
 
-      - name: Build signed Release APK
-        working-directory: android
+      - name: Run Android unit tests
+        working-directory: android-native
         run: |
           chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon --console=plain
+
+      - name: Build signed Release APK
+        working-directory: android-native
+        run: |
           ./gradlew :app:assembleRelease \
             "-PAPP_VERSION_CODE=${{ steps.meta.outputs.version_code }}" \
-            "-PAPP_VERSION_NAME=${{ steps.meta.outputs.version_name }}"
+            "-PAPP_VERSION_NAME=${{ steps.meta.outputs.version_name }}" \
+            --no-daemon --console=plain
 
       - name: Prepare named APK artifact
         id: apk
         run: |
           set -euo pipefail
-          SRC="android/app/build/outputs/apk/release/app-release.apk"
-          NAMED="android/app/build/outputs/apk/release/DreaminaStudio-v${{ steps.meta.outputs.version_name }}.apk"
+          SRC="android-native/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$SRC" ]; then
+            echo "::error::Release APK not found at ${SRC}"
+            exit 1
+          fi
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/build-tools" ]; then
+            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1 || true)"
+            if [ -n "${APKSIGNER}" ]; then
+              echo "Verifying APK signature with ${APKSIGNER}..."
+              "${APKSIGNER}" verify "$SRC"
+            else
+              echo "::warning::apksigner not found under ${ANDROID_HOME}/build-tools; skipping apksigner verify."
+            fi
+          fi
+          NAMED="android-native/app/build/outputs/apk/release/DreaminaStudio-v${{ steps.meta.outputs.version_name }}.apk"
           cp "$SRC" "$NAMED"
           SHA256="$(sha256sum "$NAMED" | awk '{print $1}')"
           echo "path=${NAMED}" >> "$GITHUB_OUTPUT"
@@ -174,4 +187,4 @@ jobs:
 
       - name: Clean up signing secrets
         if: always()
-        run: rm -f android/dreamina-release.jks android/keystore.properties
+        run: rm -f android-native/dreamina-release.jks android-native/keystore.properties

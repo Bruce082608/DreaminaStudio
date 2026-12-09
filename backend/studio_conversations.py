@@ -1,7 +1,7 @@
 """AI 导演 conversation retention.
 
-Each user keeps only the newest ``STUDIO_AGENT_MAX_CONVERSATIONS``
-conversations (by last activity). Older ones are deleted when a new
+Each user keeps their pins and the newest ``STUDIO_AGENT_MAX_CONVERSATIONS``
+unpinned conversations (by last activity). Older ones are deleted when a new
 conversation starts, and once for every user at startup. A conversation that
 is busy right now (a reply streaming, the director following up, or a plan
 still submitting shots) is skipped and removed on a later pass.
@@ -26,12 +26,25 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from schemas import UserRecord
 
 logger = logging.getLogger("dreamina_backend")
+deleting_conversations: set[tuple[str, str]] = set()
 
 
-async def delete_conversation(conversation_id: str, user: UserRecord) -> bool:
-    await studio_actions.stop_conversation_retries(conversation_id, user)
-    await studio_actions.dismiss_conversation_proposals(conversation_id, user)
-    return get_state_store().delete_studio_conversation(conversation_id=conversation_id, user_id=user.id)
+async def delete_conversation(conversation_id: str, user: UserRecord, *, unpinned_only: bool = False) -> bool:
+    key = (user.id, conversation_id)
+    if key in deleting_conversations:
+        return False
+    store = get_state_store()
+    if unpinned_only:
+        conversation = store.get_studio_conversation_metadata(conversation_id)
+        if not conversation or conversation["pinnedAt"] is not None or _busy(conversation_id, user):
+            return False
+    deleting_conversations.add(key)
+    try:
+        await studio_actions.stop_conversation_retries(conversation_id, user)
+        await studio_actions.dismiss_conversation_proposals(conversation_id, user)
+        return store.delete_studio_conversation(conversation_id=conversation_id, user_id=user.id)
+    finally:
+        deleting_conversations.discard(key)
 
 
 def _busy(conversation_id: str, user: UserRecord) -> bool:
@@ -45,12 +58,10 @@ async def prune_conversations(user: UserRecord, *, keep: Optional[int] = None) -
     """Delete this user's conversations beyond the newest ``keep``; returns how many."""
     keep = app_config.STUDIO_AGENT_MAX_CONVERSATIONS if keep is None else max(1, int(keep))
     removed = 0
-    for conversation in get_state_store().list_studio_conversations(user_id=user.id, limit=None, offset=keep):
+    for conversation in get_state_store().list_studio_conversations(user_id=user.id, limit=None, offset=keep, unpinned_only=True):
         conversation_id = conversation["id"]
-        if _busy(conversation_id, user):
-            continue
         try:
-            removed += await delete_conversation(conversation_id, user)
+            removed += await delete_conversation(conversation_id, user, unpinned_only=True)
         except Exception:
             logger.exception("Could not delete old AI director conversation %s", conversation_id)
     if removed:
@@ -61,7 +72,7 @@ async def prune_conversations(user: UserRecord, *, keep: Optional[int] = None) -
 async def prune_all_conversations() -> int:
     store = get_state_store()
     removed = 0
-    for user_id in store.list_users_with_more_conversations_than(app_config.STUDIO_AGENT_MAX_CONVERSATIONS):
+    for user_id in store.list_users_with_more_unpinned_conversations_than(app_config.STUDIO_AGENT_MAX_CONVERSATIONS):
         try:
             user = UserRecord(**store.get_user(user_id=user_id))
         except Exception:

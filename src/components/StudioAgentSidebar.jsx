@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { runViewTransition } from '../utils/motion';
 import { useChat } from '@ai-sdk/react';
@@ -744,6 +744,7 @@ function ChatPane({
   onOpenRun,
   onOpenShot,
   onCreditsChanged,
+  onConversationChanged,
   pendingAssets,
   onPendingAssetsTaken,
   initialInspiration,
@@ -885,6 +886,7 @@ function ChatPane({
       }
       // Our own reply is already on screen; only adopt the server's new stamp.
       checkActivityRef.current({ adopt: true });
+      if (!isError) onConversationChanged?.();
     },
   });
 
@@ -1630,6 +1632,7 @@ function ConversationHistory({ conversations, loading, error, activeId, onSelect
 }
 
 const StudioAgentSidebar = memo(function StudioAgentSidebar({
+  ref,
   auth,
   open,
   workspaceMode = false,
@@ -1641,6 +1644,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   onOpenShot,
   onCreditsChanged,
   requestedConversation,
+  onHistoryChange,
   pendingAssets,
   onPendingAssetsTaken,
   pendingInspiration,
@@ -1648,19 +1652,22 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   reviewHost = null,
 }) {
   const storageKey = auth?.user?.id ? CONVERSATION_STORAGE_KEY + ':' + auth.user.id : CONVERSATION_STORAGE_KEY;
-  const tokenRef = useRef(auth?.token);
+  const authToken = auth?.token;
+  const userId = auth?.user?.id;
+  const tokenRef = useRef(authToken);
   useEffect(() => {
-    tokenRef.current = auth?.token;
-  }, [auth?.token]);
+    tokenRef.current = authToken;
+  }, [authToken]);
   const [conversation, setConversation] = useState(null);
+  const activeId = conversation?.id;
   const [modelAccess, setModelAccess] = useState(null);
   const refreshModelAccess = useCallback((signal) => {
-    apiRequest('/studio-agent/models', { authToken: auth?.token, signal })
+    apiRequest('/studio-agent/models', { authToken, signal })
       .then((access) => { if (!signal?.aborted) setModelAccess(access); })
       .catch(() => {
         if (!signal?.aborted) setModelAccess({ uncensoredEnabled: false, uncensoredEligible: false });
       });
-  }, [auth?.token]);
+  }, [authToken]);
   useEffect(() => {
     if (!open || !auth?.token) return undefined;
     const controller = new AbortController();
@@ -1672,6 +1679,9 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   const [conversations, setConversations] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
+  const [pendingIds, setPendingIds] = useState(() => new Set());
+  const pendingConversationChanges = useRef(new Set());
+  const historyRequestVersion = useRef(0);
   const initializedRef = useRef(false);
   const selectionVersion = useRef(0);
   const lastInspiration = useRef(null);
@@ -1708,21 +1718,36 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   }, [storageKey]);
 
   const refreshConversations = useCallback(async () => {
+    const version = ++historyRequestVersion.current;
     setHistoryLoading(true);
     setHistoryError('');
     try {
       const list = await apiRequest('/studio-agent/conversations', { authToken: tokenRef.current });
-      setConversations(list);
-      setUnavailable('');
+      if (version === historyRequestVersion.current) {
+        setConversations(list);
+        setUnavailable('');
+      }
       return list;
     } catch (requestError) {
-      if (requestError.status === 503) setUnavailable(requestError.message);
-      setHistoryError(requestError.message);
+      if (version === historyRequestVersion.current) {
+        if (requestError.status === 503) setUnavailable(requestError.message);
+        setHistoryError(requestError.message);
+      }
       throw requestError;
     } finally {
-      setHistoryLoading(false);
+      if (version === historyRequestVersion.current) setHistoryLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    onHistoryChange?.({
+      conversations, loading: historyLoading, error: historyError, activeId, unavailable: Boolean(unavailable), pendingIds,
+    });
+  }, [activeId, conversations, historyError, historyLoading, onHistoryChange, pendingIds, unavailable]);
+
+  const updateConversationHistory = useCallback(() => {
+    void refreshConversations().catch(() => {});
+  }, [refreshConversations]);
 
   // The workspace history asked to show one conversation. Declared before the
   // first-open effect below, so a first open reads this id from storage.
@@ -1784,28 +1809,49 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
     }
   }
 
-  async function selectConversation(id) {
+  const selectConversation = useCallback(async (id) => {
+    if (pendingConversationChanges.current.has(id)) return;
+    setHistoryError('');
     try {
       await loadConversation(id);
     } catch (requestError) {
       setHistoryError(requestError.message);
     }
-  }
+  }, [loadConversation]);
 
-  async function deleteConversation(id) {
+  const manageConversation = useCallback(async (id, changes) => {
+    const pending = pendingConversationChanges.current;
+    if (pending.has(id)) return;
+    pending.add(id);
+    setPendingIds(new Set(pending));
     const version = selectionVersion.current;
+    const deleting = !changes;
+    setHistoryError('');
     try {
-      await apiRequest(`/studio-agent/conversations/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
+      const result = await apiRequest(`/studio-agent/conversations/${encodeURIComponent(id)}`, {
+        method: deleting ? 'DELETE' : 'PATCH',
+        body: deleting ? undefined : JSON.stringify(changes),
         authToken: tokenRef.current,
       });
-      writeStored(directorDraftKey(auth.user.id, id), null);
-      setConversations((current) => current.filter((item) => item.id !== id));
-      if (version === selectionVersion.current && conversation?.id === id) startNewConversation();
+      if (deleting) {
+        writeStored(directorDraftKey(userId, id), null);
+        setConversations((current) => current.filter((item) => item.id !== id));
+        if (version === selectionVersion.current && activeId === id) startNewConversation();
+      } else {
+        setConversations((current) => current
+          .map((item) => item.id === id ? { ...item, ...result } : item)
+          .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0)));
+      }
+      updateConversationHistory();
     } catch (requestError) {
       setHistoryError(requestError.message);
+    } finally {
+      pending.delete(id);
+      setPendingIds(new Set(pending));
     }
-  }
+  }, [activeId, startNewConversation, updateConversationHistory, userId]);
+
+  useImperativeHandle(ref, () => ({ startNewConversation, selectConversation, manageConversation }), [startNewConversation, selectConversation, manageConversation]);
 
   useEffect(() => (open && view === 'history' ? registerNativeBackHandler(() => {
     setView('chat');
@@ -1828,7 +1874,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
         ) : null}
         <span className="agent-panel-title">
           <strong>{view === 'history' ? '历史对话' : (workspaceMode ? (activeConversationTitle || '新会话') : 'AI 导演')}</strong>
-          {view === 'history' ? <small>选择一个对话继续，只保留最近 20 个</small> : null}
+          {view === 'history' ? <small>选择一个对话继续，已置顶的会话会保留</small> : null}
         </span>
         <div className="agent-panel-actions">
           {view === 'chat' ? (
@@ -1877,7 +1923,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
             error={historyError}
             activeId={conversation?.id}
             onSelect={selectConversation}
-            onDelete={deleteConversation}
+            onDelete={manageConversation}
           />
         </div>
       ) : null}
@@ -1911,6 +1957,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
             onOpenRun={onOpenRun}
             onOpenShot={onOpenShot}
             onCreditsChanged={onCreditsChanged}
+            onConversationChanged={onHistoryChange ? updateConversationHistory : undefined}
             pendingAssets={pendingAssets}
             onPendingAssetsTaken={onPendingAssetsTaken}
             initialInspiration={conversation.initialInspiration}

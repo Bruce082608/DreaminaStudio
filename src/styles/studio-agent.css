@@ -1162,7 +1162,9 @@
 
   .workspace-shell .agent-composer-tools .single-dropdown-menu,
   .workspace-shell .agent-composer-tools .single-dropdown-menu.align-end {
+    top: auto;
     right: 0;
+    bottom: calc(100% + 0.5rem);
     left: 0;
     width: auto;
     max-width: 100%;

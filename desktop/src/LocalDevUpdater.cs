@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -15,7 +16,7 @@ namespace DreaminaStudio.Desktop
     /// Detects local frontend changes in a Dreamina Studio repo checkout, runs
     /// `npm run build` when source files are newer than `dist/index.html` (on
     /// manual checks), and snapshots `dist/` into memory for zero-restart hot
-    /// reloading via LocalProxyServer.
+    /// reloading via LocalProxyServer. A staged snapshot also takes effect on the next cold start.
     /// </summary>
     internal sealed class LocalDevUpdater
     {
@@ -27,7 +28,9 @@ namespace DreaminaStudio.Desktop
         private readonly object _stateLock = new object();
         private readonly SemaphoreSlim _buildLock = new SemaphoreSlim(1, 1);
         private readonly string _workspaceRoot;
+        private readonly string _snapshotPath;
 
+        private string _baseFingerprint;
         private string _activeFingerprint;
         private string _activeShortHash = "";
         private string _activeLabel = "";
@@ -37,10 +40,16 @@ namespace DreaminaStudio.Desktop
         private string _pendingLabel = "";
         private int _revision;
 
-        public LocalDevUpdater(LocalProxyServer proxyServer, DesktopOtaManager otaManager)
+        public LocalDevUpdater(LocalProxyServer proxyServer, DesktopOtaManager otaManager, string appDataRoot)
         {
             _workspaceRoot = ResolveWorkspaceRoot();
-            _activeFingerprint = ComputeInitialFingerprint(proxyServer, otaManager);
+            _snapshotPath = Path.Combine(appDataRoot, "local-web.zip");
+            _baseFingerprint = ComputeInitialFingerprint(proxyServer, otaManager);
+            _activeFingerprint = _baseFingerprint;
+            if (IsAvailable)
+            {
+                RestoreSnapshot(proxyServer);
+            }
         }
 
         public bool IsAvailable
@@ -161,13 +170,12 @@ namespace DreaminaStudio.Desktop
                         };
                     }
 
-                    string shortHash = snapshotFingerprint.Length >= 8
-                        ? snapshotFingerprint.Substring(0, 8)
-                        : snapshotFingerprint;
+                    string shortHash = snapshotFingerprint.Substring(0, 8);
                     string label = "本地热更 " + shortHash;
 
                     if (!string.Equals(_pendingFingerprint, snapshotFingerprint, StringComparison.OrdinalIgnoreCase))
                     {
+                        SaveSnapshot(snapshot);
                         _revision += 1;
                     }
                     _pendingSnapshot = snapshot;
@@ -243,7 +251,76 @@ namespace DreaminaStudio.Desktop
                 _pendingLabel = "";
                 _activeShortHash = "";
                 _activeLabel = "";
-                _activeFingerprint = baseFingerprint;
+                _baseFingerprint = _activeFingerprint = baseFingerprint;
+                if (IsAvailable)
+                {
+                    try { File.Delete(_snapshotPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+
+        private void RestoreSnapshot(LocalProxyServer proxyServer)
+        {
+            try
+            {
+                if (!File.Exists(_snapshotPath)) return;
+                var snapshot = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                using (ZipArchive archive = ZipFile.OpenRead(_snapshotPath))
+                {
+                    ZipArchiveEntry source = archive.GetEntry("source");
+                    if (source == null) return;
+                    using (var reader = new StreamReader(source.Open()))
+                    {
+                        if (reader.ReadToEnd() != _baseFingerprint + "\n" + _workspaceRoot) return;
+                    }
+                    foreach (ZipArchiveEntry entry in archive.Entries)
+                    {
+                        if (!entry.FullName.StartsWith("web/", StringComparison.Ordinal)) continue;
+                        using (Stream input = entry.Open())
+                        using (var output = new MemoryStream())
+                        {
+                            input.CopyTo(output);
+                            snapshot["/" + entry.FullName.Substring(4)] = output.ToArray();
+                        }
+                    }
+                }
+                if (!snapshot.ContainsKey("/index.html")) return;
+                _activeFingerprint = ComputeMemoryBundleFingerprint(snapshot);
+                _activeShortHash = _activeFingerprint.Substring(0, 8);
+                _activeLabel = "本地热更 " + _activeShortHash;
+                proxyServer.SetLocalOverrideSnapshot(snapshot);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (InvalidDataException) { }
+        }
+
+        private void SaveSnapshot(Dictionary<string, byte[]> snapshot)
+        {
+            string tempPath = _snapshotPath + ".tmp";
+            try
+            {
+                using (var file = File.Create(tempPath))
+                using (var archive = new ZipArchive(file, ZipArchiveMode.Create))
+                {
+                    using (var writer = new StreamWriter(archive.CreateEntry("source").Open()))
+                    {
+                        writer.Write(_baseFingerprint + "\n" + _workspaceRoot);
+                    }
+                    foreach (KeyValuePair<string, byte[]> entry in snapshot)
+                    {
+                        using (Stream output = archive.CreateEntry("web" + entry.Key).Open())
+                        {
+                            output.Write(entry.Value, 0, entry.Value.Length);
+                        }
+                    }
+                }
+                if (File.Exists(_snapshotPath)) File.Replace(tempPath, _snapshotPath, null);
+                else File.Move(tempPath, _snapshotPath);
+            }
+            finally
+            {
+                try { File.Delete(tempPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }
 

@@ -1,0 +1,132 @@
+package xyz.dreaminastudio.core.network
+
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import java.util.concurrent.TimeUnit
+
+class NotificationStreamClientTest {
+
+    private lateinit var server: MockWebServer
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun buildTestClient(): OkHttpClient {
+        val targetBase = server.url("/").toString()
+        return OkHttpClient.Builder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val pathAndQuery = req.url.encodedPath.trimStart('/') +
+                    (req.url.encodedQuery?.let { "?$it" } ?: "")
+                val rewritten = req.newBuilder()
+                    .url(targetBase + pathAndQuery)
+                    .build()
+                chain.proceed(rewritten)
+            }
+            .build()
+    }
+
+    @Test
+    fun `parses banner and notification SSE events and advances cursor on reconnect`() = runBlocking {
+        val sseBody1 = buildString {
+            append("retry: 2000\n\n")
+            append("event: banner\ndata: {}\n\n")
+            append("event: notification\ndata: {\"id\":\"n-1\",\"eventKey\":\"k1\",\"recipientUserId\":\"u-1\",\"type\":\"task_completed\",\"severity\":\"success\",\"title\":\"生成完成\",\"message\":\"镜头1已完成\",\"createdAt\":1700000100.5}\n\n")
+        }
+        val sseBody2 = buildString {
+            append("event: notification\ndata: {\"id\":\"n-2\",\"eventKey\":\"k2\",\"recipientUserId\":\"u-1\",\"type\":\"low_balance\",\"severity\":\"warning\",\"title\":\"积分不足\",\"message\":\"余额低于100\",\"createdAt\":1700000200}\n\n")
+        }
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(sseBody1),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(sseBody2),
+        )
+
+        val streamClient = NotificationStreamClient(buildTestClient())
+        val events = withTimeout(10_000L) {
+            streamClient.events(initialAfter = 1700000000.0).take(3).toList()
+        }
+
+        assertEquals(NotificationStreamEvent.BannerChanged, events[0])
+        val firstNotif = events[1] as NotificationStreamEvent.NewNotification
+        assertEquals("n-1", firstNotif.notification.id)
+        assertEquals("生成完成", firstNotif.notification.title)
+
+        val secondNotif = events[2] as NotificationStreamEvent.NewNotification
+        assertEquals("n-2", secondNotif.notification.id)
+
+        val req1 = server.takeRequest()
+        assertEquals("/notifications/stream?after=1700000000", req1.path)
+        val req2 = server.takeRequest()
+        assertEquals("/notifications/stream?after=1700000100.5", req2.path)
+    }
+
+    @Test
+    fun `getSiteBanner handles both null and banner JSON responses`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("null"),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"id":"b-1","eventKey":"banner:1","recipientUserId":"u-1","type":"admin_banner","title":"系统公告","message":"今晚维护","bannerColor":"#FF6B00","createdAt":1700000500.0}""",
+                ),
+        )
+
+        val api = Retrofit.Builder()
+            .baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
+            .client(buildTestClient())
+            .addConverterFactory(
+                DreaminaJson.instance.asConverterFactory("application/json".toMediaType()),
+            )
+            .build()
+            .create(DreaminaApi::class.java)
+
+        val emptyBanner = api.getSiteBanner()
+        assertTrue(emptyBanner is JsonNull)
+
+        val presentBanner = api.getSiteBanner()
+        val parsed = DreaminaJson.instance.decodeFromJsonElement(
+            xyz.dreaminastudio.core.model.SiteBannerRecord.serializer(),
+            presentBanner,
+        )
+        assertEquals("b-1", parsed.id)
+        assertEquals("#FF6B00", parsed.bannerColor)
+    }
+}

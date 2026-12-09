@@ -241,6 +241,134 @@ test('Windows studio swaps the central view and switches between creation and di
   await expect(agentPrompt).toHaveValue('保留导演草稿');
 });
 
+test('Windows studio switches the left rail history and new button with the active mode', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const run = {
+    id: 'rail-creation', idea: '雨后街道的创作任务', creationMode: 'single', taskType: 'text2image',
+    mediaType: 'image', status: 'completed', stage: 'completed', createdAt: 1, updatedAt: 1, scenes: [],
+  };
+  const conversations = [{ id: 'conversation-test', title: 'Long chat', updatedAt: 1 }];
+  await page.route('**/api/agent/runs?limit=20', (route) => route.fulfill({ json: [run] }));
+  await page.route('**/api/studio-agent/conversations', (route) => route.fulfill({ json: conversations }));
+  await page.route('**/api/studio-agent/chat', (route) => {
+    const { id } = route.request().postDataJSON();
+    conversations.unshift({ id, title: '雨夜短片分镜', updatedAt: 2 });
+    return route.fulfill({
+      contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' }, body: 'data: [DONE]\n\n',
+    });
+  });
+
+  await page.goto('/?desktop=1#/create');
+  const navigation = page.getByRole('navigation', { name: '工作台导航' });
+  const modes = page.getByRole('radiogroup', { name: '工作模式' });
+  const recentTasks = navigation.getByRole('list', { name: '最近任务' });
+  const recentChats = navigation.getByRole('list', { name: '最近对话' });
+  const newChat = navigation.getByRole('button', { name: '新建会话' });
+  const newCreation = navigation.getByRole('button', { name: '新建创作' });
+  const creationPrompt = page.locator('.single-composer').getByRole('textbox', { name: /提示词/ });
+  const agent = page.getByRole('main', { name: 'AI 导演' });
+  const directorPrompt = agent.getByRole('textbox', { name: '给 AI 导演发消息' });
+
+  await expect(recentTasks.getByText(run.idea)).toBeVisible();
+  await expect(newCreation).toHaveText('新建创作');
+  await creationPrompt.fill('保留现有创作草稿');
+  await modes.getByRole('radio', { name: '导演' }).click();
+  await expect(newChat).toHaveText('新建会话');
+  // The director mode lists its conversations and the recent tasks beneath them.
+  await expect(recentTasks.getByText(run.idea)).toBeVisible();
+  await expect(navigation.getByText('项目文件夹', { exact: true })).toHaveCount(0);
+  const previousChat = recentChats.getByRole('button', { name: 'Long chat' });
+  await expect(previousChat).toHaveAttribute('aria-current', 'true');
+
+  await newChat.click();
+  await expect(agent.getByText('新会话', { exact: true })).toBeVisible();
+  await expect(previousChat).not.toHaveAttribute('aria-current', 'true');
+  await expect(directorPrompt).toHaveValue('');
+  await directorPrompt.fill('雨夜短片分镜');
+  await agent.getByRole('button', { name: '发送', exact: true }).click();
+  const savedChat = recentChats.getByRole('button', { name: '雨夜短片分镜' });
+  await expect(savedChat).toHaveAttribute('aria-current', 'true');
+
+  await previousChat.click();
+  await expect(agent.getByText('message 259', { exact: true })).toBeVisible();
+  await expect(previousChat).toHaveAttribute('aria-current', 'true');
+  await navigation.getByRole('button', { name: '打开资产库' }).click();
+  await expect(recentChats).toBeVisible();
+  await page.keyboard.press('Control+n');
+  await expect(agent.getByText('新会话', { exact: true })).toBeVisible();
+  await expect(recentChats.getByRole('listitem')).toHaveCount(2);
+
+  await modes.getByRole('radio', { name: '创作' }).click();
+  await expect(recentChats).toHaveCount(0);
+  await expect(recentTasks.getByText(run.idea)).toBeVisible();
+  await expect(creationPrompt).toHaveValue('保留现有创作草稿');
+  await newCreation.click();
+  await expect(creationPrompt).toHaveValue('');
+  expect(errors).toEqual([]);
+});
+
+test('Windows director renames, pins and deletes conversations from the rail', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const conversations = [
+    { id: 'conversation-test', title: '最近的会话', updatedAt: 2, pinnedAt: null },
+    { id: 'conversation-older', title: '较早的会话', updatedAt: 1, pinnedAt: null as number | null },
+  ];
+  const older = conversations[1];
+  const path = '**/api/studio-agent/conversations/conversation-older';
+  await page.route('**/api/studio-agent/conversations', (route) => route.fulfill({
+    json: [...conversations].sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt),
+  }));
+  await page.route(path + '?limit=50', (route) => route.fulfill({ json: { ...older, messages: [] } }));
+  await page.route(path, (route) => {
+    if (route.request().method() === 'DELETE') {
+      conversations.splice(conversations.indexOf(older), 1);
+      return route.fulfill({ json: { deleted: true } });
+    }
+    expect(route.request().method()).toBe('PATCH');
+    const { title, pinned } = route.request().postDataJSON();
+    if (title !== undefined) older.title = title;
+    if (pinned !== undefined) older.pinnedAt = pinned ? 3 : null;
+    return route.fulfill({ json: older });
+  });
+
+  await page.goto('/?desktop=1#/create');
+  const director = page.getByRole('radio', { name: '导演' });
+  await director.click();
+  const list = page.getByRole('list', { name: '最近对话' });
+  const olderRow = list.getByRole('listitem').filter({ hasText: '较早的会话' });
+  const menu = page.getByRole('menu', { name: '会话操作' });
+  await olderRow.hover();
+  await olderRow.getByRole('button', { name: '会话操作' }).click();
+  await menu.getByRole('menuitem', { name: '置顶', exact: true }).click();
+  await expect(list.getByRole('listitem').first()).toHaveAttribute('data-pinned', 'true');
+  await expect(list.getByRole('listitem').first()).toContainText('较早的会话');
+
+  await olderRow.click({ button: 'right' });
+  await menu.getByRole('menuitem', { name: '重命名' }).click();
+  const rename = list.getByRole('textbox', { name: '重命名会话' });
+  await expect(rename).toBeFocused();
+  await rename.fill('  分镜讨论  ');
+  await rename.press('Enter');
+  const renamedChat = list.getByRole('button', { name: '分镜讨论' });
+  await expect(renamedChat).toBeVisible();
+
+  await page.reload();
+  await director.click();
+  await expect(list.getByRole('listitem').first()).toContainText('分镜讨论');
+  await renamedChat.click({ button: 'right' });
+  await menu.getByRole('menuitem', { name: '取消置顶' }).click();
+  await expect(list.getByRole('listitem').first()).toContainText('最近的会话');
+  await renamedChat.click();
+  await expect(renamedChat).toHaveAttribute('aria-current', 'true');
+  await renamedChat.click({ button: 'right' });
+  await menu.getByRole('menuitem', { name: '删除', exact: true }).click();
+  await expect(renamedChat).toBeVisible();
+  await menu.getByRole('menuitem', { name: '确认删除' }).click();
+  await expect(renamedChat).toHaveCount(0);
+  await expect(page.getByRole('main', { name: 'AI 导演' }).getByText('新会话', { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('Windows studio keeps settings and credits at the foot and scrolls recent tasks below folders', async ({ page }) => {
   await app(page);
   await page.setViewportSize({ width: 920, height: 620 });

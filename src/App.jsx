@@ -20,6 +20,12 @@ import ServerConfigSheet from './components/ServerConfigSheet';
 import SiteNotificationBanner from './components/SiteNotificationBanner';
 import { clearMediaCache } from './utils/assetBlobs';
 import { clearUserDrafts } from './utils/draftStorage';
+import {
+  clearDesktopReturn,
+  desktopReturnLabel,
+  pushDesktopPageReturn,
+  takeDesktopPageReturn,
+} from './utils/desktopNavigation';
 import { isAdminRole } from './utils/roles';
 import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
 import { runViewTransition } from './utils/motion';
@@ -57,6 +63,7 @@ const PAGE_CODE = {
   profile: ProfilePage,
 };
 const GUIDE_USER_KEY = 'dreamina_studio_pending_guide_user';
+const DESKTOP_PAGE_ROUTES = { profile: PROFILE_ROUTE, credits: CREDITS_ROUTE, admin: ADMIN_ROUTE };
 
 function readGuideUser() {
   try {
@@ -78,7 +85,7 @@ function PageLoader() {
   );
 }
 
-function DesktopSubpageShell({ crumb, auth, onBack, onShowProfile, onShowAdmin, onLogout, children }) {
+function DesktopSubpageShell({ crumb, auth, backLabel, onBack, onShowProfile, onShowAdmin, onLogout, children }) {
   const [serverSheetOpen, setServerSheetOpen] = useState(false);
 
   return (
@@ -86,6 +93,7 @@ function DesktopSubpageShell({ crumb, auth, onBack, onShowProfile, onShowAdmin, 
       <DesktopTitlebar
         crumb={crumb}
         auth={auth}
+        backLabel={backLabel}
         onBackToWorkspace={onBack}
         settings={<DesktopSettings
           auth={auth}
@@ -217,11 +225,27 @@ export default function App() {
 
   function handleLogout() {
     clearMediaCache();
+    clearDesktopReturn();
     void clearUserDrafts();
     updateGuideUser(null);
     setAuth(null);
     clearStoredAuth();
     goTo(LOGIN_ROUTE);
+  }
+
+  // Subpages are routes of their own. On desktop, a subpage opened from another one keeps the
+  // page it leaves, so its 返回 goes back there (see desktopNavigation.js).
+  function openDesktopPage(target) {
+    if (isNativeDesktop() && page !== target) pushDesktopPageReturn(auth?.user?.id, page);
+    goTo(DESKTOP_PAGE_ROUTES[target]);
+  }
+
+  // 返回 from a subpage: the subpage it was opened from, or the workspace, which restores the
+  // view it was left on.
+  function returnFromDesktopPage() {
+    const previous = takeDesktopPageReturn(auth?.user?.id);
+    if (previous) goTo(DESKTOP_PAGE_ROUTES[previous]);
+    else goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE);
   }
 
   function renderPage() {
@@ -281,7 +305,7 @@ export default function App() {
       const content = (
         <CreditsPage
           auth={auth}
-          onShowAdmin={() => goTo(ADMIN_ROUTE)}
+          onShowAdmin={() => openDesktopPage('admin')}
           onShowCreate={() => goTo(CREATE_ROUTE)}
           onLogout={handleLogout}
         />
@@ -290,9 +314,10 @@ export default function App() {
         <DesktopSubpageShell
           crumb="积分中心"
           auth={auth}
-          onBack={() => goTo(CREATE_ROUTE)}
-          onShowProfile={() => goTo(PROFILE_ROUTE)}
-          onShowAdmin={() => goTo(ADMIN_ROUTE)}
+          backLabel={desktopReturnLabel(auth?.user?.id)}
+          onBack={returnFromDesktopPage}
+          onShowProfile={() => openDesktopPage('profile')}
+          onShowAdmin={() => openDesktopPage('admin')}
           onLogout={handleLogout}
         >
           {content}
@@ -323,18 +348,19 @@ export default function App() {
           auth={auth}
           onAuthUpdated={handleAuthUpdated}
           onLogout={handleLogout}
-          onShowAdmin={() => goTo(ADMIN_ROUTE)}
+          onShowAdmin={() => openDesktopPage('admin')}
           onShowCreate={() => goTo(CREATE_ROUTE)}
-          onShowCredits={() => goTo(CREDITS_ROUTE)}
+          onShowCredits={() => openDesktopPage('credits')}
         />
       );
       return desktopMode ? (
         <DesktopSubpageShell
           crumb="个人中心"
           auth={auth}
-          onBack={() => goTo(CREATE_ROUTE)}
-          onShowProfile={() => goTo(PROFILE_ROUTE)}
-          onShowAdmin={() => goTo(ADMIN_ROUTE)}
+          backLabel={desktopReturnLabel(auth?.user?.id)}
+          onBack={returnFromDesktopPage}
+          onShowProfile={() => openDesktopPage('profile')}
+          onShowAdmin={() => openDesktopPage('admin')}
           onLogout={handleLogout}
         >
           {content}
@@ -354,9 +380,10 @@ export default function App() {
         <DesktopSubpageShell
           crumb="管理后台"
           auth={auth}
-          onBack={() => goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE)}
-          onShowProfile={() => goTo(PROFILE_ROUTE)}
-          onShowAdmin={() => goTo(ADMIN_ROUTE)}
+          backLabel={desktopReturnLabel(auth?.user?.id)}
+          onBack={returnFromDesktopPage}
+          onShowProfile={() => openDesktopPage('profile')}
+          onShowAdmin={() => openDesktopPage('admin')}
           onLogout={handleLogout}
         >
           {content}

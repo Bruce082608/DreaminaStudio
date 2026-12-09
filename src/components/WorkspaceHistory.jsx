@@ -808,6 +808,11 @@ const WorkspaceHistory = memo(function WorkspaceHistory({
   }, [folderRevision, refresh]);
 
   const [openGroupId, setOpenGroupId] = useState('');
+  // Read by the workspace when it leaves this list, so 返回 can reopen the same folder.
+  const openGroupIdRef = useRef('');
+  useEffect(() => {
+    openGroupIdRef.current = openGroupId;
+  }, [openGroupId]);
   const [groupState, setGroupState] = useState(null);
   const [groupError, setGroupError] = useState('');
   const [folderLimit, setFolderLimit] = useState(FOLDER_PAGE_SIZE);
@@ -870,16 +875,22 @@ const WorkspaceHistory = memo(function WorkspaceHistory({
     setFolderLimit(FOLDER_PAGE_SIZE);
     setRenamingId('');
     setGroupError('');
+    openGroupIdRef.current = id;
     setOpenGroupId(id);
     // On phones the folder takes over the 任务 tab, so it starts at its top.
     if (window.matchMedia?.(PHONE_QUERY).matches) window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
   const closeFolder = useCallback(() => {
+    openGroupIdRef.current = '';
     setOpenGroupId('');
     setRenamingId('');
   }, []);
-  useImperativeHandle(navigationRef, () => ({ openFolder, closeFolder }), [openFolder, closeFolder]);
+  useImperativeHandle(navigationRef, () => ({
+    openFolder,
+    closeFolder,
+    currentFolderId: () => openGroupIdRef.current,
+  }), [openFolder, closeFolder]);
 
   // Back closes the open folder before it leaves 任务; hidden panels don't take the press.
   const panelRef = useRef(null);

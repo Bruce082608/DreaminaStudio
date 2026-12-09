@@ -140,7 +140,7 @@ export default function AdminUsersPanel({
         </div>
       ) : null}
 
-      <div className="user-table admin-user-table">
+      <div className="user-table admin-user-table" role="region" aria-label="用户列表" tabIndex={0}>
         <div className="user-row user-row-head">
           <span>用户</span>
           <span>角色</span>

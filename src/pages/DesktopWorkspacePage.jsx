@@ -126,6 +126,9 @@ export default function DesktopWorkspacePage({
           onSelectAgent: chrome.onOpenAgent,
           onPreloadAgent: chrome.onPreloadAgent,
         }}
+        // Empty when there is no earlier view to return to, which hides the button.
+        onBackToWorkspace={chrome.backLabel ? chrome.onBack : undefined}
+        backLabel={chrome.backLabel}
         auth={chrome.auth}
         onNotification={chrome.onNotification}
       />

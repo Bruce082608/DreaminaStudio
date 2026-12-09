@@ -22,123 +22,168 @@ async function assertNoHorizontalOverflow(page: Page) {
     .toBeLessThanOrEqual(metrics.innerWidth + 1);
 }
 
-async function installAndroidBridgeMock(
+async function installDesktopBridgeMock(
   page: Page,
-  { versionCode = 1, versionName = '1.0.0', webVersion = 0, requireInstallPermission = false } = {},
+  { versionCode = 1, versionName = '1.0.0', webVersion = 0 } = {},
 ) {
-  await page.addInitScript(({ vCode, vName, wVer, needPerm }) => {
-    const listeners = new Map<string, Array<(payload: unknown) => void>>();
-    let permissionGranted = !needPerm;
-    let hasPendingApk = false;
+  await page.addInitScript(({ vCode, vName, wVer }) => {
     let appliedOtaCount = 0;
     let confirmedOtaCount = 0;
-    let cbSeq = 1;
-
-    const emit = (eventName: string, payload: unknown) => {
-      const list = listeners.get(eventName) || [];
-      list.forEach((fn) => fn(payload));
-    };
 
     (window as unknown as Record<string, unknown>).__OTA_STATS__ = () => ({
       appliedOtaCount,
       confirmedOtaCount,
     });
-    (window as unknown as Record<string, unknown>).androidBridge = {};
-    (window as unknown as Record<string, unknown>).Capacitor = {
-      PluginHeaders: [
-        {
-          name: 'DreaminaNative',
-          methods: [
-            { name: 'getAppInfo', rtype: 'promise' },
-            { name: 'syncSystemBars', rtype: 'promise' },
-            { name: 'showToast', rtype: 'promise' },
-            { name: 'hapticImpact', rtype: 'promise' },
-            { name: 'openExternalUrl', rtype: 'promise' },
-            { name: 'checkInstallPermission', rtype: 'promise' },
-            { name: 'openInstallPermissionSettings', rtype: 'promise' },
-            { name: 'downloadAndInstallUpdate', rtype: 'promise' },
-            { name: 'cancelUpdateDownload', rtype: 'promise' },
-            { name: 'installPendingUpdate', rtype: 'promise' },
-            { name: 'downloadOtaUpdate', rtype: 'promise' },
-            { name: 'applyOtaUpdate', rtype: 'promise' },
-            { name: 'confirmOtaBundle', rtype: 'promise' },
-            { name: 'resetOtaBundle', rtype: 'promise' },
-            { name: 'addListener', rtype: 'callback' },
-            { name: 'removeListener', rtype: 'promise' },
-          ],
-        },
-      ],
-      nativeCallback: (_plugin: string, method: string, options: { eventName?: string }, callback: (p: unknown) => void) => {
-        if (method === 'addListener' && options?.eventName) {
-          const arr = listeners.get(options.eventName) || [];
-          arr.push(callback);
-          listeners.set(options.eventName, arr);
-        }
-        return String(cbSeq++);
-      },
-      nativePromise: async (_plugin: string, method: string, options?: Record<string, unknown>) => {
-        if (method === 'getAppInfo') {
-          return {
-            isNative: true,
-            platform: 'android',
-            packageName: 'xyz.dreaminastudio.app',
-            versionName: vName,
-            versionCode: vCode,
-            webVersion: wVer,
-            webVersionLabel: wVer > 0 ? `热更 #${wVer}` : '',
-            pendingWebVersion: 0,
-            pendingWebVersionLabel: '',
-            serverUrl: 'https://dreaminastudio.xyz',
-            apiPrefix: '/api',
-          };
-        }
-        if (method === 'confirmOtaBundle') {
-          confirmedOtaCount += 1;
-          return { confirmed: true, webVersion: wVer };
-        }
-        if (method === 'downloadOtaUpdate') {
-          await new Promise((r) => setTimeout(r, 40));
-          return {
-            status: 'ready',
-            bundleVersion: Number(options?.bundleVersion || 1),
-            label: String(options?.label || '热更 #1'),
-            sha256: String(options?.sha256 || 'd'.repeat(64)),
-          };
-        }
-        if (method === 'applyOtaUpdate') {
-          appliedOtaCount += 1;
-          return { applied: true, reloaded: true, webVersion: 1 };
-        }
-        if (method === 'checkInstallPermission') {
-          return { canInstall: permissionGranted, hasPendingApk, pendingVersionCode: hasPendingApk ? 2 : 0 };
-        }
-        if (method === 'openInstallPermissionSettings') {
-          permissionGranted = true;
-          return {};
-        }
-        if (method === 'downloadAndInstallUpdate') {
-          emit('appUpdateProgress', { status: 'downloading', downloadedBytes: 8_000_000, totalBytes: 20_000_000, percent: 40 });
-          await new Promise((r) => setTimeout(r, 80));
-          emit('appUpdateProgress', { status: 'verifying', downloadedBytes: 20_000_000, totalBytes: 20_000_000, percent: 100 });
-          await new Promise((r) => setTimeout(r, 60));
-          hasPendingApk = true;
-          if (!permissionGranted) {
-            emit('appUpdateProgress', { status: 'permission_required', downloadedBytes: 20_000_000, totalBytes: 20_000_000, percent: 100 });
-            return { status: 'permission_required', sha256: 'a'.repeat(64) };
+
+    const emit = (event: string, payload: unknown) => {
+      const fn = (window as unknown as { __dreaminaDesktopEvent?: (msg: unknown) => void }).__dreaminaDesktopEvent;
+      if (typeof fn === 'function') {
+        fn({ event, payload });
+      }
+    };
+
+    const reply = (id: string, result: unknown) => {
+      const fn = (window as unknown as { __dreaminaDesktopReceive?: (msg: unknown) => void }).__dreaminaDesktopReceive;
+      if (typeof fn === 'function') {
+        fn({ id, result });
+      }
+    };
+
+    (window as unknown as Record<string, unknown>).__DREAMINA_DESKTOP__ = true;
+    (window as unknown as Record<string, unknown>).__DREAMINA_DESKTOP_INFO__ = {
+      platform: 'windows',
+      arch: 'x64',
+      versionName: vName,
+      versionCode: vCode,
+      webVersion: wVer,
+      autoCheckUpdates: true,
+      serverUrl: 'https://dreaminastudio.xyz',
+      apiPrefix: '/api',
+    };
+
+    (window as unknown as Record<string, unknown>).chrome = {
+      webview: {
+        postMessage(raw: string) {
+          let msg: { id?: string; method?: string; params?: Record<string, unknown> } = {};
+          try {
+            msg = JSON.parse(raw);
+          } catch {
+            return;
           }
-          emit('appUpdateProgress', { status: 'installing', downloadedBytes: 20_000_000, totalBytes: 20_000_000, percent: 100 });
-          return { status: 'installing', sha256: 'a'.repeat(64) };
-        }
-        if (method === 'installPendingUpdate') {
-          if (!hasPendingApk) return { status: 'no_pending_apk' };
-          if (!permissionGranted) return { status: 'permission_required' };
-          emit('appUpdateProgress', { status: 'installing', downloadedBytes: 20_000_000, totalBytes: 20_000_000, percent: 100 });
-          return { status: 'installing', sha256: 'a'.repeat(64) };
-        }
-        return {};
+          const id = String(msg.id || '');
+          const method = String(msg.method || '');
+          const params = msg.params || {};
+          if (!id) return;
+
+          if (method === 'app:getInfo') {
+            window.setTimeout(() => reply(id, {
+              isNative: true,
+              platform: 'windows',
+              arch: 'x64',
+              versionName: vName,
+              versionCode: vCode,
+              webVersion: wVer,
+              webVersionLabel: wVer > 0 ? `热更 #${wVer}` : '',
+              pendingWebVersion: 0,
+              pendingWebVersionLabel: '',
+              autoCheckUpdates: true,
+              serverUrl: 'https://dreaminastudio.xyz',
+              apiPrefix: '/api',
+            }), 0);
+            return;
+          }
+          if (method === 'localUpdate:check') {
+            window.setTimeout(() => reply(id, { available: false, hasUpdate: false }), 0);
+            return;
+          }
+          if (method === 'ota:confirm') {
+            confirmedOtaCount += 1;
+            window.setTimeout(() => reply(id, { confirmed: true, webVersion: wVer }), 0);
+            return;
+          }
+          if (method === 'ota:download') {
+            window.setTimeout(() => reply(id, {
+              status: 'ready',
+              bundleVersion: Number(params.bundleVersion || 1),
+              label: String(params.label || '热更 #1'),
+              sha256: String(params.sha256 || 'd'.repeat(64)),
+            }), 40);
+            return;
+          }
+          if (method === 'ota:apply') {
+            appliedOtaCount += 1;
+            window.setTimeout(() => reply(id, { applied: true, reloaded: true, webVersion: 1 }), 0);
+            return;
+          }
+          if (method === 'update:downloadAndInstall') {
+            window.setTimeout(() => {
+              emit('appUpdateProgress', {
+                status: 'downloading',
+                downloadedBytes: 8_000_000,
+                totalBytes: 20_000_000,
+                percent: 40,
+              });
+              window.setTimeout(() => {
+                emit('appUpdateProgress', {
+                  status: 'verifying',
+                  downloadedBytes: 20_000_000,
+                  totalBytes: 20_000_000,
+                  percent: 100,
+                });
+                window.setTimeout(() => {
+                  emit('appUpdateProgress', {
+                    status: 'installing',
+                    downloadedBytes: 20_000_000,
+                    totalBytes: 20_000_000,
+                    percent: 100,
+                  });
+                  reply(id, { status: 'installing', sha256: 'a'.repeat(64) });
+                }, 60);
+              }, 80);
+            }, 0);
+            return;
+          }
+          if (method === 'update:cancelDownload') {
+            window.setTimeout(() => reply(id, { cancelled: true }), 0);
+            return;
+          }
+          if (method === 'window:getState') {
+            window.setTimeout(() => reply(id, { maximized: false }), 0);
+            return;
+          }
+          if (method === 'desktop:getShortcutStatus') {
+            window.setTimeout(() => reply(id, {
+              desktopExists: false,
+              startMenuExists: false,
+              desktopPath: '',
+              startMenuPath: '',
+              currentExePath: '',
+              canonicalExePath: '',
+              isInstalledCanonical: false,
+              isRunningOnDesktop: false,
+            }), 0);
+            return;
+          }
+          if (method === 'desktop:getPreferences') {
+            window.setTimeout(() => reply(id, { closeToTray: false, autoCheckUpdates: true }), 0);
+            return;
+          }
+          if (method === 'file:getDownloadDir') {
+            window.setTimeout(() => reply(id, { path: '' }), 0);
+            return;
+          }
+          if (method === 'server:getConfig') {
+            window.setTimeout(() => reply(id, {
+              serverUrl: 'https://dreaminastudio.xyz',
+              apiPrefix: '/api',
+            }), 0);
+            return;
+          }
+          window.setTimeout(() => reply(id, {}), 0);
+        },
       },
     };
-  }, { vCode: versionCode, vName: versionName, wVer: webVersion, needPerm: requireInstallPermission });
+  }, { vCode: versionCode, vName: versionName, wVer: webVersion });
 }
 
 async function mockCommonApi(
@@ -191,6 +236,8 @@ async function mockCommonApi(
     localStorage.setItem('dreamina_asset_library_open', '0');
   }, authSession);
 
+  await page.route('**/downloads/desktop-manifest.json', (route) => route.fulfill({ status: 404, body: '' }));
+
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace(/^\/api/, '');
@@ -233,7 +280,7 @@ async function mockCommonApi(
     if (path === '/admin/credit-transactions') return reply([]);
     if (path === '/admin/notifications/config') return reply({});
 
-    if (path === '/app/android/latest') {
+    if (path === '/app/android/latest' || path === '/app/desktop/latest') {
       const currentCode = Number(url.searchParams.get('currentVersionCode') || '0');
       const currentWeb = Number(url.searchParams.get('currentWebVersion') || '0');
       const latestCode = latestRelease ? Number(latestRelease.versionCode || 0) : 0;
@@ -325,18 +372,19 @@ async function mockCommonApi(
   });
 }
 
-test('native Android auto-update sheet handles download, permission prompt, and install on 360px phone', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 780 });
-  await installAndroidBridgeMock(page, { versionCode: 1, versionName: '1.0.0', requireInstallPermission: true });
+test('native desktop auto-update sheet handles download, verification, and install', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installDesktopBridgeMock(page, { versionCode: 1, versionName: '1.0.0' });
   await mockCommonApi(page, {
     latestRelease: {
       versionCode: 2,
       versionName: '1.1.0',
       minSupportedVersionCode: 1,
       forceUpdate: false,
+      platform: 'windows',
       releaseNotes: '- 新增应用内自动更新能力\n- 修复部分机型视频播放卡顿',
-      downloadUrl: '/api/app/android/download/dreamina-studio-v1.1.0.apk',
-      fileName: 'dreamina-studio-v1.1.0.apk',
+      downloadUrl: '/api/app/desktop/download/DreaminaStudio-v1.1.0-win-x64.exe',
+      fileName: 'DreaminaStudio-v1.1.0-win-x64.exe',
       fileSize: 20_000_000,
       sha256: 'a'.repeat(64),
       sourceType: 'hosted',
@@ -347,32 +395,29 @@ test('native Android auto-update sheet handles download, permission prompt, and 
   await page.goto('/#/profile');
 
   const dialog = page.locator('.app-update-sheet');
-  await expect(dialog).toBeVisible({ timeout: 5000 });
-  await expect(dialog).toContainText('Dreamina Studio v1.1.0');
+  await expect(dialog).toBeVisible({ timeout: 6000 });
+  await expect(dialog).toContainText('Dreamina Studio 桌面端 v1.1.0');
   await expect(dialog).toContainText('新增应用内自动更新能力');
   await assertNoHorizontalOverflow(page);
 
-  await dialog.getByRole('button', { name: /立即更新/ }).click();
-  await expect(dialog).toContainText('安装包已下载并校验完成');
-
-  await dialog.getByRole('button', { name: '前往开启安装权限' }).click();
-  await dialog.getByRole('button', { name: '我已开启，立即安装' }).click();
-  await expect(dialog).toContainText('已拉起系统安装程序');
+  await dialog.getByRole('button', { name: /立即更新并重启/ }).click();
+  await expect(dialog).toContainText('校验通过，正在自动替换并重启客户端');
   await assertNoHorizontalOverflow(page);
 });
 
-test('forced update dialog hides dismiss buttons', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 780 });
-  await installAndroidBridgeMock(page, { versionCode: 1, versionName: '1.0.0' });
+test('forced update dialog hides dismiss buttons on desktop', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installDesktopBridgeMock(page, { versionCode: 1, versionName: '1.0.0' });
   await mockCommonApi(page, {
     latestRelease: {
       versionCode: 2,
       versionName: '2.0.0',
       minSupportedVersionCode: 2,
       forceUpdate: true,
+      platform: 'windows',
       releaseNotes: '重大架构升级，需强制更新',
-      downloadUrl: '/api/app/android/download/dreamina-studio-v2.0.0.apk',
-      fileName: 'dreamina-studio-v2.0.0.apk',
+      downloadUrl: '/api/app/desktop/download/DreaminaStudio-v2.0.0-win-x64.exe',
+      fileName: 'DreaminaStudio-v2.0.0-win-x64.exe',
       fileSize: 21_500_000,
       sha256: 'c'.repeat(64),
       sourceType: 'hosted',
@@ -383,7 +428,7 @@ test('forced update dialog hides dismiss buttons', async ({ page }) => {
   await page.goto('/#/profile');
 
   const dialog = page.locator('.app-update-sheet');
-  await expect(dialog).toBeVisible({ timeout: 5000 });
+  await expect(dialog).toBeVisible({ timeout: 6000 });
   await expect(dialog).toContainText('重要版本升级');
   await expect(dialog.getByRole('button', { name: '暂不更新' })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: '稍后更新' })).toHaveCount(0);
@@ -418,18 +463,19 @@ test('Admin Console Android release panel publishes and withdraws cleanly on mob
   await expect(panel).toContainText('已下架当前 Android 更新推送');
 });
 
-test('ProfilePage manual update check reports up-to-date status on Android', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 780 });
-  await installAndroidBridgeMock(page, { versionCode: 2, versionName: '1.1.0' });
+test('ProfilePage manual update check reports up-to-date status on Windows desktop', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installDesktopBridgeMock(page, { versionCode: 2, versionName: '1.1.0' });
   await mockCommonApi(page, {
     latestRelease: {
       versionCode: 2,
       versionName: '1.1.0',
       minSupportedVersionCode: 1,
       forceUpdate: false,
+      platform: 'windows',
       releaseNotes: '当前版本',
-      downloadUrl: '/api/app/android/download/dreamina-studio-v1.1.0.apk',
-      fileName: 'dreamina-studio-v1.1.0.apk',
+      downloadUrl: '/api/app/desktop/download/DreaminaStudio-v1.1.0-win-x64.exe',
+      fileName: 'DreaminaStudio-v1.1.0-win-x64.exe',
       fileSize: 20_000_000,
       sha256: 'a'.repeat(64),
       sourceType: 'hosted',
@@ -440,16 +486,16 @@ test('ProfilePage manual update check reports up-to-date status on Android', asy
   await page.goto('/#/profile');
   const section = page.locator('#profile-app-server');
   await expect(section).toBeVisible();
-  await expect(section).toContainText('Android v1.1.0 (Build 2)');
+  await expect(section).toContainText('Windows v1.1.0 (Build 2)');
 
   await section.getByRole('button', { name: '检查更新' }).click();
   await expect(section).toContainText('当前已是最新版本（v1.1.0）');
   await assertNoHorizontalOverflow(page);
 });
 
-test('native Android silently stages OTA hot-update and prompts a lightweight refresh banner', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 780 });
-  await installAndroidBridgeMock(page, { versionCode: 2, versionName: '1.1.0', webVersion: 0 });
+test('native desktop silently stages OTA hot-update and prompts a lightweight refresh banner', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installDesktopBridgeMock(page, { versionCode: 2, versionName: '1.1.0', webVersion: 0 });
   await mockCommonApi(page, {
     latestOta: {
       bundleVersion: 1,

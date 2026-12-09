@@ -139,6 +139,30 @@ class ConversationRetentionTest(IsolatedDataMixin, unittest.TestCase):
         self.assertIsNone(self.store.get_studio_conversation("conv-delete"))
         self.assertEqual(self.store.get_studio_action("act-proposed")["status"], studio_actions.STATUS_DISMISSED)
 
+    def test_conversation_name_and_pin_are_owned_and_survive_retention(self):
+        self.add_conversation("conv-old", self.alice, minutes_ago=90)
+        self.add_conversation("conv-newer", self.alice, minutes_ago=60)
+        path = "/studio-agent/conversations/conv-old"
+        self.assertEqual(self.client.patch(path, json={"pinned": True}, headers=self.auth(self.bob)).status_code, 404)
+        self.assertEqual(self.client.patch(path, json={"title": "  "}, headers=self.auth(self.alice)).status_code, 422)
+
+        response = self.client.patch(path, json={"title": " 新对话 ", "pinned": True}, headers=self.auth(self.alice))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["title"], "新对话")
+        self.assertGreater(response.json()["pinnedAt"], 0)
+        self.assertEqual(self.conversation_ids(self.alice), ["conv-old", "conv-newer"])
+
+        with patch.object(app_config, "STUDIO_AGENT_MAX_CONVERSATIONS", 1):
+            self.chat(self.alice, "conv-newest")
+        self.assertEqual(self.conversation_ids(self.alice), ["conv-old", "conv-newest"])
+        self.chat(self.alice, "conv-old")
+        self.assertEqual(self.client.get(path + "?limit=50", headers=self.auth(self.alice)).json()["title"], "新对话")
+
+        response = self.client.patch(path, json={"pinned": False}, headers=self.auth(self.alice))
+        self.assertIsNone(response.json()["pinnedAt"])
+        self.assertEqual(self.client.delete(path, headers=self.auth(self.alice)).status_code, 200)
+        self.assertEqual(self.conversation_ids(self.alice), ["conv-newest"])
+
 
 if __name__ == "__main__":
     unittest.main()

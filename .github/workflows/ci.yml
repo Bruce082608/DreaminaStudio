@@ -64,3 +64,24 @@ jobs:
           DREAMINA_AUTH_SECRET: ci-placeholder-auth-secret-0123456789abcdef
           DREAMINA_ADMIN_PASSWORD: ci-placeholder-admin-password
         run: docker compose config --quiet
+
+  android-native:
+    name: android native tests + debug apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            android-native/**/*.gradle*
+            android-native/gradle/libs.versions.toml
+            android-native/gradle/wrapper/gradle-wrapper.properties
+      - name: Run unit tests and assemble debug APK
+        working-directory: android-native
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest :app:assembleDebug --no-daemon --console=plain

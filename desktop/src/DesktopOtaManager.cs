@@ -607,25 +607,31 @@ namespace DreaminaStudio.Desktop
 
         private void SaveStateLocked(OtaState st)
         {
+            Directory.CreateDirectory(_appDataRoot);
+            var map = new Dictionary<string, object>
+            {
+                { "nativeVersionCode", st.NativeVersionCode },
+                { "activeVersion", st.ActiveVersion },
+                { "activeLabel", st.ActiveLabel ?? "" },
+                { "activeSha", st.ActiveSha ?? "" },
+                { "confirmedVersion", st.ConfirmedVersion },
+                { "confirmedLabel", st.ConfirmedLabel ?? "" },
+                { "pendingVersion", st.PendingVersion },
+                { "pendingLabel", st.PendingLabel ?? "" },
+                { "pendingSha", st.PendingSha ?? "" },
+                { "bootAttempts", st.BootAttempts },
+            };
+            string tempPath = _statePath + ".tmp";
             try
             {
-                Directory.CreateDirectory(_appDataRoot);
-                var map = new Dictionary<string, object>
-                {
-                    { "nativeVersionCode", st.NativeVersionCode },
-                    { "activeVersion", st.ActiveVersion },
-                    { "activeLabel", st.ActiveLabel ?? "" },
-                    { "activeSha", st.ActiveSha ?? "" },
-                    { "confirmedVersion", st.ConfirmedVersion },
-                    { "confirmedLabel", st.ConfirmedLabel ?? "" },
-                    { "pendingVersion", st.PendingVersion },
-                    { "pendingLabel", st.PendingLabel ?? "" },
-                    { "pendingSha", st.PendingSha ?? "" },
-                    { "bootAttempts", st.BootAttempts },
-                };
-                File.WriteAllText(_statePath, _json.Serialize(map), Encoding.UTF8);
+                File.WriteAllText(tempPath, _json.Serialize(map), Encoding.UTF8);
+                if (File.Exists(_statePath)) File.Replace(tempPath, _statePath, null);
+                else File.Move(tempPath, _statePath);
             }
-            catch { }
+            finally
+            {
+                SafeDeleteFile(tempPath);
+            }
         }
 
         private static void Emit(Action<Dictionary<string, object>> emit, string status, long downloaded, long total, int percent, string message)
