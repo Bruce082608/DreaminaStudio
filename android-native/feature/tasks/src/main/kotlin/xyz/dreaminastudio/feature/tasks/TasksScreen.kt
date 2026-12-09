@@ -155,6 +155,16 @@ fun TasksScreen(
         statusBarTop + 72.dp
     }
 
+    val activeChainKeys = remember(uiState.inFlightRuns) {
+        uiState.inFlightRuns.map { TasksFilterEngine.taskChainKey(it) }.toSet()
+    }
+    val openedGroupRuns = remember(uiState.openedGroupDetail?.runs, activeChainKeys) {
+        TasksFilterEngine.collapseRunsForDisplay(
+            runs = uiState.openedGroupDetail?.runs.orEmpty(),
+            activeChainKeys = activeChainKeys,
+        )
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
     ) {
@@ -333,12 +343,7 @@ fun TasksScreen(
                                 )
                             }
                         } else {
-                            val activeChainKeys = remember(uiState.inFlightRuns) {
-                                uiState.inFlightRuns.map { TasksFilterEngine.taskChainKey(it) }.toSet()
-                            }
-                            val groupRuns = remember(detail?.runs, activeChainKeys) {
-                                TasksFilterEngine.collapseRunsForDisplay(detail?.runs.orEmpty(), activeChainKeys)
-                            }
+                            val groupRuns = openedGroupRuns
                             if (groupRuns.isEmpty()) {
                                 item(key = "group_empty", span = StaggeredGridItemSpan.FullLine) {
                                     DreaminaEmptyState(
