@@ -144,4 +144,175 @@ class TasksFilterEngineTest {
         assertEquals("https://dreaminastudio.xyz/api/outputs/a.png", items[0].url)
         assertEquals("image/png", items[0].mimeType)
     }
+
+    @Test
+    fun `collapseRunsForDisplay keeps only latest failed run in autoRetryRootId chain`() {
+        val root = AgentRun(
+            id = "run-root",
+            status = "failed",
+            idea = "赛博街景",
+            createdAt = 100.0,
+            autoRetryRootId = null,
+        )
+        val retry1 = AgentRun(
+            id = "run-r1",
+            status = "failed",
+            idea = "赛博街景",
+            createdAt = 200.0,
+            autoRetryRootId = "run-root",
+        )
+        val retry2 = AgentRun(
+            id = "run-r2",
+            status = "failed",
+            idea = "赛博街景",
+            createdAt = 300.0,
+            autoRetryRootId = "run-root",
+        )
+
+        val (_, gallery) = TasksFilterEngine.splitAndFilterRuns(
+            liveRuns = listOf(root, retry1, retry2),
+            historyGroups = emptyList(),
+            category = "all",
+            query = "",
+            contract = contract,
+        )
+        assertEquals(listOf("run-r2"), gallery.map { it.id })
+    }
+
+    @Test
+    fun `collapseRunsForDisplay prefers completed run over failed attempts in same retry chain`() {
+        val failedRoot = AgentRun(
+            id = "run-root",
+            status = "failed",
+            idea = "云端日出",
+            createdAt = 100.0,
+        )
+        val failedRetry = AgentRun(
+            id = "run-r1",
+            status = "failed",
+            idea = "云端日出",
+            createdAt = 200.0,
+            autoRetryRootId = "run-root",
+        )
+        val succeededRetry = AgentRun(
+            id = "run-r2",
+            status = "completed",
+            idea = "云端日出",
+            createdAt = 300.0,
+            autoRetryRootId = "run-root",
+            finalVideoUrl = "/api/outputs/run-r2/out.mp4",
+        )
+
+        val (_, allGallery) = TasksFilterEngine.splitAndFilterRuns(
+            liveRuns = listOf(failedRoot, failedRetry, succeededRetry),
+            historyGroups = emptyList(),
+            category = "all",
+            query = "",
+            contract = contract,
+        )
+        assertEquals(listOf("run-r2"), allGallery.map { it.id })
+
+        val (_, failedGallery) = TasksFilterEngine.splitAndFilterRuns(
+            liveRuns = listOf(failedRoot, failedRetry, succeededRetry),
+            historyGroups = emptyList(),
+            category = "failed",
+            query = "",
+            contract = contract,
+        )
+        assertTrue(failedGallery.isEmpty())
+    }
+
+    @Test
+    fun `collapseRunsForDisplay suppresses failed attempts while retry chain is inFlight`() {
+        val failedRoot = AgentRun(
+            id = "run-root",
+            status = "failed",
+            idea = "星海穿梭",
+            createdAt = 100.0,
+        )
+        val activeRetry = AgentRun(
+            id = "run-r1",
+            status = "generating",
+            idea = "星海穿梭",
+            createdAt = 200.0,
+            autoRetryRootId = "run-root",
+        )
+
+        val (live, gallery) = TasksFilterEngine.splitAndFilterRuns(
+            liveRuns = listOf(failedRoot, activeRetry),
+            historyGroups = emptyList(),
+            category = "all",
+            query = "",
+            contract = contract,
+        )
+        assertEquals(listOf("run-r1"), live.map { it.id })
+        assertTrue(gallery.isEmpty())
+    }
+
+    @Test
+    fun `collapseRunsForDisplay collapses AI director plan shot retries to latest attempt`() {
+        val attempt0 = AgentRun(
+            id = "plan-0",
+            status = "failed",
+            creationMode = "director",
+            idempotencyKey = "studio-plan:act1:0",
+            idea = "分镜一",
+            createdAt = 100.0,
+        )
+        val attempt1 = AgentRun(
+            id = "plan-1",
+            status = "failed",
+            creationMode = "director",
+            idempotencyKey = "studio-plan:act1:0:r1",
+            idea = "分镜一",
+            createdAt = 200.0,
+        )
+        val attempt2 = AgentRun(
+            id = "plan-2",
+            status = "failed",
+            creationMode = "director",
+            idempotencyKey = "studio-plan:act1:0:r2",
+            idea = "分镜一",
+            createdAt = 300.0,
+        )
+
+        val (_, gallery) = TasksFilterEngine.splitAndFilterRuns(
+            liveRuns = emptyList(),
+            historyGroups = listOf(
+                HistoryGroup(id = "conversation:c1", runs = listOf(attempt0, attempt1, attempt2)),
+            ),
+            category = "all",
+            query = "",
+            contract = contract,
+        )
+        assertEquals(listOf("plan-2"), gallery.map { it.id })
+    }
+
+    @Test
+    fun `collapseRunsForDisplay deduplicates failed runs by task signature while preserving all completed runs`() {
+        val failedOld = AgentRun(
+            id = "f-old",
+            status = "failed",
+            creationMode = "single",
+            taskType = "text2video",
+            jimengModel = "seedance2.0fast",
+            resolution = "720p",
+            ratio = "16:9",
+            duration = 5,
+            idea = "画风：虚拟现实写实风格",
+            createdAt = 100.0,
+        )
+        val failedNew = failedOld.copy(id = "f-new", createdAt = 250.0)
+        val completed1 = failedOld.copy(id = "c-1", status = "completed", createdAt = 150.0)
+        val completed2 = failedOld.copy(id = "c-2", status = "completed", createdAt = 300.0)
+
+        val (_, gallery) = TasksFilterEngine.splitAndFilterRuns(
+            liveRuns = listOf(failedOld, failedNew, completed1, completed2),
+            historyGroups = emptyList(),
+            category = "all",
+            query = "",
+            contract = contract,
+        )
+        assertEquals(listOf("c-2", "f-new", "c-1"), gallery.map { it.id })
+    }
 }

@@ -17,7 +17,6 @@ internal object AppearancePreferenceCodec {
         themeMode = ThemeMode.LIGHT,
         palette = StudioPalette.IRIS,
         wallpaperPreset = WallpaperPreset.AURORA_LIGHT,
-        showWorkspacePet = true,
     )
 
     fun decode(

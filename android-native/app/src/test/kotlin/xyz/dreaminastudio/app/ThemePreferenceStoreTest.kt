@@ -11,7 +11,7 @@ import xyz.dreaminastudio.core.model.WallpaperPreset
 class ThemePreferenceStoreTest {
 
     @Test
-    fun `fresh preferences default to light frosted glass iris aurora with pet enabled`() {
+    fun `fresh preferences default to light frosted glass iris aurora`() {
         val decoded = AppearancePreferenceCodec.decode(
             serializedAppearance = null,
             legacyThemeModeRaw = null,
@@ -19,7 +19,7 @@ class ThemePreferenceStoreTest {
         assertEquals(ThemeMode.LIGHT, decoded.themeMode)
         assertEquals(StudioPalette.IRIS, decoded.palette)
         assertEquals(WallpaperPreset.AURORA_LIGHT, decoded.wallpaperPreset)
-        assertTrue(decoded.showWorkspacePet)
+        assertTrue(decoded.enableMotionEffects)
     }
 
     @Test
@@ -33,7 +33,6 @@ class ThemePreferenceStoreTest {
             wallpaperBlurDp = 24f,
             glassOpacity = 0.85f,
             enableMotionEffects = false,
-            showWorkspacePet = false,
         )
         val encoded = AppearancePreferenceCodec.encode(custom)
         val decoded = AppearancePreferenceCodec.decode(
@@ -52,7 +51,7 @@ class ThemePreferenceStoreTest {
         assertEquals(ThemeMode.DARK, migratedDark.themeMode)
         assertEquals(StudioPalette.IRIS, migratedDark.palette)
         assertEquals(WallpaperPreset.AURORA_LIGHT, migratedDark.wallpaperPreset)
-        assertTrue(migratedDark.showWorkspacePet)
+        assertTrue(migratedDark.enableMotionEffects)
 
         val migratedSystem = AppearancePreferenceCodec.decode(
             serializedAppearance = " ",
@@ -74,5 +73,15 @@ class ThemePreferenceStoreTest {
             legacyThemeModeRaw = null,
         )
         assertEquals(AppearancePreferenceCodec.defaultAppearance, fallbackDefault)
+    }
+
+    @Test
+    fun `legacy stored preferences with showWorkspacePet decode cleanly`() {
+        val decoded = AppearancePreferenceCodec.decode(
+            serializedAppearance = """{"themeMode":"light","palette":"mist_blue","showWorkspacePet":true}""",
+            legacyThemeModeRaw = null,
+        )
+        assertEquals(ThemeMode.LIGHT, decoded.themeMode)
+        assertEquals(StudioPalette.MIST_BLUE, decoded.palette)
     }
 }

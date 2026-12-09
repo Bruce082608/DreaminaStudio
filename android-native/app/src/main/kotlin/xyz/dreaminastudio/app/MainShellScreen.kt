@@ -5,8 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -61,7 +59,6 @@ import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.DreaminaAmbientBackdrop
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingDock
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.DreaminaWorkspacePet
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AgentTaskType
@@ -322,29 +319,6 @@ fun MainShellScreen(
                     }
                 }
             }
-        }
-
-        // Workspace Companion Pet floating above the dock
-        val petBusy = inFlightCount > 0 || directorActive
-        val petStatusHint = when {
-            inFlightCount > 0 && directorActive -> "渲染 ${inFlightCount} · 导演工作中"
-            inFlightCount > 0 -> "${inFlightCount} 个任务渲染中"
-            directorActive -> "AI 导演工作中"
-            else -> "轻触陪伴"
-        }
-        AnimatedVisibility(
-            visible = appearance.showWorkspacePet && !imeVisible && activeModal == null,
-            enter = fadeIn() + scaleIn(initialScale = 0.85f),
-            exit = fadeOut() + scaleOut(targetScale = 0.85f),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 84.dp),
-        ) {
-            DreaminaWorkspacePet(
-                isBusy = petBusy,
-                statusHint = petStatusHint,
-            )
         }
 
         // Floating Frosted Glass Navigation Dock

@@ -101,6 +101,9 @@ data class TasksUiState(
 
 object TasksFilterEngine {
 
+    private val PLAN_RUN_KEY_REGEX = Regex("^studio-plan:([A-Za-z0-9_-]+):(\\d+)(?::r(\\d+))?$")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     fun splitAndFilterRuns(
         liveRuns: List<AgentRun>,
         historyGroups: List<HistoryGroup>,
@@ -111,6 +114,7 @@ object TasksFilterEngine {
         val inFlight = liveRuns
             .filter { CreationEngine.isInFlightRun(it) }
             .sortedByDescending { it.createdAt }
+        val activeChainKeys = inFlight.map { taskChainKey(it) }.toSet()
 
         val mergedById = LinkedHashMap<String, AgentRun>()
         for (run in liveRuns) {
@@ -129,14 +133,144 @@ object TasksFilterEngine {
             }
         }
 
+        val collapsed = collapseRunsForDisplay(
+            runs = mergedById.values.toList(),
+            activeChainKeys = activeChainKeys,
+        )
+
         val normalizedQuery = query.trim().lowercase(Locale.US)
-        val filteredGallery = mergedById.values
+        val filteredGallery = collapsed
             .filter { run ->
                 matchesCategory(run, category) && matchesQuery(run, normalizedQuery, contract)
             }
             .sortedByDescending { it.createdAt }
 
         return inFlight to filteredGallery
+    }
+
+    fun taskChainKey(run: AgentRun): String = taskChainIdentity(run).first
+
+    fun collapseRunsForDisplay(
+        runs: List<AgentRun>,
+        activeChainKeys: Set<String> = emptySet(),
+    ): List<AgentRun> {
+        if (runs.isEmpty()) return emptyList()
+
+        // 1. Collapse auto-retry and AI Director shot-retry chains.
+        val chainCollapsed = ArrayList<AgentRun>(runs.size)
+        val byChain = runs.groupBy { taskChainIdentity(it) }
+        val byChainKey = LinkedHashMap<String, MutableList<Pair<AgentRun, Int>>>()
+        for ((identity, groupRuns) in byChain) {
+            val (chainKey, attempt) = identity
+            val bucket = byChainKey.getOrPut(chainKey) { mutableListOf() }
+            for (run in groupRuns) {
+                bucket.add(run to attempt)
+            }
+        }
+
+        for ((chainKey, candidates) in byChainKey) {
+            if (chainKey in activeChainKeys) {
+                val completedCandidates = candidates.filter { it.first.status == "completed" }
+                if (completedCandidates.isNotEmpty()) {
+                    chainCollapsed.add(pickPreferredChainRun(completedCandidates))
+                }
+            } else {
+                chainCollapsed.add(pickPreferredChainRun(candidates))
+            }
+        }
+
+        // 2. Keep all non-failed runs intact, and keep only the latest failed record per task signature.
+        val nonFailed = ArrayList<AgentRun>(chainCollapsed.size)
+        val failedByFingerprint = LinkedHashMap<String, AgentRun>()
+        for (run in chainCollapsed) {
+            if (run.status != "failed") {
+                nonFailed.add(run)
+                continue
+            }
+            val fingerprint = failedTaskFingerprint(run)
+            val existing = failedByFingerprint[fingerprint]
+            if (existing == null || isMoreRecentFailure(candidate = run, existing = existing)) {
+                failedByFingerprint[fingerprint] = run
+            }
+        }
+
+        return (nonFailed + failedByFingerprint.values).sortedByDescending { it.createdAt }
+    }
+
+    private fun taskChainIdentity(run: AgentRun): Pair<String, Int> {
+        val planMatch = PLAN_RUN_KEY_REGEX.matchEntire(run.idempotencyKey.orEmpty().trim())
+        if (planMatch != null) {
+            val actionId = planMatch.groupValues[1]
+            val shotIndex = planMatch.groupValues[2]
+            val attempt = planMatch.groupValues[3].toIntOrNull() ?: 0
+            return "plan:$actionId:$shotIndex" to attempt
+        }
+        val rootId = run.autoRetryRootId?.trim()?.takeIf { it.isNotEmpty() } ?: run.id
+        return "retry:$rootId" to 0
+    }
+
+    private fun pickPreferredChainRun(candidates: List<Pair<AgentRun, Int>>): AgentRun {
+        return candidates.maxWith(
+            Comparator { (a, attemptA), (b, attemptB) ->
+                val completedCmp = (a.status == "completed").compareTo(b.status == "completed")
+                if (completedCmp != 0) return@Comparator completedCmp
+
+                val attemptCmp = attemptA.compareTo(attemptB)
+                if (attemptCmp != 0) return@Comparator attemptCmp
+
+                val createdCmp = a.createdAt.compareTo(b.createdAt)
+                if (createdCmp != 0) return@Comparator createdCmp
+
+                val updatedCmp = a.updatedAt.compareTo(b.updatedAt)
+                if (updatedCmp != 0) return@Comparator updatedCmp
+
+                val detailCmp = (!a.summaryOnly).compareTo(!b.summaryOnly)
+                if (detailCmp != 0) return@Comparator detailCmp
+
+                val rootCmp = (!a.autoRetryRootId.isNullOrBlank()).compareTo(!b.autoRetryRootId.isNullOrBlank())
+                if (rootCmp != 0) return@Comparator rootCmp
+
+                a.id.compareTo(b.id)
+            },
+        ).first
+    }
+
+    private fun failedTaskFingerprint(run: AgentRun): String {
+        val hasTitleSource = run.idea.isNotBlank() ||
+            run.scenes.any { it.title.isNotBlank() || it.prompt.isNotBlank() }
+        if (!hasTitleSource) {
+            return "id:${run.id}"
+        }
+        val normalizedTitle = TasksFormatters.runTitle(run)
+            .trim()
+            .lowercase(Locale.US)
+            .replace(WHITESPACE_REGEX, " ")
+        if (normalizedTitle.isEmpty()) {
+            return "id:${run.id}"
+        }
+        return listOf(
+            run.creationMode,
+            run.taskType,
+            run.jimengModel,
+            run.resolution,
+            run.ratio,
+            run.duration.toString(),
+            run.folderKey.orEmpty(),
+            normalizedTitle,
+        ).joinToString("|")
+    }
+
+    private fun isMoreRecentFailure(candidate: AgentRun, existing: AgentRun): Boolean {
+        if (candidate.createdAt != existing.createdAt) {
+            return candidate.createdAt > existing.createdAt
+        }
+        if (candidate.updatedAt != existing.updatedAt) {
+            return candidate.updatedAt > existing.updatedAt
+        }
+        if (candidate.summaryOnly != existing.summaryOnly) {
+            return !candidate.summaryOnly
+        }
+        return candidate.id > existing.id
     }
 
     fun matchesCategory(run: AgentRun, category: String): Boolean = when (category) {

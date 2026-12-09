@@ -106,7 +106,7 @@ fun AppUpdateSheet(
                 .padding(horizontal = 20.dp)
                 .widthIn(max = 460.dp),
             shape = RoundedCornerShape(28.dp),
-            containerColor = colors.glassSurfaceStrong,
+            containerColor = colors.surfaceOpaque,
             contentPadding = PaddingValues(22.dp),
         ) {
             // Header: Medallion Icon + Title

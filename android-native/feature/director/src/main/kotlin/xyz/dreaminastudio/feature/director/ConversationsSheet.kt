@@ -352,7 +352,7 @@ fun ConversationsDrawerContent(
         val target = renamingTarget!!
         AlertDialog(
             onDismissRequest = { renamingTarget = null },
-            containerColor = colors.surfaceElevated,
+            containerColor = colors.surfaceOpaque,
             title = {
                 Text(
                     text = "重命名对话",
@@ -394,7 +394,7 @@ fun ConversationsDrawerContent(
         val target = deletingTarget!!
         AlertDialog(
             onDismissRequest = { deletingTarget = null },
-            containerColor = colors.surfaceElevated,
+            containerColor = colors.surfaceOpaque,
             title = {
                 Text(
                     text = "删除对话？",

@@ -386,7 +386,7 @@ fun DreaminaBottomSheet(
         modifier = modifier,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        containerColor = colors.surface,
+        containerColor = colors.surfaceOpaque,
         contentColor = colors.ink,
     ) {
         Column(

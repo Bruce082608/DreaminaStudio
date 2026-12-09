@@ -24,7 +24,6 @@ class AppearanceModelsTest {
         assertEquals(18f, defaults.wallpaperBlurDp, 0.001f)
         assertEquals(0.78f, defaults.glassOpacity, 0.001f)
         assertTrue(defaults.enableMotionEffects)
-        assertTrue(defaults.showWorkspacePet)
     }
 
     @Test
@@ -58,7 +57,6 @@ class AppearanceModelsTest {
             wallpaperBlurDp = 24f,
             glassOpacity = 0.84f,
             enableMotionEffects = false,
-            showWorkspacePet = false,
         )
         val encoded = json.encodeToString(original)
         val decoded = json.decodeFromString<AppearanceSettings>(encoded)
@@ -69,5 +67,14 @@ class AppearanceModelsTest {
     fun `appearance settings decode empty json object with defaults`() {
         val decoded = json.decodeFromString<AppearanceSettings>("{}")
         assertEquals(AppearanceSettings(), decoded)
+    }
+
+    @Test
+    fun `appearance settings ignore legacy showWorkspacePet field during decode`() {
+        val decoded = json.decodeFromString<AppearanceSettings>(
+            """{"themeMode":"dark","showWorkspacePet":true}""",
+        )
+        assertEquals(ThemeMode.DARK, decoded.themeMode)
+        assertEquals(StudioPalette.IRIS, decoded.palette)
     }
 }

@@ -45,7 +45,6 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Pets
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -96,7 +95,7 @@ import kotlin.math.roundToInt
  * Interactive Frosted Studio customization sheet allowing live tuning of
  * Light/Dark/System mode, 6 studio color palettes, Android 12+ dynamic color,
  * ambient wallpaper presets & custom photo picker, blur/glass sliders,
- * motion shimmer effects, and the workspace companion pet.
+ * and motion shimmer effects.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -326,9 +325,9 @@ fun AppearanceStudioSheet(
                 }
             }
 
-            // 4. 微动效与陪伴
+            // 4. 微动效
             StudioSectionHeader(
-                title = "微动效与陪伴",
+                title = "微动效",
                 badgeText = null,
             )
 
@@ -346,18 +345,6 @@ fun AppearanceStudioSheet(
                         checked = appearance.enableMotionEffects,
                         onCheckedChange = { enabled ->
                             onUpdateAppearance(appearance.copy(enableMotionEffects = enabled))
-                        },
-                    )
-
-                    HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
-
-                    StudioToggleRow(
-                        icon = Icons.Outlined.Pets,
-                        title = "工作台陪伴小猫",
-                        subtitle = "在工作台角落展示可互动小猫伙伴",
-                        checked = appearance.showWorkspacePet,
-                        onCheckedChange = { enabled ->
-                            onUpdateAppearance(appearance.copy(showWorkspacePet = enabled))
                         },
                     )
                 }
