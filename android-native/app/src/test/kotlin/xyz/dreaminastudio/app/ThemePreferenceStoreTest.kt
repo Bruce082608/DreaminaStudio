@@ -78,7 +78,7 @@ class ThemePreferenceStoreTest {
     @Test
     fun `legacy stored preferences with showWorkspacePet decode cleanly`() {
         val decoded = AppearancePreferenceCodec.decode(
-            serializedAppearance = """{"themeMode":"light","palette":"mist_blue","showWorkspacePet":true}""",
+            serializedAppearance = """{"themeMode":"LIGHT","palette":"MIST_BLUE","showWorkspacePet":true}""",
             legacyThemeModeRaw = null,
         )
         assertEquals(ThemeMode.LIGHT, decoded.themeMode)

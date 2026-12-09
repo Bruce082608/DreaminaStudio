@@ -72,7 +72,7 @@ class AppearanceModelsTest {
     @Test
     fun `appearance settings ignore legacy showWorkspacePet field during decode`() {
         val decoded = json.decodeFromString<AppearanceSettings>(
-            """{"themeMode":"dark","showWorkspacePet":true}""",
+            """{"themeMode":"DARK","showWorkspacePet":true}""",
         )
         assertEquals(ThemeMode.DARK, decoded.themeMode)
         assertEquals(StudioPalette.IRIS, decoded.palette)
