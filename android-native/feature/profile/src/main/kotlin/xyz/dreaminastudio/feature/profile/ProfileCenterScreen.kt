@@ -5,22 +5,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,16 +27,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Collections
-import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
@@ -52,6 +47,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,12 +61,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -80,16 +78,15 @@ import coil3.request.crossfade
 import kotlinx.coroutines.delay
 import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
-import xyz.dreaminastudio.core.designsystem.DreaminaGlassCard
 import xyz.dreaminastudio.core.designsystem.DreaminaLiveProgressBar
 import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaProgressiveTopBar
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
+import xyz.dreaminastudio.core.designsystem.studioEntrance
+import xyz.dreaminastudio.core.designsystem.studioPulse
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AccountUsage
 import xyz.dreaminastudio.core.model.AndroidReleaseInfo
@@ -184,138 +181,113 @@ fun ProfileCenterScreen(
     Box(
         modifier = modifier.fillMaxSize(),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = 78.dp,
-                    bottom = 18.dp + dockBottomPadding,
-                ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // 1. Hero Profile Card
-            HeroProfileCard(
-                user = activeUser,
-                offlineDegraded = offlineDegraded,
-                effectiveBalance = effectiveBalance,
-                firstRechargeAvailable = uiState.billing?.firstRechargeAvailable == true ||
-                    uiState.billing?.firstTrialCheckoutAvailable == true,
-                avatarFullUrl = activeUser.avatarUrl
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { uiState.serverConfig.resolveUrl(it) },
-                isUploadingAvatar = uiState.isUploadingAvatar,
-                avatarUploadPercent = uiState.avatarUploadPercent,
-                onPickAvatar = {
-                    avatarPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                    )
-                },
-                onOpenCredits = { activeSheet = ProfileSheet.CREDITS },
-                onOpenTwoFactor = { activeSheet = ProfileSheet.TWO_FACTOR },
-            )
-
-            // 2. Usage Strip (when usage != null, or subtle shimmer during initial load)
-            val usage = uiState.usage
-            if (usage != null) {
-                UsageStatsCard(usage = usage)
-            } else if (uiState.isRefreshing) {
-                DreaminaGlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
-                ) {
-                    DreaminaShimmerBox(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(74.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                }
-            }
-
-            // 3. Creator Tools 2x2 Grid
-            Text(
-                text = "创作者工具",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.muted,
-            )
-            CreatorToolsGrid(
+        Column(modifier = Modifier.fillMaxSize()) {
+            ProfileTopBar(
+                isRefreshing = uiState.isRefreshing,
                 unreadCount = uiState.unreadCount,
-                effectiveBalance = effectiveBalance,
-                onOpenAssets = onOpenAssets,
-                onOpenInspiration = onOpenInspiration,
-                onOpenNotifications = { activeSheet = ProfileSheet.NOTIFICATIONS },
-                onOpenCredits = { activeSheet = ProfileSheet.CREDITS },
+                onRefresh = viewModel::refreshAll,
+                onNotifications = { activeSheet = ProfileSheet.NOTIFICATIONS },
             )
-
-            // 4. Appearance & Wallpaper Studio Card
-            AppearanceStudioCard(
-                appearance = effectiveAppearance,
-                onSelectQuickTheme = syncThemeMode,
-                onOpenStudio = { activeSheet = ProfileSheet.APPEARANCE_STUDIO },
-            )
-
-            // 5. Preferences, Security & Client Settings Card
-            Text(
-                text = "偏好、安全与客户端设置",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.muted,
-            )
-            val creationSummary = uiState.settings?.creationDefaults?.let { defaults ->
-                "${CreationEngine.taskLabel(defaults.taskType)} · ${defaults.ratio} · ${defaults.resolution.uppercase()}"
-            } ?: "默认规格与通知开关"
-
-            DreaminaGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                contentPadding = PaddingValues(0.dp),
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .studioEntrance(35)
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 8.dp, bottom = 20.dp + dockBottomPadding),
             ) {
-                SettingsListRow(
-                    icon = Icons.Outlined.Tune,
-                    title = "创作与导演预设",
-                    subtitle = creationSummary,
-                    onClick = { activeSheet = ProfileSheet.CREATION_DEFAULTS },
-                )
-                HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
-                SettingsListRow(
-                    icon = Icons.Outlined.ManageAccounts,
-                    title = "账号昵称与密码",
-                    subtitle = activeUser.name,
-                    onClick = { activeSheet = ProfileSheet.ACCOUNT_PASSWORD },
-                )
-                HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
-                SettingsListRow(
-                    icon = Icons.Outlined.VerifiedUser,
-                    title = "两步验证 (2FA)",
-                    subtitle = if (activeUser.totpEnabled) "已受动态口令保护" else "建议开启以保护账号资产",
-                    trailingBadge = {
-                        DreaminaStatusBadge(
-                            text = if (activeUser.totpEnabled) "已开启" else "未开启",
-                            tone = if (activeUser.totpEnabled) BadgeTone.Success else BadgeTone.Neutral,
+                ProfileIdentity(
+                    user = activeUser,
+                    offlineDegraded = offlineDegraded,
+                    avatarFullUrl = activeUser.avatarUrl
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { uiState.serverConfig.resolveUrl(it) },
+                    isUploadingAvatar = uiState.isUploadingAvatar,
+                    avatarUploadPercent = uiState.avatarUploadPercent,
+                    onPickAvatar = {
+                        avatarPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
                     },
+                )
+                Spacer(Modifier.height(16.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .studioEntrance(85)
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(colors.surface),
+                ) {
+                    CreditBalanceRow(
+                        balance = effectiveBalance,
+                        firstRechargeAvailable = uiState.billing?.firstRechargeAvailable == true ||
+                            uiState.billing?.firstTrialCheckoutAvailable == true,
+                        onClick = { activeSheet = ProfileSheet.CREDITS },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.lineSoft)
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        CreatorShortcut(Icons.Outlined.Collections, "资产库", onOpenAssets, Modifier.weight(1f))
+                        CreatorShortcut(Icons.Outlined.AutoAwesome, "找灵感", onOpenInspiration, Modifier.weight(1f))
+                    }
+                }
+
+                val usage = uiState.usage
+                if (usage != null) {
+                    UsageStats(usage)
+                } else if (uiState.isRefreshing) {
+                    DreaminaShimmerBox(
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp).height(96.dp),
+                        shape = RoundedCornerShape(8.dp),
+                    )
+                }
+
+                ProfileSectionTitle("偏好设置")
+                val palette = if (effectiveAppearance.useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    "系统取色"
+                } else {
+                    effectiveAppearance.palette.label
+                }
+                SettingsListRow(
+                    icon = Icons.Outlined.Palette,
+                    title = "外观与壁纸",
+                    subtitle = "${themeMode.label} · $palette · ${effectiveAppearance.wallpaperPreset.label}",
+                    onClick = { activeSheet = ProfileSheet.APPEARANCE_STUDIO },
+                )
+                SettingsListRow(
+                    icon = Icons.Outlined.Tune,
+                    title = "创作预设与通知",
+                    subtitle = uiState.settings?.creationDefaults?.let { defaults ->
+                        "${CreationEngine.taskLabel(defaults.taskType)} · ${defaults.ratio} · ${defaults.resolution.uppercase()}"
+                    },
+                    onClick = { activeSheet = ProfileSheet.CREATION_DEFAULTS },
+                )
+
+                ProfileSectionTitle("账号与安全")
+                SettingsListRow(
+                    icon = Icons.Outlined.ManageAccounts,
+                    title = "昵称与密码",
+                    onClick = { activeSheet = ProfileSheet.ACCOUNT_PASSWORD },
+                )
+                SettingsListRow(
+                    icon = Icons.Outlined.VerifiedUser,
+                    title = "两步验证",
+                    status = if (activeUser.totpEnabled) "已开启" else "未开启",
                     onClick = { activeSheet = ProfileSheet.TWO_FACTOR },
                 )
-                HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
                 SettingsListRow(
                     icon = Icons.Outlined.Devices,
                     title = "登录设备与会话",
-                    subtitle = "查看近期登录 IP 或下线其他设备",
                     onClick = { activeSheet = ProfileSheet.LOGIN_DEVICES },
                 )
-                HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
+
+                ProfileSectionTitle("应用")
                 SettingsListRow(
                     icon = Icons.Outlined.Dns,
                     title = "服务器配置",
                     subtitle = uiState.serverConfig.apiBaseUrl,
-                    trailingBadge = {
-                        DreaminaStatusBadge(text = "切换", tone = BadgeTone.Neutral)
-                    },
                     onClick = { activeSheet = ProfileSheet.SERVER_CONFIG },
                 )
-                HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
                 AppUpdateSectionRow(
                     versionName = viewModel.currentVersionName,
                     versionCode = viewModel.currentVersionCode,
@@ -339,227 +311,30 @@ fun ProfileCenterScreen(
                     onOpenInstallSettings = { viewModel.openInstallPermissionSettings(context) },
                     onInstallApk = { path -> viewModel.installApk(path, context) },
                 )
-            }
+                if (activeUser.isAdmin) {
+                    SettingsListRow(
+                        icon = Icons.Outlined.AdminPanelSettings,
+                        title = "Web 管理后台",
+                        trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
+                        onClick = {
+                            val adminUrl = "${uiState.serverConfig.serverUrl.trimEnd('/')}/#/admin"
+                            openExternalUrl(context, adminUrl)
+                        },
+                    )
+                }
 
-            // 6. Admin-only Web Admin Console shortcut via Chrome Custom Tabs
-            if (activeUser.isAdmin) {
-                DreaminaGlassCard(
+                Spacer(Modifier.height(24.dp))
+                DreaminaSecondaryButton(
+                    text = "退出登录",
+                    onClick = viewModel::logout,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    containerColor = colors.brandSoft.copy(alpha = if (colors.isDark) 0.72f else 0.85f),
-                    onClick = {
-                        val adminUrl = "${uiState.serverConfig.serverUrl.trimEnd('/')}/#/admin"
-                        openExternalUrl(context, adminUrl)
+                    containerColor = colors.surface,
+                    contentColor = colors.dangerInk,
+                    borderColor = colors.lineSoft,
+                    leadingIcon = {
+                        Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                     },
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .background(colors.surface, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.AdminPanelSettings,
-                                    contentDescription = null,
-                                    tint = colors.brandInk,
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "打开 Web 管理后台",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.brandInk,
-                                )
-                                Text(
-                                    text = "使用系统安全浏览器管理用户、充值码与版本发布",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.muted,
-                                )
-                            }
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = colors.brandInk,
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            // 7. Logout CTA
-            DreaminaSecondaryButton(
-                text = "退出登录",
-                onClick = viewModel::logout,
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = colors.glassSurfaceStrong,
-                contentColor = colors.dangerInk,
-                borderColor = colors.dangerLine,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Logout,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = colors.dangerInk,
-                    )
-                },
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-        }
-
-        // Progressive Floating Top Header
-        DreaminaProgressiveTopBar(
-            modifier = Modifier.align(Alignment.TopCenter),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "个人中心",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = colors.ink,
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = if (offlineDegraded) colors.warmSoft else colors.glassSurfaceStrong,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (offlineDegraded) colors.warmLine else colors.glassBorder,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            uiState.isRefreshing -> colors.brand
-                                            offlineDegraded -> colors.warm
-                                            else -> colors.success
-                                        },
-                                    ),
-                            )
-                            Text(
-                                text = when {
-                                    uiState.isRefreshing -> "同步中"
-                                    offlineDegraded -> "离线缓存"
-                                    else -> "工作台已连接"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (offlineDegraded) colors.warmInk else colors.muted,
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = "账号资产、创作预设与外观工坊",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    onClick = viewModel::refreshAll,
-                    enabled = !uiState.isRefreshing,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .tactilePress(enabled = !uiState.isRefreshing),
-                    shape = CircleShape,
-                    color = colors.glassSurfaceStrong,
-                    border = BorderStroke(
-                        1.dp,
-                        Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-                    ),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (uiState.isRefreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.brand,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = "刷新个人数据",
-                                modifier = Modifier.size(18.dp),
-                                tint = colors.muted,
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    onClick = { activeSheet = ProfileSheet.NOTIFICATIONS },
-                    modifier = Modifier
-                        .size(38.dp)
-                        .tactilePress(),
-                    shape = CircleShape,
-                    color = colors.glassSurfaceStrong,
-                    border = BorderStroke(
-                        1.dp,
-                        Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-                    ),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (uiState.unreadCount > 0) {
-                            BadgedBox(
-                                badge = {
-                                    Badge(
-                                        containerColor = colors.brand,
-                                        contentColor = colors.onBrand,
-                                    ) {
-                                        Text(
-                                            text = if (uiState.unreadCount > 99) "99+" else "${uiState.unreadCount}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Notifications,
-                                    contentDescription = "通知中心",
-                                    modifier = Modifier.size(18.dp),
-                                    tint = colors.ink,
-                                )
-                            }
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Notifications,
-                                contentDescription = "通知中心",
-                                modifier = Modifier.size(18.dp),
-                                tint = colors.muted,
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -692,260 +467,168 @@ fun ProfileCenterScreen(
 }
 
 @Composable
-private fun HeroProfileCard(
+private fun ProfileTopBar(
+    isRefreshing: Boolean,
+    unreadCount: Int,
+    onRefresh: () -> Unit,
+    onNotifications: () -> Unit,
+) {
+    val colors = DreaminaTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "个人中心",
+            modifier = Modifier.weight(1f).semantics { heading() },
+            style = MaterialTheme.typography.headlineMedium,
+            color = colors.ink,
+        )
+        IconButton(onClick = onRefresh, enabled = !isRefreshing) {
+            if (isRefreshing) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.brand)
+            } else {
+                Icon(Icons.Outlined.Refresh, contentDescription = "刷新个人数据", tint = colors.muted)
+            }
+        }
+        IconButton(onClick = onNotifications) {
+            BadgedBox(
+                badge = {
+                    if (unreadCount > 0) {
+                        Badge(containerColor = colors.brand, contentColor = colors.onBrand) {
+                            Text(if (unreadCount > 99) "99+" else unreadCount.toString())
+                        }
+                    }
+                },
+            ) {
+                Icon(Icons.Outlined.Notifications, contentDescription = "通知中心", tint = colors.ink)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileIdentity(
     user: PublicUser,
     offlineDegraded: Boolean,
-    effectiveBalance: Int,
-    firstRechargeAvailable: Boolean,
     avatarFullUrl: String?,
     isUploadingAvatar: Boolean,
     avatarUploadPercent: Int,
     onPickAvatar: () -> Unit,
-    onOpenCredits: () -> Unit,
-    onOpenTwoFactor: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
     val context = LocalContext.current
-
-    DreaminaGlassCard(
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        containerColor = colors.glassSurfaceStrong,
-        contentPadding = PaddingValues(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // Circular Avatar with Subtle Radial Palette Glow Halo & Camera Edit Badge
-            Box(
-                modifier = Modifier.size(80.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                colors.ambientGlowPrimary.copy(alpha = if (colors.isDark) 0.34f else 0.24f),
-                                colors.ambientGlowSecondary.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
-                                Color.Transparent,
-                            ),
-                        ),
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(68.dp)
-                        .tactilePress(enabled = !isUploadingAvatar)
-                        .clickable(enabled = !isUploadingAvatar, onClick = onPickAvatar),
-                ) {
-                    Surface(
-                        modifier = Modifier.size(68.dp),
-                        shape = CircleShape,
-                        color = colors.brandSoft,
-                        border = BorderStroke(
-                            1.5.dp,
-                            Brush.linearGradient(
-                                listOf(colors.glassHighlight, colors.brandLine),
-                            ),
-                        ),
-                    ) {
-                        if (!avatarFullUrl.isNullOrBlank()) {
-                            val request = remember(context, avatarFullUrl, user.avatarUpdatedAt) {
-                                ImageRequest.Builder(context)
-                                    .data(avatarFullUrl)
-                                    .crossfade(true)
-                                    .build()
-                            }
-                            SubcomposeAsyncImage(
-                                model = request,
-                                contentDescription = "${user.name} 头像",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(CircleShape),
-                                loading = {
-                                    AvatarInitialFallback(name = user.name)
-                                },
-                                error = {
-                                    AvatarInitialFallback(name = user.name)
-                                },
-                            )
-                        } else {
-                            AvatarInitialFallback(name = user.name)
-                        }
-                    }
-
-                    if (isUploadingAvatar) {
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(colors.scrimDark),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White,
-                                )
-                                if (avatarUploadPercent > 0) {
-                                    Text(
-                                        text = "$avatarUploadPercent%",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Camera Edit Badge
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(colors.ink)
-                            .border(1.5.dp, colors.surfaceElevated, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CameraAlt,
-                            contentDescription = "更换头像",
-                            modifier = Modifier.size(13.dp),
-                            tint = colors.onInk,
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = user.name,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = user.email,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DreaminaStatusBadge(
-                        text = ProfileFormatters.roleLabel(user.role),
-                        tone = if (user.isAdmin) BadgeTone.Brand else BadgeTone.Neutral,
-                    )
-                    DreaminaStatusBadge(
-                        text = if (user.totpEnabled) "2FA 已开启" else "2FA 未开启",
-                        tone = if (user.totpEnabled) BadgeTone.Success else BadgeTone.Neutral,
-                        modifier = Modifier.clickable(onClick = onOpenTwoFactor),
-                    )
-                    if (offlineDegraded) {
-                        DreaminaStatusBadge(text = "离线缓存", tone = BadgeTone.Warm)
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Luminous Frosted Credit Balance Pill
-        Surface(
-            onClick = onOpenCredits,
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .tactilePress(),
-            shape = RoundedCornerShape(18.dp),
-            color = colors.glassSurface,
-            border = BorderStroke(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(colors.glassHighlight, colors.brandLine.copy(alpha = 0.72f)),
-                ),
-            ),
+                .size(64.dp)
+                .tactilePress(enabled = !isUploadingAvatar)
+                .clickable(enabled = !isUploadingAvatar, role = Role.Button, onClick = onPickAvatar),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                colors.goldSoft.copy(alpha = if (colors.isDark) 0.52f else 0.72f),
-                                colors.brandSoft.copy(alpha = if (colors.isDark) 0.48f else 0.62f),
-                                colors.glassSurfaceStrong.copy(alpha = 0.55f),
-                            ),
-                        ),
-                    )
-                    .padding(horizontal = 15.dp, vertical = 13.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "可用创作积分",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.muted,
-                            )
-                            if (firstRechargeAvailable) {
-                                DreaminaStatusBadge(text = "首充优惠", tone = BadgeTone.Warm)
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = ProfileFormatters.formatCredits(effectiveBalance),
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                            color = colors.ink,
-                        )
-                    }
-
-                    Surface(
-                        onClick = onOpenCredits,
-                        shape = CircleShape,
-                        color = colors.ink,
-                        contentColor = colors.onInk,
-                        border = BorderStroke(0.75.dp, colors.glassHighlight.copy(alpha = 0.4f)),
+            Surface(modifier = Modifier.fillMaxSize(), shape = CircleShape, color = colors.brandSoft) {
+                if (isUploadingAvatar) {
+                    Column(
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AccountBalanceWallet,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = "充值与明细",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            )
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.brand)
+                        if (avatarUploadPercent > 0) {
+                            Text("$avatarUploadPercent%", style = MaterialTheme.typography.labelSmall, color = colors.brandInk)
                         }
                     }
+                } else if (!avatarFullUrl.isNullOrBlank()) {
+                    val request = remember(context, avatarFullUrl, user.avatarUpdatedAt) {
+                        ImageRequest.Builder(context).data(avatarFullUrl).crossfade(true).build()
+                    }
+                    SubcomposeAsyncImage(
+                        model = request,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        loading = { AvatarInitialFallback(name = user.name) },
+                        error = { AvatarInitialFallback(name = user.name) },
+                    )
+                } else {
+                    AvatarInitialFallback(name = user.name)
                 }
             }
+            if (!isUploadingAvatar) {
+                Icon(
+                    imageVector = Icons.Outlined.CameraAlt,
+                    contentDescription = "更换头像",
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(24.dp)
+                        .background(colors.ink, CircleShape)
+                        .border(2.dp, colors.bg, CircleShape)
+                        .padding(5.dp),
+                    tint = colors.onInk,
+                )
+            }
         }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = user.name,
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = user.email,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = ProfileFormatters.roleLabel(user.role) + if (offlineDegraded) " · 离线缓存" else "",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (offlineDegraded) colors.warmInk else colors.muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CreditBalanceRow(balance: Int, firstRechargeAvailable: Boolean, onClick: () -> Unit) {
+    val colors = DreaminaTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("可用积分", style = MaterialTheme.typography.bodySmall, color = colors.muted)
+            Text(ProfileFormatters.formatCredits(balance), modifier = Modifier.studioPulse(balance), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text("充值与明细", style = MaterialTheme.typography.labelLarge, color = colors.brandInk)
+            if (firstRechargeAvailable) {
+                Text("首充优惠", style = MaterialTheme.typography.labelSmall, color = colors.warmInk)
+            }
+        }
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), tint = colors.faint)
+    }
+}
+
+@Composable
+private fun CreatorShortcut(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier) {
+    val colors = DreaminaTheme.colors
+    Row(
+        modifier = modifier.clickable(role = Role.Button, onClick = onClick).heightIn(min = 52.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = colors.muted)
+        Text(label, style = MaterialTheme.typography.titleSmall, color = colors.ink)
     }
 }
 
@@ -965,27 +648,15 @@ private fun AvatarInitialFallback(name: String) {
 }
 
 @Composable
-private fun UsageStatsCard(usage: AccountUsage) {
+private fun UsageStats(usage: AccountUsage) {
     val colors = DreaminaTheme.colors
-    DreaminaGlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    Column(modifier = Modifier.padding(top = 20.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             UsageMetricItem(
                 label = "本月视频",
                 value = ProfileFormatters.formatCredits(usage.month.videos),
                 sublabel = "累计 ${ProfileFormatters.formatCredits(usage.total.videos)}",
                 modifier = Modifier.weight(1f),
-            )
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(34.dp)
-                    .background(colors.lineSoft),
             )
             UsageMetricItem(
                 label = "本月图片",
@@ -993,23 +664,13 @@ private fun UsageStatsCard(usage: AccountUsage) {
                 sublabel = "累计 ${ProfileFormatters.formatCredits(usage.total.images)}",
                 modifier = Modifier.weight(1f),
             )
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(34.dp)
-                    .background(colors.lineSoft),
-            )
             UsageMetricItem(
-                label = "累计消耗积分",
-                value = ProfileFormatters.formatCredits(usage.total.creditsSpent),
-                sublabel = "本月 ${ProfileFormatters.formatCredits(usage.month.creditsSpent)}",
-                modifier = Modifier.weight(1f),
+                label = "本月积分消耗",
+                value = ProfileFormatters.formatCredits(usage.month.creditsSpent),
+                sublabel = "累计 ${ProfileFormatters.formatCredits(usage.total.creditsSpent)}",
+                modifier = Modifier.weight(1.2f),
             )
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-        HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
-        Spacer(modifier = Modifier.height(10.dp))
 
         val storage = usage.storage
         val usedText = ProfileFormatters.formatBytes(storage.libraryBytes)
@@ -1025,30 +686,15 @@ private fun UsageStatsCard(usage: AccountUsage) {
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Storage,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                    tint = colors.muted,
-                )
-                Text(
-                    text = "资产库空间：$usedText$limitText",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.muted,
-                )
-            }
+            Icon(Icons.Outlined.Storage, null, Modifier.size(16.dp), tint = colors.muted)
             Text(
-                text = countText,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.faint,
+                text = "资产库 $usedText$limitText · $countText",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
             )
         }
 
@@ -1074,7 +720,7 @@ private fun UsageMetricItem(
 ) {
     val colors = DreaminaTheme.colors
     Column(
-        modifier = modifier.padding(horizontal = 6.dp),
+        modifier = modifier.semantics(mergeDescendants = true) {},
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -1085,295 +731,54 @@ private fun UsageMetricItem(
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.titleMedium,
             color = colors.ink,
         )
         Text(
             text = sublabel,
             style = MaterialTheme.typography.labelSmall,
-            color = colors.faint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun CreatorToolsGrid(
-    unreadCount: Int,
-    effectiveBalance: Int,
-    onOpenAssets: () -> Unit,
-    onOpenInspiration: () -> Unit,
-    onOpenNotifications: () -> Unit,
-    onOpenCredits: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            CreatorToolTile(
-                icon = Icons.Outlined.Collections,
-                gradientColors = listOf(colors.brand, colors.ambientGlowSecondary),
-                title = "资产库",
-                subtitle = "角色与场景参考",
-                onClick = onOpenAssets,
-                modifier = Modifier.weight(1f),
-            )
-            CreatorToolTile(
-                icon = Icons.Outlined.AutoAwesome,
-                gradientColors = listOf(Color(0xFF7B61FF), Color(0xFFE07AA8)),
-                title = "找灵感",
-                subtitle = "视频拆解与创意",
-                onClick = onOpenInspiration,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            CreatorToolTile(
-                icon = Icons.Outlined.Notifications,
-                gradientColors = listOf(Color(0xFF3E78C9), Color(0xFF56A8D8)),
-                title = "通知中心",
-                subtitle = if (unreadCount > 0) "$unreadCount 条未读提醒" else "系统与任务消息",
-                badgeText = if (unreadCount > 0) "$unreadCount" else null,
-                onClick = onOpenNotifications,
-                modifier = Modifier.weight(1f),
-            )
-            CreatorToolTile(
-                icon = Icons.Outlined.AccountBalanceWallet,
-                gradientColors = listOf(colors.goldWarm, Color(0xFFE7AA4F)),
-                title = "积分与兑换",
-                subtitle = "余额 ${ProfileFormatters.formatCredits(effectiveBalance)}",
-                onClick = onOpenCredits,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CreatorToolTile(
-    icon: ImageVector,
-    gradientColors: List<Color>,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    badgeText: String? = null,
-) {
-    val colors = DreaminaTheme.colors
-    DreaminaGlassCard(
-        modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
-        onClick = onClick,
-        contentPadding = PaddingValues(14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(gradientColors))
-                    .border(1.dp, Color.White.copy(alpha = 0.42f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(19.dp),
-                    tint = Color.White,
-                )
-            }
-            if (!badgeText.isNullOrBlank()) {
-                DreaminaStatusBadge(text = badgeText, tone = BadgeTone.Brand)
-            }
-        }
-        Spacer(modifier = Modifier.height(11.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = colors.ink,
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
             color = colors.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
         )
     }
 }
 
 @Composable
-private fun AppearanceStudioCard(
-    appearance: AppearanceSettings,
-    onSelectQuickTheme: (ThemeMode) -> Unit,
-    onOpenStudio: () -> Unit,
-) {
+private fun ProfileSectionTitle(title: String) {
     val colors = DreaminaTheme.colors
-    val paletteLabel = if (appearance.useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        "动态取色"
-    } else {
-        "${appearance.palette.label}色板"
-    }
-
-    DreaminaGlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        onClick = onOpenStudio,
-        contentPadding = PaddingValues(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(colors.ambientGlowPrimary, colors.ambientGlowSecondary),
-                            ),
-                        )
-                        .border(1.5.dp, colors.glassHighlight, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Palette,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = Color.White,
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "外观与壁纸工坊",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.ink,
-                    )
-                    Text(
-                        text = "${appearance.themeMode.label} · $paletteLabel",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                DreaminaStatusBadge(
-                    text = appearance.wallpaperPreset.label,
-                    tone = BadgeTone.Brand,
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = "打开外观工坊",
-                    modifier = Modifier.size(18.dp),
-                    tint = colors.faint,
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DreaminaSelectablePill(
-                    selected = appearance.themeMode == ThemeMode.LIGHT,
-                    label = ThemeMode.LIGHT.label,
-                    onClick = { onSelectQuickTheme(ThemeMode.LIGHT) },
-                    leadingContent = {
-                        Icon(
-                            imageVector = Icons.Outlined.LightMode,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    },
-                )
-                DreaminaSelectablePill(
-                    selected = appearance.themeMode == ThemeMode.DARK,
-                    label = ThemeMode.DARK.label,
-                    onClick = { onSelectQuickTheme(ThemeMode.DARK) },
-                    leadingContent = {
-                        Icon(
-                            imageVector = Icons.Outlined.DarkMode,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    },
-                )
-            }
-
-            Text(
-                text = "自定义工坊 →",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.brandInk,
-            )
-        }
-    }
+    HorizontalDivider(modifier = Modifier.padding(top = 18.dp, bottom = 16.dp), color = colors.lineSoft)
+    Text(
+        text = title,
+        modifier = Modifier.padding(bottom = 4.dp).semantics { heading() },
+        style = MaterialTheme.typography.labelLarge,
+        color = colors.muted,
+    )
 }
 
 @Composable
 private fun SettingsListRow(
     icon: ImageVector,
     title: String,
-    subtitle: String,
     onClick: () -> Unit,
-    trailingBadge: (@Composable () -> Unit)? = null,
+    subtitle: String? = null,
+    status: String? = null,
+    trailingIcon: ImageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+    enabled: Boolean = true,
 ) {
     val colors = DreaminaTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.weight(1f),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = colors.brandInk,
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.ink,
-                )
+        Icon(icon, null, Modifier.size(20.dp), tint = colors.muted)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall, color = colors.ink)
+            if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -1383,20 +788,11 @@ private fun SettingsListRow(
                 )
             }
         }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (trailingBadge != null) {
-                trailingBadge()
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = colors.faint,
-            )
+        if (status != null) {
+            Text(status, style = MaterialTheme.typography.bodySmall, color = colors.muted)
+        }
+        if (enabled) {
+            Icon(trailingIcon, null, Modifier.size(18.dp), tint = colors.faint)
         }
     }
 }
@@ -1425,64 +821,19 @@ private fun AppUpdateSectionRow(
         updateState is UpdateDownloadState.Downloading ||
         updateState is UpdateDownloadState.Verifying
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !isBusy, onClick = onCheckUpdate)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.SystemUpdate,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = colors.brandInk,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "应用版本与更新",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.ink,
-                        )
-                        if (availableUpdateRelease != null) {
-                            DreaminaStatusBadge(
-                                text = "发现新版 v${availableUpdateRelease.versionName}",
-                                tone = BadgeTone.Brand,
-                            )
-                        }
-                    }
-                    Text(
-                        text = "v$versionName (Build $versionCode)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                    )
-                }
-            }
-
-            DreaminaSecondaryButton(
-                text = when {
-                    isChecking -> "检查中…"
-                    availableUpdateRelease != null && onOpenGlobalUpdateSheet != null -> "立即升级"
-                    else -> "检查更新"
-                },
-                onClick = onCheckUpdate,
-                loading = isChecking,
-                enabled = !isBusy,
-            )
-        }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsListRow(
+            icon = Icons.Outlined.SystemUpdate,
+            title = when {
+                isChecking -> "正在检查更新…"
+                availableUpdateRelease != null && onOpenGlobalUpdateSheet != null -> "升级至 v${availableUpdateRelease.versionName}"
+                availableUpdateRelease != null -> "发现新版 v${availableUpdateRelease.versionName}"
+                else -> "检查更新"
+            },
+            subtitle = "v$versionName (Build $versionCode)",
+            enabled = !isBusy,
+            onClick = onCheckUpdate,
+        )
 
         if (globalUpToDateFeedback != null && updateState !is UpdateDownloadState.UpToDate) {
             Spacer(modifier = Modifier.height(12.dp))
@@ -1602,6 +953,7 @@ private fun UpdateStatusPanel(
                     ) {
                         Text(
                             text = "发现新版本 v${release.versionName} (Build ${release.versionCode})",
+                            modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.brandInk,
                         )
@@ -1650,6 +1002,7 @@ private fun UpdateStatusPanel(
                 ) {
                     Text(
                         text = updateState.message,
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.ink,
                     )

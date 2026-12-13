@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,15 +91,14 @@ fun <T> DreaminaSegmentedControl(
     val segmentWidthPx = trackSize.width.toFloat() / options.size.coerceAtLeast(1)
     val indicatorOffsetPx by animateFloatAsState(
         targetValue = segmentWidthPx * selectedIndex,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
+        animationSpec = if (DreaminaTheme.appearance.enableMotionEffects) spring(0.78f, 480f) else tween(0),
         label = "segmentedIndicatorOffset",
     )
 
     Box(
         modifier = modifier
-            .clip(CircleShape)
-            .background(colors.surfaceSubtle)
-            .border(1.dp, colors.line, CircleShape)
+            .clip(RoundedCornerShape(15.dp))
+            .background(colors.surfaceSubtle.copy(alpha = 0.95f))
             .padding(3.dp),
     ) {
         Box(
@@ -112,10 +112,11 @@ fun <T> DreaminaSegmentedControl(
                         .graphicsLayer { translationX = indicatorOffsetPx }
                         .width(with(density) { segmentWidthPx.toDp() })
                         .height(with(density) { trackSize.height.toDp() })
-                        .shadow(elevation = 1.dp, shape = CircleShape, clip = false)
-                        .clip(CircleShape)
-                        .background(colors.surfaceElevated)
-                        .border(0.5.dp, colors.lineSoft, CircleShape),
+                        .shadow(2.dp, RoundedCornerShape(12.dp))
+                        .background(
+                            if (colors.isDark) colors.brandSoft else colors.surfaceElevated.copy(alpha = 1f),
+                            RoundedCornerShape(12.dp),
+                        ),
                 )
             }
 
@@ -126,8 +127,8 @@ fun <T> DreaminaSegmentedControl(
                 options.forEach { option ->
                     val isSelected = option == selected
                     val contentColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.ink else colors.muted,
-                        animationSpec = tween(durationMillis = 180),
+                        targetValue = if (isSelected) colors.brandInk else colors.muted,
+                        animationSpec = tween(if (DreaminaTheme.appearance.enableMotionEffects) 180 else 0),
                         label = "segmentContentColor",
                     )
                     val interactionSource = remember { MutableInteractionSource() }
@@ -135,8 +136,9 @@ fun <T> DreaminaSegmentedControl(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(CircleShape)
-                            .clickable(
+                            .clip(RoundedCornerShape(12.dp))
+                            .selectable(
+                                selected = isSelected,
                                 interactionSource = interactionSource,
                                 indication = null,
                                 role = Role.Tab,
@@ -147,7 +149,7 @@ fun <T> DreaminaSegmentedControl(
                                     onSelect(option)
                                 },
                             )
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 5.dp, vertical = 11.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -191,32 +193,33 @@ fun DreaminaSelectablePill(
     val containerColor by animateColorAsState(
         targetValue = when {
             !enabled -> colors.surfaceSubtle.copy(alpha = 0.65f)
-            selected -> colors.brandSoft
+            selected -> colors.ink
             else -> colors.surface
         },
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(if (DreaminaTheme.appearance.enableMotionEffects) 180 else 0),
         label = "pillContainerColor",
     )
     val borderColor by animateColorAsState(
         targetValue = when {
             !enabled -> colors.lineSoft
-            selected -> colors.brand
+            selected -> colors.ink
             else -> colors.line
         },
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(if (DreaminaTheme.appearance.enableMotionEffects) 180 else 0),
         label = "pillBorderColor",
     )
     val contentColor by animateColorAsState(
         targetValue = when {
             !enabled -> colors.faint
-            selected -> colors.brandInk
-            else -> colors.ink
+            selected -> colors.onInk
+            else -> colors.muted
         },
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(if (DreaminaTheme.appearance.enableMotionEffects) 180 else 0),
         label = "pillContentColor",
     )
 
     Surface(
+        selected = selected,
         onClick = onClick,
         modifier = modifier.tactilePress(enabled = enabled, interactionSource = interactionSource),
         enabled = enabled,
@@ -227,7 +230,7 @@ fun DreaminaSelectablePill(
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -236,7 +239,7 @@ fun DreaminaSelectablePill(
                 }
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
+                    style = MaterialTheme.typography.bodySmall.copy(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     ),
                     color = contentColor,
@@ -324,15 +327,16 @@ fun DreaminaLiveProgressBar(
 ) {
     val colors = DreaminaTheme.colors
     val clamped = progress.coerceIn(0f, 1f)
+    val motion = DreaminaTheme.appearance.enableMotionEffects
     val animatedProgress by animateFloatAsState(
         targetValue = clamped,
-        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (motion) 360 else 0, easing = FastOutSlowInEasing),
         label = "liveProgressValue",
     )
 
-    val sweepFraction = if (active) {
+    val sweepFraction = if (active && motion) {
         val infiniteTransition = rememberInfiniteTransition(label = "liveProgressSweep")
-        val value by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = -0.35f,
             targetValue = 1.35f,
             animationSpec = infiniteRepeatable(
@@ -341,9 +345,8 @@ fun DreaminaLiveProgressBar(
             ),
             label = "liveProgressSweepFraction",
         )
-        value
     } else {
-        0f
+        null
     }
 
     Canvas(
@@ -372,9 +375,9 @@ fun DreaminaLiveProgressBar(
                 cornerRadius = radius,
             )
 
-            if (active && animatedProgress > 0.02f) {
+            if (sweepFraction != null && animatedProgress > 0.02f) {
                 val bandWidth = (size.width * 0.24f).coerceAtLeast(size.height * 3f)
-                val sweepCenter = fillWidth * sweepFraction
+                val sweepCenter = fillWidth * sweepFraction.value
                 val sweepStart = sweepCenter - bandWidth / 2f
                 val sweepEnd = sweepCenter + bandWidth / 2f
                 clipRect(right = fillWidth) {

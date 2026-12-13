@@ -16,7 +16,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +33,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -49,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -165,7 +165,7 @@ private fun AuroraBackdropLayer(
 ) {
     val drift = if (animateMotion) {
         val infiniteTransition = rememberInfiniteTransition(label = "auroraBackdropDrift")
-        val value by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -174,73 +174,22 @@ private fun AuroraBackdropLayer(
             ),
             label = "auroraDriftPhase",
         )
-        value
     } else {
-        0.5f
+        null
     }
 
-    val baseColor = if (colors.isDark) Color(0xFF0E0E13) else Color(0xFFF7F7FA)
-    val primaryAlpha = if (colors.isDark) 0.24f else 0.17f
-    val secondaryAlpha = if (colors.isDark) 0.18f else 0.14f
-    val warmWash = if (colors.isDark) Color(0xFF2B2338) else Color(0xFFF3E8DF)
-    val warmAlpha = if (colors.isDark) 0.16f else 0.34f
-
-    Canvas(modifier = modifier.background(baseColor)) {
-        val w = size.width.coerceAtLeast(1f)
-        val h = size.height.coerceAtLeast(1f)
-        val maxDim = maxOf(w, h)
-
-        val primaryCenter = Offset(
-            x = w * (0.14f + 0.10f * drift),
-            y = h * (0.10f + 0.06f * (1f - drift)),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
+    Canvas(modifier = modifier.background(colors.bg)) {
+        val phase = drift?.value ?: 0.5f
+        val tint = if (colors.isDark) 0.11f else 0.075f
+        drawRect(
+            brush = Brush.linearGradient(
                 colors = listOf(
-                    colors.ambientGlowPrimary.copy(alpha = primaryAlpha),
-                    colors.ambientGlowPrimary.copy(alpha = primaryAlpha * 0.35f),
+                    colors.ambientGlowPrimary.copy(alpha = tint),
+                    colors.ambientGlowSecondary.copy(alpha = tint * 0.4f),
                     Color.Transparent,
                 ),
-                center = primaryCenter,
-                radius = maxDim * 0.68f,
+                end = Offset(size.width * (0.35f + phase * 0.4f), size.height * 0.58f),
             ),
-            radius = maxDim * 0.68f,
-            center = primaryCenter,
-        )
-
-        val secondaryCenter = Offset(
-            x = w * (0.86f - 0.10f * drift),
-            y = h * (0.28f + 0.09f * drift),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    colors.ambientGlowSecondary.copy(alpha = secondaryAlpha),
-                    colors.ambientGlowSecondary.copy(alpha = secondaryAlpha * 0.30f),
-                    Color.Transparent,
-                ),
-                center = secondaryCenter,
-                radius = maxDim * 0.62f,
-            ),
-            radius = maxDim * 0.62f,
-            center = secondaryCenter,
-        )
-
-        val warmCenter = Offset(
-            x = w * (0.50f + 0.08f * (drift - 0.5f)),
-            y = h * (0.88f - 0.06f * drift),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    warmWash.copy(alpha = warmAlpha),
-                    Color.Transparent,
-                ),
-                center = warmCenter,
-                radius = maxDim * 0.64f,
-            ),
-            radius = maxDim * 0.64f,
-            center = warmCenter,
         )
     }
 }
@@ -335,10 +284,9 @@ fun DreaminaProgressiveTopBar(
 ) {
     val colors = DreaminaTheme.colors
     val fadeBrush = Brush.verticalGradient(
-        0.0f to colors.bg.copy(alpha = 0.94f),
-        0.55f to colors.bg.copy(alpha = 0.78f),
-        0.84f to colors.bg.copy(alpha = 0.32f),
-        1.0f to Color.Transparent,
+        0f to colors.bg,
+        0.85f to colors.bg.copy(alpha = 0.98f),
+        1f to colors.bg.copy(alpha = 0.90f),
     )
 
     Row(
@@ -391,29 +339,12 @@ fun <T> DreaminaFloatingDock(
     val itemWidthPx = trackSize.width.toFloat() / items.size.coerceAtLeast(1)
     val indicatorOffsetPx by animateFloatAsState(
         targetValue = itemWidthPx * selectedIndex,
-        animationSpec = spring(dampingRatio = 0.76f, stiffness = 460f),
+        animationSpec = if (DreaminaTheme.appearance.enableMotionEffects) spring(0.78f, 460f) else tween(0),
         label = "floatingDockIndicatorOffset",
     )
 
-    val dockShape = RoundedCornerShape(28.dp)
-    val dockBorder = Brush.verticalGradient(
-        colors = listOf(colors.glassHighlight, colors.glassBorder),
-    )
-
     Box(
-        modifier = modifier
-            .height(54.dp)
-            .shadow(
-                elevation = if (colors.isDark) 16.dp else 12.dp,
-                shape = dockShape,
-                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.14f),
-                spotColor = colors.brand.copy(alpha = if (colors.isDark) 0.24f else 0.16f),
-                clip = false,
-            )
-            .clip(dockShape)
-            .background(colors.dockBg)
-            .border(1.dp, dockBorder, dockShape)
-            .padding(4.dp),
+        modifier = modifier.height(60.dp).selectableGroup(),
     ) {
         Box(
             modifier = Modifier
@@ -426,13 +357,9 @@ fun <T> DreaminaFloatingDock(
                         .graphicsLayer { translationX = indicatorOffsetPx }
                         .width(with(density) { itemWidthPx.toDp() })
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(colors.dockIndicator)
-                        .border(
-                            width = 0.75.dp,
-                            color = colors.brandLine.copy(alpha = 0.75f),
-                            shape = RoundedCornerShape(24.dp),
-                        ),
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.dockIndicator),
                 )
             }
 
@@ -446,12 +373,12 @@ fun <T> DreaminaFloatingDock(
                     val liveDot = showLiveDot(item)
                     val contentColor by animateColorAsState(
                         targetValue = if (isSelected) colors.brandInk else colors.muted,
-                        animationSpec = tween(durationMillis = 180),
+                        animationSpec = tween(if (DreaminaTheme.appearance.enableMotionEffects) 180 else 0),
                         label = "dockItemColor",
                     )
                     val iconScale by animateFloatAsState(
                         targetValue = if (isSelected) 1.08f else 1f,
-                        animationSpec = spring(dampingRatio = 0.56f, stiffness = 480f),
+                        animationSpec = if (DreaminaTheme.appearance.enableMotionEffects) spring(0.52f, 480f) else tween(0),
                         label = "dockIconBounce",
                     )
                     val interactionSource = remember { MutableInteractionSource() }
@@ -460,8 +387,9 @@ fun <T> DreaminaFloatingDock(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable(
+                            .clip(RoundedCornerShape(16.dp))
+                            .selectable(
+                                selected = isSelected,
                                 interactionSource = interactionSource,
                                 indication = null,
                                 role = Role.Tab,
@@ -479,13 +407,14 @@ fun <T> DreaminaFloatingDock(
                         Box(contentAlignment = Alignment.TopEnd) {
                             Icon(
                                 imageVector = icon(item),
-                                contentDescription = label(item),
+                                contentDescription = null,
                                 tint = contentColor,
                                 modifier = Modifier
-                                    .size(19.dp)
+                                    .size(22.dp)
                                     .graphicsLayer {
                                         scaleX = iconScale
                                         scaleY = iconScale
+                                        translationY = (1f - iconScale) * 21.dp.toPx()
                                     },
                             )
                             if (count > 0) {
@@ -500,8 +429,8 @@ fun <T> DreaminaFloatingDock(
                                     Text(
                                         text = if (count > 99) "99+" else count.toString(),
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 8.5.sp,
-                                            lineHeight = 10.sp,
+                                            fontSize = 10.sp,
+                                            lineHeight = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                         ),
                                         color = colors.onBrand,
@@ -519,12 +448,12 @@ fun <T> DreaminaFloatingDock(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(1.dp))
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = label(item),
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             ),
                             color = contentColor,

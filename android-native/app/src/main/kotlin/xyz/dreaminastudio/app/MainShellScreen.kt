@@ -2,11 +2,12 @@ package xyz.dreaminastudio.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import xyz.dreaminastudio.core.designsystem.studioPage
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.DreaminaAmbientBackdrop
@@ -83,7 +86,6 @@ import xyz.dreaminastudio.feature.profile.ProfileCenterScreen
 import xyz.dreaminastudio.feature.profile.ProfileCenterViewModel
 import xyz.dreaminastudio.feature.tasks.TasksScreen
 import xyz.dreaminastudio.feature.tasks.TasksViewModel
-import java.util.Locale
 
 private enum class MainTab(
     val label: String,
@@ -229,7 +231,7 @@ fun MainShellScreen(
         )
 
         // Main Workspace Content Column
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
             AnimatedVisibility(
                 visible = activeBanner != null,
                 enter = fadeIn() + expandVertically(),
@@ -249,12 +251,13 @@ fun MainShellScreen(
             }
 
             CompositionLocalProvider(
-                LocalFloatingDockPadding provides (if (imeVisible) 0.dp else 78.dp),
+                LocalFloatingDockPadding provides (if (imeVisible) 0.dp else 72.dp),
             ) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .studioPage(selectedTab.ordinal),
                 ) {
                     val topInsetModifier = if (activeBanner == null) {
                         Modifier.statusBarsPadding()
@@ -324,7 +327,7 @@ fun MainShellScreen(
             }
         }
 
-        // Workspace Companion Pet floating above the dock
+        // Reserve a slot in the dock so the companion never intercepts a primary action.
         val petBusy = inFlightCount > 0 || directorActive
         val petStatusHint = when {
             inFlightCount > 0 && directorActive -> "渲染 ${inFlightCount} · 导演工作中"
@@ -333,57 +336,50 @@ fun MainShellScreen(
             else -> "轻触陪伴"
         }
         AnimatedVisibility(
-            visible = appearance.showWorkspacePet && !imeVisible && activeModal == null,
-            enter = fadeIn() + scaleIn(initialScale = 0.85f),
-            exit = fadeOut() + scaleOut(targetScale = 0.85f),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 84.dp),
-        ) {
-            DreaminaWorkspacePet(
-                isBusy = petBusy,
-                statusHint = petStatusHint,
-            )
-        }
-
-        // Floating Frosted Glass Navigation Dock
-        AnimatedVisibility(
             visible = !imeVisible && activeModal == null,
-            enter = fadeIn() + slideInVertically { it },
-            exit = fadeOut() + slideOutVertically { it },
+            enter = if (appearance.enableMotionEffects) fadeIn() + slideInVertically { it } else EnterTransition.None,
+            exit = if (appearance.enableMotionEffects) fadeOut() + slideOutVertically { it } else ExitTransition.None,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .background(colors.dockBg.copy(alpha = 0.98f))
+                .navigationBarsPadding(),
         ) {
-            DreaminaFloatingDock(
-                items = MainTab.entries,
-                selected = selectedTab,
-                label = { it.label },
-                icon = { it.icon },
-                badgeCount = { tab ->
-                    when (tab) {
-                        MainTab.TASKS -> inFlightCount
-                        MainTab.PROFILE -> unreadCount
-                        else -> 0
-                    }
-                },
-                showLiveDot = { tab ->
-                    tab == MainTab.DIRECTOR && directorActive
-                },
-                onSelect = { tab ->
-                    selectedTab = tab
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                DreaminaFloatingDock(
+                    items = MainTab.entries,
+                    selected = selectedTab,
+                    label = { it.label },
+                    icon = { it.icon },
+                    badgeCount = { tab ->
+                        when (tab) {
+                            MainTab.TASKS -> inFlightCount
+                            MainTab.PROFILE -> unreadCount
+                            else -> 0
+                        }
+                    },
+                    showLiveDot = { tab ->
+                        tab == MainTab.DIRECTOR && directorActive
+                    },
+                    onSelect = { tab ->
+                        selectedTab = tab
+                    },
+                    modifier = Modifier.weight(1f, fill = false).widthIn(max = 520.dp).fillMaxWidth(),
+                )
+                if (appearance.showWorkspacePet) {
+                    DreaminaWorkspacePet(isBusy = petBusy, statusHint = petStatusHint)
+                }
+            }
         }
 
         // Full-screen modal overlays for Asset Library and Inspiration
         AnimatedVisibility(
             visible = activeModal != null,
-            enter = fadeIn() + slideInVertically { it / 8 },
-            exit = fadeOut() + slideOutVertically { it / 8 },
+            enter = if (appearance.enableMotionEffects) fadeIn() + slideInVertically { it / 8 } else EnterTransition.None,
+            exit = if (appearance.enableMotionEffects) fadeOut() + slideOutVertically { it / 8 } else ExitTransition.None,
         ) {
             BackHandler(enabled = activeModal != null) {
                 activeModal = null

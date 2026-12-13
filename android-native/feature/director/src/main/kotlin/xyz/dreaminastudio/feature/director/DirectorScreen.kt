@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -14,30 +15,25 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -51,7 +47,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.AddComment
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Image
@@ -62,6 +57,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Psychology
@@ -70,6 +66,8 @@ import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,18 +88,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -119,9 +114,6 @@ import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaAmbientBackdrop
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
-import xyz.dreaminastudio.core.designsystem.DreaminaGlassCard
-import xyz.dreaminastudio.core.designsystem.DreaminaProgressiveBottomVeil
-import xyz.dreaminastudio.core.designsystem.DreaminaProgressiveTopBar
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerText
 import xyz.dreaminastudio.core.designsystem.DreaminaShotTemplates
@@ -129,6 +121,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
 import xyz.dreaminastudio.core.designsystem.ShotTemplateItem
+import xyz.dreaminastudio.core.designsystem.studioEntrance
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorMessagePart
@@ -229,7 +222,7 @@ fun DirectorScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerShape = RoundedCornerShape(topEnd = 26.dp, bottomEnd = 26.dp),
-                drawerContainerColor = colors.glassSurfaceStrong,
+                drawerContainerColor = colors.surfaceElevated,
                 drawerContentColor = colors.ink,
                 windowInsets = WindowInsets(0, 0, 0, 0),
                 modifier = Modifier
@@ -259,13 +252,13 @@ fun DirectorScreen(
         },
     ) {
         Box(modifier = modifier.fillMaxSize()) {
-            // Ambient Studio Backdrop
+            // Keep custom wallpapers visible behind a neutral reading surface.
             DreaminaAmbientBackdrop(
                 appearance = DreaminaTheme.appearance,
                 modifier = Modifier.fillMaxSize(),
             )
+            Box(Modifier.fillMaxSize().background(colors.bg.copy(alpha = 0.68f)))
 
-            // Main Content Layer (scrolls cleanly beneath progressive top & bottom chrome)
             when {
                 uiState.isLoadingConversation && uiState.messages.isEmpty() -> {
                     Box(
@@ -310,12 +303,12 @@ fun DirectorScreen(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
-                            start = 14.dp,
-                            end = 14.dp,
+                            start = 18.dp,
+                            end = 18.dp,
                             top = topChromeHeightDp + 12.dp,
                             bottom = bottomOverlayHeightDp + 14.dp,
                         ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         items(
                             items = uiState.messages,
@@ -378,40 +371,32 @@ fun DirectorScreen(
                             listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
                         }
                     },
-                    modifier = Modifier
-                        .tactilePress()
-                        .shadow(8.dp, CircleShape, clip = false),
+                    modifier = Modifier.tactilePress(),
                     shape = CircleShape,
-                    color = colors.glassSurfaceStrong,
-                    border = BorderStroke(
-                        1.dp,
-                        Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-                    ),
+                    color = colors.surfaceElevated,
+                    shadowElevation = 3.dp,
                 ) {
                     Box(
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ArrowDownward,
                             contentDescription = "回到底部",
                             tint = colors.ink,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
             }
 
-            // Bottom Progressive Veil + Floating Glass Island Composer
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .background(colors.bg)
                     .onSizeChanged { bottomOverlayHeightPx = it.height },
             ) {
-                DreaminaProgressiveBottomVeil(
-                    modifier = Modifier.matchParentSize(),
-                )
                 DirectorComposer(
                     draftInput = uiState.draftInput,
                     attachments = uiState.attachments,
@@ -435,15 +420,14 @@ fun DirectorScreen(
                     onVideoModeChange = viewModel::setVideoMode,
                     onModelChoiceChange = viewModel::setModelChoice,
                     onOpenContextSheet = { showContextSheet = true },
-                    modifier = Modifier.padding(top = 24.dp),
                 )
             }
 
-            // Progressive Blur Top Chrome + Pinned Plan Strip
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .background(colors.bg)
                     .onSizeChanged { topChromeHeightPx = it.height },
             ) {
                 DirectorTopBar(
@@ -589,187 +573,100 @@ private fun DirectorTopBar(
     onOpenInspiration: (() -> Unit)? = null,
 ) {
     val colors = DreaminaTheme.colors
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-
-    DreaminaProgressiveTopBar(
-        contentPadding = PaddingValues(
-            start = 14.dp,
-            end = 14.dp,
-            top = statusTop + 10.dp,
-            bottom = 12.dp,
-        ),
-    ) {
-        // Left: Hamburger/Menu frosted pill + current conversation title
-        Surface(
-            onClick = onOpenDrawer,
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .tactilePress(),
-            shape = CircleShape,
-            color = colors.glassSurfaceStrong,
-            border = BorderStroke(
-                width = 1.dp,
-                brush = Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-            ),
+    BoxWithConstraints(Modifier.fillMaxWidth().statusBarsPadding()) {
+        val compact = maxWidth < 310.dp || LocalDensity.current.fontScale > 1.35f
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClickLabel = "打开对话列表", onClick = onOpenDrawer)
+                    .heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    modifier = Modifier.size(26.dp),
-                    shape = CircleShape,
-                    color = colors.surfaceSubtle,
-                    border = BorderStroke(1.dp, colors.lineSoft),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Menu,
-                            contentDescription = "打开对话列表",
-                            tint = colors.ink,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = "打开对话列表",
+                    tint = colors.ink,
+                    modifier = Modifier.padding(horizontal = 12.dp).size(24.dp),
+                )
                 Text(
-                    text = conversationTitle.ifBlank { "新对话" },
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    text = conversationTitle.takeUnless { it.isBlank() || it == "新对话" } ?: "AI 导演",
+                    style = MaterialTheme.typography.headlineMedium,
                     color = colors.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
+            if (compact && onOpenInspiration != null && onOpenAssets != null) {
+                var expanded by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { expanded = true }) {
+                        Icon(Icons.Rounded.MoreVert, "更多工具", tint = colors.ink)
+                    }
+                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text("找灵感") },
+                            leadingIcon = { Icon(Icons.Outlined.Explore, null) },
+                            onClick = { expanded = false; onOpenInspiration() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("资产库") },
+                            leadingIcon = { Icon(Icons.Outlined.Collections, null) },
+                            onClick = { expanded = false; onOpenAssets() },
+                        )
+                    }
+                }
+            } else {
+                if (onOpenInspiration != null) {
+                    IconButton(onClick = onOpenInspiration) {
+                        Icon(Icons.Outlined.Explore, "找灵感", tint = colors.ink)
+                    }
+                }
+                if (onOpenAssets != null) {
+                    IconButton(onClick = onOpenAssets) {
+                        Icon(Icons.Outlined.Collections, "资产库", tint = colors.ink)
+                    }
+                }
+            }
+            IconButton(onClick = onNewConversation) {
+                Icon(Icons.Outlined.AddComment, "新对话", tint = colors.ink)
+            }
         }
-
-        Spacer(modifier = Modifier.width(8.dp))
-        Spacer(modifier = Modifier.weight(1f, fill = true))
-
+    }
+    if (directorWorking || isFollowing) {
+        val motion = DreaminaTheme.appearance.enableMotionEffects
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .studioEntrance()
+                .clickable(enabled = !isStoppingRetries, onClickLabel = "停止跟进", onClick = onStopRetries)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (directorWorking || isFollowing) {
-                LiveFollowingPill(
-                    directorWorking = directorWorking,
-                    stopping = isStoppingRetries,
-                    onStopRetries = onStopRetries,
-                )
+            if (motion) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.brand)
+            } else {
+                Icon(Icons.Rounded.Schedule, null, modifier = Modifier.size(16.dp), tint = colors.brand)
             }
-
-            if (onOpenInspiration != null) {
-                TopBarGlassIconPill(
-                    icon = Icons.Outlined.Explore,
-                    contentDescription = "找灵感",
-                    onClick = onOpenInspiration,
-                )
+            Text(
+                text = when {
+                    isStoppingRetries -> "正在停止…"
+                    directorWorking -> "正在处理任务"
+                    else -> "正在跟进任务"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+                modifier = Modifier.weight(1f),
+            )
+            if (!isStoppingRetries) {
+                Icon(Icons.Rounded.StopCircle, null, modifier = Modifier.size(20.dp), tint = colors.ink)
+                Text("停止", style = MaterialTheme.typography.labelLarge, color = colors.ink)
             }
-
-            if (onOpenAssets != null) {
-                TopBarGlassIconPill(
-                    icon = Icons.Outlined.Collections,
-                    contentDescription = "资产库",
-                    onClick = onOpenAssets,
-                )
-            }
-
-            TopBarGlassIconPill(
-                icon = Icons.Outlined.AddComment,
-                contentDescription = "新对话",
-                onClick = onNewConversation,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TopBarGlassIconPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .size(36.dp)
-            .tactilePress(),
-        shape = CircleShape,
-        color = colors.glassSurfaceStrong,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-        ),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = colors.ink,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun LiveFollowingPill(
-    directorWorking: Boolean,
-    stopping: Boolean,
-    onStopRetries: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    val infiniteTransition = rememberInfiniteTransition(label = "liveFollowPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseAlpha",
-    )
-
-    val statusText = when {
-        stopping -> "正在停止…"
-        directorWorking -> "处理中 · 停止"
-        else -> "跟进中 · 停止"
-    }
-
-    Surface(
-        onClick = onStopRetries,
-        enabled = !stopping,
-        modifier = Modifier.tactilePress(enabled = !stopping),
-        shape = CircleShape,
-        color = colors.warmSoft.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, colors.warmLine),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .alpha(pulseAlpha)
-                    .clip(CircleShape)
-                    .background(colors.warm),
-            )
-            DreaminaShimmerText(
-                text = statusText,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                baseColor = colors.warmInk,
-                highlightColor = colors.ink,
-                active = !stopping,
-            )
-            Icon(
-                imageVector = Icons.Rounded.StopCircle,
-                contentDescription = null,
-                tint = colors.warmInk,
-                modifier = Modifier.size(14.dp),
-            )
         }
     }
 }
@@ -797,16 +694,13 @@ private fun PinnedPlanBanner(
         else -> BadgeTone.Neutral
     }
 
-    DreaminaGlassCard(
+    Surface(
         onClick = onJumpToPlan,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 2.dp),
-        shape = RoundedCornerShape(14.dp),
-        containerColor = colors.glassSurfaceStrong,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surface,
     ) {
         Row(
+            modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -839,7 +733,6 @@ private fun PinnedPlanBanner(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DirectorWelcomeState(
     topClearance: androidx.compose.ui.unit.Dp,
@@ -848,7 +741,9 @@ private fun DirectorWelcomeState(
     onQuickSend: (String) -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val templateRows = remember { DreaminaShotTemplates.chunked(2) }
+    val largeText = LocalDensity.current.fontScale > 1.35f
+    val columns = if (largeText) 1 else 2
+    val templateRows = remember(columns) { DreaminaShotTemplates.chunked(columns) }
 
     Column(
         modifier = Modifier
@@ -860,69 +755,31 @@ private fun DirectorWelcomeState(
                 top = topClearance,
                 bottom = bottomClearance,
             ),
-        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        // Editorial Studio Hero
-        Surface(
-            shape = CircleShape,
-            color = colors.glassSurfaceStrong,
-            border = BorderStroke(
-                1.dp,
-                Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-            ),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.AutoAwesome,
-                    contentDescription = null,
-                    tint = colors.brandInk,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    text = "AI 导演工作室",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.brandInk,
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
         Text(
             text = "你想拍什么？",
-            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+            modifier = Modifier.studioEntrance(),
+            style = MaterialTheme.typography.headlineSmall,
             color = colors.ink,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "挑一个视觉模板开拍，或写下你的分镜灵感与参考图",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.muted,
-            textAlign = TextAlign.Center,
         )
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        // 2x2 Visual Shot Template Starter Cards
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            templateRows.forEach { rowItems ->
+            templateRows.forEachIndexed { row, rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    rowItems.forEach { template ->
+                    rowItems.forEachIndexed { column, template ->
+                        val index = row * columns + column
                         ShotTemplateStarterCard(
                             template = template,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).studioEntrance(delayMillis = 32 + index * 28),
                             onClick = {
                                 val mode = if (template.id == "product") {
                                     DirectorVideoMode.FRAMES2VIDEO
@@ -936,50 +793,42 @@ private fun DirectorWelcomeState(
                             },
                         )
                     }
-                    if (rowItems.size == 1) {
+                    if (rowItems.size < columns) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // Quick workflow & query pills
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            QuickQueryPill(
-                icon = Icons.Outlined.MovieCreation,
-                label = "从想法拆分镜",
-                onClick = {
-                    onSelectStarter(
-                        "我想拍一支关于江南水乡的短片，请按我的预设设计分镜。",
-                        null,
-                    )
-                },
-            )
-            QuickQueryPill(
-                icon = Icons.Outlined.Image,
-                label = "参考图首尾帧",
-                onClick = {
-                    onSelectStarter(
-                        "我想用产品参考图拍一支广告，请为每个镜头设计首帧和尾帧。",
-                        DirectorVideoMode.FRAMES2VIDEO,
-                    )
-                },
-            )
-            QuickQueryPill(
-                icon = Icons.Rounded.Payments,
-                label = "查积分",
-                onClick = { onQuickSend("我还有多少积分？最近都花在哪了？") },
-            )
-            QuickQueryPill(
-                icon = Icons.Rounded.Schedule,
-                label = "查任务进度",
-                onClick = { onQuickSend("我最近的生成任务进度怎么样？") },
-            )
+        Spacer(modifier = Modifier.height(16.dp))
+        val shortcuts = listOf<Pair<String, () -> Unit>>(
+            "从想法拆分镜" to {
+                onSelectStarter("我想拍一支关于江南水乡的短片，请按我的预设设计分镜。", null)
+            },
+            "参考图首尾帧" to {
+                onSelectStarter("我想用产品参考图拍一支广告，请为每个镜头设计首帧和尾帧。", DirectorVideoMode.FRAMES2VIDEO)
+            },
+            "查积分" to { onQuickSend("我还有多少积分？最近都花在哪了？") },
+            "查任务进度" to { onQuickSend("我最近的生成任务进度怎么样？") },
+        )
+        val icons = listOf(Icons.Outlined.MovieCreation, Icons.Outlined.Image, Icons.Rounded.Payments, Icons.Rounded.Schedule)
+        shortcuts.indices.chunked(columns).forEach { indices ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                indices.forEach { index ->
+                    val (label, action) = shortcuts[index]
+                    Row(
+                        modifier = Modifier.weight(1f)
+                            .studioEntrance(delayMillis = 32 + DreaminaShotTemplates.size * 28 + index * 18)
+                            .clickable(onClick = action)
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(icons[index], null, tint = colors.muted, modifier = Modifier.size(20.dp))
+                        Text(label, style = MaterialTheme.typography.labelLarge, color = colors.ink)
+                    }
+                }
+            }
         }
     }
 }
@@ -991,29 +840,21 @@ private fun ShotTemplateStarterCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    val cardShape = RoundedCornerShape(18.dp)
+    val largeText = LocalDensity.current.fontScale > 1.35f
     Surface(
         onClick = onClick,
-        modifier = modifier
-            .aspectRatio(1.22f)
-            .tactilePress(),
-        shape = cardShape,
-        color = colors.glassSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-        ),
-        shadowElevation = if (colors.isDark) 0.dp else 4.dp,
+        modifier = modifier.tactilePress(),
+        shape = MaterialTheme.shapes.medium,
+        color = colors.surfaceSubtle,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxWidth().heightIn(min = if (largeText) 148.dp else 112.dp)) {
             Image(
                 painter = painterResource(id = template.imageRes),
-                contentDescription = template.title,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
             )
 
-            // Smooth dark gradient into frosted bottom caption
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1021,11 +862,11 @@ private fun ShotTemplateStarterCard(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.35f to Color.Black.copy(alpha = 0.42f),
-                            1.0f to Color.Black.copy(alpha = 0.78f),
+                            0.35f to colors.cinemaBg.copy(alpha = 0.66f),
+                            1.0f to colors.cinemaBg.copy(alpha = 0.88f),
                         ),
                     )
-                    .padding(horizontal = 11.dp, vertical = 10.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 24.dp, bottom = 10.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
@@ -1038,49 +879,12 @@ private fun ShotTemplateStarterCard(
                     Text(
                         text = template.subtitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.78f),
-                        maxLines = 1,
+                        color = Color.White.copy(alpha = 0.9f),
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun QuickQueryPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.tactilePress(),
-        shape = CircleShape,
-        color = colors.glassSurfaceStrong,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.muted,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.ink,
-            )
         }
     }
 }
@@ -1203,22 +1007,14 @@ private fun UserMessageBubble(
         contentAlignment = Alignment.CenterEnd,
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 310.dp),
+            modifier = Modifier.padding(start = 28.dp).widthIn(max = 440.dp),
             shape = RoundedCornerShape(
                 topStart = 18.dp,
                 topEnd = 18.dp,
                 bottomStart = 18.dp,
                 bottomEnd = 4.dp,
             ),
-            color = if (colors.isDark) colors.brandSoft else colors.glassSurfaceStrong,
-            border = BorderStroke(
-                width = 1.dp,
-                brush = if (colors.isDark) {
-                    Brush.verticalGradient(listOf(colors.brandLine, colors.brand.copy(alpha = 0.35f)))
-                } else {
-                    Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder))
-                },
-            ),
+            color = colors.brandSoft,
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1246,7 +1042,6 @@ private fun UserMessageBubble(
                                     .clickable { if (fullUrl.isNotBlank()) onPreviewImage(fullUrl) },
                                 shape = RoundedCornerShape(10.dp),
                                 color = colors.surfaceSubtle,
-                                border = BorderStroke(1.dp, colors.line),
                             ) {
                                 SubcomposeAsyncImage(
                                     model = req,
@@ -1274,7 +1069,7 @@ private fun UserMessageBubble(
                     Text(
                         text = text,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = colors.ink,
+                        color = colors.brandInk,
                     )
                 }
             }
@@ -1285,31 +1080,17 @@ private fun UserMessageBubble(
 @Composable
 private fun NoticeMessageCard(notice: ParsedProgressNotice) {
     val colors = DreaminaTheme.colors
-    DreaminaGlassCard(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        containerColor = colors.glassSurface,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = colors.surface,
     ) {
         Row(
+            modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Surface(
-                modifier = Modifier.size(26.dp),
-                shape = CircleShape,
-                color = colors.warmSoft,
-                border = BorderStroke(1.dp, colors.warmLine),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.NotificationsNone,
-                        contentDescription = null,
-                        tint = colors.warmInk,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
+            Icon(Icons.Rounded.NotificationsNone, null, tint = colors.muted, modifier = Modifier.size(20.dp))
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1339,37 +1120,18 @@ private fun ReasoningAccordion(
     val colors = DreaminaTheme.colors
     var expanded by remember { mutableStateOf(false) }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "reasoningPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.42f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(750, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "reasoningPulseAlpha",
-    )
-
-    val capsuleShape = RoundedCornerShape(14.dp)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = capsuleShape,
-        color = colors.glassSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = if (isStreaming) {
-                Brush.verticalGradient(listOf(colors.brandLine, colors.brand.copy(alpha = 0.35f)))
-            } else {
-                Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder))
-            },
-        ),
+        shape = MaterialTheme.shapes.medium,
+        color = if (expanded) colors.surface else Color.Transparent,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = text.isNotBlank()) { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = if (expanded) 12.dp else 0.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1378,9 +1140,7 @@ private fun ReasoningAccordion(
                         imageVector = Icons.Rounded.Psychology,
                         contentDescription = null,
                         tint = colors.brand,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .alpha(pulseAlpha),
+                        modifier = Modifier.size(20.dp),
                     )
                     DreaminaShimmerText(
                         text = "正在深度构思…",
@@ -1395,11 +1155,11 @@ private fun ReasoningAccordion(
                         imageVector = Icons.Rounded.Psychology,
                         contentDescription = null,
                         tint = colors.muted,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = if (expanded) "思考过程 · 点击收起" else "思考过程 · 点击展开",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        text = "思考过程",
+                        style = MaterialTheme.typography.bodySmall,
                         color = colors.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1491,18 +1251,14 @@ private fun ToolStepPill(
         mutableStateOf(false)
     }
 
-    val pillShape = RoundedCornerShape(14.dp)
-    val borderBrush = when {
-        failed -> Brush.verticalGradient(listOf(colors.dangerLine, colors.danger.copy(alpha = 0.35f)))
-        running -> Brush.verticalGradient(listOf(colors.brandLine, colors.brand.copy(alpha = 0.35f)))
-        else -> Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder))
-    }
-
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = pillShape,
-        color = colors.glassSurface,
-        border = BorderStroke(1.dp, borderBrush),
+        shape = MaterialTheme.shapes.medium,
+        color = when {
+            failed -> colors.dangerSoft
+            hasExpandableDetails -> colors.surface
+            else -> Color.Transparent
+        },
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -1515,7 +1271,8 @@ private fun ToolStepPill(
                             Modifier
                         },
                     )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .heightIn(min = if (hasExpandableDetails) 48.dp else 28.dp)
+                    .padding(horizontal = if (hasExpandableDetails || failed) 12.dp else 0.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1625,11 +1382,10 @@ private fun ToolStepPill(
                                     .fillMaxWidth()
                                     .tactilePress(),
                                 shape = RoundedCornerShape(10.dp),
-                                color = colors.surfaceElevated,
-                                border = BorderStroke(1.dp, colors.line),
+                                color = Color.Transparent,
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp).padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
@@ -1668,16 +1424,7 @@ private fun ToolStepPill(
 @Composable
 private fun DirectorTypingIndicator(label: String) {
     val colors = DreaminaTheme.colors
-    val infiniteTransition = rememberInfiniteTransition(label = "typingDots")
-    val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(700, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "typingAlpha",
-    )
+    val motion = DreaminaTheme.appearance.enableMotionEffects
 
     Row(
         modifier = Modifier
@@ -1686,19 +1433,34 @@ private fun DirectorTypingIndicator(label: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier
-                .size(14.dp)
-                .alpha(alpha),
-            strokeWidth = 2.dp,
-            color = colors.brand,
-        )
+        val wave = if (motion) rememberInfiniteTransition(label = "typingDots") else null
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            repeat(3) { index ->
+                val phase = wave?.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(480, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse,
+                        initialStartOffset = StartOffset(index * 130),
+                    ),
+                    label = "typingDot$index",
+                )
+                Box(
+                    Modifier.size(4.dp).graphicsLayer {
+                        val lift = phase?.value ?: 0f
+                        alpha = if (motion) 0.42f + 0.58f * lift else 1f
+                        translationY = -3.dp.toPx() * lift
+                    }.background(colors.brand, CircleShape),
+                )
+            }
+        }
         DreaminaShimmerText(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             baseColor = colors.muted,
             highlightColor = colors.ink,
-            active = true,
+            active = motion,
         )
     }
 }
@@ -1713,7 +1475,6 @@ private fun DirectorErrorCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = colors.dangerSoft,
-        border = BorderStroke(1.dp, colors.dangerLine),
     ) {
         Row(
             modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -1734,13 +1495,12 @@ private fun DirectorErrorCard(
             )
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(28.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "关闭错误提示",
                     tint = colors.dangerInk,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }

@@ -2,8 +2,6 @@ package xyz.dreaminastudio.feature.create
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,9 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.AnnotatedString
@@ -122,18 +117,8 @@ fun MentionPromptCard(
         }
     }
 
-    val focusGlowAlpha by animateFloatAsState(
-        targetValue = if (isFocused) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
-        label = "promptCardFocusGlow",
-    )
-    val focusShadowElevation by animateDpAsState(
-        targetValue = if (isFocused) 12.dp else 2.dp,
-        animationSpec = tween(durationMillis = 220),
-        label = "promptCardShadow",
-    )
     val headerLabelColor by animateColorAsState(
-        targetValue = if (isFocused) colors.brandInk else colors.muted,
+        targetValue = if (isFocused) colors.brandInk else colors.ink,
         animationSpec = tween(durationMillis = 180),
         label = "promptCardHeaderColor",
     )
@@ -147,55 +132,33 @@ fun MentionPromptCard(
 
     val placeholderText = remember(taskType) {
         when (taskType) {
-            AgentTaskType.IMAGE2VIDEO.raw -> "描述镜头运动、角色动作、光影氛围与画面演变…"
-            AgentTaskType.MULTIMODAL2VIDEO.raw -> "输入创意描述，点按下方 @标签 引用已上传的图片、视频或音频…"
-            AgentTaskType.FRAMES2VIDEO.raw -> "描述首帧到尾帧之间的运镜衔接、动作过渡与节奏变化…"
-            AgentTaskType.MULTIFRAME2VIDEO.raw -> "描述两张关键帧之间的镜头过渡、运动轨迹与氛围变化…"
-            AgentTaskType.TEXT2IMAGE.raw -> "描述画面主体、构图视角、色彩光线与艺术质感…"
-            AgentTaskType.IMAGE2IMAGE.raw -> "描述基于参考图的风格迁移、局部改造或细节重构方向…"
-            else -> "描述画面主体、镜头语言、风格质感与情绪氛围…"
+            AgentTaskType.IMAGE2VIDEO.raw -> "画面中的人和镜头怎么动？"
+            AgentTaskType.MULTIMODAL2VIDEO.raw -> "描述画面，用 @ 引用图片、视频或音频…"
+            AgentTaskType.FRAMES2VIDEO.raw -> "描述从首帧到尾帧的变化…"
+            AgentTaskType.MULTIFRAME2VIDEO.raw -> "描述关键帧之间的过渡…"
+            AgentTaskType.TEXT2IMAGE.raw -> "描述主体、构图、光线和风格…"
+            AgentTaskType.IMAGE2IMAGE.raw -> "哪些细节要保留，哪些要改变？"
+            else -> "描述场景、人物动作和镜头运动…"
         }
     }
 
     val headerLabel = when (taskType) {
         AgentTaskType.FRAMES2VIDEO.raw,
         AgentTaskType.MULTIFRAME2VIDEO.raw,
-        -> "运镜与过渡提示词"
-        AgentTaskType.MULTIMODAL2VIDEO.raw -> "多模态导演提示词"
-        else -> "创意提示词"
+        -> "镜头过渡"
+        else -> "提示词"
     }
 
-    val cardShape = RoundedCornerShape(24.dp)
-    val focusGlowModifier = if (focusGlowAlpha > 0.01f) {
-        Modifier.border(
-            width = 1.4.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    colors.brand.copy(alpha = 0.58f * focusGlowAlpha),
-                    colors.ambientGlowSecondary.copy(alpha = 0.36f * focusGlowAlpha),
-                    colors.brandLine.copy(alpha = 0.48f * focusGlowAlpha),
-                ),
-            ),
-            shape = cardShape,
-        )
-    } else {
-        Modifier
-    }
-
+    val cardShape = RoundedCornerShape(18.dp)
     DreaminaGlassCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = focusShadowElevation,
-                shape = cardShape,
-                ambientColor = colors.brand.copy(alpha = if (isFocused) 0.16f else 0.05f),
-                spotColor = colors.brand.copy(alpha = if (isFocused) 0.24f else 0.06f),
-                clip = false,
-            )
-            .then(focusGlowModifier),
+        modifier = modifier.fillMaxWidth().border(
+            width = if (isFocused) 1.5.dp else 1.dp,
+            color = if (isFocused) colors.brand else colors.line,
+            shape = cardShape,
+        ),
         shape = cardShape,
-        containerColor = if (isFocused) colors.glassSurfaceStrong else colors.glassSurface,
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+        containerColor = colors.glassSurfaceStrong,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -204,7 +167,7 @@ fun MentionPromptCard(
         ) {
             Text(
                 text = headerLabel,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleMedium,
                 color = headerLabelColor,
             )
 
@@ -212,18 +175,7 @@ fun MentionPromptCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceSubtle.copy(alpha = 0.72f),
-                    border = BorderStroke(0.5.dp, colors.lineSoft),
-                ) {
-                    Text(
-                        text = "${prompt.length} 字",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.faint,
-                    )
-                }
+                Text("${prompt.length} 字", style = MaterialTheme.typography.labelMedium, color = colors.faint)
                 AnimatedVisibility(
                     visible = prompt.isNotEmpty(),
                     enter = fadeIn(),
@@ -236,8 +188,7 @@ fun MentionPromptCard(
                         },
                         modifier = Modifier.tactilePress(),
                         shape = CircleShape,
-                        color = colors.surfaceSubtle,
-                        border = BorderStroke(0.75.dp, colors.line),
+                        color = Color.Transparent,
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -266,7 +217,7 @@ fun MentionPromptCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 128.dp),
+                .defaultMinSize(minHeight = 108.dp),
         ) {
             if (fieldValue.text.isEmpty()) {
                 Text(
@@ -285,8 +236,9 @@ fun MentionPromptCard(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 128.dp)
+                    .defaultMinSize(minHeight = 108.dp)
                     .onFocusChanged { isFocused = it.isFocused },
+                maxLines = 10,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.ink),
                 cursorBrush = SolidColor(colors.brand),
                 visualTransformation = transformation,

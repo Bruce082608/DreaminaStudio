@@ -1,5 +1,6 @@
 package xyz.dreaminastudio.core.designsystem
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -7,6 +8,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -64,11 +66,12 @@ fun Modifier.tactilePress(
     enabled: Boolean = true,
     interactionSource: MutableInteractionSource? = null,
 ): Modifier = composed {
+    if (!DreaminaTheme.appearance.enableMotionEffects) return@composed this
     val resolvedSource = interactionSource ?: remember { MutableInteractionSource() }
     val isPressed by resolvedSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (enabled && isPressed) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
+        targetValue = if (enabled && isPressed) 0.957f else 1f,
+        animationSpec = spring(dampingRatio = if (isPressed) 0.88f else 0.55f, stiffness = 810f),
         label = "tactilePressScale",
     )
 
@@ -172,15 +175,16 @@ fun DreaminaPrimaryButton(
     Button(
         onClick = onClick,
         modifier = modifier
-            .height(48.dp)
+            .heightIn(min = 48.dp)
+            .readyHighlight(isInteractive)
             .tactilePress(enabled = isInteractive, interactionSource = interactionSource),
         enabled = isInteractive,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = colors.ink,
-            contentColor = colors.onInk,
-            disabledContainerColor = colors.lineHover,
-            disabledContentColor = colors.faint,
+            containerColor = colors.brand,
+            contentColor = colors.onBrand,
+            disabledContainerColor = colors.surfaceSubtle.copy(alpha = 1f),
+            disabledContentColor = colors.muted,
         ),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
         interactionSource = interactionSource,
@@ -189,7 +193,7 @@ fun DreaminaPrimaryButton(
             CircularProgressIndicator(
                 modifier = Modifier.size(18.dp),
                 strokeWidth = 2.dp,
-                color = colors.onInk,
+                color = colors.brandInk,
             )
             Spacer(modifier = Modifier.width(8.dp))
         } else if (leadingIcon != null) {
@@ -220,10 +224,10 @@ fun DreaminaSecondaryButton(
     OutlinedButton(
         onClick = onClick,
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .tactilePress(enabled = isInteractive, interactionSource = interactionSource),
         enabled = isInteractive,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, if (enabled) borderColor else DreaminaTheme.colors.lineSoft),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = containerColor,
@@ -269,18 +273,29 @@ fun DreaminaTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val colors = DreaminaTheme.colors
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusedAsState()
+    val lift by animateFloatAsState(
+        if (focused && DreaminaTheme.appearance.enableMotionEffects) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f), label = "fieldLift",
+    )
     Column(modifier = modifier) {
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth(),
+            interactionSource = interactions,
+            modifier = Modifier.fillMaxWidth().graphicsLayer {
+                translationY = -2.dp.toPx() * lift
+                scaleX = 1f + lift * 0.009f
+                scaleY = 1f + lift * 0.009f
+            },
             enabled = enabled,
             singleLine = singleLine,
             isError = isError,
             label = {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             },
             placeholder = if (placeholder.isNotEmpty()) {
@@ -299,13 +314,13 @@ fun DreaminaTextField(
             visualTransformation = visualTransformation,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(13.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = colors.ink,
                 unfocusedTextColor = colors.ink,
                 disabledTextColor = colors.faint,
                 focusedContainerColor = colors.surface,
-                unfocusedContainerColor = colors.surfaceSubtle,
+                unfocusedContainerColor = colors.surfaceSoft,
                 disabledContainerColor = colors.surfaceSoft,
                 focusedBorderColor = colors.brand,
                 unfocusedBorderColor = colors.line,
@@ -386,7 +401,7 @@ fun DreaminaBottomSheet(
         modifier = modifier,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        containerColor = colors.surface,
+        containerColor = colors.surface.copy(alpha = 1f),
         contentColor = colors.ink,
     ) {
         Column(

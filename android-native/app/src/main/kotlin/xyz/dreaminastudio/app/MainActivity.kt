@@ -90,9 +90,10 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
 
-            LaunchedEffect(isDark) {
+            val overArtwork = session is SessionState.Unauthenticated
+            LaunchedEffect(isDark, overArtwork) {
                 val controller = WindowInsetsControllerCompat(window, window.decorView)
-                controller.isAppearanceLightStatusBars = !isDark
+                controller.isAppearanceLightStatusBars = !isDark && !overArtwork
                 controller.isAppearanceLightNavigationBars = !isDark
             }
 

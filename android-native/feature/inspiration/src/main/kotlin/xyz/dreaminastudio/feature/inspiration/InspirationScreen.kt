@@ -8,17 +8,14 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,23 +32,26 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Refresh
@@ -63,22 +63,34 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -95,8 +107,8 @@ import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.studioEntrance
 import xyz.dreaminastudio.core.model.InspirationCandidate
-import xyz.dreaminastudio.core.model.InspirationConfig
 import xyz.dreaminastudio.core.model.InspirationIdea
 import xyz.dreaminastudio.core.model.InspirationInsight
 import xyz.dreaminastudio.core.model.InspirationReportContent
@@ -132,61 +144,14 @@ fun InspirationScreen(
             .fillMaxSize()
             .background(colors.bg),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            InspirationTopHeader(
-                config = uiState.config,
-                isLoadingConfig = uiState.isLoadingConfig,
-                onBack = onBack,
-            )
-
-            DreaminaSegmentedControl(
-                options = InspirationSection.entries,
-                selected = uiState.currentSection,
-                label = { section ->
-                    if (section == InspirationSection.REPORTS && uiState.reports.isNotEmpty()) {
-                        "${section.label} (${uiState.reports.size})"
-                    } else {
-                        section.label
-                    }
-                },
+        Column(modifier = Modifier.fillMaxSize().imePadding()) {
+            InspirationTopHeader(onBack = onBack)
+            InspirationTabs(
+                current = uiState.currentSection,
+                reportCount = uiState.reports.size,
+                hasPending = uiState.hasPendingReports,
                 onSelect = viewModel::selectSection,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                icon = { section ->
-                    when (section) {
-                        InspirationSection.SEARCH -> Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-
-                        InspirationSection.ANALYZE -> Icon(
-                            imageVector = Icons.Outlined.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-
-                        InspirationSection.REPORTS -> Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                imageVector = Icons.Outlined.Description,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            if (uiState.hasPendingReports) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.brand),
-                                )
-                            }
-                        }
-                    }
-                },
             )
-
-            Spacer(modifier = Modifier.height(12.dp))
 
             when (uiState.currentSection) {
                 InspirationSection.SEARCH -> SearchSectionContent(
@@ -196,6 +161,7 @@ fun InspirationScreen(
                     onSelectPreset = { preset -> viewModel.search(preset) },
                     onUseCandidate = viewModel::useCandidateForAnalysis,
                     onOpenCandidateUrl = { url -> openExternalUrl(context, url) },
+                    onGoToAnalyze = { viewModel.selectSection(InspirationSection.ANALYZE) },
                 )
 
                 InspirationSection.ANALYZE -> AnalyzeSectionContent(
@@ -269,72 +235,92 @@ fun InspirationScreen(
 }
 
 @Composable
-private fun InspirationTopHeader(
-    config: InspirationConfig?,
-    isLoadingConfig: Boolean,
-    onBack: (() -> Unit)?,
-) {
+private fun InspirationTopHeader(onBack: (() -> Unit)?) {
     val colors = DreaminaTheme.colors
-    val (badgeText, badgeTone) = when {
-        config == null && isLoadingConfig -> "同步配置中" to BadgeTone.Neutral
-        config == null -> "找灵感" to BadgeTone.Neutral
-        !config.analysisAvailable -> "分析待配置" to BadgeTone.Warm
-        config.analysisProvider == "deepseek" ->
-            "DeepSeek · ≤${config.maxVideoSeconds}s · 8次/日" to BadgeTone.Brand
-
-        else -> "百炼音画 · ≤${config.maxVideoSeconds}s · 8次/日" to BadgeTone.Brand
-    }
-
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+        modifier = Modifier.fillMaxWidth()
+            .padding(start = if (onBack == null) 18.dp else 6.dp, end = 18.dp, top = 6.dp, bottom = 6.dp)
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (onBack != null) {
-            Surface(
-                onClick = onBack,
-                shape = CircleShape,
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.line),
-                modifier = Modifier.size(38.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        tint = colors.ink,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = colors.ink)
             }
         }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = "找灵感",
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.ink,
-            )
-            Text(
-                text = "参考拆解 · 叙事结构 · 导演简报",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        DreaminaStatusBadge(
-            text = badgeText,
-            tone = badgeTone,
-        )
+        Text("找灵感", style = MaterialTheme.typography.headlineMedium, color = colors.ink)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InspirationTabs(
+    current: InspirationSection,
+    reportCount: Int,
+    hasPending: Boolean,
+    onSelect: (InspirationSection) -> Unit,
+) {
+    val colors = DreaminaTheme.colors
+    val largeText = LocalDensity.current.fontScale > 1.2f
+    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val indicator by animateFloatAsState(
+        targetValue = current.ordinal.toFloat(),
+        animationSpec = if (motion) tween(260) else snap(),
+        label = "inspirationTabPosition",
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().selectableGroup().height(IntrinsicSize.Min)
+            .drawBehind {
+                val tabWidth = size.width / InspirationSection.entries.size
+                val center = (indicator + 0.5f) * tabWidth
+                val x = if (layoutDirection == LayoutDirection.Rtl) size.width - center else center
+                val width = 28.dp.toPx()
+                val height = 3.dp.toPx()
+                drawRoundRect(
+                    color = colors.brand,
+                    topLeft = Offset(x - width / 2, size.height - height),
+                    size = Size(width, height),
+                    cornerRadius = CornerRadius(height / 2),
+                )
+            },
+    ) {
+        InspirationSection.entries.forEach { section ->
+            val selected = section == current
+            val labelColor by animateColorAsState(
+                targetValue = if (selected) colors.ink else colors.muted,
+                animationSpec = if (motion) tween(180) else snap(),
+                label = "inspirationTabColor",
+            )
+            val reports = section == InspirationSection.REPORTS
+            val title = when {
+                largeText && reports -> "报告"
+                largeText && section == InspirationSection.ANALYZE -> "拆解"
+                reports && reportCount > 0 -> "${section.label} $reportCount"
+                else -> section.label
+            }
+            Box(
+                modifier = Modifier.weight(1f).fillMaxHeight()
+                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(section) })
+                    .heightIn(min = 48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = title,
+                        style = if (selected) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+                        color = labelColor,
+                        modifier = Modifier.weight(1f, fill = false).padding(vertical = 10.dp),
+                    )
+                    if (reports && hasPending) {
+                        Box(Modifier.size(7.dp).background(colors.brand, CircleShape)
+                            .semantics { contentDescription = "有报告生成中" })
+                    }
+                }
+            }
+        }
+    }
+    HorizontalDivider(color = colors.lineSoft)
+}
+
 @Composable
 private fun SearchSectionContent(
     uiState: InspirationUiState,
@@ -343,133 +329,98 @@ private fun SearchSectionContent(
     onSelectPreset: (String) -> Unit,
     onUseCandidate: (InspirationCandidate) -> Unit,
     onOpenCandidateUrl: (String) -> Unit,
+    onGoToAnalyze: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
     val keyboard = LocalSoftwareKeyboardController.current
     val searchEnabled = uiState.config?.searchAvailable != false
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize().studioEntrance(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         item {
-            DreaminaCard {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "搜索参考小剧场",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.ink,
-                    )
-                    DreaminaStatusBadge(
-                        text = when {
-                            uiState.config == null -> "B 站参考"
-                            !uiState.config.searchAvailable -> "搜索未启用"
-                            uiState.config.searchProvider == "deepseek" -> "DeepSeek 索引"
-                            else -> "网页索引"
-                        },
-                        tone = if (searchEnabled) BadgeTone.Brand else BadgeTone.Warm,
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DreaminaTextField(
                         value = uiState.searchQuery,
                         onValueChange = onQueryChange,
-                        label = "角色名、搭档或关键词",
-                        placeholder = "如：星见雅 × 哲、艾莲日常",
+                        label = "角色、搭档或关键词",
+                        placeholder = "如：星见雅 × 哲",
                         modifier = Modifier.weight(1f),
                         enabled = searchEnabled && !uiState.isSearching,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                keyboard?.hide()
-                                onSearch()
-                            },
-                        ),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            keyboard?.hide()
+                            onSearch()
+                        }),
                         trailingIcon = if (uiState.searchQuery.isNotEmpty()) {
                             {
+                                IconButton(onClick = { onQueryChange("") }) {
+                                    Icon(Icons.Rounded.Close, "清空搜索", tint = colors.muted)
+                                }
+                            }
+                        } else null,
+                    )
+                    Surface(
+                        onClick = { keyboard?.hide(); onSearch() },
+                        enabled = searchEnabled && !uiState.isSearching,
+                        modifier = Modifier.padding(top = 6.dp).size(56.dp),
+                        color = if (searchEnabled) colors.ink else colors.surfaceSoft,
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (uiState.isSearching) {
+                                CircularProgressIndicator(Modifier.size(22.dp), color = colors.onInk, strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Rounded.Search, "搜索", tint = if (searchEnabled) colors.onInk else colors.faint)
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = when {
+                        !searchEnabled -> "B 站搜索暂未启用"
+                        uiState.config == null -> "B 站小剧场"
+                        uiState.config.searchProvider == "deepseek" -> "B 站小剧场 · DeepSeek 索引"
+                        else -> "B 站小剧场 · 网页索引"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (searchEnabled) colors.muted else colors.warmInk,
+                )
+            }
+        }
+        if (searchEnabled) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("绝区零热门角色", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                    val columns = if (LocalDensity.current.fontScale > 1.3f) 2 else 3
+                    InspirationBriefBuilder.quickKeywordPresets.chunked(columns).forEach { presets ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            presets.forEach { preset ->
+                                val selected = uiState.searchQuery.trim() == preset
                                 Surface(
-                                    onClick = { onQueryChange("") },
-                                    shape = CircleShape,
-                                    color = colors.surfaceSoft,
-                                    modifier = Modifier.size(24.dp),
+                                    onClick = { keyboard?.hide(); onSelectPreset(preset) },
+                                    modifier = Modifier.weight(1f),
+                                    enabled = !uiState.isSearching,
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = if (selected) colors.brandSoft else colors.surface,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "清空",
-                                            tint = colors.muted,
-                                            modifier = Modifier.size(14.dp),
+                                    Box(Modifier.heightIn(min = 48.dp).padding(8.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = preset,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) colors.brandInk else colors.ink,
                                         )
                                     }
                                 }
                             }
-                        } else {
-                            null
-                        },
-                    )
-                    DreaminaPrimaryButton(
-                        text = "搜索",
-                        onClick = {
-                            keyboard?.hide()
-                            onSearch()
-                        },
-                        enabled = searchEnabled,
-                        loading = uiState.isSearching,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    text = "热门绝区零角色直达",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.muted,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    InspirationBriefBuilder.quickKeywordPresets.forEach { preset ->
-                        DreaminaSelectablePill(
-                            selected = uiState.searchQuery.trim() == preset,
-                            label = preset,
-                            enabled = searchEnabled && !uiState.isSearching,
-                            onClick = {
-                                keyboard?.hide()
-                                onSelectPreset(preset)
-                            },
-                        )
-                    }
-                }
-
-                if (uiState.config != null && !uiState.config.searchAvailable) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.warmSoft,
-                        border = BorderStroke(1.dp, colors.warmLine),
-                    ) {
-                        Text(
-                            text = "当前服务暂未开启 B 站搜索，可直接切换到「提交拆解」粘贴视频链接、上传本地视频或提供字幕稿。",
-                            modifier = Modifier.padding(12.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.warmInk,
-                        )
+                        }
                     }
                 }
             }
@@ -515,19 +466,23 @@ private fun SearchSectionContent(
                     )
                 }
             }
-        } else if (!uiState.hasSearched) {
+        } else if (!uiState.hasSearched || !searchEnabled) {
             item {
-                DreaminaEmptyState(
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Explore,
-                            contentDescription = null,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    },
-                    title = "挑选角色或输入关键词",
-                    subtitle = "发现高互动《绝区零》小剧场与二创，支持直接打开原视频或一键带入拆解流程",
-                )
+                HorizontalDivider(color = colors.lineSoft)
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable(role = Role.Button) { keyboard?.hide(); onGoToAnalyze() }
+                        .padding(vertical = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Outlined.VideoFile, null, tint = colors.brandInk)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("拆解已有素材", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                        Text("视频链接、本地视频或字幕稿", style = MaterialTheme.typography.bodySmall, color = colors.muted)
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = colors.muted)
+                }
             }
         } else if (uiState.candidates.isEmpty()) {
             item {
@@ -539,8 +494,8 @@ private fun SearchSectionContent(
                             modifier = Modifier.size(26.dp),
                         )
                     },
-                    title = "没有找到匹配的候选视频",
-                    subtitle = "试试角色全名、搭档组合，或直接切换到「提交拆解」粘贴视频链接",
+                    title = "没找到相关视频",
+                    subtitle = "试试角色全名或搭档组合",
                     actionLabel = "重新搜索",
                     onAction = onSearch,
                 )
@@ -548,10 +503,9 @@ private fun SearchSectionContent(
         } else {
             item {
                 Text(
-                    text = "精选候选 (${uiState.candidates.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.muted,
-                    modifier = Modifier.padding(horizontal = 4.dp),
+                    text = "相关视频 · ${uiState.candidates.size}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
                 )
             }
             items(
@@ -568,6 +522,7 @@ private fun SearchSectionContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CandidateCard(
     candidate: InspirationCandidate,
@@ -575,27 +530,7 @@ private fun CandidateCard(
     onAnalyze: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    DreaminaCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            DreaminaStatusBadge(
-                text = "B 站参考",
-                tone = BadgeTone.Brand,
-            )
-            candidate.publishedAt?.take(10)?.takeIf { it.isNotBlank() }?.let { date ->
-                Text(
-                    text = date,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.faint,
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
+    Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = candidate.title.ifBlank { "未命名 B 站视频" },
             style = MaterialTheme.typography.titleMedium,
@@ -606,50 +541,33 @@ private fun CandidateCard(
 
         Spacer(modifier = Modifier.height(4.dp))
 
+        candidate.publishedAt?.take(10)?.takeIf { it.isNotBlank() }?.let { date ->
+            Text(date, style = MaterialTheme.typography.bodySmall, color = colors.muted)
+        }
         Text(
             text = candidate.url,
             style = MaterialTheme.typography.bodySmall,
-            color = colors.faint,
+            color = colors.muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            DreaminaSecondaryButton(
-                text = "打开原视频",
-                onClick = onOpenVideo,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                borderColor = colors.lineHover,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                },
-            )
-            DreaminaPrimaryButton(
-                text = "一键拆解",
-                onClick = onAnalyze,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                },
-            )
+            TextButton(onClick = onOpenVideo) {
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = colors.muted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("原视频", color = colors.ink)
+            }
+            TextButton(onClick = onAnalyze) {
+                Icon(Icons.Rounded.AutoAwesome, null, tint = colors.brandInk, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("一键拆解", color = colors.brandInk)
+            }
         }
+        HorizontalDivider(color = colors.lineSoft)
     }
 }
 
@@ -688,24 +606,32 @@ private fun AnalyzeSectionContent(
         uiState.transcriptInput.isBlank()
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize().studioEntrance(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        // Card 1: Source material
         item {
-            DreaminaCard {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "1. 参考素材来源",
+                    text = "参考素材",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "粘贴 B 站 / 抖音分享文案、上传本地参考视频，或直接提供字幕稿",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                )
+                val analysisInfo = when {
+                    config == null && uiState.isLoadingConfig -> "正在同步配置…"
+                    config == null -> null
+                    !config.analysisAvailable -> "分析服务待配置"
+                    config.analysisProvider == "deepseek" -> "DeepSeek · 最长 $maxSeconds 秒 · 每日 8 次"
+                    else -> "百炼音画 · 最长 $maxSeconds 秒 · 每日 8 次"
+                }
+                if (analysisInfo != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = analysisInfo,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (config?.analysisAvailable == false) colors.warmInk else colors.muted,
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -717,24 +643,12 @@ private fun AnalyzeSectionContent(
                         }
                     },
                     label = "视频链接或分享文案",
-                    placeholder = "粘贴 B 站或抖音链接，也可直接粘贴 App 复制的完整分享文案",
+                    placeholder = "粘贴 B 站或抖音链接、分享文案",
                     singleLine = false,
                     trailingIcon = if (uiState.sourceUrlInput.isNotEmpty()) {
                         {
-                            Surface(
-                                onClick = { onUpdateFields("", null, null, null, null, null) },
-                                shape = CircleShape,
-                                color = colors.surfaceSoft,
-                                modifier = Modifier.size(24.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "清空链接",
-                                        tint = colors.muted,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
+                            IconButton(onClick = { onUpdateFields("", null, null, null, null, null) }) {
+                                Icon(Icons.Rounded.Close, "清空链接", tint = colors.muted)
                             }
                         }
                     } else {
@@ -742,7 +656,6 @@ private fun AnalyzeSectionContent(
                     },
                 )
 
-                // Green pill when valid share link extracted
                 AnimatedVisibility(visible = !uiState.extractedUrlPreview.isNullOrBlank()) {
                     val previewUrl = uiState.extractedUrlPreview.orEmpty()
                     Surface(
@@ -751,7 +664,6 @@ private fun AnalyzeSectionContent(
                             .padding(top = 10.dp),
                         shape = RoundedCornerShape(12.dp),
                         color = colors.successSoft,
-                        border = BorderStroke(1.dp, colors.successLine),
                     ) {
                         Row(
                             modifier = Modifier
@@ -780,29 +692,8 @@ private fun AnalyzeSectionContent(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Surface(
-                                onClick = { onOpenUrl(previewUrl) },
-                                shape = CircleShape,
-                                color = colors.surface,
-                                border = BorderStroke(1.dp, colors.successLine),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = "打开链接",
-                                        tint = colors.success,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = "打开",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.success,
-                                    )
-                                }
+                            IconButton(onClick = { onOpenUrl(previewUrl) }) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, "打开链接", tint = colors.success)
                             }
                         }
                     }
@@ -818,15 +709,6 @@ private fun AnalyzeSectionContent(
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
-                HorizontalDivider(color = colors.lineSoft)
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Text(
-                    text = "本地参考视频（可选）",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.ink,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
 
                 val uploaded = uiState.uploadedVideo
                 if (uploaded == null) {
@@ -839,8 +721,7 @@ private fun AnalyzeSectionContent(
                         },
                         enabled = videoEnabled,
                         shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceSubtle,
-                        border = BorderStroke(1.dp, colors.line),
+                        color = colors.surface,
                     ) {
                         Row(
                             modifier = Modifier
@@ -849,20 +730,7 @@ private fun AnalyzeSectionContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.brandSoft,
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.VideoFile,
-                                        contentDescription = null,
-                                        tint = colors.brandInk,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
+                            Icon(Icons.Outlined.VideoFile, null, tint = if (videoEnabled) colors.ink else colors.faint)
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -901,17 +769,16 @@ private fun AnalyzeSectionContent(
                         }
                     },
                     label = "字幕稿 / 对白（可选）",
-                    placeholder = "没有视频或链接不可用时，可填写带时间码的字幕或完整对白",
+                    placeholder = "粘贴带时间码的字幕或完整对白",
                     singleLine = false,
                 )
             }
         }
 
-        // Card 2: Creative context
         item {
-            DreaminaCard {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "2. 创作设定与互动资料",
+                    text = "创作设定",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
                 )
@@ -980,9 +847,8 @@ private fun AnalyzeSectionContent(
             }
         }
 
-        // Card 3: Consent & submit
         item {
-            DreaminaCard {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 val providerText = if (config?.analysisProvider == "deepseek") {
                     "DeepSeek"
                 } else {
@@ -1022,7 +888,6 @@ private fun AnalyzeSectionContent(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = colors.dangerSoft,
-                        border = BorderStroke(1.dp, colors.dangerLine),
                     ) {
                         Row(
                             modifier = Modifier
@@ -1079,7 +944,6 @@ private fun UploadedVideoCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (hasError) colors.dangerSoft else colors.surfaceSubtle,
-        border = BorderStroke(1.dp, if (hasError) colors.dangerLine else colors.line),
     ) {
         Column(
             modifier = Modifier
@@ -1126,21 +990,8 @@ private fun UploadedVideoCard(
                         else -> BadgeTone.Success
                     },
                 )
-                Surface(
-                    onClick = onRemove,
-                    shape = CircleShape,
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.line),
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "移除参考视频",
-                            tint = colors.muted,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
+                IconButton(onClick = onRemove) {
+                    Icon(Icons.Rounded.Close, "移除参考视频", tint = colors.muted)
                 }
             }
 
@@ -1209,8 +1060,8 @@ private fun ReportsListView(
     val colors = DreaminaTheme.colors
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+        modifier = Modifier.fillMaxSize().studioEntrance(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -1224,19 +1075,13 @@ private fun ReportsListView(
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
                 )
-                DreaminaSecondaryButton(
-                    text = "刷新",
-                    onClick = onRefresh,
-                    loading = isLoading,
-                    borderColor = colors.lineHover,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                )
+                IconButton(onClick = onRefresh, enabled = !isLoading) {
+                    if (isLoading) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.brand)
+                    } else {
+                        Icon(Icons.Outlined.Refresh, "刷新报告", tint = colors.ink)
+                    }
+                }
             }
         }
 
@@ -1275,8 +1120,8 @@ private fun ReportsListView(
                         )
                     },
                     title = "还没有拆解报告",
-                    subtitle = "提交一段参考视频、B 站 / 抖音链接或字幕稿，AI 会生成逐段剧本、看点洞察与 3 个新创意",
-                    actionLabel = "去提交拆解",
+                    subtitle = "从视频、链接或字幕稿开始",
+                    actionLabel = "提交拆解",
                     onAction = onGoToAnalyze,
                 )
             }
@@ -1313,7 +1158,7 @@ private fun ReportSummaryCard(
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.ink,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -1339,21 +1184,13 @@ private fun ReportSummaryCard(
                 overflow = TextOverflow.Ellipsis,
             )
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (record.characters.isNotBlank()) {
-                    DreaminaStatusBadge(
-                        text = record.characters,
-                        tone = BadgeTone.Neutral,
-                    )
+                    Text(record.characters, style = MaterialTheme.typography.bodySmall, color = colors.muted)
                 }
                 if (record.sourceUrl.isNotBlank()) {
                     Text(
                         text = record.sourceUrl,
-                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.faint,
                         maxLines = 1,
@@ -1374,6 +1211,7 @@ private fun ReportSummaryCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReportDetailView(
     record: InspirationReportRecord,
@@ -1390,8 +1228,8 @@ private fun ReportDetailView(
     val pending = InspirationBriefBuilder.isReportPending(record.status)
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+        modifier = Modifier.fillMaxSize().studioEntrance(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Navigation bar
@@ -1401,59 +1239,29 @@ private fun ReportDetailView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                DreaminaSecondaryButton(
-                    text = "返回报告列表",
-                    onClick = onBackToList,
-                    borderColor = colors.lineHover,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onBackToList, modifier = Modifier.weight(1f, fill = false)) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, tint = colors.ink)
+                    Spacer(Modifier.width(6.dp))
+                    Text("报告列表", color = colors.ink)
+                }
+                Row {
                     if (record.sourceUrl.isNotBlank()) {
-                        DreaminaSecondaryButton(
-                            text = "打开原视频",
-                            onClick = { onOpenExternalUrl(record.sourceUrl) },
-                            borderColor = colors.lineHover,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            },
-                        )
-                    }
-                    Surface(
-                        onClick = onRefresh,
-                        shape = CircleShape,
-                        color = colors.surface,
-                        border = BorderStroke(1.dp, colors.line),
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = "刷新报告",
-                                tint = colors.ink,
-                                modifier = Modifier.size(18.dp),
-                            )
+                        IconButton(onClick = { onOpenExternalUrl(record.sourceUrl) }) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, "打开原视频", tint = colors.ink)
                         }
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Outlined.Refresh, "刷新报告", tint = colors.ink)
                     }
                 }
             }
         }
 
-        // Report Header Card
         item {
-            DreaminaCard {
-                Row(
+            Column(modifier = Modifier.fillMaxWidth()) {
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ReportStatusBadge(status = record.status)
@@ -1472,20 +1280,11 @@ private fun ReportDetailView(
                 )
                 if (record.characters.isNotBlank() || record.creativeDirection.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (record.characters.isNotBlank()) {
-                            DreaminaStatusBadge(
-                                text = "角色 · ${record.characters}",
-                                tone = BadgeTone.Brand,
-                            )
-                        }
-                        if (record.creativeDirection.isNotBlank()) {
-                            DreaminaStatusBadge(
-                                text = record.creativeDirection,
-                                tone = BadgeTone.Warm,
-                            )
-                        }
-                    }
+                    Text(
+                        text = listOf(record.characters, record.creativeDirection).filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                    )
                 }
             }
         }
@@ -1505,7 +1304,7 @@ private fun ReportDetailView(
                     PendingStageProgressBar(stage = record.stage, status = record.status)
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "每 4 秒自动刷新进度。你可以先返回「找参考」继续浏览，稍后再来看完整报告。",
+                        text = "进度每 4 秒刷新，可稍后回来查看。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.muted,
                     )
@@ -1641,7 +1440,7 @@ private fun ReportDetailView(
 @Composable
 private fun SummaryCard(content: InspirationReportContent) {
     val colors = DreaminaTheme.colors
-    DreaminaCard {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = "剧情摘要",
             style = MaterialTheme.typography.titleMedium,
@@ -1669,7 +1468,6 @@ private fun SummaryCard(content: InspirationReportContent) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = colors.warmSoft,
-                        border = BorderStroke(1.dp, colors.warmLine),
                     ) {
                         Row(
                             modifier = Modifier
@@ -1705,12 +1503,9 @@ private fun SectionHeadingRow(
     subtitle: String,
 ) {
     val colors = DreaminaTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp, start = 2.dp, end = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             text = title,
@@ -1763,13 +1558,11 @@ private fun TimelineSegmentCard(
             }
         }
 
-        DreaminaCard(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(14.dp),
-        ) {
-            DreaminaStatusBadge(
+        Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Text(
                 text = InspirationBriefBuilder.formatInterval(segment.start, segment.end),
-                tone = BadgeTone.Brand,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.brandInk,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
@@ -1869,55 +1662,13 @@ private fun InsightCard(insight: InspirationInsight) {
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = colors.brandSoft.copy(alpha = 0.55f),
-            border = BorderStroke(1.dp, colors.brandLine),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = "吸引力假设",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.brandInk,
-                )
-                Text(
-                    text = insight.hypothesis,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.ink,
-                )
-            }
-        }
+        Text("吸引力假设", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+        Text(insight.hypothesis, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
 
         if (insight.audienceEvidence.isNotBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.warmSoft,
-                border = BorderStroke(1.dp, colors.warmLine),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "互动佐证",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.warmInk,
-                    )
-                    Text(
-                        text = insight.audienceEvidence,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.warmInk,
-                    )
-                }
-            }
+            Text("互动佐证", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+            Text(insight.audienceEvidence, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
         }
     }
 }
@@ -1937,18 +1688,7 @@ private fun IdeaCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = colors.brandSoft,
-                border = BorderStroke(1.dp, colors.brandLine),
-            ) {
-                Text(
-                    text = "点子 $badgeNum",
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.brandInk,
-                )
-            }
+            Text(badgeNum, style = MaterialTheme.typography.titleMedium, color = colors.brandInk)
             Text(
                 text = idea.title,
                 style = MaterialTheme.typography.titleMedium,
@@ -1971,32 +1711,7 @@ private fun IdeaCard(
             IdeaBeatRow(label = "前 3 秒", text = idea.opening)
             IdeaBeatRow(label = "中段互动", text = idea.interaction)
             IdeaBeatRow(label = "结尾收束", text = idea.ending)
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.warmSoft,
-                border = BorderStroke(1.dp, colors.warmLine),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Text(
-                        text = "叙事借法",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.warmInk,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                    Text(
-                        text = idea.borrow,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.warmInk,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
+            IdeaBeatRow(label = "叙事借法", text = idea.borrow)
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -2079,19 +1794,10 @@ private fun PendingStageProgressBar(
         "writing" -> 0.90f
         else -> if (status == "running") 0.30f else 0.14f
     }
-    val infinite = rememberInfiniteTransition(label = "stagePulse")
-    val pulse by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 0.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "stagePulseValue",
-    )
+    // The shared bar interpolates stage changes and draws its own moving highlight.
     DreaminaLiveProgressBar(
-        progress = (baseProgress + pulse).coerceIn(0.08f, 0.96f),
-        active = true,
+        progress = baseProgress,
+        active = DreaminaTheme.appearance.enableMotionEffects,
     )
 }
 

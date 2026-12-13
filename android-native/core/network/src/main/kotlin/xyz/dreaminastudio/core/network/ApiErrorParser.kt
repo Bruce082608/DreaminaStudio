@@ -49,6 +49,7 @@ object ApiErrorParser {
         return when (throwable) {
             is ApiException -> throwable.error
             is HttpException -> parseHttpException(throwable)
+            is kotlinx.serialization.SerializationException -> ParsedApiError(0, "无法读取服务器数据，请刷新重试")
             is UnknownHostException -> ParsedApiError(0, "无法解析服务器域名，请检查网络或服务器配置")
             is SocketTimeoutException -> ParsedApiError(0, "连接服务器超时，请稍后重试")
             is ConnectException -> ParsedApiError(0, "无法连接到服务器，请确认后端地址是否可达")

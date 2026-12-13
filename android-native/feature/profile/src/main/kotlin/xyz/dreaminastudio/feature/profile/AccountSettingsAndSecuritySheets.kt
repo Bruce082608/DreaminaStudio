@@ -1,7 +1,6 @@
 package xyz.dreaminastudio.feature.profile
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +25,6 @@ import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -39,8 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -167,8 +163,8 @@ fun CreationDefaultsSheet(
 
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
-        title = "创作与导演预设",
-        subtitle = "同步至云端，新建创作任务与 AI 导演会自动套用此默认规格",
+        title = "创作预设与通知",
+        subtitle = "预设同步至云端，适用于新任务和 AI 导演。",
     ) {
         Column(
             modifier = Modifier
@@ -182,7 +178,7 @@ fun CreationDefaultsSheet(
             // Default task type
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "默认任务类型",
+                    text = "任务类型",
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.ink,
                 )
@@ -204,7 +200,7 @@ fun CreationDefaultsSheet(
             if (validRatios.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "默认画幅比例",
+                        text = "画幅比例",
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.ink,
                     )
@@ -230,7 +226,7 @@ fun CreationDefaultsSheet(
             if (validResolutions.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "默认清晰度",
+                        text = "清晰度",
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.ink,
                     )
@@ -257,14 +253,14 @@ fun CreationDefaultsSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "默认视频时长",
+                                text = "视频时长",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.ink,
                             )
                             Text(
-                                text = "当前模型支持 ${durationRange.first}–${durationRange.last} 秒",
+                                text = "${durationRange.first}–${durationRange.last} 秒",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.muted,
                             )
@@ -279,7 +275,7 @@ fun CreationDefaultsSheet(
                                     if (duration > durationRange.first) duration -= 1
                                 },
                                 enabled = duration > durationRange.first,
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(44.dp),
                                 shape = CircleShape,
                                 color = colors.surfaceSubtle,
                                 border = BorderStroke(1.dp, colors.line),
@@ -303,7 +299,7 @@ fun CreationDefaultsSheet(
                                     if (duration < durationRange.last) duration += 1
                                 },
                                 enabled = duration < durationRange.last,
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(44.dp),
                                 shape = CircleShape,
                                 color = colors.surfaceSubtle,
                                 border = BorderStroke(1.dp, colors.line),
@@ -325,27 +321,24 @@ fun CreationDefaultsSheet(
             HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
 
             // Notification Preferences
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column {
                 Text(
-                    text = "消息提醒偏好",
+                    text = "通知",
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.ink,
                 )
-                SettingSwitchRow(
-                    title = "任务完成通知",
-                    subtitle = "视频或图片生成完成后推送消息",
+                ProfileSwitchRow(
+                    title = "任务完成",
                     checked = taskCompleted,
                     onCheckedChange = { taskCompleted = it },
                 )
-                SettingSwitchRow(
-                    title = "任务失败提醒",
-                    subtitle = "生成异常或超时时及时提醒",
+                ProfileSwitchRow(
+                    title = "任务失败或超时",
                     checked = taskFailed,
                     onCheckedChange = { taskFailed = it },
                 )
-                SettingSwitchRow(
-                    title = "低积分余额预警",
-                    subtitle = "当可用积分低于阈值时触发提醒",
+                ProfileSwitchRow(
+                    title = "积分余额不足",
                     checked = lowBalance,
                     onCheckedChange = { lowBalance = it },
                 )
@@ -356,7 +349,7 @@ fun CreationDefaultsSheet(
                         onValueChange = { raw ->
                             thresholdText = raw.filter { it.isDigit() }.take(6)
                         },
-                        label = "低余额预警阈值（积分）",
+                        label = "余额低于此积分时提醒",
                         placeholder = "100",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
@@ -366,7 +359,7 @@ fun CreationDefaultsSheet(
             Spacer(modifier = Modifier.height(4.dp))
 
             DreaminaPrimaryButton(
-                text = if (isSaving) "保存中…" else "保存预设",
+                text = if (isSaving) "保存中…" else "保存设置",
                 onClick = {
                     val threshold = thresholdText.toIntOrNull()?.coerceAtLeast(0) ?: initial.lowBalanceThreshold
                     val clampedDuration = if (durationRange != null) {
@@ -404,46 +397,6 @@ fun CreationDefaultsSheet(
     }
 }
 
-@Composable
-private fun SettingSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = colors.ink,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.muted,
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onBrand,
-                checkedTrackColor = colors.brand,
-                uncheckedThumbColor = colors.muted,
-                uncheckedTrackColor = colors.surfaceSoft,
-            ),
-        )
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountPasswordSheet(
@@ -464,8 +417,7 @@ fun AccountPasswordSheet(
 
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
-        title = "账号昵称与密码",
-        subtitle = "修改您的显示昵称或更新登录密码",
+        title = "昵称与密码",
     ) {
         Column(
             modifier = Modifier
@@ -642,8 +594,8 @@ fun TwoFactorAuthSheet(
 
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
-        title = "两步验证 (2FA)",
-        subtitle = "通过 TOTP 动态验证码（如 Google Authenticator / 1Password）保护账号安全",
+        title = "两步验证",
+        subtitle = "使用身份验证器生成的动态验证码（TOTP）。",
     ) {
         Column(
             modifier = Modifier
@@ -947,7 +899,6 @@ fun LoginDevicesSheet(
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
         title = "登录设备与会话",
-        subtitle = "查看近期账号登录历史，或一键使其他设备上的登录态失效",
     ) {
         Column(
             modifier = Modifier
@@ -958,44 +909,15 @@ fun LoginDevicesSheet(
         ) {
             SheetInlineFeedback(bannerMessage = bannerMessage, errorMessage = errorMessage)
 
-            DreaminaCard(
+            DreaminaSecondaryButton(
+                text = if (isRevoking) "正在下线其他设备…" else "下线所有其他设备",
+                onClick = onRevokeOtherSessions,
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = colors.dangerSoft,
+                loading = isRevoking,
+                enabled = !isRevoking,
+                contentColor = colors.dangerInk,
                 borderColor = colors.dangerLine,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Security,
-                        contentDescription = null,
-                        tint = colors.dangerInk,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "会话安全控制",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.dangerInk,
-                        )
-                        Text(
-                            text = "若发现陌生 IP 或设备登录，可立即注销除当前手机外的所有会话。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                DreaminaSecondaryButton(
-                    text = if (isRevoking) "正在下线其他设备…" else "下线所有其他设备",
-                    onClick = onRevokeOtherSessions,
-                    modifier = Modifier.fillMaxWidth(),
-                    loading = isRevoking,
-                    enabled = !isRevoking,
-                    contentColor = colors.dangerInk,
-                    borderColor = colors.dangerLine,
-                )
-            }
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1017,28 +939,15 @@ fun LoginDevicesSheet(
             }
 
             if (!isLoading && loginEvents.isEmpty()) {
-                DreaminaCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    containerColor = colors.surfaceSubtle,
-                    borderColor = colors.lineSoft,
-                ) {
-                    DreaminaEmptyState(
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Devices,
-                                contentDescription = null,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        },
-                        title = "暂无登录记录",
-                        subtitle = "后续账号登录 IP 与终端信息将展示在这里",
-                    )
-                }
+                DreaminaEmptyState(
+                    icon = { Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp)) },
+                    title = "暂无登录记录",
+                    subtitle = "此处显示最近登录的设备和 IP 地址。",
+                )
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    loginEvents.forEach { event ->
-                        LoginEventRowCard(event = event)
-                    }
+                loginEvents.forEachIndexed { index, event ->
+                    if (index > 0) HorizontalDivider(color = colors.lineSoft)
+                    LoginEventRow(event)
                 }
             }
         }
@@ -1046,81 +955,38 @@ fun LoginDevicesSheet(
 }
 
 @Composable
-private fun LoginEventRowCard(event: LoginEvent) {
+private fun LoginEventRow(event: LoginEvent) {
     val colors = DreaminaTheme.colors
     val deviceSummary = ProfileFormatters.formatUserAgent(event.userAgent)
     val isMobile = deviceSummary.contains("Android") || deviceSummary.contains("iPhone")
 
-    DreaminaCard(
-        modifier = Modifier.fillMaxWidth(),
-        containerColor = colors.surface,
-        borderColor = colors.lineSoft,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .background(colors.brandSoft, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (isMobile) Icons.Outlined.PhoneAndroid else Icons.Outlined.Devices,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = colors.brandInk,
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(
+            imageVector = if (isMobile) Icons.Outlined.PhoneAndroid else Icons.Outlined.Devices,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = colors.muted,
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(deviceSummary, style = MaterialTheme.typography.titleSmall, color = colors.ink)
+            Text(
+                text = "${ProfileFormatters.loginMethodLabel(event.method)} · ${ProfileFormatters.formatDateTime(event.createdAt)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+            )
+            Text(
+                text = if (event.ip.isNotBlank()) "IP: ${event.ip}" else "IP 未知",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+            )
+            if (event.userAgent.isNotBlank()) {
+                Text(
+                    text = event.userAgent,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.faint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = deviceSummary,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    DreaminaStatusBadge(
-                        text = ProfileFormatters.loginMethodLabel(event.method),
-                        tone = BadgeTone.Neutral,
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = if (event.ip.isNotBlank()) "IP: ${event.ip}" else "IP 未知",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                    )
-                    Text(
-                        text = ProfileFormatters.formatDateTime(event.createdAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.faint,
-                    )
-                }
-                if (event.userAgent.isNotBlank()) {
-                    Text(
-                        text = event.userAgent,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.faint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }

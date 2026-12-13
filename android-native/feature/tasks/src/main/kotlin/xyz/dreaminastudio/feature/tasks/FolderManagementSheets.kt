@@ -2,14 +2,11 @@ package xyz.dreaminastudio.feature.tasks
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,9 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -65,12 +59,9 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
-import xyz.dreaminastudio.core.designsystem.DreaminaGlassCard
 import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.tactilePress
@@ -101,66 +92,33 @@ fun HistoryGroupCard(
 
     val isDirector = group.kind == "director"
     val itemCount = maxOf(group.shotCount, group.counts.all, group.runs.size, group.covers.size)
-    val cardShape = RoundedCornerShape(20.dp)
-
-    DreaminaGlassCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = if (colors.isDark) 8.dp else 4.dp,
-                shape = cardShape,
-                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.30f else 0.06f),
-                spotColor = colors.brand.copy(alpha = 0.12f),
-                clip = false,
-            ),
-        shape = cardShape,
+    val kind = when {
+        isDirector -> "AI 导演"
+        group.system -> "系统分组"
+        else -> "文件夹"
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
         onClick = onOpen,
-        contentPadding = PaddingValues(13.dp),
-        containerColor = colors.glassSurfaceStrong,
+        color = colors.surface,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // 2x2 collage thumbnail cover
             GroupCollageCover(
                 urls = coverUrls,
                 isDirector = isDirector,
-                itemCount = itemCount,
-                modifier = Modifier.size(88.dp),
+                modifier = Modifier.size(72.dp),
             )
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    DreaminaStatusBadge(
-                        text = when {
-                            isDirector -> "AI 导演"
-                            group.system -> "系统分组"
-                            else -> "文件夹"
-                        },
-                        tone = when {
-                            isDirector -> BadgeTone.Warm
-                            group.system -> BadgeTone.Neutral
-                            else -> BadgeTone.Brand
-                        },
-                    )
-                    if (group.time > 0.0) {
-                        Text(
-                            text = TasksFormatters.formatRelativeTime(group.time),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.faint,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
                 Text(
                     text = group.title.ifBlank { if (isDirector) "AI 导演作品集" else "未命名文件夹" },
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -169,20 +127,18 @@ fun HistoryGroupCard(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    DreaminaStatusBadge(
-                        text = "$itemCount 件作品",
-                        tone = BadgeTone.Neutral,
-                    )
-                    if (group.counts.failed > 0) {
-                        DreaminaStatusBadge(
-                            text = "${group.counts.failed} 失败",
-                            tone = BadgeTone.Danger,
-                        )
-                    }
+                Text(
+                    text = buildString {
+                        append("$itemCount 件 · $kind")
+                        if (group.time > 0.0) append(" · ${TasksFormatters.formatRelativeTime(group.time)}")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (group.counts.failed > 0) {
+                    Text("${group.counts.failed} 件失败", style = MaterialTheme.typography.labelSmall, color = colors.dangerInk)
                 }
 
                 val convId = group.conversationId
@@ -243,21 +199,16 @@ fun HistoryGroupCard(
 private fun GroupCollageCover(
     urls: List<String>,
     isDirector: Boolean,
-    itemCount: Int,
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
     val context = LocalContext.current
-    val coverShape = RoundedCornerShape(14.dp)
+    val coverShape = RoundedCornerShape(8.dp)
 
     Surface(
         modifier = modifier,
         shape = coverShape,
         color = colors.surfaceSubtle,
-        border = BorderStroke(
-            width = 0.8.dp,
-            brush = Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-        ),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (urls.isEmpty()) {
@@ -334,24 +285,6 @@ private fun GroupCollageCover(
                     }
                 }
             }
-
-            if (itemCount > 0) {
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp),
-                    shape = CircleShape,
-                    color = Color(0xA6141418),
-                    border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.24f)),
-                ) {
-                    Text(
-                        text = "$itemCount",
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
-                    )
-                }
-            }
         }
     }
 }
@@ -394,34 +327,14 @@ fun OpenedGroupHeaderBar(
     onOpenDirectorConversation: ((String) -> Unit)? = null,
 ) {
     val colors = DreaminaTheme.colors
-    DreaminaGlassCard(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        containerColor = colors.glassSurfaceStrong,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-    ) {
+    Box(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Surface(
-                onClick = onBack,
-                modifier = Modifier
-                    .size(36.dp)
-                    .tactilePress(),
-                shape = CircleShape,
-                color = colors.surfaceSubtle,
-                border = BorderStroke(1.dp, colors.line),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回分组列表",
-                        modifier = Modifier.size(18.dp),
-                        tint = colors.ink,
-                    )
-                }
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回分组列表", tint = colors.ink)
             }
 
             Column(modifier = Modifier.weight(1f)) {
@@ -429,20 +342,20 @@ fun OpenedGroupHeaderBar(
                     text = title.ifBlank { "分组详情" },
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${if (kind == "director") "AI 导演" else "文件夹"} · $totalCount 个作品",
+                    text = "${if (kind == "director") "AI 导演" else "文件夹"} · $totalCount 件作品",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.muted,
                 )
             }
 
             if (kind == "director" && !conversationId.isNullOrBlank() && onOpenDirectorConversation != null) {
-                OpenDirectorConversationChip(
-                    onClick = { onOpenDirectorConversation(conversationId) },
-                )
+                IconButton(onClick = { onOpenDirectorConversation(conversationId) }) {
+                    Icon(Icons.Outlined.Forum, contentDescription = "打开原对话", tint = colors.brandInk)
+                }
             }
 
             if (!isSystem) {
@@ -476,26 +389,26 @@ private fun OpenDirectorConversationChip(
     Surface(
         onClick = onClick,
         modifier = modifier.tactilePress(),
-        shape = CircleShape,
+        shape = RoundedCornerShape(8.dp),
         color = colors.brandSoft,
-        border = BorderStroke(1.dp, colors.brandLine),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Forum,
                 contentDescription = null,
-                modifier = Modifier.size(13.dp),
+                modifier = Modifier.size(16.dp),
                 tint = colors.brandInk,
             )
             Text(
                 text = "打开原对话",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.brandInk,
-                maxLines = 1,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

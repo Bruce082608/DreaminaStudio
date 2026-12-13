@@ -7,6 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ApiErrorParserTest {
+    @Test
+    fun `does not expose raw serialization failures to the interface`() {
+        val error = kotlinx.serialization.SerializationException("Unexpected JSON token at offset 0")
+        assertEquals("无法读取服务器数据，请刷新重试", ApiErrorParser.parseThrowable(error).message)
+    }
 
     @Test
     fun `parses string detail and translates known english login error`() {

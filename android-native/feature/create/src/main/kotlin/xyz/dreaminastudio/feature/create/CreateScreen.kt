@@ -13,18 +13,17 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -37,7 +36,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AspectRatio
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
@@ -52,25 +50,22 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Toll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -78,17 +73,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import xyz.dreaminastudio.core.designsystem.DreaminaAmbientBackdrop
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import xyz.dreaminastudio.core.designsystem.studioEntrance
+import xyz.dreaminastudio.core.designsystem.studioPulse
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
-import xyz.dreaminastudio.core.designsystem.DreaminaGlassCard
 import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaProgressiveBottomVeil
-import xyz.dreaminastudio.core.designsystem.DreaminaProgressiveTopBar
 import xyz.dreaminastudio.core.designsystem.DreaminaProviderIcon
 import xyz.dreaminastudio.core.designsystem.DreaminaRatioIcon
 import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
-import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaShotTemplates
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
@@ -97,7 +92,6 @@ import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AgentTaskType
 import xyz.dreaminastudio.core.model.CreationEngine
 import xyz.dreaminastudio.core.model.MediaKind
-import kotlin.math.roundToInt
 
 private enum class ActiveParamSheet {
     MODEL,
@@ -247,272 +241,226 @@ fun CreateScreen(
 
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val appearance = DreaminaTheme.appearance
     val floatingDockPadding = LocalFloatingDockPadding.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
-    val dockBottomClearance = if (imeVisible) 8.dp else floatingDockPadding + 10.dp
-
-    var topBarHeightPx by remember { mutableIntStateOf(0) }
-    var bottomDockHeightPx by remember { mutableIntStateOf(0) }
-    val topBarHeightDp = if (topBarHeightPx > 0) {
-        with(density) { topBarHeightPx.toDp() }
-    } else {
-        72.dp
-    }
-    val bottomDockHeightDp = if (bottomDockHeightPx > 0) {
-        with(density) { bottomDockHeightPx.toDp() }
-    } else {
-        146.dp + dockBottomClearance
-    }
-
     Box(
         modifier = modifier
             .fillMaxSize()
             .imePadding(),
     ) {
-        DreaminaAmbientBackdrop(
-            appearance = appearance,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // Scrollable Studio Workspace (scrolls seamlessly behind progressive top bar & floating dock)
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxSize().padding(bottom = floatingDockPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(modifier = Modifier.height(topBarHeightDp))
-
-            DreaminaSegmentedControl(
-                options = listOf(MediaKind.VIDEO, MediaKind.IMAGE),
-                selected = uiState.mediaKind,
-                label = { kind ->
-                    if (kind == MediaKind.VIDEO) "视频创作" else "图像创作"
-                },
-                onSelect = viewModel::selectMediaKind,
-                icon = { kind ->
-                    Icon(
-                        imageVector = if (kind == MediaKind.VIDEO) {
-                            Icons.Outlined.Videocam
-                        } else {
-                            Icons.Outlined.Image
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                },
-            )
-
-            val tasks = CreateDraftReducer.tasksForMediaKind(uiState.mediaKind)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                tasks.forEach { task ->
-                    DreaminaSelectablePill(
-                        selected = task.raw == taskType,
-                        label = task.label,
-                        onClick = { viewModel.selectTaskType(task.raw) },
-                    )
-                }
-            }
-
-            if (showReferenceSection) {
-                ReferenceMediaSection(
-                    taskType = taskType,
-                    limits = limits,
-                    imageRefs = uiState.imageRefs,
-                    videoRefs = uiState.videoRefs,
-                    audioRefs = uiState.audioRefs,
-                    firstFrameRef = uiState.firstFrameRef,
-                    lastFrameRef = uiState.lastFrameRef,
-                    transitionPrompts = uiState.draft.transitionPrompts,
-                    transitionDurations = uiState.draft.transitionDurations,
-                    onPickSingleImage = {
-                        singleImageLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
+                StudioHeaderRow(
+                    creditBalance = uiState.creditBalance,
+                    selectedFolderLabel = uiState.selectedFolderLabel,
+                    onOpenFolders = {
+                        viewModel.refreshFolders()
+                        activeSheet = ActiveParamSheet.FOLDER
                     },
-                    onPickMultipleImages = { remaining ->
-                        if (remaining <= 1) {
-                            singleImageLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        } else {
-                            multiImageLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        }
-                    },
-                    onPickFirstFrame = {
-                        pendingFrameIsFirst = true
-                        singleImageLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    onPickLastFrame = {
-                        pendingFrameIsFirst = false
-                        singleImageLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    onSwapFrames = viewModel::swapFrames,
-                    onPickVideos = { remaining ->
-                        if (remaining <= 1) {
-                            singleVideoLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
-                            )
-                        } else {
-                            multiVideoLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
-                            )
-                        }
-                    },
-                    onPickAudios = {
-                        audioLauncher.launch(arrayOf("audio/*"))
-                    },
-                    onRemoveReference = viewModel::removeReference,
-                    onRetryUpload = viewModel::retryUpload,
-                    onMoveMultiframe = viewModel::moveMultiframeImage,
-                    onUpdateTransitionPrompt = viewModel::updateTransitionPrompt,
-                    onUpdateTransitionDuration = viewModel::updateTransitionDuration,
-                    onInsertMention = viewModel::insertMention,
+                    onOpenAssets = onOpenAssets,
                 )
-            }
 
-            if (showPromptCard) {
-                MentionPromptCard(
-                    prompt = uiState.draft.prompt,
-                    taskType = taskType,
-                    onPromptChange = viewModel::updatePrompt,
-                    mentionChips = mentionChips,
-                )
-            }
-
-            AnimatedVisibility(
-                visible = showPromptCard && uiState.draft.prompt.isBlank(),
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                ShotTemplateStrip(
-                    templates = DreaminaShotTemplates,
-                    onSelectTemplate = { item ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.updatePrompt(item.prompt)
+                DreaminaSegmentedControl(
+                    options = listOf(MediaKind.VIDEO, MediaKind.IMAGE),
+                    selected = uiState.mediaKind,
+                    label = { kind ->
+                        if (kind == MediaKind.VIDEO) "视频创作" else "图像创作"
                     },
-                )
-            }
-
-            if (!uiState.submitError.isNullOrBlank()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.dangerSoft,
-                    border = BorderStroke(1.dp, colors.dangerLine),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    onSelect = viewModel::selectMediaKind,
+                    icon = { kind ->
                         Icon(
-                            imageVector = Icons.Outlined.ErrorOutline,
+                            imageVector = if (kind == MediaKind.VIDEO) {
+                                Icons.Outlined.Videocam
+                            } else {
+                                Icons.Outlined.Image
+                            },
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = colors.dangerInk,
+                            modifier = Modifier.size(16.dp),
                         )
-                        Text(
-                            text = uiState.submitError.orEmpty(),
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.dangerInk,
+                    },
+                )
+
+                val tasks = CreateDraftReducer.tasksForMediaKind(uiState.mediaKind)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    tasks.forEach { task ->
+                        val active = task.raw == taskType
+                        val ms = if (DreaminaTheme.appearance.enableMotionEffects) 190 else 0
+                        val fill by animateColorAsState(
+                            if (active) colors.ink else colors.ink.copy(alpha = 0f), tween(ms), label = "taskFill",
+                        )
+                        val ink by animateColorAsState(
+                            if (active) colors.onInk else colors.muted, tween(ms), label = "taskLabel",
                         )
                         Surface(
-                            onClick = viewModel::dismissSubmitError,
-                            shape = CircleShape,
-                            color = colors.danger.copy(alpha = 0.12f),
+                            selected = active,
+                            modifier = Modifier.tactilePress(),
+                            onClick = { viewModel.selectTaskType(task.raw) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = fill,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "关闭提示",
-                                modifier = Modifier
-                                    .padding(4.dp)
-                                    .size(14.dp),
-                                tint = colors.dangerInk,
+                            Text(
+                                task.label,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 10.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = ink,
                             )
                         }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(bottomDockHeightDp + 12.dp))
-        }
-
-        // Progressive Frosted Top Header
-        DreaminaProgressiveTopBar(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .onSizeChanged { topBarHeightPx = it.height },
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 16.dp),
-        ) {
-            StudioHeaderRow(
-                taskType = taskType,
-                creditBalance = uiState.creditBalance,
-                selectedFolderLabel = uiState.selectedFolderLabel,
-                onOpenFolders = {
-                    viewModel.refreshFolders()
-                    activeSheet = ActiveParamSheet.FOLDER
-                },
-                onOpenAssets = onOpenAssets,
-            )
-        }
-
-        // Floating Frosted Glass Parameter & CTA Island over Progressive Bottom Veil
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .onSizeChanged { bottomDockHeightPx = it.height },
-        ) {
-            DreaminaProgressiveBottomVeil(
-                modifier = Modifier.matchParentSize(),
-            )
-
-            val islandShape = RoundedCornerShape(24.dp)
-            DreaminaGlassCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = 14.dp,
-                        end = 14.dp,
-                        top = 18.dp,
-                        bottom = dockBottomClearance,
+                val revealMs = if (DreaminaTheme.appearance.enableMotionEffects) 260 else 0
+                AnimatedVisibility(
+                    visible = showReferenceSection,
+                    enter = expandVertically(tween(revealMs), expandFrom = Alignment.Top) + fadeIn(tween(revealMs)),
+                    exit = shrinkVertically(tween(revealMs), shrinkTowards = Alignment.Top) + fadeOut(tween(revealMs / 2)),
+                ) {
+                    ReferenceMediaSection(
+                        taskType = taskType,
+                        limits = limits,
+                        imageRefs = uiState.imageRefs,
+                        videoRefs = uiState.videoRefs,
+                        audioRefs = uiState.audioRefs,
+                        firstFrameRef = uiState.firstFrameRef,
+                        lastFrameRef = uiState.lastFrameRef,
+                        transitionPrompts = uiState.draft.transitionPrompts,
+                        transitionDurations = uiState.draft.transitionDurations,
+                        onPickSingleImage = {
+                            singleImageLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onPickMultipleImages = { remaining ->
+                            if (remaining <= 1) {
+                                singleImageLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            } else {
+                                multiImageLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            }
+                        },
+                        onPickFirstFrame = {
+                            pendingFrameIsFirst = true
+                            singleImageLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onPickLastFrame = {
+                            pendingFrameIsFirst = false
+                            singleImageLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onSwapFrames = viewModel::swapFrames,
+                        onPickVideos = { remaining ->
+                            if (remaining <= 1) {
+                                singleVideoLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                                )
+                            } else {
+                                multiVideoLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                                )
+                            }
+                        },
+                        onPickAudios = {
+                            audioLauncher.launch(arrayOf("audio/*"))
+                        },
+                        onRemoveReference = viewModel::removeReference,
+                        onRetryUpload = viewModel::retryUpload,
+                        onMoveMultiframe = viewModel::moveMultiframeImage,
+                        onUpdateTransitionPrompt = viewModel::updateTransitionPrompt,
+                        onUpdateTransitionDuration = viewModel::updateTransitionDuration,
+                        onInsertMention = viewModel::insertMention,
                     )
-                    .shadow(
-                        elevation = if (colors.isDark) 16.dp else 12.dp,
-                        shape = islandShape,
-                        ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.40f else 0.12f),
-                        spotColor = colors.brand.copy(alpha = if (colors.isDark) 0.22f else 0.16f),
-                        clip = false,
-                    ),
-                shape = islandShape,
-                containerColor = colors.glassSurfaceStrong,
-                contentPadding = PaddingValues(0.dp),
-            ) {
-                // Tactile Parameter Pills Row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                }
+
+                if (showPromptCard) {
+                    MentionPromptCard(
+                        prompt = uiState.draft.prompt,
+                        taskType = taskType,
+                        onPromptChange = viewModel::updatePrompt,
+                        mentionChips = mentionChips,
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showPromptCard && uiState.draft.prompt.isBlank(),
+                    enter = fadeIn(tween(revealMs)) + expandVertically(tween(revealMs)),
+                    exit = fadeOut(tween(revealMs / 2)) + shrinkVertically(tween(revealMs)),
+                ) {
+                    ShotTemplateStrip(
+                        templates = DreaminaShotTemplates,
+                        onSelectTemplate = { item ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.updatePrompt(item.prompt)
+                        },
+                    )
+                }
+
+                if (!uiState.submitError.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.dangerSoft,
+                        border = BorderStroke(1.dp, colors.dangerLine),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = colors.dangerInk,
+                            )
+                            Text(
+                                text = uiState.submitError.orEmpty(),
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.dangerInk,
+                            )
+                            Surface(
+                                onClick = viewModel::dismissSubmitError,
+                                shape = CircleShape,
+                                color = colors.danger.copy(alpha = 0.12f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭提示",
+                                    modifier = Modifier
+                                        .padding(4.dp)
+                                        .size(14.dp),
+                                    tint = colors.dangerInk,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Keep all output settings reachable on narrow screens without sideways scrolling.
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (allowedModels.isNotEmpty()) {
                         val providerKey = CreationEngine.modelProvider(contract, effectiveModel)
@@ -520,6 +468,7 @@ fun CreateScreen(
                             .firstOrNull { it.key == providerKey }?.label ?: "即梦"
                         val modelLabel = CreationEngine.modelMenuLabel(contract, taskType, effectiveModel)
                         ParamDockPill(
+                            modifier = Modifier.fillMaxWidth(),
                             leadingContent = {
                                 DreaminaProviderIcon(
                                     provider = resolveProviderIconKey(providerKey),
@@ -537,6 +486,7 @@ fun CreateScreen(
                         val isCustomSize = customSizeAllowed &&
                             uiState.draft.width != null && uiState.draft.height != null
                         ParamDockPill(
+                            modifier = Modifier.weight(1f),
                             leadingContent = {
                                 if (isCustomSize) {
                                     Icon(
@@ -564,6 +514,7 @@ fun CreateScreen(
 
                     if (allowedResolutions.isNotEmpty()) {
                         ParamDockPill(
+                            modifier = Modifier.weight(1f),
                             leadingIcon = Icons.Outlined.HighQuality,
                             label = uiState.draft.resolution.uppercase().ifEmpty { "分辨率" },
                             onClick = { activeSheet = ActiveParamSheet.RESOLUTION },
@@ -572,6 +523,7 @@ fun CreateScreen(
 
                     if (durationRange != null) {
                         ParamDockPill(
+                            modifier = Modifier.weight(1f),
                             leadingIcon = Icons.Outlined.Schedule,
                             label = "${uiState.draft.duration ?: 5}s",
                             onClick = { activeSheet = ActiveParamSheet.DURATION },
@@ -581,6 +533,7 @@ fun CreateScreen(
                     ) {
                         val totalSec = uiState.draft.transitionDurations.sum().roundToInt()
                         ParamDockPill(
+                            modifier = Modifier.weight(1f),
                             leadingIcon = Icons.Outlined.Schedule,
                             label = "总 ${totalSec}s",
                             onClick = {},
@@ -594,20 +547,24 @@ fun CreateScreen(
                         )
                     ) {
                         ParamDockPill(
+                            modifier = Modifier.weight(1f),
                             leadingIcon = Icons.Outlined.Collections,
                             label = "${uiState.draft.generateNum} 张",
                             onClick = { activeSheet = ActiveParamSheet.GENERATE_NUM },
                         )
                     }
                 }
+            }
 
-                HorizontalDivider(thickness = 0.6.dp, color = colors.lineSoft)
-
-                // Hero Generate Row
+            Column(
+                modifier = Modifier.fillMaxWidth().background(colors.dockBg.copy(alpha = 0.98f)),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                HorizontalDivider(color = colors.lineSoft)
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .widthIn(max = 720.dp).fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = if (imeVisible) 6.dp else 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -617,15 +574,12 @@ fun CreateScreen(
                             .padding(end = 12.dp),
                     ) {
                         if (uiState.validationError.isEmpty()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     text = if (uiState.estimatedCredits != null) {
                                         "预计 ${uiState.estimatedCredits} 积分"
                                     } else {
-                                        "配置就绪"
+                                        "暂无报价"
                                     },
                                     style = MaterialTheme.typography.titleSmall.copy(
                                         fontWeight = FontWeight.SemiBold,
@@ -659,7 +613,7 @@ fun CreateScreen(
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.Medium,
                                 ),
-                                color = if (uiState.isUploadingAny) colors.brandInk else colors.warmInk,
+                                color = if (uiState.isUploadingAny) colors.brandInk else colors.muted,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -674,6 +628,7 @@ fun CreateScreen(
                         },
                         onClick = viewModel::submit,
                         enabled = uiState.canSubmit,
+                        modifier = Modifier.studioPulse(uiState.canSubmit),
                         loading = uiState.isSubmitting,
                         leadingIcon = {
                             Icon(
@@ -816,135 +771,55 @@ fun CreateScreen(
 
 @Composable
 private fun StudioHeaderRow(
-    taskType: String,
     creditBalance: Int,
     selectedFolderLabel: String,
     onOpenFolders: () -> Unit,
     onOpenAssets: (() -> Unit)? = null,
 ) {
     val colors = DreaminaTheme.colors
-    val frostedPillBorder = BorderStroke(
-        width = 0.8.dp,
-        brush = Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-    )
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "创作",
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-            )
-            Text(
-                text = CreateDraftReducer.taskShortDescription(taskType),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Text("创作", style = MaterialTheme.typography.headlineMedium, color = colors.ink)
+        Surface(
+            onClick = onOpenFolders,
+            modifier = Modifier.weight(1f),
+            color = Color.Transparent,
+            shape = RoundedCornerShape(10.dp),
         ) {
-            if (onOpenAssets != null) {
-                Surface(
-                    onClick = onOpenAssets,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .tactilePress(),
-                    shape = CircleShape,
-                    color = colors.glassSurfaceStrong,
-                    border = frostedPillBorder,
+            androidx.compose.foundation.layout.BoxWithConstraints {
+                val compact = maxWidth < 108.dp
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.Collections,
-                            contentDescription = "资产库",
-                            modifier = Modifier.size(16.dp),
-                            tint = colors.ink,
+                    Icon(
+                        Icons.Outlined.Folder,
+                        if (compact) "选择文件夹，当前为$selectedFolderLabel" else "选择文件夹",
+                        Modifier.size(if (compact) 22.dp else 18.dp),
+                        tint = colors.muted,
+                    )
+                    if (!compact) {
+                        Text(
+                            selectedFolderLabel, modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.bodySmall, color = colors.muted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
+                        Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = colors.muted)
                     }
                 }
             }
-            Surface(
-                onClick = onOpenFolders,
-                modifier = Modifier.tactilePress(),
-                shape = CircleShape,
-                color = colors.glassSurfaceStrong,
-                border = frostedPillBorder,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Folder,
-                        contentDescription = "选择文件夹",
-                        modifier = Modifier.size(14.dp),
-                        tint = colors.muted,
-                    )
-                    Text(
-                        text = selectedFolderLabel,
-                        modifier = Modifier.widthIn(max = 96.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = colors.muted,
-                    )
-                }
-            }
-
-            // Luminous Gold / Indigo Credit Balance Pill
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                colors.goldSoft.copy(alpha = 0.95f),
-                                colors.brandSoft.copy(alpha = 0.88f),
-                            ),
-                        ),
-                    )
-                    .border(
-                        width = 0.9.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(colors.warmLine, colors.brandLine),
-                        ),
-                        shape = CircleShape,
-                    ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Toll,
-                        contentDescription = "积分余额",
-                        modifier = Modifier.size(14.dp),
-                        tint = colors.goldWarm,
-                    )
-                    Text(
-                        text = "$creditBalance",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.warmInk,
-                    )
-                }
+        }
+        if (onOpenAssets != null) {
+            IconButton(onClick = onOpenAssets) {
+                Icon(Icons.Outlined.Collections, "资产库", tint = colors.ink)
             }
         }
+        Icon(Icons.Rounded.Toll, "积分余额", Modifier.size(18.dp), tint = colors.goldWarm)
+        Text("$creditBalance", style = MaterialTheme.typography.titleSmall, color = colors.ink)
     }
 }
 
@@ -966,26 +841,11 @@ private fun ShotTemplateStrip(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.AutoAwesome,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = colors.brandInk,
-                )
-                Text(
-                    text = "灵感拍摄模板",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.muted,
-                )
-            }
+            Text("灵感模板", style = MaterialTheme.typography.titleMedium, color = colors.ink)
             Text(
-                text = "轻点填入提示词",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.faint,
+                text = "${templates.size} 款",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.muted,
             )
         }
 
@@ -995,8 +855,9 @@ private fun ShotTemplateStrip(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            templates.forEach { item ->
+            templates.forEachIndexed { index, item ->
                 ShotTemplateCard(
+                    delayMillis = 40 + 50 * index,
                     item = item,
                     onClick = { onSelectTemplate(item) },
                 )
@@ -1007,26 +868,27 @@ private fun ShotTemplateStrip(
 
 @Composable
 private fun ShotTemplateCard(
+    delayMillis: Int,
     item: ShotTemplateItem,
     onClick: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val cardShape = RoundedCornerShape(18.dp)
+    val cardShape = RoundedCornerShape(14.dp)
 
     Surface(
         onClick = onClick,
         modifier = Modifier
-            .width(152.dp)
-            .height(108.dp)
+            .width(150.dp)
+            .height(138.dp)
+            .studioEntrance(delayMillis)
             .tactilePress(),
         shape = cardShape,
         color = colors.surfaceSubtle,
-        shadowElevation = if (colors.isDark) 4.dp else 2.dp,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Image(
                 painter = painterResource(id = item.imageRes),
-                contentDescription = item.title,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1037,56 +899,20 @@ private fun ShotTemplateCard(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.45f to Color.Transparent,
-                            1.0f to Color(0xA609090B),
+                            0.33f to Color.Transparent,
+                            1f to Color(0xE009090B),
                         ),
                     ),
             )
 
-            // Frosted bottom caption pill
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(7.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0x9E141418),
-                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.24f)),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = item.subtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = Color.White.copy(alpha = 0.78f),
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+                Text(item.title, style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Text(
+                    item.subtitle, style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.9f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
-
-            // Ultra-thin specular inner highlight
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .border(
-                        width = 0.6.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(colors.glassHighlight, Color.White.copy(alpha = 0.16f)),
-                        ),
-                        shape = cardShape,
-                    ),
-            )
         }
     }
 }
@@ -1107,15 +933,11 @@ private fun ParamDockPill(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.tactilePress(enabled = enabled),
-        shape = CircleShape,
-        color = if (highlighted) colors.brandSoft else colors.surfaceSubtle.copy(alpha = 0.85f),
-        border = BorderStroke(
-            width = 0.8.dp,
-            color = if (highlighted) colors.brandLine else colors.glassBorder,
-        ),
+        shape = RoundedCornerShape(12.dp),
+        color = if (highlighted) colors.glassSurfaceStrong else colors.surface,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            modifier = Modifier.heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -1130,21 +952,12 @@ private fun ParamDockPill(
                 )
             }
             if (!badgeText.isNullOrBlank()) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.brand.copy(alpha = 0.14f),
-                ) {
-                    Text(
-                        text = badgeText,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brandInk,
-                    )
-                }
+                Text(badgeText, style = MaterialTheme.typography.bodySmall, color = colors.muted)
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
+                modifier = (if (highlighted) Modifier.weight(1f) else Modifier).studioPulse(label),
+                style = MaterialTheme.typography.titleSmall.copy(
                     fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
                 ),
                 color = if (highlighted) colors.brandInk else colors.ink,

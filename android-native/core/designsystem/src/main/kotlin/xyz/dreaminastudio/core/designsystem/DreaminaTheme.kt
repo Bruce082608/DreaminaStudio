@@ -87,10 +87,10 @@ val LightDreaminaColors = DreaminaColors(
     surface = Color(0xCCFFFFFF),
     surfaceSoft = Color(0xBDF3F4F8),
     surfaceSubtle = Color(0xB3EEEEF4),
-    ink = Color(0xFF1A1A1C),
+    ink = Color(0xFF191B23),
     inkHover = Color(0xFF0E0E10),
-    muted = Color(0xFF5A5A60),
-    faint = Color(0xFF75757C),
+    muted = Color(0xFF575C69),
+    faint = Color(0xFF6C7180),
     onInk = Color(0xFFFFFFFF),
     header = Color(0xE0F8F8FB),
     line = Color(0xC7E2E3EC),
@@ -137,10 +137,10 @@ val DarkDreaminaColors = DreaminaColors(
     surface = Color(0xBD1D1D22),
     surfaceSoft = Color(0xB32B2B32),
     surfaceSubtle = Color(0xA624242A),
-    ink = Color(0xFFF3F1EA),
+    ink = Color(0xFFF5F5F7),
     inkHover = Color(0xFFE4E1D7),
-    muted = Color(0xFFBBB8AE),
-    faint = Color(0xFFA7A49B),
+    muted = Color(0xFFC1C3CE),
+    faint = Color(0xFFA7AAB8),
     onInk = Color(0xFF18181A),
     header = Color(0xDB17171B),
     line = Color(0x1FFFFFFF),
@@ -219,7 +219,8 @@ private fun harmonizeDreaminaColors(
             } else {
                 lerp(Color.White, accent, 0.30f)
             }
-            val contentOnBrand = if (accent.luminance() > 0.52f) Color(0xFF18181A) else Color.White
+            // Pick the higher-contrast foreground for each custom accent.
+            val contentOnBrand = if (accent.luminance() > 0.179f) Color.Black else Color.White
             HarmonizedPaletteTokens(
                 brand = accent,
                 brandInk = ink,
@@ -237,17 +238,17 @@ private fun harmonizeDreaminaColors(
     return if (isFrosted) {
         if (!isDark) {
             val glassAlpha = opacity.coerceIn(0.72f, 0.90f)
-            val strongAlpha = (opacity + 0.10f).coerceIn(0.82f, 0.95f)
-            val glassSurface = lerp(Color(0xFFFDFDFE), brand, 0.02f).copy(alpha = glassAlpha)
+            val strongAlpha = (opacity + 0.16f).coerceIn(0.90f, 0.98f)
+            val glassSurface = Color.White.copy(alpha = glassAlpha)
             val glassSurfaceStrong = Color.White.copy(alpha = strongAlpha)
             base.copy(
-                bg = lerp(Color(0xFFF6F6F9), brand, 0.025f),
+                bg = lerp(Color(0xFFF7F8FA), brand, 0.008f),
                 surface = glassSurface,
                 surfaceElevated = glassSurfaceStrong,
                 surfaceSoft = lerp(Color(0xFFF2F3F8), brand, 0.04f).copy(alpha = (glassAlpha - 0.06f).coerceIn(0.62f, 0.86f)),
                 surfaceSubtle = lerp(Color(0xFFECEEF4), brand, 0.035f).copy(alpha = (glassAlpha - 0.11f).coerceIn(0.56f, 0.82f)),
                 header = glassSurfaceStrong,
-                line = lerp(Color(0xFFE1E2EC), brand, 0.08f).copy(alpha = 0.78f),
+                line = Color(0xFFDDE0E8),
                 lineSoft = Color(0xFFE9EAF2).copy(alpha = 0.65f),
                 brand = brand,
                 brandInk = brandInk,
@@ -264,12 +265,12 @@ private fun harmonizeDreaminaColors(
                 dockIndicator = brandSoft.copy(alpha = 0.94f),
             )
         } else {
-            val darkAlpha = (opacity - 0.04f).coerceIn(0.68f, 0.86f)
-            val strongAlpha = (darkAlpha + 0.10f).coerceIn(0.78f, 0.92f)
-            val glassSurface = lerp(Color(0xFF1C1C22), brand, 0.03f).copy(alpha = darkAlpha)
-            val glassSurfaceStrong = lerp(Color(0xFF25252C), brand, 0.04f).copy(alpha = strongAlpha)
+            val darkAlpha = opacity.coerceIn(0.74f, 0.92f)
+            val strongAlpha = (darkAlpha + 0.16f).coerceIn(0.90f, 0.98f)
+            val glassSurface = Color(0xFF202125).copy(alpha = darkAlpha)
+            val glassSurfaceStrong = Color(0xFF292A30).copy(alpha = strongAlpha)
             base.copy(
-                bg = lerp(Color(0xFF101014), brand, 0.02f),
+                bg = Color(0xFF101114),
                 surface = glassSurface,
                 surfaceElevated = glassSurfaceStrong,
                 surfaceSoft = lerp(Color(0xFF2B2B33), brand, 0.05f).copy(alpha = (darkAlpha - 0.04f).coerceIn(0.60f, 0.82f)),
@@ -407,42 +408,36 @@ val DreaminaTypography = Typography(
         fontSize = 32.sp,
         lineHeight = 38.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.6).sp,
         fontFeatureSettings = "tnum",
     ),
     headlineLarge = TextStyle(
         fontSize = 28.sp,
         lineHeight = 34.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.5).sp,
         fontFeatureSettings = "tnum",
     ),
     headlineMedium = TextStyle(
         fontSize = 24.sp,
         lineHeight = 30.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.35).sp,
         fontFeatureSettings = "tnum",
     ),
     headlineSmall = TextStyle(
         fontSize = 20.sp,
         lineHeight = 26.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.25).sp,
         fontFeatureSettings = "tnum",
     ),
     titleLarge = TextStyle(
         fontSize = 18.sp,
         lineHeight = 24.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.15).sp,
         fontFeatureSettings = "tnum",
     ),
     titleMedium = TextStyle(
         fontSize = 16.sp,
         lineHeight = 22.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.1).sp,
         fontFeatureSettings = "tnum",
     ),
     titleSmall = TextStyle(
@@ -452,7 +447,7 @@ val DreaminaTypography = Typography(
         fontFeatureSettings = "tnum",
     ),
     bodyLarge = TextStyle(
-        fontSize = 15.sp,
+        fontSize = 16.sp,
         lineHeight = 22.sp,
         fontWeight = FontWeight.Normal,
     ),
@@ -470,21 +465,18 @@ val DreaminaTypography = Typography(
         fontSize = 14.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Medium,
-        letterSpacing = 0.1.sp,
         fontFeatureSettings = "tnum",
     ),
     labelMedium = TextStyle(
         fontSize = 12.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.Medium,
-        letterSpacing = 0.15.sp,
         fontFeatureSettings = "tnum",
     ),
     labelSmall = TextStyle(
         fontSize = 11.sp,
         lineHeight = 14.sp,
         fontWeight = FontWeight.Medium,
-        letterSpacing = 0.2.sp,
         fontFeatureSettings = "tnum",
     ),
 )

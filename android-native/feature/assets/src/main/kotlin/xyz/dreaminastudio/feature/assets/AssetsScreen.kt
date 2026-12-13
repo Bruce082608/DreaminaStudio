@@ -4,12 +4,19 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,16 +29,21 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
@@ -70,26 +82,29 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaEmptyState
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
 import xyz.dreaminastudio.core.designsystem.DreaminaGlassIconButton
 import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
-import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.tactilePress
@@ -110,6 +125,7 @@ fun AssetsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val serverConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.appearance.enableMotionEffects
 
     var renameTarget by remember { mutableStateOf<LibraryAsset?>(null) }
     var deleteTarget by remember { mutableStateOf<LibraryAsset?>(null) }
@@ -147,7 +163,6 @@ fun AssetsScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             AssetsTopBar(
-                totalCount = uiState.allAssets.size,
                 selectedCategory = uiState.selectedCategory,
                 categoryCounts = categoryCounts,
                 isUploading = uiState.isUploading,
@@ -170,26 +185,45 @@ fun AssetsScreen(
 
                     uiState.filteredAssets.isEmpty() -> {
                         val isCharacter = uiState.selectedCategory == LibraryCategory.CHARACTER
+                        val category = uiState.selectedCategory.label
+                        val failed = !uiState.errorMessage.isNullOrBlank() && uiState.allAssets.isEmpty()
                         Box(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             DreaminaEmptyState(
                                 icon = {
                                     Icon(
-                                        imageVector = if (isCharacter) {
-                                            Icons.Outlined.PersonOutline
-                                        } else {
-                                            Icons.Outlined.Landscape
+                                        imageVector = when {
+                                            failed -> Icons.Outlined.ErrorOutline
+                                            isCharacter -> Icons.Outlined.PersonOutline
+                                            else -> Icons.Outlined.Landscape
                                         },
                                         contentDescription = null,
                                         modifier = Modifier.size(28.dp),
                                     )
                                 },
-                                title = "暂无${uiState.selectedCategory.label}素材",
-                                subtitle = "上传常用角色设定或场景参考图，在创作台与 AI 导演中一键调用",
-                                actionLabel = "上传${uiState.selectedCategory.label}素材",
-                                onAction = launchUploadPicker,
+                                title = when {
+                                    failed -> "暂时没有可显示的素材"
+                                    uiState.isUploading -> "正在上传素材"
+                                    else -> "暂无${category}素材"
+                                },
+                                subtitle = when {
+                                    failed -> "请刷新资产库或重新上传。"
+                                    uiState.isUploading -> "上传完成后可在对应分类中查看。"
+                                    isCharacter -> "添加角色参考图，方便在不同作品中复用。"
+                                    else -> "添加场景参考图，方便在不同作品中复用。"
+                                },
+                                actionLabel = when {
+                                    failed -> "刷新资产库"
+                                    uiState.isUploading -> null
+                                    else -> "上传${category}素材"
+                                },
+                                onAction = { if (failed) viewModel.refresh() else launchUploadPicker() },
                             )
                         }
                     }
@@ -197,13 +231,13 @@ fun AssetsScreen(
                     else -> {
                         val filtered = uiState.filteredAssets
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            modifier = Modifier.fillMaxSize(),
+                            columns = GridCells.Adaptive(136.dp),
+                            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = 16.dp,
-                                top = 14.dp,
-                                bottom = 96.dp,
+                                top = 12.dp,
+                                bottom = 28.dp,
                             ),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -214,6 +248,7 @@ fun AssetsScreen(
                             ) { index, asset ->
                                 AssetLibraryCard(
                                     asset = asset,
+                                    modifier = assetItemMotion(motion),
                                     serverConfig = serverConfig,
                                     canMoveUp = index > 0,
                                     canMoveDown = index < filtered.lastIndex,
@@ -246,8 +281,8 @@ fun AssetsScreen(
         val activeBanner = uiState.bannerMessage
         AnimatedVisibility(
             visible = !activeError.isNullOrBlank() || !activeBanner.isNullOrBlank(),
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
+            enter = if (motion) fadeIn() + slideInVertically { it / 2 } else EnterTransition.None,
+            exit = if (motion) fadeOut() + slideOutVertically { it / 2 } else ExitTransition.None,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -324,9 +359,15 @@ fun AssetsScreen(
     }
 }
 
+internal fun LazyGridItemScope.assetItemMotion(enabled: Boolean): Modifier =
+    if (enabled) Modifier.animateItem(
+        fadeInSpec = tween(170),
+        placementSpec = tween(240),
+        fadeOutSpec = tween(110),
+    ) else Modifier
+
 @Composable
 private fun AssetsTopBar(
-    totalCount: Int,
     selectedCategory: LibraryCategory,
     categoryCounts: Map<LibraryCategory, Int>,
     isUploading: Boolean,
@@ -335,101 +376,106 @@ private fun AssetsTopBar(
     onUploadClick: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    Surface(
-        color = colors.header,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.statusBarsPadding()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val index = selectedCategory.ordinal.toFloat()
+    val indicator = if (motion) animateFloatAsState(index, tween(230), label = "assetCategory") else null
+    Column(Modifier.statusBarsPadding().padding(horizontal = 16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = colors.ink)
+                }
+            }
+            Text(
+                text = "资产库",
+                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                onClick = onUploadClick,
+                enabled = !isUploading,
+                modifier = Modifier.tactilePress(enabled = !isUploading),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.ink,
+                contentColor = colors.onInk,
             ) {
                 Row(
+                    modifier = Modifier.heightIn(min = 40.dp)
+                        .then(if (motion) Modifier.animateContentSize(tween(180)) else Modifier)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (onBack != null) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "返回",
-                                tint = colors.ink,
-                            )
-                        }
+                    if (isUploading) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.onInk)
+                    } else {
+                        Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
-                    Text(
-                        text = "资产库",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    DreaminaStatusBadge(
-                        text = "$totalCount 项",
-                        tone = BadgeTone.Neutral,
-                    )
+                    Text(if (isUploading) "上传中" else "上传", style = MaterialTheme.typography.labelLarge)
                 }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Surface(
-                    onClick = onUploadClick,
-                    enabled = !isUploading,
-                    modifier = Modifier.tactilePress(enabled = !isUploading),
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.ink,
-                    contentColor = colors.onInk,
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().selectableGroup().drawBehind {
+                val step = size.width / LibraryCategory.entries.size
+                val center = step * ((indicator?.value ?: index) + 0.5f)
+                val x = if (layoutDirection == LayoutDirection.Ltr) center else size.width - center
+                val y = size.height - 1.5.dp.toPx()
+                drawLine(colors.brand, Offset(x - 12.5.dp.toPx(), y), Offset(x + 12.5.dp.toPx(), y),
+                    strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+            },
+        ) {
+            LibraryCategory.entries.forEach { category ->
+                val selected = category == selectedCategory
+                val tint = if (selected) colors.ink else colors.muted
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onSelectCategory(category) })
+                        .heightIn(min = 48.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(vertical = 10.dp),
                     ) {
-                        if (isUploading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.onInk,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.AddPhotoAlternate,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = colors.onInk,
+                        Text(
+                            text = category.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (motion) animateColorAsState(tint, tween(160), label = "assetTab").value else tint,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                        val count = categoryCounts[category] ?: 0
+                        val countLabel: @Composable (Int) -> Unit = { value ->
+                            Text(
+                                text = value.toString(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = if (selected) colors.brandInk else colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = if (isUploading) "上传中" else "上传素材",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.onInk,
-                            maxLines = 1,
-                        )
+                        if (motion) {
+                            AnimatedContent(
+                                targetState = count,
+                                transitionSpec = {
+                                    val direction = if (targetState > initialState) 1 else -1
+                                    (slideInVertically(tween(200)) { direction * it / 2 } + fadeIn(tween(180))) togetherWith
+                                        (slideOutVertically(tween(150)) { -direction * it / 2 } + fadeOut(tween(130)))
+                                },
+                                label = "assetCount",
+                            ) { countLabel(it) }
+                        } else countLabel(count)
                     }
                 }
             }
-
-            DreaminaSegmentedControl(
-                options = LibraryCategory.entries,
-                selected = selectedCategory,
-                label = { category ->
-                    val count = categoryCounts[category] ?: 0
-                    if (totalCount > 0) "${category.label} ($count)" else category.label
-                },
-                onSelect = onSelectCategory,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-            )
-
-            HorizontalDivider(color = colors.lineSoft)
         }
     }
 }
@@ -449,8 +495,10 @@ private fun AssetLibraryCard(
     onDelete: () -> Unit,
     onUseInCreate: () -> Unit,
     onUseInDirector: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.appearance.enableMotionEffects
     var menuExpanded by remember { mutableStateOf(false) }
     val otherCategory = if (asset.category == LibraryCategory.CHARACTER) {
         LibraryCategory.SCENE
@@ -459,10 +507,9 @@ private fun AssetLibraryCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         color = colors.surface,
-        border = BorderStroke(1.dp, colors.line),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Visual thumbnail surface
@@ -470,8 +517,7 @@ private fun AssetLibraryCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                    .clickable(enabled = !isBusy, onClick = onPreview),
+                    .clickable(enabled = !isBusy, onClickLabel = "预览${asset.name}", onClick = onPreview),
             ) {
                 AssetThumbnailImage(
                     asset = asset,
@@ -479,22 +525,39 @@ private fun AssetLibraryCard(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Top-right subtle overflow menu trigger
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp),
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isBusy,
+                    enter = if (motion) fadeIn(tween(130)) else EnterTransition.None,
+                    exit = if (motion) fadeOut(tween(100)) else ExitTransition.None,
                 ) {
-                    DreaminaGlassIconButton(
-                        onClick = { menuExpanded = true },
-                        enabled = !isBusy,
-                        size = 32.dp,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "更多操作",
-                            modifier = Modifier.size(17.dp),
-                        )
+                    Box(Modifier.fillMaxSize().background(colors.scrimDark), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = Color.White)
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Text(
+                        text = asset.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = AssetsOrdering.formatByteSize(asset.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box {
+                    IconButton(onClick = { menuExpanded = true }, enabled = !isBusy) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作", tint = colors.muted)
                     }
 
                     DropdownMenu(
@@ -573,82 +636,29 @@ private fun AssetLibraryCard(
                         )
                     }
                 }
-
-                if (isBusy) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.scrimDark),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.5.dp,
-                            color = Color.White,
-                        )
-                    }
-                }
             }
-
-            // Card metadata + size badge
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 11.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = asset.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.surfaceSoft,
-                        border = BorderStroke(0.5.dp, colors.line),
-                    ) {
-                        Text(
-                            text = AssetsOrdering.formatByteSize(asset.size),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.muted,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = colors.lineSoft)
-
-                // Quick handoffs
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AssetHandoffButton(
-                        label = "用于创作台",
-                        icon = Icons.Outlined.AutoAwesome,
-                        containerColor = colors.brandSoft,
-                        contentColor = colors.brandInk,
-                        borderColor = colors.brandLine,
-                        enabled = !isBusy,
-                        onClick = onUseInCreate,
-                    )
-                    AssetHandoffButton(
-                        label = "发给 AI 导演",
-                        icon = Icons.Outlined.MovieCreation,
-                        containerColor = colors.surfaceSoft,
-                        contentColor = colors.ink,
-                        borderColor = colors.line,
-                        enabled = !isBusy,
-                        onClick = onUseInDirector,
-                    )
-                }
+                AssetHandoffButton(
+                    label = "创作",
+                    icon = Icons.Outlined.AutoAwesome,
+                    containerColor = colors.brandSoft,
+                    contentColor = colors.brandInk,
+                    enabled = !isBusy,
+                    onClick = onUseInCreate,
+                    modifier = Modifier.weight(1f),
+                )
+                AssetHandoffButton(
+                    label = "导演",
+                    icon = Icons.Outlined.MovieCreation,
+                    containerColor = Color.Transparent,
+                    contentColor = colors.ink,
+                    enabled = !isBusy,
+                    onClick = onUseInDirector,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }
@@ -660,39 +670,32 @@ private fun AssetHandoffButton(
     icon: ImageVector,
     containerColor: Color,
     contentColor: Color,
-    borderColor: Color,
+    modifier: Modifier,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier
-            .fillMaxWidth()
-            .tactilePress(enabled = enabled),
-        shape = RoundedCornerShape(9.dp),
+        modifier = modifier.tactilePress(enabled = enabled),
+        shape = RoundedCornerShape(8.dp),
         color = containerColor,
-        contentColor = contentColor,
-        border = BorderStroke(1.dp, borderColor),
+        contentColor = if (enabled) contentColor else DreaminaTheme.colors.faint,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .heightIn(min = 40.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(14.dp),
-            )
-            Spacer(modifier = Modifier.width(5.dp))
+            if (LocalDensity.current.fontScale <= 1.2f) {
+                Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -702,9 +705,8 @@ private fun AssetHandoffButton(
 
 @Composable
 private fun AssetsLoadingSkeletonGrid() {
-    val colors = DreaminaTheme.colors
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Adaptive(136.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -712,42 +714,19 @@ private fun AssetsLoadingSkeletonGrid() {
         userScrollEnabled = false,
     ) {
         items(6) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.line),
-            ) {
-                Column {
-                    DreaminaShimmerBox(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1f),
-                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-                    )
-                    Column(
-                        modifier = Modifier.padding(11.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        DreaminaShimmerBox(
-                            modifier = Modifier
-                                .fillMaxWidth(0.72f)
-                                .height(16.dp),
-                            shape = RoundedCornerShape(6.dp),
-                        )
-                        DreaminaShimmerBox(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(32.dp),
-                            shape = RoundedCornerShape(9.dp),
-                        )
-                        DreaminaShimmerBox(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(32.dp),
-                            shape = RoundedCornerShape(9.dp),
-                        )
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DreaminaShimmerBox(
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                DreaminaShimmerBox(
+                    modifier = Modifier.fillMaxWidth(0.65f).height(16.dp),
+                    shape = RoundedCornerShape(4.dp),
+                )
+                DreaminaShimmerBox(
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    shape = RoundedCornerShape(8.dp),
+                )
             }
         }
     }
@@ -762,6 +741,7 @@ private fun AssetFullscreenPreviewDialog(
     onUseInDirector: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.appearance.enableMotionEffects
     var showChrome by remember { mutableStateOf(true) }
     val fullImageUrl = remember(asset.id, serverConfig) {
         AssetsOrdering.resolveFullImageUrl(asset, serverConfig)
@@ -790,8 +770,8 @@ private fun AssetFullscreenPreviewDialog(
 
             AnimatedVisibility(
                 visible = showChrome,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = if (motion) fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 3 } else EnterTransition.None,
+                exit = if (motion) fadeOut(tween(130)) + slideOutVertically(tween(160)) { -it / 3 } else ExitTransition.None,
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
                 Row(
@@ -839,8 +819,8 @@ private fun AssetFullscreenPreviewDialog(
 
             AnimatedVisibility(
                 visible = showChrome,
-                enter = fadeIn() + slideInVertically { it / 2 },
-                exit = fadeOut() + slideOutVertically { it / 2 },
+                enter = if (motion) fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 } else EnterTransition.None,
+                exit = if (motion) fadeOut(tween(130)) + slideOutVertically(tween(160)) { it / 3 } else ExitTransition.None,
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 Row(
@@ -860,7 +840,7 @@ private fun AssetFullscreenPreviewDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     DreaminaSecondaryButton(
-                        text = "发给 AI 导演",
+                        text = "AI 导演",
                         onClick = onUseInDirector,
                         modifier = Modifier
                             .weight(1f)
@@ -877,7 +857,7 @@ private fun AssetFullscreenPreviewDialog(
                         },
                     )
                     DreaminaPrimaryButton(
-                        text = "用于创作台",
+                        text = "创作台",
                         onClick = onUseInCreate,
                         modifier = Modifier.weight(1f),
                         leadingIcon = {

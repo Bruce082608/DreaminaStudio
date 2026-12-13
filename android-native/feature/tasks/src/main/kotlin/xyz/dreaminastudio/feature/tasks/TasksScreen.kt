@@ -1,40 +1,50 @@
 package xyz.dreaminastudio.feature.tasks
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridItemScope
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Collections
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Refresh
@@ -42,6 +52,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,38 +66,39 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
-import xyz.dreaminastudio.core.designsystem.BadgeTone
-import xyz.dreaminastudio.core.designsystem.DreaminaAmbientBackdrop
 import xyz.dreaminastudio.core.designsystem.DreaminaEmptyState
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
-import xyz.dreaminastudio.core.designsystem.DreaminaProgressiveTopBar
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
-import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
-import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
-import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AgentRun
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,6 +114,7 @@ fun TasksScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val serverConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.appearance.enableMotionEffects
 
     var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(uiState.inFlightRuns.isNotEmpty()) {
@@ -125,8 +139,9 @@ fun TasksScreen(
         BackHandler { viewModel.closeGroup() }
     }
 
-    val gridState = rememberLazyStaggeredGridState()
-    val shouldLoadMore by remember {
+    val historyGrid = rememberLazyStaggeredGridState()
+    val gridState = if (uiState.openedGroupKey == null) historyGrid else rememberLazyStaggeredGridState()
+    val shouldLoadMore by remember(gridState) {
         derivedStateOf {
             val layoutInfo = gridState.layoutInfo
             val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -144,98 +159,95 @@ fun TasksScreen(
         }
     }
 
-    val density = LocalDensity.current
-    val appearance = DreaminaTheme.appearance
     val floatingDockPadding = LocalFloatingDockPadding.current
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    var topBarHeightPx by remember { mutableIntStateOf(0) }
-    val topBarHeightDp = if (topBarHeightPx > 0) {
-        with(density) { topBarHeightPx.toDp() }
-    } else {
-        statusBarTop + 72.dp
+    var searching by rememberSaveable { mutableStateOf(uiState.searchQuery.isNotEmpty()) }
+    val showSearch = searching && uiState.openedGroupKey == null
+    val searchPivot = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else 0f
+    val searchFraction = if (motion) {
+        animateFloatAsState(if (showSearch) 1f else 0f, tween(210), label = "gallerySearch")
+    } else null
+    val hasFilter = uiState.searchQuery.isNotBlank() || uiState.selectedCategory != GalleryCategory.ALL.raw
+    val closeSearch: () -> Unit = {
+        searching = false
+        if (uiState.searchQuery.isNotEmpty()) viewModel.setSearchQuery("")
+    }
+    val clearFilters = {
+        closeSearch()
+        viewModel.setCategory(GalleryCategory.ALL.raw)
+    }
+    BackHandler(enabled = searching && uiState.openedGroupKey == null && uiState.viewerState == null) {
+        closeSearch()
     }
 
-    Box(
-        modifier = modifier.fillMaxSize(),
-    ) {
-        DreaminaAmbientBackdrop(
-            appearance = appearance,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        PullToRefreshBox(
-            isRefreshing = uiState.isRefreshing,
-            onRefresh = viewModel::refresh,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Fixed(2),
-                state = gridState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = topBarHeightDp + 2.dp,
-                    bottom = floatingDockPadding + 16.dp,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalItemSpacing = 12.dp,
+    Box(modifier = modifier.fillMaxSize().background(colors.bg)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .then(if (searchFraction == null) Modifier else Modifier.graphicsLayer {
+                        // Switch the actual field immediately so focus never waits for the transition.
+                        val fraction = if (showSearch) searchFraction.value else 1f - searchFraction.value
+                        transformOrigin = TransformOrigin(searchPivot, 0.5f)
+                        scaleX = 1f - (if (showSearch) 0.22f else 0.06f) * (1f - fraction)
+                        alpha = fraction
+                    }),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                    // Search, filter pills, and mode switch
-                    item(key = "controls_header", span = StaggeredGridItemSpan.FullLine) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SearchFieldBar(
-                                query = uiState.searchQuery,
-                                onQueryChange = viewModel::setSearchQuery,
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                GalleryCategory.entries.forEach { category ->
-                                    val count = when (category) {
-                                        GalleryCategory.ALL -> uiState.historyCounts?.all
-                                        GalleryCategory.SINGLE -> uiState.historyCounts?.single
-                                        GalleryCategory.DIRECTOR -> uiState.historyCounts?.director
-                                        GalleryCategory.FAILED -> uiState.historyCounts?.failed
-                                    }
-                                    val pillLabel = if (count != null && count > 0) {
-                                        "${category.label} $count"
-                                    } else {
-                                        category.label
-                                    }
-                                    DreaminaSelectablePill(
-                                        selected = uiState.selectedCategory == category.raw,
-                                        label = pillLabel,
-                                        onClick = { viewModel.setCategory(category.raw) },
-                                    )
-                                }
+                if (showSearch) {
+                    SearchFieldBar(
+                        query = uiState.searchQuery,
+                        onQueryChange = viewModel::setSearchQuery,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = closeSearch) { Text("取消", color = colors.ink) }
+                } else {
+                    Text(
+                        text = "任务与作品",
+                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (uiState.openedGroupKey == null) {
+                        if (uiState.browseMode == GalleryBrowseMode.FOLDERS) {
+                            IconButton(onClick = { showCreateFolderSheet = true }) {
+                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = "新建文件夹", tint = colors.brandInk)
                             }
-
-                            DreaminaSegmentedControl(
-                                options = GalleryBrowseMode.entries,
-                                selected = uiState.browseMode,
-                                label = { it.label },
-                                icon = { mode ->
-                                    Icon(
-                                        imageVector = if (mode == GalleryBrowseMode.ARTWORKS) {
-                                            Icons.Outlined.Collections
-                                        } else {
-                                            Icons.Outlined.Folder
-                                        },
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                                onSelect = viewModel::setBrowseMode,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                        }
+                        IconButton(onClick = { searching = true }) {
+                            Icon(Icons.Outlined.Search, contentDescription = "搜索作品", tint = colors.ink)
                         }
                     }
-
+                    IconButton(onClick = viewModel::refresh) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = colors.ink)
+                    }
+                }
+            }
+            if (uiState.openedGroupKey == null) {
+                GalleryControls(
+                    state = uiState,
+                    onSelectMode = viewModel::setBrowseMode,
+                    onSelectCategory = viewModel::setCategory,
+                )
+            }
+            PullToRefreshBox(
+                isRefreshing = uiState.isRefreshing,
+                onRefresh = viewModel::refresh,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Adaptive(136.dp),
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 12.dp,
+                        bottom = floatingDockPadding + 16.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalItemSpacing = 12.dp,
+                ) {
                     // Error banner if present
                     if (!uiState.errorMessage.isNullOrBlank()) {
                         item(key = "error_banner", span = StaggeredGridItemSpan.FullLine) {
@@ -243,7 +255,6 @@ fun TasksScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 color = colors.dangerSoft,
-                                border = BorderStroke(1.dp, colors.dangerLine),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -258,7 +269,6 @@ fun TasksScreen(
                                     )
                                     IconButton(
                                         onClick = viewModel::dismissError,
-                                        modifier = Modifier.size(24.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
@@ -273,12 +283,16 @@ fun TasksScreen(
                     }
 
                     // In-flight live tasks section
-                    if (uiState.inFlightRuns.isNotEmpty()) {
-                        item(key = "inflight_header", span = StaggeredGridItemSpan.FullLine) {
-                            SectionHeaderRow(
-                                title = "进行中",
-                                badgeText = "${uiState.inFlightRuns.size}",
-                            )
+                    if (uiState.inFlightRuns.isNotEmpty() && uiState.openedGroupKey == null) {
+                        if (uiState.inFlightRuns.size > 1) {
+                            item(key = "inflight_header", span = StaggeredGridItemSpan.FullLine) {
+                                Text(
+                                    text = "进行中 · ${uiState.inFlightRuns.size}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.ink,
+                                    modifier = galleryItemMotion(motion),
+                                )
+                            }
                         }
                         items(
                             items = uiState.inFlightRuns,
@@ -287,6 +301,7 @@ fun TasksScreen(
                         ) { run ->
                             InFlightTaskCard(
                                 run = run,
+                                modifier = galleryItemMotion(motion),
                                 contract = uiState.contractState.contract,
                                 nowEpochMs = nowEpochMs,
                                 onCancel = { viewModel.cancelRun(run.id) },
@@ -344,8 +359,10 @@ fun TasksScreen(
                                                 modifier = Modifier.size(24.dp),
                                             )
                                         },
-                                        title = "该分组暂无作品",
-                                        subtitle = "在作品详情中点击「移动到文件夹」即可归档到此分组。",
+                                        title = "分组内暂无作品",
+                                        subtitle = if (effectiveKind == "director") "此对话还没有生成作品。" else "还没有作品归档到这里。",
+                                        actionLabel = "返回文件夹",
+                                        onAction = viewModel::closeGroup,
                                     )
                                 }
                             } else {
@@ -355,6 +372,7 @@ fun TasksScreen(
                                 ) { run ->
                                     ArtworkGalleryCard(
                                         run = run,
+                                        modifier = galleryItemMotion(motion),
                                         contract = uiState.contractState.contract,
                                         serverConfig = serverConfig,
                                         onClick = { viewModel.openViewer(run) },
@@ -363,13 +381,6 @@ fun TasksScreen(
                             }
                         }
                     } else if (uiState.browseMode == GalleryBrowseMode.ARTWORKS) {
-                        item(key = "artworks_header", span = StaggeredGridItemSpan.FullLine) {
-                            SectionHeaderRow(
-                                title = "作品墙",
-                                badgeText = if (uiState.galleryRuns.isNotEmpty()) "${uiState.galleryRuns.size}" else null,
-                            )
-                        }
-
                         if (uiState.isLoadingHistory && uiState.galleryRuns.isEmpty()) {
                             items(6, key = { "wall_shimmer_$it" }) { idx ->
                                 DreaminaShimmerBox(
@@ -381,31 +392,22 @@ fun TasksScreen(
                             }
                         } else if (uiState.galleryRuns.isEmpty()) {
                             item(key = "artworks_empty", span = StaggeredGridItemSpan.FullLine) {
-                                val hasFilter = uiState.searchQuery.isNotBlank() ||
-                                    uiState.selectedCategory != GalleryCategory.ALL.raw
                                 DreaminaEmptyState(
                                     icon = {
                                         Icon(
-                                            imageVector = Icons.Outlined.AutoAwesome,
+                                            imageVector = if (hasFilter) Icons.Outlined.Search else Icons.Outlined.AutoAwesome,
                                             contentDescription = null,
                                             modifier = Modifier.size(24.dp),
                                         )
                                     },
-                                    title = if (hasFilter) "没有匹配的作品" else "画廊还是空的",
-                                    subtitle = if (hasFilter) {
-                                        "试试切换筛选分类或清空搜索关键词。"
-                                    } else {
-                                        "前往「创作」发起你的第一条视频或图像生成任务吧。"
+                                    title = if (hasFilter) "没有匹配的作品" else "暂无作品",
+                                    subtitle = when {
+                                        hasFilter -> "换个关键词或清除筛选条件。"
+                                        uiState.inFlightRuns.isNotEmpty() -> "任务完成后，作品会显示在这里。"
+                                        else -> "生成的图片和视频会显示在这里。"
                                     },
-                                    actionLabel = if (hasFilter) "查看全部" else "去创作",
-                                    onAction = {
-                                        if (hasFilter) {
-                                            viewModel.setSearchQuery("")
-                                            viewModel.setCategory(GalleryCategory.ALL.raw)
-                                        } else {
-                                            onNavigateToCreate()
-                                        }
-                                    },
+                                    actionLabel = if (hasFilter) "清除筛选" else "去创作",
+                                    onAction = if (hasFilter) clearFilters else onNavigateToCreate,
                                 )
                             }
                         } else {
@@ -415,6 +417,7 @@ fun TasksScreen(
                             ) { run ->
                                 ArtworkGalleryCard(
                                     run = run,
+                                    modifier = galleryItemMotion(motion),
                                     contract = uiState.contractState.contract,
                                     serverConfig = serverConfig,
                                     onClick = { viewModel.openViewer(run) },
@@ -431,46 +434,6 @@ fun TasksScreen(
                             }
                         }
                     } else {
-                        // FOLDERS browse mode
-                        item(key = "folders_toolbar", span = StaggeredGridItemSpan.FullLine) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SectionHeaderRow(
-                                    title = "分组与文件夹",
-                                    badgeText = if (uiState.historyGroups.isNotEmpty()) "${uiState.historyGroups.size}" else null,
-                                )
-
-                                Surface(
-                                    onClick = { showCreateFolderSheet = true },
-                                    modifier = Modifier.tactilePress(),
-                                    shape = CircleShape,
-                                    color = colors.brandSoft,
-                                    border = BorderStroke(1.dp, colors.brandLine),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CreateNewFolder,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp),
-                                            tint = colors.brandInk,
-                                        )
-                                        Text(
-                                            text = "新建文件夹",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = colors.brandInk,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         if (uiState.isLoadingHistory && uiState.historyGroups.isEmpty()) {
                             items(
                                 count = 4,
@@ -494,10 +457,10 @@ fun TasksScreen(
                                             modifier = Modifier.size(24.dp),
                                         )
                                     },
-                                    title = "暂无分组记录",
-                                    subtitle = "新建文件夹或完成创作任务后，可在此按项目分类浏览。",
-                                    actionLabel = "新建文件夹",
-                                    onAction = { showCreateFolderSheet = true },
+                                    title = if (hasFilter) "没有匹配的分组" else "暂无文件夹",
+                                    subtitle = if (hasFilter) "换个关键词或清除筛选条件。" else "按项目整理作品。",
+                                    actionLabel = if (hasFilter) "清除筛选" else "新建文件夹",
+                                    onAction = { if (hasFilter) clearFilters() else showCreateFolderSheet = true },
                                 )
                             }
                         } else {
@@ -508,6 +471,7 @@ fun TasksScreen(
                             ) { group ->
                                 HistoryGroupCard(
                                     group = group,
+                                    modifier = galleryItemMotion(motion),
                                     serverConfig = serverConfig,
                                     onOpen = { viewModel.openGroup(group.id) },
                                     onRename = { renameTarget = group.id to group.title },
@@ -528,85 +492,13 @@ fun TasksScreen(
                     }
                 }
             }
-
-        // Progressive Frosted Top Header
-        DreaminaProgressiveTopBar(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .onSizeChanged { topBarHeightPx = it.height },
-            contentPadding = PaddingValues(
-                start = 18.dp,
-                end = 18.dp,
-                top = statusBarTop + 12.dp,
-                bottom = 16.dp,
-            ),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "任务与作品",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.ink,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    val totalCount = uiState.historyCounts?.all ?: uiState.galleryRuns.size
-                    Text(
-                        text = if (uiState.inFlightRuns.isNotEmpty()) {
-                            "${uiState.inFlightRuns.size} 个任务正在实时渲染 · 共 $totalCount 件作品"
-                        } else {
-                            "已归档 $totalCount 件创作作品"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (uiState.inFlightRuns.isNotEmpty()) {
-                        DreaminaStatusBadge(
-                            text = "进行中 ${uiState.inFlightRuns.size}",
-                            tone = BadgeTone.Brand,
-                        )
-                    }
-                    Surface(
-                        onClick = viewModel::refresh,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .tactilePress(),
-                        shape = CircleShape,
-                        color = colors.glassSurfaceStrong,
-                        border = BorderStroke(
-                            width = 0.8.dp,
-                            brush = Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-                        ),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = "刷新",
-                                modifier = Modifier.size(18.dp),
-                                tint = colors.ink,
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         // Floating feedback banner
         AnimatedVisibility(
             visible = !uiState.bannerMessage.isNullOrBlank() && uiState.viewerState == null,
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
+            enter = if (motion) fadeIn() + slideInVertically { it / 2 } else EnterTransition.None,
+            exit = if (motion) fadeOut() + slideOutVertically { it / 2 } else ExitTransition.None,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(
@@ -709,33 +601,27 @@ fun TasksScreen(
     }
 }
 
+private fun LazyStaggeredGridItemScope.galleryItemMotion(enabled: Boolean): Modifier =
+    if (enabled) Modifier.animateItem(
+        fadeInSpec = tween(170),
+        placementSpec = tween(240),
+        fadeOutSpec = tween(110),
+    ) else Modifier
+
 @Composable
 private fun SearchFieldBar(
     query: String,
     onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = if (colors.isDark) 6.dp else 3.dp,
-                shape = CircleShape,
-                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.28f else 0.06f),
-                spotColor = colors.brand.copy(alpha = 0.10f),
-                clip = false,
-            ),
-        shape = CircleShape,
-        color = colors.glassSurfaceStrong,
-        border = BorderStroke(
-            width = 0.9.dp,
-            brush = Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-        ),
-    ) {
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) { if (query.isEmpty()) focusRequester.requestFocus() }
+    Surface(modifier = modifier, shape = RoundedCornerShape(10.dp), color = colors.surface) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 15.dp, vertical = 11.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .padding(start = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -745,12 +631,12 @@ private fun SearchFieldBar(
                 modifier = Modifier.size(18.dp),
                 tint = colors.muted,
             )
-            Box(modifier = Modifier.weight(1f)) {
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "搜索提示词、模型或任务 ID…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.faint,
+                        text = "提示词、模型或任务 ID",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -759,26 +645,16 @@ private fun SearchFieldBar(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.ink),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.brand),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).padding(vertical = 12.dp),
                 )
             }
             if (query.isNotEmpty()) {
-                Surface(
-                    onClick = { onQueryChange("") },
-                    shape = CircleShape,
-                    color = colors.surfaceSoft,
-                    modifier = Modifier.size(22.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "清空搜索",
-                            modifier = Modifier.size(13.dp),
-                            tint = colors.muted,
-                        )
-                    }
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(Icons.Rounded.Close, contentDescription = "清空搜索", tint = colors.muted)
                 }
             }
         }
@@ -786,36 +662,98 @@ private fun SearchFieldBar(
 }
 
 @Composable
-private fun SectionHeaderRow(
-    title: String,
-    badgeText: String? = null,
+private fun GalleryControls(
+    state: TasksUiState,
+    onSelectMode: (GalleryBrowseMode) -> Unit,
+    onSelectCategory: (String) -> Unit,
 ) {
     val colors = DreaminaTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    val current = GalleryCategory.entries.firstOrNull { it.raw == state.selectedCategory } ?: GalleryCategory.ALL
+    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val modeIndex = state.browseMode.ordinal.toFloat()
+    val indicator = if (motion) animateFloatAsState(modeIndex, tween(230), label = "galleryMode") else null
+    val gap = 16.dp
     Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.ink,
-        )
-        if (!badgeText.isNullOrBlank()) {
-            Surface(
-                shape = CircleShape,
-                color = colors.surfaceSoft,
-                border = BorderStroke(0.5.dp, colors.line),
+        Row(
+            modifier = Modifier.weight(1f).wrapContentWidth(Alignment.Start).width(IntrinsicSize.Max)
+                .selectableGroup().drawBehind {
+                    val step = (size.width + gap.toPx()) / GalleryBrowseMode.entries.size
+                    val center = step * ((indicator?.value ?: modeIndex) + 0.5f) - gap.toPx() / 2
+                    val x = if (layoutDirection == LayoutDirection.Ltr) center else size.width - center
+                    val y = size.height - 1.5.dp.toPx()
+                    drawLine(
+                        colors.brand, Offset(x - 12.5.dp.toPx(), y), Offset(x + 12.5.dp.toPx(), y),
+                        strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round,
+                    )
+                },
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            GalleryBrowseMode.entries.forEach { mode ->
+                val selected = mode == state.browseMode
+                val tint = if (selected) colors.ink else colors.muted
+                Box(
+                    modifier = Modifier.weight(1f)
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onSelectMode(mode) })
+                        .heightIn(min = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (motion) animateColorAsState(tint, tween(160), label = "galleryTab").value else tint,
+                        modifier = Modifier.padding(vertical = 10.dp),
+                    )
+                }
+            }
+        }
+        Box {
+            val tint = if (current == GalleryCategory.ALL) colors.muted else colors.brandInk
+            TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Icon(Icons.Outlined.FilterList, contentDescription = "筛选", tint = tint, modifier = Modifier.size(18.dp))
+                if (motion) {
+                    AnimatedContent(
+                        targetState = current.label,
+                        label = "galleryFilter",
+                    ) { label -> Text(label, color = tint, modifier = Modifier.padding(start = 6.dp)) }
+                } else {
+                    Text(current.label, color = tint, modifier = Modifier.padding(start = 6.dp))
+                }
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                containerColor = colors.surfaceElevated,
             ) {
-                Text(
-                    text = badgeText,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = colors.muted,
-                )
+                GalleryCategory.entries.forEach { category ->
+                    val count = when (category) {
+                        GalleryCategory.ALL -> state.historyCounts?.all
+                        GalleryCategory.SINGLE -> state.historyCounts?.single
+                        GalleryCategory.DIRECTOR -> state.historyCounts?.director
+                        GalleryCategory.FAILED -> state.historyCounts?.failed
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (count == null) category.label else "${category.label}  $count",
+                                color = if (category == current) colors.brandInk else colors.ink,
+                            )
+                        },
+                        trailingIcon = {
+                            if (category == current) {
+                                Icon(Icons.Outlined.Check, contentDescription = "已选中", tint = colors.brandInk)
+                            }
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectCategory(category.raw)
+                        },
+                    )
+                }
             }
         }
     }
@@ -833,7 +771,7 @@ private fun LoadMoreFooter(
         contentAlignment = Alignment.Center,
     ) {
         DreaminaSecondaryButton(
-            text = if (isLoading) "正在加载更多…" else "加载更多作品",
+            text = if (isLoading) "正在加载…" else "加载更多",
             onClick = onLoadMore,
             loading = isLoading,
         )

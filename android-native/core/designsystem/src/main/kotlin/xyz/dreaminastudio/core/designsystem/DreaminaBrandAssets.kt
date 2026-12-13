@@ -1,17 +1,12 @@
 package xyz.dreaminastudio.core.designsystem
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -19,7 +14,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,9 +46,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 fun DreaminaProviderIcon(
@@ -205,21 +199,17 @@ fun DreaminaWorkspacePet(
     }
 
     val activeFrame = if (reactionFrame >= 0) reactionFrame else idleFrame
-    val bubbleMessage = speechText ?: statusHint?.takeIf { isBusy && it.isNotBlank() }
+    val bubbleMessage = speechText
 
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.Bottom,
     ) {
-        AnimatedVisibility(
-            visible = !bubbleMessage.isNullOrBlank(),
-            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.88f, animationSpec = tween(180)),
-            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.90f, animationSpec = tween(180)),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        if (bubbleMessage != null) {
+            androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd) {
                 Surface(
                     shape = CircleShape,
-                    color = colors.glassSurfaceStrong,
+                    color = colors.glassSurfaceStrong.copy(alpha = 1f),
                     border = BorderStroke(
                         1.dp,
                         Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
@@ -227,14 +217,13 @@ fun DreaminaWorkspacePet(
                     shadowElevation = 4.dp,
                 ) {
                     Text(
-                        text = bubbleMessage.orEmpty(),
+                        text = bubbleMessage,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
             }
         }
 
@@ -243,23 +232,24 @@ fun DreaminaWorkspacePet(
             modifier = Modifier
                 .clickable(
                     interactionSource = interactionSource,
+                    onClickLabel = statusHint,
                     indication = null,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         tapCount += 1
                         speechText = when {
-                            !statusHint.isNullOrBlank() && tapCount % 3 == 0 -> statusHint
+                            !statusHint.isNullOrBlank() && (isBusy || tapCount % 3 == 0) -> statusHint
                             tapCount % 2 == 1 -> "喵～"
                             else -> "呼噜～"
                         }
                     },
                 )
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .padding(horizontal = 2.dp, vertical = 11.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Canvas(
                 modifier = Modifier
-                    .size(width = 60.dp, height = 36.dp)
+                    .size(width = 44.dp, height = 26.dp)
                     .graphicsLayer {
                         scaleX = breathScale
                         scaleY = breathScale

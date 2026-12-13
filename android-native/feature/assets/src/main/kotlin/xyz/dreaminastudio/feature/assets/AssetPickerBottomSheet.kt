@@ -4,8 +4,17 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,10 +53,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +85,7 @@ fun AssetPickerBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.appearance.enableMotionEffects
     var selectedCategory by rememberSaveable { mutableStateOf(LibraryCategory.CHARACTER) }
 
     val pickerMaxItems = remember(maxSelection) { maxSelection.coerceIn(2, 9) }
@@ -180,6 +190,7 @@ fun AssetPickerBottomSheet(
                     val isSelectable = isSelected || selectedIds.size < maxSelection
                     PickerAssetTile(
                         asset = asset,
+                        modifier = assetItemMotion(motion),
                         serverConfig = serverConfig,
                         selected = isSelected,
                         enabled = isSelectable,
@@ -219,23 +230,26 @@ private fun PickerAssetTile(
     selected: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) colors.brand else colors.line,
-        animationSpec = tween(durationMillis = 160),
-        label = "pickerTileBorder",
-    )
+    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val targetColor = if (selected) colors.brand else colors.line
+    val borderColor = if (motion) {
+        animateColorAsState(targetColor, tween(160), label = "pickerTileBorder").value
+    } else targetColor
+    val targetAlpha = if (enabled) 1f else 0.45f
+    val opacity = if (motion) animateFloatAsState(targetAlpha, tween(150), label = "pickerLimit") else null
     val tileShape = RoundedCornerShape(12.dp)
 
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
             .tactilePress(enabled = enabled)
-            .alpha(if (enabled) 1f else 0.45f),
+            .graphicsLayer { alpha = opacity?.value ?: targetAlpha },
         shape = tileShape,
         color = colors.surfaceSubtle,
         border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor),
@@ -292,7 +306,14 @@ private fun PickerAssetTile(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                if (selected) {
+                AnimatedVisibility(
+                    visible = selected,
+                    enter = if (motion) fadeIn(tween(100)) + scaleIn(
+                        animationSpec = spring(dampingRatio = 0.6f, stiffness = 700f),
+                        initialScale = 0.4f,
+                    ) else EnterTransition.None,
+                    exit = if (motion) fadeOut(tween(100)) + scaleOut(tween(120), targetScale = 0.5f) else ExitTransition.None,
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = "已选中",
