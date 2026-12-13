@@ -19,6 +19,7 @@ export default function WorkspaceHeader({
   onPreloadAgent,
   onShowAdmin,
   onShowCredits,
+  onShowHome,
   onShowProfile,
   onToggleAgent,
   onToggleAssets,
@@ -106,6 +107,7 @@ export default function WorkspaceHeader({
           showThemeToggle={themeInAccountMenu}
           onLogout={onLogout}
           onShowAdmin={onShowAdmin}
+          onShowHome={onShowHome}
           onShowProfile={onShowProfile}
         />
       </div>

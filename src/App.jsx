@@ -434,6 +434,7 @@ export default function App() {
           onDismissWelcomeGuide={() => updateGuideUser(null)}
           onShowAdmin={() => goTo(ADMIN_ROUTE)}
           onShowCredits={() => goTo(CREDITS_ROUTE)}
+          onShowHome={!isNativeAndroid() ? () => goTo(HOME_ROUTE) : undefined}
           onShowProfile={() => goTo(PROFILE_ROUTE)}
           onLogout={handleLogout}
         />

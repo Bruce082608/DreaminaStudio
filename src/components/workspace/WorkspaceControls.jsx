@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, LogOut, Shield, UserRound, Zap } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, LogOut, Shield, UserRound, Zap } from 'lucide-react';
 import { formatQueueEta, formatQueueNumber, isOfficialQueueInfo, providerQueueLabels } from '../../utils/queueFormat';
 import { placePopoverWithinViewport } from '../../utils/popoverPlacement';
 import { isAdminRole } from '../../utils/roles';
@@ -7,7 +7,7 @@ import ThemeToggle from '../ThemeToggle';
 import usePresence from '../../hooks/usePresence';
 import { providerLogos } from './providerLogos';
 
-export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowProfile, onLogout, showThemeToggle }) {
+export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowHome, onShowProfile, onLogout, showThemeToggle }) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef(null);
   const triggerRef = useRef(null);
@@ -80,6 +80,19 @@ export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowProfile, onLogou
             <UserRound size={16} />
             个人中心
           </button>
+          {onShowHome ? (
+            <button
+              onClick={() => {
+                setIsOpen(false);
+                onShowHome();
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <Globe size={16} />
+              访问官网
+            </button>
+          ) : null}
           {showThemeToggle ? <ThemeToggle menuItem /> : null}
           <button
             onClick={() => {

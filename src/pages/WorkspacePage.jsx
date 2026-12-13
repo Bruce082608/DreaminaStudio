@@ -263,7 +263,7 @@ function mergeRunSnapshot(current, run) {
 }
 
 function Workspace({
-  auth, onShowAdmin, onShowCredits, onShowProfile, onLogout, showWelcomeGuide, onDismissWelcomeGuide,
+  auth, onShowAdmin, onShowCredits, onShowHome, onShowProfile, onLogout, showWelcomeGuide, onDismissWelcomeGuide,
   // Windows client: renders the title bar and rail in place of the web header.
   desktopChrome = null,
   desktopCanvas: DesktopCanvas = null,
@@ -2862,6 +2862,7 @@ function Workspace({
         onPreloadAgent={loadStudioAgentSidebar}
         onShowAdmin={onShowAdmin}
         onShowCredits={onShowCredits}
+        onShowHome={onShowHome}
         onShowProfile={onShowProfile}
         onToggleAgent={() => updateAgentOpen(!agentOpen)}
         onToggleAssets={() => updateAssetsOpen(!assetsOpen)}

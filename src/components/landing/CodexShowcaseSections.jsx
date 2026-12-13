@@ -42,27 +42,24 @@ const FEATURE_ROWS = [
   {
     id: 'director',
     eyebrow: '找灵感 + AI 导演',
-    title: '从参考拆解到成片交付，交由 AI 导演全程跟进',
-    description:
-      '贴入 B 站或抖音参考视频即可拆解剧情时间轴与新剧场点子；一键转交 AI 导演，自动规划多镜头分镜、补齐角色参考图并在画面审阅后自动重拍，关掉网页也在后台持续完成。',
+    title: '让 AI 导演把故事拆成镜头',
+    description: '贴入参考视频，拆解剧情和节奏。选中喜欢的点子，交给 AI 导演规划分镜、补齐角色参考图。关掉网页后，任务仍会在后台继续。',
     bullets: ['1M 超长上下文记忆完整世界观与画风', '单镜画面自动审阅，发现瑕疵自动重拍', '方案卡随时编辑分镜与报价，确认后再执行'],
     reverse: false,
   },
   {
     id: 'multimodal',
-    eyebrow: '8 大官方创作能力',
-    title: '一站调度全系视听模型，支持全能多模态参考',
-    description:
-      '全面覆盖文生视频、图生视频、首尾帧、全能参考、智能多帧、文生图、图生图与 4K/8K 超分。即梦新版通道、MiniMax H3 与火山方舟各自独立排队，互不阻塞。',
+    eyebrow: '多模态创作',
+    title: '用画面和声音，定义镜头',
+    description: '用一张照片确定首帧，用一段音乐带动节奏。你可以指定首尾帧，也可以组合多张参考图，控制镜头之间的过渡。',
     bullets: ['Seedance 2.5 支持最多 30 图 + 10 视频 + 10 音频参考', '样片先看构图，7 天内一键升级 1080p 正片', '任意成品视频支持 720p / 1080p / 2K / 4K 超分'],
     reverse: true,
   },
   {
     id: 'reliability',
-    eyebrow: '高可用调度与透明计费',
-    title: '多账号智能并发与实测进度，失败 100% 自动退积分',
-    description:
-      'VIP 与图片任务独立并发直通，无需等待普通队列；按实测耗时曲线实时推进生成进度，提交前明码估价，只要结果未成功交付即自动全额原路退回积分。',
+    eyebrow: '任务与积分',
+    title: '每个镜头，进度与花费都清楚',
+    description: '同时提交多条任务，分别查看生成进度。没有成功交付的任务，系统会自动原路退回全部积分。',
     bullets: ['提交前精确预览每条任务所需积分', '自动容错重试与多账号健康调度', '历史作品按文件夹归档，一键打包下载'],
     reverse: false,
   },
@@ -387,8 +384,7 @@ export default function CodexShowcaseSections({
           transition={{ duration: reducedMotion ? 0.05 : 0.44, ease: [0.16, 1, 0.3, 1] }}
         >
           <span className="codex-section-kicker">核心能力</span>
-          <h2>用智能体与多模型，重塑视听创作方式</h2>
-          <p>把繁琐的切平台、等排队与反复试错，收拢进一座响应迅速、透明可控的创作工作台。</p>
+          <h2>按你的节奏，掌控每一镜</h2>
         </Motion.div>
 
         <div className="codex-zigzag-stack">
@@ -434,8 +430,8 @@ export default function CodexShowcaseSections({
           transition={{ duration: reducedMotion ? 0.05 : 0.44, ease: [0.16, 1, 0.3, 1] }}
         >
           <span className="codex-section-kicker">多端同步</span>
-          <h2>桌面端、手机端与网页，全平台无缝创作</h2>
-          <p>下载 Dreamina Studio 官方客户端，跨设备同步草稿、AI 导演对话与全部成片作品。</p>
+          <h2>换个设备，接着创作</h2>
+          <p>用同一账号登录，同步草稿、AI 导演对话和成片。</p>
           <div className="codex-platform-switch" role="tablist" aria-label="客户端平台切换">
             <button
               type="button"
@@ -445,7 +441,7 @@ export default function CodexShowcaseSections({
               onClick={() => setSpotlightPlatform('windows')}
             >
               <Monitor size={14} aria-hidden="true" />
-              <span>Windows 桌面版 (.exe)</span>
+              <span>Windows</span>
             </button>
             <button
               type="button"
@@ -455,7 +451,7 @@ export default function CodexShowcaseSections({
               onClick={() => setSpotlightPlatform('macos')}
             >
               <AppleBrandIcon size={14} />
-              <span>macOS 桌面版 (.dmg)</span>
+              <span>macOS</span>
             </button>
             <button
               type="button"
@@ -465,7 +461,7 @@ export default function CodexShowcaseSections({
               onClick={() => setSpotlightPlatform('android')}
             >
               <Smartphone size={14} aria-hidden="true" />
-              <span>Android 客户端 (.apk)</span>
+              <span>Android</span>
             </button>
           </div>
         </Motion.div>

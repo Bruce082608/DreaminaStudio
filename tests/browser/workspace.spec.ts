@@ -1240,7 +1240,7 @@ test('new registration opens the four-step guide and its inspiration shortcut on
   expect(errors).toEqual([]);
 });
 
-test('returning users see the workspace without a guide or website menu entry', async ({ page }) => {
+test('returning users see the workspace without a guide and can visit the official site from the account menu', async ({ page }) => {
   await app(page, { signedOut: true });
   await page.route('**/api/auth/login', (route) => route.fulfill({ json: auth }));
   await page.goto('/#/');
@@ -1250,10 +1250,13 @@ test('returning users see the workspace without a guide or website menu entry', 
   await page.getByLabel('邮箱', { exact: true }).fill(user.email);
   await page.getByPlaceholder('请输入密码').fill('browser-test-password');
   await page.getByRole('button', { name: '登录并开始创作' }).click();
+  await expect(page.getByRole('dialog', { name: '新手引导' })).toHaveCount(0);
   await page.getByRole('button', { name: new RegExp(user.name) }).click();
   await expect(page.getByRole('menuitem', { name: '个人中心' })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: /官网/ })).toHaveCount(0);
-  await expect(page.getByRole('dialog', { name: '新手引导' })).toHaveCount(0);
+  const visitHomeItem = page.getByRole('menuitem', { name: '访问官网' });
+  await expect(visitHomeItem).toBeVisible();
+  await visitHomeItem.click();
+  await expect(page).toHaveURL(/#\/home$/);
 });
 
 test('inspiration unfolds inline above the title and composer and folds back on close', async ({ page }) => {
