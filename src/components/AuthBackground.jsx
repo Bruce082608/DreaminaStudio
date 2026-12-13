@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import wallpaper from '../assets/auth-wallpaper.mp4';
-import poster from '../assets/auth-wallpaper-poster.webp';
+import wallpaper from '../assets/sky-whale.mp4';
+import poster from '../assets/sky-whale-poster.webp';
 import { motionReduced, subscribeMotion } from '../utils/motionPreference';
 
 export default function AuthBackground() {
@@ -15,6 +15,11 @@ export default function AuthBackground() {
     return () => { clearTimeout(timer); unsubscribe(); desktop.removeEventListener('change', update);
       network?.removeEventListener?.('change', update); document.removeEventListener('visibilitychange', update); };
   }, []);
-  return enabled ? <video className="auth-wallpaper-video" autoPlay muted loop playsInline preload="none" poster={poster} aria-hidden="true" tabIndex={-1}>
-    <source src={wallpaper} type="video/mp4" /></video> : null;
+  return enabled ? (
+    <video className="auth-wallpaper-video" autoPlay muted loop playsInline preload="none"
+      poster={poster} aria-hidden="true" tabIndex={-1}
+      onLoadedMetadata={event => { event.currentTarget.playbackRate = 5 / 6; }}>
+      <source src={wallpaper} type="video/mp4" />
+    </video>
+  ) : null;
 }

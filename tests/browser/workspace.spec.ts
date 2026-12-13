@@ -1873,9 +1873,14 @@ test('login demo stays static when reduced motion is requested', async ({ page }
 
 test('mobile and reduced motion login do not request background video',async({page})=>{
   await page.setViewportSize({width:390,height:844}); await page.emulateMedia({reducedMotion:'reduce'});
-  const media:string[]=[];page.on('request',request=>{if(request.resourceType()==='media'&&request.url().includes('auth-wallpaper'))media.push(request.url());});
+  const media: string[] = [];
+  page.on('request', request => {
+    if (request.resourceType() === 'media') media.push(request.url());
+  });
   await page.route('**/api/submission-control',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({registrationEnabled:false})}));
   await page.goto('/#/login'); await page.waitForTimeout(1600);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('把想象，拍成电影。');
+  await expect.poll(() => page.locator('.auth-shell').evaluate(el => getComputedStyle(el, '::before').backgroundImage)).toContain('sky-whale-poster');
   expect(media).toEqual([]); await expect(page.locator('.auth-wallpaper-video')).toHaveCount(0);
 });
 
