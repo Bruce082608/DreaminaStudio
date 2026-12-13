@@ -204,7 +204,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   }
 
   return (
-    <main className={`auth-shell${isRegister ? ' auth-register' : ''}`}>
+    <main className={`auth-shell auth-scene${isRegister ? ' auth-register' : ''}`}>
       <AuthBackground />
       <nav className="intro-nav auth-nav" aria-label="账号导航">
         {onShowHome ? (
@@ -250,28 +250,10 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
       </nav>
 
       <section className="auth-layout">
-        <div className="auth-copy">
-          {isRegister ? (
-            <h1>让灵感，<br /><span>从此刻开始。</span></h1>
-          ) : (
-            <h1 className="auth-film-title">把想象，<br />拍成电影<span>。</span></h1>
-          )}
-          <p>从一句描述，到一段精彩。用 AI 生成图像与视频，和 AI 导演一起，把脑海中的画面变成作品。</p>
-          <AuthStudioPreview />
-          <div className="auth-capabilities">
-            <span><Clapperboard size={15} />视频创作</span>
-            <span><Image size={15} />图像生成</span>
-            <span><WandSparkles size={15} />AI 导演</span>
-          </div>
-        </div>
-
         <form className="auth-card" noValidate={isRegister} onSubmit={handleSubmit}>
           <div className="auth-card-head">
-            <span>{isRegister ? <UserPlus size={20} /> : <LogIn size={20} />}</span>
-            <div>
-              <h2>{isRegister ? '开启你的创作之旅' : '欢迎回来'}{!isRegister ? <span className="auth-welcome-dot">。</span> : null}</h2>
-              <p>{isRegister ? '创建账号，拥有自己的 AI 创作空间' : '登录 Dreamina Studio，继续你的创作'}</p>
-            </div>
+            <h2>{isRegister ? '开启你的创作之旅' : '欢迎回来'}{!isRegister && <span className="auth-welcome-dot">。</span>}</h2>
+            <p>{isRegister ? '创建账号，拥有自己的 AI 创作空间' : '登录 Dreamina Studio，继续创作'}</p>
           </div>
 
           {isRegister && !registrationEnabled ? (
@@ -459,8 +441,22 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
           >
             {isRegister ? '已有账号？立即登录' : registrationEnabled ? '还没有账号？现在注册' : '新用户注册暂时关闭'}
           </button>
-          <p className="auth-security-note"><ShieldCheck size={14} />Dreamina Studio</p>
         </form>
+
+        <div className="auth-copy">
+          {isRegister ? (
+            <h1>让灵感，<br /><span>从此刻开始。</span></h1>
+          ) : (
+            <h1 className="auth-film-title">把想象，<br />拍成电影<span>。</span></h1>
+          )}
+          <p>从一句描述，到一段精彩。用 AI 生成图像与视频，和 AI 导演一起，把脑海中的画面变成作品。</p>
+          <AuthStudioPreview />
+          <div className="auth-capabilities">
+            <span><Clapperboard size={15} />视频创作</span>
+            <span><Image size={15} />图像生成</span>
+            <span><WandSparkles size={15} />AI 导演</span>
+          </div>
+        </div>
       </section>
       <footer className="auth-footer">
         <span>Dreamina Studio</span>

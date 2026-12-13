@@ -1828,6 +1828,7 @@ test('login demo types its prompts, turns pages and can stop rotating', async ({
   await page.goto('/#/login');
 
   const demo = page.getByRole('region', { name: '创作演示' });
+  await expect(demo).toBeVisible({ timeout: 15000 });
   const prompt = demo.locator('.auth-preview-prompt > [aria-hidden]');
   const first = demo.getByRole('button', { name: '文生视频', exact: true });
   const second = demo.getByRole('button', { name: '图生视频', exact: true });
@@ -1869,6 +1870,31 @@ test('login demo stays static when reduced motion is requested', async ({ page }
 
   await demo.getByRole('button', { name: '图生视频', exact: true }).click();
   await expect(prompt).toHaveText('让参考图里的海浪轻轻拍岸，镜头从近景拉远。');
+});
+
+test('wide login and registration keep their backdrop edge to edge in both themes', async ({ page }) => {
+  await page.setViewportSize({ width: 1856, height: 896 });
+  await page.route('**/api/submission-control', route => route.fulfill({ json: { registrationEnabled: true } }));
+  await page.goto('/#/login');
+  for (const route of ['login', 'register']) {
+    await expect(page).toHaveURL(new RegExp(`#/${route}$`));
+    const scene = page.locator(route === 'login' ? '.auth-scene:not(.auth-register)' : '.auth-scene.auth-register');
+    await expect(scene.locator('form')).toBeVisible();
+    await expect.poll(() => scene.evaluate(el => {
+      const form = el.querySelector('form')!.getBoundingClientRect();
+      const title = el.querySelector('h1')!.getBoundingClientRect();
+      return form.width > 0 && form.right < title.left;
+    })).toBe(true);
+    const poster = await scene.evaluate(el => {
+      const style = getComputedStyle(el, '::before');
+      return [style.transform, style.maskImage, style.backgroundSize, parseFloat(style.width)];
+    });
+    expect(poster).toEqual(['none', 'none', 'cover', 1856]);
+    await expect(scene).toHaveCSS('color-scheme', 'dark');
+    await page.locator('.auth-nav .theme-toggle').click();
+    await expect(scene).toHaveCSS('color-scheme', 'dark');
+    if (route === 'login') await page.locator('.auth-switch').click();
+  }
 });
 
 test('mobile and reduced motion login do not request background video',async({page})=>{
