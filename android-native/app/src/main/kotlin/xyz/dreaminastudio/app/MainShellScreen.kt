@@ -64,7 +64,6 @@ import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.DreaminaAmbientBackdrop
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingDock
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.DreaminaWorkspacePet
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AgentTaskType
@@ -327,14 +326,6 @@ fun MainShellScreen(
             }
         }
 
-        // Reserve a slot in the dock so the companion never intercepts a primary action.
-        val petBusy = inFlightCount > 0 || directorActive
-        val petStatusHint = when {
-            inFlightCount > 0 && directorActive -> "渲染 ${inFlightCount} · 导演工作中"
-            inFlightCount > 0 -> "${inFlightCount} 个任务渲染中"
-            directorActive -> "AI 导演工作中"
-            else -> "轻触陪伴"
-        }
         AnimatedVisibility(
             visible = !imeVisible && activeModal == null,
             enter = if (appearance.enableMotionEffects) fadeIn() + slideInVertically { it } else EnterTransition.None,
@@ -369,9 +360,6 @@ fun MainShellScreen(
                     },
                     modifier = Modifier.weight(1f, fill = false).widthIn(max = 520.dp).fillMaxWidth(),
                 )
-                if (appearance.showWorkspacePet) {
-                    DreaminaWorkspacePet(isBusy = petBusy, statusHint = petStatusHint)
-                }
             }
         }
 

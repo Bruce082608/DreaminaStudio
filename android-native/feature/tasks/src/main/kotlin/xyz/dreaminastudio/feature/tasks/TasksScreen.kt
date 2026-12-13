@@ -179,6 +179,16 @@ fun TasksScreen(
         closeSearch()
     }
 
+    val activeChainKeys = remember(uiState.inFlightRuns) {
+        uiState.inFlightRuns.map { TasksFilterEngine.taskChainKey(it) }.toSet()
+    }
+    val openedGroupRuns = remember(uiState.openedGroupDetail?.runs, activeChainKeys) {
+        TasksFilterEngine.collapseRunsForDisplay(
+            runs = uiState.openedGroupDetail?.runs.orEmpty(),
+            activeChainKeys = activeChainKeys,
+        )
+    }
+
     Box(modifier = modifier.fillMaxSize().background(colors.bg)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(
@@ -348,7 +358,7 @@ fun TasksScreen(
                                 )
                             }
                         } else {
-                            val groupRuns = detail?.runs.orEmpty()
+                            val groupRuns = openedGroupRuns
                             if (groupRuns.isEmpty()) {
                                 item(key = "group_empty", span = StaggeredGridItemSpan.FullLine) {
                                     DreaminaEmptyState(
@@ -580,6 +590,7 @@ fun TasksScreen(
     deleteFolderTarget?.let { (key, name) ->
         AlertDialog(
             onDismissRequest = { deleteFolderTarget = null },
+            containerColor = colors.surfaceOpaque,
             title = { Text("删除文件夹") },
             text = { Text("确定删除文件夹「$name」吗？其中的作品将被移至「未归档」，不会删除作品本身。") },
             confirmButton = {

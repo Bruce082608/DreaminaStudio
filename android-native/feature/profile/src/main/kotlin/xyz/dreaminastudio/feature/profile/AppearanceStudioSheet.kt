@@ -207,18 +207,11 @@ fun AppearanceStudioSheet(
             }
 
             HorizontalDivider(color = colors.lineSoft)
-            Column {
-                ProfileSwitchRow(
-                    title = "界面与背景动效",
-                    checked = appearance.enableMotionEffects,
-                    onCheckedChange = { onUpdateAppearance(appearance.copy(enableMotionEffects = it)) },
-                )
-                ProfileSwitchRow(
-                    title = "工作台陪伴小猫",
-                    checked = appearance.showWorkspacePet,
-                    onCheckedChange = { onUpdateAppearance(appearance.copy(showWorkspacePet = it)) },
-                )
-            }
+            ProfileSwitchRow(
+                title = "界面与背景动效",
+                checked = appearance.enableMotionEffects,
+                onCheckedChange = { onUpdateAppearance(appearance.copy(enableMotionEffects = it)) },
+            )
             if (appearance != AppearanceSettings()) {
                 DreaminaSecondaryButton(
                     text = "恢复默认外观",

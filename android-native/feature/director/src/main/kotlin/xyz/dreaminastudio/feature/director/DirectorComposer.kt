@@ -822,6 +822,7 @@ private fun ReasoningEffortPill(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
+            containerColor = DreaminaTheme.colors.surfaceOpaque,
         ) {
             DirectorReasoningEffort.entries.forEach { effort ->
                 val selected = effort == current
@@ -881,6 +882,7 @@ private fun VideoModePill(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
+            containerColor = DreaminaTheme.colors.surfaceOpaque,
         ) {
             DirectorVideoMode.entries.forEach { mode ->
                 val selected = mode == current
@@ -941,6 +943,7 @@ private fun ModelChoicePill(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
+            containerColor = DreaminaTheme.colors.surfaceOpaque,
         ) {
             DirectorModelChoice.entries.forEach { choice ->
                 val selected = choice == current

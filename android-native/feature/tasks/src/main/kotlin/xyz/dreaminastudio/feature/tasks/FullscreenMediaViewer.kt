@@ -273,6 +273,7 @@ fun FullscreenMediaViewer(
                             DropdownMenu(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false },
+                                containerColor = colors.surfaceOpaque,
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("任务参数详情") },
@@ -463,6 +464,7 @@ fun FullscreenMediaViewer(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
+            containerColor = colors.surfaceOpaque,
             title = { Text("删除创作记录") },
             text = { Text("删除后将无法在任务与作品墙中恢复此记录，确定继续吗？") },
             confirmButton = {

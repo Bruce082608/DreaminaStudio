@@ -161,6 +161,7 @@ fun HistoryGroupCard(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        containerColor = colors.surfaceOpaque,
                     ) {
                         DropdownMenuItem(
                             text = { Text("重命名") },

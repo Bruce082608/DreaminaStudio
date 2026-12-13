@@ -563,7 +563,7 @@ private fun AssetLibraryCard(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
-                        containerColor = colors.surfaceElevated,
+                        containerColor = colors.surfaceOpaque,
                     ) {
                         DropdownMenuItem(
                             text = { Text("重命名", style = MaterialTheme.typography.bodyMedium) },
@@ -886,7 +886,7 @@ private fun RenameAssetDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
+        containerColor = colors.surfaceOpaque,
         titleContentColor = colors.ink,
         textContentColor = colors.muted,
         title = {
@@ -938,7 +938,7 @@ private fun DeleteAssetDialog(
     val colors = DreaminaTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
+        containerColor = colors.surfaceOpaque,
         titleContentColor = colors.ink,
         textContentColor = colors.muted,
         title = {

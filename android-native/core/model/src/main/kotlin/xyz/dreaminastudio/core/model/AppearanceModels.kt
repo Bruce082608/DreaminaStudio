@@ -49,5 +49,4 @@ data class AppearanceSettings(
     val wallpaperBlurDp: Float = 18f,
     val glassOpacity: Float = 0.78f,
     val enableMotionEffects: Boolean = true,
-    val showWorkspacePet: Boolean = true,
 )
