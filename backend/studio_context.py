@@ -5,6 +5,11 @@ from functools import lru_cache
 
 import tiktoken
 
+try:
+    from . import process_memory
+except ImportError:  # pragma: no cover - flat layout fallback
+    import process_memory
+
 # DeepSeek's 1M window includes input, reasoning and the final response.
 CONTEXT_WINDOW_TOKENS = 1_048_576
 OUTPUT_RESERVE_TOKENS = 131_072
@@ -48,8 +53,19 @@ def estimator_id() -> str:
 def estimate_text_tokens(text: str) -> int:
     if not text:
         return 0
+    _touch_encoding()
     encoding = _encoding()
     if encoding is None:
         return len(text.encode("utf-8"))
     # Leave room for differences between the two model tokenizers.
     return math.ceil(len(encoding.encode(text, disallowed_special=())) * 1.15)
+
+
+def _release_encoding() -> None:
+    """Drop the vocabulary (~32 MB); the next estimate reloads it in a fraction of a second."""
+    _encoding.cache_clear()
+    estimate_text_tokens.cache_clear()
+    tiktoken.registry.ENCODINGS.pop("cl100k_base", None)
+
+
+_touch_encoding = process_memory.release_when_idle(_release_encoding)

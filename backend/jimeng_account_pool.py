@@ -257,13 +257,13 @@ class JimengAccountPoolService:
             if record["id"] not in self.configured_accounts and record.get("backend") == "legacy":
                 record = self.store.update_jimeng_account(record["id"], {"backend": "auto"})
             self.runtime_account(record)
-        await asyncio.gather(
-            *(
-                self.refresh_account(record["id"], record_event=False, fetch_credit=False)
-                for record in records
-            ),
-            return_exceptions=True,
-        )
+        # One at a time: every check starts a Node.js CLI of ~90 MB, and a burst
+        # of them at startup was the highest memory use of the whole service.
+        for record in records:
+            try:
+                await self.refresh_account(record["id"], record_event=False, fetch_credit=False)
+            except Exception:
+                logger.warning("Startup check of Jimeng account %s failed.", record["id"], exc_info=True)
         return self.runtime_accounts()
 
     def create_account(

@@ -8,6 +8,7 @@ Module map:
 - app_config: environment-driven settings, paths, StateStore singleton
 - schemas: Pydantic request/response models
 - runtime_state: process-local mutable caches and coordination primitives
+- process_memory: allocator settings and release of idle memory
 - auth: password hashing, tokens, rate limiting, signed output URLs
 - deps: FastAPI authentication dependencies
 - file_utils: atomic JSON persistence helpers
@@ -30,9 +31,13 @@ import time  # noqa: F401  (re-exported for backwards-compatible tests)
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 try:
+    from . import process_memory
     from .performance import event_loop_monitor
 except ImportError:  # pragma: no cover
+    import process_memory
     from performance import event_loop_monitor
+
+process_memory.configure_allocator()  # before the heavy imports below
 
 
 class JsonLogFormatter(logging.Formatter):
@@ -175,6 +180,9 @@ async def startup_event():
     ))
     runtime_state.active_workers.append(asyncio.create_task(
         studio_conversations.startup_sweep(), name="studio-conversation-retention",
+    ))
+    runtime_state.active_workers.append(asyncio.create_task(
+        process_memory.maintenance_worker(), name="process-memory",
     ))
 
 

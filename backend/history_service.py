@@ -116,13 +116,16 @@ def _folder_title(key, name):
     return UNFILED_NAME if key == UNFILED_FOLDER_KEY else UNNAMED_FOLDER
 
 
-def _ranked_history(where):
+def _ranked_history(where, *, with_idea=False):
+    # The window functions hold every selected row, so the prompt text is only
+    # carried along when a search needs it.
     # A workspace retry chain follows its selected run's folder, even after a move.
     # Plan shots retain their existing latest-attempt order and download fallback.
     partition = """h.action_id, h.shot_index,
         CASE WHEN h.action_id IS NULL THEN COALESCE(h.retry_root_id, h.run_id) ELSE h.group_key END"""
     return f"""ranked AS (
-        SELECT h.*, ROW_NUMBER() OVER (
+        SELECT h.run_id, h.user_id, h.group_key, h.action_id, h.shot_index, h.attempt, h.created_at,
+            h.status, h.media_type, h.retry_root_id,{' h.idea,' if with_idea else ''} ROW_NUMBER() OVER (
             PARTITION BY {partition}
             ORDER BY (h.action_id IS NULL AND h.status='completed') DESC, h.attempt DESC,
                 h.created_at DESC, (h.retry_root_id IS NOT NULL) DESC, h.run_id DESC
@@ -160,36 +163,43 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
     # make a successfully retried shot appear in the failed category.
     # Folders without any run yet are listed too, so a new folder shows up.
     ranked = _ranked_history('h.user_id=? AND h.created_at<=?')
-    cte = f'''WITH {ranked}, groups AS (
+    # An empty search matches everything without reading prompts or whole plans.
+    matches = '''contains_fold(f.name,?) OR (
+                contains_fold(h.idea,?) OR contains_fold(c.title,?) OR
+                contains_fold(a.title,?) OR
+                contains_fold((SELECT json_extract(p.payload,'$.shots[' || h.shot_index || '].title')
+                    FROM studio_agent_actions p WHERE p.id=a.id),?)
+            )''' if query else '1'
+    folder_matches = 'contains_fold(e.name,?)' if query else '1'
+    # Plan titles are read once per plan, not once per run of the plan.
+    cte = f'''WITH {_ranked_history('h.user_id=? AND h.created_at<=?', with_idea=bool(query))}, plans AS MATERIALIZED (
+        SELECT id, json_extract(payload,'$.title') AS title FROM studio_agent_actions WHERE user_id=?
+    ), groups AS (
         SELECT h.group_key, MAX(h.created_at) AS time,
             MAX(CASE WHEN h.action_id IS NOT NULL THEN 1 ELSE 0 END) AS director,
             {HISTORY_COUNTS},
             SUM(h.downloadable=1) AS download_count,
-            MAX(c.title) AS conversation_title, MAX(json_extract(a.payload,'$.title')) AS plan_title,
+            MAX(c.title) AS conversation_title, MAX(a.title) AS plan_title,
             MAX(f.name) AS custom_name,
-            MAX(CASE WHEN contains_fold(f.name,?) OR (
-                contains_fold(h.idea,?) OR contains_fold(c.title,?) OR
-                contains_fold(json_extract(a.payload,'$.title'),?) OR
-                contains_fold(json_extract(a.payload,'$.shots[' || h.shot_index || '].title'),?)
-            ) THEN 1 ELSE 0 END) AS matches
+            MAX(CASE WHEN {matches} THEN 1 ELSE 0 END) AS matches
         FROM ranked h
-        LEFT JOIN studio_agent_actions a ON a.id=h.action_id AND a.user_id=h.user_id
+        LEFT JOIN plans a ON a.id=h.action_id
         LEFT JOIN studio_agent_conversations c ON h.group_key='conversation:' || c.id AND c.user_id=h.user_id
         LEFT JOIN history_folders f ON f.user_id=h.user_id AND f.group_key=h.group_key
         WHERE h.latest=1 GROUP BY h.group_key
         UNION ALL
         SELECT e.group_key, e.created_at AS time, 0 AS director, 0 AS shot_count, 0 AS completed,
             0 AS active, 0 AS failed, 0 AS download_count, NULL AS conversation_title, NULL AS plan_title,
-            e.name AS custom_name, contains_fold(e.name,?) AS matches
+            e.name AS custom_name, {folder_matches} AS matches
         FROM history_folders e
         WHERE e.user_id=? AND e.created_at<=? AND e.group_key LIKE 'folder:%'
             AND NOT EXISTS (SELECT 1 FROM ranked x WHERE x.latest=1 AND x.group_key=e.group_key)
     ) '''
-    params = [user.id, as_of, query, query, query, query, query, query, user.id, as_of]
+    params = [user.id, as_of, user.id, *([query] * 6 if query else []), user.id, as_of]
     condition = {'all': '1=1', 'single': 'director=0', 'director': 'director=1', 'failed': 'failed>0'}[category]
     store = get_state_store()
     with store.transaction(immediate=False) as connection:
-        # An empty needle matches everything; NULL text only matches an empty needle.
+        # NULL text never matches a search.
         connection.create_function('contains_fold', 2, lambda value, needle: int(not needle or needle.casefold() in str(value or '').casefold()), deterministic=True)
         count_row = connection.execute(cte + '''SELECT COUNT(*) AS total,
             COALESCE(SUM(director=0),0) AS single, COALESCE(SUM(director=1),0) AS director,

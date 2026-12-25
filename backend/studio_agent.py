@@ -19,11 +19,12 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence
 
 try:
-    from . import generation_timing
+    from . import generation_timing, process_memory
     from .model_availability import generation_is_available, load_model_availability
     from .performance import run_blocking
 except ImportError:  # pragma: no cover
     import generation_timing
+    import process_memory
     from model_availability import generation_is_available, load_model_availability
     from performance import run_blocking
 
@@ -1182,6 +1183,7 @@ def compact_history(messages: List[ModelMessage], model_choice: DirectorModelCho
 
 def context_usage(messages_json: str, model_choice: DirectorModelChoice = "normal") -> Dict[str, Any]:
     window = history_window(model_choice)
+    _touch_context_usage()
     return _cached_context_usage(messages_json, history_budget(model_choice, window_tokens=window), window)
 
 
@@ -1208,6 +1210,8 @@ def _cached_context_usage(messages_json: str, budget_tokens: int, window: int) -
 
 # Preserve the existing cache-control interface used by tests and maintenance.
 context_usage.cache_clear = _cached_context_usage.cache_clear
+# The cache keys are whole conversations, up to megabytes each.
+_touch_context_usage = process_memory.release_when_idle(_cached_context_usage.cache_clear)
 
 
 def steps_in_current_reply(messages: List[ModelMessage]) -> int:

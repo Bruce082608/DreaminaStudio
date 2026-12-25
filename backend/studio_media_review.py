@@ -12,7 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 try:
-    from . import app_config, inspiration_deepseek
+    from . import app_config, inspiration_deepseek, process_memory
     from .agent_service import output_url_to_local_path
     from .performance import run_blocking
     from .schemas import AgentRun
@@ -20,6 +20,7 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import app_config
     import inspiration_deepseek
+    import process_memory
     from agent_service import output_url_to_local_path
     from performance import run_blocking
     from schemas import AgentRun
@@ -59,10 +60,14 @@ def _sample(path: Path, modified_ns: int, count: int) -> tuple[tuple[float, byte
         return ()
 
 
+_touch_samples = process_memory.release_when_idle(_sample.cache_clear)
+
+
 def sample_video(path: Path, count: int) -> tuple[tuple[float, bytes], ...]:
     try:
         if path.suffix.lower() not in {".mp4", ".mov", ".webm", ".m4v"}:
             return ()
+        _touch_samples()
         return _sample(path, path.stat().st_mtime_ns, count)
     except OSError:
         return ()

@@ -106,6 +106,9 @@ RUN mkdir -p /opt/tiktoken-cache \
     && chmod -R a+rX /opt/tiktoken-cache
 
 COPY --chown=${APP_UID}:${APP_GID} . ./
+# The runtime rootfs is read-only and PYTHONDONTWRITEBYTECODE is set, so without
+# this every start compiles the whole application again.
+RUN python -m compileall -q -x '/(\._|test_)' /app
 RUN mkdir -p /app/data /app/logs /app/outputs /app/runtime-home/.config /app/runtime-home/.jimeng \
     && chown -R "${APP_UID}:${APP_GID}" /app/data /app/logs /app/outputs /app/runtime-home
 
