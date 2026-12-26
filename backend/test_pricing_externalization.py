@@ -43,27 +43,28 @@ def _sample_live_packages() -> list[dict]:
 class PricingExternalizationTest(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
         self.data_dir = Path(self.temp_dir.name)
-        self.patches = [
+        patches = [
             patch.object(app_config, "DATA_DIR", self.data_dir),
             patch.object(app_config, "DATABASE_URL", ""),
+            patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
+            patch.object(app_config, "TRANSACTIONS_FILE", self.data_dir / "credit_transactions.json"),
             patch.object(app_config, "PRICING_FILE", ""),
             patch.object(app_config, "REQUIRE_STORED_PRICING", False),
             patch.object(app_config, "IS_PRODUCTION", False),
             patch.object(app_config, "_state_store_cache", None),
             patch.object(app_config, "_migrated_store_paths", set()),
+            # The billing service imports this setting; CI must not need a real admin password.
+            patch.object(billing_service, "DEFAULT_ADMIN_PASSWORD", "pricing-fixture-only-" + "x" * 16),
         ]
-        for p in self.patches:
-            p.start()
+        for active_patch in patches:
+            active_patch.start()
+            self.addCleanup(active_patch.stop)
         self.store = app_config.get_state_store()
         billing_service.ensure_default_admin()
         self.admin = billing_service.load_users()[app_config.DEFAULT_ADMIN_EMAIL]
         self.client = TestClient(main.app)
-
-    def tearDown(self):
-        for p in reversed(self.patches):
-            p.stop()
-        self.temp_dir.cleanup()
 
     def _admin_headers(self) -> dict[str, str]:
         token = main.create_auth_token(self.admin.email, self.admin.tokenVersion)

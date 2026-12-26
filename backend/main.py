@@ -73,7 +73,7 @@ logger = logging.getLogger("dreamina_backend")
 try:
     from . import agent_service, app_release_service, billing_service, notification_service, operating_expenses, run_retries, runtime_state, studio_actions, studio_conversations, studio_director, studio_inspiration, upload_service
     from .app_config import CORS_ALLOWED_ORIGINS, IS_PRODUCTION
-    from .routes import admin_routes, agent_routes, app_release_routes, auth_routes, billing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
+    from .routes import admin_routes, agent_routes, app_release_routes, auth_routes, billing_routes, briefing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import app_release_service
@@ -88,7 +88,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_inspiration
     import upload_service
     from app_config import CORS_ALLOWED_ORIGINS, IS_PRODUCTION
-    from routes import admin_routes, agent_routes, app_release_routes, auth_routes, billing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
+    from routes import admin_routes, agent_routes, app_release_routes, auth_routes, billing_routes, briefing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
 
 
 def fastapi_docs_kwargs(is_production: bool) -> dict[str, str | None]:
@@ -118,6 +118,7 @@ app.include_router(auth_routes.router)
 app.include_router(billing_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(operating_routes.router)
+app.include_router(briefing_routes.router)
 app.include_router(agent_routes.router)
 app.include_router(ops_routes.router)
 app.include_router(studio_agent_routes.router)
