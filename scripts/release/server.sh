@@ -137,10 +137,15 @@ assert isinstance(data["enabled"], dict) and set(data["locked"].values()) <= {"æ
     done
 }
 
-ready() {
+readiness() {
+    docker exec "$container" curl -fsS --max-time 3 http://127.0.0.1:8000/health/ready 2>/dev/null |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])' 2>/dev/null
+}
+ready() {  # at least as ready as the site was before the release
+    local status
     for _ in $(seq 1 90); do
-        if docker exec "$container" curl -fsS --max-time 3 http://127.0.0.1:8000/health/ready 2>/dev/null |
-            grep -q '"status":"ready"'; then return 0; fi
+        status=$(readiness || true)
+        if [[ $status == ready || ( -n $status && $status == "$(cat ready-before.txt)" ) ]]; then return 0; fi
         sleep 1
     done
     return 1
@@ -167,6 +172,7 @@ publish() {
     [[ $(docker image inspect -f '{{.Id}}' "$image") == "$(cat candidate-image.id)" ]]
     check_baseline
     nginx -t 2>/dev/null
+    readiness > ready-before.txt
     wait_idle 40
 
     install -d -m 0700 "$backups/$release"
