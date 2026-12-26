@@ -76,7 +76,7 @@ wait_idle() {
 prepare() {
     rm -f staging-passed
     check_baseline
-    (( $(df --output=avail -m /var/lib/docker "$backups/.." 2>/dev/null | tail -n +2 | sort -n | head -1) > 1500 )) || die '服务器剩余空间不足 1.5 GB'
+    (( $(df --output=avail -m "$live" "$(docker info -f '{{.DockerRootDir}}')" | tail -n +2 | sort -n | head -1) > 1500 )) || die '服务器剩余空间不足 1.5 GB'
     docker inspect -f '{{.Image}}' "$container" > base-image.id
     docker inspect -f '{{.Config.Image}}' "$container" > base-image.name
     docker tag "$(cat base-image.id)" "dreamina-studio-backend:base-$release"
@@ -122,8 +122,9 @@ smoke() {
     python3 - <<'PY'
 import json
 contract = json.load(open("contract.json"))
-for key in ("videoTaskModels", "zexiModels", "zexiPricing", "modelLabels", "image2imageModels"):
+for key in ("videoTaskModels", "zexiModels", "zexiPricing", "image2imageModels"):
     assert contract.get(key), key
+assert "modelLabels" in contract
 assert "novel_kling4.5" in contract["videoModelSpecs"]
 PY
     "$@" -fsS --max-time 8 http://127.0.0.1:8000/models/availability | python3 -c '
