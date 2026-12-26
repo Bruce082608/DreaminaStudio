@@ -28,7 +28,7 @@ param(
     [switch]$SkipWebSync, # 已废弃的兼容参数（android-native 纯原生工程不再执行前端同步）
     [switch]$SkipTests,
     [switch]$Upload,
-    [string]$ServerUrl = "https://dreaminastudio.xyz",
+    [string]$ServerUrl = "https://dreamer3.com",
     [string]$ApiPrefix = "/api",
     [string]$ReleaseToken = $env:DREAMINA_RELEASE_UPLOAD_TOKEN,
     [string]$AdminToken = $env:DREAMINA_ADMIN_TOKEN

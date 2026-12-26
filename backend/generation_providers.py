@@ -13,6 +13,7 @@ from fastapi import HTTPException
 try:
     from .dreamina_capabilities import (
         ARK_PROVIDER,
+        ZEXI_PROVIDER,
         COMFYUI_PROVIDER,
         JIMENG_PROVIDER,
         MINIMAX_PROVIDER,
@@ -22,9 +23,11 @@ try:
     )
     from .generation_errors import MAINTENANCE_MESSAGE
     from .roles import is_admin_role
+    from . import zexi_settings
 except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import (
         ARK_PROVIDER,
+        ZEXI_PROVIDER,
         COMFYUI_PROVIDER,
         JIMENG_PROVIDER,
         MINIMAX_PROVIDER,
@@ -34,11 +37,13 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from generation_errors import MAINTENANCE_MESSAGE
     from roles import is_admin_role
+    import zexi_settings
 
 PROVIDER_LABELS = {
     JIMENG_PROVIDER: "即梦",
     MINIMAX_PROVIDER: "MiniMax",
     ARK_PROVIDER: "火山方舟",
+    ZEXI_PROVIDER: "泽西童学",
     COMFYUI_PROVIDER: "本地 ComfyUI",
     NOVEL_PROVIDER: "即梦",
 }
@@ -49,6 +54,7 @@ PROVIDER_QUEUED_STAGES = {
     JIMENG_PROVIDER: "jimeng_queued",
     MINIMAX_PROVIDER: "minimax_queued",
     ARK_PROVIDER: "ark_queued",
+    ZEXI_PROVIDER: "zexi_queued",
     COMFYUI_PROVIDER: "local_waiting_worker",
     NOVEL_PROVIDER: "jimeng_queued",
 }
@@ -56,11 +62,14 @@ PROVIDER_GENERATING_STAGES = {
     JIMENG_PROVIDER: "jimeng_generating",
     MINIMAX_PROVIDER: "minimax_generating",
     ARK_PROVIDER: "ark_generating",
+    ZEXI_PROVIDER: "zexi_generating",
     COMFYUI_PROVIDER: "local_generating",
     NOVEL_PROVIDER: "jimeng_generating",
 }
 
 MODEL_NOTES = {
+    **{model: f"泽西童学 · {spec['label']}（{zexi_settings.GROUPS[spec['group']]}，按条计价）"
+       for model, spec in zexi_settings.ZEXI_MODELS.items()},
     "minimax_h3": "MiniMax 官方 API，画质优先，768P / 2K，按条计价（输出秒数 + 参考视频秒数 + 超过 5 张的参考图）",
     "minimax_h3_highspeed": "MiniMax 官方 API，兼顾质量与速度，480P / 768P，按条计价",
     "minimax_h3_lite": "MiniMax 官方 API，成本最低，480P / 768P，按条计价",
@@ -103,6 +112,8 @@ def assert_model_allowed_for_user(model: Optional[str], user: Any) -> None:
 def provider_configured(model: Optional[str]) -> bool:
     """False for per-video API models whose provider has no API key yet."""
     provider = provider_for_model(model)
+    if provider == ZEXI_PROVIDER:
+        return zexi_settings.model_configured(model)
     if provider == ARK_PROVIDER:
         try:
             from . import ark_provider
@@ -139,6 +150,8 @@ def assert_provider_ready(model: Optional[str], user: Any = None) -> None:
 
 def _assert_provider_ready(model: Optional[str]) -> None:
     provider = provider_for_model(model)
+    if provider == ZEXI_PROVIDER:
+        return zexi_settings.assert_ready(model)
     if provider == MINIMAX_PROVIDER:
         try:
             from . import minimax_provider
@@ -209,6 +222,7 @@ def provider_status_summary() -> Dict[str, Any]:
     return {
         "minimax": minimax_provider.minimax_lane_status(),
         "ark": ark_provider.ark_lane_status(),
+        "zexi": zexi_settings.zexi_lane_status(),
         "comfyui": comfy_provider.worker_status(),
         "novel": novel_provider.novel_lane_status(),
     }

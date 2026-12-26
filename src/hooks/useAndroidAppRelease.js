@@ -82,7 +82,7 @@ export default function useAndroidAppRelease({ enabled = true } = {}) {
   const absoluteDownloadUrl = downloadHref ? toAbsoluteUrl(downloadHref) : '';
   const pageOriginUrl = typeof window !== 'undefined' && window.location?.origin
     ? window.location.origin
-    : 'https://dreaminastudio.xyz';
+    : 'https://dreamer3.com';
   const qrTargetUrl = absoluteDownloadUrl || pageOriginUrl;
 
   const fileName = state.release?.fileName || '';

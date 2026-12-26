@@ -137,11 +137,11 @@ class TasksFilterEngineTest {
         )
         val items = TasksFormatters.resolveViewerItems(
             multiImage,
-            ServerConfig(serverUrl = "https://dreaminastudio.xyz", apiPrefix = "/api"),
+            ServerConfig(serverUrl = "https://dreamer3.com", apiPrefix = "/api"),
         )
         assertEquals(2, items.size)
         assertTrue(items.none { it.isVideo })
-        assertEquals("https://dreaminastudio.xyz/api/outputs/a.png", items[0].url)
+        assertEquals("https://dreamer3.com/api/outputs/a.png", items[0].url)
         assertEquals("image/png", items[0].mimeType)
     }
 

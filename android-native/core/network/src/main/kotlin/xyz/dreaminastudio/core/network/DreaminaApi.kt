@@ -40,6 +40,7 @@ import xyz.dreaminastudio.core.model.DirectorDeleteResponse
 import xyz.dreaminastudio.core.model.DirectorModelAvailability
 import xyz.dreaminastudio.core.model.DirectorStopRetriesResponse
 import xyz.dreaminastudio.core.model.EmailVerificationRequest
+import xyz.dreaminastudio.core.model.PasswordResetPayload
 import xyz.dreaminastudio.core.model.EmailVerificationResponse
 import xyz.dreaminastudio.core.model.FirstTrialCheckout
 import xyz.dreaminastudio.core.model.FollowUpCreatePayload
@@ -105,6 +106,12 @@ interface DreaminaApi {
     suspend fun requestRegistrationCode(
         @Body payload: EmailVerificationRequest,
     ): EmailVerificationResponse
+
+    @POST("auth/password-reset/code")
+    suspend fun requestPasswordResetCode(@Body payload: EmailVerificationRequest): EmailVerificationResponse
+
+    @POST("auth/password-reset")
+    suspend fun resetPassword(@Body payload: PasswordResetPayload): Response<Unit>
 
     @POST("auth/register")
     suspend fun register(@Body payload: RegisterPayload): AuthResponse

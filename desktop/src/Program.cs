@@ -35,7 +35,7 @@ namespace DreaminaStudio.Desktop
         [STAThread]
         private static void Main(string[] args)
         {
-            // Enable TLS 1.2 / 1.3 for modern HTTPS APIs (dreaminastudio.xyz).
+            // Enable TLS 1.2 / 1.3 for modern HTTPS APIs (dreamer3.com).
             try
             {
                 ServicePointManager.SecurityProtocol =

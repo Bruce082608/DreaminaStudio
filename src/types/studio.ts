@@ -6,6 +6,7 @@ export interface DraftReference {
   id: string; name: string; roleName: string; libraryName?: string; mediaKind: MediaKind;
   file: File | null; url: string; uploadId: string; uploadKey?: string;
   uploadStatus?: UploadStatus; uploadError?: string;
+  durationSeconds?: number;
 }
 export interface CreationDraft {
   taskType: TaskType; idea: string; draftDuration: number; ratio: string;
@@ -24,6 +25,7 @@ export interface GenerationPricing {
   multiframePer5Seconds: number;
   /** Ark per-video quote = ceil(official token cost in 元 × arkCreditsPerYuan). */
   arkCreditsPerYuan?: number; arkMinimumCredits?: number;
+  zexiCreditsPerYuan?: number; zexiMinimumCredits?: number;
   localVideoPerVideo?: number; creditYuanHint?: number;
 }
 export interface RunSummary {

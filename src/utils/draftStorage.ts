@@ -25,7 +25,8 @@ export function normalizeDraft(value: unknown): CreationDraft | null {
   draft.selectedModel = typeof raw.selectedModel === 'string' ? raw.selectedModel : null;
   draft.useCustomSize = raw.useCustomSize === true;
   draft.transitions = Array.isArray(raw.transitions) ? raw.transitions.filter((item) => typeof item?.prompt === 'string' && typeof item.duration === 'string').slice(0, 19) : [];
-  draft.references = Array.isArray(raw.references) ? raw.references.filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string' && ['image','video','audio'].includes(item.mediaKind)).slice(0, 50).map((item) => {
+  // HappyWan 支持 50 张图片、10 段视频和 10 段音频。
+  draft.references = Array.isArray(raw.references) ? raw.references.filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string' && ['image','video','audio'].includes(item.mediaKind)).slice(0, 70).map((item) => {
     const next: DraftReference = {
       ...item, roleName: typeof item.roleName === 'string' ? item.roleName : '', url: '',
       file: typeof Blob !== 'undefined' && item.file instanceof Blob ? item.file : null,

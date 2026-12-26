@@ -10,8 +10,8 @@ Locks are stored, so a restart does not reopen a channel without money. They
 end when the administrator clears them or saves a new key, when the account's
 balance rises, or when a task that was already queued is accepted again.
 
-Keys: ``ark``, ``minimax``, ``novel:<account>``, ``jimeng:<account>`` and
-``model:<site model>`` for problems of a single model.
+Keys: ``ark``, ``minimax``, ``zexi:<key group>``, ``novel:<account>``,
+``jimeng:<account>`` and ``model:<site model>`` for problems of a single model.
 """
 import logging
 import time
@@ -20,15 +20,19 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 try:
     from .app_config import get_state_store
     from .dreamina_capabilities import (
-        ARK_PROVIDER, JIMENG_PROVIDER, MINIMAX_PROVIDER, NOVEL_PROVIDER, provider_for_model,
+        ARK_PROVIDER, JIMENG_PROVIDER, MINIMAX_PROVIDER, NOVEL_PROVIDER, ZEXI_PROVIDER,
+        provider_for_model,
     )
     from .generation_errors import MAINTENANCE_MESSAGE, failure_kind
+    from .zexi_catalog import ZEXI_MODELS
 except ImportError:  # pragma: no cover - flat layout fallback
     from app_config import get_state_store
     from dreamina_capabilities import (
-        ARK_PROVIDER, JIMENG_PROVIDER, MINIMAX_PROVIDER, NOVEL_PROVIDER, provider_for_model,
+        ARK_PROVIDER, JIMENG_PROVIDER, MINIMAX_PROVIDER, NOVEL_PROVIDER, ZEXI_PROVIDER,
+        provider_for_model,
     )
     from generation_errors import MAINTENANCE_MESSAGE, failure_kind
+    from zexi_catalog import ZEXI_MODELS
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -36,6 +40,7 @@ LOCKS_KEY = "provider-locks-v1"
 LANE_LABELS = {
     ARK_PROVIDER: "火山方舟",
     MINIMAX_PROVIDER: "MiniMax",
+    ZEXI_PROVIDER: "泽西",
     NOVEL_PROVIDER: "即梦新版（短剧 CLI）",
     JIMENG_PROVIDER: "即梦（dreamina CLI）",
 }
@@ -85,7 +90,7 @@ def submission_accepted(provider: str, account_id: str, model: str) -> None:
     """A provider accepted a new task: whatever blocked it is over."""
     locks = _load()
     if locks:
-        for key in (_lane_key(provider, account_id), f"model:{model}"):
+        for key in (_model_lane(model) if provider == ZEXI_PROVIDER else _lane_key(provider, account_id), f"model:{model}"):
             if key in locks:
                 unlock(key)
 
@@ -98,7 +103,13 @@ def _lane_key(provider: str, account_id: str) -> str:
     return f"{provider}:{_pool_id(account_id)}" if provider in {NOVEL_PROVIDER, JIMENG_PROVIDER} else provider
 
 
-def _alert(key: str, title: str, message: str) -> None:
+def _model_lane(model: str) -> str:
+    """Zexi bills every key group on its own, so each group is a lane."""
+    provider = provider_for_model(model)
+    return f"{ZEXI_PROVIDER}:{ZEXI_MODELS[model]['group']}" if provider == ZEXI_PROVIDER else provider
+
+
+def alert(key: str, title: str, message: str) -> None:
     try:
         from .notification_service import notify_admins_provider_alert
     except ImportError:  # pragma: no cover
@@ -113,7 +124,7 @@ _MODEL_CODES = ("modelnotopen",)
 def record_failure(provider: str, account_id: str, model: str, detail: str, code: str = "") -> None:
     """Lock what a finally failed task proves unusable.
 
-    Ark, MiniMax and jimeng-novel lock their own lane where they classify the
+    Ark, MiniMax, Zexi and jimeng-novel lock their own lane where they classify the
     account error; this covers single models and the dreamina accounts.
     """
     kind = failure_kind(detail)
@@ -129,7 +140,7 @@ def record_failure(provider: str, account_id: str, model: str, detail: str, code
     lines = [line.strip() for line in (detail or "").splitlines() if line.strip() and not line.lstrip().startswith(("{", "["))]
     summary = (lines[1] if len(lines) > 1 else lines[0] if lines else kind)[:200]
     if lock(key, summary, code or kind):
-        _alert(key, f"{subject} 已锁定", f"{subject} 返回：{summary}。相关模型已对用户锁定。{RECOVERY_HINT}")
+        alert(key, f"{subject} 已锁定", f"{subject} 返回：{summary}。相关模型已对用户锁定。{RECOVERY_HINT}")
 
 
 def observe_balance(provider: str, account_id: str, balance: Optional[int]) -> None:
@@ -141,12 +152,12 @@ def observe_balance(provider: str, account_id: str, balance: Optional[int]) -> N
     if entry is None:
         if provider == NOVEL_PROVIDER and balance <= 0 and lock(key, "账号积分余额为 0", "ZeroBalance"):
             _change(lambda locks: locks[key].update(balance=balance) if key in locks else None)
-            _alert(key, "即梦短剧 CLI 账号积分用完", f"账号 {_pool_id(account_id)} 的积分余额为 0，相关模型已对用户锁定。充值后会自动恢复。")
+            alert(key, "即梦短剧 CLI 账号积分用完", f"账号 {_pool_id(account_id)} 的积分余额为 0，相关模型已对用户锁定。充值后会自动恢复。")
         return
     known = entry.get("balance")
     if known is not None and balance > known:
         unlock(key)
-        _alert(
+        alert(
             key, "生成通道已恢复",
             f"账号 {_pool_id(account_id)} 的积分从 {known} 增加到 {balance}，相关模型已自动对用户开放。",
         )
@@ -161,6 +172,14 @@ def accounts_to_recheck() -> List[str]:
         key.split(":", 1)[1] for key in _load()
         if key.startswith((f"{NOVEL_PROVIDER}:", f"{JIMENG_PROVIDER}:"))
     })
+
+
+def _zexi_settings():
+    try:
+        from . import zexi_settings
+    except ImportError:  # pragma: no cover
+        import zexi_settings
+    return zexi_settings
 
 
 def _novel_reason(locks: Dict[str, Dict[str, Any]], records: List[Dict[str, Any]]) -> Optional[str]:
@@ -199,7 +218,10 @@ def _jimeng_reason(locks: Dict[str, Dict[str, Any]], records: List[Dict[str, Any
 
 
 def _lane_reasons(locks: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
-    reasons = {key: locks[key]["reason"] for key in (ARK_PROVIDER, MINIMAX_PROVIDER) if key in locks}
+    reasons = {
+        key: entry["reason"] for key, entry in locks.items()
+        if key in {ARK_PROVIDER, MINIMAX_PROVIDER} or key.startswith(f"{ZEXI_PROVIDER}:")
+    }
     records = get_state_store().list_jimeng_accounts()
     for provider, reason in ((NOVEL_PROVIDER, _novel_reason(locks, records)), (JIMENG_PROVIDER, _jimeng_reason(locks, records))):
         if reason:
@@ -216,7 +238,7 @@ def locked_models(models: Iterable[str]) -> Dict[str, str]:
     result = {}
     for model in models:
         entry = locks.get(f"model:{model}")
-        reason = entry["reason"] if entry else lanes.get(provider_for_model(model))
+        reason = entry["reason"] if entry else lanes.get(_model_lane(model))
         if reason:
             result[model] = reason
     return result
@@ -233,13 +255,15 @@ def describe_locks() -> List[Dict[str, Any]]:
     items = []
     for key, entry in locks.items():
         scope, _, name = key.partition(":")
-        label = f"模型 {name}" if scope == "model" else LANE_LABELS.get(scope, scope) + (f" · 账号 {name}" if name else "")
+        label = f"模型 {name}" if scope == "model" else LANE_LABELS.get(scope, scope)
+        if name and scope != "model":
+            label += f" · 分组 {_zexi_settings().GROUPS.get(name, name)}" if scope == ZEXI_PROVIDER else f" · 账号 {name}"
         items.append({
             "key": key, "label": label, "model": name if scope == "model" else None,
             "reason": entry.get("reason") or "", "code": entry.get("code") or "",
             "since": entry.get("since"), "clearable": True,
             # One locked account of several does not lock the lane yet.
-            "blocking": scope == "model" or scope in lanes,
+            "blocking": scope == "model" or scope in lanes or key in lanes,
         })
     for provider in (NOVEL_PROVIDER, JIMENG_PROVIDER):
         if provider in lanes and not any(key.startswith(f"{provider}:") for key in locks):
@@ -267,6 +291,8 @@ def clear_lock(key: str) -> bool:
         except ImportError:  # pragma: no cover
             import minimax_provider as provider_module
         provider_module.resume_minimax_lane()
+    elif scope == ZEXI_PROVIDER and name:
+        _zexi_settings().resume_group(name)
     elif scope == NOVEL_PROVIDER and name:
         try:
             from . import novel_provider as provider_module

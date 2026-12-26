@@ -314,7 +314,8 @@ object CreateDraftReducer {
         if (allRefs.any { it.isUploading }) {
             return "参考素材上传中，请稍候…"
         }
-        if (allRefs.any { !it.error.isNullOrBlank() || it.id.isNullOrBlank() }) {
+        allRefs.firstOrNull { !it.error.isNullOrBlank() }?.error?.let { return it }
+        if (allRefs.any { it.id.isNullOrBlank() }) {
             return "部分参考素材未上传完成，请重试或移除"
         }
         val effectiveModel = draft.model.ifEmpty { contract.defaultTaskModels[draft.taskType].orEmpty() }

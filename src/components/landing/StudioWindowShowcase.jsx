@@ -117,7 +117,7 @@ export default function StudioWindowShowcase({ reducedMotion = false }) {
           </div>
           <div className="codex-window-title">
             <img src="/dreamina-logo-192.png" alt="" width="16" height="16" />
-            <span>Dreamina Studio</span>
+            <span>梦之镜</span>
             <span className="codex-window-sep">/</span>
             <span className="codex-window-crumb">创作工作台</span>
           </div>

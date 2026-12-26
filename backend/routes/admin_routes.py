@@ -902,14 +902,42 @@ def get_jimeng_account_login_qr(
 
 try:
     from .. import ark_provider as _ark_provider
+    from .. import zexi_settings
     from .. import minimax_provider as _minimax_provider
     from ..generation_providers import provider_status_summary as _provider_status_summary
 except ImportError:  # pragma: no cover
     import ark_provider as _ark_provider
+    import zexi_settings
     import minimax_provider as _minimax_provider
     from generation_providers import provider_status_summary as _provider_status_summary
 
 from pydantic import BaseModel as _BaseModel, ConfigDict as _ConfigDict, Field as _Field
+
+
+class ZexiGroup(_BaseModel):
+    model_config = _ConfigDict(extra="forbid")
+    group: str
+
+
+class ZexiSettingsUpdate(ZexiGroup):
+    apiKey: Optional[str] = _Field(default=None, max_length=1024)
+    clearApiKey: bool = False
+
+
+@router.get("/admin/providers/zexi")
+def get_zexi_config(_: UserRecord = Depends(require_super_admin)):
+    return zexi_settings.zexi_lane_status()
+
+
+@router.put("/admin/providers/zexi")
+def update_zexi_config(payload: ZexiSettingsUpdate, _: UserRecord = Depends(require_super_admin)):
+    zexi_settings.save_group(payload.group, payload.apiKey, clear=payload.clearApiKey)
+    return zexi_settings.zexi_lane_status()
+
+
+@router.post("/admin/providers/zexi/check")
+async def test_zexi_config(payload: ZexiGroup, _: UserRecord = Depends(require_super_admin)):
+    return await zexi_settings.check_group(payload.group)
 
 
 class ArkSettingsUpdate(_BaseModel):

@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 
 from backend import (
     agent_service, app_config, ark_provider, main, minimax_provider, novel_provider, provider_health, studio_agent,
+    zexi_provider, zexi_settings,
 )
-from backend.generation_errors import MAINTENANCE_MESSAGE
+from backend.generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
 from backend.generation_scheduler import GenerationAccount, GenerationTask
 from backend.model_availability import (
     assert_model_available, generation_is_available, load_model_availability, set_model_availability,
@@ -32,6 +33,7 @@ class ProviderHealthTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
             patch.dict(ark_provider._lane_state, {"pausedUntil": 0.0}),
             patch.dict(minimax_provider._lane_state, {"pausedUntil": 0.0}),
             patch.dict(novel_provider._account_pauses, {}, clear=True),
+            patch.dict(zexi_settings._paused, {}, clear=True),
         ]
         for active in self.lane_patches:
             active.start()
@@ -91,6 +93,48 @@ class ProviderHealthTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.alerts(self.user), [])
         self.assertEqual(len(self.alerts(self.admin)), 1)
         self.assertIn("overdue", self.alerts(self.admin)[0]["message"])
+
+    def test_a_zexi_key_group_without_money_locks_only_its_own_models(self):
+        cheap, wan = "zexi_seedance-select-mini", "zexi_wan3.0-video"
+        for group, model in (("select", cheap), ("wan", wan)):
+            zexi_settings.save_group(group, f"zexi-test-key-{group}")
+            set_model_availability(model, True)
+        for _ in range(2):
+            error = zexi_provider._error(cheap, 402, {"error": {"message": "https://private.example/secret 余额不足"}})
+        self.assertEqual(error.code, "AccountError")
+
+        public = self.settings_for(self.user)
+        self.assertEqual(public["locked"][cheap], MAINTENANCE_MESSAGE)
+        self.assertNotIn(wan, public["locked"])
+        self.assertTrue(public["enabled"][wan])
+        self.assert_no_secret(public)
+        self.assertEqual(self.settings_for(self.admin)["locked"][cheap], "泽西返回 HTTP 402：余额或额度不足，请充值")
+        self.assertEqual(self.alerts(self.user), [])
+        self.assertEqual(len(self.alerts(self.admin)), 1)
+        self.assertNotIn("private.example", str(self.alerts(self.admin)))
+        for text in (str(error), "泽西分组暂时暂停，请稍后再试", "泽西分组未配置或未授权该模型"):
+            self.assertIn(MAINTENANCE_MESSAGE, hide_account_fault(text))
+
+        listed = self.client.get("/admin/provider-locks", headers=self.auth(self.admin)).json()["locks"]
+        self.assertEqual([(item["key"], item["label"], item["blocking"]) for item in listed],
+                         [("zexi:select", "泽西 · 分组 Seedance 特价", True)])
+
+        # A paid task of another group proves nothing about this one.
+        provider_health.submission_accepted("zexi", "zexi", wan)
+        self.assertFalse(generation_is_available("text2video", cheap))
+        cleared = self.client.post("/admin/provider-locks/clear", headers=self.auth(self.admin), json={"key": "zexi:select"})
+        self.assertEqual(cleared.json(), {"locks": []})
+        self.assertTrue(generation_is_available("text2video", cheap))
+        self.assertFalse(zexi_settings.is_paused(cheap))
+
+        # So do an accepted task and a new key.
+        zexi_provider._error(cheap, 401, {})
+        self.assertIn("密钥无效", self.settings_for(self.admin)["locked"][cheap])
+        provider_health.submission_accepted("zexi", "zexi", cheap)
+        self.assertTrue(generation_is_available("text2video", cheap))
+        zexi_provider._error(cheap, 403, {})
+        zexi_settings.save_group("select", "zexi-test-key-new")
+        self.assertTrue(generation_is_available("text2video", cheap))
 
     def test_the_lock_outlives_the_pause_and_a_restart(self):
         minimax_provider.classify_minimax_error(200, "1008", "insufficient balance")

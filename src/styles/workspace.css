@@ -1279,6 +1279,12 @@ body.is-resizing-prompt * {
   background: #172dd7;
 }
 
+.workspace-shell .single-dropdown-trigger-logo.logo-zexi {
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+}
+
 .workspace-shell .single-dropdown-trigger > span,
 .workspace-shell .single-reference-trigger > span {
   color: var(--studio-faint);
@@ -1359,6 +1365,12 @@ body.is-resizing-prompt * {
   gap: 0.35rem;
 }
 
+/* Keep the submit button from covering model/parameter controls on narrow screens. */
+.workspace-shell:not(.dt-workspace) .single-composer[data-toolbar-density='compact-icons'] .single-composer-toolbar {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-toolbar-options {
   gap: 0.3rem;
 }
@@ -1413,6 +1425,26 @@ body.is-resizing-prompt * {
 .workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-submit-button {
   gap: 0.4rem;
   padding: 0 0.3rem 0 0.68rem;
+}
+
+@media (max-width: 420px) {
+  .workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-composer-toolbar {
+    padding-inline: 0.4rem;
+  }
+
+  .workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-submit-button {
+    flex-direction: column-reverse;
+    justify-content: center;
+    gap: 0;
+    min-width: 3.75rem;
+    padding: 0.25rem 0.4rem;
+    border-radius: var(--studio-radius-control);
+    line-height: 1.25;
+  }
+
+  .workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-submit-icon {
+    display: none;
+  }
 }
 
 .workspace-shell .single-submit-wrap {
@@ -1486,12 +1518,21 @@ body.is-resizing-prompt * {
   width: 20rem;
 }
 
+.workspace-shell .single-dropdown-menu.model .single-dropdown-option-list {
+  grid-auto-rows: max-content;
+}
+
 .workspace-shell .single-choice-menu {
   display: flex;
   flex-direction: column;
 }
 
 @media (min-width: 721px) {
+  .workspace-shell .single-dropdown-menu.model.is-grouped {
+    width: 25rem;
+    max-height: min(26rem, var(--dropdown-available-height, 100svh));
+  }
+
   .workspace-shell .single-dropdown-menu {
     max-height: min(34rem, var(--dropdown-available-height, 100svh));
   }
@@ -1879,7 +1920,7 @@ body.is-resizing-prompt * {
   height: 1.25rem;
 }
 
-.workspace-shell .single-dropdown-option-visual.logo-jimeng {
+.workspace-shell .single-dropdown-option-visual:is(.logo-jimeng, .logo-novel, .logo-seedance) {
   border-color: transparent;
   background: #0b0d12;
 }
@@ -1887,6 +1928,17 @@ body.is-resizing-prompt * {
 .workspace-shell .single-dropdown-option-visual.logo-comfyui {
   border-color: transparent;
   background: #172dd7;
+}
+
+.workspace-shell .single-dropdown-option-visual.logo-zexi {
+  overflow: hidden;
+  border: 0;
+}
+
+.workspace-shell .single-dropdown-option-visual.logo-zexi img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .workspace-shell .single-dropdown-group-copy {
@@ -1930,7 +1982,16 @@ body.is-resizing-prompt * {
 }
 
 .workspace-shell .single-dropdown-group-back > strong {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
   font-size: var(--studio-text-sm);
+}
+
+.workspace-shell .single-dropdown-group-back img {
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: var(--studio-radius-sm);
 }
 
 .workspace-shell .single-dropdown-group-back > small {
@@ -1939,6 +2000,106 @@ body.is-resizing-prompt * {
   font-size: var(--studio-text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The long Zexi catalogue keeps navigation and series filters above the scroll area. */
+.workspace-shell .single-dropdown-menu[data-group="zexi"] .single-dropdown-group-back > small {
+  text-align: right;
+}
+
+.workspace-shell .single-dropdown-series {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.45rem 0.55rem;
+  border-bottom: 1px solid var(--studio-line-soft);
+}
+
+.workspace-shell .single-dropdown-series button {
+  flex: auto;
+  padding: 0.35rem 0.3rem;
+  border: 0;
+  border-radius: var(--studio-radius-sm);
+  background: transparent;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.workspace-shell .single-dropdown-series button:hover {
+  background: var(--studio-n100);
+}
+
+.workspace-shell .single-dropdown-series button[aria-pressed="true"] {
+  background: var(--studio-brand-soft);
+  color: var(--studio-brand-ink);
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .workspace-shell .single-dropdown-series button {
+    min-height: 2.25rem;
+  }
+}
+
+@media (max-width: 355px) {
+  .workspace-shell .single-dropdown-series {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.workspace-shell .single-choice-menu.model .single-dropdown-option-copy {
+  display: grid;
+  min-width: 0;
+  gap: 0.15rem;
+  line-height: 1.4;
+}
+
+.workspace-shell .single-choice-menu.model .single-dropdown-option-copy > :is(strong, small) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.workspace-shell .single-choice-menu.model .single-dropdown-option-copy small {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+}
+
+.workspace-shell .single-choice-menu.model .single-dropdown-option[data-status] > em {
+  color: var(--studio-brand-ink);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-shell .single-choice-menu.model .single-dropdown-option[aria-disabled="true"][data-status] {
+  opacity: 1;
+}
+
+.workspace-shell .single-dropdown-option[aria-disabled="true"][data-status] .single-dropdown-option-visual {
+  opacity: 0.65;
+}
+
+.workspace-shell .single-dropdown-option[aria-disabled="true"][data-status] .single-dropdown-option-label {
+  color: var(--studio-muted);
+  font-weight: 500;
+}
+
+.workspace-shell .single-choice-menu.model .single-dropdown-option[aria-disabled="true"][data-status] > em {
+  padding: 0.15rem 0.4rem;
+  border-radius: var(--studio-radius-sm);
+  background: var(--studio-n100);
+  color: var(--studio-faint);
+}
+
+.workspace-shell .single-dropdown-option.selected[aria-disabled="true"][data-status] > em {
+  margin-right: 1.1rem;
+}
+
+.workspace-shell .single-choice-menu.model .single-dropdown-option[data-status="unavailable"] small {
+  color: var(--studio-warm);
 }
 
 .workspace-shell .single-dropdown-check {

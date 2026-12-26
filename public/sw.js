@@ -1,4 +1,4 @@
-/* Dreamina Studio service worker.
+/* 梦之镜 service worker.
  *
  * Only the app shell is cached, so the installed app opens fast and shows
  * the last loaded version when the network drops. API calls, the SSE
@@ -9,7 +9,7 @@
  * - /assets/*: hashed by Vite, so cache first and keep forever (trimmed).
  * - Icons and the manifest: served from cache, refreshed in the background.
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL_CACHE = `ds-shell-${VERSION}`;
 const ASSET_CACHE = `ds-assets-${VERSION}`;
 const MAX_ASSET_ENTRIES = 200;

@@ -13,7 +13,7 @@ import secrets
 import time
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
@@ -64,6 +64,7 @@ try:
         AuthResponse,
         EmailVerificationRequest,
         EmailVerificationResponse,
+        PasswordResetPayload,
         LoginEvent,
         NotificationRecord,
         SiteBannerRecord,
@@ -135,6 +136,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         AuthResponse,
         EmailVerificationRequest,
         EmailVerificationResponse,
+        PasswordResetPayload,
         LoginEvent,
         NotificationRecord,
         SiteBannerRecord,
@@ -188,18 +190,36 @@ def get_submission_control():
 @router.post("/auth/register/code", response_model=EmailVerificationResponse)
 def request_registration_verification_code(payload: EmailVerificationRequest, request: Request):
     assert_public_registration_enabled()
+    return _request_email_code(payload, request, purpose="register")
+
+
+@router.post("/auth/password-reset/code", response_model=EmailVerificationResponse)
+def request_password_reset_code(
+    payload: EmailVerificationRequest, request: Request, background_tasks: BackgroundTasks,
+):
+    return _request_email_code(payload, request, purpose="reset_password", background_tasks=background_tasks)
+
+
+def _reset_purpose(user: dict) -> str:
+    # A password change or session revocation also invalidates outstanding codes.
+    return f"reset_password:{user['id']}:{user.get('tokenVersion', 0)}"
+
+
+def _request_email_code(
+    payload: EmailVerificationRequest, request: Request, *, purpose: str,
+    background_tasks: Optional[BackgroundTasks] = None,
+):
     try:
         email = normalize_email_address(payload.email)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
     now = time.time()
-    purpose = "register"
     challenge_id = f"verify-{secrets.token_urlsafe(24)}"
     verification_code = f"{secrets.randbelow(1_000_000):06d}"
     request_ip_hash = email_verification_request_ip_hash(request)
     store = get_state_store()
-    already_registered = False
+    resetting = purpose == "reset_password"
 
     with store.transaction() as connection:
         latest = store.latest_email_verification_challenge(
@@ -242,10 +262,11 @@ def request_registration_verification_code(payload: EmailVerificationRequest, re
             )
 
         try:
-            store.get_user(email=email, connection=connection)
-            already_registered = True
+            account = store.get_user(email=email, connection=connection)
         except RecordNotFoundError:
-            already_registered = False
+            account = None
+        eligible = account and account.get("status") == "active" and account.get("emailVerifiedAt")
+        digest_purpose = _reset_purpose(account) if resetting and eligible else purpose
 
         store.create_email_verification_challenge(
             {
@@ -255,7 +276,7 @@ def request_registration_verification_code(payload: EmailVerificationRequest, re
                 "codeDigest": email_verification_digest(
                     challenge_id=challenge_id,
                     email=email,
-                    purpose=purpose,
+                    purpose=digest_purpose,
                     code=verification_code,
                 ),
                 "expiresAt": now + EMAIL_VERIFICATION_TTL_SECONDS,
@@ -267,7 +288,7 @@ def request_registration_verification_code(payload: EmailVerificationRequest, re
             connection=connection,
         )
 
-    if not already_registered:
+    def deliver():
         try:
             delivery_receipt = email_service.send_verification_email(
                 recipient=email,
@@ -293,10 +314,19 @@ def request_registration_verification_code(payload: EmailVerificationRequest, re
                 )
         except EmailDeliveryError as error:
             store.invalidate_email_verification_challenge(challenge_id)
+            if resetting:
+                logger.warning("Password reset mail failed for challenge %s", challenge_id)
+                return
             raise HTTPException(
                 status_code=503,
                 detail="验证码邮件暂时无法发送，请稍后再试",
             ) from error
+    # Do not expose account existence through response time or delivery errors.
+    if resetting:
+        if eligible:
+            background_tasks.add_task(deliver)
+    elif account is None:
+        deliver()
     elif app_config.IS_PRODUCTION:
         time.sleep(0.15 + secrets.randbelow(200) / 1000.0)
 
@@ -304,8 +334,48 @@ def request_registration_verification_code(payload: EmailVerificationRequest, re
         challengeId=challenge_id,
         expiresIn=EMAIL_VERIFICATION_TTL_SECONDS,
         retryAfter=EMAIL_VERIFICATION_RESEND_SECONDS,
-        message="如果该邮箱可用于注册，验证码已发送",
+        message="如果该邮箱已注册并通过验证，请查收重置验证码" if resetting else "如果该邮箱可用于注册，验证码已发送",
     )
+
+
+@router.post("/auth/password-reset", status_code=204)
+def reset_password(payload: PasswordResetPayload):
+    try:
+        email = normalize_email_address(payload.email)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    store = get_state_store()
+    changed = False
+    with store.transaction() as connection:
+        now = time.time()
+        challenge = store.get_email_verification_challenge(
+            payload.challengeId, email=email, purpose="reset_password", connection=connection,
+        )
+        if (challenge and challenge["consumedAt"] is None and challenge["expiresAt"] > now
+                and challenge["attemptCount"] < challenge["maxAttempts"]):
+            try:
+                account = store.get_user(email=email, connection=connection)
+            except RecordNotFoundError:
+                account = None
+            if account and account.get("status") == "active" and account.get("emailVerifiedAt"):
+                digest = email_verification_digest(
+                    challenge_id=payload.challengeId, email=email,
+                    purpose=_reset_purpose(account), code=payload.verificationCode,
+                )
+                if secrets.compare_digest(digest, challenge["codeDigest"]):
+                    store.update_user_metadata(
+                        account["id"], changes={"passwordHash": hash_password(payload.newPassword)},
+                        increments=("tokenVersion",), require_active=True, connection=connection,
+                    )
+                    changed = True
+            store.record_email_verification_attempt(
+                payload.challengeId, consumed_at=now if changed else None, connection=connection,
+            )
+    # Raise after commit so failed attempts count towards the limit.
+    if not changed:
+        raise HTTPException(status_code=400, detail="验证码无效或已过期")
+    return Response(status_code=204)
 
 
 @router.post("/auth/register", response_model=AuthResponse)

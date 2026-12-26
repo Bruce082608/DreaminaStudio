@@ -51,6 +51,7 @@ try:
     from .jimeng_account_pool import JimengAccountInUse, JimengAccountPoolService
     from .dreamina_capabilities import (
         ARK_PROVIDER,
+        ZEXI_PROVIDER,
         COMFYUI_PROVIDER,
         JIMENG_PROVIDER,
         MINIMAX_PROVIDER,
@@ -63,6 +64,7 @@ try:
     from .generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
     from .provider_errors import ExternalProviderError
     from . import ark_provider, comfy_provider, minimax_provider, novel_provider, provider_health
+    from . import zexi_provider, zexi_settings
     from .generation_errors import hide_run_faults
     from .jimeng_cli import (
         JimengAccountLeaseBusy,
@@ -143,6 +145,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from jimeng_account_pool import JimengAccountInUse, JimengAccountPoolService
     from dreamina_capabilities import (
         ARK_PROVIDER,
+        ZEXI_PROVIDER,
         COMFYUI_PROVIDER,
         JIMENG_PROVIDER,
         MINIMAX_PROVIDER,
@@ -155,6 +158,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
     from provider_errors import ExternalProviderError
     import ark_provider
+    import zexi_provider
+    import zexi_settings
     import comfy_provider
     import provider_health
     from generation_errors import hide_run_faults
@@ -653,6 +658,7 @@ def run_provider(run: AgentRun) -> str:
 PROVIDER_ACTIVE_STAGES = {
     MINIMAX_PROVIDER: ("minimax_generating", "minimax_waiting_external"),
     ARK_PROVIDER: ("ark_generating", "ark_waiting_external"),
+    ZEXI_PROVIDER: ("zexi_generating", "zexi_waiting_external"),
     COMFYUI_PROVIDER: ("local_generating", "local_waiting_worker"),
     NOVEL_PROVIDER: ("jimeng_generating", "jimeng_waiting_external"),
 }
@@ -677,6 +683,7 @@ def external_provider_accounts() -> List[GenerationAccount]:
     accounts = [
         GenerationAccount(id="minimax", backend=MINIMAX_PROVIDER, max_concurrency=app_config.MINIMAX_MAX_CONCURRENCY),
         GenerationAccount(id="ark", backend=ARK_PROVIDER, max_concurrency=app_config.ARK_MAX_CONCURRENCY),
+        GenerationAccount(id="zexi", backend=ZEXI_PROVIDER, max_concurrency=app_config.ZEXI_MAX_CONCURRENCY),
         GenerationAccount(id="comfy-local", backend=COMFYUI_PROVIDER, max_concurrency=1),
     ]
     accounts.extend(
@@ -716,7 +723,7 @@ def output_url_to_local_path(url: Optional[str]) -> Optional[Path]:
 def normalize_default_video_model(model: str) -> str:
     """Admin default video model: a Jimeng model or a per-video MiniMax / Ark model."""
     normalized = JIMENG_MODEL_ALIASES.get((model or "").strip(), (model or "").strip())
-    if provider_for_model(normalized) in {ARK_PROVIDER, MINIMAX_PROVIDER} or normalized in NOVEL_VIDEO_MODELS:
+    if provider_for_model(normalized) in {ARK_PROVIDER, MINIMAX_PROVIDER, ZEXI_PROVIDER} or normalized in NOVEL_VIDEO_MODELS:
         return normalized
     if provider_for_model(normalized) == COMFYUI_PROVIDER:
         raise HTTPException(status_code=400, detail="本地 Wan2.2 仅管理员可用，不能设为默认视频模型")
@@ -743,7 +750,7 @@ def agent_settings_to_public(settings: AgentSettings) -> AgentSettingsPublic:
     if (
         jimeng_model not in SUPPORTED_JIMENG_MODELS
         and jimeng_model not in NOVEL_VIDEO_MODELS
-        and provider_for_model(jimeng_model) not in {ARK_PROVIDER, MINIMAX_PROVIDER}
+        and provider_for_model(jimeng_model) not in {ARK_PROVIDER, MINIMAX_PROVIDER, ZEXI_PROVIDER}
     ):
         jimeng_model = "seedance2.0fast"
     return AgentSettingsPublic(
@@ -1598,8 +1605,9 @@ async def reconcile_late_official_results() -> int:
                     on_update=record_late_update,
                     timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
                 )
-            elif provider == ARK_PROVIDER:
-                result = await ark_provider.wait_for_ark_task(
+            elif provider in {ARK_PROVIDER, ZEXI_PROVIDER}:
+                wait_for_task = zexi_provider.wait_for_zexi_task if provider == ZEXI_PROVIDER else ark_provider.wait_for_ark_task
+                result = await wait_for_task(
                     shot.externalTaskId or "",
                     model=run.jimengModel,
                     resolution=run.resolution or "720p",
@@ -1889,14 +1897,14 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 else shot.externalEstimatedWaitSeconds
             )
         shot.externalQueueUpdatedAt = queue_updated_at
-        if update.status in {"pending", "processing", "querying", "running", "queued", "queueing", "claimed"}:
+        if update.status in {"pending", "processing", "querying", "running", "in_progress", "queued", "queueing", "claimed"}:
             run.status = "generating"
             if provider == JIMENG_PROVIDER:
                 run.stage = "jimeng_waiting_external"
             elif provider == MINIMAX_PROVIDER:
                 run.stage = "minimax_waiting_external" if update.status == "queued" else "minimax_generating"
-            elif provider == ARK_PROVIDER:
-                run.stage = "ark_waiting_external" if update.status == "queued" else "ark_generating"
+            elif provider in {ARK_PROVIDER, ZEXI_PROVIDER}:
+                run.stage = f"{provider}_waiting_external" if update.status == "queued" else f"{provider}_generating"
             elif provider == NOVEL_PROVIDER:
                 run.stage = "jimeng_waiting_external" if update.status in {"queued", "queueing"} else "jimeng_generating"
             else:
@@ -1913,14 +1921,23 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             'provider_lock_release', provider_health.submission_accepted, provider, account.id, run.jimengModel or "",
         )
 
-    if provider == MINIMAX_PROVIDER:
+    async def record_zexi_submission() -> None:
+        shot.externalSubmissionUncertain = True
+        await persist_runtime_state_async(run)
+
+    if provider in {MINIMAX_PROVIDER, ARK_PROVIDER, ZEXI_PROVIDER}:
         image_labels = []
         if task_type == "multimodal2video" and image_paths:
             image_labels = [
                 slot["label"]
                 for slot in build_reference_slots(run.imageIds[: len(image_paths)], run.imageNames, run.imageRoles)
             ]
-        result = await minimax_provider.generate_minimax_media(
+        generate = {
+            MINIMAX_PROVIDER: minimax_provider.generate_minimax_media,
+            ARK_PROVIDER: ark_provider.generate_ark_media,
+            ZEXI_PROVIDER: zexi_provider.generate_zexi_media,
+        }[provider]
+        result = await generate(
             run=run,
             scene=scene,
             shot=shot,
@@ -1931,28 +1948,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             image_labels=image_labels,
             output_dir=scene_output_dir,
             on_submit=record_external_task,
-            on_update=record_external_update,
-            timeout_seconds=command_timeout_seconds,
-        )
-        apply_dreamina_result_to_shot(shot, result, scene_output_dir, media_kind)
-    elif provider == ARK_PROVIDER:
-        image_labels = []
-        if task_type == "multimodal2video" and image_paths:
-            image_labels = [
-                slot["label"]
-                for slot in build_reference_slots(run.imageIds[: len(image_paths)], run.imageNames, run.imageRoles)
-            ]
-        result = await ark_provider.generate_ark_media(
-            run=run,
-            scene=scene,
-            shot=shot,
-            task_type=task_type,
-            image_paths=image_paths,
-            video_paths=video_paths,
-            audio_paths=audio_paths,
-            image_labels=image_labels,
-            output_dir=scene_output_dir,
-            on_submit=record_external_task,
+            **({"before_submit": record_zexi_submission} if provider == ZEXI_PROVIDER else {}),
             on_update=record_external_update,
             timeout_seconds=command_timeout_seconds,
         )
@@ -2237,7 +2233,8 @@ async def handle_generation_failure(
             shot.externalSubmissionUncertain = False
         sync_run_from_shots(run, persist=False)
         run.status = "generating" if submitted else "queued"
-        run.stage = "jimeng_waiting_external" if submitted else "jimeng_queued"
+        run.stage = (PROVIDER_ACTIVE_STAGES.get(provider, (None, "jimeng_waiting_external"))[1]
+                     if submitted else PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued"))
         run.error = None
         run.updatedAt = time.time()
         await persist_runtime_state_async(run)
@@ -2273,7 +2270,7 @@ async def handle_generation_failure(
         shot.error = generation_error_detail(exc)
         sync_run_from_shots(run, persist=False)
         run.status = "generating"
-        run.stage = "jimeng_waiting_external"
+        run.stage = PROVIDER_ACTIVE_STAGES.get(provider, (None, "jimeng_waiting_external"))[1]
         run.error = None
         run.updatedAt = time.time()
         await persist_runtime_state_async(run)
@@ -2364,6 +2361,8 @@ def is_generation_account_available(account: GenerationAccount) -> bool:
     lane = account_provider(account)
     if lane == MINIMAX_PROVIDER:
         return minimax_provider.is_minimax_lane_available()
+    if lane == ZEXI_PROVIDER:
+        return zexi_settings.zexi_lane_status()["configured"]
     if lane == ARK_PROVIDER:
         return ark_provider.is_ark_lane_available()
     if lane == COMFYUI_PROVIDER:
@@ -2384,6 +2383,11 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
     account_lane = account_provider(account)
     if (task.provider or JIMENG_PROVIDER) != account_lane:
         return False
+    if account_lane == ZEXI_PROVIDER:
+        run = agent_runs.get(task.run_id)
+        shot = shots_db.get(task.scene_id)
+        # Pausing a group stops new orders, not polling of paid tasks.
+        return bool(shot and shot.externalTaskId) or not run or not zexi_settings.is_paused(run.jimengModel)
     if account_lane == NOVEL_PROVIDER:
         # A jimeng-novel node lives in one account's canvas: a task that
         # already has a node, and a sample-to-final conversion, can only

@@ -13,6 +13,7 @@ try:
         NOVEL_VIDEO_MODELS,
         TEXT2IMAGE_RESOLUTIONS,
         TEXT2VIDEO_MODELS,
+        ZEXI_VIDEO_MODELS,
         novel_service_models,
     )
     from .generation_errors import MAINTENANCE_MESSAGE
@@ -25,6 +26,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         NOVEL_VIDEO_MODELS,
         TEXT2IMAGE_RESOLUTIONS,
         TEXT2VIDEO_MODELS,
+        ZEXI_VIDEO_MODELS,
         novel_service_models,
     )
     from generation_errors import MAINTENANCE_MESSAGE
@@ -42,11 +44,11 @@ def model_ids() -> tuple:
     return (*TEXT2VIDEO_MODELS, *TEXT2IMAGE_RESOLUTIONS, "multiframe2video", "image_upscale", *novel_service_models())
 
 
-# Everything on the jimeng-novel lane starts unlisted: the prices are
-# provisional and the lane needs an account signed in to jimeng-novel. An
-# administrator lists each model from the pricing panel after reviewing it.
+# Administrators explicitly list jimeng-novel and Zexi models after setup: the
+# jimeng-novel prices are provisional, and a provider's public catalogue status
+# never enables a model on this site.
 def default_unlisted_models() -> frozenset:
-    return frozenset((*NOVEL_VIDEO_MODELS, *NOVEL_IMAGE_MODELS, *novel_service_models()))
+    return frozenset((*NOVEL_VIDEO_MODELS, *NOVEL_IMAGE_MODELS, *novel_service_models(), *ZEXI_VIDEO_MODELS))
 
 
 def _default_enabled() -> Dict[str, bool]:
@@ -107,13 +109,13 @@ def _model_id(task_type: str, model: str) -> str:
 def generation_is_available(task_type: str, model: str, settings=None) -> bool:
     settings = settings or load_model_availability()
     key = _model_id(task_type, model)
-    return settings.enabled.get(key, True) and key not in settings.locked
+    return settings.enabled.get(key, key not in default_unlisted_models()) and key not in settings.locked
 
 
 def assert_model_available(task_type: str, model: str, user=None) -> None:
     settings = load_model_availability()
     key = _model_id(task_type, model)
-    if not settings.enabled.get(key, True):
+    if not settings.enabled.get(key, key not in default_unlisted_models()):
         raise HTTPException(status_code=409, detail="该模型已下架，请选择其他已上架模型后再提交")
     if key in settings.locked:
         is_admin = is_admin_role(getattr(user, "role", ""))

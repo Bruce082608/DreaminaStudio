@@ -650,7 +650,7 @@ function AppUpdateSheet({ update, open, closing, state, sheetRef, onClose }) {
               {mustUpdate ? '重要版本升级' : '发现新版本'}
             </span>
             <h2 id={titleId}>
-              {isDesktop ? `Dreamina Studio 桌面端 v${latest.versionName}` : `Dreamina Studio v${latest.versionName}`}
+              {isDesktop ? `梦之镜桌面端 v${latest.versionName}` : `梦之镜 v${latest.versionName}`}
             </h2>
             <p className="app-update-meta">
               <span>当前 v{update.currentVersionName || '1.0.0'}</span>

@@ -12,6 +12,7 @@
   {"id":"minimax_output_moderation","pattern":"生成结果未通过 MiniMax 内容审核","message":"生成结果未通过 MiniMax 内容审核，请调整提示词或参考素材。"},
   {"id":"minimax_moderation","pattern":"(?:输入内容|参考音频)未通过 MiniMax 内容审核","message":"输入内容未通过 MiniMax 内容审核，请调整提示词或参考素材。"},
   {"id":"minimax_identity","pattern":"身份声明被 MiniMax 拒绝","message":"提示词含身份声明被 MiniMax 拒绝，请删除身份声明后重试。"},
+  {"id":"zexi_account","pattern":"泽西分组(?:余额|未配置|暂时暂停)|泽西对应分组尚未配置","message":"服务器功能维护中，请稍等。","account":true},
   {"id":"minimax_account","pattern":"MiniMax 生成服务暂不可用|MiniMax 通道尚未配置","message":"服务器功能维护中，请稍等。","account":true},
   {"id":"minimax_busy","pattern":"MiniMax 服务繁忙","message":"MiniMax 服务繁忙，任务已自动排队重试。"},
   {"id":"minimax_parameter","pattern":"MiniMax 参数校验未通过","message":"MiniMax 参数校验未通过，请调整分辨率、画幅、时长或参考素材后重试。"},

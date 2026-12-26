@@ -36,7 +36,7 @@ export default function WorkspaceHeader({
       <div className="brand-mark workspace-brand">
         <BrandLogo />
         <span className="workspace-brand-copy">
-          <strong>Dreamina Studio</strong>
+          <strong>梦之镜</strong>
           <small>极简AI视频工作站</small>
         </span>
         {serviceState !== 'online' ? (

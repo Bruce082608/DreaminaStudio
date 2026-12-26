@@ -57,7 +57,7 @@ async function installDesktopBridgeMock(
       versionCode: vCode,
       webVersion: wVer,
       autoCheckUpdates: true,
-      serverUrl: 'https://dreaminastudio.xyz',
+      serverUrl: 'https://dreamer3.com',
       apiPrefix: '/api',
     };
 
@@ -87,7 +87,7 @@ async function installDesktopBridgeMock(
               pendingWebVersion: 0,
               pendingWebVersionLabel: '',
               autoCheckUpdates: true,
-              serverUrl: 'https://dreaminastudio.xyz',
+              serverUrl: 'https://dreamer3.com',
               apiPrefix: '/api',
             }), 0);
             return;
@@ -174,7 +174,7 @@ async function installDesktopBridgeMock(
           }
           if (method === 'server:getConfig') {
             window.setTimeout(() => reply(id, {
-              serverUrl: 'https://dreaminastudio.xyz',
+              serverUrl: 'https://dreamer3.com',
               apiPrefix: '/api',
             }), 0);
             return;
@@ -396,7 +396,7 @@ test('native desktop auto-update sheet handles download, verification, and insta
 
   const dialog = page.locator('.app-update-sheet');
   await expect(dialog).toBeVisible({ timeout: 6000 });
-  await expect(dialog).toContainText('Dreamina Studio 桌面端 v1.1.0');
+  await expect(dialog).toContainText('梦之镜桌面端 v1.1.0');
   await expect(dialog).toContainText('新增应用内自动更新能力');
   await assertNoHorizontalOverflow(page);
 

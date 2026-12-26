@@ -158,6 +158,10 @@ def detect_image_type(content: bytes) -> Optional[str]:
 
 
 _MP4_AUDIO_BRANDS = {b"M4A ", b"M4B ", b"M4P "}
+_HEIC_BRANDS = {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs"}
+_HEIF_BRANDS = {b"mif1", b"msf1", b"miaf"}
+_AVIF_BRANDS = {b"avif", b"avis"}
+PHOTO_UPLOAD_TYPES = {"image/heic", "image/heif", "image/avif"}
 
 
 def detect_media_type(content: bytes) -> Optional[str]:
@@ -175,6 +179,16 @@ def detect_media_type(content: bytes) -> Optional[str]:
             return "audio/mp4"
         if brand == b"qt  ":
             return "video/quicktime"
+        # ISO BMFF photos share the ftyp box with MP4. Skip the minor version
+        # and never read compatible brands from the next box (e.g. mdat).
+        end = min(len(content), int.from_bytes(content[:4], "big"))
+        brands = {brand} | {content[i:i + 4] for i in range(16, end - 3, 4)}
+        if brands & _AVIF_BRANDS:
+            return "image/avif"
+        if brands & _HEIC_BRANDS:
+            return "image/heic"
+        if brands & _HEIF_BRANDS:
+            return "image/heif"
         return "video/mp4"
     if content.startswith(b"\x1a\x45\xdf\xa3"):
         return "video/webm"

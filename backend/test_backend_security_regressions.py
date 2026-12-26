@@ -820,6 +820,77 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual((broadcast["bannerColor"], broadcast["actionLabel"], broadcast["actionPath"]),
                          ("#8b3589", "查看详情", "#/create"))
 
+    def test_password_reset_binds_email_and_purpose_and_revokes_sessions(self):
+        user = self.add_user(user_id="reset", email="reset@example.com")
+        user.emailVerifiedAt = time.time()
+        main.save_users({user.email: user})
+        old = self.auth_headers(user.email)
+        self.assertEqual(self.client.get("/auth/me", headers=old).status_code, 200)
+        with patch.object(email_service, "send_verification_email", return_value=None) as send:
+            response = self.client.post("/auth/password-reset/code", json={"email": user.email})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(send.call_args.kwargs["purpose"], "reset_password")
+            code = send.call_args.kwargs["code"]
+            unknown = self.client.post("/auth/password-reset/code", json={"email": "unknown@example.com"})
+            self.assertEqual(unknown.json()["message"], response.json()["message"])
+            send.assert_called_once()
+            self.assertEqual(self.client.post("/auth/password-reset/code", json={"email": user.email}).status_code, 429)
+        reset = {"email": user.email, "newPassword": "Replaced123", "challengeId": response.json()["challengeId"],
+                 "verificationCode": code}
+        def submit(**changes):
+            return self.client.post("/auth/password-reset", json={**reset, **changes})
+        self.assertEqual(submit(email="other@example.com").status_code, 400)
+        self.assertEqual(submit(verificationCode=f"{(int(code)+1)%1000000:06d}").status_code, 400)
+        challenge = main.get_state_store().get_email_verification_challenge(reset["challengeId"])
+        self.assertEqual(challenge["attemptCount"], 1)
+        self.assertEqual(submit().status_code, 204)
+        self.assertEqual(submit().status_code, 400)
+        self.assertEqual(self.client.get("/auth/me", headers=old).status_code, 401)
+        for password, status in (("CorrectPassword123", 401), ("Replaced123", 200)):
+            login = self.client.post("/auth/login", json={"email": user.email, "password": password})
+            self.assertEqual(login.status_code, status, login.text)
+
+    def test_reset_code_attempt_limit_revocation_and_mfa(self):
+        store = main.get_state_store()
+        for case in ("attempts", "revoked", "mfa"):
+            user = self.add_user(user_id=case, email=f"{case}@example.com")
+            user.emailVerifiedAt = time.time()
+            main.save_users({user.email: user})
+            with patch.object(email_service, "send_verification_email", return_value=None) as send:
+                response = self.client.post("/auth/password-reset/code", json={"email": user.email})
+                code = send.call_args.kwargs["code"]
+            reset = {"email": user.email, "newPassword": "Changed123", "challengeId": response.json()["challengeId"],
+                     "verificationCode": code}
+            if case == "attempts":
+                wrong = {**reset, "verificationCode": f"{(int(code)+1)%1000000:06d}"}
+                limit = store.get_email_verification_challenge(reset["challengeId"])["maxAttempts"]
+                for _ in range(limit):
+                    self.assertEqual(self.client.post("/auth/password-reset", json=wrong).status_code, 400)
+            elif case == "revoked":
+                store.update_user_metadata(user.id, increments=("tokenVersion",))
+            else:
+                store.upsert_user_totp_setup(user.id, secret_enc="test", recovery_hashes=[], now=time.time())
+                store.enable_user_totp(user.id, last_used_step=None, now=time.time())
+            result = self.client.post("/auth/password-reset", json=reset)
+            if case == "mfa":
+                self.assertEqual(result.status_code, 204)
+                login = self.client.post("/auth/login", json={"email": user.email, "password": "Changed123"})
+                self.assertEqual(login.status_code, 401)
+                self.assertEqual(login.headers.get("X-MFA-Required"), "totp")
+            else:
+                self.assertEqual(result.status_code, 400)
+                self.assertEqual(store.get_user(email=user.email)["passwordHash"], user.passwordHash)
+
+    def test_registration_code_cannot_reset_password(self):
+        with patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True), patch.object(
+            email_service, "send_verification_email", return_value=None,
+        ) as send:
+            email = "new@example.com"
+            response = self.client.post("/auth/register/code", json={"email": email})
+            reset = {"email": email, "newPassword": "Replaced123", "challengeId": response.json()["challengeId"],
+                     "verificationCode": send.call_args.kwargs["code"]}
+            self.assertEqual(self.client.post("/auth/password-reset", json=reset).status_code, 400)
+
     def test_public_email_registration_creates_one_user_and_bonus(self):
         payload = {
             "name": "New Creator",

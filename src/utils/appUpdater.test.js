@@ -29,24 +29,24 @@ test('formats byte sizes cleanly', () => {
 
 test('resolves browser download URLs for production, local backend, and external CDN', () => {
   assert.equal(
-    resolveBrowserDownloadUrl('/api/app/android/download/app-v1.1.apk', 'https://dreaminastudio.xyz', '/api'),
-    'https://dreaminastudio.xyz/api/app/android/download/app-v1.1.apk',
+    resolveBrowserDownloadUrl('/api/app/android/download/app-v1.1.apk', 'https://dreamer3.com', '/api'),
+    'https://dreamer3.com/api/app/android/download/app-v1.1.apk',
   );
   assert.equal(
     resolveBrowserDownloadUrl('/api/app/android/download/app-v1.1.apk', 'http://10.0.2.2:8000', ''),
     'http://10.0.2.2:8000/app/android/download/app-v1.1.apk',
   );
   assert.equal(
-    resolveBrowserDownloadUrl('https://cdn.example.com/app.apk', 'https://dreaminastudio.xyz', '/api'),
+    resolveBrowserDownloadUrl('https://cdn.example.com/app.apk', 'https://dreamer3.com', '/api'),
     'https://cdn.example.com/app.apk',
   );
   assert.equal(
-    resolveBrowserDownloadUrl('/downloads/DreaminaStudio-v1.1.0-win-x64.exe', 'https://dreaminastudio.xyz', '/api'),
-    'https://dreaminastudio.xyz/downloads/DreaminaStudio-v1.1.0-win-x64.exe',
+    resolveBrowserDownloadUrl('/downloads/DreaminaStudio-v1.1.0-win-x64.exe', 'https://dreamer3.com', '/api'),
+    'https://dreamer3.com/downloads/DreaminaStudio-v1.1.0-win-x64.exe',
   );
   assert.equal(
-    resolveBrowserDownloadUrl('/api/app/desktop/download/DreaminaStudio-v1.1.0-macos-universal.dmg', 'https://dreaminastudio.xyz', '/api'),
-    'https://dreaminastudio.xyz/api/app/desktop/download/DreaminaStudio-v1.1.0-macos-universal.dmg',
+    resolveBrowserDownloadUrl('/api/app/desktop/download/DreaminaStudio-v1.1.0-macos-universal.dmg', 'https://dreamer3.com', '/api'),
+    'https://dreamer3.com/api/app/desktop/download/DreaminaStudio-v1.1.0-macos-universal.dmg',
   );
 });
 

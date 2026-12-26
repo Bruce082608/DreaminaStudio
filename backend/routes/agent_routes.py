@@ -50,7 +50,8 @@ try:
         UploadedReference,
         UserRecord,
     )
-    from ..security_utils import detect_media_type
+    from ..security_utils import PHOTO_UPLOAD_TYPES, detect_media_type
+    from ..photo_upload import normalize_photo
     from ..media_probe import probe_iso_media_duration
     from ..runtime_state import event_bus, uploaded_references
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -86,7 +87,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
         UploadedReference,
         UserRecord,
     )
-    from security_utils import detect_media_type
+    from security_utils import PHOTO_UPLOAD_TYPES, detect_media_type
+    from photo_upload import normalize_photo
     from media_probe import probe_iso_media_duration
     from runtime_state import event_bus, uploaded_references
 
@@ -110,6 +112,7 @@ REFERENCE_MEDIA_TYPES = {
 }
 
 REFERENCE_KIND_LABELS = {"image": "图片", "video": "视频", "audio": "音频"}
+_photo_decoder = asyncio.Semaphore(1)
 
 
 def reference_upload_byte_limit(kind: str) -> int:
@@ -172,11 +175,13 @@ async def _store_upload(
             header += part
         if not header:
             raise HTTPException(status_code=400, detail="参考素材为空")
-        spec = REFERENCE_MEDIA_TYPES.get(detect_media_type(header) or "")
+        mime = detect_media_type(header)
+        convert_photo = mime in PHOTO_UPLOAD_TYPES
+        spec = REFERENCE_MEDIA_TYPES.get("image/jpeg" if convert_photo else mime)
         if in_library and (not spec or spec["kind"] != "image"):
-            raise HTTPException(status_code=400, detail="资产库只支持 JPG、PNG、WebP 图片")
+            raise HTTPException(status_code=400, detail="资产库只支持 JPG、PNG、WebP、HEIC、HEIF、AVIF 图片")
         if not spec:
-            raise HTTPException(status_code=400, detail="参考素材必须是有效的图片（JPG/PNG/WebP）、视频（MP4/MOV/WebM）或音频（MP3/M4A/WAV/OGG/FLAC）文件")
+            raise HTTPException(status_code=400, detail="参考素材必须是有效的图片（JPG/PNG/WebP/HEIC/HEIF/AVIF）、视频（MP4/MOV/WebM）或音频（MP3/M4A/WAV/OGG/FLAC）文件")
         media_kind = spec["kind"]
         limit = reference_upload_byte_limit(media_kind)
         digest = hashlib.sha256()
@@ -188,10 +193,18 @@ async def _store_upload(
             size += len(chunk)
             if size > limit:
                 raise HTTPException(status_code=413, detail=f"单个参考{REFERENCE_KIND_LABELS[media_kind]}超过大小限制（{limit / 1048576:g} MiB）")
-            digest.update(chunk)
+            if not convert_photo:
+                digest.update(chunk)
             await upload_service.disk_operation(file.write, chunk)
             chunk = await upload.read(min(upload_service.CHUNK_BYTES, limit - size + 1))
         await upload_service.disk_operation(file.close)
+        content_hash = digest.hexdigest()
+        if convert_photo:
+            async with _photo_decoder:
+                try:
+                    size, content_hash = await upload_service.disk_operation(normalize_photo, staged_path, limit)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
         extension = spec["extension"]
         image_id = f"ref-{secrets.token_hex(12)}"
         safe_name = CONTROL_CHARS.sub("", Path(upload.filename or f"reference{extension}").name)[:255]
@@ -205,7 +218,7 @@ async def _store_upload(
             "id": image_id, "userId": current_user.id, "name": safe_name,
             "path": str(app_config.UPLOADS_DIR / current_user.id / f"{image_id}{extension}"),
             "mediaType": media_kind, "inLibrary": in_library, "sizeBytes": size,
-            "contentSha256": digest.hexdigest(), "uploadKey": key,
+            "contentSha256": content_hash, "uploadKey": key,
             "uploadScope": "library" if in_library else "reference",
             "durationSeconds": duration_seconds,
         }

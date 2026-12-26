@@ -2,8 +2,17 @@
 
 try:
     from . import dreamina_capabilities as c, billing as b
+    from . import zexi_catalog, zexi_pricing
 except ImportError:  # pragma: no cover - flat layout fallback
     import dreamina_capabilities as c, billing as b
+    import zexi_catalog, zexi_pricing
+
+
+_REFERENCE_FIELDS = {
+    'requires_visual': 'requiresVisual', 'media_duration': 'mediaDuration',
+    'requires_image': 'requiresImage', 'with_video': 'withVideo',
+    'max_total_video_seconds': 'maxTotalVideoSeconds', 'min_output_with_video': 'minOutputWithVideo',
+}
 
 
 def build_creation_contract() -> dict:
@@ -19,7 +28,10 @@ def build_creation_contract() -> dict:
         'customSizeLimits': {key: {'minSide': value['min_side'], 'maxSide': value['max_side'], 'maxPixels': value['max_pixels']} for key,value in c.CUSTOM_SIZE_LIMITS.items()},
         'videoModelSpecs': c.TEXT2VIDEO_MODELS,
         'videoTaskModels': {key: list(c.task_models(key)) for key in ('text2video','image2video','frames2video','multimodal2video')},
-        'multimodalReferenceLimits': {key: {('requiresVisual' if field == 'requires_visual' else 'mediaDuration' if field == 'media_duration' else field): value for field,value in spec.items()} for key,spec in c.MULTIMODAL_REFERENCE_LIMITS.items()},
+        'multimodalReferenceLimits': {
+            key: {_REFERENCE_FIELDS.get(field, field): value for field, value in spec.items()}
+            for key, spec in c.MULTIMODAL_REFERENCE_LIMITS.items()
+        },
         'multiframeImageRange': c.MULTIFRAME_IMAGE_RANGE, 'multiframeSegmentDurationRange': c.MULTIFRAME_SEGMENT_DURATION_RANGE,
         'multiframeMinTotalDuration': c.MULTIFRAME_MIN_TOTAL_DURATION, 'multiframeDefaultSegmentDuration': c.MULTIFRAME_DEFAULT_SEGMENT_DURATION,
         'generateNumRange': c.GENERATE_NUM_RANGE, 'image2imageInputRange': c.IMAGE2IMAGE_INPUT_RANGE,
@@ -28,6 +40,8 @@ def build_creation_contract() -> dict:
         'videoModelRatios': c.MODEL_VIDEO_RATIOS,
         'imageModelRatios': c.MODEL_IMAGE_RATIOS,
         'ratioRequiredModels': sorted(c.RATIO_REQUIRED_MODELS),
+        'zexiModels': zexi_catalog.ZEXI_MODELS,
+        'zexiPricing': zexi_pricing.ZEXI_PRICING,
         'novel': {
             'generateNumRange': c.NOVEL_GENERATE_NUM_RANGE,
             'draftModel': c.NOVEL_DRAFT_MODEL,

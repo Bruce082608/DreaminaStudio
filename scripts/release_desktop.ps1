@@ -23,7 +23,7 @@ param(
     [switch]$EnableLocalDev,
     [switch]$PlaceOnDesktop,
     [switch]$Upload,
-    [string]$ServerUrl = "https://dreaminastudio.xyz",
+    [string]$ServerUrl = "https://dreamer3.com",
     [string]$ApiPrefix = "/api",
     [string]$AdminToken = $env:DREAMINA_ADMIN_TOKEN,
     [string]$ReleaseToken = $env:DREAMINA_RELEASE_UPLOAD_TOKEN

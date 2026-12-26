@@ -3,7 +3,7 @@ package xyz.dreaminastudio.core.network
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.MultipartBody
 import xyz.dreaminastudio.core.model.AgentUploadResponse
 import xyz.dreaminastudio.core.model.UploadPolicyResponse
 import java.util.Locale
@@ -76,12 +75,12 @@ class UploadRepository(
             )
             result.fold(
                 onSuccess = { response ->
-                    trySend(UploadState.Success(response))
+                    send(UploadState.Success(response))
                     close()
                 },
                 onFailure = { error ->
                     val parsed = ApiErrorParser.parseThrowable(error)
-                    trySend(UploadState.Error(parsed.message, error))
+                    send(UploadState.Error(parsed.message, error))
                     close()
                 },
             )
@@ -108,56 +107,18 @@ class UploadRepository(
                 )
             }
 
-            val body = ProgressRequestBody.fromUri(
-                contentResolver = contentResolver,
-                uri = uri,
-                mimeType = metadata.mimeType,
-                contentLength = metadata.sizeBytes,
-                onProgress = onProgress,
-            )
-            // Backend POST /agent/uploads expects field name "image" for ALL media kinds.
-            val part = MultipartBody.Part.createFormData("image", metadata.fileName, body)
+            val part = MediaUriResolver.buildMultipartPart(contentResolver, uri, "image", metadata, onProgress)
             val response = api.uploadReference(part, idempotencyKey = idempotencyKey)
             Result.success(response)
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (throwable: Throwable) {
             Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
         }
     }
 
-    fun readMetadata(uri: Uri): ResolvedUploadMetadata {
-        var displayName: String? = null
-        var sizeBytes = -1L
-        contentResolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-            null,
-            null,
-            null,
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                    displayName = cursor.getString(nameIdx)
-                }
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                    sizeBytes = cursor.getLong(sizeIdx)
-                }
-            }
-        }
-        if (sizeBytes < 0L) {
-            sizeBytes = runCatching {
-                contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-            }.getOrDefault(-1L)
-        }
-        val mimeType = contentResolver.getType(uri)
-        val safeName = sanitizeFileName(displayName, mimeType)
-        return ResolvedUploadMetadata(
-            fileName = safeName,
-            sizeBytes = sizeBytes,
-            mimeType = mimeType,
-        )
-    }
+    fun readMetadata(uri: Uri): ResolvedUploadMetadata =
+        MediaUriResolver.readMetadata(contentResolver, uri, defaultPrefix = "reference")
 
     private fun validateAgainstPolicy(metadata: ResolvedUploadMetadata): String? {
         val currentPolicy = _policy.value ?: return null
@@ -179,25 +140,5 @@ class UploadRepository(
             return "单个参考${label}超过大小限制（$formatted MiB）"
         }
         return null
-    }
-
-    private fun sanitizeFileName(rawName: String?, mimeType: String?): String {
-        val cleaned = rawName?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleaned != null) return cleaned
-        val ext = when (mimeType?.lowercase(Locale.US)) {
-            "image/jpeg", "image/jpg" -> ".jpg"
-            "image/png" -> ".png"
-            "image/webp" -> ".webp"
-            "video/mp4" -> ".mp4"
-            "video/quicktime" -> ".mov"
-            "video/webm" -> ".webm"
-            "audio/mpeg" -> ".mp3"
-            "audio/mp4" -> ".m4a"
-            "audio/wav", "audio/x-wav" -> ".wav"
-            "audio/ogg" -> ".ogg"
-            "audio/flac", "audio/x-flac" -> ".flac"
-            else -> ".bin"
-        }
-        return "reference_${System.currentTimeMillis()}$ext"
     }
 }

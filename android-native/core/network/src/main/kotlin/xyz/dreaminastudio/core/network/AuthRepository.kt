@@ -9,6 +9,7 @@ import xyz.dreaminastudio.core.model.AuthPayload
 import xyz.dreaminastudio.core.model.AuthResponse
 import xyz.dreaminastudio.core.model.EmailVerificationRequest
 import xyz.dreaminastudio.core.model.EmailVerificationResponse
+import xyz.dreaminastudio.core.model.PasswordResetPayload
 import xyz.dreaminastudio.core.model.PublicUser
 import xyz.dreaminastudio.core.model.RegisterPayload
 import xyz.dreaminastudio.core.model.SessionState
@@ -16,7 +17,8 @@ import xyz.dreaminastudio.core.model.SessionState
 class AuthRepository(
     context: Context,
     private val api: DreaminaApi,
-    private val tokenStore: TokenStore,
+    private val tokenStore: AndroidKeystoreTokenStore,
+    private val serverConfigStore: ServerConfigStore,
 ) {
     private val userCachePrefs: SharedPreferences = context.applicationContext
         .getSharedPreferences(PREFS_USER_CACHE, Context.MODE_PRIVATE)
@@ -24,7 +26,17 @@ class AuthRepository(
     private val _session = MutableStateFlow<SessionState>(SessionState.Loading)
     val session: StateFlow<SessionState> = _session.asStateFlow()
 
+    private val server: String get() = serverConfigStore.currentConfig.apiBaseUrl
+
+    fun savedLogin(): SavedLogin = tokenStore.savedLogin(server)
+
+    fun forgetPassword(email: String) = tokenStore.forgetPassword(server, email.trim())
+
     suspend fun bootstrap() {
+        // Upgrade existing installations before an expired token clears the user cache.
+        if (savedLogin().email.isEmpty()) {
+            loadCachedUser()?.let { tokenStore.saveLogin(server, it.email, null) }
+        }
         val token = tokenStore.getToken()
         if (token.isNullOrBlank()) {
             clearCachedUser()
@@ -59,8 +71,10 @@ class AuthRepository(
         email: String,
         password: String,
         totpCode: String? = null,
+        rememberPassword: Boolean = false,
     ): Result<PublicUser> {
         return try {
+            val target = server
             val response = api.login(
                 AuthPayload(
                     email = email.trim(),
@@ -68,6 +82,7 @@ class AuthRepository(
                     totpCode = totpCode?.trim()?.takeIf { it.isNotEmpty() },
                 ),
             )
+            tokenStore.saveLogin(target, response.user.email, password.takeIf { rememberPassword })
             Result.success(applyAuthResponse(response))
         } catch (throwable: Throwable) {
             Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
@@ -83,6 +98,15 @@ class AuthRepository(
         }
     }
 
+    suspend fun requestPasswordResetCode(email: String): Result<EmailVerificationResponse> =
+        safeApiCall { api.requestPasswordResetCode(EmailVerificationRequest(email.trim())) }
+
+    suspend fun resetPassword(payload: PasswordResetPayload): Result<Unit> = safeApiCall {
+        val target = server
+        api.resetPassword(payload).toUnitResult().getOrThrow()
+        tokenStore.saveLogin(target, payload.email, null)
+    }
+
     suspend fun register(
         name: String,
         email: String,
@@ -91,6 +115,7 @@ class AuthRepository(
         verificationCode: String,
     ): Result<PublicUser> {
         return try {
+            val target = server
             val response = api.register(
                 RegisterPayload(
                     name = name.trim(),
@@ -100,6 +125,7 @@ class AuthRepository(
                     verificationCode = verificationCode.trim(),
                 ),
             )
+            tokenStore.saveLogin(target, response.user.email, null)
             Result.success(applyAuthResponse(response))
         } catch (throwable: Throwable) {
             Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))

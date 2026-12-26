@@ -1,5 +1,7 @@
 package xyz.dreaminastudio.feature.auth
 
+import androidx.compose.ui.res.stringResource
+import xyz.dreaminastudio.core.designsystem.R as DesignR
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -133,7 +135,7 @@ internal fun AuthScene(
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Icon(Icons.Rounded.Camera, null, Modifier.size(27.dp).graphicsLayer { rotationZ = dissolve * 90f }, tint = Color.White)
-            Text("Dreamina Studio", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Color.White)
+            Text(stringResource(DesignR.string.product_name), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Color.White)
             if (motion) {
                 IconButton(onClick = { paused = !paused }) {
                     Icon(
@@ -156,7 +158,7 @@ internal fun AuthScene(
             }, label = "sceneTitle",
         ) { signingUp ->
             Text(
-                if (signingUp) "创建账号" else "欢迎回来",
+                if (signingUp) "创建账号" else if (mode == AuthMode.RESET) "找回密码" else "欢迎回来",
                 color = Color.White, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold,
             )
         }

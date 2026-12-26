@@ -19,6 +19,14 @@ data class RegisterPayload(
 )
 
 @Serializable
+data class PasswordResetPayload(
+    val email: String,
+    val newPassword: String,
+    val challengeId: String,
+    val verificationCode: String,
+)
+
+@Serializable
 data class EmailVerificationRequest(
     val email: String,
 )

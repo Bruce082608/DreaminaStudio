@@ -23,7 +23,7 @@ function MobileOptions({ release, onClose }) {
 
   return (
     <div className="download-mobile">
-      {qr && <img width="112" height="112" src={qr} alt="手机扫码获取 Dreamina Studio" />}
+      {qr && <img width="112" height="112" src={qr} alt="手机扫码获取梦之镜" />}
       <div>
         {qr && <strong>{available ? '扫码下载 APK' : '扫码打开网页版'}</strong>}
         {canPwaInstall ? (
@@ -133,7 +133,7 @@ export default function AppDownloadModal({ initialTab, onClose, appRelease, desk
       onClick={event => { if (event.target === dialog.current) onClose(); }}>
       <div>
         <header className="download-banner">
-          <h2 id={id}><span>Dreamina Studio</span>下载客户端</h2>
+          <h2 id={id}><span>梦之镜</span>下载客户端</h2>
           <button type="button" className="download-close" aria-label="关闭下载窗口" onClick={onClose}><X size={18} /></button>
         </header>
         <div className="download-body">

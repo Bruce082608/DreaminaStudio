@@ -2,7 +2,6 @@ package xyz.dreaminastudio.core.network
 
 import android.content.ContentResolver
 import android.net.Uri
-import android.os.SystemClock
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody
@@ -10,6 +9,7 @@ import okio.BufferedSink
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 
@@ -42,7 +42,7 @@ class ProgressRequestBody private constructor(
                 sink.write(buffer, 0, read)
                 uploaded += read
 
-                val nowMs = SystemClock.uptimeMillis()
+                val nowMs = System.nanoTime() / 1_000_000L
                 val elapsedMs = nowMs - lastEmitMs
                 val deltaBytes = uploaded - lastEmitBytes
                 if (elapsedMs >= THROTTLE_INTERVAL_MS || deltaBytes >= THROTTLE_MIN_BYTES) {
@@ -73,8 +73,15 @@ class ProgressRequestBody private constructor(
             mediaType = mimeType?.toMediaTypeOrNull(),
             knownLength = if (contentLength >= 0L) contentLength else -1L,
             openStream = {
-                contentResolver.openInputStream(uri)
-                    ?: throw IOException("无法读取所选文件：$uri")
+                // Only IOExceptions are delivered to Retrofit by OkHttp. An
+                // expired grant must not crash the dispatcher thread.
+                try {
+                    contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
+                } catch (error: SecurityException) {
+                    throw IOException("素材读取授权已失效，请重新选择文件", error)
+                } catch (error: FileNotFoundException) {
+                    throw IOException("无法读取素材，请先下载到本机再重新选择", error)
+                }
             },
             onProgress = onProgress,
         )

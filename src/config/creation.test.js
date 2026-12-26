@@ -51,8 +51,9 @@ test('administrator default applies to every model-based video task', () => {
         assert.equal(modelProvider(getDefaultTaskModel(task, { defaultVideoModel })), 'jimeng');
         continue;
       }
-      assert.equal(getDefaultTaskModel(task, { defaultVideoModel }), defaultVideoModel);
-      assert.equal(getSelectedTaskModel(task, null, { defaultVideoModel }), defaultVideoModel);
+      const settings = { defaultVideoModel, enabled: { [defaultVideoModel]: true } };
+      assert.equal(getDefaultTaskModel(task, settings), defaultVideoModel);
+      assert.equal(getSelectedTaskModel(task, null, settings), defaultVideoModel);
     }
   }
   assert.equal(getDefaultTaskModel('text2image', { defaultVideoModel: 'seedance2.5' }), '5.0');
@@ -99,7 +100,7 @@ test('model listing controls are shared by every compatible task type', () => {
 });
 
 test('listing defaults remain compatible and completely disabled model groups are unavailable', () => {
-  assert.deepEqual(getAvailableTaskModels('text2video', null), getTaskModels('text2video'));
+  assert.deepEqual(getAvailableTaskModels('text2video', null), getTaskModels('text2video').filter((model) => modelProvider(model) !== 'zexi'));
   const availability = { enabled: Object.fromEntries(getTaskModels('text2image').map((model) => [model, false])) };
   assert.equal(isTaskAvailable('text2image', availability), false);
   assert.equal(isTaskAvailable('image2image', availability), false);
@@ -590,12 +591,12 @@ test('minimax per-video quotes and grouped model menu metadata', () => {
   }, samplePricing), calculateMinimaxCreditCost('minimax_h3', '768p', 5, 6.2, 7, samplePricing));
   assert.deepEqual(getTaskResolutions('text2video', 'minimax_h3'), ['768p', '2k']);
   assert.deepEqual(getTaskDurationRange('text2video', 'minimax_h3_max'), [5, 15]);
-  assert.deepEqual(modelProviderGroups.map((group) => group.label), ['即梦', '即梦新版', 'MiniMax', '方舟', '本地']);
+  assert.deepEqual(modelProviderGroups.map((group) => group.label), ['即梦', '即梦新版', 'MiniMax', '方舟', '泽西', '本地']);
   assert.equal(modelMenuLabel('text2video', 'minimax_h3_highspeed'), 'H3 Highspeed');
   assert.equal(modelMenuLabel('text2video', 'ark_seedance2.0_fast'), 'Seedance 2.0 Fast');
   assert.equal(modelMenuLabel('text2video', 'seedance2.5'), 'Seedance 2.5');
   const groups = new Set(getTaskModels('text2video').map(modelProvider));
-  assert.deepEqual([...groups].sort(), ['ark', 'comfyui', 'jimeng', 'minimax', 'novel']);
+  assert.deepEqual([...groups].sort(), ['ark', 'comfyui', 'jimeng', 'minimax', 'novel', 'zexi']);
 });
 
 test('jimeng-novel models follow their own limits and per-second pricing', () => {

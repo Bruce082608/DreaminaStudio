@@ -247,6 +247,8 @@ class GenerationPricing(BaseModel):
     # MiniMax per-video quote = ceil(official cost in 元 x minimaxCreditsPerYuan).
     minimaxCreditsPerYuan: float = DEFAULT_MINIMAX_CREDITS_PER_YUAN
     minimaxMinimumCredits: int = DEFAULT_MINIMAX_MINIMUM_CREDITS
+    zexiCreditsPerYuan: float = Field(default=21.0, ge=1, le=1000)
+    zexiMinimumCredits: int = Field(default=10, ge=1, le=1_000_000)
     localVideoPerVideo: int = DEFAULT_LOCAL_VIDEO_CREDITS
     creditYuanHint: float = DEFAULT_CREDIT_YUAN_HINT
     updatedAt: Optional[float] = None

@@ -47,7 +47,7 @@ export default function DesktopAuthPage({ mode = 'login', onAuthSuccess, onSwitc
   const [error, setError] = useState('');
   const [serverSheetOpen, setServerSheetOpen] = useState(false);
   const [serverRevision, setServerRevision] = useState(0);
-  const [serverUrlLabel, setServerUrlLabel] = useState('dreaminastudio.xyz');
+  const [serverUrlLabel, setServerUrlLabel] = useState('dreamer3.com');
   const [serviceState, setServiceState] = useState('pending');
   // The moving wallpaper waits a moment so the form is ready first.
   const [wallpaperEnabled, setWallpaperEnabled] = useState(false);
@@ -228,7 +228,7 @@ export default function DesktopAuthPage({ mode = 'login', onAuthSuccess, onSwitc
           ) : null}
           <div className="dt-auth-art-brand">
             <img src="/dreamina-logo-192.png" alt="" width="30" height="30" draggable="false" />
-            <span>Dreamina Studio</span>
+            <span>梦之镜</span>
           </div>
           <div className="dt-auth-art-copy">
             <h2>一句话描述，<br />生成你的下一个镜头</h2>
@@ -245,7 +245,7 @@ export default function DesktopAuthPage({ mode = 'login', onAuthSuccess, onSwitc
           <div className="dt-auth-card">
             <header className="dt-auth-head">
               <h1>{isRegister ? '创建创作账号' : '欢迎回来'}</h1>
-              <p>{isRegister ? '注册后即可在桌面端开始创作' : '登录 Dreamina Studio 继续创作'}</p>
+              <p>{isRegister ? '注册后即可在桌面端开始创作' : '登录梦之镜继续创作'}</p>
             </header>
 
             {isRegister && !registrationEnabled ? (

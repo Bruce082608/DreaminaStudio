@@ -11,6 +11,7 @@ export function computePopoverPlacement({
   viewportHeight,
   boundsRect = null,
   align = 'start',
+  direction = 'auto',
   padding = 12,
 }) {
   const maxWidth = Math.max(200, viewportWidth - padding * 2);
@@ -18,8 +19,8 @@ export function computePopoverPlacement({
 
   const below = viewportHeight - triggerRect.bottom;
   const top = triggerRect.top;
-  const above = below < desiredHeight + 16 && top > below;
-  const availableHeight = Math.max(120, (above ? top : below) - 16);
+  const above = direction === 'above' || (direction === 'auto' && below < desiredHeight + 16 && top > below);
+  const availableHeight = Math.max(direction === 'auto' ? 120 : 0, (above ? top : below) - 16);
 
   let minLeft = padding;
   let maxRight = viewportWidth - padding;
@@ -55,7 +56,9 @@ export function computePopoverPlacement({
  * viewports (> 720px). Mobile viewports (<= 720px) keep fixed bottom-sheet
  * styling untouched.
  */
-export function placePopoverWithinViewport(menuEl, triggerEl, { align = 'start', padding = 12, scrollSelector = '' } = {}) {
+export function placePopoverWithinViewport(menuEl, triggerEl, {
+  align = 'start', padding = 12, scrollSelector = '', direction = 'auto', reveal = false,
+} = {}) {
   if (!menuEl || !triggerEl) return;
 
   if (window.innerWidth <= 720) {
@@ -72,8 +75,16 @@ export function placePopoverWithinViewport(menuEl, triggerEl, { align = 'start',
   menuEl.style.removeProperty('right');
   menuEl.style.removeProperty('max-width');
 
+  // Make room for the composer menu on short screens. Do this only on open
+  // and resize so scrolling the page never fights the user's scroll position.
+  if (direction === 'below' && reveal) {
+    const minSpace = Math.min(272, window.innerHeight * 0.55);
+    const overflow = triggerEl.getBoundingClientRect().bottom + minSpace - window.innerHeight;
+    if (overflow > 0) window.scrollBy({ top: Math.ceil(overflow), behavior: 'instant' });
+  }
+
   const menuWidth = menuEl.offsetWidth;
-  const scrollEl = scrollSelector ? menuEl.querySelector(scrollSelector) : null;
+  const scrollEl = direction === 'auto' && scrollSelector ? menuEl.querySelector(scrollSelector) : null;
   const extraScroll = scrollEl ? Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight) : 0;
   const desiredHeight = menuEl.offsetHeight + extraScroll;
 
@@ -94,6 +105,7 @@ export function placePopoverWithinViewport(menuEl, triggerEl, { align = 'start',
     viewportHeight: window.innerHeight,
     boundsRect,
     align,
+    direction,
     padding,
   });
 

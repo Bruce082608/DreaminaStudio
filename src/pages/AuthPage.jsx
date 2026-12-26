@@ -33,6 +33,8 @@ const AUTH_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   const isRegister = mode === 'register';
+  const [isReset, setIsReset] = useState(false);
+  const needsCode = isRegister || isReset;
   const [siteControl, setSiteControl] = useState(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -52,7 +54,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   const nativeAndroid = isNativeAndroid();
   const [serverSheetOpen, setServerSheetOpen] = useState(false);
   const [serverRevision, setServerRevision] = useState(0);
-  const [serverUrlLabel, setServerUrlLabel] = useState('https://dreaminastudio.xyz');
+  const [serverUrlLabel, setServerUrlLabel] = useState('https://dreamer3.com');
   const registrationEnabled = siteControl?.registrationEnabled !== false;
   const registrationMessage = siteControl?.registrationMessage || REGISTRATION_CLOSED_MESSAGE;
 
@@ -87,6 +89,21 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
     return () => window.clearTimeout(timer);
   }, [resendSeconds]);
 
+  function changeResetMode(next, message = '') {
+    setIsReset(next);
+    setPassword('');
+    setShowPassword(false);
+    setConfirmPassword('');
+    setMfaRequired(false);
+    setTotpCode('');
+    setVerificationChallengeId('');
+    setVerificationEmail('');
+    setVerificationCode('');
+    setResendSeconds(0);
+    setCodeMessage(message);
+    setError('');
+  }
+
   function handleEmailChange(event) {
     const nextEmail = event.target.value;
     setEmail(nextEmail);
@@ -106,7 +123,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
     const normalizedEmail = email.trim().toLowerCase();
     setError('');
     setCodeMessage('');
-    if (!registrationEnabled) {
+    if (isRegister && !registrationEnabled) {
       setError(registrationMessage);
       return;
     }
@@ -117,7 +134,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
 
     setIsSendingCode(true);
     try {
-      const result = await apiRequest('/auth/register/code', {
+      const result = await apiRequest(isReset ? '/auth/password-reset/code' : '/auth/register/code', {
         method: 'POST',
         body: JSON.stringify({ email: normalizedEmail }),
       });
@@ -125,8 +142,12 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
       setVerificationEmail(normalizedEmail);
       setVerificationCode('');
       setResendSeconds(Number(result.retryAfter) || 60);
-      setCodeMessage('验证码已发送，请在 5 分钟内完成验证；若未收到，请检查垃圾邮件或邮箱拦截文件夹。');
+      setCodeMessage(isReset ? result.message : '验证码已发送，请在 5 分钟内完成验证；若未收到，请检查垃圾邮件或邮箱拦截文件夹。');
     } catch (requestError) {
+      if (requestError.retryAfterMs > 0) {
+        setResendSeconds(Math.ceil(requestError.retryAfterMs / 1000));
+        setVerificationEmail(normalizedEmail);
+      }
       setError(requestError.message);
     } finally {
       setIsSendingCode(false);
@@ -135,6 +156,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (isSubmitting || isSendingCode) return;
     setError('');
 
     const normalizedName = name.trim();
@@ -152,20 +174,20 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
       setError('请输入有效的邮箱地址。');
       return;
     }
-    if (isRegister && Array.from(password).length < 8) {
+    if (needsCode && Array.from(password).length < 8) {
       setError('密码至少需要 8 个字符。');
       return;
     }
-    if (isRegister && !password.trim()) {
+    if (needsCode && !password.trim()) {
       setError('密码不能全为空格。');
       return;
     }
-    if (isRegister && password !== confirmPassword) {
+    if (needsCode && password !== confirmPassword) {
       setError('两次输入的密码不一致。');
       return;
     }
     if (
-      isRegister
+      needsCode
       && (!verificationChallengeId || verificationEmail !== normalizedEmail || !/^\d{6}$/.test(verificationCode))
     ) {
       setError('请先获取并输入 6 位邮箱验证码。');
@@ -175,6 +197,19 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
     setIsSubmitting(true);
 
     try {
+      if (isReset) {
+        await apiRequest('/auth/password-reset', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: normalizedEmail,
+            newPassword: password,
+            challengeId: verificationChallengeId,
+            verificationCode,
+          }),
+        });
+        changeResetMode(false, '密码已重置，请使用新密码登录。');
+        return;
+      }
       const payload = isRegister
         ? {
           name: normalizedName,
@@ -194,7 +229,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
       });
       onAuthSuccess(result, isRegister);
     } catch (requestError) {
-      if (!isRegister && requestError?.mfaRequired === 'totp') {
+      if (!needsCode && requestError?.mfaRequired === 'totp') {
         setMfaRequired(true);
       }
       setError(requestError.message);
@@ -204,7 +239,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   }
 
   return (
-    <main className={`auth-shell auth-scene${isRegister ? ' auth-register' : ''}`}>
+    <main className={`auth-shell auth-scene${needsCode ? ' auth-register' : ''}`}>
       <AuthBackground />
       <nav className="intro-nav auth-nav" aria-label="账号导航">
         {onShowHome ? (
@@ -215,12 +250,12 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
             title="返回首页介绍"
           >
             <BrandLogo />
-            <span className="studio-brand-copy"><strong>Dreamina Studio</strong><small>AI VIDEO WORKSPACE</small></span>
+            <span className="studio-brand-copy"><strong>梦之镜</strong><small>AI VIDEO WORKSPACE</small></span>
           </button>
         ) : (
           <div className="brand-mark">
             <BrandLogo />
-            <span className="studio-brand-copy"><strong>Dreamina Studio</strong><small>AI VIDEO WORKSPACE</small></span>
+            <span className="studio-brand-copy"><strong>梦之镜</strong><small>AI VIDEO WORKSPACE</small></span>
           </div>
         )}
         <div className="auth-nav-actions">
@@ -240,20 +275,20 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
           <button
             className="ghost-button"
             type="button"
-            disabled={!isRegister && !registrationEnabled}
-            onClick={onSwitchMode}
+            disabled={isSendingCode || isSubmitting || (!needsCode && !registrationEnabled)}
+            onClick={isReset ? () => changeResetMode(false) : onSwitchMode}
           >
-            {isRegister ? <LogIn size={16} /> : <UserPlus size={16} />}
-            {isRegister ? '已有账号，去登录' : registrationEnabled ? '注册新账号' : '新用户注册已暂停'}
+            {needsCode ? <LogIn size={16} /> : <UserPlus size={16} />}
+            {isReset ? '返回登录' : isRegister ? '已有账号，去登录' : registrationEnabled ? '注册新账号' : '新用户注册已暂停'}
           </button>
         </div>
       </nav>
 
       <section className="auth-layout">
-        <form className="auth-card" noValidate={isRegister} onSubmit={handleSubmit}>
+        <form className="auth-card" noValidate={needsCode} onSubmit={handleSubmit}>
           <div className="auth-card-head">
-            <h2>{isRegister ? '开启你的创作之旅' : '欢迎回来'}{!isRegister && <span className="auth-welcome-dot">。</span>}</h2>
-            <p>{isRegister ? '创建账号，拥有自己的 AI 创作空间' : '登录 Dreamina Studio，继续创作'}</p>
+            <h2>{isReset ? '找回密码' : isRegister ? '开启你的创作之旅' : '欢迎回来'}{!needsCode && <span className="auth-welcome-dot">。</span>}</h2>
+            <p>{isReset ? '用注册邮箱接收验证码，设置新密码。' : isRegister ? '创建账号，拥有自己的 AI 创作空间' : '登录梦之镜，继续创作'}</p>
           </div>
 
           {isRegister && !registrationEnabled ? (
@@ -289,6 +324,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
                 type="email"
                 value={email}
                 onChange={handleEmailChange}
+                readOnly={isSendingCode || isSubmitting}
                 placeholder="you@example.com"
                 autoComplete="email"
                 autoCapitalize="none"
@@ -299,12 +335,13 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
             </div>
           </label>
 
-          {isRegister ? (
+          {needsCode ? (
             <div className="auth-field auth-verification-field">
               <span>邮箱验证码</span>
               <div className="auth-verification-row">
                 <ShieldCheck size={17} />
                 <input
+                  aria-label="邮箱验证码"
                   value={verificationCode}
                   onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="输入 6 位验证码"
@@ -320,7 +357,8 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
                   onClick={handleSendVerificationCode}
                   disabled={
                     isSendingCode
-                    || !registrationEnabled
+                    || isSubmitting
+                    || (isRegister && !registrationEnabled)
                     || resendSeconds > 0
                     || !AUTH_EMAIL_PATTERN.test(email.trim().toLowerCase())
                   }
@@ -340,18 +378,32 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
             </div>
           ) : null}
 
-          <label className="auth-field">
-            <span>密码</span>
+          <div className="auth-field">
+            <span className="auth-password-heading">
+              <label htmlFor="auth-password">{isReset ? '新密码' : '密码'}</label>
+              {!needsCode && (
+                <button
+                  type="button"
+                  className="auth-forgot"
+                  disabled={isSubmitting}
+                  onClick={() => changeResetMode(true)}
+                >
+                  忘记密码？
+                </button>
+              )}
+            </span>
             <div>
               <Lock size={17} />
               <input
+                id="auth-password"
+                key={needsCode ? 'new' : 'current'}
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                placeholder={isRegister ? '设置至少 8 位密码' : '请输入密码'}
-                autoComplete={isRegister ? 'new-password' : 'current-password'}
-                aria-describedby={isRegister ? 'register-password-hint' : undefined}
-                minLength={isRegister ? 8 : undefined}
+                placeholder={needsCode ? '设置至少 8 位密码' : '请输入密码'}
+                autoComplete={needsCode ? 'new-password' : 'current-password'}
+                aria-describedby={needsCode ? 'register-password-hint' : undefined}
+                minLength={needsCode ? 8 : undefined}
                 maxLength={128}
                 required
               />
@@ -365,13 +417,13 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
                 {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
               </button>
             </div>
-          </label>
+          </div>
 
-          {isRegister ? (
+          {needsCode ? (
             <p className="auth-field-hint" id="register-password-hint">至少 8 个字符</p>
           ) : null}
 
-          {isRegister ? (
+          {needsCode ? (
             <label className="auth-field">
               <span>确认密码</span>
               <div>
@@ -390,7 +442,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
             </label>
           ) : null}
 
-          {!isRegister && mfaRequired ? (
+          {!needsCode && mfaRequired ? (
             <label className="auth-field">
               <span>两步验证码 / 备用恢复码</span>
               <div>
@@ -426,20 +478,20 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
           <button
             className="submit-button"
             type="submit"
-            disabled={isSubmitting || (isRegister ? !registrationEnabled : !email.trim() || !password.trim())}
+            disabled={isSubmitting || isSendingCode || (isRegister && !registrationEnabled) || (!needsCode && (!email.trim() || !password.trim()))}
           >
             {isSubmitting ? <Loader2 className="spin" size={18} /> : null}
-            {isSubmitting ? '处理中...' : isRegister ? '注册并进入创作台' : '登录并开始创作'}
+            {isSubmitting ? '处理中...' : isReset ? '重置密码' : isRegister ? '注册并进入创作台' : '登录并开始创作'}
             {!isSubmitting ? <ArrowRight size={17} /> : null}
           </button>
 
           <button
             className="auth-switch"
-            disabled={!isRegister && !registrationEnabled}
+            disabled={isSendingCode || isSubmitting || (!needsCode && !registrationEnabled)}
             type="button"
-            onClick={onSwitchMode}
+            onClick={isReset ? () => changeResetMode(false) : onSwitchMode}
           >
-            {isRegister ? '已有账号？立即登录' : registrationEnabled ? '还没有账号？现在注册' : '新用户注册暂时关闭'}
+            {isReset ? '返回登录' : isRegister ? '已有账号？立即登录' : registrationEnabled ? '还没有账号？现在注册' : '新用户注册暂时关闭'}
           </button>
         </form>
 
@@ -459,7 +511,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
         </div>
       </section>
       <footer className="auth-footer">
-        <span>Dreamina Studio</span>
+        <span>梦之镜</span>
         {nativeAndroid ? (
           <button
             type="button"

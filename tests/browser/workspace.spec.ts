@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { unzipSync } from 'fflate';
 
@@ -722,7 +722,8 @@ test('Windows studio shows welcome greeting, renders submitted task in main stag
     }
     return route.fulfill({ json: historyRuns });
   });
-  await page.route('**/api/agent/runs/run-submitted', (route) => route.fulfill({
+  // The poll adds ?follow_retry=true; an unmatched poll would get the default empty reply.
+  await page.route('**/api/agent/runs/run-submitted*', (route) => route.fulfill({
     json: {
       id: 'run-submitted',
       idea: '新提交的晨雾山谷',
@@ -4181,13 +4182,23 @@ test.describe('motion', () => {
     }));
     await page.goto('/?desktop=1#/create');
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion)).toBe('full');
+    // Sampling getAnimations() misses a 200-320 ms animation on a slow machine, so record the starts.
+    await page.evaluate(() => {
+      const started: { name: string; target: Element }[] = [];
+      Object.assign(window, { startedMotion: started });
+      document.addEventListener('transitionrun', (event) => started.push({ name: event.propertyName, target: event.target as Element }), true);
+      document.addEventListener('animationstart', (event) => started.push({ name: event.animationName, target: event.target as Element }), true);
+    });
+    const expectMotion = (target: Locator, name: string) => expect.poll(() => target.evaluate((node, motion) => (
+      (window as unknown as { startedMotion: { name: string; target: Element }[] }).startedMotion
+        .some((entry) => entry.name === motion && entry.target === node)
+    ), name)).toBe(true);
 
     const modeSwitch = page.getByRole('radiogroup', { name: '工作模式' });
     await expect(modeSwitch).toHaveAttribute('data-indicator', 'ready');
     const directorRadio = modeSwitch.getByRole('radio', { name: '导演' });
     await directorRadio.click();
-    await expect.poll(() => modeSwitch.evaluate((node) => node.getAnimations({ subtree: true })
-      .some((animation) => (animation as CSSTransition).transitionProperty === 'translate'))).toBe(true);
+    await expectMotion(modeSwitch, 'translate');
     const targetX = await directorRadio.evaluate((node) => `${Math.round((node as HTMLElement).offsetLeft)}px`);
     await expect.poll(() => modeSwitch.evaluate((node) => {
       const x = getComputedStyle(node, '::before').translate.split(' ')[0];
@@ -4202,9 +4213,9 @@ test.describe('motion', () => {
     await expect(railNav).toHaveAttribute('data-indicator', 'ready');
 
     const assetsButton = navigation.getByRole('button', { name: /资产库/ });
+    await page.evaluate(() => { (window as unknown as { startedMotion: unknown[] }).startedMotion.length = 0; });
     await assetsButton.click();
-    await expect.poll(() => railNav.evaluate((node) => node.getAnimations({ subtree: true })
-      .some((animation) => (animation as CSSTransition).transitionProperty === 'translate'))).toBe(true);
+    await expectMotion(railNav, 'translate');
     const targetY = await assetsButton.evaluate((node) => {
       const navRect = node.closest('.dt-rail-nav')!.getBoundingClientRect();
       return `${Math.round(node.getBoundingClientRect().top - navRect.top)}px`;
@@ -4227,8 +4238,7 @@ test.describe('motion', () => {
     await settingsTrigger.click();
     const menu = navigation.getByRole('region', { name: '桌面设置' });
     await expect(menu).toBeVisible();
-    expect(await menu.evaluate((node) => node.getAnimations().map((animation) => (animation as CSSAnimation).animationName)))
-      .toContain('studio-menu-in');
+    await expectMotion(menu, 'studio-menu-in');
     await page.keyboard.press('Escape');
     await expect(menu).toHaveAttribute('data-state', 'closing');
     await expect(menu).toHaveCount(0);
@@ -4237,8 +4247,7 @@ test.describe('motion', () => {
     await menu.getByRole('button', { name: /服务器连接/ }).click();
     const dialog = page.locator('.server-sheet');
     await expect(dialog).toBeVisible();
-    expect(await dialog.evaluate((node) => node.getAnimations().map((animation) => (animation as CSSAnimation).animationName)))
-      .toContain('studio-dialog-in');
+    await expectMotion(dialog, 'studio-dialog-in');
     await dialog.getByRole('button', { name: '关闭服务器配置' }).click();
     await expect(dialog).toHaveAttribute('data-state', 'closing');
     await expect(dialog).toHaveCount(0);

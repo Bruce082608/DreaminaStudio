@@ -20,6 +20,11 @@ official ``dreamina`` CLI. The tables below mirror the official Feishu guide
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
+try:
+    from . import zexi_catalog
+except ImportError:  # pragma: no cover - flat layout fallback
+    import zexi_catalog
+
 
 class CapabilityError(ValueError):
     """A request violates the official Dreamina model/parameter matrix."""
@@ -45,6 +50,8 @@ JIMENG_PROVIDER = "jimeng"
 MINIMAX_PROVIDER = "minimax"
 ARK_PROVIDER = "ark"
 COMFYUI_PROVIDER = "comfyui"
+ZEXI_PROVIDER = zexi_catalog.ZEXI_PROVIDER
+ZEXI_VIDEO_MODELS = zexi_catalog.ZEXI_VIDEO_MODELS
 # The official ``jimeng-novel`` CLI (即梦短剧 CLI). It runs on the same Jimeng
 # account pool as ``dreamina`` but keeps its own login, canvas and task ids,
 # and it is the only official CLI that still receives new models.
@@ -128,19 +135,21 @@ MODEL_PROVIDERS = {
     **{model: MINIMAX_PROVIDER for model in MINIMAX_VIDEO_MODELS},
     **{model: ARK_PROVIDER for model in ARK_VIDEO_MODELS},
     **{model: COMFYUI_PROVIDER for model in LOCAL_VIDEO_MODELS},
+    **{model: ZEXI_PROVIDER for model in ZEXI_VIDEO_MODELS},
     **{model: NOVEL_PROVIDER for model in NOVEL_VIDEO_MODELS},
     **{model: NOVEL_PROVIDER for model in NOVEL_IMAGE_MODELS},
     **{model: NOVEL_PROVIDER for model in novel_service_models()},
 }
-EXTERNAL_PROVIDERS = (MINIMAX_PROVIDER, ARK_PROVIDER, COMFYUI_PROVIDER, NOVEL_PROVIDER)
+EXTERNAL_PROVIDERS = (MINIMAX_PROVIDER, ARK_PROVIDER, COMFYUI_PROVIDER, NOVEL_PROVIDER, ZEXI_PROVIDER)
 # Providers quoted per video from the upstream price. jimeng-novel is not one
 # of them: like the dreamina lane it is billed from the site's credit tables.
-PER_VIDEO_PRICED_PROVIDERS = (MINIMAX_PROVIDER, ARK_PROVIDER, COMFYUI_PROVIDER)
+PER_VIDEO_PRICED_PROVIDERS = (MINIMAX_PROVIDER, ARK_PROVIDER, COMFYUI_PROVIDER, ZEXI_PROVIDER)
 # Task types each external provider can execute.
 PROVIDER_TASK_TYPES = {
     MINIMAX_PROVIDER: ("text2video", "image2video", "frames2video", "multimodal2video"),
     ARK_PROVIDER: ("text2video", "image2video", "frames2video", "multimodal2video"),
     COMFYUI_PROVIDER: ("text2video", "image2video"),
+    ZEXI_PROVIDER: zexi_catalog.ZEXI_TASK_TYPES,
     NOVEL_PROVIDER: (
         "text2image", "image2image",
         "text2video", "image2video", "frames2video", "multimodal2video",
@@ -151,6 +160,7 @@ PROVIDER_TASK_TYPES = {
 # reference material only (``model describe``: no first / last frame usage);
 # Kling 4.5 is the opposite (text or first / last frame, no references).
 MODEL_TASK_TYPES = {
+    **zexi_catalog.ZEXI_MODEL_TASK_TYPES,
     "novel_seedance2.0mini": ("text2video", "multimodal2video"),
     "novel_happyhorse1.1": ("text2video", "multimodal2video"),
     "novel_kling4.5": ("text2video", "image2video", "frames2video"),
@@ -172,7 +182,7 @@ def is_admin_only_model(model: Optional[str]) -> bool:
 
 
 def is_per_video_priced_model(model: Optional[str]) -> bool:
-    """Models quoted per video (MiniMax / Ark / local), not from credit tables."""
+    """Models quoted per video from upstream prices."""
     return provider_for_model(model) in PER_VIDEO_PRICED_PROVIDERS
 
 
@@ -328,6 +338,7 @@ TEXT2VIDEO_MODELS["local_wan2.2"] = {
     "resolutions": ("480p",),
     "duration": (5, 5),
 }
+TEXT2VIDEO_MODELS.update(zexi_catalog.ZEXI_VIDEO_SPECS)
 
 
 def _models_for_task(task_type: str) -> dict:
@@ -349,17 +360,20 @@ MULTIMODAL2VIDEO_MODELS = _models_for_task("multimodal2video")
 
 # Per-model ratio overrides; models not listed use the task's ratio list.
 MODEL_VIDEO_RATIOS = {
+    **zexi_catalog.ZEXI_VIDEO_RATIOS,
     "local_wan2.2": ("9:16", "16:9", "1:1"),
     "novel_wan3.0": ("1:1", "3:4", "16:9", "4:3", "9:16"),
     "novel_kling4.0": ("1:1", "16:9", "9:16", "21:9"),
     "novel_pixverse_v7": ("1:1", "3:4", "16:9", "4:3", "9:16"),
 }
 # Models whose ratio is mandatory for text / reference video (the others let
-# the server pick one when the form leaves it empty).
-RATIO_REQUIRED_MODELS = {"novel_happyhorse1.1"}
+# the server pick one when the form leaves it empty). Zexi also needs a ratio
+# on first-frame and first/last-frame requests.
+RATIO_REQUIRED_MODELS = {"novel_happyhorse1.1", *ZEXI_VIDEO_MODELS}
 
 # Reference input limits for multimodal2video (official help, v1.4.17).
 MULTIMODAL_REFERENCE_LIMITS = {
+    **zexi_catalog.ZEXI_REFERENCE_LIMITS,
     "seedance2.5": {
         "image": 30,
         "video": 10,
@@ -499,6 +513,8 @@ def task_models(task_type: str) -> tuple[str, ...]:
 def task_ratios(task_type: str, model: str = "") -> tuple[str, ...]:
     if task_type in {"text2image", "image2image"}:
         return MODEL_IMAGE_RATIOS.get(model, IMAGE_RATIOS)
+    if model in ZEXI_VIDEO_MODELS and task_type in {"image2video", "frames2video"}:
+        return MODEL_VIDEO_RATIOS[model] if model in task_models(task_type) else ()
     if task_type in {"text2video", "multimodal2video"}:
         return MODEL_VIDEO_RATIOS.get(model, VIDEO_RATIOS)
     return ()
@@ -527,7 +543,7 @@ def task_resolutions(task_type: str, model: str = "") -> tuple[str, ...]:
     return tuple(spec["resolutions"]) if spec else ()
 
 
-def task_duration_range(task_type: str, model: str = "") -> Optional[tuple[int, int]]:
+def task_duration_range(task_type: str, model: str = "", video_count: int = 0) -> Optional[tuple[int, int]]:
     normalized_model = model or DEFAULT_MODELS.get(task_type, "")
     specs = {
         "text2video": TEXT2VIDEO_MODELS,
@@ -538,17 +554,25 @@ def task_duration_range(task_type: str, model: str = "") -> Optional[tuple[int, 
     if not specs:
         return None
     spec = specs.get(normalized_model)
-    return tuple(spec["duration"]) if spec else None
+    if not spec:
+        return None
+    minimum, maximum = spec["duration"]
+    if task_type == "multimodal2video" and video_count:
+        minimum = multimodal_reference_limits(normalized_model).get("min_output_with_video", minimum)
+    return minimum, maximum
 
 
-def multimodal_reference_limits(model: str) -> dict:
-    return MULTIMODAL_REFERENCE_LIMITS.get(
+def multimodal_reference_limits(model: str, video_count: int = 0) -> dict:
+    limits = MULTIMODAL_REFERENCE_LIMITS.get(
         model,
         MULTIMODAL_REFERENCE_LIMITS["default"],
     )
+    if video_count and "with_video" in limits:
+        return {**limits, **limits["with_video"]}
+    return limits
 
 
-def image_input_range(task_type: str, model: str = "") -> tuple[int, int]:
+def image_input_range(task_type: str, model: str = "", video_count: int = 0) -> tuple[int, int]:
     """Allowed number of input images per task type (inclusive range)."""
     if task_type == "image2image":
         low, high = IMAGE2IMAGE_INPUT_RANGE
@@ -560,8 +584,8 @@ def image_input_range(task_type: str, model: str = "") -> tuple[int, int]:
     if task_type == "multiframe2video":
         return MULTIFRAME_IMAGE_RANGE
     if task_type == "multimodal2video":
-        limits = multimodal_reference_limits(model or DEFAULT_MODELS[task_type])
-        return (0, limits["image"])
+        limits = multimodal_reference_limits(model or DEFAULT_MODELS[task_type], video_count)
+        return (1 if limits.get("requires_image") else 0, limits["image"])
     return (0, 0)
 
 
@@ -677,7 +701,7 @@ def _validate_custom_size(request: GenerationRequest) -> None:
 def _validate_media_counts(request: GenerationRequest) -> None:
     task_type = request.task_type
     if task_type == "multimodal2video":
-        limits = multimodal_reference_limits(request.model)
+        limits = multimodal_reference_limits(request.model, request.video_count)
         if request.image_count > limits["image"]:
             raise CapabilityError(f"全能参考最多上传 {limits['image']} 张图片")
         if request.video_count > limits["video"]:
@@ -689,6 +713,8 @@ def _validate_media_counts(request: GenerationRequest) -> None:
             raise CapabilityError(f"全能参考素材总数不能超过 {limits['total']} 个")
         if total == 0:
             raise CapabilityError("全能参考至少需要上传一个参考素材")
+        if limits.get("requires_image") and not request.image_count:
+            raise CapabilityError("当前模型的全能参考至少需要一张图片")
         if limits["requires_visual"] and request.image_count + request.video_count == 0:
             raise CapabilityError("当前模型的全能参考至少需要一张图片或一个视频")
         return
@@ -713,22 +739,31 @@ ARK_REFERENCE_VIDEO_DURATION = (2.0, 15.0)
 ARK_REFERENCE_VIDEO_TOTAL_SECONDS = 15.0
 
 
-PER_SECOND_VIDEO_INPUT_PROVIDERS = {ARK_PROVIDER: "方舟", MINIMAX_PROVIDER: "MiniMax"}
+PER_SECOND_VIDEO_INPUT_PROVIDERS = {ARK_PROVIDER: "方舟", MINIMAX_PROVIDER: "MiniMax", ZEXI_PROVIDER: "泽西"}
 
 
 def _validate_external_provider_media(request: GenerationRequest) -> None:
     provider = provider_for_model(request.model)
     label = PER_SECOND_VIDEO_INPUT_PROVIDERS.get(provider)
-    if not label or not request.video_count:
+    if not label or not (request.video_count or request.reference_video_durations):
         return
-    durations = [float(value) for value in request.reference_video_durations]
+    try:
+        durations = [float(value) for value in request.reference_video_durations]
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise CapabilityError(f"无法识别参考视频时长，{label}通道仅支持可解析时长的 mp4 / mov 视频") from exc
     if len(durations) != request.video_count or any(value <= 0 for value in durations):
         raise CapabilityError(f"无法识别参考视频时长，{label}通道仅支持可解析时长的 mp4 / mov 视频")
-    minimum, maximum = ARK_REFERENCE_VIDEO_DURATION
+    if provider == ZEXI_PROVIDER:
+        limits = multimodal_reference_limits(request.model)
+        minimum, maximum = limits["media_duration"]
+        total_limit = limits.get("max_total_video_seconds")
+    else:
+        minimum, maximum = ARK_REFERENCE_VIDEO_DURATION
+        total_limit = ARK_REFERENCE_VIDEO_TOTAL_SECONDS
     if any(not minimum <= value <= maximum for value in durations):
-        raise CapabilityError(f"{label}通道的每个参考视频时长必须在 2-15 秒之间")
-    if sum(durations) > ARK_REFERENCE_VIDEO_TOTAL_SECONDS:
-        raise CapabilityError(f"{label}通道的参考视频总时长不能超过 15 秒")
+        raise CapabilityError(f"{label}通道的每个参考视频时长必须在 {minimum:g}-{maximum:g} 秒之间")
+    if total_limit is not None and sum(durations) > total_limit:
+        raise CapabilityError(f"{label}通道的参考视频总时长不能超过 {total_limit:g} 秒")
 
 
 def _validate_multiframe(request: GenerationRequest) -> GenerationRequest:
@@ -778,7 +813,7 @@ def validate_generation_request_params(request: GenerationRequest) -> Generation
 
     model = (request.model or "").strip() or DEFAULT_MODELS[task_type]
     supported_models = task_models(task_type)
-    if supported_models and model not in supported_models:
+    if (supported_models or model in ZEXI_VIDEO_MODELS) and model not in supported_models:
         raise CapabilityError(
             f"{TASK_TYPE_LABELS[task_type]}不支持模型 {model or '未指定'}"
         )
@@ -786,7 +821,7 @@ def validate_generation_request_params(request: GenerationRequest) -> Generation
         model = ""
 
     ratio = (request.ratio or "").strip()
-    if task_type in RATIO_INFERRED_TASKS or task_type == "image_upscale":
+    if task_type == "image_upscale" or (task_type in RATIO_INFERRED_TASKS and model not in ZEXI_VIDEO_MODELS):
         # Official CLI infers ratio from the input image; never pass --ratio.
         ratio = ""
     else:
@@ -832,7 +867,7 @@ def validate_generation_request_params(request: GenerationRequest) -> Generation
     if task_type == "multiframe2video":
         normalized = _validate_multiframe(normalized)
     else:
-        duration_range = task_duration_range(task_type, model)
+        duration_range = task_duration_range(task_type, model, normalized.video_count)
         if duration_range:
             if duration is None:
                 duration = 5
@@ -843,8 +878,8 @@ def validate_generation_request_params(request: GenerationRequest) -> Generation
                 )
             normalized = replace(normalized, duration=int(duration))
 
-    prompt_required = task_type in {"text2image", "text2video", "image2video"} or (
-        task_type == "image2image"
+    prompt_required = task_type in {"text2image", "image2image", "text2video", "image2video"} or (
+        model in ZEXI_VIDEO_MODELS and model != "zexi_magi-2"
     )
     if prompt_required and not normalized.prompt.strip():
         raise CapabilityError("请先填写生成提示词")

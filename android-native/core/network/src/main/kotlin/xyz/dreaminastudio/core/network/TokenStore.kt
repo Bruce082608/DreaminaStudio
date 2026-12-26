@@ -12,6 +12,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+class SavedLogin(val email: String = "", val password: String? = null)
+
 interface TokenStore {
     fun getToken(): String?
     fun saveToken(token: String)
@@ -28,22 +30,25 @@ class AndroidKeystoreTokenStore(context: Context) : TokenStore {
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     @Synchronized
-    override fun getToken(): String? {
-        val encoded = prefs.getString(KEY_ENCRYPTED_TOKEN, null) ?: return null
+    override fun getToken(): String? = decrypt(KEY_ENCRYPTED_TOKEN)
+
+    private fun decrypt(key: String, binding: String? = null): String? {
+        val encoded = prefs.getString(key, null) ?: return null
         return try {
             val payload = Base64.decode(encoded, Base64.NO_WRAP)
             if (payload.size <= GCM_IV_LENGTH_BYTES) {
-                clearToken()
+                prefs.edit().remove(key).apply()
                 return null
             }
             val iv = payload.copyOfRange(0, GCM_IV_LENGTH_BYTES)
             val cipherText = payload.copyOfRange(GCM_IV_LENGTH_BYTES, payload.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+            binding?.let { cipher.updateAAD(it.toByteArray()) }
             val plain = cipher.doFinal(cipherText)
-            String(plain, StandardCharsets.UTF_8).takeIf { it.isNotBlank() }
+            String(plain, StandardCharsets.UTF_8).takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
-            clearToken()
+            prefs.edit().remove(key).apply()
             null
         }
     }
@@ -55,15 +60,43 @@ class AndroidKeystoreTokenStore(context: Context) : TokenStore {
             clearToken()
             return
         }
+        prefs.edit().putString(KEY_ENCRYPTED_TOKEN, encrypt(trimmed)).apply()
+    }
+
+    private fun encrypt(value: String, binding: String? = null): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        binding?.let { cipher.updateAAD(it.toByteArray()) }
         val iv = cipher.iv
-        val encrypted = cipher.doFinal(trimmed.toByteArray(StandardCharsets.UTF_8))
+        val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
         val combined = ByteArray(iv.size + encrypted.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-        val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
-        prefs.edit().putString(KEY_ENCRYPTED_TOKEN, encoded).apply()
+        return Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    // Keep login preferences separate from the short-lived bearer token. Bind
+    // ciphertext to both the selected API and the account, including after logout.
+    @Synchronized
+    fun savedLogin(server: String): SavedLogin {
+        val email = prefs.getString("email:$server", null) ?: return SavedLogin()
+        return SavedLogin(email, decrypt("password:$server", "$server\u0000$email"))
+    }
+
+    @Synchronized
+    fun saveLogin(server: String, email: String, password: String?) {
+        val encrypted = password?.let {
+            runCatching { encrypt(it, "$server\u0000$email") }.getOrNull()
+        }
+        prefs.edit().putString("email:$server", email)
+            .putString("password:$server", encrypted).apply()
+    }
+
+    @Synchronized
+    fun forgetPassword(server: String, email: String) {
+        if (email.equals(prefs.getString("email:$server", null), ignoreCase = true)) {
+            prefs.edit().remove("password:$server").apply()
+        }
     }
 
     @Synchronized

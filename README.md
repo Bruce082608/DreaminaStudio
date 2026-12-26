@@ -56,7 +56,7 @@ npm run dev
 
 视频任务按「每 5 秒计费块 × 模型单价 × 分辨率倍率」计费；图像任务按「张数 × 模型/分辨率单价」计费。运行时以线上 SQLite 元数据为唯一权威事实源，其次读取 `DREAMINA_PRICING_FILE`（默认 `backend/data/pricing.json`，不提交到 Git）；`backend/billing.py` 仅保留结构模板与非严格模式下的初始启动默认值，前端 `src/config/creation.js` 不再硬编码站内售价，未拉取到服务端报价前显示加载占位：
 
-- 公开只读定价接口：`GET /pricing`（模型定价）与 `GET /billing/packages`（公开充值套餐）。本地开发或核算成本时可执行 `npm run pricing:sync`（或 `python scripts/sync_live_pricing.py --url https://dreaminastudio.xyz --print`）将线上实时定价同步到 `backend/data/pricing.json`。
+- 公开只读定价接口：`GET /pricing`（模型定价）与 `GET /billing/packages`（公开充值套餐）。本地开发或核算成本时可执行 `npm run pricing:sync`（或 `python scripts/sync_live_pricing.py --url https://dreamer3.com --print`）将线上实时定价同步到 `backend/data/pricing.json`。
 - 管理员在「后台 → 积分与充值」可通过「导出价格 JSON / 导入价格 JSON」（`GET/PUT /admin/pricing/snapshot`）整包备份或恢复模型定价与 5 档充值套餐；保存后会自动镜像一份到 `backend/data/pricing.json`。
 - 生产环境遇到损坏的数据库定价时会拒绝回退默认价格（返回 503）；确认线上配置完整保存后，可在 `.env` 开启 `DREAMINA_REQUIRE_STORED_PRICING=true` 禁止任何冷启动回退默认值。
 - 初始种子参考（仅在未配置线上价格时用于本地/测试初始化）：Seedance 2.5 = 130、2.0 VIP = 70、2.0 Fast VIP = 45、2.0 Mini = 30、2.0 = 15、2.0 Fast = 10；分辨率倍率 480p/720p ×1、1080p ×2、4k ×4；智能多帧 15 积分 / 5 秒；文生图/图生图 4.6/4.7 (2k=3/4k=6)、5.0 (4/8)、5.0 Pro (1.5k=6/2k=8/4k=16)、5.5 (1.5k=4/2k=6，走即梦新版通道且默认下架)；图片放大 2k=2、4k=6、8k=12。
@@ -307,7 +307,7 @@ sudo chown -R 10001:10001 backend/data backend/outputs backend/dreamina-cli-home
 生产部署时还应在 `backend/.env` 中设置 `DREAMINA_CORS_ORIGINS`，例如：
 
 ```env
-DREAMINA_CORS_ORIGINS=https://dreaminastudio.com,https://www.dreaminastudio.com
+DREAMINA_CORS_ORIGINS=https://dreamer3.com,https://www.dreamer3.com
 ```
 
 `DREAMINA_AUTH_TOKEN_TTL_SECONDS` 控制登录 token 有效期，`DREAMINA_LOGIN_RATE_LIMIT_WINDOW_SECONDS` 和 `DREAMINA_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` 控制登录失败限流。
@@ -359,7 +359,7 @@ sudo nginx -t
 - 在可信 CDN 或负载均衡器终止 TLS，并通过防火墙只允许该代理访问源站 `80`。边缘代理负责 HTTPS 跳转和 HSTS。
 - 使用真实域名在源站运行 ACME 客户端（例如 Certbot 的 Nginx 集成）签发证书，再由 ACME 客户端生成 `443` 配置和 HTTP 到 HTTPS 跳转。`/.well-known/acme-challenge/` 已预留到 `/var/www/certbot`。
 
-`dreamina_studio_tls.conf` 是 `dreaminastudio.xyz` 已签发 Certbot 证书后的生产模板。安装前必须确认其中证书路径真实存在，并始终先执行 `nginx -t`；首次签发证书前继续使用 HTTP 模板。
+`dreamina_studio_tls.conf` 是 `dreamer3.com` 已签发 Certbot 证书后的生产模板。安装前必须确认其中证书路径真实存在，并始终先执行 `nginx -t`；首次签发证书前继续使用 HTTP 模板。
 
 如果前面还有代理，应只对该代理的固定 CIDR 配置 Nginx `set_real_ip_from`、`real_ip_header X-Forwarded-For` 和 `real_ip_recursive on`。当前反向代理会用解析后的 `$remote_addr` 覆盖发往应用的 `X-Forwarded-For`，不会把客户端伪造的链继续传给后端。不要在没有访问控制的公网源站上盲目信任任意转发头。
 

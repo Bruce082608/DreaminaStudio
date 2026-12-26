@@ -6,6 +6,8 @@ import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, C
 import { ComposerAudioIcon, ComposerImageIcon, ComposerModelIcon, ComposerVideoIcon } from '../components/workspace/ComposerIcons';
 import { StudioInspirationIcon } from '../components/StudioIcons';
 import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, modelLockMessage, taskLockMessage, getTaskRatios, getTaskResolutions, getTaskTypeOption, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft } from '../config/creation';
+import { zexiModels, zexiPricing, zexiStatusLabels, zexiUnitLabels } from '../config/creation';
+import { zexiModelSeries } from '../components/workspace/providerLogos';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
 import { formatGenerationError } from '../utils/generationErrors';
@@ -450,7 +452,11 @@ function Workspace({
     : !modelAvailable ? modelLockReason || '当前模型已下架，请选择其他已上架模型' : '';
   const allowedRatios = getTaskRatios(taskType, jimengModel);
   const allowedResolutions = getTaskResolutions(taskType, jimengModel);
-  const durationRange = getTaskDurationRange(taskType, jimengModel);
+  const videoRefs = useMemo(
+    () => references.filter((item) => item.mediaKind === 'video'),
+    [references],
+  );
+  const durationRange = getTaskDurationRange(taskType, jimengModel, videoRefs.length);
   const duration = useMemo(
     () => durationRange ? clampToRange(draftDuration, durationRange) : draftDuration,
     [draftDuration, durationRange],
@@ -459,7 +465,7 @@ function Workspace({
     () => pickResolution(allowedResolutions, draftResolution, mediaKind),
     [allowedResolutions, draftResolution, mediaKind],
   );
-  const referenceLimits = getReferenceLimits(taskType, jimengModel);
+  const referenceLimits = getReferenceLimits(taskType, jimengModel, videoRefs.length);
   const imageRefs = useMemo(
     () => references.filter((item) => item.mediaKind === 'image'),
     [references],
@@ -475,10 +481,6 @@ function Workspace({
       ? imageRefs.map((item, index) => ({ ...item, roleName: resolvedImageRoles[index] || item.roleName }))
       : []),
     [isMultimodal, imageRefs, resolvedImageRoles],
-  );
-  const videoRefs = useMemo(
-    () => references.filter((item) => item.mediaKind === 'video'),
-    [references],
   );
   const audioRefs = useMemo(
     () => references.filter((item) => item.mediaKind === 'audio'),
@@ -1049,7 +1051,10 @@ function Workspace({
       ? `本条 ${estimatedCreditCost} 积分（约 ¥${estimatedYuan.toFixed(estimatedYuan < 10 ? 2 : 1)}）`
       : `本条 ${estimatedCreditCost} 积分`)
     : '';
-  const arkReferenceNotice = modelProvider(jimengModel) === 'ark' && mediaKind === 'video' && taskType !== 'text2video'
+  const zexiStatus = zexiModels[jimengModel]?.status;
+  const providerNotice = zexiStatus === 'unavailable'
+    ? '泽西官网维护中，该模型的调用可能受限，请优先选择其他模型。'
+    : modelProvider(jimengModel) === 'ark' && mediaKind === 'video' && taskType !== 'text2video'
     ? '方舟通道不支持含真人人脸的参考图或视频，含真人素材请改用即梦模型。'
     : '';
   const hasEnoughCredits = estimatedCreditCost === null || creditBalance >= estimatedCreditCost;
@@ -1231,7 +1236,7 @@ function Workspace({
     ? { tone: 'danger', text: formatUserError(apiError), onDismiss: () => setApiError('') }
     : billingError
       ? { tone: 'danger', text: formatUserError(billingError), onDismiss: () => setBillingError('') }
-      : arkReferenceNotice ? { tone: 'info', text: arkReferenceNotice } : null;
+      : providerNotice ? { tone: 'info', text: providerNotice } : null;
   const showInspiration = taskType === 'text2video'
     && !historyLoading
     && historyTotal === 0
@@ -1493,7 +1498,7 @@ function Workspace({
   }
 
   function trimReferencesForTask(nextTaskType, nextModel) {
-    const limits = getReferenceLimits(nextTaskType, nextModel);
+    const limits = getReferenceLimits(nextTaskType, nextModel, videoRefs.length);
     const capacity = {
       image: referenceKindLimit(limits, 'image'),
       video: referenceKindLimit(limits, 'video'),
@@ -1502,7 +1507,7 @@ function Workspace({
     const kept = [];
     const dropped = [];
     references.forEach((item) => {
-      if (capacity[item.mediaKind] > 0) {
+      if (capacity[item.mediaKind] > 0 && (limits.total == null || kept.length < limits.total)) {
         capacity[item.mediaKind] -= 1;
         kept.push(item);
       } else {
@@ -1592,6 +1597,7 @@ function Workspace({
           file: null,
           uploadId: slot.uploadId,
           mediaKind: slot.kind,
+          ...(slot.kind === 'video' ? { durationSeconds: await readMediaDuration(url) } : {}),
         };
       }),
     );
@@ -1883,6 +1889,11 @@ function Workspace({
     const unsupportedCount = allowed.length - supportedFiles.length;
     const maxForKind = referenceKindLimit(referenceLimits, kind);
     const currentOfKind = references.filter((item) => item.mediaKind === kind).length;
+    const withVideo = kind === 'video' ? referenceLimits.withVideo : null;
+    if (withVideo && (imageRefs.length > withVideo.image || audioRefs.length > withVideo.audio)) {
+      setApiError(`添加视频后最多保留 ${withVideo.image} 张图片和 ${withVideo.audio} 段音频，请先移除超出部分。`);
+      return;
+    }
     const room = Math.max(maxForKind - currentOfKind, 0);
 
     if (invalid.length) {
@@ -2717,6 +2728,7 @@ function Workspace({
     <>
       {taskModelValues.length > 0 ? (
         <SingleDropdownControl
+          direction={desktop ? 'above' : 'below'}
           icon={ComposerModelIcon}
           label="模型"
           value={jimengModel}
@@ -2728,9 +2740,8 @@ function Workspace({
             const previewRes = getTaskResolutions(taskType, value).includes(resolution)
               ? resolution
               : getTaskResolutions(taskType, value)[0];
-            const previewDuration = getTaskDurationRange(taskType, value)
-              ? clampToRange(duration, getTaskDurationRange(taskType, value))
-              : duration;
+            const previewRange = getTaskDurationRange(taskType, value, videoRefs.length);
+            const previewDuration = previewRange ? clampToRange(duration, previewRange) : duration;
             const perVideoCost = isPerVideoModel(value)
               ? calculateTaskCreditCost(
                 { ...draft, model: value, resolution: previewRes, duration: previewDuration },
@@ -2740,16 +2751,21 @@ function Workspace({
             const novelPrice = isNovelModel(value)
               ? novelVideoPricePer5Seconds(value, previewRes, livePricing)
               : null;
+            const zexi = zexiModels[value];
+            const available = isModelAvailable(taskType, value, modelSettings.availability);
+            const lockedReason = modelLockMessage(taskType, value, modelSettings.availability);
             return {
               value,
               group: modelProvider(value),
               label: modelDisplayName(taskType, value),
               menuLabel: modelMenuLabel(taskType, value),
-              disabled: !isModelAvailable(taskType, value, modelSettings.availability),
-              lockedReason: modelLockMessage(taskType, value, modelSettings.availability),
-              metaIcon: modelLockMessage(taskType, value, modelSettings.availability) ? Lock : undefined,
-              meta: modelLockMessage(taskType, value, modelSettings.availability) ? '维护中'
-                : !isModelAvailable(taskType, value, modelSettings.availability) ? '已下架' : mediaKind === 'image'
+              disabled: !available,
+              lockedReason,
+              metaIcon: lockedReason ? Lock : undefined,
+              series: zexi && zexiModelSeries(zexi.id),
+              status: zexi?.status,
+              description: zexi ? [zexiStatusLabels[zexi.status], zexiUnitLabels[zexiPricing[value]?.unit]].filter(Boolean).join(' · ') : '',
+              meta: lockedReason ? '维护中' : !available ? '已下架' : zexi ? (perVideoCost == null ? '待报价' : `约 ${perVideoCost} 积分`) : mediaKind === 'image'
                 ? getTaskResolutions(taskType, value).join(' / ')
                 : isPerVideoModel(value)
                   ? (perVideoCost == null ? '按条计价' : `按条计价 · 约 ${perVideoCost} 积分`)
@@ -2761,6 +2777,7 @@ function Workspace({
         />
       ) : null}
       <ParamsPopover
+        direction={desktop ? 'above' : 'below'}
         disabled={runLocked}
         ratio={allowedRatios.length > 0 ? { value: ratio, options: allowedRatios, onChange: setRatio } : null}
         resolution={allowedResolutions.length > 0 ? {
@@ -3447,7 +3464,7 @@ function Workspace({
                 <X size={18} />
               </button>
             </header>
-            <p>添加 Dreamina Studio 技术服务群，反馈创作、任务或账号问题。</p>
+            <p>添加梦之镜技术服务群，反馈创作、任务或账号问题。</p>
             <div className="workspace-support-group">
               <span>技术服务群</span>
               <strong>466685111</strong>

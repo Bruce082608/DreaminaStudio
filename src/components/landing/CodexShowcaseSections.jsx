@@ -248,7 +248,7 @@ function DesktopDeviceMockup({ reducedMotion, platform = 'windows' }) {
       >
         <div className="codex-desktop-device-bar">
           <span className="codex-desktop-dots"><i /><i /><i /></span>
-          <strong>{isMac ? 'Dreamina Studio for Mac' : 'Dreamina Studio / 创作工作台'}</strong>
+          <strong>{isMac ? '梦之镜 for Mac' : '梦之镜 / 创作工作台'}</strong>
           <span className="codex-desktop-ready"><i />就绪</span>
         </div>
         <div className="codex-desktop-device-body">
@@ -478,7 +478,7 @@ export default function CodexShowcaseSections({
               <div className="codex-app-spotlight-copy">
                 <span className="codex-app-kicker">
                   <Monitor size={14} aria-hidden="true" />
-                  Dreamina Studio for Windows
+                  梦之镜 for Windows
                   {winVersionLabel ? <em className="codex-app-ver-pill">{winVersionLabel}</em> : null}
                 </span>
                 <h3>极简优雅的桌面原生创作工作台</h3>
@@ -522,7 +522,7 @@ export default function CodexShowcaseSections({
               <div className="codex-app-spotlight-copy">
                 <span className="codex-app-kicker">
                   <AppleBrandIcon size={14} />
-                  Dreamina Studio for macOS
+                  梦之镜 for macOS
                   {macVersionLabel ? <em className="codex-app-ver-pill">{macVersionLabel}</em> : null}
                 </span>
                 <h3>为 Mac 打造的原生通用创作工作台</h3>
@@ -566,7 +566,7 @@ export default function CodexShowcaseSections({
               <div className="codex-app-spotlight-copy">
                 <span className="codex-app-kicker">
                   <Smartphone size={14} aria-hidden="true" />
-                  Dreamina Studio for Android
+                  梦之镜 for Android
                   {versionLabel ? <em className="codex-app-ver-pill">{versionLabel}</em> : null}
                 </span>
                 <h3>把完整 AI 导演工作台，装进口袋</h3>
@@ -614,7 +614,7 @@ export default function CodexShowcaseSections({
                   <div className="codex-phone-screen">
                     <div className="codex-phone-topbar">
                       <img src="/dreamina-logo-192.png" alt="" width="20" height="20" />
-                      <strong>Dreamina Studio</strong>
+                      <strong>梦之镜</strong>
                       <span className="codex-phone-credit">1,280 积分</span>
                     </div>
                     <div className="codex-phone-preview">
