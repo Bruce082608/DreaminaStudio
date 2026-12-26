@@ -47,6 +47,14 @@ export const generateNumRange = contract.generateNumRange;
 export const image2imageInputRange = contract.image2imageInputRange;
 
 export const defaultTaskModels = contract.defaultTaskModels;
+export const zexiModels = contract.zexiModels || {};
+export const zexiPricing = contract.zexiPricing || {};
+export const zexiStatusLabels = {
+  available: '官网可用', untested: '官网未测试', unavailable: '官网维护中', unknown: '官网状态未知',
+};
+export const zexiUnitLabels = {
+  second: '按成片秒数', request: '按次', combined: '按输入和成片秒数', token: '按 Token',
+};
 
 export const videoModelDisplayNames = {
   'seedance2.0': 'Seedance 2.0',
@@ -62,6 +70,7 @@ export const videoModelDisplayNames = {
   'ark_seedance2.0': 'Seedance 2.0 · 方舟按条',
   'ark_seedance2.0_fast': 'Seedance 2.0 Fast · 方舟按条',
   'ark_seedance2.0_mini': 'Seedance 2.0 Mini · 方舟按条',
+  ...Object.fromEntries(Object.entries(zexiModels).map(([model, { label }]) => [model, `${label} · 泽西`])),
   'local_wan2.2': 'Wan2.2 · 本地',
   'novel_seedance2.5': 'Seedance 2.5 · 新版',
   'novel_seedance2.5_flash': 'Seedance 2.5 Flash',
@@ -99,6 +108,7 @@ export const modelProviderGroups = [
   { key: 'novel', label: '即梦新版', description: '即梦短剧 CLI 通道 · 新模型 · 按秒计价' },
   { key: 'minimax', label: 'MiniMax', description: 'MiniMax H3 官方 API · 按条计价' },
   { key: 'ark', label: '方舟', description: '火山方舟 Seedance 2.0 官方 API · 按条计价' },
+  { key: 'zexi', label: '泽西', description: 'Seedance、MiniMax、万相等 · 按条报价' },
   { key: 'comfyui', label: '本地', description: '本机 ComfyUI Wan2.2 · 仅管理员' },
 ];
 
@@ -119,6 +129,7 @@ const modelMenuLabels = {
 };
 
 export function modelMenuLabel(taskType, model) {
+  if (zexiModels[model]) return zexiModels[model].label;
   return modelMenuLabels[model] || modelDisplayName(taskType, model);
 }
 
@@ -178,6 +189,7 @@ export function getTaskModels(taskType) {
 
 export function isModelAvailable(taskType, model, availability) {
   const key = ['multiframe2video', 'image_upscale'].includes(taskType) ? taskType : model;
+  if (modelProvider(key) === 'zexi') return availability?.enabled?.[key] === true;
   return availability?.enabled?.[key] !== false;
 }
 
@@ -214,6 +226,7 @@ export function getGenerateNumRange(model = '') {
 
 export function getTaskRatios(taskType, model = '') {
   if (['text2image', 'image2image'].includes(taskType)) return imageModelRatios[model] || imageRatioOptions;
+  if (modelProvider(model) === 'zexi' && ['image2video', 'frames2video'].includes(taskType)) return videoModelRatios[model];
   if (['text2video', 'multimodal2video'].includes(taskType)) return videoModelRatios[model] || videoRatioOptions;
   // image2video / frames2video / multiframe2video 的画幅由输入图片推断；
   // image_upscale 不涉及画幅。
@@ -232,18 +245,21 @@ export function getTaskResolutions(taskType, model) {
   return spec ? spec.resolutions : [];
 }
 
-export function getTaskDurationRange(taskType, model) {
+export function getTaskDurationRange(taskType, model, videoCount = 0) {
   if (!['text2video', 'image2video', 'frames2video', 'multimodal2video'].includes(taskType)) {
     return null;
   }
   const spec = videoModelSpecs[model || defaultTaskModels[taskType]];
+  const minimum = taskType === 'multimodal2video' && videoCount > 0 && multimodalReferenceLimits[model]?.minOutputWithVideo;
+  if (minimum && spec) return [minimum, spec.duration[1]];
   return spec ? spec.duration : null;
 }
 
-export function getReferenceLimits(taskType, model) {
+export function getReferenceLimits(taskType, model, videoCount = 0) {
   if (taskType === 'multimodal2video') {
-    const limits = multimodalReferenceLimits[model] || multimodalReferenceLimits.default;
-    return { ...limits, image: [0, limits.image] };
+    const base = multimodalReferenceLimits[model] || multimodalReferenceLimits.default;
+    const limits = videoCount > 0 && base.withVideo ? { ...base, ...base.withVideo } : base;
+    return { ...limits, image: [limits.requiresImage ? 1 : 0, limits.image] };
   }
   if (taskType === 'image2image') return { image: image2imageInputRange, video: 0, audio: 0 };
   if (['image_upscale', 'image2video'].includes(taskType)) return { image: [1, 1], video: 0, audio: 0 };
@@ -252,7 +268,8 @@ export function getReferenceLimits(taskType, model) {
   return { image: [0, 0], video: 0, audio: 0 };
 }
 
-export function taskRequiresPrompt(taskType, imageCount = 0) {
+export function taskRequiresPrompt(taskType, imageCount = 0, model = '') {
+  if (modelProvider(model) === 'zexi' && model !== 'zexi_magi-2') return true;
   if (['text2image', 'image2image', 'text2video', 'image2video'].includes(taskType)) return true;
   if (taskType === 'multiframe2video') return imageCount === 2;
   return false;
@@ -282,7 +299,7 @@ export function validateGenerationDraft(draft) {
   }
   const effectiveModel = model || defaultTaskModels[taskType] || '';
   const supportedModels = getTaskModels(taskType);
-  if (supportedModels.length > 0 && !supportedModels.includes(effectiveModel)) {
+  if ((supportedModels.length > 0 || modelProvider(effectiveModel) === 'zexi') && !supportedModels.includes(effectiveModel)) {
     return `${getTaskTypeOption(taskType).label}不支持模型 ${effectiveModel || '未指定'}`;
   }
 
@@ -323,8 +340,9 @@ export function validateGenerationDraft(draft) {
     return '该任务类型不支持一次生成多个结果';
   }
 
-  const limits = getReferenceLimits(taskType, effectiveModel);
+  const limits = getReferenceLimits(taskType, effectiveModel, videoCount);
   if (taskType === 'multimodal2video') {
+    if (limits.requiresImage && !imageCount) return '当前模型的全能参考至少需要一张图片';
     if (imageCount > limits.image[1]) return `全能参考最多上传 ${limits.image[1]} 张图片`;
     if (videoCount > limits.video) return `全能参考最多上传 ${limits.video} 个视频`;
     if (audioCount > limits.audio) return `全能参考最多上传 ${limits.audio} 个音频`;
@@ -335,13 +353,17 @@ export function validateGenerationDraft(draft) {
       return '当前模型的全能参考至少需要一张图片或一个视频';
     }
     const videoDurations = draft.referenceVideoDurations || [];
-    const perSecondLabel = { ark: '方舟', minimax: 'MiniMax' }[modelProvider(effectiveModel)];
+    const provider = modelProvider(effectiveModel);
+    const perSecondLabel = { ark: '方舟', minimax: 'MiniMax', zexi: '泽西' }[provider];
+    if (provider === 'zexi' && videoDurations.length !== videoCount) return '请等待参考视频时长读取完成，若读取失败请重新上传';
     if (perSecondLabel && videoCount > 0 && videoDurations.length === videoCount) {
-      if (videoDurations.some((value) => !(Number(value) >= 2 && Number(value) <= 15))) {
-        return `${perSecondLabel}通道的每个参考视频时长必须在 2-15 秒之间`;
+      const [min, max] = provider === 'zexi' ? limits.mediaDuration : [2, 15];
+      const totalLimit = provider === 'zexi' ? limits.maxTotalVideoSeconds : 15;
+      if (videoDurations.some((value) => !(Number(value) >= min && Number(value) <= max))) {
+        return `${perSecondLabel}通道的每个参考视频时长必须在 ${min}-${max} 秒之间`;
       }
-      if (videoDurations.reduce((sum, value) => sum + Number(value), 0) > 15) {
-        return `${perSecondLabel}通道的参考视频总时长不能超过 15 秒`;
+      if (totalLimit && videoDurations.reduce((sum, value) => sum + Number(value), 0) > totalLimit) {
+        return `${perSecondLabel}通道的参考视频总时长不能超过 ${totalLimit} 秒`;
       }
     }
   } else {
@@ -381,16 +403,16 @@ export function validateGenerationDraft(draft) {
       }
     }
   } else {
-    const durationRange = getTaskDurationRange(taskType, effectiveModel);
+    const durationRange = getTaskDurationRange(taskType, effectiveModel, videoCount);
     if (durationRange) {
       const effectiveDuration = duration === null ? 5 : Number(duration);
-      if (effectiveDuration < durationRange[0] || effectiveDuration > durationRange[1]) {
+      if ((zexiModels[effectiveModel] && !Number.isInteger(effectiveDuration)) || effectiveDuration < durationRange[0] || effectiveDuration > durationRange[1]) {
         return `模型 ${effectiveModel} 的视频时长必须在 ${durationRange[0]}-${durationRange[1]} 秒之间`;
       }
     }
   }
 
-  if (taskRequiresPrompt(taskType, imageCount) && !prompt.trim()) {
+  if (taskRequiresPrompt(taskType, imageCount, effectiveModel) && !prompt.trim()) {
     return '请先填写生成提示词';
   }
   return '';
@@ -436,6 +458,38 @@ export function calculateArkCreditCost(model, resolution, ratio, duration, input
   const numerator = arkBilledSeconds(duration, inputVideoSeconds) * size[0] * size[1] * arkPricing.fps * unit * hundredths;
   const denominator = 1024 * 1_000_000 * 100;
   return Math.max(Math.floor((numerator + denominator - 1) / denominator), minimumCredits);
+}
+
+export function zexiEstimatedCostYuan(model, resolution, ratio, duration, inputVideoSeconds = 0) {
+  const spec = zexiPricing[model];
+  const input = Number(inputVideoSeconds);
+  const output = Number(duration);
+  const rate = spec?.rates?.[resolution]?.[input > 0 ? 1 : 0];
+  if (!Number.isFinite(rate) || rate < 0 || !Number.isInteger(output) || output <= 0
+    || !Number.isFinite(input) || input < 0) return null;
+  switch (spec.unit) {
+    case 'second': return rate * output;
+    case 'request': return rate;
+    case 'combined': {
+      const round = zexiModels[model]?.group === 'wan' ? Math.ceil : Math.round;
+      return rate * (output + round(input));
+    }
+    case 'token': {
+      const size = arkOutputPixels(resolution, ratio);
+      if (!size) return null;
+      const seconds = output + (input > 0 ? Math.max(4, Math.ceil(input)) : 0);
+      return size[0] * size[1] * arkPricing.fps / 1024 * seconds * rate / 1_000_000;
+    }
+    default: return null;
+  }
+}
+
+export function calculateZexiCreditCost(model, resolution, ratio, duration, inputVideoSeconds = 0, pricing = null) {
+  const cost = zexiEstimatedCostYuan(model, resolution, ratio, duration, inputVideoSeconds);
+  const multiplier = Number(pricing?.zexiCreditsPerYuan);
+  const minimum = Number(pricing?.zexiMinimumCredits);
+  if (cost == null || !Number.isFinite(multiplier) || multiplier <= 0 || !Number.isInteger(minimum) || minimum <= 0) return null;
+  return Math.max(minimum, Math.ceil(cost * multiplier - 1e-9));
 }
 
 // MiniMax 按条计价：输出秒数 + 参考视频秒数 + 超出免费额度的参考图（单位：分），
@@ -520,6 +574,7 @@ export function canUpscaleRun(run, availability = null) {
     run
     && run.status === 'completed'
     && (run.mediaType || 'video') === 'video'
+    && modelProvider(run.jimengModel) !== 'zexi'
     && availability?.enabled?.[novelUpscaleModel] === true
     && videoUpscaleModes.some((mode) => getRunUpscaleTargets(run, mode).length > 0),
   );
@@ -557,6 +612,10 @@ export function calculateTaskCreditCost(draft, pricing = null) {
   }
   const provider = modelProvider(effectiveModel);
   const videoSeconds = (draft.referenceVideoDurations || []).reduce((sum, value) => sum + Number(value || 0), 0);
+  if (provider === 'zexi') {
+    if (draft.videoCount > (draft.referenceVideoDurations?.length || 0)) return null;
+    return calculateZexiCreditCost(effectiveModel, resolution, draft.ratio || '', duration, videoSeconds, pricing);
+  }
   if (provider === 'ark') {
     return calculateArkCreditCost(effectiveModel, resolution, draft.ratio || '', duration, videoSeconds, pricing);
   }

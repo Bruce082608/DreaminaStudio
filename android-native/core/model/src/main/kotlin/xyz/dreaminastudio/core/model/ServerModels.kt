@@ -41,7 +41,7 @@ data class ServerConfig(
     }
 
     companion object {
-        const val DEFAULT_SERVER_URL = "https://dreaminastudio.xyz"
+        const val DEFAULT_SERVER_URL = "https://dreamer3.com"
         const val DEFAULT_API_PREFIX = "/api"
         const val EMULATOR_SERVER_URL = "http://10.0.2.2:8000"
     }

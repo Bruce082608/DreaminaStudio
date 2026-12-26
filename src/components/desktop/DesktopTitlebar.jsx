@@ -188,7 +188,7 @@ export default function DesktopTitlebar({
         <div className="dt-titlebar-left">
           <span className="dt-titlebar-brand">
             <img src="/dreamina-logo-192.png" alt="" width="18" height="18" draggable="false" />
-            <strong>Dreamina Studio</strong>
+            <strong>梦之镜</strong>
           </span>
 
           {onToggleSidebar ? (

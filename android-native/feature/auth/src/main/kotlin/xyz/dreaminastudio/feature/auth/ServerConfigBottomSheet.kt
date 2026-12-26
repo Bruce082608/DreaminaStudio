@@ -1,5 +1,7 @@
 package xyz.dreaminastudio.feature.auth
 
+import androidx.compose.ui.res.stringResource
+import xyz.dreaminastudio.core.designsystem.R as DesignR
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -63,7 +65,7 @@ fun ServerConfigBottomSheet(
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
         title = "服务器设置",
-        subtitle = "配置 Dreamina Studio 后端地址，保存后立即生效",
+        subtitle = "配置${stringResource(DesignR.string.product_name)}后端地址，保存后立即生效",
     ) {
         Text(
             text = "快速预设",
@@ -126,7 +128,7 @@ fun ServerConfigBottomSheet(
                 validationError = null
             },
             label = "自定义服务器地址",
-            placeholder = "例如 https://dreaminastudio.xyz 或 http://10.0.2.2:8000",
+            placeholder = "例如 https://dreamer3.com 或 http://10.0.2.2:8000",
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Outlined.Dns,

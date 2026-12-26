@@ -84,7 +84,7 @@ object ServerUrlNormalizer {
         }
 
         return NormalizedServerInput(
-            serverUrl = base.toString(),
+            serverUrl = normalizeBaseUrl(base.toString()),
             apiPrefix = apiPrefix,
             explicitPrefix = explicitPrefix,
         )
@@ -100,8 +100,16 @@ object ServerUrlNormalizer {
         }
     }
 
-    fun normalizeBaseUrl(value: String): String =
-        value.trim().replace(TRAILING_SLASHES_REGEX, "")
+    fun normalizeBaseUrl(value: String): String {
+        val base = value.trim().replace(TRAILING_SLASHES_REGEX, "")
+        // The old official origin now returns a cross-host 308. OkHttp drops the
+        // bearer header on that hop. Migrate before building any request.
+        return when (base.lowercase(Locale.US)) {
+            "https://dreaminastudio.xyz", "https://www.dreaminastudio.xyz",
+            "https://www.dreamer3.com" -> ServerConfig.DEFAULT_SERVER_URL
+            else -> base
+        }
+    }
 
     fun normalizeApiPrefix(value: String?): String {
         if (value == null) return ""
@@ -259,7 +267,7 @@ class ServerConfigStore(context: Context) {
             ServerPreset(
                 id = "production",
                 label = "线上服务器",
-                description = "连接官方线上服务 dreaminastudio.xyz",
+                description = "连接官方线上服务 dreamer3.com",
                 serverUrl = ServerConfig.DEFAULT_SERVER_URL,
                 apiPrefix = ServerConfig.DEFAULT_API_PREFIX,
             ),

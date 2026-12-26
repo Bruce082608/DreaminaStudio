@@ -768,7 +768,7 @@ class CreateViewModel(
     private fun launchUpload(localKey: String, expectedKind: String, uri: Uri) {
         cancelUploadJob(localKey)
         uploadJobs[localKey] = viewModelScope.launch {
-            uploadRepository.uploadReferenceFlow(uri).collect { uploadState ->
+            uploadRepository.uploadReferenceFlow(uri, idempotencyKey = localKey).collect { uploadState ->
                 when (uploadState) {
                     is UploadState.Progress -> {
                         updateReferenceItem(expectedKind, localKey) { item ->

@@ -312,6 +312,246 @@ export default {
         5,
         5
       ]
+    },
+    "zexi_seedance-select-2.0": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p",
+        "4k"
+      ],
+      "duration": [
+        4,
+        15
+      ]
+    },
+    "zexi_seedance-select-2.5": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p",
+        "4k"
+      ],
+      "duration": [
+        4,
+        30
+      ]
+    },
+    "zexi_seedance-select-fast": {
+      "resolutions": [
+        "480p",
+        "720p"
+      ],
+      "duration": [
+        4,
+        15
+      ]
+    },
+    "zexi_seedance-select-flash": {
+      "resolutions": [
+        "480p",
+        "720p"
+      ],
+      "duration": [
+        4,
+        30
+      ]
+    },
+    "zexi_seedance-select-mini": {
+      "resolutions": [
+        "480p",
+        "720p"
+      ],
+      "duration": [
+        4,
+        15
+      ]
+    },
+    "zexi_doubao-seedance-2-0-fast-260128": {
+      "resolutions": [
+        "480p",
+        "720p"
+      ],
+      "duration": [
+        4,
+        15
+      ]
+    },
+    "zexi_doubao-seedance-2-0-mini-260615": {
+      "resolutions": [
+        "480p",
+        "720p"
+      ],
+      "duration": [
+        4,
+        15
+      ]
+    },
+    "zexi_doubao-seedance-2-5-flash-261115": {
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "duration": [
+        4,
+        30
+      ]
+    },
+    "zexi_doubao-seedance-2.0": {
+      "resolutions": [
+        "480p",
+        "720p"
+      ],
+      "duration": [
+        4,
+        15
+      ]
+    },
+    "zexi_doubao-seedance-2.5": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "duration": [
+        4,
+        30
+      ]
+    },
+    "zexi_magi-2": {
+      "resolutions": [
+        "1080p"
+      ],
+      "duration": [
+        4,
+        30
+      ]
+    },
+    "zexi_doubao-seedance-2.0-mini": {
+      "resolutions": [
+        "480p",
+        "720p"
+      ],
+      "duration": [
+        4,
+        15
+      ]
+    },
+    "zexi_minimax-h3": {
+      "resolutions": [
+        "720p"
+      ],
+      "duration": [
+        4,
+        15
+      ]
+    },
+    "zexi_minimax-h3-fast-480p": {
+      "resolutions": [
+        "480p"
+      ],
+      "duration": [
+        3,
+        15
+      ]
+    },
+    "zexi_minimax-h3-fast-608p": {
+      "resolutions": [
+        "608p"
+      ],
+      "duration": [
+        3,
+        15
+      ]
+    },
+    "zexi_minimax-h3-quick-768p": {
+      "resolutions": [
+        "720p"
+      ],
+      "duration": [
+        3,
+        15
+      ]
+    },
+    "zexi_minimax-h3-quick-economy-1088p": {
+      "resolutions": [
+        "1080p"
+      ],
+      "duration": [
+        3,
+        15
+      ]
+    },
+    "zexi_minimax-h3-high-768p": {
+      "resolutions": [
+        "720p"
+      ],
+      "duration": [
+        3,
+        30
+      ]
+    },
+    "zexi_minimax-h3-high-economy-1440p": {
+      "resolutions": [
+        "2k"
+      ],
+      "duration": [
+        3,
+        30
+      ]
+    },
+    "zexi_sd2.5-速抛": {
+      "resolutions": [
+        "720p"
+      ],
+      "duration": [
+        4,
+        30
+      ]
+    },
+    "zexi_wan3.0-video": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "duration": [
+        2,
+        30
+      ]
+    },
+    "zexi_wan3.0-video-prime": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "duration": [
+        2,
+        30
+      ]
+    },
+    "zexi_happywan": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "duration": [
+        4,
+        45
+      ]
+    },
+    "zexi_happywan-prime": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "duration": [
+        4,
+        45
+      ]
     }
   },
   "videoTaskModels": {
@@ -337,7 +577,31 @@ export default {
       "novel_seedance2.0mini",
       "novel_wan3.0",
       "novel_happyhorse1.1",
-      "local_wan2.2"
+      "local_wan2.2",
+      "zexi_seedance-select-2.0",
+      "zexi_seedance-select-2.5",
+      "zexi_seedance-select-fast",
+      "zexi_seedance-select-flash",
+      "zexi_seedance-select-mini",
+      "zexi_doubao-seedance-2-0-fast-260128",
+      "zexi_doubao-seedance-2-0-mini-260615",
+      "zexi_doubao-seedance-2-5-flash-261115",
+      "zexi_doubao-seedance-2.0",
+      "zexi_doubao-seedance-2.5",
+      "zexi_magi-2",
+      "zexi_doubao-seedance-2.0-mini",
+      "zexi_minimax-h3",
+      "zexi_minimax-h3-fast-480p",
+      "zexi_minimax-h3-fast-608p",
+      "zexi_minimax-h3-quick-768p",
+      "zexi_minimax-h3-quick-economy-1088p",
+      "zexi_minimax-h3-high-768p",
+      "zexi_minimax-h3-high-economy-1440p",
+      "zexi_sd2.5-速抛",
+      "zexi_wan3.0-video",
+      "zexi_wan3.0-video-prime",
+      "zexi_happywan",
+      "zexi_happywan-prime"
     ],
     "image2video": [
       "seedance2.0",
@@ -359,7 +623,22 @@ export default {
       "novel_seedance2.0_vip",
       "novel_seedance2.0fast_vip",
       "novel_wan3.0",
-      "local_wan2.2"
+      "local_wan2.2",
+      "zexi_seedance-select-2.0",
+      "zexi_seedance-select-2.5",
+      "zexi_seedance-select-fast",
+      "zexi_seedance-select-flash",
+      "zexi_seedance-select-mini",
+      "zexi_doubao-seedance-2-0-fast-260128",
+      "zexi_doubao-seedance-2-0-mini-260615",
+      "zexi_doubao-seedance-2-5-flash-261115",
+      "zexi_doubao-seedance-2.0",
+      "zexi_doubao-seedance-2.5",
+      "zexi_magi-2",
+      "zexi_doubao-seedance-2.0-mini",
+      "zexi_sd2.5-速抛",
+      "zexi_happywan",
+      "zexi_happywan-prime"
     ],
     "frames2video": [
       "seedance2.0",
@@ -380,7 +659,22 @@ export default {
       "novel_seedance2.5_draft",
       "novel_seedance2.0_vip",
       "novel_seedance2.0fast_vip",
-      "novel_wan3.0"
+      "novel_wan3.0",
+      "zexi_seedance-select-2.0",
+      "zexi_seedance-select-2.5",
+      "zexi_seedance-select-fast",
+      "zexi_seedance-select-flash",
+      "zexi_seedance-select-mini",
+      "zexi_doubao-seedance-2-0-fast-260128",
+      "zexi_doubao-seedance-2-0-mini-260615",
+      "zexi_doubao-seedance-2-5-flash-261115",
+      "zexi_doubao-seedance-2.0",
+      "zexi_doubao-seedance-2.5",
+      "zexi_magi-2",
+      "zexi_doubao-seedance-2.0-mini",
+      "zexi_sd2.5-速抛",
+      "zexi_happywan",
+      "zexi_happywan-prime"
     ],
     "multimodal2video": [
       "seedance2.0",
@@ -403,10 +697,317 @@ export default {
       "novel_seedance2.0fast_vip",
       "novel_seedance2.0mini",
       "novel_wan3.0",
-      "novel_happyhorse1.1"
+      "novel_happyhorse1.1",
+      "zexi_seedance-select-2.0",
+      "zexi_seedance-select-2.5",
+      "zexi_seedance-select-fast",
+      "zexi_seedance-select-flash",
+      "zexi_seedance-select-mini",
+      "zexi_doubao-seedance-2-0-fast-260128",
+      "zexi_doubao-seedance-2-0-mini-260615",
+      "zexi_doubao-seedance-2-5-flash-261115",
+      "zexi_doubao-seedance-2.0",
+      "zexi_doubao-seedance-2.5",
+      "zexi_magi-2",
+      "zexi_doubao-seedance-2.0-mini",
+      "zexi_minimax-h3",
+      "zexi_minimax-h3-fast-480p",
+      "zexi_minimax-h3-fast-608p",
+      "zexi_minimax-h3-quick-768p",
+      "zexi_minimax-h3-quick-economy-1088p",
+      "zexi_minimax-h3-high-768p",
+      "zexi_minimax-h3-high-economy-1440p",
+      "zexi_sd2.5-速抛",
+      "zexi_wan3.0-video",
+      "zexi_wan3.0-video-prime",
+      "zexi_happywan",
+      "zexi_happywan-prime"
     ]
   },
   "multimodalReferenceLimits": {
+    "zexi_seedance-select-2.0": {
+      "image": 9,
+      "video": 3,
+      "audio": 3,
+      "total": 15,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ],
+      "maxTotalVideoSeconds": 15
+    },
+    "zexi_seedance-select-2.5": {
+      "image": 30,
+      "video": 10,
+      "audio": 10,
+      "total": 50,
+      "requiresVisual": false,
+      "mediaDuration": [
+        2,
+        30
+      ],
+      "maxTotalVideoSeconds": 30
+    },
+    "zexi_seedance-select-fast": {
+      "image": 9,
+      "video": 3,
+      "audio": 3,
+      "total": 15,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ],
+      "maxTotalVideoSeconds": 15
+    },
+    "zexi_seedance-select-flash": {
+      "image": 30,
+      "video": 5,
+      "audio": 10,
+      "total": 40,
+      "requiresVisual": false,
+      "mediaDuration": [
+        2,
+        30
+      ],
+      "maxTotalVideoSeconds": 30,
+      "withVideo": {
+        "image": 10,
+        "video": 5,
+        "audio": 5,
+        "total": 20
+      }
+    },
+    "zexi_seedance-select-mini": {
+      "image": 9,
+      "video": 3,
+      "audio": 3,
+      "total": 15,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ],
+      "maxTotalVideoSeconds": 15,
+      "minOutputWithVideo": 5
+    },
+    "zexi_doubao-seedance-2-0-fast-260128": {
+      "image": 9,
+      "video": 0,
+      "audio": 3,
+      "total": 12,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ]
+    },
+    "zexi_doubao-seedance-2-0-mini-260615": {
+      "image": 9,
+      "video": 0,
+      "audio": 3,
+      "total": 12,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ]
+    },
+    "zexi_doubao-seedance-2-5-flash-261115": {
+      "image": 10,
+      "video": 5,
+      "audio": 5,
+      "total": 20,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        30
+      ],
+      "maxTotalVideoSeconds": 30
+    },
+    "zexi_doubao-seedance-2.0": {
+      "image": 9,
+      "video": 3,
+      "audio": 3,
+      "total": 15,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ],
+      "maxTotalVideoSeconds": 15
+    },
+    "zexi_doubao-seedance-2.5": {
+      "image": 30,
+      "video": 10,
+      "audio": 10,
+      "total": 50,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        30
+      ],
+      "maxTotalVideoSeconds": 30
+    },
+    "zexi_magi-2": {
+      "image": 10,
+      "video": 5,
+      "audio": 5,
+      "total": 20,
+      "requiresVisual": false,
+      "mediaDuration": [
+        2,
+        30
+      ],
+      "maxTotalVideoSeconds": 30
+    },
+    "zexi_doubao-seedance-2.0-mini": {
+      "image": 9,
+      "video": 3,
+      "audio": 3,
+      "total": 15,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ],
+      "maxTotalVideoSeconds": 15
+    },
+    "zexi_minimax-h3": {
+      "image": 9,
+      "video": 0,
+      "audio": 3,
+      "total": 12,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ]
+    },
+    "zexi_minimax-h3-fast-480p": {
+      "image": 9,
+      "video": 0,
+      "audio": 0,
+      "total": 9,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ]
+    },
+    "zexi_minimax-h3-fast-608p": {
+      "image": 9,
+      "video": 0,
+      "audio": 0,
+      "total": 9,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ]
+    },
+    "zexi_minimax-h3-quick-768p": {
+      "image": 9,
+      "video": 0,
+      "audio": 3,
+      "total": 12,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ]
+    },
+    "zexi_minimax-h3-quick-economy-1088p": {
+      "image": 9,
+      "video": 0,
+      "audio": 3,
+      "total": 12,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ]
+    },
+    "zexi_minimax-h3-high-768p": {
+      "image": 9,
+      "video": 0,
+      "audio": 3,
+      "total": 12,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ]
+    },
+    "zexi_minimax-h3-high-economy-1440p": {
+      "image": 9,
+      "video": 0,
+      "audio": 3,
+      "total": 12,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        15
+      ]
+    },
+    "zexi_sd2.5-速抛": {
+      "image": 30,
+      "video": 10,
+      "audio": 10,
+      "total": 50,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        30
+      ],
+      "maxTotalVideoSeconds": 30,
+      "requiresImage": true
+    },
+    "zexi_wan3.0-video": {
+      "image": 10,
+      "video": 5,
+      "audio": 0,
+      "total": 15,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        30
+      ]
+    },
+    "zexi_wan3.0-video-prime": {
+      "image": 10,
+      "video": 5,
+      "audio": 0,
+      "total": 15,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        30
+      ]
+    },
+    "zexi_happywan": {
+      "image": 50,
+      "video": 10,
+      "audio": 10,
+      "total": 70,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        45
+      ]
+    },
+    "zexi_happywan-prime": {
+      "image": 50,
+      "video": 10,
+      "audio": 10,
+      "total": 70,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        45
+      ]
+    },
     "seedance2.5": {
       "image": 30,
       "video": 10,
@@ -522,6 +1123,30 @@ export default {
     "ark_seedance2.0_fast": "ark",
     "ark_seedance2.0_mini": "ark",
     "local_wan2.2": "comfyui",
+    "zexi_seedance-select-2.0": "zexi",
+    "zexi_seedance-select-2.5": "zexi",
+    "zexi_seedance-select-fast": "zexi",
+    "zexi_seedance-select-flash": "zexi",
+    "zexi_seedance-select-mini": "zexi",
+    "zexi_doubao-seedance-2-0-fast-260128": "zexi",
+    "zexi_doubao-seedance-2-0-mini-260615": "zexi",
+    "zexi_doubao-seedance-2-5-flash-261115": "zexi",
+    "zexi_doubao-seedance-2.0": "zexi",
+    "zexi_doubao-seedance-2.5": "zexi",
+    "zexi_magi-2": "zexi",
+    "zexi_doubao-seedance-2.0-mini": "zexi",
+    "zexi_minimax-h3": "zexi",
+    "zexi_minimax-h3-fast-480p": "zexi",
+    "zexi_minimax-h3-fast-608p": "zexi",
+    "zexi_minimax-h3-quick-768p": "zexi",
+    "zexi_minimax-h3-quick-economy-1088p": "zexi",
+    "zexi_minimax-h3-high-768p": "zexi",
+    "zexi_minimax-h3-high-economy-1440p": "zexi",
+    "zexi_sd2.5-速抛": "zexi",
+    "zexi_wan3.0-video": "zexi",
+    "zexi_wan3.0-video-prime": "zexi",
+    "zexi_happywan": "zexi",
+    "zexi_happywan-prime": "zexi",
     "novel_seedance2.5": "novel",
     "novel_seedance2.5_flash": "novel",
     "novel_seedance2.5_draft": "novel",
@@ -535,6 +1160,160 @@ export default {
     "novel_video_upscale": "novel"
   },
   "videoModelRatios": {
+    "zexi_seedance-select-2.0": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_seedance-select-2.5": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_seedance-select-fast": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_seedance-select-flash": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_seedance-select-mini": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_doubao-seedance-2-0-fast-260128": [
+      "16:9",
+      "9:16"
+    ],
+    "zexi_doubao-seedance-2-0-mini-260615": [
+      "16:9",
+      "9:16"
+    ],
+    "zexi_doubao-seedance-2-5-flash-261115": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_doubao-seedance-2.0": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_doubao-seedance-2.5": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_magi-2": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_doubao-seedance-2.0-mini": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_minimax-h3": [
+      "16:9",
+      "9:16"
+    ],
+    "zexi_minimax-h3-fast-480p": [
+      "16:9",
+      "9:16"
+    ],
+    "zexi_minimax-h3-fast-608p": [
+      "16:9",
+      "9:16"
+    ],
+    "zexi_minimax-h3-quick-768p": [
+      "16:9",
+      "9:16"
+    ],
+    "zexi_minimax-h3-quick-economy-1088p": [
+      "16:9",
+      "9:16"
+    ],
+    "zexi_minimax-h3-high-768p": [
+      "16:9",
+      "9:16"
+    ],
+    "zexi_minimax-h3-high-economy-1440p": [
+      "16:9",
+      "9:16"
+    ],
+    "zexi_sd2.5-速抛": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_wan3.0-video": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+    ],
+    "zexi_wan3.0-video-prime": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+    ],
+    "zexi_happywan": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "zexi_happywan-prime": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
     "local_wan2.2": [
       "9:16",
       "16:9",
@@ -559,8 +1338,492 @@ export default {
     ]
   },
   "ratioRequiredModels": [
-    "novel_happyhorse1.1"
+    "novel_happyhorse1.1",
+    "zexi_doubao-seedance-2-0-fast-260128",
+    "zexi_doubao-seedance-2-0-mini-260615",
+    "zexi_doubao-seedance-2-5-flash-261115",
+    "zexi_doubao-seedance-2.0",
+    "zexi_doubao-seedance-2.0-mini",
+    "zexi_doubao-seedance-2.5",
+    "zexi_happywan",
+    "zexi_happywan-prime",
+    "zexi_magi-2",
+    "zexi_minimax-h3",
+    "zexi_minimax-h3-fast-480p",
+    "zexi_minimax-h3-fast-608p",
+    "zexi_minimax-h3-high-768p",
+    "zexi_minimax-h3-high-economy-1440p",
+    "zexi_minimax-h3-quick-768p",
+    "zexi_minimax-h3-quick-economy-1088p",
+    "zexi_sd2.5-速抛",
+    "zexi_seedance-select-2.0",
+    "zexi_seedance-select-2.5",
+    "zexi_seedance-select-fast",
+    "zexi_seedance-select-flash",
+    "zexi_seedance-select-mini",
+    "zexi_wan3.0-video",
+    "zexi_wan3.0-video-prime"
   ],
+  "zexiModels": {
+    "zexi_seedance-select-2.0": {
+      "id": "seedance-select-2.0",
+      "label": "特价 Seedance 2.0",
+      "group": "select",
+      "status": "untested"
+    },
+    "zexi_seedance-select-2.5": {
+      "id": "seedance-select-2.5",
+      "label": "特价 Seedance 2.5",
+      "group": "select",
+      "status": "untested"
+    },
+    "zexi_seedance-select-fast": {
+      "id": "seedance-select-fast",
+      "label": "特价 Seedance 2.0 Fast",
+      "group": "select",
+      "status": "untested"
+    },
+    "zexi_seedance-select-flash": {
+      "id": "seedance-select-flash",
+      "label": "特价 Seedance 2.5 Flash",
+      "group": "select",
+      "status": "available"
+    },
+    "zexi_seedance-select-mini": {
+      "id": "seedance-select-mini",
+      "label": "特价 Seedance 2.0 Mini",
+      "group": "select",
+      "status": "available"
+    },
+    "zexi_doubao-seedance-2-0-fast-260128": {
+      "id": "doubao-seedance-2-0-fast-260128",
+      "label": "火山官方 Seedance 2.0 Fast",
+      "group": "ark",
+      "status": "untested"
+    },
+    "zexi_doubao-seedance-2-0-mini-260615": {
+      "id": "doubao-seedance-2-0-mini-260615",
+      "label": "火山官方 Seedance 2.0 Mini",
+      "group": "ark",
+      "status": "untested"
+    },
+    "zexi_doubao-seedance-2-5-flash-261115": {
+      "id": "doubao-seedance-2-5-flash-261115",
+      "label": "豆包 Seedance 2.5 Flash",
+      "group": "default",
+      "status": "untested"
+    },
+    "zexi_doubao-seedance-2.0": {
+      "id": "doubao-seedance-2.0",
+      "label": "豆包 Seedance 2.0",
+      "group": "default",
+      "status": "available"
+    },
+    "zexi_doubao-seedance-2.5": {
+      "id": "doubao-seedance-2.5",
+      "label": "豆包 Seedance 2.5",
+      "group": "default",
+      "status": "available"
+    },
+    "zexi_magi-2": {
+      "id": "magi-2",
+      "label": "Magi-2 视频",
+      "group": "magi",
+      "status": "untested"
+    },
+    "zexi_doubao-seedance-2.0-mini": {
+      "id": "doubao-seedance-2.0-mini",
+      "label": "豆包 Seedance 2.0 Mini",
+      "group": "ark",
+      "status": "unknown"
+    },
+    "zexi_minimax-h3": {
+      "id": "minimax-h3",
+      "label": "MiniMax H3 标准版",
+      "group": "default",
+      "status": "available"
+    },
+    "zexi_minimax-h3-fast-480p": {
+      "id": "minimax-h3-fast-480p",
+      "label": "MiniMax H3 极速版 480p",
+      "group": "default",
+      "status": "unknown"
+    },
+    "zexi_minimax-h3-fast-608p": {
+      "id": "minimax-h3-fast-608p",
+      "label": "MiniMax H3 极速版 608p",
+      "group": "default",
+      "status": "unknown"
+    },
+    "zexi_minimax-h3-quick-768p": {
+      "id": "minimax-h3-quick-768p",
+      "label": "MiniMax H3 快速版 768p",
+      "group": "default",
+      "status": "unknown"
+    },
+    "zexi_minimax-h3-quick-economy-1088p": {
+      "id": "minimax-h3-quick-economy-1088p",
+      "label": "MiniMax H3 特惠快速版 1088p",
+      "group": "default",
+      "status": "unknown"
+    },
+    "zexi_minimax-h3-high-768p": {
+      "id": "minimax-h3-high-768p",
+      "label": "MiniMax H3 高质版",
+      "group": "default",
+      "status": "unavailable"
+    },
+    "zexi_minimax-h3-high-economy-1440p": {
+      "id": "minimax-h3-high-economy-1440p",
+      "label": "MiniMax H3 特惠高质版",
+      "group": "default",
+      "status": "unavailable"
+    },
+    "zexi_sd2.5-速抛": {
+      "id": "sd2.5-速抛",
+      "label": "Seedance 2.5 速抛",
+      "group": "default",
+      "status": "unavailable"
+    },
+    "zexi_wan3.0-video": {
+      "id": "wan3.0-video",
+      "label": "万相 3 标准版",
+      "group": "wan",
+      "status": "unknown"
+    },
+    "zexi_wan3.0-video-prime": {
+      "id": "wan3.0-video-prime",
+      "label": "万相 3 Prime",
+      "group": "wan",
+      "status": "unknown"
+    },
+    "zexi_happywan": {
+      "id": "happywan",
+      "label": "HappyWan 标准版",
+      "group": "happywan",
+      "status": "unknown"
+    },
+    "zexi_happywan-prime": {
+      "id": "happywan-prime",
+      "label": "HappyWan 尊享版 Prime",
+      "group": "happywan",
+      "status": "unknown"
+    }
+  },
+  "zexiPricing": {
+    "zexi_seedance-select-2.0": {
+      "unit": "second",
+      "rates": {
+        "480p": [
+          0.231,
+          0.253
+        ],
+        "720p": [
+          0.497,
+          0.544
+        ],
+        "1080p": [
+          1.239,
+          1.356
+        ],
+        "4k": [
+          2.527,
+          2.799
+        ]
+      }
+    },
+    "zexi_seedance-select-2.5": {
+      "unit": "second",
+      "rates": {
+        "480p": [
+          0.336,
+          0.363
+        ],
+        "720p": [
+          0.756,
+          0.816
+        ],
+        "1080p": [
+          1.871,
+          2.012
+        ],
+        "4k": [
+          3.013,
+          4.2
+        ]
+      }
+    },
+    "zexi_seedance-select-fast": {
+      "unit": "second",
+      "rates": {
+        "480p": [
+          0.186,
+          0.199
+        ],
+        "720p": [
+          0.4,
+          0.428
+        ]
+      }
+    },
+    "zexi_seedance-select-flash": {
+      "unit": "second",
+      "rates": {
+        "480p": [
+          0.221,
+          0.242
+        ],
+        "720p": [
+          0.497,
+          0.544
+        ]
+      }
+    },
+    "zexi_seedance-select-mini": {
+      "unit": "second",
+      "rates": {
+        "480p": [
+          0.116,
+          0.127
+        ],
+        "720p": [
+          0.248,
+          0.272
+        ]
+      }
+    },
+    "zexi_doubao-seedance-2-0-fast-260128": {
+      "unit": "token",
+      "rates": {
+        "480p": [
+          14.8,
+          8.8
+        ],
+        "720p": [
+          14.8,
+          8.8
+        ]
+      }
+    },
+    "zexi_doubao-seedance-2-0-mini-260615": {
+      "unit": "token",
+      "rates": {
+        "480p": [
+          6.9,
+          4.2
+        ],
+        "720p": [
+          6.9,
+          4.2
+        ]
+      }
+    },
+    "zexi_doubao-seedance-2-5-flash-261115": {
+      "unit": "token",
+      "rates": {
+        "720p": [
+          32.87018,
+          20.191682
+        ],
+        "1080p": [
+          32.87018,
+          20.191682
+        ]
+      }
+    },
+    "zexi_doubao-seedance-2.0": {
+      "unit": "token",
+      "rates": {
+        "480p": [
+          32.87018,
+          32.87018
+        ],
+        "720p": [
+          32.87018,
+          32.87018
+        ]
+      }
+    },
+    "zexi_doubao-seedance-2.5": {
+      "unit": "token",
+      "rates": {
+        "480p": [
+          50.244418,
+          50.244418
+        ],
+        "720p": [
+          50.244418,
+          50.244418
+        ],
+        "1080p": [
+          50.244418,
+          50.244418
+        ]
+      }
+    },
+    "zexi_magi-2": {
+      "unit": "second",
+      "rates": {
+        "1080p": [
+          0.49,
+          0.49
+        ]
+      }
+    },
+    "zexi_minimax-h3": {
+      "unit": "request",
+      "rates": {
+        "720p": [
+          1,
+          1
+        ]
+      }
+    },
+    "zexi_doubao-seedance-2.0-mini": {
+      "unit": "token",
+      "rates": {
+        "480p": [
+          6.9,
+          4.2
+        ],
+        "720p": [
+          6.9,
+          4.2
+        ]
+      }
+    },
+    "zexi_minimax-h3-fast-480p": {
+      "unit": "request",
+      "rates": {
+        "480p": [
+          0.21,
+          0.21
+        ]
+      }
+    },
+    "zexi_minimax-h3-fast-608p": {
+      "unit": "request",
+      "rates": {
+        "608p": [
+          0.315,
+          0.315
+        ]
+      }
+    },
+    "zexi_minimax-h3-quick-768p": {
+      "unit": "request",
+      "rates": {
+        "720p": [
+          1.26,
+          1.26
+        ]
+      }
+    },
+    "zexi_minimax-h3-quick-economy-1088p": {
+      "unit": "request",
+      "rates": {
+        "1080p": [
+          1.26,
+          1.26
+        ]
+      }
+    },
+    "zexi_minimax-h3-high-768p": {
+      "unit": "request",
+      "rates": {
+        "720p": [
+          2.94,
+          2.94
+        ]
+      }
+    },
+    "zexi_minimax-h3-high-economy-1440p": {
+      "unit": "request",
+      "rates": {
+        "2k": [
+          3.36,
+          3.36
+        ]
+      }
+    },
+    "zexi_sd2.5-速抛": {
+      "unit": "second",
+      "rates": {
+        "720p": [
+          0.92232,
+          0.92232
+        ]
+      }
+    },
+    "zexi_wan3.0-video": {
+      "unit": "combined",
+      "rates": {
+        "480p": [
+          0.12,
+          0.12
+        ],
+        "720p": [
+          0.24,
+          0.24
+        ],
+        "1080p": [
+          0.48,
+          0.48
+        ]
+      }
+    },
+    "zexi_wan3.0-video-prime": {
+      "unit": "combined",
+      "rates": {
+        "480p": [
+          0.2565,
+          0.2565
+        ],
+        "720p": [
+          0.513,
+          0.513
+        ],
+        "1080p": [
+          1.026,
+          1.026
+        ]
+      }
+    },
+    "zexi_happywan": {
+      "unit": "combined",
+      "rates": {
+        "480p": [
+          0.15,
+          0.15
+        ],
+        "720p": [
+          0.3,
+          0.3
+        ],
+        "1080p": [
+          0.6,
+          0.6
+        ]
+      }
+    },
+    "zexi_happywan-prime": {
+      "unit": "combined",
+      "rates": {
+        "480p": [
+          0.257142,
+          0.257142
+        ],
+        "720p": [
+          0.514286,
+          0.514286
+        ],
+        "1080p": [
+          1.028571,
+          1.028571
+        ]
+      }
+    }
+  },
   "novel": {
     "generateNumRange": [
       1,

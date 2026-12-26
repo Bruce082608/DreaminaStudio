@@ -33,7 +33,8 @@ class CreationContractTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('max-age=300', response.headers.get('cache-control', ''))
         payload = response.json()
-        for key in ('version', 'imageModelOptions', 'videoModelSpecs', 'videoTaskModels', 'modelProviders', 'novel', 'arkPricing', 'minimaxPricing'):
+        for key in ('version', 'imageModelOptions', 'videoModelSpecs', 'videoTaskModels', 'modelProviders',
+                    'novel', 'arkPricing', 'minimaxPricing', 'zexiModels', 'zexiPricing'):
             self.assertIn(key, payload)
         self.assertEqual(payload, json.loads(json.dumps(build_creation_contract())))
 
@@ -47,7 +48,7 @@ class CreationContractTest(unittest.TestCase):
                 for resolution in c.task_resolutions(task,model):
                     for duration in ((durations[0]-1,durations[0],durations[1],durations[1]+1) if durations else (5,)):
                         count=2 if task in ('frames2video','multiframe2video') else 1 if task in ('image2image','image_upscale','image2video','multimodal2video') else 0
-                        kwargs=dict(task_type=task,model=model,resolution=resolution,prompt='test',duration=duration,ratio='16:9' if c.task_ratios(task) else '',image_count=count)
+                        kwargs=dict(task_type=task,model=model,resolution=resolution,prompt='test',duration=duration,ratio='16:9' if c.task_ratios(task,model) else '',image_count=count)
                         if task=='multiframe2video': kwargs.update(transition_prompts=(),transition_durations=(3,))
                         try:
                             normalized=c.validate_generation_request_params(c.GenerationRequest(**kwargs)); valid=True

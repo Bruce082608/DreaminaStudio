@@ -96,6 +96,7 @@ class Shot(BaseModel):
     # External providers: billed upstream usage, for margin reconciliation.
     providerTokens: Optional[int] = None
     providerCostYuan: Optional[float] = None
+    providerUsage: Optional[dict[str, Any]] = None
     # jimeng-novel: official quote before submission and Jimeng credits
     # actually deducted, to calibrate the site's price tables.
     providerEstimatedCredits: Optional[int] = None
@@ -213,6 +214,12 @@ class EmailVerificationRequest(BaseModel):
     @classmethod
     def strip_email(cls, value: Any) -> Any:
         return strip_text(value)
+
+
+class PasswordResetPayload(EmailVerificationRequest):
+    challengeId: str = Field(min_length=16, max_length=128)
+    verificationCode: str = Field(pattern=r"^[0-9]{6}$")
+    newPassword: str = Field(min_length=8, max_length=128)
 
 
 class EmailVerificationResponse(BaseModel):
@@ -553,7 +560,7 @@ class AgentCreatePayload(BaseModel):
     taskType: AgentTaskType = ""
     idea: str = Field(default="", max_length=5000)
     directorStyle: str = Field(default="", max_length=500)
-    duration: int = Field(default=5, ge=1, le=30)
+    duration: int = Field(default=5, ge=1, le=45)
     style: AgentStyle = "电影感"
     ratio: AgentRatio = "16:9"
     jimengModel: str = Field(default="", max_length=80)
@@ -562,9 +569,9 @@ class AgentCreatePayload(BaseModel):
     generateNum: int = Field(default=1, ge=1, le=10)
     width: Optional[int] = Field(default=None, ge=1, le=8192)
     height: Optional[int] = Field(default=None, ge=1, le=8192)
-    imageNames: List[ReferenceName] = Field(default_factory=list, max_length=30)
-    imageRoles: List[ReferenceRole] = Field(default_factory=list, max_length=30)
-    imageIds: List[ReferenceId] = Field(default_factory=list, max_length=30)
+    imageNames: List[ReferenceName] = Field(default_factory=list, max_length=50)
+    imageRoles: List[ReferenceRole] = Field(default_factory=list, max_length=50)
+    imageIds: List[ReferenceId] = Field(default_factory=list, max_length=50)
     videoNames: List[ReferenceName] = Field(default_factory=list, max_length=10)
     videoIds: List[ReferenceId] = Field(default_factory=list, max_length=10)
     audioNames: List[ReferenceName] = Field(default_factory=list, max_length=10)
@@ -593,6 +600,17 @@ class AgentCreatePayload(BaseModel):
     @classmethod
     def strip_payload_lists(cls, value: Any) -> Any:
         return strip_text_list(value)
+
+    @model_validator(mode="after")
+    def validate_model_envelope(self) -> "AgentCreatePayload":
+        # Keep the original request limits for existing clients. The exact
+        # task and model limits are enforced by dreamina_capabilities.
+        if self.jimengModel not in {"zexi_happywan", "zexi_happywan-prime"}:
+            if self.duration > 30:
+                raise ValueError("该模型的视频时长不能超过 30 秒")
+            if max(len(self.imageNames), len(self.imageRoles), len(self.imageIds)) > 30:
+                raise ValueError("该模型最多支持 30 张参考图片")
+        return self
 
     @model_validator(mode="after")
     def validate_transition_prompt_lengths(self) -> "AgentCreatePayload":
@@ -839,7 +857,7 @@ CREATION_DEFAULT_TASK_TYPES = (
     "text2video", "image2video", "multimodal2video", "frames2video", "multiframe2video",
     "text2image", "image2image", "image_upscale",
 )
-_MODEL_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_MODEL_ID = re.compile(r"^(?:[A-Za-z0-9_.:-]{1,64}|zexi_sd2\.5-速抛)$")
 _RATIO = re.compile(r"^(?:\d{1,2}:\d{1,2})?$")
 _RESOLUTION = re.compile(r"^[0-9A-Za-z]{0,8}$")
 _FOLDER_KEY = re.compile(r"^folder:[A-Za-z0-9_-]{1,64}$")
@@ -903,7 +921,7 @@ class DirectorDefaults(BaseModel):
     model: Optional[str] = Field(default=None, pattern=_MODEL_ID.pattern)
     ratio: Optional[str] = Field(default=None, pattern=_RATIO.pattern)
     resolution: Optional[str] = Field(default=None, pattern=_RESOLUTION.pattern)
-    duration: Optional[int] = Field(default=None, ge=1, le=30)
+    duration: Optional[int] = Field(default=None, ge=1, le=45)
     frameImageModel: str = DEFAULT_FRAME_IMAGE_MODEL
     style: str = Field(default="", max_length=500)
 

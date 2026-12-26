@@ -54,7 +54,7 @@ export default function InstallAppHint() {
   }
 
   return (
-    <aside className="install-hint studio-layer" role="dialog" aria-label="安装 Dreamina Studio">
+    <aside className="install-hint studio-layer" role="dialog" aria-label="安装梦之镜">
       <img className="install-hint-icon" src="/icons/apple-touch-icon.png" alt="" />
       <div className="install-hint-body">
         <strong>装到手机桌面</strong>

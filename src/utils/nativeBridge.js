@@ -132,7 +132,7 @@ export async function openNativeExternalUrl(url) {
 export async function showNativeToast(message) {
   if (!message) return;
   if (isNativeDesktop() && isRealDesktopHost()) {
-    await desktopShowNotification({ title: 'Dreamina Studio', body: message });
+    await desktopShowNotification({ title: '梦之镜', body: message });
   }
 }
 

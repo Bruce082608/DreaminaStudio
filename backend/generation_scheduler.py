@@ -49,7 +49,7 @@ class GenerationTask:
 
 JIMENG_ACCOUNT_BACKENDS = frozenset({"auto", "dreamina", "legacy"})
 # Initial per-task duration estimates for external provider lanes.
-DEFAULT_PROVIDER_TASK_SECONDS = {"ark": 180.0, "minimax": 240.0, "comfyui": 330.0, "novel": 180.0}
+DEFAULT_PROVIDER_TASK_SECONDS = {"ark": 180.0, "minimax": 240.0, "comfyui": 330.0, "novel": 180.0, "zexi": 180.0}
 
 
 def account_provider(account: GenerationAccount) -> str:

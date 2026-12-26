@@ -857,7 +857,7 @@ class DirectorViewModel(
     private fun startUploadJob(localKey: String, uri: Uri) {
         uploadJobs[localKey]?.cancel()
         uploadJobs[localKey] = viewModelScope.launch {
-            uploadRepository.uploadReferenceFlow(uri).collect { uploadState ->
+            uploadRepository.uploadReferenceFlow(uri, idempotencyKey = localKey).collect { uploadState ->
                 when (uploadState) {
                     is UploadState.Progress -> {
                         updateAttachment(localKey) { item ->

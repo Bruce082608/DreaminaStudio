@@ -197,6 +197,7 @@ def _send_with_tencent_ses(
     recipient: str,
     code: str,
     expires_minutes: int,
+    purpose: str,
 ) -> EmailDeliveryReceipt:
     token = config.ses_token or None
     cloud_credential = credential.Credential(
@@ -226,7 +227,7 @@ def _send_with_tencent_ses(
     sender_name = config.ses_from_name.replace(":", " ").strip()
     request.FromEmailAddress = f"{sender_name} <{config.ses_from_email}>"
     request.Destination = [recipient]
-    request.Subject = config.ses_subject
+    request.Subject = "Dreamina Studio 重置密码验证码" if purpose == "reset_password" else config.ses_subject
     request.Template = template
     request.TriggerType = 1
     if config.ses_reply_to:
@@ -323,6 +324,7 @@ def send_verification_email(
             recipient=recipient,
             code=code,
             expires_minutes=expires_minutes,
+            purpose=purpose,
         )
     return _send_with_smtp(
         config,

@@ -2,6 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computePopoverPlacement } from './popoverPlacement.js';
 
+test('a fixed composer direction ignores list height and caps the scroll area on that side', () => {
+  for (const desiredHeight of [150, 384, 1450]) {
+    const input = {
+      triggerRect: { left: 250, right: 380, top: 490, bottom: 530 },
+      parentRect: { left: 250 }, menuWidth: 400, desiredHeight, viewportWidth: 1280, viewportHeight: 900,
+    };
+    const web = computePopoverPlacement({ ...input, direction: 'below' });
+    assert.equal(web.above, false);
+    assert.equal(web.availableHeight, 354);
+    assert.equal(web.transformOrigin, 'top left');
+    const desktop = computePopoverPlacement({ ...input, direction: 'above' });
+    assert.equal(desktop.above, true);
+    assert.equal(desktop.availableHeight, 474);
+  }
+});
+
 test('clamps right-overflowing params panel inside composer and viewport', () => {
   // Reproduces Image 1: trigger near right edge of a 760px window, menuWidth=344px.
   const res = computePopoverPlacement({

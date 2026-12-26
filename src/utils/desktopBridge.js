@@ -13,8 +13,8 @@ export const DESKTOP_SERVER_PRESETS = [
   {
     id: 'production',
     label: '线上服务器',
-    description: '连接官方线上服务 dreaminastudio.xyz',
-    serverUrl: 'https://dreaminastudio.xyz',
+    description: '连接官方线上服务 dreamer3.com',
+    serverUrl: 'https://dreamer3.com',
     apiPrefix: '/api',
   },
   {
@@ -260,7 +260,7 @@ export async function desktopGetAppInfo() {
       arch: fallbackArch,
       versionName: injected?.versionName || '1.0.0',
       versionCode: Number(injected?.versionCode) || 1,
-      serverUrl: typeof window !== 'undefined' ? window.location.origin : 'https://dreaminastudio.xyz',
+      serverUrl: typeof window !== 'undefined' ? window.location.origin : 'https://dreamer3.com',
       apiPrefix: '/api',
       presets: DESKTOP_SERVER_PRESETS,
     };
@@ -282,7 +282,7 @@ export async function desktopGetAppInfo() {
       arch: fallbackArch,
       versionName: injected?.versionName || '1.0.0',
       versionCode: Number(injected?.versionCode) || 1,
-      serverUrl: injected?.serverUrl || 'https://dreaminastudio.xyz',
+      serverUrl: injected?.serverUrl || 'https://dreamer3.com',
       apiPrefix: typeof injected?.apiPrefix === 'string' ? injected.apiPrefix : '/api',
       presets: DESKTOP_SERVER_PRESETS,
     };
@@ -292,7 +292,7 @@ export async function desktopGetAppInfo() {
 export async function desktopGetServerConfig() {
   if (!isRealDesktopHost()) {
     return {
-      serverUrl: typeof window !== 'undefined' ? window.location.origin : 'https://dreaminastudio.xyz',
+      serverUrl: typeof window !== 'undefined' ? window.location.origin : 'https://dreamer3.com',
       apiPrefix: '/api',
       presets: DESKTOP_SERVER_PRESETS,
     };
@@ -373,7 +373,7 @@ export async function desktopOpenExternalUrl(url) {
   }
 }
 
-export async function desktopShowNotification({ title = 'Dreamina Studio', body = '' }) {
+export async function desktopShowNotification({ title = '梦之镜', body = '' }) {
   if (!body || !isRealDesktopHost()) return;
   try {
     await invokeDesktop('notify:show', { title, body }, { timeoutMs: 3000 });

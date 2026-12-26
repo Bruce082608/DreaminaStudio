@@ -61,7 +61,7 @@ jobs:
       - name: Resolve release metadata
         id: meta
         env:
-          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreaminastudio.xyz' }}
+          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreamer3.com' }}
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
           INPUT_MIN_CODE: ${{ inputs.min_supported_version_code }}
@@ -164,7 +164,7 @@ jobs:
       - name: Publish signed APK to production server
         if: ${{ inputs.publish_to_server != false }}
         env:
-          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreaminastudio.xyz' }}
+          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreamer3.com' }}
           UPLOAD_TOKEN: ${{ secrets.DREAMINA_RELEASE_UPLOAD_TOKEN }}
           RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
         run: |

@@ -264,13 +264,13 @@ class PlanShotInput(BaseModel):
     cut: str = Field(default="", max_length=200, description="供人审核的衔接说明：怎么切到下一镜或如何收尾。这不是生成提示词")
     model: str = Field(default="", max_length=80, description="模型；留空用默认模型")
     resolution: str = Field(default="", max_length=16)
-    duration: Optional[int] = Field(default=None, ge=1, le=30, description="视频时长（秒）")
+    duration: Optional[int] = Field(default=None, ge=1, le=45, description="视频时长（秒）")
     ratio: str = Field(default="", max_length=8, description="画幅，例如 16:9")
     generate_num: int = Field(default=1, ge=1, le=10, description="图片张数")
-    image_ids: List[str] = Field(default_factory=list, max_length=30, description="参考图片 id；首尾帧按首帧、尾帧顺序填写两项")
+    image_ids: List[str] = Field(default_factory=list, max_length=50, description="参考图片 id；首尾帧按首帧、尾帧顺序填写两项")
     image_roles: List[str] = Field(
         default_factory=list,
-        max_length=30,
+        max_length=50,
         description="全能参考里每张图片的名称（与 image_ids 一一对应，提示词里用 @名称 引用）",
     )
     video_ids: List[str] = Field(default_factory=list, max_length=10)
@@ -798,7 +798,7 @@ class ShotEdit(BaseModel):
     prompt: Optional[str] = Field(default=None, min_length=1, max_length=5000)
     composition: Optional[str] = Field(default=None, max_length=300)
     cut: Optional[str] = Field(default=None, max_length=200)
-    duration: Optional[int] = Field(default=None, ge=1, le=30)
+    duration: Optional[int] = Field(default=None, ge=1, le=45)
 
 
 def _editable_plan(action_id: str, user: UserRecord) -> Dict[str, Any]:

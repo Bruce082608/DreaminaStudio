@@ -58,6 +58,7 @@ function isOfficialQueueInfo(queue) {
 const PROVIDER_QUEUE_LABELS = {
   minimax: { name: 'MiniMax', upstream: '已受理', processing: '生成中', queued: '排队中' },
   ark: { name: '火山方舟', upstream: '已受理', processing: '生成中', queued: '排队中' },
+  zexi: { name: '泽西', upstream: '已受理', processing: '生成中', queued: '排队中' },
   comfyui: { name: '本地 ComfyUI', upstream: '已领取', processing: '生成中', queued: '等待领取' },
 };
 

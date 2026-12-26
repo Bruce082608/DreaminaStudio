@@ -39,30 +39,34 @@ internal object MediaUriResolver {
     ): ResolvedUploadMetadata {
         var displayName: String? = null
         var sizeBytes = -1L
-        contentResolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-            null,
-            null,
-            null,
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                    displayName = cursor.getString(nameIdx)
-                }
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                    sizeBytes = cursor.getLong(sizeIdx)
+        // Cloud albums and some OEM pickers can supply a readable stream even
+        // when their metadata projection is unsupported or reports size zero.
+        runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        displayName = cursor.getString(nameIdx)
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        sizeBytes = cursor.getLong(sizeIdx)
+                    }
                 }
             }
         }
-        if (sizeBytes < 0L) {
+        if (sizeBytes <= 0L) {
             sizeBytes = runCatching {
                 contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
             }.getOrDefault(-1L)
         }
-        val mimeType = contentResolver.getType(uri)
+        val mimeType = runCatching { contentResolver.getType(uri) }.getOrNull()
         val safeName = sanitizeFileName(displayName, mimeType, defaultPrefix)
         return ResolvedUploadMetadata(
             fileName = safeName,
@@ -99,6 +103,14 @@ internal object MediaUriResolver {
             "image/jpeg", "image/jpg" -> ".jpg"
             "image/png" -> ".png"
             "image/webp" -> ".webp"
+            "video/mp4" -> ".mp4"
+            "video/quicktime" -> ".mov"
+            "video/webm" -> ".webm"
+            "audio/mpeg" -> ".mp3"
+            "audio/mp4" -> ".m4a"
+            "audio/wav", "audio/x-wav" -> ".wav"
+            "audio/ogg" -> ".ogg"
+            "audio/flac", "audio/x-flac" -> ".flac"
             else -> ".bin"
         }
         return "${defaultPrefix}_${System.currentTimeMillis()}$ext"

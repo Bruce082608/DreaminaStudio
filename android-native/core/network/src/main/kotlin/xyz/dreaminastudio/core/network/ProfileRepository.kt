@@ -43,6 +43,7 @@ class ProfileRepository(
         payload: ProfileUpdatePayload,
     ): Result<PublicUser> = safeApiCall {
         val response = api.updateProfile(payload)
+        if (!payload.newPassword.isNullOrEmpty()) authRepository.forgetPassword(response.user.email)
         authRepository.applyAuthResponse(response)
     }
 

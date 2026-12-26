@@ -1047,7 +1047,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
           <button className="brand-mark brand-button" type="button" onClick={onShowCreate}>
             <BrandLogo />
             <span className="studio-brand-copy">
-              <strong>Dreamina Studio</strong>
+              <strong>梦之镜</strong>
               <small>管理控制台</small>
             </span>
           </button>

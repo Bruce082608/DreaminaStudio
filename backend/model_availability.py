@@ -14,6 +14,7 @@ try:
         NOVEL_VIDEO_MODELS,
         TEXT2IMAGE_RESOLUTIONS,
         TEXT2VIDEO_MODELS,
+        ZEXI_VIDEO_MODELS,
     )
 except ImportError:  # pragma: no cover - flat layout fallback
     from app_config import get_state_store
@@ -23,6 +24,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         NOVEL_VIDEO_MODELS,
         TEXT2IMAGE_RESOLUTIONS,
         TEXT2VIDEO_MODELS,
+        ZEXI_VIDEO_MODELS,
     )
 
 MODEL_AVAILABILITY_KEY = "model-availability-v1"
@@ -33,10 +35,11 @@ MODEL_IDS = tuple(TEXT2VIDEO_MODELS) + tuple(TEXT2IMAGE_RESOLUTIONS) + (
 ) + tuple(NOVEL_SERVICE_MODELS)
 
 
-# Everything on the jimeng-novel lane starts unlisted: the prices are
-# provisional and the lane needs an account signed in to jimeng-novel. An
-# administrator lists each model from the pricing panel after reviewing it.
-DEFAULT_UNLISTED_MODELS = frozenset(NOVEL_VIDEO_MODELS + NOVEL_IMAGE_MODELS + NOVEL_SERVICE_MODELS)
+# Administrators explicitly list jimeng-novel and Zexi models after setup.
+# A provider's public catalogue status never enables a model on this site.
+DEFAULT_UNLISTED_MODELS = frozenset(
+    NOVEL_VIDEO_MODELS + NOVEL_IMAGE_MODELS + NOVEL_SERVICE_MODELS + ZEXI_VIDEO_MODELS
+)
 
 
 def _default_enabled() -> Dict[str, bool]:
@@ -79,7 +82,7 @@ def set_model_availability(model: str, enabled: bool) -> ModelAvailability:
 
 def generation_is_available(task_type: str, model: str, settings=None) -> bool:
     key = task_type if task_type in {"multiframe2video", "image_upscale"} else model
-    return (settings or load_model_availability()).enabled.get(key, True)
+    return (settings or load_model_availability()).enabled.get(key, key not in DEFAULT_UNLISTED_MODELS)
 
 
 def assert_model_available(task_type: str, model: str) -> None:

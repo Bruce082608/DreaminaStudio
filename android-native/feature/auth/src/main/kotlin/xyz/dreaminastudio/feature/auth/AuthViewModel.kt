@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import xyz.dreaminastudio.core.model.PasswordResetPayload
+import xyz.dreaminastudio.core.model.SessionState
 import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.ServerProbeResult
 import xyz.dreaminastudio.core.network.ApiException
@@ -20,6 +22,7 @@ import xyz.dreaminastudio.core.network.ServerConfigStore
 enum class AuthMode(val label: String) {
     LOGIN("登录"),
     REGISTER("注册"),
+    RESET("忘记密码"),
 }
 
 data class AuthUiState(
@@ -27,6 +30,7 @@ data class AuthUiState(
     val name: String = "",
     val email: String = "",
     val password: String = "",
+    val rememberPassword: Boolean = false,
     val passwordVisible: Boolean = false,
     val totpCode: String = "",
     val mfaRequired: Boolean = false,
@@ -52,16 +56,36 @@ class AuthViewModel(
 
     private var countdownJob: Job? = null
 
-    fun switchMode(mode: AuthMode) {
-        _uiState.update {
-            it.copy(
-                mode = mode,
-                mfaRequired = false,
-                totpCode = "",
-                errorMessage = null,
-                infoMessage = null,
-            )
+    init {
+        // This ViewModel outlives the login screen when the user signs out.
+        viewModelScope.launch {
+            authRepository.session.collect { session ->
+                countdownJob?.cancel()
+                _uiState.value = if (session is SessionState.Unauthenticated) loginForm() else AuthUiState()
+            }
         }
+    }
+
+    private fun loginForm(): AuthUiState {
+        val saved = authRepository.savedLogin()
+        return AuthUiState(
+            email = saved.email,
+            password = saved.password.orEmpty(),
+            rememberPassword = saved.password != null,
+        )
+    }
+
+    fun switchMode(mode: AuthMode) {
+        val state = _uiState.value
+        if (state.isSubmitting || state.isSendingCode || state.mode == mode) return
+        countdownJob?.cancel()
+        _uiState.value = if (mode == AuthMode.LOGIN) loginForm()
+        else AuthUiState(mode = mode, email = if (mode == AuthMode.RESET) state.email else "")
+    }
+
+    fun onRememberPasswordChange(remember: Boolean) {
+        if (!remember) authRepository.forgetPassword(_uiState.value.email)
+        _uiState.update { it.copy(rememberPassword = remember) }
     }
 
     fun onNameChange(value: String) {
@@ -69,9 +93,19 @@ class AuthViewModel(
     }
 
     fun onEmailChange(value: String) {
+        val state = _uiState.value
+        if (state.email == value || state.isSendingCode || state.isSubmitting) return
+        countdownJob?.cancel()
         _uiState.update {
             it.copy(
                 email = value,
+                password = if (it.mode == AuthMode.LOGIN) "" else it.password,
+                passwordVisible = false,
+                rememberPassword = false,
+                challengeId = "",
+                verificationCode = "",
+                codeCountdownSeconds = 0,
+                infoMessage = null,
                 mfaRequired = false,
                 totpCode = "",
                 errorMessage = null,
@@ -107,16 +141,18 @@ class AuthViewModel(
             _uiState.update { it.copy(errorMessage = "请先输入有效的邮箱地址") }
             return
         }
-        if (state.isSendingCode || state.codeCountdownSeconds > 0) return
+        if (state.mode == AuthMode.LOGIN || state.isSubmitting || state.isSendingCode || state.codeCountdownSeconds > 0) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingCode = true, errorMessage = null, infoMessage = null) }
-            val result = authRepository.requestRegistrationCode(email)
+            val result = if (state.mode == AuthMode.RESET) authRepository.requestPasswordResetCode(email)
+            else authRepository.requestRegistrationCode(email)
             result.onSuccess { resp ->
                 _uiState.update {
                     it.copy(
                         isSendingCode = false,
                         challengeId = resp.challengeId,
+                        verificationCode = "",
                         infoMessage = resp.message.ifBlank { "验证码已发送，请查收邮箱" },
                     )
                 }
@@ -139,12 +175,12 @@ class AuthViewModel(
 
     fun submit() {
         val state = _uiState.value
-        if (state.isSubmitting) return
+        if (state.isSubmitting || state.isSendingCode) return
 
         if (state.mode == AuthMode.LOGIN) {
             submitLogin(state)
         } else {
-            submitRegister(state)
+            submitVerifiedForm(state)
         }
     }
 
@@ -169,6 +205,7 @@ class AuthViewModel(
             val result = authRepository.login(
                 email = email,
                 password = password,
+                rememberPassword = state.rememberPassword,
                 totpCode = if (state.mfaRequired) state.totpCode else null,
             )
             result.onSuccess {
@@ -188,14 +225,14 @@ class AuthViewModel(
         }
     }
 
-    private fun submitRegister(state: AuthUiState) {
+    private fun submitVerifiedForm(state: AuthUiState) {
         val name = state.name.trim()
         val email = state.email.trim()
         val password = state.password
         val code = state.verificationCode.trim()
 
         when {
-            name.length < 2 -> {
+            state.mode == AuthMode.REGISTER && name.length < 2 -> {
                 _uiState.update { it.copy(errorMessage = "昵称至少需要 2 个字符") }
                 return
             }
@@ -219,6 +256,17 @@ class AuthViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, errorMessage = null, infoMessage = null) }
+            if (state.mode == AuthMode.RESET) {
+                authRepository.resetPassword(PasswordResetPayload(email, password, state.challengeId, code))
+                    .onSuccess {
+                        countdownJob?.cancel()
+                        _uiState.value = AuthUiState(email = email, infoMessage = "密码已重置，请使用新密码登录")
+                    }
+                    .onFailure { err ->
+                        _uiState.update { it.copy(isSubmitting = false, errorMessage = err.message ?: "重置失败，请重试") }
+                    }
+                return@launch
+            }
             val result = authRepository.register(
                 name = name,
                 email = email,
@@ -246,7 +294,12 @@ class AuthViewModel(
 
     fun saveServerConfig(rawUrl: String, apiPrefix: String?): Result<ServerConfig> {
         return try {
+            val previous = serverConfig.value
             val saved = serverConfigStore.saveConfig(rawUrl, apiPrefix)
+            if (previous != saved) {
+                countdownJob?.cancel()
+                _uiState.value = loginForm()
+            }
             viewModelScope.launch {
                 contractRepository.syncContract()
             }

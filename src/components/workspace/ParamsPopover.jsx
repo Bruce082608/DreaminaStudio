@@ -11,7 +11,7 @@ import { ComposerParamsIcon } from './ComposerIcons';
  * 自定义尺寸). The button shows the current values; the panel edits them.
  * Each section is optional: pass null to leave it out for the current task.
  */
-export default function ParamsPopover({ count, customSize, disabled, duration, ratio, resolution }) {
+export default function ParamsPopover({ count, customSize, direction, disabled, duration, ratio, resolution }) {
   const [isOpen, setIsOpen] = useState(false);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
@@ -44,9 +44,11 @@ export default function ParamsPopover({ count, customSize, disabled, duration, r
     const panelEl = panelRef.current;
     const trigger = triggerRef.current;
     if (!panelEl || !trigger) return undefined;
-    const placePanel = () => {
+    const placePanel = (event) => {
       placePopoverWithinViewport(panelEl, trigger, {
         align: 'start',
+        direction,
+        reveal: event?.type !== 'scroll',
         scrollSelector: '.single-params-body',
       });
     };
@@ -57,7 +59,7 @@ export default function ParamsPopover({ count, customSize, disabled, duration, r
       window.removeEventListener('resize', placePanel);
       window.removeEventListener('scroll', placePanel);
     };
-  }, [isOpen, customActive]);
+  }, [isOpen, customActive, direction]);
 
   const summary = [
     customActive

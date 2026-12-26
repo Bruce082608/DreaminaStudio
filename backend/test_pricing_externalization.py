@@ -46,6 +46,10 @@ class PricingExternalizationTest(unittest.TestCase):
         self.data_dir = Path(self.temp_dir.name)
         self.patches = [
             patch.object(app_config, "DATA_DIR", self.data_dir),
+            # Never read the developer's own users.json, and create the admin these tests sign in as.
+            patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
+            patch.object(app_config, "TRANSACTIONS_FILE", self.data_dir / "credit_transactions.json"),
+            patch.object(billing_service, "DEFAULT_ADMIN_PASSWORD", "pricing-test-admin-password"),
             patch.object(app_config, "DATABASE_URL", ""),
             patch.object(app_config, "PRICING_FILE", ""),
             patch.object(app_config, "REQUIRE_STORED_PRICING", False),

@@ -45,8 +45,8 @@
   gap: .56rem;
   white-space: nowrap;
   font-size: 1.3rem;
-  font-weight: 670;
-  letter-spacing: -.045em;
+  font-weight: 700;
+  letter-spacing: .08em;
 }
 .cinema-bar nav, .cinema-tools { display: flex; align-items: center; }
 .cinema-bar nav { gap: clamp(1.5rem, 3vw, 3.5rem); }

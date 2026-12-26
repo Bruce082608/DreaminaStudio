@@ -376,7 +376,7 @@ export default function ProfilePage({
         <button className="brand-mark workspace-brand profile-brand" type="button" onClick={onShowCreate}>
           <img className="brand-logo-image" src="/dreamina-logo-192.png" alt="" />
           <span className="workspace-brand-copy">
-            <strong>Dreamina Studio</strong>
+            <strong>梦之镜</strong>
             <small>PERSONAL CENTER</small>
           </span>
         </button>
@@ -536,7 +536,7 @@ export default function ProfilePage({
             >
               <SettingRow hint="支持线上服务与本地调试无缝切换" label="当前后端地址">
                 <div className="profile-readonly">
-                  <code>{nativeInfo?.serverUrl || 'https://dreaminastudio.xyz'}</code>
+                  <code>{nativeInfo?.serverUrl || 'https://dreamer3.com'}</code>
                   <button
                     className="profile-secondary"
                     onClick={() => setServerSheetOpen(true)}

@@ -222,7 +222,7 @@ namespace DreaminaStudio.Desktop
             }
 
             DesktopConfig cfg = _configStore.GetSnapshot();
-            string baseServer = (cfg.ServerUrl ?? "https://dreaminastudio.xyz").TrimEnd('/');
+            string baseServer = (cfg.ServerUrl ?? "https://dreamer3.com").TrimEnd('/');
             string apiPrefix = cfg.ApiPrefix ?? "/api";
 
             string path = trimmed.StartsWith("/", StringComparison.Ordinal) ? trimmed : "/" + trimmed;
@@ -461,7 +461,7 @@ namespace DreaminaStudio.Desktop
         private async Task ProxyRequestAsync(ParsedRequest req, NetworkStream clientStream, CancellationToken token)
         {
             DesktopConfig cfg = _configStore.GetSnapshot();
-            string baseServer = (cfg.ServerUrl ?? "https://dreaminastudio.xyz").TrimEnd('/');
+            string baseServer = (cfg.ServerUrl ?? "https://dreamer3.com").TrimEnd('/');
             string apiPrefix = cfg.ApiPrefix ?? "/api";
 
             string upstreamPath = req.Path;

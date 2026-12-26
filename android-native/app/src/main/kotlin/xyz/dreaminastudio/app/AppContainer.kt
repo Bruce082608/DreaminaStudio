@@ -32,7 +32,6 @@ import xyz.dreaminastudio.core.network.NotificationsRepository
 import xyz.dreaminastudio.core.network.ProfileRepository
 import xyz.dreaminastudio.core.network.RunsRepository
 import xyz.dreaminastudio.core.network.ServerConfigStore
-import xyz.dreaminastudio.core.network.TokenStore
 import xyz.dreaminastudio.core.network.UploadRepository
 import xyz.dreaminastudio.core.updater.AppUpdateController
 import xyz.dreaminastudio.core.updater.AppUpdateManager
@@ -44,7 +43,7 @@ class AppContainer(context: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val serverConfigStore: ServerConfigStore = ServerConfigStore(appContext)
-    val tokenStore: TokenStore = AndroidKeystoreTokenStore(appContext)
+    val tokenStore = AndroidKeystoreTokenStore(appContext)
     val themePreferenceStore: ThemePreferenceStore = ThemePreferenceStore(appContext)
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -83,6 +82,7 @@ class AppContainer(context: Context) {
         context = appContext,
         api = api,
         tokenStore = tokenStore,
+        serverConfigStore = serverConfigStore,
     )
 
     val contractRepository: CreationContractRepository = CreationContractRepository(

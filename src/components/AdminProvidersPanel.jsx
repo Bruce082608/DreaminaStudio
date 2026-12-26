@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Check, Cpu, Loader2, PlugZap, RefreshCw, Save, Trash2, Zap } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { formatDate } from '../utils/formatters';
+import { modelMenuLabel, zexiModels, zexiStatusLabels } from '../config/creation';
 import '../styles/admin-billing.css';
 import '../styles/admin-studio-agent.css';
 
@@ -16,7 +17,111 @@ const JOB_STATUS_LABELS = {
   running: '生成中',
 };
 
-/** Admin view of the external generation lanes: Ark (key, pause state) and the home-PC ComfyUI worker. */
+const ZEXI_PATH = '/admin/providers/zexi';
+
+function ZexiSettings({ authToken }) {
+  const [status, setStatus] = useState(null);
+  const [selected, setSelected] = useState('');
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState('');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const groups = Array.isArray(status?.groups) ? status.groups : [];
+  const lane = groups.find(({ group }) => group === selected) || groups[0];
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest(ZEXI_PATH, { authToken, cache: 'no-store' })
+      .then((result) => { if (!cancelled) setStatus(result); })
+      .catch((err) => { if (!cancelled) setError(err.message); });
+    return () => { cancelled = true; };
+  }, [authToken]);
+
+  async function run(action) {
+    if (busy) return;
+    setBusy(action);
+    setMessage('');
+    setError('');
+    try {
+      if (action === 'refresh') {
+        setStatus(await apiRequest(ZEXI_PATH, { authToken, cache: 'no-store' }));
+      } else if (action === 'check') {
+        const result = await apiRequest(`${ZEXI_PATH}/check`, {
+          authToken, method: 'POST', body: JSON.stringify({ group: lane.group }),
+        });
+        setStatus({ ...status, groups: status.groups.map((item) => item.group === lane.group
+          ? { ...item, ...(result.allowedModels ? { allowedModels: result.allowedModels, schemaModels: result.schemaModels, pausedUntil: 0, lastError: '' } : {}) } : item) });
+        if (!result.ok) throw new Error(result.message || '权限查询失败');
+        setMessage(result.message || '已更新模型权限');
+      } else {
+        const clear = action === 'clear';
+        const payload = clear ? { clearApiKey: true } : { apiKey: key.trim() };
+        setStatus(await apiRequest(ZEXI_PATH, {
+          authToken, method: 'PUT', body: JSON.stringify({ group: lane.group, ...payload }),
+        }));
+        setKey('');
+        setMessage(clear ? '已清除该组后台密钥' : '已保存该组密钥，可查询模型权限');
+      }
+    } catch (err) {
+      setError(action === 'save' ? '保存失败，请核对密钥并重试' : err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  return (
+    <>
+      <div className="admin-billing-subhead">
+        <div><span>泽西视频 API{status?.maxConcurrency != null ? ` · 并发 ${status.maxConcurrency} 路` : ''}</span><strong>分组密钥与模型权限</strong></div>
+        <button type="button" className="secondary-link-button" disabled={Boolean(busy)} onClick={() => run('refresh')}>
+          <RefreshCw size={16} className={busy === 'refresh' ? 'spin' : ''} />刷新泽西状态
+        </button>
+      </div>
+      {error && <div className="admin-billing-message error" role="alert"><AlertTriangle size={16} />{error}</div>}
+      {message && <div className="admin-billing-message success" role="status"><Check size={16} />{message}</div>}
+      {status && !lane && <p className="studio-agent-config-note">未读取到泽西分组，请刷新状态。</p>}
+      {lane && <form onSubmit={(event) => { event.preventDefault(); if (key.trim()) run('save'); }}>
+        <label>
+          <span>泽西密钥分组</span>
+          <select value={lane.group} disabled={Boolean(busy)} onChange={(event) => {
+            setSelected(event.target.value);
+            setKey('');
+            setMessage('');
+            setError('');
+          }}>
+            {status.groups.map((item) => <option key={item.group} value={item.group}>{item.label} · {item.configured ? '已配置' : '未配置'}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>泽西 API Key · {KEY_SOURCE_LABELS[lane.source] || '未配置'}</span>
+          <input type="password" autoComplete="new-password" spellCheck="false" disabled={Boolean(busy)} maxLength="1024"
+            value={key} onChange={(event) => setKey(event.target.value)} placeholder={lane.configured ? '已配置，输入新密钥可替换' : '输入本组密钥'} />
+        </label>
+        {lane.pausedUntil > 0 && <p className="studio-agent-config-note">暂停至 {formatDate(lane.pausedUntil)}</p>}
+        {lane.lastError && <p className="studio-agent-config-note">最近错误：{lane.lastError}</p>}
+        <div className="admin-notification-actions">
+          <button className="primary-button" type="submit" disabled={Boolean(busy) || !key.trim()}><Save size={16} />保存密钥</button>
+          <button className="secondary-link-button" type="button" disabled={Boolean(busy || key.trim()) || !lane.configured} onClick={() => run('check')}>
+            {busy === 'check' ? <Loader2 className="spin" size={16} /> : <PlugZap size={16} />}查询模型权限
+          </button>
+          {lane.source === 'admin' && <button className="secondary-link-button" type="button" disabled={Boolean(busy)} onClick={() => run('clear')}>
+            <Trash2 size={16} />清除密钥
+          </button>}
+        </div>
+        <p className="studio-agent-config-note">只读查询已保存密钥的权限，不创建任务。请在「积分与充值 → 模型定价」手动上架模型。</p>
+        {lane.models.map((model) => (
+          <p className="studio-agent-config-note" key={model}>
+            <strong>{modelMenuLabel('text2video', model)}</strong> · {zexiStatusLabels[zexiModels[model]?.status] || '官网状态未知'} · {lane.allowedModels == null
+              ? (zexiModels[model]?.status === 'unavailable' ? '未核对，默认禁用' : '权限未查询')
+              : !lane.allowedModels.includes(model) ? '未授权'
+              : lane.schemaModels?.includes(model) ? '已授权 · 有参数定义' : '已授权 · 参数待验证'}
+          </p>
+        ))}
+      </form>}
+    </>
+  );
+}
+
 export default function AdminProvidersPanel({ auth }) {
   const [status, setStatus] = useState(null);
   const [keys, setKeys] = useState({ minimax: '', ark: '' });
@@ -141,7 +246,7 @@ export default function AdminProvidersPanel({ auth }) {
       <div className="admin-billing-subhead">
         <div>
           <span>按条计价通道</span>
-          <strong>MiniMax · 火山方舟 · 本地 ComfyUI</strong>
+          <strong>MiniMax · 火山方舟 · 泽西 · 本地 ComfyUI</strong>
         </div>
         <Zap size={18} />
       </div>
@@ -184,6 +289,7 @@ export default function AdminProvidersPanel({ auth }) {
           </div>
         </>
       ) : !error ? <p className="admin-pricing-loading">正在读取通道状态...</p> : null}
+      <ZexiSettings authToken={auth?.token} />
     </section>
   );
 }

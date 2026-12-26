@@ -5,7 +5,7 @@ import { placePopoverWithinViewport } from '../../utils/popoverPlacement';
 import { isAdminRole } from '../../utils/roles';
 import ThemeToggle from '../ThemeToggle';
 import usePresence from '../../hooks/usePresence';
-import { providerLogos } from './providerLogos';
+import { providerLogos, zexiSeries } from './providerLogos';
 
 export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowHome, onShowProfile, onLogout, showThemeToggle }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -154,11 +154,10 @@ function SingleDropdownVisual({ type, option }) {
     );
   }
 
-  // Model options carry the mark of the channel they run on.
-  const logo = type === 'model' ? providerLogos[option.group] : null;
+  const logo = type === 'model' ? option.series?.logo || providerLogos[option.group] : null;
   if (logo) {
     return (
-      <span className={`single-dropdown-option-visual ${type} has-logo logo-${option.group}`} aria-hidden="true">
+      <span className={`single-dropdown-option-visual ${type} has-logo logo-${option.series?.key || option.group}`} aria-hidden="true">
         <img alt="" src={logo} />
       </span>
     );
@@ -172,10 +171,18 @@ function SingleDropdownVisual({ type, option }) {
   );
 }
 
+function optionsForGroup(options, key) {
+  const rows = options.filter((option) => option.group === key);
+  if (key !== 'zexi') return rows;
+  return rows.sort((a, b) => Number(a.disabled) - Number(b.disabled)
+    || zexiSeries.indexOf(a.series) - zexiSeries.indexOf(b.series));
+}
+
 export function SingleDropdownControl({
   align = 'start',
   compact = false,
   describedBy,
+  direction = 'auto',
   disabled,
   groups = null,
   icon: Icon,
@@ -189,6 +196,7 @@ export function SingleDropdownControl({
   const [activeIndex, setActiveIndex] = useState(0);
   // Grouped menus open on the group list (null); a group key shows its options.
   const [view, setView] = useState(null);
+  const [series, setSeries] = useState(null);
   const controlRef = useRef(null);
   const triggerRef = useRef(null);
   const menuRef = useRef(null);
@@ -205,19 +213,24 @@ export function SingleDropdownControl({
   const visibleGroups = (groups || []).filter((group) => options.some((option) => option.group === group.key));
   const grouped = visibleGroups.length > 1;
   const activeGroup = grouped && view ? visibleGroups.find((group) => group.key === view) || null : null;
+  const groupRows = activeGroup ? optionsForGroup(options, activeGroup.key) : options;
+  const isZexi = activeGroup?.key === 'zexi';
+  const seriesFilters = isZexi ? zexiSeries.filter((entry) => groupRows.some((row) => row.series === entry)) : [];
+  const rows = isZexi && series ? groupRows.filter((row) => row.series === series) : groupRows;
   const items = grouped && !activeGroup
     ? visibleGroups.map((group) => ({ kind: 'group', key: `group-${group.key}`, group }))
-    : (activeGroup ? options.filter((option) => option.group === activeGroup.key) : options)
-      .map((option) => ({ kind: 'option', key: option.value, option }));
+    : rows.map((option) => ({ kind: 'option', key: option.value, option }));
 
   useLayoutEffect(() => {
     if (!isOpen) return undefined;
     const menuEl = menuRef.current;
     const trigger = triggerRef.current;
     if (!menuEl || !trigger) return undefined;
-    const placeMenu = () => {
+    const placeMenu = (event) => {
       placePopoverWithinViewport(menuEl, trigger, {
         align,
+        direction,
+        reveal: event?.type !== 'scroll',
         scrollSelector: '.single-dropdown-option-list',
       });
     };
@@ -228,7 +241,7 @@ export function SingleDropdownControl({
       window.removeEventListener('resize', placeMenu);
       window.removeEventListener('scroll', placeMenu);
     };
-  }, [isOpen, view, align]);
+  }, [isOpen, align, direction]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -251,10 +264,22 @@ export function SingleDropdownControl({
   }, [isOpen]);
 
   function focusItem(index) {
+    const item = optionRefs.current[index];
+    const list = listRef.current;
+    if (!item || !list) return;
+    // Only scroll the list. Native focus scrolling can move the trigger or
+    // the page behind a phone sheet while it slides in.
+    item.focus({ preventScroll: true });
+    const top = item.offsetTop - list.offsetTop;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (top + item.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = top + item.offsetHeight - list.clientHeight;
+    }
+  }
+
+  function focusAfterViewChange(index) {
     setActiveIndex(index);
-    // preventScroll: on phones the menu is a sheet still sliding in from below
-    // the viewport, and a plain focus() would scroll the page behind it.
-    requestAnimationFrame(() => optionRefs.current[index]?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => focusItem(index));
   }
 
   function openMenu(index = selectedIndex) {
@@ -262,22 +287,23 @@ export function SingleDropdownControl({
     setIsOpen(true);
     if (grouped) {
       setView(null);
-      focusItem(Math.max(visibleGroups.findIndex((group) => group.key === selectedOption?.group), 0));
+      focusAfterViewChange(Math.max(visibleGroups.findIndex((group) => group.key === selectedOption?.group), 0));
       return;
     }
-    focusItem(index);
+    focusAfterViewChange(index);
   }
 
   function enterGroup(group) {
-    const groupOptions = options.filter((option) => option.group === group.key);
+    const groupOptions = optionsForGroup(options, group.key);
+    setSeries(null);
     setView(group.key);
-    focusItem(Math.max(groupOptions.findIndex((option) => option.value === value), 0));
+    focusAfterViewChange(Math.max(groupOptions.findIndex((option) => option.value === value), 0));
   }
 
   function leaveGroup() {
     const index = Math.max(visibleGroups.findIndex((group) => group.key === view), 0);
     setView(null);
-    focusItem(index);
+    focusAfterViewChange(index);
   }
 
   function selectOption(option) {
@@ -312,6 +338,18 @@ export function SingleDropdownControl({
   }
 
   function handleMenuKeyDown(event) {
+    if (activeGroup && (event.key === 'ArrowLeft' || event.key === 'Backspace')) {
+      event.preventDefault();
+      leaveGroup();
+      return;
+    }
+    if (event.target.closest('.single-dropdown-series, .single-dropdown-group-back')) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        focusItem(activeIndex);
+      }
+      return;
+    }
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       activateItem(items[activeIndex]);
@@ -322,14 +360,8 @@ export function SingleDropdownControl({
       enterGroup(items[activeIndex].group);
       return;
     }
-    if (activeGroup && (event.key === 'ArrowLeft' || event.key === 'Backspace')) {
-      event.preventDefault();
-      leaveGroup();
-      return;
-    }
-
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-      if (event.key === 'Tab') setIsOpen(false);
+      if (event.key === 'Tab' && !(event.shiftKey && isZexi)) setIsOpen(false);
       return;
     }
 
@@ -341,8 +373,7 @@ export function SingleDropdownControl({
       const direction = event.key === 'ArrowDown' ? 1 : -1;
       nextIndex = (activeIndex + direction + items.length) % items.length;
     }
-    setActiveIndex(nextIndex);
-    optionRefs.current[nextIndex]?.focus();
+    focusItem(nextIndex);
   }
 
   const menuTitle = activeGroup ? `${activeGroup.label} · 选择${label}` : `选择${label}`;
@@ -375,7 +406,7 @@ export function SingleDropdownControl({
           <TriggerIcon className="single-dropdown-trigger-icon" size={18} aria-hidden="true" />
         )}
         {!compact ? <span>{label}</span> : null}
-        <strong>{selectedOption?.label}</strong>
+        <strong>{selectedOption?.series ? selectedOption.menuLabel : selectedOption?.label}</strong>
         <ChevronDown className="single-dropdown-chevron" size={14} />
       </button>
 
@@ -393,17 +424,47 @@ export function SingleDropdownControl({
           inert={menu.closing}
           onKeyDown={handleMenuKeyDown}
           ref={menuRef}
-          role={grouped && !activeGroup ? 'menu' : 'listbox'}
+          role={grouped && !activeGroup ? 'menu' : isZexi ? 'group' : 'listbox'}
+          data-group={activeGroup?.key}
         >
           <div className="single-dropdown-sheet-title" aria-hidden="true">{menuTitle}</div>
           {activeGroup ? (
             <button className="single-dropdown-group-back" onClick={leaveGroup} type="button">
               <ChevronLeft size={15} />
-              <strong>{activeGroup.label}</strong>
-              <small>{activeGroup.description}</small>
+              <strong>
+                {isZexi ? <img alt="" src={providerLogos.zexi} /> : null}
+                {activeGroup.label}
+              </strong>
+              <small>{isZexi
+                ? `${groupRows.filter((row) => !row.disabled).length} 款可选 · 共 ${groupRows.length} 款`
+                : activeGroup.description}</small>
             </button>
           ) : null}
-          <div className="single-dropdown-option-list" ref={listRef}>
+          {seriesFilters.length > 1 ? (
+            <div className="single-dropdown-series" role="group" aria-label="模型系列">
+              {[null, ...seriesFilters].map((entry) => (
+                <button
+                  key={entry?.key || 'all'}
+                  aria-pressed={series === entry}
+                  onClick={() => {
+                    setSeries(entry);
+                    setActiveIndex(0);
+                    listRef.current.scrollTop = 0;
+                  }}
+                  type="button"
+                >
+                  {entry?.label || '全部'}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <div
+            aria-label={isZexi ? menuTitle : undefined}
+            className="single-dropdown-option-list"
+            key={activeGroup?.key}
+            ref={listRef}
+            role={isZexi ? 'listbox' : undefined}
+          >
             {items.map((item, index) => {
               if (item.kind === 'group') {
                 const { group } = item;
@@ -433,7 +494,7 @@ export function SingleDropdownControl({
                       <strong className="single-dropdown-option-label">{group.label}</strong>
                       <small>{holdsSelection ? `当前：${selectedOption.menuLabel || selectedOption.label}` : group.description}</small>
                     </span>
-                    <em>{available > 0 ? `${groupOptions.length} 款` : '已下架'}</em>
+                    <em>{available > 0 ? `${available} 款可选` : '已下架'}</em>
                     <ChevronRight className="single-dropdown-group-chevron" size={15} />
                   </button>
                 );
@@ -451,6 +512,7 @@ export function SingleDropdownControl({
                   aria-label={option.description ? [option.label, option.meta].filter(Boolean).join(' ') : undefined}
                   aria-selected={isSelected}
                   aria-disabled={option.disabled || undefined}
+                  data-status={option.status}
                   className={`single-dropdown-option ${isSelected ? 'selected' : ''}`}
                   key={item.key}
                   onClick={() => selectOption(option)}

@@ -6,7 +6,7 @@ import org.junit.Test
 class ServerUrlResolveTest {
 
     private val prodConfig = ServerConfig(
-        serverUrl = "https://dreaminastudio.xyz",
+        serverUrl = "https://dreamer3.com",
         apiPrefix = "/api",
     )
 
@@ -34,19 +34,19 @@ class ServerUrlResolveTest {
     @Test
     fun `resolves paths under production api prefix without doubling`() {
         assertEquals(
-            "https://dreaminastudio.xyz/api/outputs/run-1/clip.mp4?expires=100&signature=xyz",
+            "https://dreamer3.com/api/outputs/run-1/clip.mp4?expires=100&signature=xyz",
             prodConfig.resolveUrl("/api/outputs/run-1/clip.mp4?expires=100&signature=xyz"),
         )
         assertEquals(
-            "https://dreaminastudio.xyz/api/outputs/run-1/clip.mp4",
+            "https://dreamer3.com/api/outputs/run-1/clip.mp4",
             prodConfig.resolveUrl("/outputs/run-1/clip.mp4"),
         )
         assertEquals(
-            "https://dreaminastudio.xyz/api/agent/uploads/ref-123/thumb",
+            "https://dreamer3.com/api/agent/uploads/ref-123/thumb",
             prodConfig.resolveUrl("agent/uploads/ref-123/thumb"),
         )
         assertEquals(
-            "https://dreaminastudio.xyz/api",
+            "https://dreamer3.com/api",
             prodConfig.resolveUrl("/api"),
         )
     }

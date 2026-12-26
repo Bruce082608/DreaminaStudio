@@ -277,6 +277,8 @@ MINIMAX_BASE_URL = (
 if IS_PRODUCTION and not MINIMAX_BASE_URL.startswith("https://"):
     raise RuntimeError("DREAMINA_MINIMAX_BASE_URL must use https in production")
 MINIMAX_MAX_CONCURRENCY = max(1, min(int(os.getenv("DREAMINA_MINIMAX_MAX_CONCURRENCY", "5")), 50))
+
+ZEXI_MAX_CONCURRENCY = max(1, min(int(os.getenv("DREAMINA_ZEXI_MAX_CONCURRENCY", "3")), 50))
 # Shared secret of the home-PC ComfyUI worker (Authorization: Bearer ...).
 COMFY_WORKER_TOKEN = os.getenv("DREAMINA_COMFY_WORKER_TOKEN", "").strip()
 COMFY_WORKER_HEARTBEAT_TTL_SECONDS = max(

@@ -17,7 +17,8 @@ from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
 from starlette.requests import Request, ClientDisconnect
 from starlette import formparsers
-from backend import app_config, main, runtime_state, upload_service
+from backend import app_config, main, runtime_state, upload_service, video_service
+from backend.security_utils import detect_media_type
 from backend.routes import agent_routes
 from backend.schemas import UserRecord
 from backend.state_store import StateStore
@@ -50,6 +51,77 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
 
     def assert_clean(self):
         self.assertEqual(list(upload_service.staging_directory().glob('upload-*.part')), [])
+
+    def test_iso_media_brands_are_scoped_to_ftyp(self):
+        for brands, mime in [
+            (b'heicmif1heic', 'image/heic'), (b'mif1heixmiaf', 'image/heic'),
+            (b'mif1miafmif1', 'image/heif'), (b'avifmif1miaf', 'image/avif'),
+            (b'mif1avifmiaf', 'image/avif'), (b'mp42isomhvc1', 'video/mp4'),
+            (b'qt  isommp42', 'video/quicktime'), (b'M4A isommp42', 'audio/mp4'),
+        ]:
+            header = b'\x00\x00\x00\x18ftyp' + brands[:4] + b'heic' + brands[4:] + b'avif'
+            self.assertEqual(detect_media_type(header), mime, brands)
+
+    async def test_camera_photo_becomes_a_real_jpeg_and_can_be_submitted(self):
+        from PIL import Image
+        import pillow_heif
+        photo = Image.new('RGB', (64, 48), 'blue')
+        exif = Image.Exif()
+        exif[274] = 6
+        exif[271] = "Camera"
+        data = io.BytesIO()
+        pillow_heif.from_pillow(photo).save(data, exif=exif.tobytes())
+        async def upload():
+            file = UploadFile(filename="1000162256.mp4", file=io.BytesIO(data.getvalue()))
+            return await agent_routes._store_upload(file, self.user, idempotency_key="camera")
+        reference = await upload()
+        self.assertEqual(reference.name, "1000162256.jpg")
+        self.assertEqual(reference.mediaType, "image")
+        self.assertIsNone(reference.durationSeconds)
+        video_service.assert_owned_references([reference.id], 'image', self.user.id)
+        stored = Path(reference.path).read_bytes()
+        with Image.open(io.BytesIO(stored)) as image:
+            image.load()
+            self.assertEqual(image.format, 'JPEG')
+            self.assertEqual(image.size, (48, 64))
+            self.assertFalse(image.getexif())
+        self.assertEqual(reference.sizeBytes, len(stored))
+        self.assertEqual(reference.contentSha256, hashlib.sha256(stored).hexdigest())
+        self.assertEqual((await upload()).id, reference.id)
+        self.assert_clean()
+
+    async def test_avif_library_and_invalid_heic(self):
+        from PIL import Image
+        data = io.BytesIO()
+        Image.new('RGB', (40, 60), 'red').save(data, format='AVIF')
+        asset = await self.upload(data.getvalue(), in_library=True)
+        self.assertEqual(asset.mediaType, 'image')
+        self.assertTrue(Path(asset.path).read_bytes().startswith(b'\xff\xd8\xff'))
+        with self.assertRaises(HTTPException) as caught:
+            await self.upload(b'\x00\x00\x00\x18ftypheic' + bytes(12))
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn('HEIC', caught.exception.detail)
+        self.assertEqual(len(self.store.list_uploaded_references()), 1)
+        self.assert_clean()
+
+    def test_phone_upload_http_ignores_wrong_multipart_type(self):
+        from PIL import Image
+        import pillow_heif
+        source = io.BytesIO()
+        pillow_heif.from_pillow(Image.new('RGB', (40, 60), 'red')).save(source)
+        client = TestClient(main.app)
+        self.addCleanup(client.close)
+        headers = {'Authorization': f'Bearer {main.create_auth_token(self.user.email)}'}
+        files = {'image': ('camera.mp4', source.getvalue(), 'video/mp4')}
+        for endpoint in ('/agent/uploads', '/agent/assets'):
+            result = client.post(endpoint, headers=headers, files=files)
+            self.assertEqual(result.status_code, 200)
+            item = result.json()
+            self.assertEqual(item['mediaType'], 'image')
+            self.assertEqual(item['name'], 'camera.jpg')
+            download = client.get(f"/agent/uploads/{item['id']}", headers=headers)
+            self.assertEqual(download.headers['content-type'], 'image/jpeg')
+            self.assertTrue(download.content.startswith(b'\xff\xd8\xff'))
 
     async def test_atomic_count_and_byte_admission(self):
         with patch.object(agent_routes, 'MAX_UPLOADS_PER_USER', 1):

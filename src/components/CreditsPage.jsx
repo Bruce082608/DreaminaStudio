@@ -249,7 +249,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
         <button className="brand-mark workspace-brand credits-brand" type="button" onClick={onShowCreate}>
           <img className="brand-logo-image" src="/dreamina-logo-192.png" alt="" />
           <span className="workspace-brand-copy">
-            <strong>Dreamina Studio</strong>
+            <strong>梦之镜</strong>
             <small>CREDIT CENTER</small>
           </span>
         </button>
@@ -525,7 +525,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
           >
             <header>
               <div>
-                <span>Dreamina Studio 技术支持</span>
+                <span>梦之镜技术支持</span>
                 <h2 id="contact-modal-title">添加 QQ 技术服务群</h2>
               </div>
               <button aria-label="关闭联系方式" type="button" onClick={closeContact}>

@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = ROOT / "backend" / "data" / "pricing.json"
-DEFAULT_BASE_URL = os.getenv("DREAMINA_LIVE_URL", "https://dreaminastudio.xyz")
+DEFAULT_BASE_URL = os.getenv("DREAMINA_LIVE_URL", "https://dreamer3.com")
 
 
 def _fetch_json(url: str, timeout: float = 15.0):

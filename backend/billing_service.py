@@ -14,6 +14,7 @@ from pydantic import ValidationError
 try:
     from . import app_config
     from . import billing
+    from .zexi_pricing import zexi_credit_cost
     from .app_config import (
         DEFAULT_ADMIN_EMAIL,
         DEFAULT_ADMIN_PASSWORD,
@@ -41,6 +42,7 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     import billing
+    from zexi_pricing import zexi_credit_cost
     from app_config import (
         DEFAULT_ADMIN_EMAIL,
         DEFAULT_ADMIN_PASSWORD,
@@ -502,6 +504,7 @@ def validate_generation_pricing(pricing: GenerationPricing) -> GenerationPricing
     if not 1 <= minimax_credits_per_yuan <= 1000:
         raise HTTPException(status_code=400, detail="MiniMax 按条计费倍率必须在 1 到 1000 之间")
     pricing.minimaxCreditsPerYuan = billing.credits_per_yuan_hundredths(minimax_credits_per_yuan) / 100
+    pricing.zexiCreditsPerYuan = billing.credits_per_yuan_hundredths(pricing.zexiCreditsPerYuan) / 100
     if not isinstance(pricing.minimaxMinimumCredits, int) or not 1 <= pricing.minimaxMinimumCredits <= 1_000_000:
         raise HTTPException(status_code=400, detail="MiniMax 按条最低积分必须是 1 到 1,000,000 的整数")
     if not isinstance(pricing.localVideoPerVideo, int) or not 1 <= pricing.localVideoPerVideo <= 1_000_000:
@@ -804,10 +807,11 @@ def calculate_video_credit_cost(
 
 
 def calculate_external_provider_credit_cost(request, pricing: Optional[GenerationPricing] = None) -> int:
-    """Per-video quote for Ark / local ComfyUI models."""
+    """Per-video quote for external providers."""
     try:
         from .dreamina_capabilities import (
             ARK_PROVIDER,
+            ZEXI_PROVIDER,
             COMFYUI_PROVIDER,
             MINIMAX_PROVIDER,
             provider_for_model,
@@ -816,6 +820,7 @@ def calculate_external_provider_credit_cost(request, pricing: Optional[Generatio
     except ImportError:  # pragma: no cover - flat layout fallback
         from dreamina_capabilities import (
             ARK_PROVIDER,
+            ZEXI_PROVIDER,
             COMFYUI_PROVIDER,
             MINIMAX_PROVIDER,
             provider_for_model,
@@ -824,6 +829,8 @@ def calculate_external_provider_credit_cost(request, pricing: Optional[Generatio
 
     pricing = pricing or load_generation_pricing()
     provider = provider_for_model(request.model)
+    if provider == ZEXI_PROVIDER:
+        return zexi_credit_cost(request, reference_video_total_seconds(request), pricing)
     if provider == ARK_PROVIDER:
         return billing.calculate_ark_credit_cost(
             request.model,

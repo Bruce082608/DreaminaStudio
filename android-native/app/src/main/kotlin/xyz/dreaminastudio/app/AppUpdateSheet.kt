@@ -1,5 +1,6 @@
 package xyz.dreaminastudio.app
 
+import androidx.compose.ui.res.stringResource
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
@@ -157,7 +158,7 @@ fun AppUpdateSheet(
                         color = if (state.mustUpdate) colors.dangerInk else colors.ink,
                     )
                     Text(
-                        text = "Dreamina Studio Android 客户端",
+                        text = "${stringResource(R.string.app_name)} Android 客户端",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.muted,
                     )

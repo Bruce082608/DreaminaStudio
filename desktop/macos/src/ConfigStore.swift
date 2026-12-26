@@ -15,7 +15,7 @@ struct DesktopConfig {
     var autoCheckUpdates: Bool
 
     init() {
-        self.serverUrl = "https://dreaminastudio.xyz"
+        self.serverUrl = "https://dreamer3.com"
         self.apiPrefix = "/api"
         self.downloadDir = ""
         self.darkTheme = false
@@ -135,8 +135,8 @@ final class ServerConfigStore {
             [
                 "id": "production",
                 "label": "线上服务器",
-                "description": "连接官方线上服务 dreaminastudio.xyz",
-                "serverUrl": "https://dreaminastudio.xyz",
+                "description": "连接官方线上服务 dreamer3.com",
+                "serverUrl": "https://dreamer3.com",
                 "apiPrefix": "/api"
             ],
             [
@@ -152,7 +152,7 @@ final class ServerConfigStore {
     static func normalizeServerUrl(_ raw: String) throws -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.isEmpty {
-            return "https://dreaminastudio.xyz"
+            return "https://dreamer3.com"
         }
         let lower = s.lowercased()
         if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {

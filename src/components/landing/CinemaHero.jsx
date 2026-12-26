@@ -110,7 +110,7 @@ export default function CinemaHero({ onStart, onExplore, reducedMotion, download
   }
 
   return (
-    <section id="studio-home" className="cinema-hero" aria-label="Dreamina Studio 创作画廊">
+    <section id="studio-home" className="cinema-hero" aria-label="梦之镜 创作画廊">
       <div className="cinema-art">
         {scenes.map((scene, index) => index === 0 && !failed ? (
           <video key={scene.image} ref={videoRef} src={whaleFilm} poster={whale} preload="none"

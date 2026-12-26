@@ -3,6 +3,7 @@ import { AlertTriangle, BellRing, Check, Clapperboard, Coins, CreditCard, Downlo
 import { apiRequest } from '../utils/api';
 import { formatDate, formatNumber } from '../utils/formatters';
 import { arkEstimatedCostYuan, calculateArkCreditCost, calculateMinimaxCreditCost, minimaxEstimatedCostFen, modelDisplayName, novelFinalizeModel, novelUpscaleModel, videoModelDisplayNames, videoUpscaleModeLabels } from '../config/creation';
+import { calculateZexiCreditCost, isModelAvailable, zexiEstimatedCostYuan, zexiModels, zexiPricing, zexiStatusLabels, zexiUnitLabels } from '../config/creation';
 import '../styles/admin-billing.css';
 import AdminRechargePricing from './AdminRechargePricing';
 import AdminRechargeCodes from './AdminRechargeCodes';
@@ -47,7 +48,7 @@ const NOVEL_OFFICIAL_CREDITS = {
 };
 
 function ModelListingSwitch({ model, label, availability, action, onToggle }) {
-  const enabled = availability?.enabled?.[model] !== false;
+  const enabled = isModelAvailable('', model, availability);
   return (
     <div className="admin-model-listing">
       <span className={`admin-model-status ${enabled ? 'is-listed' : 'is-unlisted'}`}>
@@ -570,6 +571,36 @@ export default function AdminBillingPanel({
                 })}
               </div>
             </div>
+
+            {Object.keys(zexiModels).length > 0 && (
+              <div className="admin-pricing-group">
+                <div className="admin-pricing-group-title"><Video size={17} /><strong>泽西视频</strong><span>默认下架，配置对应分组密钥并查询权限后可手动上架。官网维护中的模型可能调用失败。</span></div>
+                <div className="admin-pricing-fields admin-per-video-fields">
+                  <label>
+                    <span>泽西定价倍率 · 积分 / 每 1 元成本</span>
+                    <input aria-label="泽西定价倍率" min="1" max="1000" onChange={(event) => setPricingForm((current) => ({ ...current, zexiCreditsPerYuan: parseDecimal(event.target.value) }))} required step="0.01" type="number" value={pricingForm.zexiCreditsPerYuan ?? ''} />
+                  </label>
+                  <label>
+                    <span>泽西每条最低积分</span>
+                    <input aria-label="泽西每条最低积分" min="1" max="1000000" onChange={(event) => setPricingForm((current) => ({ ...current, zexiMinimumCredits: parsePrice(event.target.value) }))} required step="1" type="number" value={pricingForm.zexiMinimumCredits ?? ''} />
+                  </label>
+                </div>
+                <p className="admin-per-video-hint">报价示例为 16:9、5 秒、无参考视频。输入和成片合计计费时，万相参考视频总秒数向上取整，HappyWan 四舍五入。</p>
+                <div className="admin-video-model-grid">
+                  {Object.entries(zexiModels).map(([model, info]) => (
+                    <article key={model} className={`admin-video-model-card ${isModelAvailable('', model, availability) ? '' : 'is-unlisted'}`}>
+                      <div className="admin-model-card-heading"><strong title={info.id}>{info.label}</strong>{listingSwitch(model, videoModelDisplayNames[model])}</div>
+                      <div className="admin-per-video-hint">{zexiStatusLabels[info.status]} · {zexiUnitLabels[zexiPricing[model]?.unit]}</div>
+                      {Object.keys(zexiPricing[model]?.rates || {}).map((resolution) => {
+                        const cost = zexiEstimatedCostYuan(model, resolution, '16:9', 5);
+                        const credits = calculateZexiCreditCost(model, resolution, '16:9', 5, 0, pricingForm);
+                        return <div className="admin-per-video-hint" key={resolution}>{resolution.toUpperCase()} · 成本 {cost == null ? '—' : `¥${cost.toFixed(2)}`} · {credits ?? '—'} 积分</div>;
+                      })}
+                    </article>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {pricingForm.novelVideoModels ? (
               <div className="admin-pricing-group">

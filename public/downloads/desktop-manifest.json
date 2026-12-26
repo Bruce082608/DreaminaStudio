@@ -2,11 +2,11 @@
     "versionCode":  2,
     "versionName":  "1.1.0",
     "fileName":  "DreaminaStudio-v1.1.0-win-x64.exe",
-    "fileSize":  4513792,
-    "sha256":  "6abad4641232212fe41071493156b082ee69688d26599d1ed59fcdd3b6d37fb7",
+    "fileSize":  14029824,
+    "sha256":  "887428881608720bad0c34ea77fe5bcb4299dc98be15074e43627b109776e50b",
     "releaseNotes":  "- 新增桌面端自动获取更新（支持秒级热更新与整包自动替换重启）\n- 支持一键放到桌面与开始菜单快捷启动，点击图标自动唤起已有窗口\n- 优化多显示器窗口位置记忆、个人中心设置及默认下载位置管理",
     "downloadUrl":  "/downloads/DreaminaStudio-v1.1.0-win-x64.exe",
     "platform":  "windows",
     "arch":  "x64",
-    "publishedAt":  1796215793
+    "publishedAt":  1797956418
 }

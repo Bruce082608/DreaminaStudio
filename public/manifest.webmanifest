@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Dreamina Studio",
-  "short_name": "Dreamina",
+  "name": "梦之镜",
+  "short_name": "梦之镜",
   "description": "AI 视频与图像创作工作台：提交任务、查看进度、管理作品。",
   "lang": "zh-CN",
   "start_url": "/?source=pwa",

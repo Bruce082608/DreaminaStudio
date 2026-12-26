@@ -25,7 +25,7 @@ namespace DreaminaStudio.Desktop
 
         public DesktopConfig()
         {
-            ServerUrl = "https://dreaminastudio.xyz";
+            ServerUrl = "https://dreamer3.com";
             ApiPrefix = "/api";
             DownloadDir = "";
             DarkTheme = false;
@@ -178,8 +178,8 @@ namespace DreaminaStudio.Desktop
             {
                 { "id", "production" },
                 { "label", "线上服务器" },
-                { "description", "连接官方线上服务 dreaminastudio.xyz" },
-                { "serverUrl", "https://dreaminastudio.xyz" },
+                { "description", "连接官方线上服务 dreamer3.com" },
+                { "serverUrl", "https://dreamer3.com" },
                 { "apiPrefix", "/api" },
             });
             list.Add(new Dictionary<string, object>
@@ -198,7 +198,7 @@ namespace DreaminaStudio.Desktop
             string s = (raw ?? "").Trim();
             if (string.IsNullOrEmpty(s))
             {
-                return "https://dreaminastudio.xyz";
+                return "https://dreamer3.com";
             }
             if (!s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
                 !s.StartsWith("https://", StringComparison.OrdinalIgnoreCase))

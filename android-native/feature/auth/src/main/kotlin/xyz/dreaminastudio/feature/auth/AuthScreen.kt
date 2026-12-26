@@ -36,6 +36,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dns
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -94,8 +97,8 @@ fun AuthScreen(
     BoxWithConstraints(
         modifier = modifier.fillMaxSize().background(colors.surface.copy(alpha = 1f)),
     ) {
-        val compact = uiState.mode == AuthMode.REGISTER || uiState.mfaRequired
-        val extra = if (compact) 152.dp else 0.dp
+        val compact = uiState.mode != AuthMode.LOGIN || uiState.mfaRequired
+        val extra = if (compact) 152.dp else 40.dp
         val coverHeight by animateDpAsState(
             targetValue = (maxHeight - 384.dp - extra).coerceIn(238.dp, 560.dp),
             animationSpec = if (motion) tween(duration) else snap(),
@@ -120,8 +123,13 @@ fun AuthScreen(
             Column(
                 modifier = Modifier.widthIn(max = 500.dp).fillMaxWidth().padding(horizontal = 24.dp),
             ) {
-                DreaminaSegmentedControl(
-                    options = AuthMode.entries,
+                if (uiState.mode == AuthMode.RESET) {
+                    TextButton(
+                        enabled = !uiState.isSubmitting && !uiState.isSendingCode,
+                        onClick = { focus.clearFocus(); viewModel.switchMode(AuthMode.LOGIN) },
+                    ) { Text("返回登录") }
+                } else DreaminaSegmentedControl(
+                    options = listOf(AuthMode.LOGIN, AuthMode.REGISTER),
                     selected = uiState.mode,
                     label = { it.label },
                     onSelect = { mode ->
@@ -210,7 +218,7 @@ fun AuthScreen(
                     onValueChange = viewModel::onEmailChange,
                     label = "邮箱地址",
                     placeholder = "name@example.com",
-                    enabled = !uiState.isSubmitting,
+                    enabled = !uiState.isSubmitting && !uiState.isSendingCode,
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Outlined.Email,
@@ -230,8 +238,8 @@ fun AuthScreen(
                     modifier = Modifier.studioEntrance(170),
                     value = uiState.password,
                     onValueChange = viewModel::onPasswordChange,
-                    label = "密码",
-                    placeholder = if (uiState.mode == AuthMode.REGISTER) "至少 8 位字符" else "请输入密码",
+                    label = if (uiState.mode == AuthMode.RESET) "新密码" else "密码",
+                    placeholder = if (uiState.mode != AuthMode.LOGIN) "至少 8 位字符" else "请输入密码",
                     enabled = !uiState.isSubmitting,
                     leadingIcon = {
                         Icon(
@@ -275,9 +283,34 @@ fun AuthScreen(
                     ),
                 )
 
-                // Register email verification step
+                if (uiState.mode == AuthMode.LOGIN) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier.height(48.dp).toggleable(
+                                value = uiState.rememberPassword,
+                                enabled = !uiState.isSubmitting,
+                                role = Role.Checkbox,
+                                onValueChange = viewModel::onRememberPasswordChange,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = uiState.rememberPassword, onCheckedChange = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("记住密码", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        TextButton(
+                            enabled = !uiState.isSubmitting,
+                            onClick = { focus.clearFocus(); viewModel.switchMode(AuthMode.RESET) },
+                        ) { Text("忘记密码") }
+                    }
+                }
+
                 AnimatedVisibility(
-                    visible = uiState.mode == AuthMode.REGISTER,
+                    visible = uiState.mode != AuthMode.LOGIN,
                     enter = fieldEnter,
                     exit = fieldExit,
                 ) {
@@ -396,7 +429,7 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(if (uiState.mode == AuthMode.LOGIN) 8.dp else 20.dp))
 
                 DreaminaPrimaryButton(
                     text = when {
@@ -404,6 +437,7 @@ fun AuthScreen(
                         uiState.isSubmitting && uiState.mode == AuthMode.REGISTER -> "正在注册…"
                         uiState.mode == AuthMode.LOGIN && uiState.mfaRequired -> "验证并登录"
                         uiState.mode == AuthMode.LOGIN -> "登录工作台"
+                        uiState.mode == AuthMode.RESET -> if (uiState.isSubmitting) "正在重置…" else "重置密码"
                         else -> "完成注册"
                     },
                     onClick = viewModel::submit,
@@ -413,6 +447,7 @@ fun AuthScreen(
             }
 
             TextButton(
+                enabled = !uiState.isSubmitting && !uiState.isSendingCode,
                 onClick = { showServerSheet = true },
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp).studioEntrance(255),
             ) {

@@ -67,7 +67,7 @@ class DreaminaSystemNotifier(context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val title = record.title.ifBlank { "Dreamina Studio" }
+        val title = record.title.ifBlank { appContext.getString(R.string.app_name) }
         val message = record.message.ifBlank { "您有一条新的工作台通知" }
 
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
@@ -106,7 +106,7 @@ class DreaminaSystemNotifier(context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val title = "Dreamina Studio 发现新版本 v${release.versionName}"
+        val title = "${appContext.getString(R.string.app_name)}发现新版本 v${release.versionName}"
         val message = "点击一键下载并安装最新版"
 
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)

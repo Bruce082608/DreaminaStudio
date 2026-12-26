@@ -86,7 +86,7 @@ jobs:
         if: ${{ inputs.publish_to_server != false }}
         shell: pwsh
         env:
-          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreaminastudio.xyz' }}
+          SERVER_URL: ${{ vars.DREAMINA_SERVER_URL || 'https://dreamer3.com' }}
           UPLOAD_TOKEN: ${{ secrets.DREAMINA_RELEASE_UPLOAD_TOKEN }}
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_VERSION_CODE: ${{ inputs.version_code }}

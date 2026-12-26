@@ -14,7 +14,7 @@ class TencentSesEmailServiceTest(unittest.TestCase):
             "TENCENTCLOUD_SECRET_ID": "test-secret-id",
             "TENCENTCLOUD_SECRET_KEY": "test-secret-key",
             "DREAMINA_SES_REGION": "ap-hongkong",
-            "DREAMINA_SES_FROM_EMAIL": "verify@mail.dreaminastudio.xyz",
+            "DREAMINA_SES_FROM_EMAIL": "verify@mail.dreamer3.com",
             "DREAMINA_SES_FROM_NAME": "Dreamina Studio",
             "DREAMINA_SES_TEMPLATE_ID": "123456",
             "DREAMINA_SES_TEMPLATE_CODE_KEY": "code",
@@ -53,8 +53,20 @@ class TencentSesEmailServiceTest(unittest.TestCase):
         )
         self.assertEqual(
             request.FromEmailAddress,
-            "Dreamina Studio <verify@mail.dreaminastudio.xyz>",
+            "Dreamina Studio <verify@mail.dreamer3.com>",
         )
+
+    def test_reset_mail_uses_reset_subject(self):
+        with (
+            patch.dict(os.environ, self.ses_environment(), clear=True),
+            patch.object(email_service.ses_client, "SesClient") as client_class,
+        ):
+            client_class.return_value.SendEmail.return_value = SimpleNamespace(MessageId="test", RequestId="test")
+            email_service.send_verification_email(
+                recipient="creator@example.com", code="038421", expires_minutes=5,
+                purpose="reset_password", production=True,
+            )
+        self.assertIn("重置密码", client_class.return_value.SendEmail.call_args.args[0].Subject)
 
     def test_production_ses_rejects_missing_credentials(self):
         environment = self.ses_environment()

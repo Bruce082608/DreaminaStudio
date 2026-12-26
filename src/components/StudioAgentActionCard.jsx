@@ -23,7 +23,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
-import { modelDisplayName } from '../config/creation';
+import { getTaskDurationRange, modelDisplayName, modelProvider } from '../config/creation';
 import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
 import { ReferenceTile } from './StudioAgentMedia';
@@ -199,6 +199,7 @@ function PlanParameters({ view, videoShots }) {
 
 function ShotEditor({ shot, busy, onClose, onSave }) {
   const canEditDuration = shot.mediaType === 'video' && shot.taskType !== 'multiframe2video';
+  const [minDuration, maxDuration] = (modelProvider(shot.model) === 'zexi' && getTaskDurationRange(shot.taskType, shot.model)) || [1, 30];
   const [draft, setDraft] = useState(() => ({
     title: shot.title, prompt: shot.prompt, duration: canEditDuration ? shot.duration : null,
     composition: shot.composition || '', cut: shot.cut || '',
@@ -213,7 +214,7 @@ function ShotEditor({ shot, busy, onClose, onSave }) {
         onChange={(event) => setField('prompt', event.target.value)} /></label>
       {shot.mediaType === 'video' ? (
         <>
-          {canEditDuration ? <label>时长（秒）<input type="number" min="1" max="30" value={draft.duration ?? ''}
+          {canEditDuration ? <label>时长（秒）<input type="number" min={minDuration} max={maxDuration} value={draft.duration ?? ''}
             onChange={(event) => setField('duration', event.target.value === '' ? null : Number(event.target.value))} /></label> : null}
           <label>构图与运镜<textarea rows={2} value={draft.composition} maxLength={300}
             onChange={(event) => setField('composition', event.target.value)} /></label>
@@ -224,7 +225,7 @@ function ShotEditor({ shot, busy, onClose, onSave }) {
       <div className="agent-shot-tools">
         <button type="button" disabled={busy} onClick={onClose}>取消编辑</button>
         <button type="button" disabled={busy || !draft.title.trim() || !draft.prompt.trim() ||
-          (canEditDuration && (!Number.isInteger(draft.duration) || draft.duration < 1 || draft.duration > 30))}
+          (canEditDuration && (!Number.isInteger(draft.duration) || draft.duration < minDuration || draft.duration > maxDuration))}
           onClick={async () => { if (await onSave(draft)) onClose(); }}>保存分镜</button>
       </div>
     </div>

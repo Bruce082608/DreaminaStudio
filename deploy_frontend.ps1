@@ -13,7 +13,7 @@ param(
     [string]$NginxConfFile = "dreamina_studio_tls.conf",
     [string]$RemoteNginxConfFile = "dreamina_studio.conf",
     [string]$SshKey = "",
-    [string]$SiteUrl = "https://dreaminastudio.xyz",
+    [string]$SiteUrl = "https://dreamer3.com",
     [string]$ReleaseToken = $env:DREAMINA_RELEASE_UPLOAD_TOKEN,
     [string]$OtaNotes = "",
     [switch]$PublishOta,

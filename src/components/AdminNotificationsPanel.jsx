@@ -15,7 +15,7 @@ import AdminSentBanners from './AdminSentBanners';
 import { NotificationBanner } from './SiteNotificationBanner';
 import '../styles/admin-notifications.css';
 
-const DEFAULT_TITLE = 'Dreamina Studio 通知';
+const DEFAULT_TITLE = '梦之镜通知';
 const DEFAULT_BANNER_COLOR = '#303b86';
 const AUDIENCES = [
   { value: 'user', label: '指定用户', icon: UserRound },

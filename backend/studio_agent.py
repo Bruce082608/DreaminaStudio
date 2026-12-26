@@ -431,7 +431,7 @@ async def get_studio_options(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]
             "imageUpscaleCreditsByResolution": pricing.imageUpscale,
             "multiframeCreditsPer5Seconds": pricing.multiframePer5Seconds,
             "perVideoModels": (
-                "MiniMax（minimax_*）与方舟（ark_*）模型按条计价，价格随分辨率、时长、参考视频总秒数"
+                "泽西（zexi_*）、MiniMax（minimax_*）与方舟（ark_*）模型按条计价，价格随分辨率、时长、参考视频总秒数"
                 "（MiniMax 还有超出免费额度的参考图张数、方舟还有画幅）变化，"
                 "不受上面的每 5 秒单价和分辨率倍率影响；本地模型每条固定积分"
             ),
@@ -473,7 +473,7 @@ async def estimate_cost(
         image_count: 计划上传的参考图片数量。
         video_count: 计划上传的参考视频数量。
         audio_count: 计划上传的参考音频数量。
-        reference_video_seconds: 参考视频总秒数；MiniMax（minimax_*）与方舟（ark_*）模型带参考视频时必填，会计入按条价格。
+        reference_video_seconds: 参考视频总秒数；泽西（zexi_*）、MiniMax（minimax_*）与方舟（ark_*）模型带参考视频时必填，用于计算报价。
     """
     media = task_media_kind(task_type)
     chosen_model = model or await run_blocking('director_default_model', default_generation_model, task_type)

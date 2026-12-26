@@ -100,7 +100,7 @@ class DirectorMarkdownAndReducerTest {
 
     @Test
     fun `parseInlineSpans parses bold italic code and links`() {
-        val spans = parseInlineSpans("请用 **电影感** 配合 *缓慢推镜* 和 `720p` 查看 [参考文档](https://dreaminastudio.xyz)")
+        val spans = parseInlineSpans("请用 **电影感** 配合 *缓慢推镜* 和 `720p` 查看 [参考文档](https://dreamer3.com)")
         assertEquals(
             listOf(
                 InlineMarkdownSpan.Text("请用 "),
@@ -110,7 +110,7 @@ class DirectorMarkdownAndReducerTest {
                 InlineMarkdownSpan.Text(" 和 "),
                 InlineMarkdownSpan.Code("720p"),
                 InlineMarkdownSpan.Text(" 查看 "),
-                InlineMarkdownSpan.Link("参考文档", "https://dreaminastudio.xyz"),
+                InlineMarkdownSpan.Link("参考文档", "https://dreamer3.com"),
             ),
             spans,
         )

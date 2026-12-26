@@ -32,9 +32,9 @@ export default function ServerConfigSheet({ open, onClose, onSaved }) {
 function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSaved }) {
   const titleId = useId();
   const [presets, setPresets] = useState(getDefaultServerPresets);
-  const [serverUrl, setServerUrl] = useState('https://dreaminastudio.xyz');
+  const [serverUrl, setServerUrl] = useState('https://dreamer3.com');
   const [apiPrefix, setApiPrefix] = useState('/api');
-  const [savedUrl, setSavedUrl] = useState('https://dreaminastudio.xyz');
+  const [savedUrl, setSavedUrl] = useState('https://dreamer3.com');
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [probeStatus, setProbeStatus] = useState(null);
@@ -152,7 +152,7 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
         <header className="server-sheet-header">
           <div>
             <span className="server-sheet-eyebrow"><Server size={13} />后端服务配置</span>
-            <h2 id={titleId}>切换 Dreamina 服务器</h2>
+            <h2 id={titleId}>切换梦之镜服务器</h2>
           </div>
           <button type="button" className="server-sheet-close" aria-label="关闭服务器配置" onClick={onClose}>
             <X size={19} />
@@ -190,7 +190,7 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
-              placeholder="https://dreaminastudio.xyz 或 http://192.168.1.100:8000"
+              placeholder="https://dreamer3.com 或 http://192.168.1.100:8000"
               value={serverUrl}
               onChange={(event) => {
                 setServerUrl(event.target.value);
