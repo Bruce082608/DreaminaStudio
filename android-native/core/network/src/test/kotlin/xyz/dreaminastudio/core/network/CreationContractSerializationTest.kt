@@ -45,7 +45,7 @@ class CreationContractSerializationTest {
         assertEquals(16_777_216L, limit4k?.maxPixels)
 
         // Video models & specs
-        assertEquals(22, contract.videoModelSpecs.size)
+        assertEquals(28, contract.videoModelSpecs.size)
         val seedance25 = contract.videoModelSpecs["seedance2.5"]
         assertNotNull(seedance25)
         assertEquals(listOf("480p", "720p", "1080p"), seedance25?.resolutions)
@@ -72,6 +72,8 @@ class CreationContractSerializationTest {
         assertEquals("5.0", contract.defaultTaskModels["text2image"])
         assertEquals("novel", contract.modelProviders["5.5"])
         assertTrue(contract.ratioRequiredModels.contains("novel_happyhorse1.1"))
+        assertEquals("novel_kling4.5_final", contract.novel.finalModelFor("novel_kling4.5_draft"))
+        assertEquals(contract.imageModelOptions.map { it.value }, contract.image2imageModels)
 
         // Novel contract
         assertEquals(listOf(1, 4), contract.novel.generateNumRange)
