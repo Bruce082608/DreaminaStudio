@@ -20,6 +20,7 @@ try:
         is_admin_only_model,
         provider_for_model,
     )
+    from .generation_errors import MAINTENANCE_MESSAGE
     from .roles import is_admin_role
 except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import (
@@ -31,6 +32,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         is_admin_only_model,
         provider_for_model,
     )
+    from generation_errors import MAINTENANCE_MESSAGE
     from roles import is_admin_role
 
 PROVIDER_LABELS = {
@@ -76,6 +78,12 @@ MODEL_NOTES = {
     "novel_seedance2.0mini": "即梦短剧 CLI 通道，480p / 720p，仅支持文生视频与全能参考",
     "novel_wan3.0": "即梦短剧 CLI 通道，Wan 3.0，480p-1080p，4-30 秒，不支持参考音频",
     "novel_happyhorse1.1": "即梦短剧 CLI 通道，HappyHorse 1.1，720p / 1080p，3-15 秒，仅支持文生视频与图片参考",
+    "novel_happywan": "即梦短剧 CLI 通道，阿里 HappyWan，480p-1080p，4-45 秒，全能参考最多 50 图 + 10 视频 + 10 音频",
+    "novel_happywan_prime": "即梦短剧 CLI 通道，HappyWan Prime，480p-1080p，4-45 秒，价格高于标准版",
+    "novel_kling4.5": "即梦短剧 CLI 通道，可灵 4.5 Preview，仅 1080p，3-45 秒，支持首尾帧，不支持多素材参考",
+    "novel_kling4.5_draft": "即梦短剧 CLI 通道，可灵 4.5 的 480p 样片：先低价确认效果，再转为 1080p 正片",
+    "novel_kling4.0": "即梦短剧 CLI 通道，可灵 4.0，720p / 1080p，3-30 秒，支持首尾帧与图片、视频参考",
+    "novel_pixverse_v7": "即梦短剧 CLI 通道，PixVerse V7，480p-2K，4-30 秒，支持图片、视频、音频参考",
 }
 
 
@@ -116,8 +124,20 @@ def provider_configured(model: Optional[str]) -> bool:
     return True
 
 
-def assert_provider_ready(model: Optional[str]) -> None:
-    """Refuse submission before charging when the provider cannot run it."""
+def assert_provider_ready(model: Optional[str], user: Any = None) -> None:
+    """Refuse submission before charging when the provider cannot run it.
+
+    Only administrators read why; everybody else is told about maintenance.
+    """
+    try:
+        _assert_provider_ready(model)
+    except HTTPException as exc:
+        if exc.status_code != 503 or is_user_admin(user):
+            raise
+        raise HTTPException(status_code=503, detail=MAINTENANCE_MESSAGE, headers=exc.headers) from exc
+
+
+def _assert_provider_ready(model: Optional[str]) -> None:
     provider = provider_for_model(model)
     if provider == MINIMAX_PROVIDER:
         try:

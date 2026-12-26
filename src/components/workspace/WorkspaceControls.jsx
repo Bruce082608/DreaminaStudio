@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, LogOut, Shield, UserRound, Zap } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, Lock, LogOut, Shield, UserRound, Zap } from 'lucide-react';
 import { formatQueueEta, formatQueueNumber, isOfficialQueueInfo, providerQueueLabels } from '../../utils/queueFormat';
 import { placePopoverWithinViewport } from '../../utils/popoverPlacement';
 import { isAdminRole } from '../../utils/roles';
@@ -189,6 +190,7 @@ export function SingleDropdownControl({
   const [activeIndex, setActiveIndex] = useState(0);
   // Grouped menus open on the group list (null); a group key shows its options.
   const [view, setView] = useState(null);
+  const [lockHint, setLockHint] = useState(null);
   const controlRef = useRef(null);
   const triggerRef = useRef(null);
   const menuRef = useRef(null);
@@ -259,6 +261,7 @@ export function SingleDropdownControl({
 
   function openMenu(index = selectedIndex) {
     if (disabled) return;
+    setLockHint(null);
     setIsOpen(true);
     if (grouped) {
       setView(null);
@@ -275,12 +278,41 @@ export function SingleDropdownControl({
   }
 
   function leaveGroup() {
+    setLockHint(null);
     const index = Math.max(visibleGroups.findIndex((group) => group.key === view), 0);
     setView(null);
     focusItem(index);
   }
 
-  function selectOption(option) {
+  // Why a locked option cannot be chosen: on hover, keyboard focus and tap.
+  function showLockHint(option, element) {
+    if (!option?.lockedReason || !element) {
+      setLockHint(null);
+      return;
+    }
+    const rect = element.getBoundingClientRect();
+    const below = rect.top < 72;
+    setLockHint({
+      option,
+      element,
+      text: option.lockedReason,
+      left: Math.min(Math.max(rect.left + rect.width / 2, 140), window.innerWidth - 140),
+      top: below ? rect.bottom + 6 : rect.top - 6,
+      below,
+    });
+  }
+
+  // Keep the hint on its option while the list scrolls; drop it once hidden.
+  function moveLockHint() {
+    if (!lockHint) return;
+    const list = listRef.current?.getBoundingClientRect();
+    const rect = lockHint.element.getBoundingClientRect();
+    const visible = list && rect.bottom > list.top && rect.top < list.bottom;
+    showLockHint(visible ? lockHint.option : null, lockHint.element);
+  }
+
+  function selectOption(option, element) {
+    if (option?.lockedReason) showLockHint(option, element);
     if (!option || option.disabled) return;
     onChange(option.value);
     setIsOpen(false);
@@ -290,7 +322,7 @@ export function SingleDropdownControl({
   function activateItem(item) {
     if (!item) return;
     if (item.kind === 'group') enterGroup(item.group);
-    else selectOption(item.option);
+    else selectOption(item.option, optionRefs.current[activeIndex]);
   }
 
   function handleTriggerKeyDown(event) {
@@ -403,7 +435,7 @@ export function SingleDropdownControl({
               <small>{activeGroup.description}</small>
             </button>
           ) : null}
-          <div className="single-dropdown-option-list" ref={listRef}>
+          <div className="single-dropdown-option-list" onScroll={moveLockHint} ref={listRef}>
             {items.map((item, index) => {
               if (item.kind === 'group') {
                 const { group } = item;
@@ -433,7 +465,7 @@ export function SingleDropdownControl({
                       <strong className="single-dropdown-option-label">{group.label}</strong>
                       <small>{holdsSelection ? `当前：${selectedOption.menuLabel || selectedOption.label}` : group.description}</small>
                     </span>
-                    <em>{available > 0 ? `${groupOptions.length} 款` : '已下架'}</em>
+                    <em>{available > 0 ? `${groupOptions.length} 款` : groupOptions.some((option) => option.lockedReason) ? '维护中' : '已下架'}</em>
                     <ChevronRight className="single-dropdown-group-chevron" size={15} />
                   </button>
                 );
@@ -445,16 +477,20 @@ export function SingleDropdownControl({
                 <strong className="single-dropdown-option-label">{activeGroup ? option.menuLabel || option.label : option.label}</strong>
               );
               const descriptionId = option.description ? `${menuId}-description-${index}` : undefined;
+              const lockId = option.lockedReason ? `${menuId}-lock-${index}` : undefined;
               return (
                 <button
-                  aria-describedby={descriptionId}
+                  aria-describedby={descriptionId || lockId}
                   aria-label={option.description ? [option.label, option.meta].filter(Boolean).join(' ') : undefined}
                   aria-selected={isSelected}
                   aria-disabled={option.disabled || undefined}
-                  className={`single-dropdown-option ${isSelected ? 'selected' : ''}`}
+                  className={`single-dropdown-option ${isSelected ? 'selected' : ''} ${option.lockedReason ? 'is-locked' : ''}`}
                   key={item.key}
-                  onClick={() => selectOption(option)}
-                  onFocus={() => setActiveIndex(index)}
+                  onBlur={option.lockedReason ? () => setLockHint(null) : undefined}
+                  onClick={(event) => selectOption(option, event.currentTarget)}
+                  onFocus={(event) => { setActiveIndex(index); showLockHint(option, event.currentTarget); }}
+                  onMouseEnter={option.lockedReason ? (event) => showLockHint(option, event.currentTarget) : undefined}
+                  onMouseLeave={option.lockedReason ? () => setLockHint(null) : undefined}
                   ref={(node) => { optionRefs.current[index] = node; }}
                   role="option"
                   tabIndex={activeIndex === index ? 0 : -1}
@@ -468,6 +504,7 @@ export function SingleDropdownControl({
                     </span>
                   ) : optionLabel}
                   {option.meta ? <em>{MetaIcon ? <MetaIcon size={11} aria-hidden="true" /> : null}{option.meta}</em> : null}
+                  {lockId ? <span className="sr-only" id={lockId}>{option.lockedReason}</span> : null}
                   {isSelected ? <Check className="single-dropdown-check" size={15} /> : null}
                 </button>
               );
@@ -475,6 +512,14 @@ export function SingleDropdownControl({
           </div>
         </div>
       ) : null}
+      {isOpen && lockHint ? createPortal(
+        <div
+          className={`single-dropdown-lock-hint${lockHint.below ? ' is-below' : ''}`}
+          role="tooltip"
+          style={{ left: lockHint.left, top: lockHint.top }}
+        >
+          <Lock size={12} aria-hidden="true" />{lockHint.text}
+        </div>, document.body) : null}
     </div>
   );
 }

@@ -3,8 +3,8 @@
 Both run on the jimeng-novel provider and are created from an existing result
 (a history card), never from the creation form:
 
-- ``finalize`` turns a finished Seedance 2.5 480p sample into its 1080p final
-  video. Prompt, references, duration and ratio are inherited from the sample
+- ``finalize`` turns a finished 480p sample (Seedance 2.5 or Kling 4.5) into its
+  1080p final video. Prompt, references, duration and ratio are inherited from the sample
   node, which lives in the canvas of the Jimeng account that generated it, so
   the conversion always runs on that same account. Samples can be converted
   for seven days.
@@ -26,8 +26,7 @@ try:
     from .billing_service import load_generation_pricing
     from .dreamina_capabilities import (
         FOLLOW_UP_TASK_TYPE_LABELS,
-        NOVEL_DRAFT_MODEL,
-        NOVEL_FINALIZE_MODEL,
+        NOVEL_DRAFT_FINAL_MODELS,
         NOVEL_PROVIDER,
         NOVEL_UPSCALE_MODEL,
         VIDEO_FINALIZE_RESOLUTION,
@@ -50,8 +49,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from billing_service import load_generation_pricing
     from dreamina_capabilities import (
         FOLLOW_UP_TASK_TYPE_LABELS,
-        NOVEL_DRAFT_MODEL,
-        NOVEL_FINALIZE_MODEL,
+        NOVEL_DRAFT_FINAL_MODELS,
         NOVEL_PROVIDER,
         NOVEL_UPSCALE_MODEL,
         VIDEO_FINALIZE_RESOLUTION,
@@ -67,11 +65,9 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from schemas import AgentRun, AgentRunScene, Shot, UserRecord
     from settings_service import assert_task_submission_allowed
 
-FOLLOW_UP_KINDS = {
-    "finalize": ("video_finalize", NOVEL_FINALIZE_MODEL),
-    "upscale": ("video_upscale", NOVEL_UPSCALE_MODEL),
-}
-# A sample can be converted for seven days; stop one hour early so a request
+FOLLOW_UP_KINDS = {"finalize": "video_finalize", "upscale": "video_upscale"}
+# A sample can be converted for seven days (official for Seedance; the CLI
+# states no deadline for Kling, so the same limit applies there); stop one hour early so a request
 # accepted (and charged) here is not refused upstream a moment later.
 DRAFT_VALID_SECONDS = 7 * 24 * 3600 - 3600
 # Short side of each resolution label, to require a real upscale.
@@ -112,15 +108,17 @@ def quote_follow_up(
     pricing = load_generation_pricing()
     seconds = _source_seconds(source)
     if kind == "finalize":
-        if source.jimengModel != NOVEL_DRAFT_MODEL:
-            raise HTTPException(status_code=409, detail="只有 Seedance 2.5 样片可以转为正片")
+        final_model = NOVEL_DRAFT_FINAL_MODELS.get(source.jimengModel)
+        if not final_model:
+            raise HTTPException(status_code=409, detail="只有 Seedance 2.5 或可灵 4.5 的样片可以转为正片")
         if time.time() - float(source.createdAt or 0) > DRAFT_VALID_SECONDS:
             raise HTTPException(status_code=409, detail="该样片已超过 7 天有效期，无法再转为正片")
         return {
+            "model": final_model,
             "resolution": VIDEO_FINALIZE_RESOLUTION,
             "mode": "",
             "credits": calculate_novel_video_credit_cost(
-                NOVEL_FINALIZE_MODEL, VIDEO_FINALIZE_RESOLUTION, seconds,
+                final_model, VIDEO_FINALIZE_RESOLUTION, seconds,
                 prices=pricing.novelVideoModels,
             ),
         }
@@ -132,6 +130,7 @@ def quote_follow_up(
     if source_side and RESOLUTION_SHORT_SIDES[target] <= source_side:
         raise HTTPException(status_code=400, detail=f"目标分辨率必须高于原视频的 {source.resolution}")
     return {
+        "model": NOVEL_UPSCALE_MODEL,
         "resolution": target,
         "mode": version,
         "credits": calculate_video_upscale_credit_cost(
@@ -166,7 +165,7 @@ async def create_follow_up_run(
     quote = await run_blocking(
         'follow_up_quote', lambda: quote_follow_up(source, kind, resolution=resolution, mode=mode),
     )
-    task_type, model = FOLLOW_UP_KINDS[kind]
+    task_type, model = FOLLOW_UP_KINDS[kind], quote["model"]
     if kind == "finalize":
         if not decode_task_ref(source_shot.externalTaskId) or not (source_shot.accountId or "").strip():
             raise HTTPException(status_code=409, detail="找不到该样片对应的即梦任务，无法转为正片")
@@ -198,8 +197,8 @@ async def create_follow_up_run(
                 return agent_service.agent_run_with_queue_info(existing_run)
 
         await run_blocking('generation_submission_gate', assert_task_submission_allowed, user)
-        await run_blocking('generation_availability', assert_model_available, task_type, model)
-        await run_blocking('generation_provider_ready', assert_provider_ready, model)
+        await run_blocking('generation_availability', assert_model_available, task_type, model, user)
+        await run_blocking('generation_provider_ready', assert_provider_ready, model, user)
         if kind == "finalize" and await run_blocking(
             'follow_up_duplicate', _active_finalize_exists, user.id, source.id,
         ):

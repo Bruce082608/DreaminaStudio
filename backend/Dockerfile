@@ -24,10 +24,10 @@ ARG INSTALL_DREAMINA_CLI=true
 # linux-amd64 archive (checksums.txt inside the package). For another
 # architecture or version override all three arguments together.
 ARG INSTALL_JIMENG_NOVEL_CLI=true
-ARG JIMENG_NOVEL_VERSION=1.0.6
-ARG JIMENG_NOVEL_PACKAGE_URL=https://lf3-static.bytednsdoc.com/obj/eden-cn/psj_slcvu_hupthlyk/ljhwZthlaukjlkulzlp/jimeng-novel/release/packages/toutiao.capcut_business.dreamina_novel_cli_1.0.0.192.tar.gz
-ARG JIMENG_NOVEL_ARCHIVE=jimeng-novel-1.0.6-linux-amd64.tar.gz
-ARG JIMENG_NOVEL_ARCHIVE_SHA256=3f7b5220c843a45314439a94b952cceca76d8908ccb73474c10ed905af3beb57
+ARG JIMENG_NOVEL_VERSION=1.0.24
+ARG JIMENG_NOVEL_PACKAGE_URL=https://lf3-static.bytednsdoc.com/obj/eden-cn/psj_slcvu_hupthlyk/ljhwZthlaukjlkulzlp/jimeng-novel/versions/1.0.24/scm-1.0.0.1142/general/package.tar.gz
+ARG JIMENG_NOVEL_ARCHIVE=jimeng-novel-1.0.24-linux-amd64.tar.gz
+ARG JIMENG_NOVEL_ARCHIVE_SHA256=852e18ee9e24f1eed02ae5e1f249b769dc0f2017522576cb5ef5cc4402cf8678
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -76,8 +76,8 @@ RUN if [ "${INSTALL_DREAMINA_CLI}" = "true" ]; then \
     fi
 
 # jimeng-novel (entry command `jimeng-novel`): the official CLI that still gets
-# new Jimeng models (Seedream 5.5, Seedance 2.5 Flash / sample mode, video
-# upscale). A native binary plus a Node.js runtime folder that must stay next
+# new Jimeng models (Seedream 5.5, Seedance 2.5 Flash / sample mode, HappyWan,
+# Kling, PixVerse, video upscale). A native binary plus a Node.js runtime folder that must stay next
 # to it, so it lives in /opt and is started through a small wrapper. The
 # nodejs package above (18.x) satisfies its Node 18+ requirement. For offline
 # builds set INSTALL_JIMENG_NOVEL_CLI=false, mount the unpacked folder and
@@ -85,7 +85,7 @@ RUN if [ "${INSTALL_DREAMINA_CLI}" = "true" ]; then \
 RUN if [ "${INSTALL_JIMENG_NOVEL_CLI}" = "true" ]; then \
         mkdir -p /tmp/jimeng-novel /opt/jimeng-novel \
         && curl -fsSL "${JIMENG_NOVEL_PACKAGE_URL}" -o /tmp/jimeng-novel/package.tar.gz \
-        && tar -xzf /tmp/jimeng-novel/package.tar.gz -C /tmp/jimeng-novel "./${JIMENG_NOVEL_ARCHIVE}" \
+        && tar -xzf /tmp/jimeng-novel/package.tar.gz -C /tmp/jimeng-novel "${JIMENG_NOVEL_ARCHIVE}" \
         && echo "${JIMENG_NOVEL_ARCHIVE_SHA256}  /tmp/jimeng-novel/${JIMENG_NOVEL_ARCHIVE}" | sha256sum -c - \
         && tar -xzf "/tmp/jimeng-novel/${JIMENG_NOVEL_ARCHIVE}" -C /opt/jimeng-novel --strip-components=1 \
         && chmod -R a+rX /opt/jimeng-novel \

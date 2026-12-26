@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, BellRing, Check, Clapperboard, Coins, CreditCard, Download, Gauge, Image, Loader2, Package, Plus, Save, Send, Upload, Video } from 'lucide-react';
+import { AlertTriangle, BellRing, Check, Clapperboard, Coins, CreditCard, Download, Gauge, Image, Loader2, Lock, Package, Plus, Save, Send, Upload, Video } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { formatDate, formatNumber } from '../utils/formatters';
-import { arkEstimatedCostYuan, calculateArkCreditCost, calculateMinimaxCreditCost, minimaxEstimatedCostFen, modelDisplayName, novelFinalizeModel, novelUpscaleModel, videoModelDisplayNames, videoUpscaleModeLabels } from '../config/creation';
+import { arkEstimatedCostYuan, calculateArkCreditCost, calculateMinimaxCreditCost, minimaxEstimatedCostFen, modelDisplayName, novelDraftFinalModels, novelUpscaleModel, videoModelDisplayNames, videoUpscaleModeLabels } from '../config/creation';
 import '../styles/admin-billing.css';
 import AdminRechargePricing from './AdminRechargePricing';
 import AdminRechargeCodes from './AdminRechargeCodes';
+import AdminModelCatalog, { AdminProviderLocks } from './AdminModelCatalog';
 import AdminSubTabs, { AdminTabPanel } from './AdminSubTabs';
 
 const transactionLabels = {
@@ -46,10 +47,14 @@ const NOVEL_OFFICIAL_CREDITS = {
   'novel_happyhorse1.1': { '720p': 70, '1080p': 90 },
 };
 
+const IMAGE_PRICE_RESOLUTIONS = ['1k', '1.5k', '2k', '4k'];
+
 function ModelListingSwitch({ model, label, availability, action, onToggle }) {
   const enabled = availability?.enabled?.[model] !== false;
+  const lockReason = enabled ? availability?.locked?.[model] : '';
   return (
     <div className="admin-model-listing">
+      {lockReason ? <span className="admin-model-lock" title={`已对用户锁定：${lockReason}`}><Lock size={12} aria-hidden="true" />已锁定</span> : null}
       <span className={`admin-model-status ${enabled ? 'is-listed' : 'is-unlisted'}`}>
         <i aria-hidden="true" />{availability ? (enabled ? '已上架' : '已下架') : '读取中'}
       </span>
@@ -236,6 +241,9 @@ export default function AdminBillingPanel({
   modelError,
   modelMessage,
   onModelToggle,
+  onModelsChanged,
+  onSectionChange: setSection,
+  section,
 }) {
   const [amount, setAmount] = useState('500');
   const [reason, setReason] = useState('管理员创作额度补充');
@@ -247,7 +255,16 @@ export default function AdminBillingPanel({
     qqBotGroupOpenId: notificationConfig?.qqBotGroupOpenId || '',
   }));
   const [pricingForm, setPricingForm] = useState(pricing);
-  const [section, setSection] = useState('billing-ledger');
+  // Start over from the server's prices whenever they change (saved, imported,
+  // or a model was added); a refresh without changes keeps unsaved edits.
+  const pricingVersion = JSON.stringify(pricing);
+  const [shownVersion, setShownVersion] = useState(pricingVersion);
+  if (shownVersion !== pricingVersion) {
+    setShownVersion(pricingVersion);
+    setPricingForm(pricing);
+  }
+  // Official quotes of the last catalog check, by site model and resolution.
+  const [officialQuotes, setOfficialQuotes] = useState({});
   const [snapshotInfo, setSnapshotInfo] = useState(null);
   const [snapshotRevision, setSnapshotRevision] = useState(0);
   const billingTransactions = useMemo(
@@ -330,7 +347,11 @@ export default function AdminBillingPanel({
 
   const modelEntries = Object.entries(availability?.enabled || {});
   const listedCount = modelEntries.filter(([, enabled]) => enabled).length;
-  const pricesChanged = JSON.stringify(pricingForm) !== JSON.stringify(pricing);
+  const novelFinalModels = Object.values(novelDraftFinalModels);
+  const officialCredits = (model, resolution) => officialQuotes[model]?.[resolution] ?? NOVEL_OFFICIAL_CREDITS[model]?.[resolution] ?? '待核价';
+  const imageResolutions = IMAGE_PRICE_RESOLUTIONS.filter((resolution) => (
+    resolution !== '1k' || Object.values(pricingForm?.imageModels || {}).some((prices) => resolution in prices)));
+  const pricesChanged = JSON.stringify(pricingForm) !== pricingVersion;
   const billingTabs = [
     { id: 'billing-ledger', label: '积分流水', icon: Coins },
     { id: 'billing-packages', label: '充值套餐', icon: Package },
@@ -458,7 +479,17 @@ export default function AdminBillingPanel({
 
       <AdminTabPanel id="billing-models" active={section}>
       {section === 'billing-models' ? (
-        <PricingSnapshotBar token={authToken} onImported={onPricingSnapshotImported} />
+        <>
+          <AdminProviderLocks authToken={authToken} onChanged={onModelsChanged} refreshKey={JSON.stringify(availability?.locked || {})} />
+          <AdminModelCatalog
+            authToken={authToken}
+            onModelsChanged={onModelsChanged}
+            onQuotes={setOfficialQuotes}
+            pricing={pricing}
+            unsavedPrices={pricesChanged}
+          />
+          <PricingSnapshotBar token={authToken} onImported={onPricingSnapshotImported} />
+        </>
       ) : null}
       <section className="admin-pricing-config">
         <div className="admin-billing-subhead">
@@ -576,18 +607,18 @@ export default function AdminBillingPanel({
                 <div className="admin-pricing-group-title"><Clapperboard size={17} /><strong>即梦新版通道（短剧 CLI）</strong><span>按模型 × 分辨率定价 · 积分 / 5 秒 · 按秒线性计费</span></div>
                 <p className="admin-per-video-hint">
                   新模型只在即梦短剧 CLI 提供，使用同一批即梦账号，但需要在「即梦账号」页单独完成「短剧 CLI 授权」。
-                  默认价格是按官方报价推算的暂定值，默认全部下架；请核对后再逐个上架。Seedream 5.5 的价格在下方「图片模型」里。
+                  默认价格是按官方报价推算的暂定值，默认全部下架；请核对后再逐个上架。标「待核价」的是占位价，先点上方「检测新模型」取得官方报价，再改价上架。Seedream 5.5 的价格在下方「图片模型」里。
                 </p>
                 <div className="admin-extra-pricing-grid">
-                  {Object.entries(pricingForm.novelVideoModels).filter(([model]) => model !== novelFinalizeModel).map(([model, resolutions]) => {
-                    const label = videoModelDisplayNames[model] || model;
+                  {Object.entries(pricingForm.novelVideoModels).filter(([model]) => !novelFinalModels.includes(model)).map(([model, resolutions]) => {
+                    const label = modelDisplayName('text2video', model);
                     return (
                       <div className={`admin-extra-pricing-card ${availability?.enabled?.[model] === false ? 'is-unlisted' : ''}`} key={model}>
                         <div className="admin-model-card-heading"><strong>{label}</strong>{listingSwitch(model, label)}</div>
                         <div className="admin-pricing-fields">
                           {Object.entries(resolutions).map(([resolution, value]) => (
                             <label key={`${model}-${resolution}`}>
-                              <span>{resolution.toUpperCase()} · 官方约 {NOVEL_OFFICIAL_CREDITS[model]?.[resolution] ?? '—'}</span>
+                              <span>{resolution.toUpperCase()} · 官方约 {officialCredits(model, resolution)}</span>
                               <input aria-label={`${label} ${resolution.toUpperCase()}积分`} min="1" max="1000000" onChange={(event) => updateNestedPricing('novelVideoModels', model, resolution, event.target.value)} required step="1" type="number" value={value} />
                             </label>
                           ))}
@@ -597,18 +628,23 @@ export default function AdminBillingPanel({
                   })}
                 </div>
                 <div className="admin-extra-pricing-grid">
-                  <div className={`admin-extra-pricing-card ${availability?.enabled?.[novelFinalizeModel] === false ? 'is-unlisted' : ''}`}>
-                    <div className="admin-model-card-heading"><strong>样片转正片</strong>{listingSwitch(novelFinalizeModel, '样片转正片')}</div>
-                    <small className="admin-per-video-hint">Seedance 2.5 样片在 7 天内转 1080p 正片，另行计费；上架后历史卡片上出现「转为正片」。</small>
-                    <div className="admin-pricing-fields">
-                      {Object.entries(pricingForm.novelVideoModels[novelFinalizeModel] || {}).map(([resolution, value]) => (
-                        <label key={`final-${resolution}`}>
-                          <span>{resolution.toUpperCase()} · 积分 / 5 秒 · 官方约 {NOVEL_OFFICIAL_CREDITS[novelFinalizeModel]?.[resolution] ?? '—'}</span>
-                          <input aria-label={`样片转正片 ${resolution.toUpperCase()}积分`} min="1" max="1000000" onChange={(event) => updateNestedPricing('novelVideoModels', novelFinalizeModel, resolution, event.target.value)} required step="1" type="number" value={value} />
-                        </label>
-                      ))}
-                    </div>
-                  </div>
+                  {Object.entries(novelDraftFinalModels).map(([draftModel, finalModel]) => {
+                    const label = `${modelDisplayName('text2video', draftModel)}转正片`;
+                    return (
+                      <div className={`admin-extra-pricing-card ${availability?.enabled?.[finalModel] === false ? 'is-unlisted' : ''}`} key={finalModel}>
+                        <div className="admin-model-card-heading"><strong>{label}</strong>{listingSwitch(finalModel, label)}</div>
+                        <small className="admin-per-video-hint">样片在 7 天内转 1080p 正片，另行计费；上架后历史卡片上出现「转为正片」。</small>
+                        <div className="admin-pricing-fields">
+                          {Object.entries(pricingForm.novelVideoModels[finalModel] || {}).map(([resolution, value]) => (
+                            <label key={`final-${resolution}`}>
+                              <span>{resolution.toUpperCase()} · 积分 / 5 秒 · 官方约 {officialCredits(finalModel, resolution)}</span>
+                              <input aria-label={`${label} ${resolution.toUpperCase()}积分`} min="1" max="1000000" onChange={(event) => updateNestedPricing('novelVideoModels', finalModel, resolution, event.target.value)} required step="1" type="number" value={value} />
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
                   {pricingForm.videoUpscale ? (
                     <div className={`admin-extra-pricing-card ${availability?.enabled?.[novelUpscaleModel] === false ? 'is-unlisted' : ''}`}>
                       <div className="admin-model-card-heading"><strong>视频超分</strong>{listingSwitch(novelUpscaleModel, '视频超分')}</div>
@@ -631,12 +667,12 @@ export default function AdminBillingPanel({
 
             <div className="admin-pricing-group">
               <div className="admin-pricing-group-title"><Image size={17} /><strong>图片模型</strong><span>按输出分辨率计价 · 积分 / 张</span></div>
-              <div className="admin-image-pricing-table">
-                <div className="admin-image-pricing-head" aria-hidden="true"><span>模型名称</span><span>1.5K</span><span>2K</span><span>4K</span><span>上架状态</span></div>
+              <div className="admin-image-pricing-table" style={{ '--image-price-columns': imageResolutions.length }}>
+                <div className="admin-image-pricing-head" aria-hidden="true"><span>模型名称</span>{imageResolutions.map((resolution) => <span key={resolution}>{resolution.toUpperCase()}</span>)}<span>上架状态</span></div>
                 {Object.entries(pricingForm.imageModels).map(([model, resolutions]) => (
                   <div className={`admin-image-pricing-row ${availability?.enabled?.[model] === false ? 'is-unlisted' : ''}`} key={model}>
                     <strong>{modelDisplayName('text2image', model)}</strong>
-                    {['1.5k', '2k', '4k'].map((resolution) => (
+                    {imageResolutions.map((resolution) => (
                       resolution in resolutions ? (
                         <label key={resolution} className="admin-image-resolution-field">
                           <span>{resolution.toUpperCase()}</span>

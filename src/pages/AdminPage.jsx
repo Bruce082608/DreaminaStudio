@@ -102,6 +102,8 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const [pricingMessage, setPricingMessage] = useState('');
   const [pricingError, setPricingError] = useState('');
   const modelSettings = useModelAvailability(auth?.token, true);
+  // Kept here: saving the notification settings remounts the panel, which must stay on its tab.
+  const [billingSection, setBillingSection] = useState('billing-ledger');
   const modelToggleRef = useRef(false);
   const [modelAction, setModelAction] = useState('');
   const [modelMessage, setModelMessage] = useState('');
@@ -1458,7 +1460,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
 
           {currentAdminView === 'billing' ? (
             <AdminBillingPanel
-              key={`billing-${notificationConfig?.updatedAt || 'loading'}-${generationPricing ? generationPricing.updatedAt || 'defaults' : 'pricing-loading'}`}
+              key={`billing-${notificationConfig?.updatedAt || 'loading'}`}
               actionKey={billingActionKey}
               billing={adminBilling}
               canSelfGrant={isSuperAdmin}
@@ -1519,6 +1521,9 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               modelError={modelError || modelSettings.error}
               modelMessage={modelMessage}
               onModelToggle={handleModelToggle}
+              onModelsChanged={() => Promise.all([modelSettings.refresh(), loadBillingSection(true)])}
+              onSectionChange={setBillingSection}
+              section={billingSection}
               onTestNotificationConfig={handleNotificationConfigTest}
               pricing={generationPricing}
               pricingAction={pricingAction}

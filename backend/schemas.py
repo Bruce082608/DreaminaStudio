@@ -553,7 +553,7 @@ class AgentCreatePayload(BaseModel):
     taskType: AgentTaskType = ""
     idea: str = Field(default="", max_length=5000)
     directorStyle: str = Field(default="", max_length=500)
-    duration: int = Field(default=5, ge=1, le=30)
+    duration: int = Field(default=5, ge=1, le=60)
     style: AgentStyle = "电影感"
     ratio: AgentRatio = "16:9"
     jimengModel: str = Field(default="", max_length=80)
@@ -562,9 +562,9 @@ class AgentCreatePayload(BaseModel):
     generateNum: int = Field(default=1, ge=1, le=10)
     width: Optional[int] = Field(default=None, ge=1, le=8192)
     height: Optional[int] = Field(default=None, ge=1, le=8192)
-    imageNames: List[ReferenceName] = Field(default_factory=list, max_length=30)
-    imageRoles: List[ReferenceRole] = Field(default_factory=list, max_length=30)
-    imageIds: List[ReferenceId] = Field(default_factory=list, max_length=30)
+    imageNames: List[ReferenceName] = Field(default_factory=list, max_length=50)
+    imageRoles: List[ReferenceRole] = Field(default_factory=list, max_length=50)
+    imageIds: List[ReferenceId] = Field(default_factory=list, max_length=50)
     videoNames: List[ReferenceName] = Field(default_factory=list, max_length=10)
     videoIds: List[ReferenceId] = Field(default_factory=list, max_length=10)
     audioNames: List[ReferenceName] = Field(default_factory=list, max_length=10)
@@ -903,7 +903,7 @@ class DirectorDefaults(BaseModel):
     model: Optional[str] = Field(default=None, pattern=_MODEL_ID.pattern)
     ratio: Optional[str] = Field(default=None, pattern=_RATIO.pattern)
     resolution: Optional[str] = Field(default=None, pattern=_RESOLUTION.pattern)
-    duration: Optional[int] = Field(default=None, ge=1, le=30)
+    duration: Optional[int] = Field(default=None, ge=1, le=60)
     frameImageModel: str = DEFAULT_FRAME_IMAGE_MODEL
     style: str = Field(default="", max_length=500)
 

@@ -12,7 +12,7 @@ const KINDS = [
  * Task type in two steps: 视频 / 图片 first, then the task types of that kind.
  * Arrow keys move through the task tabs, as the tablist role promises.
  */
-export default function TaskTypeSwitch({ disabled, isAvailable, onChange, options, value }) {
+export default function TaskTypeSwitch({ disabled, isAvailable, lockMessage = () => '', onChange, options, value }) {
   const activeKind = options.find((option) => option.value === value)?.kind || 'video';
   // Returning to a kind restores the task type last used there.
   const lastByKind = useRef({});
@@ -95,10 +95,11 @@ export default function TaskTypeSwitch({ disabled, isAvailable, onChange, option
               ref={(node) => { tabRefs.current[option.value] = node; }}
               role="tab"
               tabIndex={selected ? 0 : -1}
+              title={lockMessage(option.value) || undefined}
               type="button"
             >
               {option.label}
-              {!available ? <small>已下架</small> : null}
+              {!available ? <small>{lockMessage(option.value) ? '维护中' : '已下架'}</small> : null}
             </button>
           );
         })}

@@ -65,6 +65,7 @@ BASE_RESOLUTION = {
     "novel_happyhorse1.1": "720p", "minimax_h3": "768p", "multiframe2video": "720p",
     "seedance2.0fast_vip": "720p", "seedance2.0mini": "720p",
     "novel_video_upscale": "720p", "novel_seedance2.5_final": "1080p",
+    "novel_kling4.5": "1080p", "novel_kling4.5_final": "1080p", "novel_kling4.0": "720p",
 }
 BASE_DURATION = {
     "novel_happyhorse1.1": 3, "minimax_h3_max": 5, "multiframe2video": 2,

@@ -25,7 +25,7 @@ try:
     from . import app_config
     from .app_config import get_state_store
     from .billing import minimax_cost_yuan_from_usage
-    from .dreamina_capabilities import MINIMAX_VIDEO_MODELS
+    from .dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from .provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
     from billing import minimax_cost_yuan_from_usage
-    from dreamina_capabilities import MINIMAX_VIDEO_MODELS
+    from dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
@@ -90,7 +90,9 @@ def save_minimax_settings(api_key: Optional[str] = None, *, clear_api_key: bool 
         settings["apiKey"] = normalized
     settings["updatedAt"] = time.time()
     get_state_store().set_metadata(MINIMAX_SETTINGS_KEY, jsonable_encoder(settings))
-    _lane_state["pausedUntil"] = 0.0
+    # A new key is the operator's way to recover from an account error.
+    resume_minimax_lane()
+    _provider_health().unlock(MINIMAX_PROVIDER)
     return settings
 
 
@@ -131,12 +133,25 @@ def _record_lane_error(message: str) -> None:
     _lane_state["lastErrorAt"] = time.time()
 
 
+def _provider_health():
+    try:
+        from . import provider_health
+    except ImportError:  # pragma: no cover
+        import provider_health
+    return provider_health
+
+
+def resume_minimax_lane() -> None:
+    _lane_state["pausedUntil"] = 0.0
+
+
 def pause_minimax_lane(code: str, message: str) -> None:
     already_paused = float(_lane_state.get("pausedUntil") or 0.0) > time.time()
     _lane_state["pausedUntil"] = time.time() + MINIMAX_PAUSE_SECONDS
     _record_lane_error(f"{code}: {message}")
     logger.error("MiniMax lane paused for %ss after account error %s: %s", MINIMAX_PAUSE_SECONDS, code, message)
-    if already_paused:
+    newly_locked = _provider_health().lock(MINIMAX_PROVIDER, message or code, code)
+    if already_paused or not newly_locked:
         return
     try:
         from .notification_service import notify_admins_provider_alert
@@ -145,9 +160,10 @@ def pause_minimax_lane(code: str, message: str) -> None:
     window = int(time.time() // MINIMAX_PAUSE_SECONDS)
     notify_admins_provider_alert(
         f"provider:minimax:paused:{window}",
-        "MiniMax 通道已暂停",
-        f"MiniMax 返回账户类错误 {code}（{message[:120]}），通道暂停 {MINIMAX_PAUSE_SECONDS // 60} 分钟。"
-        "请检查 MiniMax 账户余额、API Key 与模型开通状态。",
+        "MiniMax 通道已锁定",
+        f"MiniMax 返回账户类错误 {code}（{message[:120]}），相关模型已对用户锁定。"
+        "请检查 MiniMax 账户余额、API Key 与模型开通状态。"
+        f"{_provider_health().RECOVERY_HINT}",
     )
 
 

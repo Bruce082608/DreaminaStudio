@@ -63,6 +63,25 @@ npm run dev
 
 计费在后端提交时校验并扣除；任务失败或超时未交付会自动全额退款。
 
+## 我的 agent：在网页里使用自己电脑上的 agent
+
+右侧 AI 导演栏顶部可切换到「我的 agent」，连接用户自己电脑上已登录的 Claude Code、Codex 或 DeepSeek Harness（dsh）。网页列出的就是本机的对话，可以接着聊、停止、切换模型与权限模式，需要确认的操作在网页上确认；回复里的代码块可以直接「填入创作台」。
+
+```text
+浏览器 ──HTTPS──> 网站（只转发） <──HTTPS 长轮询── 桥接程序（用户电脑） ──ACP──> Claude Code / Codex / dsh
+```
+
+- **连接**：在「我的 agent」获取命令，粘贴到电脑终端运行一次（需要 Node.js 22+），窗口保持打开。以后运行 `node "$HOME/dreamina-agent-bridge.mjs"` 即可。`--dir <文件夹>` 添加允许新建对话的文件夹，`--help` 查看其余选项。
+- **桥接程序**：`public/downloads/dreamina-agent-bridge.mjs`，单文件、无依赖，随前端一起发布。它通过 [Agent Client Protocol](https://agentclientprotocol.com) 驱动 agent；首次使用 Claude Code / Codex 时会用 npm 把对应适配器装到 `~/.dreamina-agent/adapters`，版本固定在文件开头的 `PRESETS`，升级时改那里。dsh 使用官方自带的 `dsh --profile acp`。其他支持 ACP 的 agent 可写进 `~/.dreamina-agent/config.json`（格式见 `--help`）。
+- **授权**：连接命令里的密钥由浏览器生成，只存在浏览器和那台电脑上，不发给服务器。每条指令都带签名，桥接程序拒绝未授权浏览器的指令，因此只拿到网站账号或数据库不能操作用户的电脑。换浏览器或手机时，需要在电脑上再运行一次新命令。能修改网站前端代码的人仍可以冒用已授权的浏览器，请保护好发布权限。
+- **权限**：桥接程序默认去掉「跳过全部确认」的模式和选项，除非用户在本机加 `--allow-full-access`。新对话只能开在 `--dir` 指定或 agent 用过的文件夹里。
+- **数据**：对话内容经过服务器内存转发，不写入数据库或日志。数据库的 `local_agent_bridges` 表只存连接令牌的哈希和电脑名称。
+- **已知差异**：不要同时在网页和桌面给同一个对话发消息。桌面上新发的内容要点「同步」才会出现在网页。官方 dsh 的 ACP 不回放历史，也不收图片，网页只显示从网页发出的消息，但之前的上下文仍然有效。
+- **开关**：`DREAMINA_LOCAL_AGENT_ENABLED`（默认开）、`DREAMINA_LOCAL_AGENT_ADMIN_ONLY`（默认关，开启后仅管理员可用）。
+- **第三方条款**：用户使用自己安装、自己登录的 agent，网站不接触登录凭据，也不代付用量。面向公众开放 Claude Code 接入前，请先核对 [Claude Code 的使用条款](https://code.claude.com/docs/en/legal-and-compliance)：Anthropic 不允许第三方产品代用户转发 Pro / Max 订阅额度的请求，产品接入应使用 API Key。
+
+代码在 `backend/local_agent.py`、`backend/routes/local_agent_routes.py`、`src/components/LocalAgentPane.jsx`、`src/utils/localAgent.js`，测试在 `backend/test_local_agent.py`、`tools/agent_bridge/`、`tests/browser/local-agent.spec.ts`。
+
 ## 即梦新版通道：jimeng-novel（即梦短剧 CLI）
 
 官方 `dreamina` CLI 已停止迭代，新模型与新功能只在 `jimeng-novel` 提供。本站把它接成一条独立通道（provider `novel`），与原有 `dreamina` 通道并存：
@@ -85,10 +104,45 @@ npm run dev
 | `novel_wan3.0` | 480p / 720p / 1080p | 4-30 秒 | 35 / 70 / 165 | 无 21:9；参考：图 10 / 视频 5 |
 | `novel_happyhorse1.1` | 720p / 1080p | 3-15 秒 | 70 / 90 | 仅文生视频与图片参考，必须选比例 |
 | `5.5`（Seedream 5.5） | 1.5K / 2K | — | 4 / 6（每张） | 仅按比例出图，一次最多 4 张 |
+| `novel_happywan` | 480p / 720p / 1080p | 4-45 秒 | 待核价 | 支持首尾帧、全能参考（图 50 / 视频 10 / 音频 10） |
+| `novel_happywan_prime` | 480p / 720p / 1080p | 4-45 秒 | 待核价 | 同上，价格更高 |
+| `novel_kling4.5` | 1080p | 3-45 秒 | 待核价 | 可灵 4.5 Preview，支持首尾帧，无多素材参考 |
+| `novel_kling4.5_draft` | 480p（固定） | 3-45 秒 | 待核价 | 样片，可转 1080p 正片（`novel_kling4.5_final`） |
+| `novel_kling4.0` | 720p / 1080p | 3-30 秒 | 待核价 | 支持首尾帧；参考：图 10 / 视频 5 |
+| `novel_pixverse_v7` | 480p / 720p / 1080p / 2K | 4-30 秒 | 待核价 | 参考：图 30 / 视频 5 / 音频 5；无 21:9 |
+
+HappyWan、可灵、PixVerse 于 2026-12-26 加入（需要 CLI 1.0.14 及以上，镜像已升到 1.0.24）。模型 ID 与分辨率来自[官方 CLI 教程](https://jimeng.jianying.com/tutorials/drama-cli)，时长、比例和参考数量取自厂商公开规格中较保守的一侧，站内价格是占位值，上架前请先按下一节核对。
+
+### 检测和添加官方新模型
+
+后台「积分与充值 → 模型定价 → 官方新模型」点「检测新模型」。服务器用一个已完成「短剧 CLI 授权」的账号读取官方目录、参数和 5 秒报价，只用免费的查询命令（`model list`、`model describe`、`credit estimate`），不建节点、不扣积分。检测在后台运行，可以离开页面。
+
+- **可添加**：站内没有的视频和图片模型。表单按官方参数预填，价格按报价的 1.3 倍建议；核对后点「添加到站内」。新模型默认下架，在下方打开开关后所有打开的页面会在 15 秒内看到它，不需要改代码、重新构建或重启。
+- **参数与官方不同**：站内已有、但官方参数变了的模型，可以核对后更新，上下架状态不变。
+- `model describe` 的返回格式没有公开文档。识别不到的参数会留空并提示，表单里附官方原文供对照。
+- 官方 CLI 有新版本时会提示。部分新模型要先升级镜像里的 CLI（修改 `backend/Dockerfile` 的版本、地址和 sha256）才能生成。
+
+添加的模型存在数据库（`novel-model-registry-v1`），启动时由 `novel_model_catalog.py` 重新载入，并通过 `GET /creation-contract` 下发给网页和 Android。命令行也能核对，但不能添加：
+
+```bash
+docker compose exec backend python novel_catalog_check.py                 # 全部视频模型
+docker compose exec backend python novel_catalog_check.py novel_kling4.5  # 单个模型
+```
+
+### 通道欠费或失效时的锁定
+
+上游返回账户类错误（余额不足、欠费、密钥无效、模型未开通、会员权限不足）或登录失效时，相关模型会对所有人锁定，不再接受提交：
+
+- **用户**：模型显示「维护中」并且不能选择，悬停提示「服务器功能维护中，请稍等」。接口、失败任务的原因和 AI 导演也只给出这句话。
+- **管理员**：站内通知和 QQ 群告警给出真实原因；创作台的悬停提示和「模型定价」页顶部也能看到。
+- **范围**：方舟和 MiniMax 按整个通道锁定；即梦账号要全部不可用才会锁定；「模型未开通」「会员权限不足」只锁定那一款模型。
+- **恢复**：在「模型定价」页点「已处理，恢复使用」；更换方舟或 MiniMax 的 API Key；即梦账号充值后自动恢复（每 `DREAMINA_PROVIDER_RECOVERY_INTERVAL_SECONDS` 秒复查余额，默认 180）；或者锁定前已排队的任务重新提交成功。方舟和 MiniMax 没有接入余额查询，充值后需要手动恢复。
+
+锁定状态存在数据库（`provider-locks-v1`），重启后仍然有效，代码在 `provider_health.py`。
 
 打开已完成视频，在预览区点击「视频超分」或「转正片 / 超分」即可发起后续处理。每项服务独立计费，任务失败可退款（`sourceRunId` 指向原任务）。
 
-- **样片转正片**：对 7 天内完成的 Seedance 2.5 样片生成 1080p 正片，沿用样片的提示词、参考与时长。只能在生成样片的那个账号上执行，同一样片只能转一次。接口 `POST /agent/runs/{id}/follow-ups`，`{"kind": "finalize"}`。
+- **样片转正片**：对 7 天内完成的 Seedance 2.5 或可灵 4.5 样片生成 1080p 正片，两者分别定价和上架，沿用样片的提示词、参考与时长。只能在生成样片的那个账号上执行，同一样片只能转一次。接口 `POST /agent/runs/{id}/follow-ups`，`{"kind": "finalize"}`。
 - **视频超分**：把站内任意已完成视频提升到 720p / 1080p / 2K / 4K，版本为快速 / 标准 / 影院（4K 不支持标准版），按「每秒单价 × 视频秒数」计费。`{"kind": "upscale", "resolution": "1080p", "mode": "fast"}`。官方无法预估此项价格，只有快速版有实测数据（约 1 即梦积分 / 秒），其余档位请先小量验证再上架。
 
 每条任务的官方报价与实扣即梦积分会写入服务日志并记录在镜头上（`providerEstimatedCredits` / `providerCredits`），用于校准站内价格。
@@ -209,7 +263,7 @@ Docker 镜像同时内置官方 `dreamina` CLI（安装到 `/usr/local/bin`，�
 
 账号栏位和审计事件保存在 SQLite，登录文件默认保存在 `DREAMINA_JIMENG_ACCOUNTS_DIR`。任务执行前创建 SQLite 租约：普通任务按账号单并发互斥，并发模型独立登记、不计入普通槽位；两类都防止同一镜头重复执行。旧租约缺少分流标志时按普通任务处理；崩溃后的租约自动过期回收，无需数据库结构迁移。
 
-镜像还内置 `jimeng-novel`（即梦短剧 CLI，固定 1.0.6 并校验 sha256，安装在 `/opt/jimeng-novel`，入口 `/usr/local/bin/jimeng-novel`）。构建参数 `INSTALL_JIMENG_NOVEL_CLI=false` 可跳过；离线部署时挂载解压后的目录并把 `JIMENG_NOVEL_CLI` 指向其中的 `jimeng-novel`。升级版本需同时改 `JIMENG_NOVEL_VERSION` / `JIMENG_NOVEL_PACKAGE_URL` / `JIMENG_NOVEL_ARCHIVE` / `JIMENG_NOVEL_ARCHIVE_SHA256`。每个账号栏位在「短剧 CLI 授权」后才进入新版通道，登录同样保存在该栏位的目录里；相关环境变量：`DREAMINA_NOVEL_ACCOUNT_CONCURRENCY`（默认 3）、`DREAMINA_NOVEL_LOGIN_TIMEOUT_SECONDS`（默认 600）。
+镜像还内置 `jimeng-novel`（即梦短剧 CLI，固定 1.0.24 并校验 sha256，安装在 `/opt/jimeng-novel`，入口 `/usr/local/bin/jimeng-novel`）。构建参数 `INSTALL_JIMENG_NOVEL_CLI=false` 可跳过；离线部署时挂载解压后的目录并把 `JIMENG_NOVEL_CLI` 指向其中的 `jimeng-novel`。升级版本需同时改 `JIMENG_NOVEL_VERSION` / `JIMENG_NOVEL_PACKAGE_URL` / `JIMENG_NOVEL_ARCHIVE` / `JIMENG_NOVEL_ARCHIVE_SHA256`。每个账号栏位在「短剧 CLI 授权」后才进入新版通道，登录同样保存在该栏位的目录里；相关环境变量：`DREAMINA_NOVEL_ACCOUNT_CONCURRENCY`（默认 3）、`DREAMINA_NOVEL_LOGIN_TIMEOUT_SECONDS`（默认 600）。
 
 `DREAMINA_ACCOUNTS_JSON` 仍作为旧部署的启动配置兼容入口。启动时其中的账号会自动登记到后台账号池，之后可以直接在后台启用、停用或重新登录。
 
@@ -271,7 +325,7 @@ Light（`starter_50`）为 50 积分常规档，可重复购买。旧首充名�
 
 若有已领取并仍可用的旧首充名额，持有人可在积分页查看原购买口令。前端构建变量 `VITE_LDXP_FIRST_TRIAL_GATE_URL` 仅用于该旧名额的口令页入口。
 
-参考素材配额（`DREAMINA_MAX_UPLOADS_PER_USER`，默认 60，需高于单任务最大素材数：seedance2.5 全能参考 50 个）只统计还没用到任何任务或未结束 AI 导演方案里的普通上传（草稿）。已被任务使用的素材和 AI 导演生成后转成的参考图不占这个名额，只计入账号总空间（`DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER`，默认 500 MB），删除历史任务即可回收。同一用户再次上传内容完全相同的文件会直接复用已有那份，并刷新它的上传时间。系统会自动清理孤儿素材：未被任何任务引用且超过宽限期（`DREAMINA_REFERENCE_CLEANUP_GRACE_SECONDS`，默认 24 小时，用于保护尚未提交的草稿素材）的上传会被定期清扫（`DREAMINA_REFERENCE_CLEANUP_INTERVAL_SECONDS`，默认 12 小时）；上传触顶时也会先为该用户即时清理一次再判定，这次清理中已结束或被替换的方案生成、且没有任务在用的参考图不受宽限期保护。删除历史任务会立即回收其专属素材。官方即梦平台不存在账号级素材数量限制，此配额纯属站内存储保护。
+参考素材配额（`DREAMINA_MAX_UPLOADS_PER_USER`，默认 80，需高于单任务最大素材数：HappyWan 全能参考 70 个）只统计还没用到任何任务或未结束 AI 导演方案里的普通上传（草稿）。已被任务使用的素材和 AI 导演生成后转成的参考图不占这个名额，只计入账号总空间（`DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER`，默认 500 MB），删除历史任务即可回收。同一用户再次上传内容完全相同的文件会直接复用已有那份，并刷新它的上传时间。系统会自动清理孤儿素材：未被任何任务引用且超过宽限期（`DREAMINA_REFERENCE_CLEANUP_GRACE_SECONDS`，默认 24 小时，用于保护尚未提交的草稿素材）的上传会被定期清扫（`DREAMINA_REFERENCE_CLEANUP_INTERVAL_SECONDS`，默认 12 小时）；上传触顶时也会先为该用户即时清理一次再判定，这次清理中已结束或被替换的方案生成、且没有任务在用的参考图不受宽限期保护。删除历史任务会立即回收其专属素材。官方即梦平台不存在账号级素材数量限制，此配额纯属站内存储保护。
 
 AI 导演每个用户只保留最近 20 个对话（`DREAMINA_STUDIO_AGENT_MAX_CONVERSATIONS`，按最后活动时间）。新建对话时和后端启动时会删除更早的对话；正在回复、AI 导演正在跟进或方案仍在提交镜头的对话会先跳过，空闲后再删。删除对话会停止其方案的自动跟进，并关闭只能在该对话里确认的待确认方案；已生成的任务仍留在历史记录里。
 
@@ -319,6 +373,10 @@ sudo nginx -t
 - `auth.py` / `deps.py`：密码哈希、令牌（含 tokenVersion 吊销位）、限流、签名 URL 与鉴权依赖
 - `billing_service.py` / `settings_service.py` / `notification_service.py` / `agent_service.py`：业务服务层
 - `routes/{auth,billing,admin,agent,ops}_routes.py`：按域分组的 APIRouter
+- `local_agent.py`：「我的 agent」的配对与消息转发
+- `novel_model_catalog.py`：检测官方新模型，并在运行中添加到站内
+- `provider_health.py`：通道欠费或失效时锁定模型，区分用户提示与管理员原因
+- `novel_catalog_check.py`：命令行工具，核对即梦短剧 CLI 的官方模型参数与报价
 - `novel_provider.py`：即梦新版通道（jimeng-novel CLI 的登录探测、节点提交 / 查询 / 恢复、样片转正片、视频超分）
 - `follow_up_service.py`：历史任务的后续服务（样片转正片、视频超分）的校验、报价与入队
 - `metrics.py`：Prometheus 文本格式指标（`GET /metrics`，需管理员令牌）

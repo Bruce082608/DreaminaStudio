@@ -128,8 +128,10 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
 logger = logging.getLogger("dreamina_backend")
 
 try:
+    from .generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
     from .model_availability import assert_model_available
 except ImportError:  # pragma: no cover
+    from generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
     from model_availability import assert_model_available
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
@@ -215,10 +217,26 @@ def reference_video_durations(video_ids: List[str]) -> tuple:
     return tuple(durations)
 
 
-def assert_provider_account_ready(task_type: str, model: str) -> None:
+def assert_provider_account_ready(task_type: str, model: str, user: Optional[UserRecord] = None) -> None:
     """Jimeng models need a capable CLI account; external providers do not."""
-    if provider_for_model(model) == JIMENG_PROVIDER:
+    if provider_for_model(model) != JIMENG_PROVIDER:
+        return
+    try:
         agent_service.assert_account_pool_supports_task_type(task_type)
+    except HTTPException as exc:
+        if user is None or is_admin_role(user.role):
+            raise
+        raise HTTPException(status_code=exc.status_code, detail=MAINTENANCE_MESSAGE) from exc
+
+
+def run_for_viewer(run: AgentRun, user: UserRecord) -> AgentRun:
+    """``run`` as ``user`` may read it: account problems are for administrators."""
+    if is_admin_role(user.role) or not (run.error or any(scene.error for scene in run.scenes)):
+        return run
+    return run.model_copy(update={
+        "error": hide_account_fault(run.error),
+        "scenes": [scene.model_copy(update={"error": hide_account_fault(scene.error)}) for scene in run.scenes],
+    })
 
 
 def generation_charge_description(request: GenerationRequest) -> str:
@@ -396,7 +414,7 @@ async def create_run(
     media_kind = task_media_kind(task_type)
     provider = provider_for_model(validated_request.model)
     assert_model_allowed_for_user(validated_request.model, user)
-    await run_blocking('generation_account_check', assert_provider_account_ready, task_type, validated_request.model)
+    await run_blocking('generation_account_check', assert_provider_account_ready, task_type, validated_request.model, user)
 
     resolved_image_roles = list(payload.imageRoles)
     if task_type == "multimodal2video":
@@ -442,8 +460,8 @@ async def create_run(
         if max_credit_cost is not None and estimated_credit_cost > max_credit_cost:
             raise HTTPException(status_code=409, detail="生成所需积分已上涨，请重新确认费用")
         await run_blocking('generation_submission_gate', assert_task_submission_allowed, user)
-        await run_blocking('generation_availability', assert_model_available, task_type, validated_request.model)
-        await run_blocking('generation_provider_ready', assert_provider_ready, validated_request.model)
+        await run_blocking('generation_availability', assert_model_available, task_type, validated_request.model, user)
+        await run_blocking('generation_provider_ready', assert_provider_ready, validated_request.model, user)
 
         user_is_admin = is_admin_role(user.role)
         bypass_queue = generation_allows_parallel(task_type, validated_request.model) or user_is_admin
@@ -730,7 +748,7 @@ def estimate_credit_cost(request: GenerationRequest, user: Optional[UserRecord] 
     validated = validate_generation_request(request)
     if user is not None:
         assert_model_allowed_for_user(validated.model, user)
-    assert_model_available(validated.task_type, validated.model)
+    assert_model_available(validated.task_type, validated.model, user)
     return {
         "taskType": validated.task_type,
         "model": validated.model,

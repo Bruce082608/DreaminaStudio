@@ -175,7 +175,7 @@ MAX_AUDIO_UPLOAD_BYTES = max(
 # reference assets, so the per-user upload cap must stay above those numbers.
 # It counts unused drafts only: uploads already used by a task or an unfinished
 # AI 导演 plan, and generated plan references, are bounded by the byte cap.
-MAX_UPLOADS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_UPLOADS_PER_USER", "60")))
+MAX_UPLOADS_PER_USER = max(1, int(os.getenv("DREAMINA_MAX_UPLOADS_PER_USER", "80")))
 MAX_UPLOAD_TOTAL_BYTES_PER_USER = max(
     1,
     int(os.getenv("DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER", str(500 * 1024 * 1024))),
@@ -262,6 +262,11 @@ ARK_MAX_CONCURRENCY = max(1, min(int(os.getenv("DREAMINA_ARK_MAX_CONCURRENCY", "
 # Optional JSON object overriding the Ark model ids, for example
 # {"ark_seedance2.0": "doubao-seedance-2-0-260128"}.
 ARK_MODEL_IDS_OVERRIDE = os.getenv("DREAMINA_ARK_MODEL_IDS", "").strip()
+# 「我的 agent」: users connect agents installed on their own computer (Claude
+# Code, Codex, dsh) through a bridge program. The site only relays messages.
+LOCAL_AGENT_ENABLED = parse_bool(os.getenv("DREAMINA_LOCAL_AGENT_ENABLED"), default=True)
+LOCAL_AGENT_ADMIN_ONLY = parse_bool(os.getenv("DREAMINA_LOCAL_AGENT_ADMIN_ONLY"), default=False)
+
 # jimeng-novel (即梦短剧 CLI) lane. It runs on the Jimeng account pool; every
 # account takes this many concurrent jimeng-novel tasks on top of its dreamina
 # work. The executable is found on PATH unless JIMENG_NOVEL_CLI points to it.
@@ -394,6 +399,11 @@ JIMENG_PARALLEL_ACCOUNT_LIMIT = max(0, int(os.getenv("DREAMINA_VIP_ACCOUNT_CONCU
 JIMENG_ACCOUNT_HEALTH_INTERVAL_SECONDS = max(
     0,
     int(os.getenv("DREAMINA_ACCOUNT_HEALTH_INTERVAL_SECONDS", "1800")),
+)
+# How often the balance of locked generation accounts is read again.
+PROVIDER_RECOVERY_INTERVAL_SECONDS = max(
+    30,
+    int(os.getenv("DREAMINA_PROVIDER_RECOVERY_INTERVAL_SECONDS", "180")),
 )
 LATE_RECONCILIATION_INTERVAL_SECONDS = max(
     10,

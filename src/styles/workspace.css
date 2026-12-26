@@ -2886,6 +2886,35 @@ body.is-resizing-prompt * {
   background: transparent;
 }
 
+/* Locked: the channel behind the model is unusable; the hint says why. */
+.workspace-shell .single-dropdown-option.is-locked > em {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+/* Rendered on <body>: the option list clips its content. */
+.single-dropdown-lock-hint {
+  position: fixed;
+  z-index: 1400;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  max-width: min(20rem, calc(100vw - 1.5rem));
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.5rem;
+  background: #22241f;
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+}
+
+.single-dropdown-lock-hint.is-below { transform: translate(-50%, 0); }
+.single-dropdown-lock-hint svg { flex: none; margin-top: 0.2rem; }
+
 .workspace-shell .single-result-panel {
   scroll-margin-top: calc(var(--studio-header-height) + 1rem);
 }

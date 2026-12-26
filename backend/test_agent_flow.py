@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
-from backend import agent_service, app_config, main, run_retries, runtime_state
+from backend import agent_service, app_config, main, provider_health, run_retries, runtime_state
 from backend.jimeng_cli import JimengCliComplianceConfirmationRequired, JimengCliGenerationFailed, JimengCliResult
 from backend.schemas import AgentSettings
 from backend.generation_scheduler import (
@@ -98,7 +98,7 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValidationError):
             main.AgentCreatePayload(idea="旧分段字段", duration=5, segmentDuration=5)
         with self.assertRaises(ValidationError):
-            main.AgentCreatePayload(idea="时长越界", duration=31)
+            main.AgentCreatePayload(idea="时长越界", duration=61)
         with self.assertRaises(ValidationError):
             main.AgentCreatePayload(idea="非法任务类型", taskType="not-a-task")
 
@@ -423,6 +423,8 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 200)
                 refunds = main.get_state_store().list_credit_transactions(run_id=run.id, transaction_type="refund")
                 self.assertEqual(len(refunds), 1)
+                # Nobody else runs into it until an administrator confirmed the model.
+                self.assertTrue(provider_health.unlock(f"model:{run.jimengModel}"))
 
     def test_admin_error_detail_preserves_original_result_and_logid(self):
         reason = "post-TNS check did not pass, logid=full-log"

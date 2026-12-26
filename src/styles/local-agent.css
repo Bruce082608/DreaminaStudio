@@ -1,0 +1,524 @@
+/* 「我的 agent」 in the AI 导演 panel. Messages, the composer and history rows reuse
+   studio-agent.css; this file only holds what that side of the panel adds. */
+
+/* ---------- AI 导演 / 我的 agent ---------- */
+
+.studio-agent-panel .agent-source-switch,
+.local-agent-tabs {
+  display: inline-flex;
+  justify-self: start;
+  max-width: 100%;
+  gap: 0.15rem;
+  padding: 0.15rem;
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface-soft);
+}
+
+.studio-agent-panel .agent-source-switch button,
+.local-agent-tabs button {
+  min-height: 1.75rem;
+  padding: 0 0.7rem;
+  border: 0;
+  border-radius: calc(var(--studio-radius-control) - 0.15rem);
+  background: transparent;
+  color: var(--studio-muted);
+  font: inherit;
+  font-size: var(--studio-text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.studio-agent-panel .agent-source-switch button[aria-pressed='true'],
+.local-agent-tabs button[aria-pressed='true'] {
+  background: var(--studio-surface);
+  color: var(--studio-ink);
+  box-shadow: var(--studio-shadow-soft);
+}
+
+/* ---------- layout ---------- */
+
+.local-agent {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.local-agent[hidden] {
+  display: none;
+}
+
+.local-agent-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.75rem;
+  padding: 0.3rem 0.7rem;
+  border-bottom: 1px solid var(--studio-line-soft);
+}
+
+.local-agent-bar > span:not(.local-agent-dot) {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.local-agent-bar > select {
+  flex: 1;
+}
+
+.local-agent-bar strong,
+.local-agent-bar small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-agent-bar strong {
+  color: var(--studio-ink);
+  font-size: var(--studio-text-sm);
+  font-weight: 600;
+}
+
+.local-agent-bar small {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+}
+
+.local-agent-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin: 0 0.3rem;
+  border-radius: 50%;
+  background: var(--studio-n400);
+}
+
+.local-agent-dot.is-online {
+  background: var(--studio-success);
+}
+
+.local-agent-home,
+.local-agent-guide {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  gap: 0.8rem;
+  min-height: 0;
+  padding: 1rem 0.95rem 1.4rem;
+  overflow-y: auto;
+}
+
+.local-agent-home > *,
+.local-agent-guide > * {
+  min-width: 0;
+}
+
+.local-agent-home h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.4rem 0 0;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
+}
+
+.local-agent-home .agent-history-list {
+  padding: 0;
+}
+
+.local-agent-guide h2 {
+  margin: 0;
+  color: var(--studio-ink);
+  font-size: var(--studio-text-xl);
+  font-weight: 600;
+}
+
+:is(.local-agent-guide, .local-agent-offline) p {
+  margin: 0;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-sm);
+  line-height: 1.7;
+}
+
+.local-agent-offline {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.local-agent-notes {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0.3rem 0 0;
+  padding: 0.8rem 0 0 1.1rem;
+  border-top: 1px solid var(--studio-line-soft);
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+  line-height: 1.6;
+}
+
+/* ---------- controls ---------- */
+
+/* Scoped to .local-agent so they outrank the workspace's own button reset. */
+.local-agent :is(.local-agent-primary, .local-agent-copy, .local-agent-back) {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-self: start;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0 0.7rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  color: var(--studio-muted);
+  font: inherit;
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.local-agent :is(.local-agent-copy, .local-agent-back):hover {
+  border-color: var(--studio-line-hover);
+  color: var(--studio-ink);
+}
+
+.local-agent .local-agent-primary {
+  border-color: var(--studio-ink);
+  background: var(--studio-ink);
+  color: var(--studio-on-ink);
+}
+
+.local-agent .local-agent-primary:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.local-agent .local-agent-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--studio-brand-ink);
+  font: inherit;
+  font-size: var(--studio-text-xs);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.local-agent select {
+  min-width: 0;
+  height: 2rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  color: var(--studio-text);
+  font: inherit;
+  font-size: var(--studio-text-xs);
+}
+
+.local-agent-new {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+}
+
+.local-agent-command {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-bg);
+}
+
+.local-agent-command code {
+  color: var(--studio-ink);
+  font-size: var(--studio-text-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.local-agent-command .local-agent-copy {
+  justify-self: end;
+}
+
+.local-agent-guide .local-agent-waiting {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--studio-brand-ink);
+}
+
+.local-agent-problem {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--studio-danger-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-danger-soft);
+  color: var(--studio-danger-ink);
+  font-size: var(--studio-text-xs);
+  line-height: 1.6;
+}
+
+.local-agent > .local-agent-problem {
+  margin: 0.7rem 0.95rem 0;
+}
+
+.local-agent .local-agent-problem .local-agent-link {
+  margin-left: 0.5rem;
+  color: inherit;
+}
+
+/* ---------- conversation ---------- */
+
+/* legacy-app.css styles .agent-message as a bold status line. */
+.local-agent .agent-message {
+  font-weight: 400;
+}
+
+.local-agent-notice,
+.local-agent-empty {
+  margin: 0;
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+  line-height: 1.6;
+}
+
+.local-agent-notice {
+  text-align: center;
+}
+
+.local-agent-tool-label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-xs);
+  line-height: 1.6;
+}
+
+.local-agent-tool-label svg {
+  flex: none;
+}
+
+.local-agent-tool-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+summary.local-agent-tool-label {
+  cursor: pointer;
+}
+
+summary.local-agent-tool-label:hover {
+  color: var(--studio-ink);
+}
+
+.local-agent-tool.is-failed .local-agent-tool-label {
+  color: var(--studio-danger);
+}
+
+:is(.local-agent-tool, .local-agent-permission) pre {
+  max-height: 16rem;
+  margin: 0.4rem 0 0;
+  padding: 0.6rem 0.7rem;
+  overflow: auto;
+  border-radius: var(--studio-radius-sm);
+  background: var(--studio-bg);
+  color: var(--studio-text);
+  font-size: var(--studio-text-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.local-agent-diff {
+  margin: 0.4rem 0 0;
+}
+
+.local-agent-diff figcaption {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+}
+
+.local-agent-diff .is-added {
+  color: var(--studio-success);
+}
+
+.local-agent-diff .is-removed {
+  color: var(--studio-danger);
+}
+
+.local-agent-plan {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  list-style: none;
+  font-size: var(--studio-text-xs);
+  line-height: 1.6;
+}
+
+.local-agent-plan li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.45rem;
+}
+
+.local-agent-plan li.is-completed {
+  color: var(--studio-faint);
+}
+
+.local-agent-permission {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.8rem;
+  border: 1px solid var(--studio-warm-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-warm-soft);
+  font-size: var(--studio-text-sm);
+}
+
+.local-agent-permission strong {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--studio-warm-ink);
+  font-weight: 600;
+}
+
+.local-agent-permission p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.local-agent-permission > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.local-agent-permission button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.7rem;
+  border: 1px solid var(--studio-line-hover);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  color: var(--studio-ink);
+  font: inherit;
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.local-agent-permission button.is-allow {
+  border-color: var(--studio-ink);
+  background: var(--studio-ink);
+  color: var(--studio-on-ink);
+}
+
+.local-agent-permission button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.local-agent-usage {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+}
+
+.local-agent-images {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+
+.local-agent-images span {
+  position: relative;
+}
+
+.local-agent-images img {
+  display: block;
+  width: 3rem;
+  height: 3rem;
+  border-radius: var(--studio-radius-sm);
+  object-fit: cover;
+}
+
+.local-agent-images button {
+  position: absolute;
+  top: -0.3rem;
+  right: -0.3rem;
+  display: grid;
+  place-items: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--studio-ink);
+  color: var(--studio-on-ink);
+  cursor: pointer;
+}
+
+.local-agent-commands {
+  display: grid;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.local-agent-commands button {
+  display: flex;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.35rem 0.4rem;
+  border: 0;
+  border-radius: var(--studio-radius-sm);
+  background: transparent;
+  color: var(--studio-text);
+  font: inherit;
+  font-size: var(--studio-text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.local-agent-commands button:hover {
+  background: var(--studio-surface-soft);
+}
+
+.local-agent-commands small {
+  overflow: hidden;
+  color: var(--studio-faint);
+  font-size: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  :is(.local-agent-tabs, .local-agent-permission, .agent-source-switch) button,
+  .local-agent :is(.local-agent-primary, .local-agent-copy, .local-agent-back) {
+    min-height: 2.5rem;
+  }
+
+  /* Phones zoom into fields set below 16px. */
+  .local-agent select {
+    height: 2.5rem;
+    font-size: 1rem;
+  }
+}

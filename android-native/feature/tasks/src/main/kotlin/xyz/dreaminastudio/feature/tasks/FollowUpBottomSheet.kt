@@ -92,7 +92,7 @@ fun FollowUpBottomSheet(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "使用 ${CreationEngine.modelDisplayName(contract, "text2video", contract.novel.finalizeModel)} 保持原分镜构图与动态细节重绘成高清正片。",
+                            text = "使用 ${CreationEngine.modelDisplayName(contract, "text2video", contract.novel.finalModelFor(run.jimengModel))} 保持原分镜构图与动态细节重绘成高清正片。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.muted,
                         )

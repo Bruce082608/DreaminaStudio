@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from backend import agent_service, app_config, billing_service, main, novel_provider, studio_actions, studio_agent, video_service
 from backend.dreamina_capabilities import TEXT2IMAGE_RESOLUTIONS, TEXT2VIDEO_MODELS, task_resolutions
 from backend.model_availability import (
-    DEFAULT_UNLISTED_MODELS, MODEL_IDS, load_model_availability, set_model_availability,
+    default_unlisted_models, load_model_availability, model_ids, set_model_availability,
 )
 from backend.test_studio_agent import IsolatedDataMixin
 from backend.test_studio_actions import AcceptingScheduler, shot
@@ -60,7 +60,7 @@ class ModelAvailabilityTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase)
     def test_defaults_persistence_and_independence_from_pricing(self):
         self.assertEqual(
             load_model_availability().enabled,
-            {model: model not in DEFAULT_UNLISTED_MODELS for model in MODEL_IDS},
+            {model: model not in default_unlisted_models() for model in model_ids()},
         )
         prices = billing_service.load_generation_pricing()
         prices.videoModels["seedance2.0fast"] = 99
@@ -119,8 +119,8 @@ class ModelAvailabilityTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase)
 
     def test_simultaneous_switches_do_not_lose_updates(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
-            list(executor.map(lambda model: set_model_availability(model, False), MODEL_IDS))
-        self.assertEqual(load_model_availability().enabled, dict.fromkeys(MODEL_IDS, False))
+            list(executor.map(lambda model: set_model_availability(model, False), model_ids()))
+        self.assertEqual(load_model_availability().enabled, dict.fromkeys(model_ids(), False))
 
     async def test_all_video_and_image_models_are_blocked_before_charge_or_enqueue(self):
         # The admin-only local model is refused earlier for regular users (403).

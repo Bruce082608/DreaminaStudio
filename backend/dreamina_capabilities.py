@@ -69,7 +69,14 @@ LOCAL_VIDEO_MODELS = ("local_wan2.2",)
 
 # jimeng-novel models: site model id -> CLI model key. Keys, parameters and
 # limits below were read from ``jimeng-novel model list`` / ``model describe``
-# of v1.0.6 on 2026-11-14 with a logged-in account.
+# of v1.0.6 on 2026-11-14 with a logged-in account. The third-party models
+# (HappyWan, Kling, PixVerse; CLI 1.0.14 and later) were added on 2026-12-26:
+# keys and resolutions come from the official CLI guide, the other limits are
+# the conservative side of the vendors' published specs. Run
+# ``python novel_catalog_check.py`` on the server to compare this table with
+# the live catalog and to print the official quotes. Administrators can also
+# add models from the live catalog at runtime (``novel_model_catalog.py``):
+# ``register_novel_model`` then extends the tables of this module in place.
 NOVEL_VIDEO_MODEL_KEYS = {
     "novel_seedance2.5": "Seedance_2.5",
     "novel_seedance2.5_flash": "Seedance_2.5_flash",
@@ -79,21 +86,43 @@ NOVEL_VIDEO_MODEL_KEYS = {
     "novel_seedance2.0mini": "Seedance_2.0_mini",
     "novel_wan3.0": "wan3.0",
     "novel_happyhorse1.1": "happyhorse-1.1",
+    "novel_happywan": "happywan",
+    "novel_happywan_prime": "happywan_prime",
+    "novel_kling4.5": "kling_4.5_preview",
+    "novel_kling4.5_draft": "kling_4.5_preview_draft",
+    "novel_kling4.0": "kling_4.0",
+    "novel_pixverse_v7": "pixverse_v7",
 }
 NOVEL_IMAGE_MODEL_KEYS = {
     # Seedream 5.5 only exists on jimeng-novel: the dreamina CLI is frozen.
     "5.5": "seedream_5.5",
 }
-NOVEL_VIDEO_MODELS = tuple(NOVEL_VIDEO_MODEL_KEYS)
-NOVEL_IMAGE_MODELS = tuple(NOVEL_IMAGE_MODEL_KEYS)
+# Live views: they include models registered after the import.
+NOVEL_VIDEO_MODELS = NOVEL_VIDEO_MODEL_KEYS.keys()
+NOVEL_IMAGE_MODELS = NOVEL_IMAGE_MODEL_KEYS.keys()
+# Display names of models added at runtime; the built-in names live in the
+# front ends. Published with the creation contract.
+MODEL_LABELS: dict[str, str] = {}
 # The 480p sample ("样片") model; a finished sample can be turned into the
 # 1080p final video within seven days (``node finalize``).
 NOVEL_DRAFT_MODEL = "novel_seedance2.5_draft"
 # Pseudo models of the two follow-up services. They are never offered in the
 # creation form: a finalize / upscale run is created from an existing result.
 NOVEL_FINALIZE_MODEL = "novel_seedance2.5_final"
+NOVEL_KLING_DRAFT_MODEL = "novel_kling4.5_draft"
+NOVEL_KLING_FINALIZE_MODEL = "novel_kling4.5_final"
+# Sample model -> pseudo model its 1080p final video is listed and priced as.
+NOVEL_DRAFT_FINAL_MODELS = {
+    NOVEL_DRAFT_MODEL: NOVEL_FINALIZE_MODEL,
+    NOVEL_KLING_DRAFT_MODEL: NOVEL_KLING_FINALIZE_MODEL,
+}
 NOVEL_UPSCALE_MODEL = "novel_video_upscale"
-NOVEL_SERVICE_MODELS = (NOVEL_FINALIZE_MODEL, NOVEL_UPSCALE_MODEL)
+
+
+def novel_service_models() -> tuple[str, ...]:
+    """Pseudo models of the follow-up services (final videos and upscale)."""
+    return (*NOVEL_DRAFT_FINAL_MODELS.values(), NOVEL_UPSCALE_MODEL)
+
 
 MODEL_PROVIDERS = {
     **{model: MINIMAX_PROVIDER for model in MINIMAX_VIDEO_MODELS},
@@ -101,7 +130,7 @@ MODEL_PROVIDERS = {
     **{model: COMFYUI_PROVIDER for model in LOCAL_VIDEO_MODELS},
     **{model: NOVEL_PROVIDER for model in NOVEL_VIDEO_MODELS},
     **{model: NOVEL_PROVIDER for model in NOVEL_IMAGE_MODELS},
-    **{model: NOVEL_PROVIDER for model in NOVEL_SERVICE_MODELS},
+    **{model: NOVEL_PROVIDER for model in novel_service_models()},
 }
 EXTERNAL_PROVIDERS = (MINIMAX_PROVIDER, ARK_PROVIDER, COMFYUI_PROVIDER, NOVEL_PROVIDER)
 # Providers quoted per video from the upstream price. jimeng-novel is not one
@@ -118,11 +147,15 @@ PROVIDER_TASK_TYPES = {
         "video_finalize", "video_upscale",
     ),
 }
-# Models that support fewer task types than their provider. These two accept
-# reference material only (``model describe``: no first / last frame usage).
+# Models that support fewer task types than their provider. The first two accept
+# reference material only (``model describe``: no first / last frame usage);
+# Kling 4.5 is the opposite (text or first / last frame, no references).
 MODEL_TASK_TYPES = {
     "novel_seedance2.0mini": ("text2video", "multimodal2video"),
     "novel_happyhorse1.1": ("text2video", "multimodal2video"),
+    "novel_kling4.5": ("text2video", "image2video", "frames2video"),
+    "novel_kling4.5_draft": ("text2video", "image2video", "frames2video"),
+    "novel_pixverse_v7": ("text2video", "image2video", "multimodal2video"),
 }
 
 
@@ -283,6 +316,13 @@ TEXT2VIDEO_MODELS["novel_seedance2.0fast_vip"] = {"resolutions": ("480p", "720p"
 TEXT2VIDEO_MODELS["novel_seedance2.0mini"] = {"resolutions": ("480p", "720p"), "duration": (4, 15)}
 TEXT2VIDEO_MODELS["novel_wan3.0"] = {"resolutions": ("480p", "720p", "1080p"), "duration": (4, 30)}
 TEXT2VIDEO_MODELS["novel_happyhorse1.1"] = {"resolutions": ("720p", "1080p"), "duration": (3, 15)}
+TEXT2VIDEO_MODELS["novel_happywan"] = {"resolutions": ("480p", "720p", "1080p"), "duration": (4, 45)}
+TEXT2VIDEO_MODELS["novel_happywan_prime"] = {"resolutions": ("480p", "720p", "1080p"), "duration": (4, 45)}
+TEXT2VIDEO_MODELS["novel_kling4.5"] = {"resolutions": ("1080p",), "duration": (3, 45)}
+TEXT2VIDEO_MODELS["novel_kling4.5_draft"] = {"resolutions": ("480p",), "duration": (3, 45)}
+TEXT2VIDEO_MODELS["novel_kling4.0"] = {"resolutions": ("720p", "1080p"), "duration": (3, 30)}
+# PixVerse V7 makes up to 60 seconds, but everything above 30 is a beta.
+TEXT2VIDEO_MODELS["novel_pixverse_v7"] = {"resolutions": ("480p", "720p", "1080p", "2k"), "duration": (4, 30)}
 # Home-PC Wan2.2 workflow: 81 frames at 16 fps, 480p only.
 TEXT2VIDEO_MODELS["local_wan2.2"] = {
     "resolutions": ("480p",),
@@ -311,10 +351,12 @@ MULTIMODAL2VIDEO_MODELS = _models_for_task("multimodal2video")
 MODEL_VIDEO_RATIOS = {
     "local_wan2.2": ("9:16", "16:9", "1:1"),
     "novel_wan3.0": ("1:1", "3:4", "16:9", "4:3", "9:16"),
+    "novel_kling4.0": ("1:1", "16:9", "9:16", "21:9"),
+    "novel_pixverse_v7": ("1:1", "3:4", "16:9", "4:3", "9:16"),
 }
 # Models whose ratio is mandatory for text / reference video (the others let
 # the server pick one when the form leaves it empty).
-RATIO_REQUIRED_MODELS = frozenset({"novel_happyhorse1.1"})
+RATIO_REQUIRED_MODELS = {"novel_happyhorse1.1"}
 
 # Reference input limits for multimodal2video (official help, v1.4.17).
 MULTIMODAL_REFERENCE_LIMITS = {
@@ -355,6 +397,20 @@ MULTIMODAL_REFERENCE_LIMITS["novel_happyhorse1.1"] = {
     "requires_visual": True, "media_duration": (2, 15),
 }
 
+for _model in ("novel_happywan", "novel_happywan_prime"):
+    MULTIMODAL_REFERENCE_LIMITS[_model] = {
+        "image": 50, "video": 10, "audio": 10, "total": 70,
+        "requires_visual": True, "media_duration": (2, 30),
+    }
+MULTIMODAL_REFERENCE_LIMITS["novel_kling4.0"] = {
+    "image": 10, "video": 5, "audio": 0, "total": 15,
+    "requires_visual": True, "media_duration": (3, 30),
+}
+MULTIMODAL_REFERENCE_LIMITS["novel_pixverse_v7"] = {
+    "image": 30, "video": 5, "audio": 5, "total": 40,
+    "requires_visual": True, "media_duration": (2, 30),
+}
+
 MULTIFRAME_RESOLUTIONS = ("720p", "1080p")
 MULTIFRAME_IMAGE_RANGE = (2, 20)
 MULTIFRAME_SEGMENT_DURATION_RANGE = (1.0, 8.0)
@@ -377,6 +433,8 @@ DEFAULT_MODELS = {
 RATIO_INFERRED_TASKS = {"image2video", "frames2video", "multiframe2video"}
 
 IMAGE2IMAGE_INPUT_RANGE = (1, 10)
+# Image models accepting fewer reference images than IMAGE2IMAGE_INPUT_RANGE.
+IMAGE_MODEL_REFERENCE_LIMITS: dict[str, int] = {}
 GENERATE_NUM_RANGE = (1, 10)
 # jimeng-novel image nodes: ``count`` 1-4, ratio only (no custom width/height).
 NOVEL_GENERATE_NUM_RANGE = (1, 4)
@@ -493,7 +551,8 @@ def multimodal_reference_limits(model: str) -> dict:
 def image_input_range(task_type: str, model: str = "") -> tuple[int, int]:
     """Allowed number of input images per task type (inclusive range)."""
     if task_type == "image2image":
-        return IMAGE2IMAGE_INPUT_RANGE
+        low, high = IMAGE2IMAGE_INPUT_RANGE
+        return (low, IMAGE_MODEL_REFERENCE_LIMITS.get(model, high))
     if task_type in {"image_upscale", "image2video"}:
         return (1, 1)
     if task_type == "frames2video":
@@ -504,6 +563,87 @@ def image_input_range(task_type: str, model: str = "") -> tuple[int, int]:
         limits = multimodal_reference_limits(model or DEFAULT_MODELS[task_type])
         return (0, limits["image"])
     return (0, 0)
+
+
+@dataclass(frozen=True)
+class NovelModelSpec:
+    """One jimeng-novel model as an administrator registered it."""
+
+    model: str               # site model id
+    key: str                 # CLI model key
+    kind: str                # "video" / "image"
+    label: str
+    resolutions: tuple[str, ...]
+    ratios: tuple[str, ...]
+    ratio_required: bool = False
+    duration: tuple[int, int] = (5, 5)
+    first_frame: bool = False
+    last_frame: bool = False
+    # Reference limits; ``references["image"]`` alone matters for images.
+    references: dict = field(default_factory=dict)
+    # Sample model: fixed output, turned into a separately priced final video.
+    draft: bool = False
+
+
+def register_novel_model(spec: NovelModelSpec) -> None:
+    """Add (or update) one jimeng-novel model in every capability table.
+
+    The tables are changed in place because other modules hold references to
+    them. The site runs in a single process; ``novel_model_catalog`` applies
+    the stored registrations again at start-up.
+    """
+    model = spec.model
+    MODEL_PROVIDERS[model] = NOVEL_PROVIDER
+    MODEL_LABELS[model] = spec.label
+    if spec.ratio_required:
+        RATIO_REQUIRED_MODELS.add(model)
+    else:
+        RATIO_REQUIRED_MODELS.discard(model)
+    references = {name: int(spec.references.get(name) or 0) for name in ("image", "video", "audio", "total")}
+    if spec.kind == "image":
+        MODEL_IMAGE_RATIOS[model] = spec.ratios
+        IMAGE_MODEL_REFERENCE_LIMITS[model] = references["image"]
+        TEXT2IMAGE_RESOLUTIONS[model] = spec.resolutions
+        if references["image"]:
+            IMAGE2IMAGE_RESOLUTIONS[model] = spec.resolutions
+        else:
+            IMAGE2IMAGE_RESOLUTIONS.pop(model, None)
+        NOVEL_IMAGE_MODEL_KEYS[model] = spec.key
+        return
+    accepts_references = any(references[name] for name in ("image", "video", "audio"))
+    task_types = ("text2video",) + tuple(
+        task_type for task_type, supported in (
+            ("image2video", spec.first_frame),
+            ("frames2video", spec.first_frame and spec.last_frame),
+            ("multimodal2video", accepts_references),
+        ) if supported
+    )
+    MODEL_TASK_TYPES[model] = task_types
+    MODEL_VIDEO_RATIOS[model] = spec.ratios
+    if accepts_references:
+        MULTIMODAL_REFERENCE_LIMITS[model] = {
+            **references,
+            "requires_visual": bool(spec.references.get("requires_visual", True)),
+            "media_duration": tuple(spec.references.get("media_duration") or (2, 30)),
+        }
+    entry = {"resolutions": spec.resolutions, "duration": spec.duration}
+    TEXT2VIDEO_MODELS[model] = entry
+    for task_type, table in (
+        ("image2video", IMAGE2VIDEO_MODELS),
+        ("frames2video", FRAMES2VIDEO_MODELS),
+        ("multimodal2video", MULTIMODAL2VIDEO_MODELS),
+    ):
+        if task_type in task_types:
+            table[model] = entry
+        else:
+            table.pop(model, None)
+    if spec.draft:
+        if model not in NOVEL_DRAFT_FINAL_MODELS:
+            final_model = f"{model}_final"
+            MODEL_PROVIDERS[final_model] = NOVEL_PROVIDER
+            MODEL_LABELS[final_model] = f"{spec.label.replace('样片', '').strip()} 正片"
+            NOVEL_DRAFT_FINAL_MODELS[model] = final_model
+    NOVEL_VIDEO_MODEL_KEYS[model] = spec.key
 
 
 def _validate_custom_size(request: GenerationRequest) -> None:

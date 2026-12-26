@@ -50,7 +50,7 @@ class WorkspaceDefaultsTest(IsolatedDataMixin, unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             public = response.json()
             self.assertEqual(public["defaultVideoModel"], model)
-            self.assertEqual(set(public), {"defaultVideoModel", "enabled", "updatedAt"})
+            self.assertEqual(set(public), {"defaultVideoModel", "enabled", "updatedAt", "locked", "catalogUpdatedAt"})
             self.assertNotIn("private.example", response.text)
 
     def test_omitted_video_model_and_ai_options_follow_admin_preference(self):

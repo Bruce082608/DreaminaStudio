@@ -1,4 +1,28 @@
 import contract from './creationContract.generated.js';
+
+// 后台可以在运行中添加官方新模型。下面的常量都直接引用契约里的对象，所以刷新契约
+// 时就地替换内容，不需要重新发布前端。
+const refreshableFields = [
+  'imageModelOptions', 'image2imageModels', 'imageModelReferenceLimits', 'videoModelSpecs', 'videoTaskModels',
+  'multimodalReferenceLimits', 'modelProviders', 'videoModelRatios', 'imageModelRatios', 'ratioRequiredModels', 'modelLabels',
+];
+
+function replaceContents(target, source) {
+  if (Array.isArray(target)) {
+    target.splice(0, target.length, ...source);
+    return;
+  }
+  Object.keys(target).forEach((key) => { if (!(key in source)) delete target[key]; });
+  Object.assign(target, source);
+}
+
+export function applyCreationContract(next) {
+  refreshableFields.forEach((field) => {
+    if (next?.[field] && contract[field]) replaceContents(contract[field], next[field]);
+  });
+  if (next?.novel?.draftFinalModels) replaceContents(contract.novel.draftFinalModels, next.novel.draftFinalModels);
+}
+
 export const singleClipDurationOptions = Array.from({ length: 11 }, (_, index) => index + 5);
 
 export const ratioOptions = ['16:9', '9:16', '1:1'];
@@ -71,10 +95,20 @@ export const videoModelDisplayNames = {
   'novel_seedance2.0mini': 'Seedance 2.0 Mini · 新版',
   'novel_wan3.0': 'Wan 3.0',
   'novel_happyhorse1.1': 'HappyHorse 1.1',
-  // 两项后续服务的伪模型（只出现在历史记录与后台定价里）。
+  novel_happywan: 'HappyWan',
+  novel_happywan_prime: 'HappyWan Prime',
+  'novel_kling4.5': '可灵 4.5 Preview',
+  'novel_kling4.5_draft': '可灵 4.5 样片',
+  'novel_kling4.0': '可灵 4.0',
+  novel_pixverse_v7: 'PixVerse V7',
+  // 后续服务的伪模型（只出现在历史记录与后台定价里）。
   'novel_seedance2.5_final': 'Seedance 2.5 正片',
+  'novel_kling4.5_final': '可灵 4.5 正片',
   novel_video_upscale: '视频超分',
 };
+
+// 后台添加（或更新）的模型由服务器给出名称。
+export const modelLabels = contract.modelLabels;
 
 // 生成通道：未列出的模型走即梦账号池（dreamina CLI）；novel 是即梦短剧 CLI 通道
 //（同一批即梦账号，新模型只在这里）；MiniMax 与方舟按条计价；本地 Wan2.2 仅管理员。
@@ -83,8 +117,8 @@ export const videoModelRatios = contract.videoModelRatios || {};
 export const imageModelRatios = contract.imageModelRatios || {};
 export const ratioRequiredModels = contract.ratioRequiredModels || [];
 export const novelContract = contract.novel;
-export const novelDraftModel = novelContract.draftModel;
-export const novelFinalizeModel = novelContract.finalizeModel;
+// 样片模型 → 转正片后上架与计价用的伪模型。
+export const novelDraftFinalModels = novelContract.draftFinalModels;
 export const novelUpscaleModel = novelContract.upscaleModel;
 export const videoUpscaleResolutions = novelContract.upscaleResolutions;
 export const videoUpscaleModes = novelContract.upscaleModes;
@@ -119,7 +153,7 @@ const modelMenuLabels = {
 };
 
 export function modelMenuLabel(taskType, model) {
-  return modelMenuLabels[model] || modelDisplayName(taskType, model);
+  return modelLabels[model] || modelMenuLabels[model] || modelDisplayName(taskType, model);
 }
 
 export function modelProvider(model) {
@@ -149,7 +183,7 @@ export function modelDisplayName(taskType, model) {
     const option = imageModelOptions.find((item) => item.value === model);
     return option ? option.label : `Seedream ${model}`;
   }
-  return videoModelDisplayNames[model] || model;
+  return modelLabels[model] || videoModelDisplayNames[model] || model;
 }
 
 // 站内实际积分定价由后端 /pricing 与 /billing/me 动态下发，前端不再硬编码兜底价格。
@@ -172,13 +206,28 @@ export function getTaskTypeOption(taskType) {
 
 export function getTaskModels(taskType) {
   if (taskType === 'text2image') return imageModelOptions.map((option) => option.value);
-  if (taskType === 'image2image') return imageModelOptions.map((option) => option.value);
+  if (taskType === 'image2image') return contract.image2imageModels;
   return videoTaskModels[taskType] || [];
 }
 
+function availabilityKey(taskType, model) {
+  return ['multiframe2video', 'image_upscale'].includes(taskType) ? taskType : model;
+}
+
 export function isModelAvailable(taskType, model, availability) {
-  const key = ['multiframe2video', 'image_upscale'].includes(taskType) ? taskType : model;
-  return availability?.enabled?.[key] !== false;
+  return availability?.enabled?.[availabilityKey(taskType, model)] !== false;
+}
+
+// 通道暂时用不了（欠费、登录失效等）时的说明。普通用户只会收到统一的维护提示，
+// 真实原因由服务器决定只发给管理员。
+export function modelLockMessage(taskType, model, availability) {
+  return availability?.locked?.[availabilityKey(taskType, model)] || '';
+}
+
+export function taskLockMessage(taskType, availability) {
+  if (isTaskAvailable(taskType, availability)) return '';
+  const models = getTaskModels(taskType);
+  return (models.length > 0 ? models : ['']).map((model) => modelLockMessage(taskType, model, availability)).find(Boolean) || '';
 }
 
 export function getAvailableTaskModels(taskType, availability) {
@@ -245,7 +294,10 @@ export function getReferenceLimits(taskType, model) {
     const limits = multimodalReferenceLimits[model] || multimodalReferenceLimits.default;
     return { ...limits, image: [0, limits.image] };
   }
-  if (taskType === 'image2image') return { image: image2imageInputRange, video: 0, audio: 0 };
+  if (taskType === 'image2image') {
+    const [low, high] = image2imageInputRange;
+    return { image: [low, contract.imageModelReferenceLimits[model] ?? high], video: 0, audio: 0 };
+  }
   if (['image_upscale', 'image2video'].includes(taskType)) return { image: [1, 1], video: 0, audio: 0 };
   if (taskType === 'frames2video') return { image: [2, 2], video: 0, audio: 0 };
   if (taskType === 'multiframe2video') return { image: multiframeImageRange, video: 0, audio: 0 };
@@ -500,9 +552,9 @@ export function canFinalizeRun(run, availability = null, nowSeconds = Date.now()
   return Boolean(
     run
     && run.status === 'completed'
-    && run.jimengModel === novelDraftModel
+    && novelDraftFinalModels[run.jimengModel]
     && nowSeconds - Number(run.createdAt || 0) <= draftValidSeconds
-    && availability?.enabled?.[novelFinalizeModel] === true,
+    && availability?.enabled?.[novelDraftFinalModels[run.jimengModel]] === true,
   );
 }
 
@@ -528,7 +580,7 @@ export function canUpscaleRun(run, availability = null) {
 export function calculateFollowUpCreditCost(run, kind, { resolution = '', mode = 'fast' } = {}, pricing = null) {
   const seconds = Math.max(Number(run?.duration) || 0, 1);
   if (kind === 'finalize') {
-    return calculateNovelVideoCreditCost(novelFinalizeModel, novelContract.finalizeResolution, seconds, pricing);
+    return calculateNovelVideoCreditCost(novelDraftFinalModels[run?.jimengModel], novelContract.finalizeResolution, seconds, pricing);
   }
   return calculateVideoUpscaleCreditCost(mode, resolution, seconds, pricing);
 }

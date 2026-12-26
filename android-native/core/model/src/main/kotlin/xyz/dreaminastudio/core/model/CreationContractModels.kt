@@ -43,12 +43,17 @@ data class NovelContract(
     val generateNumRange: List<Int> = listOf(1, 4),
     val draftModel: String = "",
     val finalizeModel: String = "",
+    val draftFinalModels: Map<String, String> = emptyMap(),
     val upscaleModel: String = "",
     val finalizeResolution: String = "1080p",
     val upscaleResolutions: List<String> = emptyList(),
     val upscaleModes: List<String> = emptyList(),
     val upscaleModeTargets: Map<String, List<String>> = emptyMap(),
-)
+) {
+    /** Pseudo model a sample's final video is listed and priced as; empty when [model] is no sample. */
+    fun finalModelFor(model: String): String =
+        draftFinalModels[model] ?: if (model.isNotEmpty() && model == draftModel) finalizeModel else ""
+}
 
 @Serializable
 data class ArkPricingContract(
@@ -71,6 +76,11 @@ data class CreationContract(
     val imageRatioOptions: List<String> = emptyList(),
     val videoRatioOptions: List<String> = emptyList(),
     val imageModelOptions: List<ImageModelOption> = emptyList(),
+    /** Empty for contracts of older servers: every image model takes references. */
+    val image2imageModels: List<String> = emptyList(),
+    val imageModelReferenceLimits: Map<String, Int> = emptyMap(),
+    /** Names of models an administrator added at runtime. */
+    val modelLabels: Map<String, String> = emptyMap(),
     val imageUpscaleResolutions: List<String> = emptyList(),
     val customSizeLimits: Map<String, CustomSizeLimit> = emptyMap(),
     val videoModelSpecs: Map<String, VideoModelSpec> = emptyMap(),
@@ -103,6 +113,8 @@ data class ModelAvailabilityResponse(
     val enabled: Map<String, Boolean> = emptyMap(),
     val updatedAt: Double? = null,
     val defaultVideoModel: String = "",
+    /** Models under maintenance and what to tell the user. They also read as not enabled. */
+    val locked: Map<String, String> = emptyMap(),
 )
 
 @Serializable

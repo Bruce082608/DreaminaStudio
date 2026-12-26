@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test": "node --import tsx --test src/utils/*.test.js src/utils/*.test.ts src/config/*.test.js",
+    "test": "node --import tsx --test src/utils/*.test.js src/utils/*.test.ts src/config/*.test.js tools/agent_bridge/*.test.js",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test:browser": "playwright test",

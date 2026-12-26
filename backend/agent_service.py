@@ -22,6 +22,7 @@ try:
         GENERATION_ESTIMATED_TASK_SECONDS,
         LATE_RECONCILIATION_BATCH_SIZE,
         LATE_RECONCILIATION_INTERVAL_SECONDS,
+        PROVIDER_RECOVERY_INTERVAL_SECONDS,
         LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
         JIMENG_MODEL_ALIASES,
         SUPPORTED_JIMENG_MODELS,
@@ -61,7 +62,8 @@ try:
     )
     from .generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
     from .provider_errors import ExternalProviderError
-    from . import ark_provider, comfy_provider, minimax_provider, novel_provider
+    from . import ark_provider, comfy_provider, minimax_provider, novel_provider, provider_health
+    from .generation_errors import hide_run_faults
     from .jimeng_cli import (
         JimengAccountLeaseBusy,
         JimengAccountUnavailable,
@@ -112,6 +114,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         GENERATION_ESTIMATED_TASK_SECONDS,
         LATE_RECONCILIATION_BATCH_SIZE,
         LATE_RECONCILIATION_INTERVAL_SECONDS,
+        PROVIDER_RECOVERY_INTERVAL_SECONDS,
         LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
         JIMENG_MODEL_ALIASES,
         SUPPORTED_JIMENG_MODELS,
@@ -153,6 +156,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from provider_errors import ExternalProviderError
     import ark_provider
     import comfy_provider
+    import provider_health
+    from generation_errors import hide_run_faults
     import minimax_provider
     import novel_provider
     from jimeng_cli import (
@@ -243,7 +248,7 @@ def publish_run_event(run_payload: Dict[str, Any]) -> None:
             return
         event_bus.publish(
             user_topic(user_id),
-            {"type": "agent_run", "run": sign_run_payload_urls(run_payload)},
+            {"type": "agent_run", "run": hide_run_faults(sign_run_payload_urls(run_payload))},
         )
     except Exception:
         logger.warning("Failed to publish agent run event", exc_info=True)
@@ -1771,7 +1776,9 @@ async def check_jimeng_account_logins() -> int:
     records = await run_blocking('jimeng_accounts_list', get_state_store().list_jimeng_accounts)
     expired = 0
     for record in records:
-        if not record.get("enabled") or record.get("officialLoginState") != "logged_in":
+        if not record.get("enabled") or "logged_in" not in {
+            record.get("officialLoginState"), record.get("novelLoginState"),
+        }:
             continue
         refreshed = await jimeng_account_pool.refresh_account(
             record["id"], record_event=False, fetch_credit=True,
@@ -1781,6 +1788,27 @@ async def check_jimeng_account_logins() -> int:
             logger.error("Periodic check found the official login of account %s expired.", record["id"])
             await run_blocking('jimeng_login_expired_alert', notify_jimeng_login_expired, record["id"])
     return expired
+
+
+async def recheck_locked_accounts() -> None:
+    """Read the balance of locked accounts; a recharge reopens their models."""
+    for account_id in await run_blocking('provider_locks', provider_health.accounts_to_recheck):
+        try:
+            await jimeng_account_pool.refresh_account(account_id, record_event=False, fetch_credit=True)
+        except RecordNotFoundError:
+            await run_blocking('provider_lock_release', provider_health.unlock, f"{NOVEL_PROVIDER}:{account_id}")
+            await run_blocking('provider_lock_release', provider_health.unlock, f"{JIMENG_PROVIDER}:{account_id}")
+
+
+async def provider_recovery_worker() -> None:
+    while True:
+        await asyncio.sleep(PROVIDER_RECOVERY_INTERVAL_SECONDS)
+        try:
+            await recheck_locked_accounts()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Checking locked generation accounts failed")
 
 
 async def jimeng_account_health_worker() -> None:
@@ -1881,6 +1909,9 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
         shot.externalStatus = "querying"
         shot.externalSubmissionUncertain = False
         await persist_runtime_state_async(run)
+        await run_blocking(
+            'provider_lock_release', provider_health.submission_accepted, provider, account.id, run.jimengModel or "",
+        )
 
     if provider == MINIMAX_PROVIDER:
         image_labels = []
@@ -2301,6 +2332,10 @@ async def handle_generation_failure(
         run.stage = "jimeng_retrying" if (task.provider or JIMENG_PROVIDER) == JIMENG_PROVIDER else "provider_retrying"
     else:
         shot.status = "failed"
+        await run_blocking(
+            'provider_lock', provider_health.record_failure,
+            provider, account.id, run.jimengModel or "", shot.error, str(getattr(exc, "code", "") or ""),
+        )
     run.updatedAt = time.time()
     await sync_run_from_shots_async(run)
     await run_blocking('generation_refund', maybe_refund_failed_run, run)

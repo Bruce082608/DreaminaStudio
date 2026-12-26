@@ -25,7 +25,7 @@ try:
         run_cli_json,
     )
     from .state_store import IdempotencyConflictError, RecordNotFoundError, StateStore
-    from . import novel_provider
+    from . import novel_provider, provider_health
 except ImportError:
     from generation_scheduler import GenerationAccount
     from jimeng_cli import (
@@ -39,6 +39,7 @@ except ImportError:
     )
     from state_store import IdempotencyConflictError, RecordNotFoundError, StateStore
     import novel_provider
+    import provider_health
 
 
 logger = logging.getLogger(__name__)
@@ -1378,6 +1379,11 @@ class JimengAccountPoolService:
                 **novel_updates,
             }
             refreshed = self.store.update_jimeng_account(account_id, updates)
+            if fetch_credit:
+                if novel_ready:
+                    provider_health.observe_balance("novel", account_id, novel_updates.get("novelCredit"))
+                if official_ready:
+                    provider_health.observe_balance("jimeng", account_id, official_credit)
             if record_event and actor:
                 self._append_event(account_id, "health_checked", "已完成登录态健康检查", actor=actor)
             return refreshed

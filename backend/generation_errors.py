@@ -6,6 +6,10 @@ from typing import Any
 
 CATALOG = json.loads(Path(__file__).with_name('generation_error_catalog.json').read_text(encoding='utf-8'))
 RULES = [(rule['id'], re.compile(rule['pattern'], re.IGNORECASE), rule['message']) for rule in CATALOG]
+# Faults of the site's own provider accounts (balance, login, membership). Users
+# only read that the service is under maintenance; administrators see the cause.
+ACCOUNT_FAULT_KINDS = frozenset(rule['id'] for rule in CATALOG if rule.get('account'))
+MAINTENANCE_MESSAGE = '服务器功能维护中，请稍等'
 REASON_KEYS = ('fail_reason', 'failure_reason', 'error_message', 'reason', 'detail', 'message', 'error')
 GENERIC = re.compile(r'^(?:ok|success|error|failed?|generation failed|生成失败|未知错误|即梦官方未提供失败原因)[。.!]?$', re.I)
 
@@ -63,6 +67,27 @@ def extract_reason(value: Any, depth: int = 0) -> str:
 def failure_kind(error: Any) -> str:
     reason = extract_reason(error)
     return next((kind for kind, pattern, _ in RULES if pattern.search(reason)), 'unknown')
+
+
+def hide_account_fault(error: str | None) -> str | None:
+    """``error`` as a regular user may receive it, raw API payloads included."""
+    if not error or failure_kind(error) not in ACCOUNT_FAULT_KINDS:
+        return error
+    refund = re.search(r'已(?:自动)?退回\s*[\d,]+\s*积分。?', error)
+    return f"{MAINTENANCE_MESSAGE}。{refund[0] if refund else ''}"
+
+
+def hide_run_faults(payload: dict) -> dict:
+    """Copy of a run payload whose errors do not reveal account problems."""
+    result = dict(payload)
+    if result.get('error'):
+        result['error'] = hide_account_fault(result['error'])
+    if isinstance(result.get('scenes'), list):
+        result['scenes'] = [
+            {**scene, 'error': hide_account_fault(scene['error'])} if isinstance(scene, dict) and scene.get('error') else scene
+            for scene in result['scenes']
+        ]
+    return result
 
 
 def failure_allows_auto_retry(error: str | None) -> bool:

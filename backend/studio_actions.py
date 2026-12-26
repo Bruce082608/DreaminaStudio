@@ -58,7 +58,7 @@ try:
     from .schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from .state_store import PLAN_RUN_KEY
     from .settings_service import assert_task_submission_allowed, default_generation_model
-    from .generation_errors import failure_allows_auto_retry, failure_kind, public_generation_error
+    from .generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error
     from .performance import finish_before_cancel
     from .upload_service import disk_operation, register_generated_image
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
@@ -85,7 +85,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from state_store import PLAN_RUN_KEY
     from settings_service import assert_task_submission_allowed, default_generation_model
-    from generation_errors import failure_allows_auto_retry, failure_kind, public_generation_error
+    from generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error
     from performance import finish_before_cancel
     from upload_service import disk_operation, register_generated_image
 
@@ -264,13 +264,13 @@ class PlanShotInput(BaseModel):
     cut: str = Field(default="", max_length=200, description="供人审核的衔接说明：怎么切到下一镜或如何收尾。这不是生成提示词")
     model: str = Field(default="", max_length=80, description="模型；留空用默认模型")
     resolution: str = Field(default="", max_length=16)
-    duration: Optional[int] = Field(default=None, ge=1, le=30, description="视频时长（秒）")
+    duration: Optional[int] = Field(default=None, ge=1, le=60, description="视频时长（秒）")
     ratio: str = Field(default="", max_length=8, description="画幅，例如 16:9")
     generate_num: int = Field(default=1, ge=1, le=10, description="图片张数")
-    image_ids: List[str] = Field(default_factory=list, max_length=30, description="参考图片 id；首尾帧按首帧、尾帧顺序填写两项")
+    image_ids: List[str] = Field(default_factory=list, max_length=50, description="参考图片 id；首尾帧按首帧、尾帧顺序填写两项")
     image_roles: List[str] = Field(
         default_factory=list,
-        max_length=30,
+        max_length=50,
         description="全能参考里每张图片的名称（与 image_ids 一一对应，提示词里用 @名称 引用）",
     )
     video_ids: List[str] = Field(default_factory=list, max_length=10)
@@ -463,7 +463,7 @@ def price_shot(
     video_service.assert_owned_references(payload.audioIds, "audio", user.id)
     request = video_service.build_generation_request(payload)
     video_service.assert_model_allowed_for_user(request.model, user)
-    video_service.assert_model_available(request.task_type, request.model)
+    video_service.assert_model_available(request.task_type, request.model, user)
     if request.task_type == "multimodal2video" and payload.imageIds:
         try:
             agent_service.resolve_multimodal_image_roles(payload.imageIds, payload.imageRoles)
@@ -473,7 +473,7 @@ def price_shot(
         normalized = [role.strip().casefold() for role in payload.imageRoles if role.strip()]
         if len(set(normalized)) != len(normalized):
             raise HTTPException(status_code=400, detail="参考图名称不可重复")
-    video_service.assert_provider_account_ready(request.task_type, request.model)
+    video_service.assert_provider_account_ready(request.task_type, request.model, user)
     return calculate_generation_credit_cost(request)
 
 
@@ -798,7 +798,7 @@ class ShotEdit(BaseModel):
     prompt: Optional[str] = Field(default=None, min_length=1, max_length=5000)
     composition: Optional[str] = Field(default=None, max_length=300)
     cut: Optional[str] = Field(default=None, max_length=200)
-    duration: Optional[int] = Field(default=None, ge=1, le=30)
+    duration: Optional[int] = Field(default=None, ge=1, le=60)
 
 
 def _editable_plan(action_id: str, user: UserRecord) -> Dict[str, Any]:
@@ -1136,7 +1136,7 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
             outcome, error = "cancelled", "任务记录已被删除"
         elif run.status in FINAL_RUN_STATUSES:
             outcome = RUN_OUTCOMES[run.status]
-            error = (run.error or "生成失败") if outcome == "failed" else None
+            error = (hide_account_fault(run.error) or "生成失败") if outcome == "failed" else None
             if (
                 outcome == "failed" and payload.get("perShotRetries") and follow_up and failure_allows_auto_retry(error)
                 and run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt
@@ -1982,7 +1982,7 @@ def _run_brief(run: Optional[AgentRun]) -> Optional[Dict[str, Any]]:
         "progress": generation_timing.display_progress(run),
         "mediaType": run.mediaType,
         "hasResult": bool(run.finalVideoUrl),
-        "error": run.error,
+        "error": hide_account_fault(run.error),
     }
 
 
@@ -1993,7 +1993,7 @@ def _take_view(run: AgentRun, kind: str) -> Dict[str, Any]:
     return {
         "id": run.id, "kind": kind, "status": run.status,
         "url": next((url for candidate in candidates if (url := sign_output_url(candidate))), None),
-        "error": run.error,
+        "error": hide_account_fault(run.error),
     }
 
 

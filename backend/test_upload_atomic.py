@@ -288,7 +288,7 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
         source = 'from backend import app_config as c; import json; print(json.dumps([c.MAX_UPLOAD_BYTES,c.MAX_VIDEO_UPLOAD_BYTES,c.MAX_AUDIO_UPLOAD_BYTES,c.MAX_UPLOAD_TOTAL_BYTES_PER_USER,c.MAX_UPLOADS_PER_USER,c.MAX_LIBRARY_ASSETS_PER_USER]))'
         def config():
             return json.loads(subprocess.check_output([sys.executable, '-c', source], env=env, cwd=Path(__file__).resolve().parent.parent, text=True))
-        self.assertEqual(config(), [10485760, 209715200, 31457280, 524288000, 60, 200])
+        self.assertEqual(config(), [10485760, 209715200, 31457280, 524288000, 80, 200])
         env.update(DREAMINA_MAX_VIDEO_UPLOAD_BYTES='2048', DREAMINA_MAX_UPLOAD_TOTAL_BYTES_PER_USER='1024', DREAMINA_MAX_UPLOADS_PER_USER='2')
         configured = config()
         self.assertEqual((configured[1], configured[3], configured[4]), (2048, 1024, 2))

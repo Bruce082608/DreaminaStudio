@@ -644,7 +644,7 @@
 .admin-model-price-field > div { display: flex; align-items: center; gap: .55rem; }
 .admin-model-price-field input { max-width: 100%; font-variant-numeric: tabular-nums; }
 .admin-model-price-field small { flex: none; color: #929286; font-size: .69rem; }
-.admin-image-pricing-head, .admin-shell .admin-image-pricing-row { display: grid; grid-template-columns: minmax(10rem, 1.5fr) repeat(3, minmax(4rem, .65fr)) minmax(7.5rem, .9fr); align-items: center; gap: 1rem; }
+.admin-image-pricing-head, .admin-shell .admin-image-pricing-row { display: grid; grid-template-columns: minmax(10rem, 1.5fr) repeat(var(--image-price-columns, 3), minmax(4rem, .65fr)) minmax(7.5rem, .9fr); align-items: center; gap: 1rem; }
 .admin-image-pricing-head { padding: .1rem .65rem .6rem; color: #929287; font-size: .68rem; }
 .admin-image-pricing-head > span:last-child { text-align: right; }
 .admin-shell .admin-image-pricing-row { padding: .8rem .65rem; border-top: 1px solid #efefe9; }
@@ -654,6 +654,7 @@
 .admin-shell .admin-image-pricing-row label { display: block; }
 .admin-image-resolution-field > span { display: none; }
 .admin-price-unsupported { color: #b5b5aa; padding-left: .65rem; font-size: .8rem; }
+.admin-model-lock { display: inline-flex; align-items: center; gap: .25rem; color: #a4442f; font-size: .7rem; white-space: nowrap; }
 .admin-extra-pricing-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
 .admin-extra-pricing-card { min-width: 0; padding: 1rem; border-radius: .75rem; background: #f8f8f5; border: 1px solid #edede5; }
 .admin-extra-pricing-card .admin-pricing-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -670,7 +671,7 @@
   .admin-video-model-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 1100px) {
-  .admin-image-pricing-head, .admin-shell .admin-image-pricing-row { grid-template-columns: minmax(8rem, 1.2fr) repeat(3, minmax(3rem, .65fr)) 7rem; gap: .55rem; }
+  .admin-image-pricing-head, .admin-shell .admin-image-pricing-row { grid-template-columns: minmax(8rem, 1.2fr) repeat(var(--image-price-columns, 3), minmax(3rem, .65fr)) 7rem; gap: .55rem; }
 }
 @media (max-width: 720px) {
   .admin-shell .admin-pricing-config { padding: .9rem; }

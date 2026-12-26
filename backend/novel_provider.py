@@ -39,7 +39,8 @@ try:
     from . import app_config
     from .app_config import get_state_store
     from .dreamina_capabilities import (
-        NOVEL_DRAFT_MODEL,
+        NOVEL_DRAFT_FINAL_MODELS,
+        NOVEL_PROVIDER,
         NOVEL_PROVIDER,
         novel_model_key,
         task_media_kind,
@@ -57,7 +58,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
     from dreamina_capabilities import (
-        NOVEL_DRAFT_MODEL,
+        NOVEL_DRAFT_FINAL_MODELS,
+        NOVEL_PROVIDER,
         NOVEL_PROVIDER,
         novel_model_key,
         task_media_kind,
@@ -261,6 +263,14 @@ def _notify_admins(event_key: str, title: str, message: str) -> None:
         logger.exception("Could not send the jimeng-novel provider alert")
 
 
+def _provider_health():
+    try:
+        from . import provider_health
+    except ImportError:  # pragma: no cover
+        import provider_health
+    return provider_health
+
+
 def pause_account(account_id: str, code: str, message: str) -> None:
     """Stop dispatching to one account after an account-level rejection."""
     pool_id = pool_account_id(account_id)
@@ -268,19 +278,23 @@ def pause_account(account_id: str, code: str, message: str) -> None:
     _account_pauses[pool_id] = time.time() + ACCOUNT_PAUSE_SECONDS
     _record_lane_error(f"{pool_id} {code}: {message}")
     logger.error("jimeng-novel account %s paused for %ss: %s %s", pool_id, ACCOUNT_PAUSE_SECONDS, code, message)
-    if already_paused:
+    health = _provider_health()
+    newly_locked = health.lock(f"{NOVEL_PROVIDER}:{pool_id}", message or code, code)
+    if already_paused or not newly_locked:
         return
     window = int(time.time() // ACCOUNT_PAUSE_SECONDS)
     _notify_admins(
         f"provider:novel:paused:{pool_id}:{window}",
-        "即梦短剧 CLI 账号已暂停",
-        f"账号 {pool_id} 返回账户类错误 {code}（{message[:120]}），暂停 {ACCOUNT_PAUSE_SECONDS // 60} 分钟。"
-        "请检查该即梦账号的积分余额与会员权益。",
+        "即梦短剧 CLI 账号已锁定",
+        f"账号 {pool_id} 返回账户类错误 {code}（{message[:120]}）。没有其他可用账号时，相关模型会对用户锁定。"
+        f"请检查该即梦账号的积分余额；充值后会自动恢复，也可以{health.RECOVERY_HINT}",
     )
 
 
 def resume_account(account_id: str) -> None:
-    _account_pauses.pop(pool_account_id(account_id), None)
+    pool_id = pool_account_id(account_id)
+    _account_pauses.pop(pool_id, None)
+    _provider_health().unlock(f"{NOVEL_PROVIDER}:{pool_id}")
 
 
 def mark_login_expired(account_id: str, detail: str) -> None:
@@ -441,7 +455,9 @@ def classify_rejection(
         )
         return ExternalProviderError(text, reason=reason, code=code, submit_id=task_ref, result=result)
     if _contains(message, MEMBERSHIP_MARKERS):
-        pause_account(account_id, code or "MembershipRequired", message)
+        # Concerns this model only: the failure handler locks the model, the
+        # account keeps working for the others.
+        _record_lane_error(reason)
         return ExternalProviderError(
             "即梦生成账号的会员权益不支持该模型，请联系管理员或更换模型",
             reason=reason, code=code, submit_id=task_ref, result=result,
@@ -662,8 +678,8 @@ def build_node_arguments(
         arguments += ["--param", f"duration={int(duration or 5)}"]
     if ratio:
         arguments += ["--param", f"ratio={ratio}"]
-    # The sample model has a fixed 480p output and no resolution parameter.
-    if resolution and model != NOVEL_DRAFT_MODEL:
+    # Sample models have a fixed 480p output and no resolution parameter.
+    if resolution and model not in NOVEL_DRAFT_FINAL_MODELS:
         arguments += ["--param", f"resolution={novel_resolution(resolution, media_kind)}"]
     if media_kind == "image":
         arguments += ["--param", f"count={max(int(generate_num or 1), 1)}"]

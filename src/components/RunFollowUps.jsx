@@ -18,7 +18,7 @@ function newIdempotencyKey() {
 }
 
 /**
- * 视频预览区的后续处理：Seedance 2.5 样片转 1080p 正片、视频超分。
+ * 视频预览区的后续处理：Seedance 2.5 / 可灵 4.5 样片转 1080p 正片、视频超分。
  * 两项都会新建一条独立计费的任务，结果出现在历史记录里。
  */
 export default function RunFollowUps({ run, token, availability, pricing, onCreated }) {

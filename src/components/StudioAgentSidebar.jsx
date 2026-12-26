@@ -5,8 +5,6 @@ import { useChat } from '@ai-sdk/react';
 import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
 import { DefaultChatTransport } from 'ai';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
   ArrowRight,
@@ -17,7 +15,6 @@ import {
   Check,
   ChevronLeft,
   Clapperboard,
-  Copy,
   Film,
   History,
   ImageIcon,
@@ -40,6 +37,8 @@ import { API_BASE_URL, apiRequest } from '../utils/api';
 import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
 import { registerNativeBackHandler } from '../utils/nativeBridge';
+import AgentMarkdown from './AgentMarkdown';
+import LocalAgentPane from './LocalAgentPane';
 import StudioAgentActionCard from './StudioAgentActionCard';
 import { SingleDropdownControl } from './workspace/WorkspaceControls';
 import { StudioDirectorIcon } from './StudioIcons';
@@ -47,6 +46,7 @@ import { ReferenceTile } from './StudioAgentMedia';
 import { assetCategory, isAssetDrag, readDraggedAsset } from '../utils/assetLibrary';
 import { clampWidth, dockedSidebarWidth, DOCKED_QUERY } from '../utils/panelWidth';
 import useMediaQuery from '../hooks/useMediaQuery';
+import { PromptFillContext } from '../utils/promptFill';
 import { ATTACHMENT_ACCEPT, MAX_DIRECTOR_ATTACHMENTS as MAX_ATTACHMENTS, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
 import { REASONING_LEVELS, normalizeReasoning, composerContext, contextTitle, formatContextTokens } from '../utils/studioContext';
 import '../styles/studio-agent.css';
@@ -70,6 +70,8 @@ const VIDEO_MODE_OPTIONS = [
 const CONTEXT_QUIET_BELOW = 70;
 const ACTION_TOOLS = new Set(['propose_production_plan', 'revise_plan_shot', 'propose_cancel_runs', 'propose_delete_runs']);
 const CONVERSATION_STORAGE_KEY = 'dreamina_studio_agent_conversation';
+// Which side of the panel is showing: the site's AI 导演, or the user's own agent.
+const SOURCE_STORAGE_KEY = 'dreamina_studio_agent_source';
 const WIDTH_STORAGE_KEY = 'dreamina_studio_agent_width';
 const DEFAULT_PANEL_WIDTH = 376;
 const MIN_PANEL_WIDTH = 320;
@@ -350,13 +352,6 @@ function formatConversationTime(seconds) {
     : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
-function textOf(node) {
-  if (node == null || typeof node === 'boolean') return '';
-  if (typeof node === 'string' || typeof node === 'number') return String(node);
-  if (Array.isArray(node)) return node.map(textOf).join('');
-  return textOf(node.props?.children);
-}
-
 function toolNameOf(part) {
   if (part.type === 'dynamic-tool') return part.toolName;
   if (part.type.startsWith('tool-')) return part.type.slice(5);
@@ -395,9 +390,6 @@ function latestPlanInMessages(messages) {
   return latest;
 }
 
-// Passed through context so the markdown components below keep a stable identity;
-// rebuilding them on every workspace render would remount each prompt block.
-const PromptFillContext = createContext({ canFill: false, onFill: () => false });
 // What action cards need from the workspace, also passed by context for the same reason.
 const ActionCardContext = createContext({
   token: '',
@@ -405,98 +397,6 @@ const ActionCardContext = createContext({
   onOpenShot: () => {},
   onCreditsChanged: () => {},
   onPlanChanged: () => {},
-});
-
-function PromptBlock({ children }) {
-  const { canFill, onFill } = useContext(PromptFillContext);
-  const text = textOf(children).replace(/\n$/, '');
-  const [copied, setCopied] = useState(false);
-  const [filled, setFilled] = useState(false);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
-  }
-
-  function fill() {
-    if (onFill(text)) {
-      setFilled(true);
-      setTimeout(() => setFilled(false), 1500);
-    }
-  }
-
-  return (
-    <div className="agent-prompt-block">
-      <pre>{children}</pre>
-      <div className="agent-prompt-actions">
-        <button type="button" onClick={copy}>
-          {copied ? <Check size={13} /> : <Copy size={13} />}
-          {copied ? '已复制' : '复制'}
-        </button>
-        <button
-          type="button"
-          className="primary"
-          disabled={!canFill}
-          aria-label={filled ? '已填入' : '填入创作台'}
-          title={canFill ? '把这段提示词填入左侧创作台' : '当前任务生成中，暂时不能修改提示词'}
-          onClick={fill}
-        >
-          {filled ? <Check size={13} /> : <WandSparkles size={13} />}
-          {filled ? '已填入' : '填入创作台'}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function sanitizeMarkdownHref(rawHref) {
-  if (!rawHref || typeof rawHref !== 'string') return '';
-  const trimmed = rawHref.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
-    return trimmed;
-  }
-  try {
-    const parsed = new URL(trimmed, 'https://dreamina.invalid');
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
-      return trimmed;
-    }
-  } catch {
-    return '';
-  }
-  return '';
-}
-
-const MARKDOWN_COMPONENTS = {
-  pre: ({ children }) => <PromptBlock>{children}</PromptBlock>,
-  a: ({ children, href }) => {
-    const safeHref = sanitizeMarkdownHref(href);
-    if (!safeHref) {
-      return <span>{children}</span>;
-    }
-    return <a href={safeHref} target="_blank" rel="noopener noreferrer ugc">{children}</a>;
-  },
-};
-const REMARK_PLUGINS = [remarkGfm];
-const DISALLOWED_ELEMENTS = ['img'];
-
-const AssistantMarkdown = memo(function AssistantMarkdown({ text }) {
-  return (
-    <div className="agent-markdown">
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
-        disallowedElements={DISALLOWED_ELEMENTS}
-      >
-        {text}
-      </ReactMarkdown>
-    </div>
-  );
 });
 
 function RunCards({ runs, onOpenRun }) {
@@ -683,7 +583,7 @@ const MessageItem = memo(function MessageItem({ message, onOpenRun, composerQues
       {parts.map((part, index) => {
         const key = `${message.id}-${index}`;
         if (part.type === 'text') {
-          return part.text ? <AssistantMarkdown key={key} text={part.text} /> : null;
+          return part.text ? <AgentMarkdown key={key} text={part.text} /> : null;
         }
         if (part.type === 'reasoning') return <ReasoningBlock key={key} part={part} />;
         if (toolNameOf(part)) return <ToolStep key={key} part={part} onOpenRun={onOpenRun} />;
@@ -1675,6 +1575,21 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
     return () => controller.abort();
   }, [auth?.token, open, refreshModelAccess]);
   const [view, setView] = useState('chat');
+  const [source, setSource] = useState(() => (readStored(SOURCE_STORAGE_KEY) === 'local' ? 'local' : 'director'));
+  const [localMounted, setLocalMounted] = useState(source === 'local');
+  const chooseSource = useCallback((next) => {
+    writeStored(SOURCE_STORAGE_KEY, next === 'local' ? 'local' : null);
+    setSource(next);
+    if (next === 'local') setLocalMounted(true);
+  }, []);
+  // Work handed to the AI 导演 (a chosen conversation, a brief, library images) brings its side forward.
+  const [handedOver, setHandedOver] = useState({ requestedConversation, pendingInspiration, pendingAssets });
+  if (handedOver.requestedConversation !== requestedConversation || handedOver.pendingInspiration !== pendingInspiration
+    || handedOver.pendingAssets !== pendingAssets) {
+    setHandedOver({ requestedConversation, pendingInspiration, pendingAssets });
+    if (requestedConversation?.id || pendingInspiration || pendingAssets?.length) setSource('director');
+  }
+  const showingLocal = source === 'local';
   const [unavailable, setUnavailable] = useState('');
   const [conversations, setConversations] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -1851,7 +1766,11 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
     }
   }, [activeId, startNewConversation, updateConversationHistory, userId]);
 
-  useImperativeHandle(ref, () => ({ startNewConversation, selectConversation, manageConversation }), [startNewConversation, selectConversation, manageConversation]);
+  useImperativeHandle(ref, () => ({
+    startNewConversation: (...args) => { chooseSource('director'); startNewConversation(...args); },
+    selectConversation: (id) => { chooseSource('director'); return selectConversation(id); },
+    manageConversation,
+  }), [chooseSource, startNewConversation, selectConversation, manageConversation]);
 
   useEffect(() => (open && view === 'history' ? registerNativeBackHandler(() => {
     setView('chat');
@@ -1860,12 +1779,19 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
 
   const Panel = workspaceMode ? 'main' : 'aside';
   const activeConversationTitle = conversations.find((item) => item.id === conversation?.id)?.title || '';
+  const sourceSwitch = (
+    <span className="agent-source-switch" role="group" aria-label="对话对象">
+      <button type="button" aria-pressed={!showingLocal} onClick={() => chooseSource('director')}>AI 导演</button>
+      <button type="button" aria-pressed={showingLocal} onClick={() => chooseSource('local')}
+        title="连接你电脑上的 Claude Code、Codex 或 dsh">我的 agent</button>
+    </span>
+  );
   return (
     <Panel ref={panelRef} className={`studio-agent-panel ${open ? 'open' : ''}`} aria-label="AI 导演" aria-hidden={!open}>
-      <div className="agent-plan-host" ref={setPlanHost} hidden={!open || view !== 'chat'} />
+      <div className="agent-plan-host" ref={setPlanHost} hidden={!open || view !== 'chat' || showingLocal} />
       {!workspaceMode ? <PanelResizeHandle panelRef={panelRef} {...panelWidth} /> : null}
       <header className="agent-panel-header">
-        {view === 'history' ? (
+        {view === 'history' && !showingLocal ? (
           <button type="button" className="agent-icon-button" title="返回对话" aria-label="返回对话" onClick={() => setView('chat')}>
             <ChevronLeft size={16} />
           </button>
@@ -1873,11 +1799,18 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
           <span className="agent-panel-mark"><StudioDirectorIcon size={22} /></span>
         ) : null}
         <span className="agent-panel-title">
-          <strong>{view === 'history' ? '历史对话' : (workspaceMode ? (activeConversationTitle || '新会话') : 'AI 导演')}</strong>
-          {view === 'history' ? <small>选择一个对话继续，已置顶的会话会保留</small> : null}
+          {view === 'history' && !showingLocal ? (
+            <>
+              <strong>历史对话</strong>
+              <small>选择一个对话继续，已置顶的会话会保留</small>
+            </>
+          ) : workspaceMode ? (
+            <strong>{showingLocal ? '我的 agent' : activeConversationTitle || '新会话'}</strong>
+          ) : sourceSwitch}
         </span>
         <div className="agent-panel-actions">
-          {view === 'chat' ? (
+          {workspaceMode ? sourceSwitch : null}
+          {view === 'chat' && !showingLocal ? (
             <button
               type="button"
               className="agent-icon-button"
@@ -1889,16 +1822,18 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
               <History size={15} />
             </button>
           ) : null}
-          <button
-            type="button"
-            className="agent-icon-button"
-            title="新对话"
-            aria-label="新对话"
-            onClick={() => startNewConversation()}
-            disabled={Boolean(unavailable)}
-          >
-            <MessageSquarePlus size={15} />
-          </button>
+          {!showingLocal ? (
+            <button
+              type="button"
+              className="agent-icon-button"
+              title="新对话"
+              aria-label="新对话"
+              onClick={() => startNewConversation()}
+              disabled={Boolean(unavailable)}
+            >
+              <MessageSquarePlus size={15} />
+            </button>
+          ) : null}
           {!workspaceMode ? (
             <button type="button" className="agent-icon-button" title="收起" aria-label="收起 AI 导演" onClick={onClose}>
               <PanelRightClose size={15} />
@@ -1907,7 +1842,15 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
         </div>
       </header>
 
-      {unavailable ? (
+      {localMounted ? (
+        // Kept mounted while the AI 导演 is showing, so a running reply keeps streaming.
+        <div className="local-agent" hidden={!showingLocal}>
+          <LocalAgentPane active={open && showingLocal} token={authToken} userId={userId}
+            canFillPrompt={canFillPrompt} onFillPrompt={onFillPrompt} />
+        </div>
+      ) : null}
+
+      {unavailable && !showingLocal ? (
         <div className="agent-unavailable">
           <AlertTriangle size={18} />
           <strong>AI 导演暂不可用</strong>
@@ -1915,7 +1858,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
         </div>
       ) : null}
 
-      {!unavailable && view === 'history' ? (
+      {!unavailable && view === 'history' && !showingLocal ? (
         <div className="agent-history">
           <ConversationHistory
             conversations={conversations}
@@ -1930,7 +1873,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
 
       {!unavailable && conversation ? (
         // Kept mounted while the history view is open so a reply in progress keeps streaming.
-        <div className="agent-chat" hidden={view !== 'chat'}>
+        <div className="agent-chat" hidden={view !== 'chat' || showingLocal}>
           <ChatPane
             key={conversation.id}
             conversationId={conversation.id}
@@ -1938,7 +1881,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
             initialMessages={conversation.messages}
             initialLatestPlan={conversation.latestPlan}
             planHost={planHost}
-            planVisible={open && view === 'chat'}
+            planVisible={open && view === 'chat' && !showingLocal}
             reviewHost={reviewHost}
             workspaceMode={workspaceMode}
             splitPlan={!workspaceMode && panelWidth.splitPlan}
@@ -1965,7 +1908,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
         </div>
       ) : null}
 
-      {!unavailable && view === 'chat' && !conversation ? (
+      {!unavailable && view === 'chat' && !conversation && !showingLocal ? (
         <p className="agent-history-state"><Loader2 className="spin" size={14} /> 正在准备...</p>
       ) : null}
     </Panel>

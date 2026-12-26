@@ -28,7 +28,7 @@ try:
     from . import app_config
     from .app_config import get_state_store
     from .billing import ark_cost_yuan_from_tokens
-    from .dreamina_capabilities import ARK_VIDEO_MODELS
+    from .dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from .provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
     from billing import ark_cost_yuan_from_tokens
-    from dreamina_capabilities import ARK_VIDEO_MODELS
+    from dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
@@ -60,7 +60,7 @@ EXECUTION_EXPIRES_RANGE = (3600, 259200)
 
 ACCOUNT_ERROR_MARKERS = (
     "accountoverdue", "serviceoverdue", "setlimitexceeded", "quotaexceeded",
-    "modelnotopen", "accessdenied", "authenticationerror", "invalidapikey", "unauthorized",
+    "accessdenied", "authenticationerror", "invalidapikey", "unauthorized",
 )
 RATE_LIMIT_MARKERS = ("ratelimitexceeded", "serveroverloaded")
 TRANSIENT_MARKERS = ("internalserviceerror", "serviceunavailable")
@@ -90,7 +90,8 @@ def save_ark_settings(api_key: Optional[str] = None, *, clear_api_key: bool = Fa
     settings["updatedAt"] = time.time()
     get_state_store().set_metadata(ARK_SETTINGS_KEY, jsonable_encoder(settings))
     # A new key is the operator's way to recover from an account error.
-    _lane_state["pausedUntil"] = 0.0
+    resume_ark_lane()
+    _provider_health().unlock(ARK_PROVIDER)
     return settings
 
 
@@ -153,13 +154,26 @@ def _record_lane_error(message: str) -> None:
     _lane_state["lastErrorAt"] = time.time()
 
 
+def _provider_health():
+    try:
+        from . import provider_health
+    except ImportError:  # pragma: no cover
+        import provider_health
+    return provider_health
+
+
+def resume_ark_lane() -> None:
+    _lane_state["pausedUntil"] = 0.0
+
+
 def pause_ark_lane(code: str, message: str) -> None:
     """Stop dispatching Ark work after an account-level error and alert admins."""
     already_paused = float(_lane_state.get("pausedUntil") or 0.0) > time.time()
     _lane_state["pausedUntil"] = time.time() + ARK_PAUSE_SECONDS
     _record_lane_error(f"{code}: {message}")
     logger.error("Ark lane paused for %ss after account error %s: %s", ARK_PAUSE_SECONDS, code, message)
-    if already_paused:
+    newly_locked = _provider_health().lock(ARK_PROVIDER, message or code, code)
+    if already_paused or not newly_locked:
         return
     try:
         from .notification_service import notify_admins_provider_alert
@@ -168,9 +182,10 @@ def pause_ark_lane(code: str, message: str) -> None:
     window = int(time.time() // ARK_PAUSE_SECONDS)
     notify_admins_provider_alert(
         f"provider:ark:paused:{window}",
-        "火山方舟通道已暂停",
-        f"方舟返回账户类错误 {code}（{message[:120]}），通道暂停 {ARK_PAUSE_SECONDS // 60} 分钟。"
-        "请检查方舟账户余额、用量上限与模型开通状态。",
+        "火山方舟通道已锁定",
+        f"方舟返回账户类错误 {code}（{message[:120]}），相关模型已对用户锁定。"
+        "请检查方舟账户余额、用量上限与模型开通状态。"
+        f"{_provider_health().RECOVERY_HINT}",
     )
 
 
@@ -314,6 +329,13 @@ def classify_ark_error(
     reason = f"{code}: {message}".strip(": ") or f"HTTP {status_code}"
     if "sensitivecontentdetected" in lowered or "riskdetection" in lowered:
         return classify_content_error(code, message, submit_id=submit_id, result=result)
+    if "modelnotopen" in lowered:
+        # Only this model is not activated: the failure handler locks it alone.
+        _record_lane_error(reason)
+        return ExternalProviderError(
+            "方舟生成服务暂不可用（该模型尚未开通），请联系管理员",
+            reason=reason, code=code, submit_id=submit_id, result=result,
+        )
     if status_code in {401, 403} or any(marker in lowered for marker in ACCOUNT_ERROR_MARKERS):
         pause_ark_lane(code or f"HTTP{status_code}", message)
         return ExternalProviderError(

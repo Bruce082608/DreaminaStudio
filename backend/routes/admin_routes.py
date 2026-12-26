@@ -5,6 +5,7 @@ module imports the domain layers with wildcards to keep bare-name references
 resolving exactly as before. Patchable singletons and constants are referenced
 through their owning modules at call time.
 """
+import functools
 import hashlib
 import logging
 import time
@@ -12,6 +13,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 try:
     from .. import agent_service, runtime_state, video_service
@@ -191,8 +193,13 @@ logger = logging.getLogger("dreamina_backend")
 router = APIRouter()
 
 try:
+    from .. import novel_model_catalog, provider_health
+    from ..performance import run_blocking
     from ..model_availability import ModelAvailability, ModelAvailabilityUpdate, load_model_availability, set_model_availability
 except ImportError:  # pragma: no cover
+    import novel_model_catalog
+    import provider_health
+    from performance import run_blocking
     from model_availability import ModelAvailability, ModelAvailabilityUpdate, load_model_availability, set_model_availability
 
 
@@ -209,6 +216,48 @@ async def update_model_availability(
     # keeps its original model and is allowed to finish.
     async with agent_submission_lock:
         return set_model_availability(model, payload.enabled)
+
+
+@router.get("/admin/models/official")
+def get_official_model_catalog(_: UserRecord = Depends(require_admin)):
+    """Progress and last result of the official catalog check."""
+    return novel_model_catalog.catalog_status()
+
+
+@router.post("/admin/models/official/scan", status_code=202)
+async def scan_official_model_catalog(_: UserRecord = Depends(require_admin)):
+    """Read the official 即梦短剧 CLI catalog in the background."""
+    return novel_model_catalog.start_scan()
+
+
+@router.post("/admin/models/official")
+async def register_official_model(
+    payload: novel_model_catalog.ModelRegistration, admin: UserRecord = Depends(require_admin),
+):
+    """Add a detected model (unlisted), or update one the site already has."""
+    # New submissions wait, so none can see half-updated tables.
+    async with agent_submission_lock:
+        return await run_blocking(
+            'model_register', functools.partial(novel_model_catalog.register_model, payload, actor=admin.email),
+        )
+
+
+class ProviderLockTarget(BaseModel):
+    key: str = Field(min_length=1, max_length=160)
+
+
+@router.get("/admin/provider-locks")
+def get_provider_locks(_: UserRecord = Depends(require_admin)):
+    """Generation channels users cannot select right now, with the real reason."""
+    return {"locks": provider_health.describe_locks()}
+
+
+@router.post("/admin/provider-locks/clear")
+async def clear_provider_lock(payload: ProviderLockTarget, _: UserRecord = Depends(require_admin)):
+    """The cause is fixed: let users select the models again."""
+    if not await run_blocking('provider_lock_clear', provider_health.clear_lock, payload.key):
+        raise HTTPException(status_code=404, detail="该通道已经恢复，无需重复操作")
+    return {"locks": await run_blocking('provider_locks', provider_health.describe_locks)}
 
 
 @router.put("/admin/recharge-packages/{package_id}", response_model=RechargePackage)

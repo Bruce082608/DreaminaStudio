@@ -53,7 +53,14 @@ object CreationEngine {
         "novel_seedance2.0mini" to "Seedance 2.0 Mini · 新版",
         "novel_wan3.0" to "Wan 3.0",
         "novel_happyhorse1.1" to "HappyHorse 1.1",
+        "novel_happywan" to "HappyWan",
+        "novel_happywan_prime" to "HappyWan Prime",
+        "novel_kling4.5" to "可灵 4.5 Preview",
+        "novel_kling4.5_draft" to "可灵 4.5 样片",
+        "novel_kling4.0" to "可灵 4.0",
+        "novel_pixverse_v7" to "PixVerse V7",
         "novel_seedance2.5_final" to "Seedance 2.5 正片",
+        "novel_kling4.5_final" to "可灵 4.5 正片",
         "novel_video_upscale" to "视频超分",
     )
 
@@ -141,15 +148,26 @@ object CreationEngine {
             val option = contract.imageModelOptions.firstOrNull { it.value == model }
             return option?.label ?: "Seedream $model"
         }
-        return videoModelDisplayNames[model] ?: model
+        return contract.modelLabels[model] ?: videoModelDisplayNames[model] ?: model
     }
 
     fun modelMenuLabel(contract: CreationContract, taskType: String, model: String): String =
-        modelMenuLabels[model] ?: modelDisplayName(contract, taskType, model)
+        contract.modelLabels[model] ?: modelMenuLabels[model] ?: modelDisplayName(contract, taskType, model)
 
     fun getTaskModels(contract: CreationContract, taskType: String): List<String> = when (taskType) {
-        "text2image", "image2image" -> contract.imageModelOptions.map { it.value }
+        "text2image" -> contract.imageModelOptions.map { it.value }
+        "image2image" -> contract.image2imageModels.ifEmpty { contract.imageModelOptions.map { it.value } }
         else -> contract.videoTaskModels[taskType].orEmpty()
+    }
+
+    /** Why a model cannot be used right now; null when it is not locked. */
+    fun modelLockMessage(
+        taskType: String,
+        model: String,
+        availability: ModelAvailabilityResponse?,
+    ): String? {
+        val key = if (taskType in setOf("multiframe2video", "image_upscale")) taskType else model
+        return availability?.locked?.get(key)
     }
 
     fun isModelAvailable(
@@ -277,7 +295,8 @@ object CreationEngine {
             }
             "image2image" -> {
                 val minImg = contract.image2imageInputRange.getOrElse(0) { 1 }
-                val maxImg = contract.image2imageInputRange.getOrElse(1) { 10 }
+                val maxImg = contract.imageModelReferenceLimits[model]
+                    ?: contract.image2imageInputRange.getOrElse(1) { 10 }
                 ReferenceLimits(
                     imageMin = minImg,
                     imageMax = maxImg,
@@ -729,9 +748,9 @@ object CreationEngine {
     ): Boolean {
         if (run == null) return false
         return run.status == "completed" &&
-            run.jimengModel == contract.novel.draftModel &&
+            contract.novel.finalModelFor(run.jimengModel).isNotEmpty() &&
             (nowSeconds - run.createdAt) <= DRAFT_VALID_SECONDS &&
-            availability?.enabled?.get(contract.novel.finalizeModel) == true
+            availability?.enabled?.get(contract.novel.finalModelFor(run.jimengModel)) == true
     }
 
     fun getRunUpscaleTargets(
@@ -775,7 +794,7 @@ object CreationEngine {
         val seconds = maxOf(run?.duration ?: 0, 1).toDouble()
         return if (kind == "finalize") {
             calculateNovelVideoCreditCost(
-                model = contract.novel.finalizeModel,
+                model = contract.novel.finalModelFor(run?.jimengModel.orEmpty()),
                 resolution = contract.novel.finalizeResolution,
                 duration = seconds,
                 pricing = pricing,

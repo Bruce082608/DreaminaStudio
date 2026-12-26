@@ -71,6 +71,12 @@ SITE_IMAGE_CREDIT_PRICES_PER_IMAGE: Dict[str, Dict[str, int]] = {
 # price and scale the other tiers by the official ratio; the rest use the
 # same 1.3x margin as Seedance 2.5. All of them stay unlisted until an
 # administrator reviews the prices.
+#
+# HappyWan, Kling and PixVerse (added 2026-12-26) have no official quote on
+# file yet. Their numbers are placeholders built from the ratios Jimeng and the
+# vendors publish against Seedance 2.5 (HappyWan about half, Kling 4.5 about
+# 70 %) and MUST be replaced by the quotes ``python novel_catalog_check.py``
+# prints before the models are listed.
 NOVEL_VIDEO_CREDIT_PRICES_PER_5_SECONDS: Dict[str, Dict[str, int]] = {
     "novel_seedance2.5": {"480p": 80, "720p": 130, "1080p": 420, "4k": 645},
     "novel_seedance2.5_flash": {"480p": 60, "720p": 125},
@@ -81,6 +87,13 @@ NOVEL_VIDEO_CREDIT_PRICES_PER_5_SECONDS: Dict[str, Dict[str, int]] = {
     "novel_seedance2.0mini": {"480p": 25, "720p": 30},
     "novel_wan3.0": {"480p": 45, "720p": 90, "1080p": 215},
     "novel_happyhorse1.1": {"720p": 90, "1080p": 120},
+    "novel_happywan": {"480p": 40, "720p": 65, "1080p": 210},
+    "novel_happywan_prime": {"480p": 60, "720p": 95, "1080p": 305},
+    "novel_kling4.5": {"1080p": 295},
+    "novel_kling4.5_draft": {"480p": 60},
+    "novel_kling4.5_final": {"1080p": 295},
+    "novel_kling4.0": {"720p": 130, "1080p": 420},
+    "novel_pixverse_v7": {"480p": 40, "720p": 65, "1080p": 210, "2k": 420},
 }
 # Video upscale: site credits per second of video, by version x target. The
 # CLI cannot quote this service; the only measured points are the fast

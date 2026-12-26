@@ -2463,22 +2463,22 @@ test('the model submenu scrolls to the bottom with the mouse wheel', async ({ pa
     json: { enabled: {
       'novel_seedance2.5': true, 'novel_seedance2.5_flash': true, 'novel_seedance2.5_draft': true,
       'novel_seedance2.0_vip': true, 'novel_seedance2.0fast_vip': true, 'novel_seedance2.0mini': true,
-      'novel_wan3.0': true, 'novel_happyhorse1.1': true,
+      'novel_wan3.0': true, 'novel_happyhorse1.1': true, novel_pixverse_v7: true,
     } },
   }));
   await page.goto('/#/create');
   await page.getByRole('button', { name: /^模型：/ }).click();
   await page.getByRole('menuitem', { name: /即梦新版/ }).click();
   const list = page.getByRole('listbox', { name: /即梦新版/ }).locator('.single-dropdown-option-list');
-  const last = list.getByRole('option', { name: /HappyHorse/ });
+  const last = list.getByRole('option', { name: /PixVerse/ });
   await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
   await expect(last).not.toBeInViewport({ ratio: 1 });
   await list.getByRole('option', { name: /seedance/i }).first().hover();
-  await page.mouse.wheel(0, 620);
+  await page.mouse.wheel(0, 1200);
   await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   await expect(last).toBeInViewport({ ratio: 0.95 });
   await last.click();
-  await expect(page.getByRole('button', { name: /模型：.*HappyHorse/i })).toBeVisible();
+  await expect(page.getByRole('button', { name: /模型：.*PixVerse/i })).toBeVisible();
 });
 
 test('an admin can preview, color, send and review a top banner below the editor', async ({ page }) => {

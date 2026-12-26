@@ -1,0 +1,176 @@
+.model-catalog,
+.provider-locks {
+  display: grid;
+  gap: 0.8rem;
+  margin-bottom: 1rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--a-border, #deded9);
+  border-radius: var(--a-radius, 0.5rem);
+  background: var(--a-surface, #fafaf8);
+  color: var(--a-text, #292927);
+}
+
+.provider-locks { border-color: #d79b90; }
+
+.model-catalog > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.model-catalog > header > div { display: grid; gap: 0.2rem; }
+
+.model-catalog strong,
+.provider-locks strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.model-catalog small,
+.provider-locks small,
+.model-catalog-note {
+  margin: 0;
+  color: var(--a-muted, #676761);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.model-catalog h4 {
+  margin: 0.2rem 0 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.model-catalog h4 span { color: var(--a-muted, #676761); font-weight: 500; }
+
+.model-catalog ul,
+.provider-locks ul {
+  display: grid;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.model-catalog li,
+.provider-locks li {
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--a-border, #e6e6df);
+  border-radius: 0.6rem;
+}
+
+.provider-locks li,
+.model-catalog-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.provider-locks li > div,
+.model-catalog-item > div { display: grid; gap: 0.15rem; min-width: 0; }
+
+.model-catalog-item em {
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--a-border, #deded9);
+  border-radius: 999px;
+  color: var(--a-muted, #676761);
+  font-size: 0.68rem;
+  font-style: normal;
+  font-weight: 500;
+}
+
+.model-catalog .is-difference { color: #a4631c; }
+.model-catalog button,
+.provider-locks button { flex: none; white-space: nowrap; }
+
+.model-catalog-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  margin: 0;
+  color: #a4631c;
+  font-size: 0.76rem;
+  line-height: 1.6;
+}
+
+.model-catalog-warning svg { flex: none; margin-top: 0.2rem; }
+
+.model-catalog-form {
+  display: grid;
+  gap: 0.85rem;
+  margin-top: 0.8rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--a-border, #e6e6df);
+}
+
+.model-catalog-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  align-items: end;
+  gap: 0.7rem;
+}
+
+.model-catalog-field { display: grid; gap: 0.3rem; min-width: 0; }
+.model-catalog-field > span,
+.model-catalog-chips legend { padding: 0; color: var(--a-muted, #676761); font-size: 0.73rem; }
+
+.model-catalog-field input {
+  width: 100%;
+  min-height: 2.3rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--a-border, #deded9);
+  border-radius: 0.45rem;
+  background: var(--a-surface, #fff);
+  color: inherit;
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.model-catalog-chips { min-width: 0; margin: 0; padding: 0; border: 0; }
+.model-catalog-chips > div { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.35rem; }
+
+.model-catalog-chips label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--a-border, #deded9);
+  border-radius: 999px;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.model-catalog-chips label.is-on { border-color: currentcolor; font-weight: 600; }
+.model-catalog-chips input,
+.model-catalog-toggles input { width: 0.95rem; height: 0.95rem; min-height: 0; margin: 0; accent-color: #3c8a62; }
+
+.model-catalog-toggles { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; }
+.model-catalog-toggles label { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; }
+
+.model-catalog-raw summary { color: var(--a-muted, #676761); font-size: 0.75rem; cursor: pointer; }
+.model-catalog-raw pre {
+  max-height: 16rem;
+  margin: 0.5rem 0 0;
+  padding: 0.7rem;
+  overflow: auto;
+  border: 1px solid var(--a-border, #deded9);
+  border-radius: 0.45rem;
+  font-size: 0.7rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.model-catalog-actions { display: flex; justify-content: flex-end; gap: 0.6rem; }
+
+@media (max-width: 640px) {
+  .provider-locks li,
+  .model-catalog-item { flex-direction: column; align-items: stretch; }
+  .model-catalog > header .primary-button { width: 100%; }
+}

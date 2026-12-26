@@ -71,6 +71,7 @@ try:
         task_ratios,
         task_resolutions,
     )
+    from .generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
     from .generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from .runtime_state import uploaded_references
     from .schemas import AgentRun, DirectorModelChoice, UserRecord
@@ -103,6 +104,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         task_ratios,
         task_resolutions,
     )
+    from generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
     from generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from runtime_state import uploaded_references
     from schemas import AgentRun, DirectorModelChoice, UserRecord
@@ -347,11 +349,12 @@ def run_summary(run: AgentRun) -> Dict[str, Any]:
         "creditCost": run.creditCost or run.estimatedCreditCost,
         "createdAt": _iso_time(run.createdAt),
         "hasResult": bool(run.finalVideoUrl),
-        "error": run.error,
+        "error": hide_account_fault(run.error),
     }
 
 
 def task_option(task_type: str, availability=None, user=None) -> Dict[str, Any]:
+    availability = availability if availability is not None else load_model_availability()
     models = tuple(
         model for model in task_models(task_type)
         if generation_is_available(task_type, model, availability)
@@ -411,6 +414,13 @@ def task_option(task_type: str, availability=None, user=None) -> Dict[str, Any]:
         option["models"] = []
     if task_type in {"text2image", "image2image"}:
         option["generateNumRange"] = list(GENERATE_NUM_RANGE)
+    under_maintenance = [
+        model for model in task_models(task_type)
+        if model in availability.locked and availability.enabled.get(model, True)
+        and (user is None or model_visible_to_user(model, user))
+    ]
+    if under_maintenance:
+        option["maintenance"] = {"models": under_maintenance, "message": MAINTENANCE_MESSAGE}
     return option
 
 
@@ -555,7 +565,7 @@ async def get_run_status(ctx: RunContext[StudioAgentDeps], run_id: str) -> Dict[
             "title": scene.title,
             "status": scene.status,
             "progress": scene.progress,
-            "error": scene.error,
+            "error": hide_account_fault(scene.error),
         }
         for scene in run.scenes
     ]

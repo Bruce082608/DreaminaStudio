@@ -227,7 +227,7 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
         else:
             payloads = []
     previews = {}
-    for run in video_service.hydrate_runs(payloads):
+    for run in (video_service.run_for_viewer(item, user) for item in video_service.hydrate_runs(payloads)):
         group_key, retry_pending = covers[run.id]
         previews.setdefault(group_key, []).append(run_summary(run, retry_pending=retry_pending))
     items = []
@@ -299,7 +299,7 @@ def get_group(user, group_key, *, limit=None, offset=0):
     custom_name = name_row['name'] if name_row else None
     retry_rows = {row['id']: row for row in rows}
     runs = []
-    for run in video_service.hydrate_runs([store._decode_agent_run(row) for row in rows]):
+    for run in (video_service.run_for_viewer(item, user) for item in video_service.hydrate_runs([store._decode_agent_run(row) for row in rows])):
         row = retry_rows[run.id]
         auto_retry = {'enabled': True} if row['retry_enabled'] and run.status not in {'completed', 'cancelled'} else None
         if not is_folder and (key := PLAN_RUN_KEY.fullmatch(run.idempotencyKey or '')):

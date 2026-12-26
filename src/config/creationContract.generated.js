@@ -62,6 +62,15 @@ export default {
       ]
     }
   ],
+  "image2imageModels": [
+    "4.6",
+    "4.7",
+    "5.0",
+    "5.0Pro",
+    "5.5"
+  ],
+  "imageModelReferenceLimits": {},
+  "modelLabels": {},
   "imageUpscaleResolutions": [
     "2k",
     "4k",
@@ -304,6 +313,68 @@ export default {
         15
       ]
     },
+    "novel_happywan": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "duration": [
+        4,
+        45
+      ]
+    },
+    "novel_happywan_prime": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "duration": [
+        4,
+        45
+      ]
+    },
+    "novel_kling4.5": {
+      "resolutions": [
+        "1080p"
+      ],
+      "duration": [
+        3,
+        45
+      ]
+    },
+    "novel_kling4.5_draft": {
+      "resolutions": [
+        "480p"
+      ],
+      "duration": [
+        3,
+        45
+      ]
+    },
+    "novel_kling4.0": {
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "duration": [
+        3,
+        30
+      ]
+    },
+    "novel_pixverse_v7": {
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p",
+        "2k"
+      ],
+      "duration": [
+        4,
+        30
+      ]
+    },
     "local_wan2.2": {
       "resolutions": [
         "480p"
@@ -337,6 +408,12 @@ export default {
       "novel_seedance2.0mini",
       "novel_wan3.0",
       "novel_happyhorse1.1",
+      "novel_happywan",
+      "novel_happywan_prime",
+      "novel_kling4.5",
+      "novel_kling4.5_draft",
+      "novel_kling4.0",
+      "novel_pixverse_v7",
       "local_wan2.2"
     ],
     "image2video": [
@@ -359,6 +436,12 @@ export default {
       "novel_seedance2.0_vip",
       "novel_seedance2.0fast_vip",
       "novel_wan3.0",
+      "novel_happywan",
+      "novel_happywan_prime",
+      "novel_kling4.5",
+      "novel_kling4.5_draft",
+      "novel_kling4.0",
+      "novel_pixverse_v7",
       "local_wan2.2"
     ],
     "frames2video": [
@@ -380,7 +463,12 @@ export default {
       "novel_seedance2.5_draft",
       "novel_seedance2.0_vip",
       "novel_seedance2.0fast_vip",
-      "novel_wan3.0"
+      "novel_wan3.0",
+      "novel_happywan",
+      "novel_happywan_prime",
+      "novel_kling4.5",
+      "novel_kling4.5_draft",
+      "novel_kling4.0"
     ],
     "multimodal2video": [
       "seedance2.0",
@@ -403,7 +491,11 @@ export default {
       "novel_seedance2.0fast_vip",
       "novel_seedance2.0mini",
       "novel_wan3.0",
-      "novel_happyhorse1.1"
+      "novel_happyhorse1.1",
+      "novel_happywan",
+      "novel_happywan_prime",
+      "novel_kling4.0",
+      "novel_pixverse_v7"
     ]
   },
   "multimodalReferenceLimits": {
@@ -483,6 +575,50 @@ export default {
         2,
         15
       ]
+    },
+    "novel_happywan": {
+      "image": 50,
+      "video": 10,
+      "audio": 10,
+      "total": 70,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        30
+      ]
+    },
+    "novel_happywan_prime": {
+      "image": 50,
+      "video": 10,
+      "audio": 10,
+      "total": 70,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        30
+      ]
+    },
+    "novel_kling4.0": {
+      "image": 10,
+      "video": 5,
+      "audio": 0,
+      "total": 15,
+      "requiresVisual": true,
+      "mediaDuration": [
+        3,
+        30
+      ]
+    },
+    "novel_pixverse_v7": {
+      "image": 30,
+      "video": 5,
+      "audio": 5,
+      "total": 40,
+      "requiresVisual": true,
+      "mediaDuration": [
+        2,
+        30
+      ]
     }
   },
   "multiframeImageRange": [
@@ -530,8 +666,15 @@ export default {
     "novel_seedance2.0mini": "novel",
     "novel_wan3.0": "novel",
     "novel_happyhorse1.1": "novel",
+    "novel_happywan": "novel",
+    "novel_happywan_prime": "novel",
+    "novel_kling4.5": "novel",
+    "novel_kling4.5_draft": "novel",
+    "novel_kling4.0": "novel",
+    "novel_pixverse_v7": "novel",
     "5.5": "novel",
     "novel_seedance2.5_final": "novel",
+    "novel_kling4.5_final": "novel",
     "novel_video_upscale": "novel"
   },
   "videoModelRatios": {
@@ -541,6 +684,19 @@ export default {
       "1:1"
     ],
     "novel_wan3.0": [
+      "1:1",
+      "3:4",
+      "16:9",
+      "4:3",
+      "9:16"
+    ],
+    "novel_kling4.0": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "21:9"
+    ],
+    "novel_pixverse_v7": [
       "1:1",
       "3:4",
       "16:9",
@@ -568,6 +724,10 @@ export default {
     ],
     "draftModel": "novel_seedance2.5_draft",
     "finalizeModel": "novel_seedance2.5_final",
+    "draftFinalModels": {
+      "novel_seedance2.5_draft": "novel_seedance2.5_final",
+      "novel_kling4.5_draft": "novel_kling4.5_final"
+    },
     "upscaleModel": "novel_video_upscale",
     "finalizeResolution": "1080p",
     "upscaleResolutions": [

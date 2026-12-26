@@ -7,6 +7,7 @@ import {
   getTaskRatios,
   getTaskResolutions,
   isModelAvailable,
+  modelLockMessage,
   isModelVisibleTo,
   modelDisplayName,
   taskMediaKind,
@@ -200,7 +201,7 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
           <select id={ids.frameModel} onChange={(event) => update('frameImageModel', event.target.value)} value={form.frameImageModel}>
             {getTaskModels('text2image').filter((model) => isModelVisibleTo(model, isAdmin)).map((model) => {
               const listed = isModelAvailable('text2image', model, availability);
-              return <option key={model} value={model}>{modelDisplayName('text2image', model)}{listed ? '' : '（已下架）'}</option>;
+              return <option key={model} value={model}>{modelDisplayName('text2image', model)}{listed ? '' : modelLockMessage('text2image', model, availability) ? '（维护中）' : '（已下架）'}</option>;
             })}
           </select>
         </SettingRow>

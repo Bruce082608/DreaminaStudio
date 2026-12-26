@@ -161,6 +161,7 @@ fun ModelChannelPickerSheet(
             providerModels.forEach { modelId ->
                 val isSelected = modelId == selectedModel
                 val isAvailable = CreationEngine.isModelAvailable(taskType, modelId, availability)
+                val lockMessage = CreationEngine.modelLockMessage(taskType, modelId, availability)
                 val displayName = CreationEngine.modelDisplayName(contract, taskType, modelId)
                 val resolutions = CreationEngine.getTaskResolutions(contract, taskType, modelId)
                 val durationRange = CreationEngine.getTaskDurationRange(contract, taskType, modelId)
@@ -238,7 +239,14 @@ fun ModelChannelPickerSheet(
                                         ),
                                         color = if (isAvailable) colors.ink else colors.faint,
                                     )
-                                    if (hint.isNotEmpty()) {
+                                    if (lockMessage != null) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = lockMessage,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.muted,
+                                        )
+                                    } else if (hint.isNotEmpty()) {
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = hint,
@@ -251,8 +259,8 @@ fun ModelChannelPickerSheet(
 
                             if (!isAvailable) {
                                 DreaminaStatusBadge(
-                                    text = "已下架",
-                                    tone = BadgeTone.Danger,
+                                    text = if (lockMessage != null) "维护中" else "已下架",
+                                    tone = if (lockMessage != null) BadgeTone.Neutral else BadgeTone.Danger,
                                 )
                             } else if (isSelected) {
                                 Surface(

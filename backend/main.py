@@ -19,6 +19,7 @@ Module map:
 - video_service: run creation, lookup and read-only helpers shared by routes and the assistant
 - studio_agent: DeepSeek assistant ("AI 导演") tools and model wiring
 - studio_actions: assistant proposals (plans, cancel/delete) that run after user approval
+- local_agent: relay between the page and agents on a user's own computer
 - studio_director: wakes the assistant on plan results so it retries failed shots and delivers
 - routes/*: HTTP endpoints grouped by domain
 """
@@ -71,14 +72,15 @@ configure_logging()
 logger = logging.getLogger("dreamina_backend")
 
 try:
-    from . import agent_service, app_release_service, billing_service, notification_service, operating_expenses, run_retries, runtime_state, studio_actions, studio_conversations, studio_director, studio_inspiration, upload_service
+    from . import agent_service, app_release_service, billing_service, notification_service, novel_model_catalog, operating_expenses, run_retries, runtime_state, studio_actions, studio_conversations, studio_director, studio_inspiration, upload_service
     from .app_config import CORS_ALLOWED_ORIGINS, IS_PRODUCTION
-    from .routes import admin_routes, agent_routes, app_release_routes, auth_routes, billing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
+    from .routes import admin_routes, agent_routes, app_release_routes, auth_routes, billing_routes, inspiration_routes, local_agent_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import app_release_service
     import billing_service
     import notification_service
+    import novel_model_catalog
     import operating_expenses
     import run_retries
     import runtime_state
@@ -88,7 +90,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_inspiration
     import upload_service
     from app_config import CORS_ALLOWED_ORIGINS, IS_PRODUCTION
-    from routes import admin_routes, agent_routes, app_release_routes, auth_routes, billing_routes, inspiration_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
+    from routes import admin_routes, agent_routes, app_release_routes, auth_routes, billing_routes, inspiration_routes, local_agent_routes, operating_routes, ops_routes, studio_agent_routes, worker_routes
 
 
 def fastapi_docs_kwargs(is_production: bool) -> dict[str, str | None]:
@@ -123,6 +125,7 @@ app.include_router(ops_routes.router)
 app.include_router(studio_agent_routes.router)
 app.include_router(studio_agent_routes.admin_router)
 app.include_router(inspiration_routes.router)
+app.include_router(local_agent_routes.router)
 app.include_router(worker_routes.router)
 app.include_router(app_release_routes.router)
 
@@ -133,6 +136,8 @@ async def startup_event():
     await asyncio.to_thread(upload_service.cleanup_staging_files)
     await asyncio.to_thread(operating_expenses.post_due_monthly_expenses)
     runtime_state.active_workers.append(asyncio.create_task(event_loop_monitor(), name='event-loop-monitor'))
+    # Models added from the official catalog, before stored tasks use them.
+    await asyncio.to_thread(novel_model_catalog.load_registered_models)
     await asyncio.to_thread(billing_service.ensure_default_admin)
     await asyncio.to_thread(agent_service.restore_persistent_state)
     await asyncio.to_thread(agent_service.release_stale_generation_leases)
@@ -155,6 +160,10 @@ async def startup_event():
     runtime_state.active_workers.append(asyncio.create_task(
         agent_service.jimeng_account_health_worker(),
         name="jimeng-account-health",
+    ))
+    runtime_state.active_workers.append(asyncio.create_task(
+        agent_service.provider_recovery_worker(),
+        name="provider-recovery",
     ))
     runtime_state.active_workers.append(asyncio.create_task(
         notification_service.qq_notification_delivery_worker(),

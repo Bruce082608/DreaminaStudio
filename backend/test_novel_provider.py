@@ -22,9 +22,12 @@ from backend import (
     billing_service,
     follow_up_service,
     main,
+    model_availability,
+    novel_catalog_check,
     novel_provider,
     video_service,
 )
+from backend import dreamina_capabilities as capabilities
 from backend.dreamina_capabilities import (
     NOVEL_DRAFT_MODEL,
     NOVEL_FINALIZE_MODEL,
@@ -34,6 +37,7 @@ from backend.dreamina_capabilities import (
     task_models,
     validate_generation_request_params,
 )
+from backend.generation_providers import MODEL_NOTES
 from backend.generation_scheduler import GenerationTask
 from backend.jimeng_account_pool import JimengAccountPoolError, JimengAccountPoolService
 from backend.model_availability import set_model_availability
@@ -638,6 +642,18 @@ class NovelArgumentTest(unittest.TestCase):
         self.assertFalse(any(value.startswith("resolution=") for value in argv))
         self.assertIn("duration=6", argv)
 
+    def test_third_party_models_use_the_official_keys(self):
+        for model, key in (
+            ("novel_happywan", "happywan"), ("novel_happywan_prime", "happywan_prime"), ("novel_kling4.5", "kling_4.5_preview"),
+            ("novel_kling4.0", "kling_4.0"), ("novel_pixverse_v7", "pixverse_v7"),
+        ):
+            argv = self.build(model=model, resolution="1080p", duration=20)
+            self.assertEqual(argv[argv.index("--model") + 1], key)
+            self.assertIn("resolution=1080p", argv)
+        argv = self.build(model="novel_kling4.5_draft", resolution="480p")
+        self.assertEqual(argv[argv.index("--model") + 1], "kling_4.5_preview_draft")
+        self.assertFalse(any(value.startswith("resolution=") for value in argv))
+
     def test_wrong_reference_counts_are_refused_before_any_upload(self):
         with self.assertRaises(ExternalProviderError):
             self.build(task_type="frames2video", image_paths=[Path("only.png")])
@@ -735,6 +751,72 @@ class NovelCapabilityAndPricingTest(IsolatedDataMixin, unittest.TestCase):
         self.assertEqual(loaded.imageModels["5.5"], {"1.5k": 4, "2k": 6})
 
 
+class ThirdPartyModelTest(unittest.TestCase):
+    def check(self, task_type, model, **changes):
+        return validate_generation_request_params(GenerationRequest(task_type=task_type, model=model, prompt="海边", **changes))
+
+    def test_limits_follow_each_model(self):
+        self.assertEqual(self.check("text2video", "novel_happywan", resolution="720p", duration=45).duration, 45)
+        self.check("multimodal2video", "novel_happywan_prime", resolution="480p", duration=10, image_count=50, video_count=10, audio_count=10)
+        self.check("frames2video", "novel_kling4.5", resolution="1080p", duration=45, image_count=2)
+        self.check("text2video", "novel_pixverse_v7", resolution="2k", ratio="9:16", duration=30)
+        for arguments in (
+            ("text2video", "novel_happywan", dict(resolution="4k", duration=5)),
+            ("text2video", "novel_happywan", dict(resolution="720p", duration=46)),
+            ("text2video", "novel_kling4.5", dict(resolution="720p", duration=5)),
+            ("multimodal2video", "novel_kling4.5", dict(resolution="1080p", duration=5, image_count=1)),
+            ("text2video", "novel_kling4.0", dict(resolution="1080p", ratio="3:4", duration=5)),
+            ("multimodal2video", "novel_kling4.0", dict(resolution="1080p", duration=5, image_count=1, audio_count=1)),
+            ("frames2video", "novel_pixverse_v7", dict(resolution="720p", duration=5, image_count=2)),
+        ):
+            with self.subTest(arguments=arguments), self.assertRaises(CapabilityError):
+                self.check(arguments[0], arguments[1], **arguments[2])
+
+    def test_every_model_is_priced_noted_and_unlisted_until_reviewed(self):
+        enabled = model_availability._default_enabled()
+        for model in (*capabilities.NOVEL_VIDEO_MODELS, *capabilities.NOVEL_DRAFT_FINAL_MODELS.values()):
+            with self.subTest(model=model):
+                self.assertFalse(enabled[model])
+                resolutions = capabilities.TEXT2VIDEO_MODELS.get(model, {"resolutions": ("1080p",)})["resolutions"]
+                self.assertEqual(set(billing.NOVEL_VIDEO_CREDIT_PRICES_PER_5_SECONDS[model]), set(resolutions))
+                self.assertTrue(model in capabilities.novel_service_models() or model in MODEL_NOTES)
+
+
+class CatalogCheckTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.start_lane()
+
+    async def asyncTearDown(self):
+        await self.pool.stop()
+        self.stop_lane()
+
+    async def test_reports_official_quotes_and_missing_models_without_generating(self):
+        lines, complete = await novel_catalog_check.check_models(["novel_happywan"])
+        self.assertFalse(complete)
+        self.assertIn("短剧 CLI 授权", lines[0])
+
+        self.sign_in()
+        commands = []
+
+        async def official(arguments, **_):
+            commands.append(tuple(arguments[:2]))
+            data = {
+                ("model", "list"): {"models": [{"modelId": "happywan"}, {"modelId": "vidu_q4"}]},
+                ("model", "describe"): {"durationRange": [2, 45]},
+                ("credit", "estimate"): {"items": [{"estimatedCredits": 51}]},
+            }[tuple(arguments[:2])]
+            return novel_provider.NovelEnvelope(0, {"status": "success", "data": data}, "", "")
+
+        with patch.object(novel_provider, "run_novel", official):
+            lines, complete = await novel_catalog_check.check_models(["novel_happywan", "novel_kling4.5"])
+        report = "\n".join(lines)
+        self.assertFalse(complete)
+        self.assertIn("720p: 官方报价 51 即梦积分 / 5 秒，站内 65 积分，按 1.3 倍建议 70", report)
+        self.assertIn("官方目录里没有这个模型", report)
+        self.assertIn("vidu_q4", report)
+        self.assertEqual(set(commands), {("model", "list"), ("model", "describe"), ("credit", "estimate")})
+
+
 class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.start_lane()
@@ -808,6 +890,15 @@ class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
             await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
         self.assertEqual(raised.exception.status_code, 409)
         self.assertEqual(self.balance(self.user), 5000 - 420)
+
+    async def test_kling_sample_is_listed_and_priced_apart_from_seedance(self):
+        source, _ = self.finished_run("agent-kling", model="novel_kling4.5_draft")
+        with self.assertRaises(HTTPException) as raised:
+            await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
+        self.assertEqual(raised.exception.status_code, 409)
+        set_model_availability("novel_kling4.5_final", True)
+        run = await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
+        self.assertEqual((run.jimengModel, run.resolution, run.creditCost), ("novel_kling4.5_final", "1080p", 295))
 
     async def test_finalize_is_limited_to_recent_samples_of_the_owner(self):
         normal, _ = self.finished_run("agent-normal", model="novel_seedance2.5", resolution="720p")

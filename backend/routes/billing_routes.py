@@ -46,11 +46,13 @@ try:
     from ..dreamina_capabilities import is_admin_only_model
     from ..generation_providers import provider_configured
     from ..model_availability import ModelAvailability, load_model_availability
+    from ..provider_health import public_locks
     from ..settings_service import configured_default_video_model
 except ImportError:  # pragma: no cover
     from dreamina_capabilities import is_admin_only_model
     from generation_providers import provider_configured
     from model_availability import ModelAvailability, load_model_availability
+    from provider_health import public_locks
     from settings_service import configured_default_video_model
 
 
@@ -84,6 +86,14 @@ def get_public_model_availability(authorization: Optional[str] = Header(default=
         )
         for model, enabled in settings["enabled"].items()
     }
+    # Locked models read as not enabled, so older clients refuse them as well.
+    # Models that are off anyway are not worth a maintenance notice.
+    settings["locked"] = public_locks(
+        {model: reason for model, reason in settings["locked"].items() if settings["enabled"].get(model)},
+        is_admin=is_admin,
+    )
+    for model in settings["locked"]:
+        settings["enabled"][model] = False
     return WorkspaceModelSettings(
         **settings,
         defaultVideoModel=configured_default_video_model(),

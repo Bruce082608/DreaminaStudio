@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  Agent, checkServer, CommandRouter, CommandVerifier, isFullAccess, Outbox, parseArguments, serve, sign, Site, versionAtLeast,
+} from '../../public/downloads/dreamina-agent-bridge.mjs';
+import { applySessionUpdate, createBrowserKey, signCommand } from '../../src/utils/localAgent.js';
+
+const FAKE_AGENT = fileURLToPath(new URL('./fake_agent.mjs', import.meta.url));
+
+/** An agent, a router, and the conversation the web page would hold. */
+function setup(context, { flags = [], allowFullAccess = false } = {}) {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'bridge-test-'));
+  const page = { conversation: null, updates: 0 };
+  const agent = new Agent({ id: 'fake', name: 'Fake', login: '请先登录。', resume: (id) => `fake --resume ${id}` }, {
+    folders: [home], home, allowFullAccess,
+    launch: () => spawn(process.execPath, [FAKE_AGENT, ...flags], { stdio: ['pipe', 'pipe', 'ignore'] }),
+    emit: (update) => {
+      page.updates += 1;
+      // The page receives JSON, never shared objects.
+      page.conversation = applySessionUpdate(page.conversation, JSON.parse(JSON.stringify(update)));
+    },
+  });
+  const router = new CommandRouter({ agents: new Map([['fake', agent]]), folders: [home] });
+  const run = (method, params = {}) => router.run({ method, params: { agent: 'fake', ...params } });
+  const show = async (method, params) => {
+    page.conversation = JSON.parse(JSON.stringify(await run(method, params)));
+    return page.conversation;
+  };
+  context.after(() => { agent.connection?.child.kill(); rmSync(home, { recursive: true, force: true }); });
+  return { agent, home, page, run, show };
+}
+
+async function until(check, message) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const value = check();
+    if (value) return value;
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+  }
+  throw new Error(`timed out: ${message}`);
+}
+
+test('opens a desktop conversation with its history and continues it', async (context) => {
+  const { home, page, run, show } = setup(context);
+  const { sessions, folders } = await run('sessions');
+  assert.deepEqual(sessions.map(({ sessionId, title }) => [sessionId, title]), [['old-1', '桌面上的旧对话']]);
+  assert.ok(folders.includes(home));
+
+  const opened = await show('open', { sessionId: 'old-1' });
+  assert.deepEqual(opened.items.map(({ type, text }) => [type, text]), [['user', '之前的问题'], ['assistant', '之前的回答']]);
+  assert.equal(opened.resumeCommand, 'fake --resume old-1');
+
+  await run('prompt', { sessionId: 'old-1', text: '你好' });
+  await until(() => page.conversation.running === false && page.conversation.items.length === 4, 'reply');
+  // The echoed prompt is not shown twice, and streamed pieces are joined.
+  assert.deepEqual(page.conversation.items.slice(2).map(({ type, text }) => [type, text]), [['user', '你好'], ['assistant', '收到：你好']]);
+  assert.ok(!page.conversation.stale);
+
+  // A browser that reconnects gets exactly what the live updates built.
+  const again = await run('open', { sessionId: 'old-1' });
+  assert.deepEqual(again.items, page.conversation.items);
+  assert.equal(again.seq, page.conversation.seq);
+});
+
+test('asks for approval on the page and reports the outcome', async (context) => {
+  const { page, run, show } = setup(context);
+  const { sessionId } = await show('create', {});
+  await run('prompt', { sessionId, text: 'run rm build' });
+  const permission = await until(() => page.conversation.items.find(({ type }) => type === 'permission'), 'permission');
+  assert.equal(permission.command, 'rm build');
+  // Options that would switch every later confirmation off are not offered.
+  assert.deepEqual(permission.options.map(({ id }) => id), ['yes', 'no']);
+  await assert.rejects(run('permission', { sessionId, id: permission.id, optionId: 'bypassPermissions' }), /无效/);
+  await assert.rejects(run('prompt', { sessionId, text: '再来' }), /还在处理/);
+  await run('permission', { sessionId, id: permission.id, optionId: 'yes' });
+  await until(() => page.conversation.running === false && page.conversation.items.at(-1).text === '命令已执行', 'result');
+  assert.equal(page.conversation.items.find(({ type }) => type === 'tool').status, 'completed');
+  assert.equal(page.conversation.items.find(({ type }) => type === 'permission').answer, '允许一次');
+  await assert.rejects(run('permission', { sessionId, id: permission.id, optionId: 'yes' }), /已经处理/);
+});
+
+test('stopping, a missing login and a crash all end the turn with a clear message', async (context) => {
+  const { page, run, show } = setup(context);
+  const { sessionId } = await show('create', {});
+  const ended = (text) => until(() => !page.conversation.running && page.conversation.items.at(-1).text?.includes(text), text);
+  await run('prompt', { sessionId, text: 'wait' });
+  await run('cancel', { sessionId });
+  await ended('已停止');
+  await run('prompt', { sessionId, text: 'login' });
+  await ended('Fake 还没有登录');
+  await run('prompt', { sessionId, text: 'crash' });
+  await ended('进程已退出');
+  // The next request starts the agent again.
+  assert.equal((await run('sessions')).sessions.length, 1);
+});
+
+test('keeps web conversations out of modes that skip every confirmation', async (context) => {
+  const { show, run } = setup(context, { flags: ['--full-access'] });
+  const { sessionId, config } = await show('create', {});
+  assert.deepEqual(config[0].options.map(({ value }) => value), ['default']);
+  assert.equal(config[0].value, 'default');
+  await assert.rejects(run('configure', { sessionId, id: 'mode', value: 'bypassPermissions' }), /不支持/);
+
+  const trusted = setup(context, { flags: ['--full-access'], allowFullAccess: true });
+  assert.equal((await trusted.show('create', {})).config[0].value, 'bypassPermissions');
+});
+
+test('refuses folders, sessions and operations the computer did not offer', async (context) => {
+  const { run } = setup(context);
+  await assert.rejects(run('create', { cwd: '/etc' }), /允许的文件夹/);
+  await assert.rejects(run('open', { sessionId: 'nope' }), /找不到/);
+  await assert.rejects(run('constructor'), /不支持的操作/);
+  await assert.rejects(run('sessions', { agent: 'other' }), /没有启用/);
+});
+
+test('agents without replay show the messages sent from the page after a restart', async (context) => {
+  const { agent, page, run, show } = setup(context, { flags: ['--no-load'] });
+  await run('sessions');
+  await show('open', { sessionId: 'old-1' });
+  await run('prompt', { sessionId: 'old-1', text: '记住我' });
+  await until(() => page.conversation.running === false && page.conversation.items.some(({ text }) => text === '收到：记住我'), 'reply');
+  agent.connection.child.kill();
+  await until(() => !agent.connection, 'exit');
+  const { items } = await show('open', { sessionId: 'old-1' });
+  assert.deepEqual(items.map(({ type }) => type), ['user', 'assistant', 'notice']);
+});
+
+test('only accepts fresh commands signed by an authorised browser', async () => {
+  const key = createBrowserKey();
+  let now = Date.now();
+  const verifier = new CommandVerifier(() => [createBrowserKey(), key], () => now);
+  const { payload, signature } = await signCommand(key, 'sessions', { agent: '中文' });
+  assert.equal(sign(key, payload), signature);
+  assert.equal(verifier.verify(payload.replace('sessions', 'create'), signature), null);
+  assert.equal(verifier.verify(payload, sign(createBrowserKey(), payload)), null);
+  assert.equal(verifier.verify(payload, ''), null);
+  assert.deepEqual(verifier.verify(payload, signature).params, { agent: '中文' });
+  assert.throws(() => verifier.verify(payload, signature), /重复/);
+  const old = await signCommand(key, 'sessions', {});
+  now += 11 * 60_000;
+  assert.throws(() => verifier.verify(old.payload, old.signature), /过期/);
+});
+
+test('the site link answers commands, survives an outage and stops when removed', async (context) => {
+  const { agent } = setup(context);
+  const key = createBrowserKey();
+  const commands = [await signCommand(key, 'sessions', { agent: 'fake' }), await signCommand(createBrowserKey(), 'sessions', { agent: 'fake' })]
+    .map((command, index) => ({ id: String(index), ...command }));
+  const received = [];
+  let polls = 0;
+  let failedSends = 0;
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', () => {
+      const reply = (status, data) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(data)); };
+      assert.equal(request.headers.authorization, 'Bearer secret');
+      if (request.url.endsWith('/send')) {
+        const { replies = [] } = JSON.parse(body);
+        if (replies.length && !failedSends) { failedSends += 1; reply(502, {}); return; }
+        received.push(...replies);
+        reply(200, { ok: true });
+        return;
+      }
+      polls += 1;
+      if (polls === 1) reply(200, { commands });
+      else if (received.length < 2) setTimeout(() => reply(200, { commands: [] }), 30);
+      else reply(401, { detail: '连接已被移除' });
+    });
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  context.after(() => server.close());
+  const site = new Site(`http://127.0.0.1:${server.address().port}/`, 'secret');
+  await assert.rejects(serve({
+    site, outbox: new Outbox(site), verifier: new CommandVerifier(() => [key]),
+    router: new CommandRouter({ agents: new Map([['fake', agent]]), folders: [] }),
+  }), /已被移除/);
+  assert.equal(received.find(({ id }) => id === '0').result.sessions.length, 1);
+  assert.match(received.find(({ id }) => id === '1').error, /没有获得本机授权/);
+});
+
+test('command line and version helpers', () => {
+  assert.deepEqual(parseArguments(['--server=https://a/api', '--code', 'X.Y', '--dir', '/a', '--dir', '/b', '--allow-full-access']), {
+    dir: ['/a', '/b'], agent: [], server: 'https://a/api', code: 'X.Y', 'allow-full-access': true,
+  });
+  assert.throws(() => parseArguments(['--nope']), /不认识/);
+  assert.equal(checkServer('https://site.example/api/'), 'https://site.example/api');
+  assert.equal(checkServer('http://127.0.0.1:8000'), 'http://127.0.0.1:8000');
+  assert.throws(() => checkServer('http://site.example/api'), /https/);
+  assert.equal(versionAtLeast([2, 1, 358], [2, 1, 327]), true);
+  assert.equal(versionAtLeast([2, 0, 999], [2, 1, 327]), false);
+  assert.equal(versionAtLeast(null, [0, 1, 0]), false);
+  assert.equal(isFullAccess({ value: 'agent-full-access' }), true);
+  assert.equal(isFullAccess({ id: 'always', name: "Yes, and don't ask again for git" }), false);
+});

@@ -2,10 +2,10 @@ import '../styles/workspace.css';
 import '../styles/reference-mentions.css';
 import { Fragment, Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, FolderOpen, ImagePlus, Info, Loader2, Music, RotateCcw, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, FolderOpen, ImagePlus, Info, Loader2, Lock, Music, RotateCcw, Trash2, X } from 'lucide-react';
 import { ComposerAudioIcon, ComposerImageIcon, ComposerModelIcon, ComposerVideoIcon } from '../components/workspace/ComposerIcons';
 import { StudioInspirationIcon } from '../components/StudioIcons';
-import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, getTaskRatios, getTaskResolutions, getTaskTypeOption, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft } from '../config/creation';
+import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, modelLockMessage, taskLockMessage, getTaskRatios, getTaskResolutions, getTaskTypeOption, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft } from '../config/creation';
 import { formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
 import { formatGenerationError } from '../utils/generationErrors';
@@ -444,9 +444,10 @@ function Workspace({
   const perVideoModel = isPerVideoModel(jimengModel);
   const modelAvailable = isTaskAvailable(taskType, modelSettings.availability)
     && isModelAvailable(taskType, jimengModel, modelSettings.availability);
+  const modelLockReason = modelLockMessage(taskType, jimengModel, modelSettings.availability);
   const availabilityError = !modelSettings.availability
     ? (modelSettings.error ? '模型状态读取失败，请刷新页面后重试' : '正在读取模型状态…')
-    : !modelAvailable ? '当前模型已下架，请选择其他已上架模型' : '';
+    : !modelAvailable ? modelLockReason || '当前模型已下架，请选择其他已上架模型' : '';
   const allowedRatios = getTaskRatios(taskType, jimengModel);
   const allowedResolutions = getTaskResolutions(taskType, jimengModel);
   const durationRange = getTaskDurationRange(taskType, jimengModel);
@@ -1135,7 +1136,7 @@ function Workspace({
     : submissionPaused
       ? '已暂停'
       : !modelAvailable
-        ? '模型已下架'
+        ? (modelLockReason ? '维护中' : '模型已下架')
       : hasEnoughCredits
         ? '生成'
         : '积分不足';
@@ -2038,7 +2039,7 @@ function Workspace({
       const currentAvailability = await modelSettings.refresh();
       controller.signal.throwIfAborted();
       if (!isModelAvailable(taskType, jimengModel, currentAvailability)) {
-        throw new Error('该模型已下架，请选择其他已上架模型后再提交');
+        throw new Error(modelLockMessage(taskType, jimengModel, currentAvailability) || '该模型已下架，请选择其他已上架模型后再提交');
       }
       submission.setPhase('uploading');
       const outcomes = await Promise.allSettled(references.map(uploadReference));
@@ -2745,7 +2746,10 @@ function Workspace({
               label: modelDisplayName(taskType, value),
               menuLabel: modelMenuLabel(taskType, value),
               disabled: !isModelAvailable(taskType, value, modelSettings.availability),
-              meta: !isModelAvailable(taskType, value, modelSettings.availability) ? '已下架' : mediaKind === 'image'
+              lockedReason: modelLockMessage(taskType, value, modelSettings.availability),
+              metaIcon: modelLockMessage(taskType, value, modelSettings.availability) ? Lock : undefined,
+              meta: modelLockMessage(taskType, value, modelSettings.availability) ? '维护中'
+                : !isModelAvailable(taskType, value, modelSettings.availability) ? '已下架' : mediaKind === 'image'
                 ? getTaskResolutions(taskType, value).join(' / ')
                 : isPerVideoModel(value)
                   ? (perVideoCost == null ? '按条计价' : `按条计价 · 约 ${perVideoCost} 积分`)
@@ -2947,6 +2951,7 @@ function Workspace({
             <TaskTypeSwitch
               disabled={runLocked}
               isAvailable={(value) => isTaskAvailable(value, modelSettings.availability)}
+              lockMessage={(value) => taskLockMessage(value, modelSettings.availability)}
               onChange={applyTaskType}
               options={taskTypeOptions}
               value={taskType}

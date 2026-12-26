@@ -588,6 +588,16 @@ class StateStore:
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             )''')
+            # Computers a user connected for 「我的 agent」. Only the token's hash
+            # is kept; conversations stay on the user's computer.
+            connection.execute('''CREATE TABLE IF NOT EXISTS local_agent_bridges (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                platform TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL
+            )''')
 
     def _migrate_history_index(self) -> None:
         with self.transaction() as connection:
@@ -4039,3 +4049,41 @@ class StateStore:
                 (user_id,),
             )
             return cursor.rowcount > 0
+
+    # --- computers connected for 「我的 agent」 ---------------------------------
+
+    @staticmethod
+    def _local_agent_bridge(row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"], "userId": row["user_id"], "name": row["name"],
+            "platform": row["platform"], "createdAt": float(row["created_at"]),
+        }
+
+    def create_local_agent_bridge(
+        self, *, bridge_id: str, user_id: str, token_hash: str, name: str, platform: str, now: float,
+    ) -> None:
+        with self.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_agent_bridges (id, user_id, token_hash, name, platform, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (bridge_id, user_id, token_hash, name, platform, float(now)),
+            )
+
+    def get_local_agent_bridge(self, *, token_hash: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM local_agent_bridges WHERE token_hash = ?", (token_hash,),
+            ).fetchone()
+        return self._local_agent_bridge(row) if row else None
+
+    def list_local_agent_bridges(self, user_id: str) -> List[Dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM local_agent_bridges WHERE user_id = ? ORDER BY created_at", (user_id,),
+            ).fetchall()
+        return [self._local_agent_bridge(row) for row in rows]
+
+    def delete_local_agent_bridge(self, bridge_id: str, *, user_id: str) -> bool:
+        with self.transaction() as connection:
+            return connection.execute(
+                "DELETE FROM local_agent_bridges WHERE id = ? AND user_id = ?", (bridge_id, user_id),
+            ).rowcount > 0
