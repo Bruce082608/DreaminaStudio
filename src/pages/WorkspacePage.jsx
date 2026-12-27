@@ -1129,6 +1129,11 @@ function Workspace({
     : apiStatus.startsWith('正在连接')
       ? 'pending'
       : 'online';
+  const agentWorkspace = useMemo(() => ({
+    draft, availability: modelSettings.availability, isAdmin,
+    folder: outputFolders.selected.name, folders: outputFolders.folders,
+    inFlightCount, serviceState, submissionPaused: submissionControl ? submissionPaused : null,
+  }), [draft, modelSettings.availability, isAdmin, outputFolders.selected.name, outputFolders.folders, inFlightCount, serviceState, submissionControl, submissionPaused]);
   const serviceStateLabel = serviceState === 'offline'
     ? '创作服务离线'
     : serviceState === 'pending'
@@ -3394,6 +3399,7 @@ function Workspace({
           )}
         >
           <StudioAgentSidebar
+            agentWorkspace={agentWorkspace}
             ref={desktop ? desktopAgentRef : undefined}
             auth={auth}
             open={agentOpen}

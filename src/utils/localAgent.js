@@ -46,6 +46,21 @@ export async function signCommand(key, method, params) {
   return { payload, signature: toBase64Url(new Uint8Array(signature)) };
 }
 
+// A separate signature domain prevents a site-tool event from being replayed as a bridge command.
+export async function verifySiteEvent(key, event) {
+  if (!key || typeof event.payload !== 'string' || typeof event.signature !== 'string') return null;
+  try {
+    const hmac = await crypto.subtle.importKey('raw', fromBase64Url(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+    const ok = await crypto.subtle.verify('HMAC', hmac, fromBase64Url(event.signature),
+      new TextEncoder().encode('studio-tool-v1:' + event.payload));
+    if (!ok) return null;
+    const data = JSON.parse(event.payload);
+    return Math.abs(Date.now() - data.at) < 60000 ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 // --- connecting ---------------------------------------------------------------
 
 /** One command that downloads the bridge and connects it. `$HOME` works in PowerShell and in bash. */

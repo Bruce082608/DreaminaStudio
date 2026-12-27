@@ -437,6 +437,79 @@ summary.local-agent-tool-label:hover {
   opacity: 0.6;
 }
 
+.local-agent-site,
+.local-agent-site label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: var(--studio-text-xs);
+  color: var(--studio-text);
+}
+.local-agent-site { margin-bottom: 0.45rem; }
+.local-agent-site select,
+.local-agent-site button,
+.local-agent-files {
+  font: inherit;
+  color: var(--studio-text);
+  border: 1px solid var(--studio-line);
+  padding: 0.22rem 0.4rem;
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  cursor: pointer;
+}
+.local-agent-files { position: relative; overflow: hidden; }
+.local-agent-files input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.local-agent-site small { width: 100%; color: var(--studio-muted); font-size: inherit; }
+
+.local-agent-memory {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.4rem;
+  color: var(--studio-text);
+  font-size: var(--studio-text-xs);
+  cursor: pointer;
+}
+
+.local-agent-memory input {
+  margin: 0;
+  accent-color: var(--studio-ink);
+}
+
+.local-agent-memory span {
+  flex: 1;
+  color: var(--studio-muted);
+}
+
+.local-agent-snapshot {
+  margin-top: 0.25rem;
+  font-size: var(--studio-text-xs);
+}
+
+.local-agent-snapshot summary {
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.local-agent-snapshot dl {
+  max-height: 16rem;
+  margin: 0.45rem 0 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.local-agent-snapshot dt {
+  font-weight: 600;
+}
+
+.local-agent-snapshot dd {
+  margin: 0.1rem 0 0.5rem;
+  opacity: 0.88;
+}
+
 .local-agent-usage {
   color: var(--studio-faint);
   font-size: var(--studio-text-xs);

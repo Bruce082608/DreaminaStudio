@@ -74,7 +74,10 @@ npm run dev
 - **连接**：在「我的 agent」获取命令，粘贴到电脑终端运行一次（需要 Node.js 22+），窗口保持打开。以后运行 `node "$HOME/dreamina-agent-bridge.mjs"` 即可。`--dir <文件夹>` 添加允许新建对话的文件夹，`--help` 查看其余选项。
 - **桥接程序**：`public/downloads/dreamina-agent-bridge.mjs`，单文件、无依赖，随前端一起发布。它通过 [Agent Client Protocol](https://agentclientprotocol.com) 驱动 agent；首次使用 Claude Code / Codex 时会用 npm 把对应适配器装到 `~/.dreamina-agent/adapters`，版本固定在文件开头的 `PRESETS`，升级时改那里。dsh 使用官方自带的 `dsh --profile acp`。其他支持 ACP 的 agent 可写进 `~/.dreamina-agent/config.json`（格式见 `--help`）。
 - **授权**：连接命令里的密钥由浏览器生成，只存在浏览器和那台电脑上，不发给服务器。每条指令都带签名，桥接程序拒绝未授权浏览器的指令，因此只拿到网站账号或数据库不能操作用户的电脑。换浏览器或手机时，需要在电脑上再运行一次新命令。能修改网站前端代码的人仍可以冒用已授权的浏览器，请保护好发布权限。
-- **权限**：桥接程序默认去掉「跳过全部确认」的模式和选项，除非用户在本机加 `--allow-full-access`。新对话只能开在 `--dir` 指定或 agent 用过的文件夹里。
+- 网页的「权限模式」控制本机文件、命令和网络。首次连接可勾选「记住完全访问」。已有配对停止旧桥接后用 `node "$HOME/dreamina-agent-bridge.mjs" --default-full-access` 启动一次即可记住。使用 `--restricted` 恢复默认限制，`--allow-full-access` 只在本次启动允许选择完全访问。请只在可信电脑和浏览器上启用。每次重新启动会使用本机默认值。
+- 「网站权限」可以关闭、仅读取或读写。读写允许按当前账号权限提交任务、消耗积分、修改和删除数据。只有超级管理员能使用超级管理员接口。服务端继续执行角色、二次验证和资源归属检查。网站权限仅限制这组工具，拥有本机完全访问的 agent 仍可使用其他本机工具。
+- 「工作记忆」独立于网站工具。在默认工作区开启，随每条非斜杠命令的消息附加最新预设、积分和创作信息。内容会进入所选 agent 的上下文和本机对话历史。关闭后不再附加新数据，旧消息仍保留。
+- 桥接 1.1 通过本地管道为每个 ACP 会话提供 `dreamina_studio` MCP 工具。使用 `studio_search` 获取可用操作，`studio_schema` 查看参数，`studio_call` 执行，`studio_result` 查看长结果。需要上传时在网页添加文件，表单字段使用 `@file:0` 等引用。关闭或刷新网页会中断工具回传，写入超时先检查实际结果。账号密码、两步验证和登录令牌管理保留在网页。添加站内业务接口后运行 `python scripts/export_agent_tools.py` 更新目录，使用 `--check` 验证。
 - **数据**：对话内容经过服务器内存转发，不写入数据库或日志。数据库的 `local_agent_bridges` 表只存连接令牌的哈希和电脑名称。
 - **已知差异**：不要同时在网页和桌面给同一个对话发消息。桌面上新发的内容要点「同步」才会出现在网页。官方 dsh 的 ACP 不回放历史，也不收图片，网页只显示从网页发出的消息，但之前的上下文仍然有效。
 - **开关**：`DREAMINA_LOCAL_AGENT_ENABLED`（默认开）、`DREAMINA_LOCAL_AGENT_ADMIN_ONLY`（默认关，开启后仅管理员可用）。

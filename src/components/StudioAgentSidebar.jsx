@@ -1534,6 +1534,7 @@ function ConversationHistory({ conversations, loading, error, activeId, onSelect
 const StudioAgentSidebar = memo(function StudioAgentSidebar({
   ref,
   auth,
+  agentWorkspace,
   open,
   workspaceMode = false,
   assetsOpen,
@@ -1845,7 +1846,8 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
       {localMounted ? (
         // Kept mounted while the AI 导演 is showing, so a running reply keeps streaming.
         <div className="local-agent" hidden={!showingLocal}>
-          <LocalAgentPane active={open && showingLocal} token={authToken} userId={userId}
+          <LocalAgentPane key={userId} active={open && showingLocal} token={authToken} userId={userId} workspace={agentWorkspace}
+            role={auth?.user?.role} onChange={onCreditsChanged}
             canFillPrompt={canFillPrompt} onFillPrompt={onFillPrompt} />
         </div>
       ) : null}

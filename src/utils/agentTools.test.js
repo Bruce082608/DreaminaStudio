@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { studioTurn } from './agentTools.js';
+
+function tools(role, mode = 'write', options = {}) {
+  const invoke = studioTurn({ role, mode, signal: new AbortController().signal, token: 'user-token', ...options });
+  return (operation, args = {}, tool = 'studio_call') => invoke({ tool, args: { operation, ...args } });
+}
+
+test('catalog is scoped by access, actual backend role and operation allowlist', async () => {
+  const user = tools('user');
+  const admin = tools('admin');
+  const root = tools('super_admin');
+  const catalog = await root('', {}, 'studio_search');
+  assert.ok(catalog.operations.length >= 159);
+  assert.ok(catalog.operations.some((s) => s.startsWith('update_admin_user_role ')));
+  assert.ok(!catalog.operations.some((s) => /\/worker\/|\/local-agent\/|\/auth\/(refresh|login)|mfa/.test(s)));
+  const schema = await admin('create_agent_run', {}, 'studio_schema');
+  assert.ok(schema.components.schemas.AgentCreatePayload.properties.idea);
+  await assert.rejects(user('get_users'), /权限/);
+  await assert.rejects(admin('update_admin_user_role'), /权限/);
+  await assert.rejects(tools('super_admin', 'read')('create_admin_self_grant'), /权限/);
+  await assert.rejects(root('toString'), /权限/);
+  await assert.rejects(root('update_me', { body: { newPassword: 'bad' } }), /昵称/);
+  await assert.rejects(root('create_admin_user_grant', { params: { user_id: '../me' } }), /无效/);
+  await assert.rejects(root('create_admin_user_grant', { params: { user_id: '%2F' } }), /无效/);
+});
+
+test('role-checked request uses existing API, file handles and redacts credentials', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    requests.push([path, options]);
+    return Response.json({ nested: { apiKey: 'hidden', enabled: true }, token: 'sensitive' });
+  });
+  let changed = '';
+  const admin = tools('admin', 'write', { onChange: (path) => { changed = path; }, files: [new File(['x'], 'x.png')] });
+  const result = await admin('create_admin_user_grant', { params: { user_id: 'user-1' }, body: { amount: 42 } });
+  assert.deepEqual(result, { nested: { enabled: true } });
+  assert.equal(changed, '/admin/users/{user_id}/credits');
+  assert.equal(requests[0][0], '/api/admin/users/user-1/credits');
+  assert.equal(requests[0][1].method, 'POST');
+  assert.equal(requests[0][1].headers.Authorization, 'Bearer user-token');
+  assert.equal(requests[0][1].redirect, 'error');
+  await admin('upload_library_asset', { body: { image: '@file:0' } });
+  assert.equal(requests[1][1].body.get('image').name, 'x.png');
+  await admin('get_history_page', { params: { q: 'a&b' } });
+  assert.equal(requests[2][0], '/api/agent/history?q=a%26b');
+});
+
+test('the workspace can be edited without submitting, and read-only sessions cannot edit it', async () => {
+  let filled = '';
+  const options = { workspace: { draft: { prompt: 'before' } }, onFillPrompt: (p) => { filled = p; return true; } };
+  const read = tools('admin', 'read', options);
+  const write = tools('admin', 'write', options);
+  assert.equal((await read('workspace_draft')).prompt, 'before');
+  await assert.rejects(read('workspace_fill_prompt', { body: { prompt: 'after' } }), /权限/);
+  assert.equal(filled, '');
+  const saved = await write('workspace_fill_prompt', { body: { prompt: 'after' } });
+  assert.equal(saved.submitted, false);
+  assert.equal(filled, 'after');
+  assert.equal((await write('workspace_draft')).prompt, 'after');
+});
+
+test('large results are paged without repeating requests, revocation and failures are explicit', async (t) => {
+  const controller = new AbortController();
+  const mock = t.mock.method(globalThis, 'fetch', async () => Response.json({ value: 'x'.repeat(30000) + 'last' }));
+  const admin = tools('admin', 'write', { signal: controller.signal });
+  const result = await admin('get_users');
+  assert.ok(result.resultId);
+  assert.match((await admin('', { resultId: result.resultId, search: 'last' }, 'studio_result')).text, /last/);
+  assert.equal(mock.mock.callCount(), 1);
+  mock.mock.mockImplementation(async () => Response.json({ detail: 'forbidden' }, { status: 403 }));
+  await assert.rejects(admin('get_users'), /403/);
+  controller.abort();
+  await assert.rejects(admin('get_users'), /abort/i);
+});

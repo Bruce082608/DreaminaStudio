@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createInterface } from 'node:readline';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -7,18 +9,19 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  Agent, checkServer, CommandRouter, CommandVerifier, isFullAccess, Outbox, parseArguments, serve, sign, Site, versionAtLeast,
+  Agent, StudioPipe, checkServer, CommandRouter, CommandVerifier, isFullAccess, Outbox, parseArguments, serve, sign, Site, versionAtLeast,
 } from '../../public/downloads/dreamina-agent-bridge.mjs';
-import { applySessionUpdate, createBrowserKey, signCommand } from '../../src/utils/localAgent.js';
+import { applySessionUpdate, createBrowserKey, signCommand, verifySiteEvent } from '../../src/utils/localAgent.js';
+import { splitStudioMemory, withStudioMemory } from '../../src/utils/localAgentMemory.js';
 
 const FAKE_AGENT = fileURLToPath(new URL('./fake_agent.mjs', import.meta.url));
 
 /** An agent, a router, and the conversation the web page would hold. */
-function setup(context, { flags = [], allowFullAccess = false } = {}) {
+function setup(context, { flags = [], allowFullAccess = false, defaultFullAccess = false } = {}) {
   const home = mkdtempSync(path.join(os.tmpdir(), 'bridge-test-'));
   const page = { conversation: null, updates: 0 };
   const agent = new Agent({ id: 'fake', name: 'Fake', login: '请先登录。', resume: (id) => `fake --resume ${id}` }, {
-    folders: [home], home, allowFullAccess,
+    folders: [home], home, allowFullAccess, defaultFullAccess,
     launch: () => spawn(process.execPath, [FAKE_AGENT, ...flags], { stdio: ['pipe', 'pipe', 'ignore'] }),
     emit: (update) => {
       page.updates += 1;
@@ -67,6 +70,21 @@ test('opens a desktop conversation with its history and continues it', async (co
   assert.equal(again.seq, page.conversation.seq);
 });
 
+test('an existing ACP bridge delivers the snapshot and keeps the question as the title', async (context) => {
+  const { page, run, show } = setup(context);
+  const { sessionId } = await show('create', {});
+  context.mock.method(globalThis, 'fetch', async (url) => Response.json(
+    url.endsWith('/settings') ? { directorDefaults: { style: '水彩' } } : { balance: 42 },
+  ));
+  const text = await withStudioMemory('画什么？', 'test', { draft: { taskType: 'text2image' } }, new AbortController().signal);
+  await run('prompt', { sessionId, text });
+  await until(() => page.conversation.running === false && page.conversation.items.length === 2, 'reply');
+  const snapshot = await run('open', { sessionId });
+  assert.equal(snapshot.title, '画什么？');
+  assert.equal(snapshot.items[1].text, '收到：' + text);
+  assert.equal(splitStudioMemory(snapshot.items[0].text).data.积分余额, 42);
+});
+
 test('asks for approval on the page and reports the outcome', async (context) => {
   const { page, run, show } = setup(context);
   const { sessionId } = await show('create', {});
@@ -108,6 +126,53 @@ test('keeps web conversations out of modes that skip every confirmation', async 
 
   const trusted = setup(context, { flags: ['--full-access'], allowFullAccess: true });
   assert.equal((await trusted.show('create', {})).config[0].value, 'bypassPermissions');
+});
+
+test('full access requires local opt-in and uses the native mode for permission prompts', async (context) => {
+  const { run, show, page } = setup(context, { allowFullAccess: true, defaultFullAccess: true });
+  const { sessionId, config } = await show('create', {});
+  assert.equal(config[0].value, 'bypassPermissions');
+  await run('prompt', { sessionId, text: 'run echo ok' });
+  await until(() => page.conversation.items.at(-1)?.text === '命令已执行', 'auto-approval');
+  assert.equal(page.conversation.items.some((i) => i.type === 'permission'), false);
+  await run('configure', { sessionId, id: 'mode', value: 'default' });
+  await run('prompt', { sessionId, text: 'run echo again' });
+  await until(() => page.conversation.items.some((i) => i.type === 'permission'), 'manual permission');
+  await run('cancel', { sessionId });
+});
+
+test('real MCP child, signed tool events and browser replies are scoped to the current turn', async (t) => {
+  const events = [];
+  const pipe = new StudioPipe((e) => events.push(e));
+  const [server] = await pipe.listen();
+  const child = spawn(server.command, server.args, { windowsHide: true,
+    env: { ...process.env, ...Object.fromEntries(server.env.map(({ name, value }) => [name, value])) } });
+  t.after(() => { child.kill(); pipe.close(); });
+  const reader = createInterface({ input: child.stdout });
+  const ask = async (method, params) => {
+    const answer = once(reader, 'line');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n');
+    return JSON.parse((await answer)[0]).result;
+  };
+  assert.equal((await ask('initialize', {})).serverInfo.name, 'dreamina_studio');
+  assert.equal((await ask('tools/list')).tools.length, 4);
+  const input = { name: 'studio_call', arguments: { operation: 'get_users' } };
+  assert.equal((await ask('tools/call', input)).isError, true);
+  const key = createBrowserKey();
+  pipe.begin('turn-1', key);
+  const reply = ask('tools/call', input);
+  const event = await until(() => events[0], 'MCP event');
+  assert.equal(await verifySiteEvent(createBrowserKey(), event), null);
+  assert.equal(await verifySiteEvent(key, { ...event, payload: event.payload + ' ' }), null);
+  const request = await verifySiteEvent(key, event);
+  assert.equal(request.args.operation, 'get_users');
+  assert.throws(() => pipe.answer(request, createBrowserKey()), /已结束/);
+  pipe.answer({ ...request, result: [{ name: 'Alice' }] }, key);
+  assert.match((await reply).content[0].text, /Alice/);
+  assert.throws(() => pipe.answer(request, key), /已结束/);
+  pipe.end();
+  assert.equal((await verifySiteEvent(key, events[1])).tool, 'end');
+  assert.equal((await ask('tools/call', input)).isError, true);
 });
 
 test('refuses folders, sessions and operations the computer did not offer', async (context) => {
