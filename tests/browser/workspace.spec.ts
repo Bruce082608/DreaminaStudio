@@ -2453,6 +2453,50 @@ test('a director folder deletes a shot card with its retries and keeps other sho
   expect(errors).toEqual([]);
 });
 
+test('narrow screens keep frame order, retry and removal clear when one upload fails', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  const { errors } = await app(page);
+  const attempts: string[] = [];
+  const billed: string[][] = [];
+  await page.route('**/api/agent/uploads', route => {
+    attempts.push(route.request().headers()['idempotency-key']);
+    if (attempts.length === 1) return route.fulfill({ status: 400, json: { detail: '参考图片暂时无法读取，请重试。' } });
+    return route.fulfill({ json: { id: `image-${attempts.length}`, mediaType: 'image' } });
+  });
+  await page.route('**/api/agent/runs', route => {
+    if (route.request().method() === 'POST') billed.push(route.request().postDataJSON().imageNames);
+    return route.fallback();
+  });
+  await page.goto('/#/create');
+  await page.getByRole('tab', { name: '首尾帧' }).click();
+  await page.getByRole('textbox', { name: '首尾帧提示词' }).fill('从清晨到日落');
+  await page.locator('.single-clip-stage input[type=file]').first().setInputFiles(
+    ['dusk.png', 'dawn.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })));
+  await expect(page.getByRole('button', { name: '将dusk.png前移' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '将dawn.png后移' })).toBeDisabled();
+  await page.getByRole('button', { name: '将dawn.png前移' }).click();
+  const items = page.locator('.single-reference-item');
+  await expect(items.first()).toContainText('dawn.png');
+  await page.locator('.single-submit-button').click();
+  const error = page.locator('.single-api-message');
+  await expect(error).toContainText('参考图片暂时无法读取');
+  await expect(items.getByText('已上传', { exact: true })).toHaveCount(1);
+  expect(billed).toHaveLength(0);
+  await items.getByRole('button', { name: '重试' }).click();
+  await expect(items.getByText('已上传', { exact: true })).toHaveCount(2);
+  await expect(error).toHaveCount(0);
+  expect(await items.evaluateAll(nodes => nodes.every(node =>
+    node.scrollWidth <= node.clientWidth + 1 &&
+    Math.abs(node.querySelector('img')!.getBoundingClientRect().top
+      - node.querySelector('.single-reference-remove')!.getBoundingClientRect().top) <= 5
+  ))).toBe(true);
+  await page.locator('.single-submit-button').click();
+  await expect.poll(() => billed).toEqual([['dawn.png','dusk.png']]);
+  expect(attempts).toHaveLength(3);
+  expect(attempts[2]).toBe(attempts[0]);
+  expect(errors).toEqual([]);
+});
+
 test('the workspace recovers its health indicator without clearing drafts or unrelated task errors', async ({ page }) => {
   const { errors } = await app(page);
   let healthy = false;

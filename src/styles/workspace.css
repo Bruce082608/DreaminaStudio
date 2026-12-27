@@ -999,9 +999,15 @@ body.is-resizing-prompt * {
   gap: 0.1rem;
 }
 
-.workspace-shell .single-reference-move button:hover {
+.workspace-shell .single-reference-move button:hover:not(:disabled),
+.workspace-shell .reference-upload-state button:hover:not(:disabled) {
   background: var(--studio-n150);
   color: var(--studio-n900);
+}
+
+.workspace-shell .single-reference-move button:disabled {
+  opacity: .3;
+  cursor: default;
 }
 
 .workspace-shell .single-reference-item input {
@@ -1035,7 +1041,7 @@ body.is-resizing-prompt * {
   color: var(--studio-faint);
 }
 
-.workspace-shell .single-reference-item button:hover {
+.workspace-shell .single-reference-item .single-reference-remove:hover:not(:disabled) {
   background: var(--studio-danger-soft);
   color: var(--studio-danger);
 }
@@ -3546,6 +3552,59 @@ body.is-resizing-prompt * {
 
   .workspace-shell .single-submit-button {
     min-height: 2.75rem;
+  }
+}
+
+@media (max-width: 480px) {
+  /* Keep the media, its name and its remove action together. Long upload
+     errors and first/last-frame ordering controls get their own line. */
+  .workspace-shell .single-reference-list > .single-reference-item {
+    width: 100%;
+  }
+  .workspace-shell .single-reference-list .single-reference-item > :is(input, .single-reference-name) {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+  }
+  .workspace-shell .single-reference-item > .single-reference-remove {
+    flex: 0 0 2.75rem;
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+  .workspace-shell .single-reference-item > .reference-upload-state:has(button) {
+    flex: 1 0 100%;
+    max-width: none;
+    order: 3;
+    justify-content: space-between;
+  }
+  .workspace-shell .single-reference-item .reference-upload-state button {
+    flex: none;
+    width: auto;
+    min-width: 3.5rem;
+    border-radius: var(--studio-radius-control);
+  }
+  .workspace-shell .single-reference-item:has(.single-reference-move) {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    row-gap: 0.2rem;
+  }
+  .workspace-shell .single-reference-item:has(.single-reference-move) > .single-reference-remove {
+    grid-area: 1 / 4;
+  }
+  .workspace-shell .single-reference-item:has(.single-reference-move) > .single-reference-move {
+    grid-area: 2 / 3 / 3 / -1;
+    justify-self: end;
+  }
+  .workspace-shell .single-reference-item:has(.single-reference-move) > .reference-upload-state {
+    grid-area: 2 / 1 / 3 / 3;
+    padding-inline-start: 0.35rem;
+  }
+  .workspace-shell .single-reference-item:has(.single-reference-move) > .reference-upload-state:has(button) {
+    grid-area: 3 / 1 / 4 / -1;
+  }
+  .workspace-shell .single-composer[data-toolbar-density='compact-icons'] .single-reference-trigger.has-items {
+    padding-inline: 0.3rem;
+    min-width: 2.75rem;
   }
 }
 

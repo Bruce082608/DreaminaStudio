@@ -226,7 +226,7 @@ export default function DesktopReferencePicker({
                     <span className="single-reference-move">
                       <button
                         aria-label={`将${item.name}前移`}
-                        disabled={runLocked}
+                        disabled={runLocked || imageOrder === 0}
                         onClick={() => onMove(item.id, -1)}
                         type="button"
                       >
@@ -234,7 +234,7 @@ export default function DesktopReferencePicker({
                       </button>
                       <button
                         aria-label={`将${item.name}后移`}
-                        disabled={runLocked}
+                        disabled={runLocked || imageOrder === imageRefs.length - 1}
                         onClick={() => onMove(item.id, 1)}
                         type="button"
                       >

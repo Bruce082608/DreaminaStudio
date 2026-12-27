@@ -1971,6 +1971,8 @@ function Workspace({
   }
 
   function removeReference(referenceId) {
+    const removedError = references.find(item => item.id === referenceId)?.uploadError;
+    if (removedError) setApiError(current => current === removedError ? '' : current);
     setReferences((current) => {
       const itemToRemove = current.find((item) => item.id === referenceId);
       if (itemToRemove) releaseReference(itemToRemove);
@@ -2019,6 +2021,7 @@ function Workspace({
       });
       const durationPatch = uploaded.durationSeconds ? { durationSeconds: uploaded.durationSeconds } : {};
       patch({ uploadId: uploaded.id, uploadStatus: 'ready', uploadError: '', ...durationPatch });
+      if (item.uploadError) setApiError(current => current === item.uploadError ? '' : current);
       return { ...item, uploadId: uploaded.id, uploadStatus: 'ready', ...durationPatch };
     } catch (error) {
       patch({ uploadStatus: 'error', uploadError: error.message });
@@ -3150,7 +3153,7 @@ function Workspace({
                           <span className="single-reference-move">
                             <button
                               aria-label={`将${item.name}前移`}
-                              disabled={runLocked}
+                              disabled={runLocked || imageOrder === 0}
                               onClick={() => moveReference(item.id, -1)}
                               type="button"
                             >
@@ -3158,7 +3161,7 @@ function Workspace({
                             </button>
                             <button
                               aria-label={`将${item.name}后移`}
-                              disabled={runLocked}
+                              disabled={runLocked || imageOrder === imageRefs.length - 1}
                               onClick={() => moveReference(item.id, 1)}
                               type="button"
                             >
