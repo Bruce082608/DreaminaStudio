@@ -1817,6 +1817,52 @@ test('transient authentication failure preserves session and user draft',async({
   expect(state.errors).toEqual([]);
 });
 
+test('notification retry and task links work in the studio and across routes without replacing a draft', async ({ page }) => {
+  const { errors } = await app(page);
+  const task = { id: 'notice-run', creationMode: 'single', idea: '通知中的视频', taskType: 'text2video',
+    mediaType: 'video', status: 'completed', stage: 'completed', createdAt: 10, updatedAt: 15, scenes: [],
+    finalVideoUrl: '/notice-preview.webm' };
+  const notice = { id: 'notice', type: 'task_completed', title: '视频生成完成', entityId: task.id,
+    createdAt: 15, actionPath: '#/create', readAt: null };
+  let available = false;
+  let read = false;
+  await page.route('**/api/notifications?*', route => available
+    ? route.fulfill({ json: [{ ...notice, readAt: read ? 20 : null }] })
+    : route.fulfill({ status: 503, json: { detail: '通知暂时不可用' } }));
+  await page.route('**/api/notifications/notice/read', route => {
+    read = true;
+    return route.fulfill({ json: { ...notice, readAt: 20 } });
+  });
+  await page.route('**/api/agent/runs/notice-run', route => route.fulfill({ json: task }));
+  await page.route('**/notice-preview.webm', route => route.fulfill({ contentType: 'video/webm', body: previewClip }));
+  await page.goto('/#/create');
+  const prompt = page.getByRole('textbox', { name: '首尾帧提示词' });
+  await page.getByRole('tab', { name: '首尾帧' }).click();
+  await prompt.fill('还没提交的两帧');
+  await page.locator('.single-clip-stage input[type=file]').first().setInputFiles(
+    ['first.png', 'last.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })));
+  await expect(page.locator('.single-reference-item')).toHaveCount(2);
+  await page.locator('.notification-bell').click();
+  const reload = page.getByRole('button', { name: '重新加载' });
+  await expect(reload).toBeVisible();
+  await expect(page.getByText('暂无通知')).toHaveCount(0);
+  available = true;
+  await reload.click();
+  for (const path of ['create', 'credits']) {
+    if (path === 'credits') {
+      await page.getByRole('button', { name: /^积分中心，/ }).click();
+      await page.locator('.credits-shell .notification-bell').click();
+    }
+    await page.locator('.notification-item').filter({ hasText: '视频生成完成' }).click();
+    await expect(page.locator('.single-result-panel')).toContainText('通知中的视频');
+    await expect(prompt).toHaveValue('还没提交的两帧');
+    await expect(page.locator('.single-reference-item')).toHaveCount(2);
+    await expect(page.locator('.notification-bell')).toHaveAccessibleName('通知');
+  }
+  expect(read).toBe(true);
+  expect(errors).toEqual([]);
+});
+
 test('web director starters and conversation search preserve the unsent draft', async ({ page }) => {
   const { requests, errors } = await app(page);
   await page.addInitScript(() => localStorage.setItem('dreamina_studio_agent_open', '1'));
@@ -2002,6 +2048,36 @@ test('mobile and reduced motion login do not request background video',async({pa
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('把想象，拍成电影。');
   await expect.poll(() => page.locator('.auth-shell').evaluate(el => getComputedStyle(el, '::before').backgroundImage)).toContain('sky-whale-poster');
   expect(media).toEqual([]); await expect(page.locator('.auth-wallpaper-video')).toHaveCount(0);
+});
+
+test('explicit logout stops pending saves across tabs and only removes the current creator’s draft', async ({ page, context }) => {
+  await app(page);
+  await page.goto('/#/create');
+  const prompt = page.getByRole('textbox', { name: '文生视频提示词' });
+  await prompt.fill('退出时应清除的草稿');
+  const key = 'dreamina-draft-v1:browser-user';
+  await expect.poll(() => page.evaluate(key => localStorage.getItem(key), key)).toContain('退出时应清除的草稿');
+  await page.evaluate(() => localStorage.setItem('dreamina-draft-v1:other', '保留另一个账号的草稿'));
+  const second = await context.newPage();
+  await app(second);
+  await second.goto('/#/create');
+  const otherPrompt = second.getByRole('textbox', { name: '文生视频提示词' });
+  await expect(otherPrompt).toHaveValue('退出时应清除的草稿');
+  await second.locator('.workspace-account-trigger').click();
+  await prompt.fill('不要让卸载时的自动保存写回');
+  await second.getByRole('menuitem', { name: '退出登录' }).click();
+  await expect(second).toHaveURL(/#\/login$/);
+  await expect(page).toHaveURL(/#\/login$/);
+  await expect(page.locator('.auth-card')).toBeVisible();
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem('dreamina-draft-v1:other'))).toBe('保留另一个账号的草稿');
+  await second.close();
+  await page.route('**/api/auth/login', route => route.fulfill({ json: auth }));
+  await page.getByLabel('邮箱', { exact: true }).fill(user.email);
+  await page.getByPlaceholder('请输入密码').fill('browser-test-password');
+  await page.getByRole('button', { name: '登录并开始创作' }).click();
+  await expect(prompt).toBeEnabled();
+  await expect(prompt).toHaveValue('');
 });
 
 test('switching accounts never restores another users local draft',async({page})=>{

@@ -1,6 +1,6 @@
 import '../styles/workspace.css';
 import '../styles/reference-mentions.css';
-import { Fragment, Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, FolderOpen, ImagePlus, Info, Loader2, Lock, Music, RotateCcw, Trash2, X } from 'lucide-react';
 import { ComposerAudioIcon, ComposerImageIcon, ComposerModelIcon, ComposerVideoIcon } from '../components/workspace/ComposerIcons';
@@ -20,6 +20,7 @@ import RunFollowUps from '../components/RunFollowUps';
 import RunMedia from '../components/RunMedia';
 import ImagePreviewDialog from '../components/ImagePreviewDialog';
 import ModalLayer from '../components/ModalLayer';
+import { TaskNotificationContext } from '../utils/taskNotification';
 import { canChooseDownloadDirectory } from '../utils/downloadDirectory';
 import { canShareFile, downloadHistoryItem, downloadLocationMessage, shareFile } from '../utils/historyDownloads';
 import {
@@ -273,6 +274,7 @@ function Workspace({
   desktopNotices = null,
 }) {
   const desktop = typeof desktopChrome === 'function';
+  const [notificationTask, selectNotificationTask] = useContext(TaskNotificationContext);
   // The desktop views and what 返回 goes back to (desktopNavigation.js).
   const [desktopNav, setDesktopNav] = useState(() => {
     if (!desktop) return initialDesktopNav();
@@ -1729,12 +1731,15 @@ function Workspace({
     try {
       if (project.summaryOnly || (project.mediaType !== 'image' && project.status !== 'completed')) {
         const followRetry = project.status === 'completed' ? '' : '?follow_retry=true';
-        project = await apiRequest(`/agent/runs/${encodeURIComponent(project.id)}${followRetry}`, { authToken: auth?.token });
+        project = await apiRequest(`/agent/runs/${encodeURIComponent(project.id)}${followRetry}`, {
+          authToken: auth?.token, requestPolicy: apiRequestPolicies.agentRunStatus,
+        });
       }
       if (requestId !== restoreDraftRequestRef.current || submissionInFlightRef.current) return;
     } catch (error) {
       if (requestId === restoreDraftRequestRef.current) {
-        setApiError(error.message);
+        setRestoringProjectId('');
+        setApiError(error.status === 404 ? '这条任务已被删除或无法查看，请在历史记录中选择其他作品。' : error.message);
         if (desktop) focusComposer();
       }
       return;
@@ -1752,11 +1757,8 @@ function Workspace({
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
-    if (!desktop) {
-      references.forEach(releaseReference);
-      setReferences([]);
-      applyProjectDraftFields(project);
-    }
+    // Viewing a result must not change the user's unsent draft. Only the
+    // explicit 重新编辑 action restores the prompt, settings and references.
     setRetryRequestError(null);
 
     if (!syncAgentRun(project)) {
@@ -2432,6 +2434,14 @@ function Workspace({
       sendAssetToAgent,
       handleAssetDeleted,
       openProject,
+      openNotificationTask(task) {
+        if (!desktop && !isDockedLayout()) {
+          closeAgentIfDrawer();
+          setAssetsOpen(false);
+        }
+        if (isPhoneRef.current) setMobileView('create');
+        openProject({ ...task, summaryOnly: true });
+      },
       restoreProjectForEditing,
       deleteProject,
       removeProjectsFromHistory,
@@ -2450,6 +2460,14 @@ function Workspace({
       },
     };
   });
+
+  useEffect(() => {
+    if (!notificationTask || !draftReady || isSubmitting) return;
+    selectNotificationTask(null);
+    if (notificationTask.userId === auth?.user?.id) {
+      panelHandlersRef.current.openNotificationTask(notificationTask);
+    }
+  }, [auth?.user?.id, draftReady, isSubmitting, notificationTask, selectNotificationTask]);
 
   const handleCloseAssets = useCallback(() => panelHandlersRef.current.updateAssetsOpen(false), []);
   const handleReferenceMode = useCallback(() => panelHandlersRef.current.switchReferenceMode(), []);
@@ -2523,7 +2541,7 @@ function Workspace({
               <div className={`single-result-placeholder ${isGenerating ? 'is-generating' : ''}`}>
                 {isGenerating ? <Loader2 className="spin" size={28} /> : <ImagePlus size={28} />}
                 <span>
-                  {runStatus === 'failed'
+                  {runStatus === 'cancelled' ? '已取消生成' : runStatus === 'failed'
                     ? '生成未完成'
                     : activeImageTileCount > 1 ? `正在生成 ${activeImageTileCount} 张图片` : '正在生成图片'}
                 </span>
@@ -2557,7 +2575,7 @@ function Workspace({
                   </figure>
                 );
               })
-            ) : runStatus === 'failed' ? null : (
+            ) : runStatus === 'failed' || runStatus === 'cancelled' ? null : (
               Array.from({ length: activeImageTileCount }, (_, index) => (
                 <div className="single-image-result is-pending" key={`pending-${index}`} aria-hidden="true" style={{ '--i': index }} />
               ))
@@ -2574,7 +2592,7 @@ function Workspace({
               <div className={`single-result-placeholder ${isGenerating ? 'is-generating' : ''}`}>
                 {isGenerating ? <Loader2 className="spin" size={28} /> : <Film size={28} />}
                 <span>
-                  {runStatus === 'failed'
+                  {runStatus === 'cancelled' ? '已取消生成' : runStatus === 'failed'
                     ? (autoRetry?.enabled ? '等待重新提交' : '生成未完成')
                     : '正在生成片段'}
                 </span>
@@ -2584,7 +2602,7 @@ function Workspace({
         )}
         <aside className="single-result-status" aria-label="任务信息">
           <div className="single-result-state">
-            {runStatus !== 'completed' ? (
+            {activeRunStatuses.has(runStatus) ? (
               <LiveProgressBar
                 run={activeProject}
                 runStatus={runStatus}
@@ -3077,7 +3095,11 @@ function Workspace({
                         {orderBadge ? (
                           <span className="single-reference-order">{orderBadge}</span>
                         ) : null}
-                        {item.mediaKind === 'image' ? (
+                        {!item.url && item.mediaKind !== 'audio' ? (
+                          <span className="single-reference-icon" title={item.uploadId ? '暂时没有预览' : '请重新选择素材'}>
+                            {item.mediaKind === 'image' ? <ImagePlus size={18} /> : <Film size={18} />}
+                          </span>
+                        ) : item.mediaKind === 'image' ? (
                           <img src={item.url} alt={item.name} />
                         ) : item.mediaKind === 'video' ? (
                           <video muted playsInline preload="metadata" src={item.url} />

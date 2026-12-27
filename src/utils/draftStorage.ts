@@ -7,6 +7,12 @@ const STORE = 'drafts';
 const FILES = 'files';
 const fileKey = (userId: string, referenceId: string) => userId + ':' + referenceId;
 const textKey = (userId: string) => 'dreamina-draft-v1:' + userId;
+
+// Logout invalidates both delayed saves and the workspace's unmount flush.
+// New workspaces capture the new generation when they mount.
+let generation = 0;
+export const draftGeneration = () => generation;
+export function cancelDraftWrites() { generation += 1; }
 export interface SavedDraft { version: number; updatedAt: number; draft: CreationDraft; incompleteFiles?: boolean }
 
 export function defaultDraft(): CreationDraft {
@@ -82,11 +88,13 @@ export function persistTextFallback(userId: string, draft: CreationDraft, update
 }
 
 export async function saveDraft(userId: string, draft: CreationDraft, updatedAt = Date.now()): Promise<void> {
+  const started = generation;
   // Text gets a synchronous fallback before the asynchronous binary transaction.
   try { persistTextFallback(userId, draft, updatedAt); } catch { /* IndexedDB may still work. */ }
   const references: DraftReference[] = draft.references.map((item) => ({ ...item, url: '', uploadError: '', uploadStatus: item.uploadId ? 'ready' : 'queued' }));
   const db = await openDatabase();
   try {
+    if (started !== generation) return;
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction([STORE, FILES], 'readwrite');
       const store = tx.objectStore(STORE);
@@ -148,9 +156,12 @@ export async function readDraft(userId: string): Promise<SavedDraft | null> {
   return null;
 }
 
-export async function clearUserDrafts(): Promise<void> {
+export async function clearUserDrafts(userId?: string): Promise<void> {
+  cancelDraftWrites();
   try {
-    if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+    if (userId) {
+      localStorage.removeItem(textKey(userId));
+    } else if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
       const keysToRemove: string[] = [];
       if (typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
         for (let index = 0; index < localStorage.length; index += 1) {
@@ -175,8 +186,22 @@ export async function clearUserDrafts(): Promise<void> {
     try {
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction([STORE, FILES], 'readwrite');
-        tx.objectStore(STORE).clear();
-        tx.objectStore(FILES).clear();
+        const drafts = tx.objectStore(STORE);
+        const files = tx.objectStore(FILES);
+        if (userId) {
+          drafts.delete(userId);
+          const prefix = fileKey(userId, '');
+          const cursor = files.openKeyCursor(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+          cursor.onsuccess = () => {
+            const entry = cursor.result;
+            if (!entry) return;
+            files.delete(entry.primaryKey);
+            entry.continue();
+          };
+        } else {
+          drafts.clear();
+          files.clear();
+        }
         tx.oncomplete = () => resolve();
         tx.onerror = tx.onabort = () => reject(tx.error);
       });

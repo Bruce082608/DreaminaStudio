@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { CreationDraft, DraftReference } from '../types/studio';
-import { defaultDraft, persistTextFallback, readDraft, saveDraft } from '../utils/draftStorage';
+import { defaultDraft, draftGeneration, persistTextFallback, readDraft, saveDraft } from '../utils/draftStorage';
 import { apiBlobRequest } from '../utils/api';
 import { loadAssetThumbUrl } from '../utils/assetBlobs';
 
@@ -14,6 +14,7 @@ function reducer(state: CreationDraft, action: Action): CreationDraft {
 
 export default function useCreationDraft(userId: string, token: string, objectUrls: React.RefObject<Set<string>>) {
   const [draft, dispatch] = useReducer(reducer, undefined, defaultDraft);
+  const [generation] = useState(draftGeneration);
   const [ready, setReady] = useState(false);
   // True once a saved draft was found on this device; a fresh draft can take the account's creation defaults.
   const [restored, setRestored] = useState(false);
@@ -87,13 +88,16 @@ export default function useCreationDraft(userId: string, token: string, objectUr
     return () => { cancelled = true; controller.abort(); restoredUrls.forEach((url) => { URL.revokeObjectURL(url); ownedUrls.delete(url); }); };
   }, [userId, objectUrls, setters]);
   const queueSave = useCallback((value: CreationDraft, notify = true) => {
+    if (generation !== draftGeneration()) return;
     const version = ++saveVersion.current;
     const time = Date.now();
     try { persistTextFallback(userId, value, time); } catch { /* Report if durable save also fails. */ }
-    saveChain.current = saveChain.current.catch(() => {}).then(() => saveDraft(userId, value, time));
+    saveChain.current = saveChain.current.catch(() => {}).then(() => {
+      if (generation === draftGeneration()) return saveDraft(userId, value, time);
+    });
     saveChain.current.then(() => { if (notify && version === saveVersion.current) setSaveStatus(''); })
       .catch(() => { if (notify && version === saveVersion.current) setSaveStatus('本机存储不足或不可用，素材可能无法恢复，请保留页面'); });
-  }, [userId]);
+  }, [generation, userId]);
   useEffect(() => {
     latest.current = draft;
     if (!ready) return undefined;

@@ -54,6 +54,21 @@ test('older asynchronous saves cannot overwrite a newer binary draft',async()=>{
   assert.equal((await readDraft('ordered'))?.draft.idea,'newest');
 });
 
+test('signing out only removes that account’s draft and files, including a pending save', async () => {
+  const reference = { id: 'file-1', name: 'file.png', roleName: '', mediaKind: 'image' as const,
+    file: new File(['sample'], 'file.png'), url: '', uploadId: '' };
+  const draft = { ...defaultDraft(), idea: '私有草稿', references: [reference] };
+  await saveDraft('member', draft);
+  await saveDraft('member-2', draft);
+  const pending = saveDraft('member', draft);
+  await clearUserDrafts('member');
+  await pending;
+  assert.equal(await readDraft('member'), null);
+  assert.equal(await (await readDraft('member-2'))?.draft.references[0].file?.text(), 'sample');
+  await saveDraft('member', { ...draft, references: [{ ...reference, file: null }] });
+  assert.equal((await readDraft('member'))?.draft.references[0].file, null);
+});
+
 test('clearUserDrafts removes saved drafts while preserving theme and other keys', async () => {
   storage.set('dreamina_studio_theme', 'dark');
   const draft = defaultDraft();

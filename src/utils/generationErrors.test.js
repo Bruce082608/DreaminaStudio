@@ -50,6 +50,7 @@ test('refund remains factual and is never duplicated or invented', () => {
   assert.equal(formatUserError(raw), expected);
   assert.equal(formatGenerationError(raw), expected);
   assert.equal(formatUserError(expected), expected);
+  assert.equal(formatUserError('任务失败，生成服务暂不可用 已自动退回 10 积分。'), '任务失败，生成服务暂不可用。已自动退回 10 积分。');
   assert.doesNotMatch(formatGenerationError('pre-TNS check did not pass'), /退款|退回/);
 });
 

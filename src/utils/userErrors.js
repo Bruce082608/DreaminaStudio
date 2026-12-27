@@ -78,7 +78,8 @@ export function formatUserError(error, fallback = '操作失败，请稍后重�
   const raw = error?.responseBody || error;
   const message = extractReason(raw);
   const refund = String(typeof raw === 'object' ? JSON.stringify(raw) : raw).match(/已(?:自动)?退回\s*[\d,]+\s*积分。/)?.[0] || '';
-  const finish = text => refund && !text.includes(refund) ? `${text}${refund}` : text;
+  const finish = text => refund && !text.includes(refund)
+    ? `${text}${/[。！？.!?]$/.test(text) ? '' : '。'}${refund}` : text;
   if (!message) return finish(fallback);
   if (/连接临时中断.*自动重试/.test(message)) return finish('连接暂时中断，正在自动重试。');
   if (rules.some(([pattern]) => pattern.test(message)) || /即梦|dreamina|生成|fail_reason|api error|ret=/i.test(message)) return finish(formatGenerationReason(message));

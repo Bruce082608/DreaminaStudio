@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -25,7 +25,8 @@ import {
   groupNotifications,
   notificationKind,
 } from '../utils/notificationFormat';
-import { goTo } from '../config/routes';
+import { CREATE_ROUTE, goTo } from '../config/routes';
+import { TaskNotificationContext } from '../utils/taskNotification';
 import '../styles/notifications.css';
 
 function mergeNotifications(current, incoming) {
@@ -96,6 +97,7 @@ function EmptyState({ filter }) {
 }
 
 export default function NotificationCenter({ auth, onNotification, onOpenNotification }) {
+  const [, selectTask] = useContext(TaskNotificationContext);
   const [notifications, setNotifications] = useState([]);
   const [isOpen, setIsOpen] = useState(false);
   // Relative times ("5 分钟前") are measured from when the panel opened.
@@ -104,6 +106,8 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
   const [toast, setToast] = useState(null);
   const [error, setError] = useState('');
   const [streamReadyToken, setStreamReadyToken] = useState('');
+  const [revision, setRevision] = useState(0);
+  const [markingAll, setMarkingAll] = useState(false);
   const cursorRef = useRef(0);
   const centerRef = useRef(null);
   const bellRef = useRef(null);
@@ -169,14 +173,17 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
 
   useEffect(() => {
     if (!auth?.token) return undefined;
-    let isMounted = true;
+    const controller = new AbortController();
     const activeToken = auth.token;
 
     cursorRef.current = 0;
 
-    apiRequest('/notifications?limit=100', { authToken: auth.token })
+    apiRequest('/notifications?limit=100', {
+      authToken: auth.token, signal: controller.signal,
+      requestPolicy: { requestLabel: '读取通知', timeoutMs: 12000, maxRetries: 1, retryDelayMs: 500 },
+    })
       .then((items) => {
-        if (!isMounted) return;
+        if (controller.signal.aborted) return;
         const nextItems = Array.isArray(items) ? items : [];
         setNotifications(nextItems);
         cursorRef.current = Math.max(
@@ -188,19 +195,18 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
         setStreamReadyToken(activeToken);
       })
       .catch((requestError) => {
-        if (isMounted) setError(requestError.message);
+        if (!controller.signal.aborted) setError(requestError.message);
       });
 
-    return () => {
-      isMounted = false;
-    };
-  }, [auth?.token]);
+    return () => controller.abort();
+  }, [auth?.token, revision]);
 
   useEffect(() => {
     if (!auth?.token || streamReadyToken !== auth.token) return undefined;
     let cancelled = false;
     let activeController = null;
     let reconnectTimer = null;
+    let finishReconnect;
 
     function acceptNotification(notification) {
       if (!notification?.id) return;
@@ -226,6 +232,8 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
           if (!response.ok || !response.body) {
             throw new Error(`通知连接失败：${response.status}`);
           }
+          if (cancelled) break;
+          setError((message) => message === '通知连接正在重试' ? '' : message);
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
@@ -264,6 +272,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
         }
         if (!cancelled) {
           await new Promise((resolve) => {
+            finishReconnect = resolve;
             reconnectTimer = window.setTimeout(resolve, 2000);
           });
         }
@@ -275,6 +284,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
       cancelled = true;
       activeController?.abort();
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      finishReconnect?.();
     };
   }, [auth?.token, streamReadyToken]);
 
@@ -285,38 +295,52 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
   }, [toast]);
 
   async function markRead(notification) {
+    setToast((current) => (current?.id === notification.id ? null : current));
+    setIsOpen(false);
     let nextNotification = notification;
     if (!notification.readAt) {
       try {
         nextNotification = await apiRequest(`/notifications/${encodeURIComponent(notification.id)}/read`, {
           method: 'POST',
           authToken: auth?.token,
+          requestPolicy: { requestLabel: '标记已读', timeoutMs: 5000 },
         });
         setNotifications((current) => mergeNotifications(current, [nextNotification]));
       } catch (requestError) {
         setError(requestError.message);
       }
     }
-    setToast((current) => (current?.id === notification.id ? null : current));
-    setIsOpen(false);
+    if (!centerRef.current?.isConnected) return;
     const handled = onOpenNotificationRef.current?.(nextNotification);
-    if (!handled && nextNotification.actionPath) goTo(nextNotification.actionPath);
+    if (handled) return;
+    if (nextNotification.actionPath === CREATE_ROUTE && nextNotification.entityId
+      && ['task_completed', 'task_failed'].includes(nextNotification.type)) {
+      selectTask?.({ userId: auth.user.id, id: nextNotification.entityId,
+        status: nextNotification.type === 'task_completed' ? 'completed' : 'failed' });
+    }
+    if (nextNotification.actionPath) goTo(nextNotification.actionPath);
   }
 
   async function markAllRead() {
+    if (markingAll) return;
+    setMarkingAll(true);
+    const visibleIds = new Set(visibleNotifications.map((item) => item.id));
     try {
       await apiRequest('/notifications/read-all', {
         method: 'POST',
         authToken: auth?.token,
+        requestPolicy: { requestLabel: '标记全部已读', timeoutMs: 8000 },
       });
       const readAt = Date.now() / 1000;
       setNotifications((current) => current.map((item) => (
-        item.readAt ? item : { ...item, readAt }
+        item.readAt || !visibleIds.has(item.id) ? item : { ...item, readAt }
       )));
-      setToast(null);
+      setToast((current) => visibleIds.has(current?.id) ? null : current);
       setError('');
     } catch (requestError) {
       setError(requestError.message);
+    } finally {
+      setMarkingAll(false);
     }
   }
 
@@ -352,7 +376,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
               </div>
               <div className="notification-panel-actions">
                 {unreadCount ? (
-                  <button className="notification-text-button" onClick={markAllRead} type="button">
+                  <button className="notification-text-button" onClick={markAllRead} disabled={markingAll} type="button">
                     <CheckCheck size={15} />全部已读
                   </button>
                 ) : null}
@@ -377,10 +401,20 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
               ))}
             </div>
             {error ? (
-              <p className="notification-error" role="alert"><AlertTriangle size={14} />{formatUserError(error)}</p>
+              <div className="notification-error" role="alert">
+                <AlertTriangle size={14} />{formatUserError(error)}
+                {streamReadyToken !== auth?.token ? (
+                  <button className="notification-text-button" type="button" onClick={() => {
+                    setError('');
+                    setRevision((value) => value + 1);
+                  }}>重新加载</button>
+                ) : null}
+              </div>
             ) : null}
             <div className="notification-list">
-              {groups.length === 0 ? <EmptyState filter={filter} /> : groups.map((group) => (
+              {streamReadyToken !== auth?.token ? (
+                error ? null : <div className="notification-empty" role="status">正在读取通知…</div>
+              ) : groups.length === 0 ? <EmptyState filter={filter} /> : groups.map((group) => (
                 <section className="notification-group" key={group.key} aria-label={group.label}>
                   <h3>{group.label}</h3>
                   {group.items.map((notification) => (

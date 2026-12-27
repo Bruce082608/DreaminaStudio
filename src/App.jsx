@@ -13,13 +13,14 @@ import {
   goTo,
 } from './config/routes';
 import useSessionRefresh from './hooks/useSessionRefresh';
+import { TaskNotificationContext } from './utils/taskNotification';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
 import AppUpdateDialog from './components/AppUpdateDialog';
 import InstallAppHint from './components/InstallAppHint';
 import ServerConfigSheet from './components/ServerConfigSheet';
 import SiteNotificationBanner from './components/SiteNotificationBanner';
 import { clearMediaCache } from './utils/assetBlobs';
-import { clearUserDrafts } from './utils/draftStorage';
+import { cancelDraftWrites, clearUserDrafts } from './utils/draftStorage';
 import {
   clearDesktopReturn,
   desktopReturnLabel,
@@ -27,7 +28,7 @@ import {
   takeDesktopPageReturn,
 } from './utils/desktopNavigation';
 import { isAdminRole } from './utils/roles';
-import { clearStoredAuth, readStoredAuth, writeStoredAuth } from './utils/session';
+import { clearStoredAuth, readStoredAuth, subscribeStoredAuth, writeStoredAuth } from './utils/session';
 import { runViewTransition } from './utils/motion';
 import {
   confirmNativeOtaBundle,
@@ -130,6 +131,8 @@ export default function App() {
   const [page, setPage] = useState(getInitialPage);
   const [auth, setAuth] = useState(() => readStoredAuth());
   const [guideUserId, setGuideUserId] = useState(readGuideUser);
+  const taskNotification = useState(null);
+  const [, selectNotificationTask] = taskNotification;
 
   useEffect(() => {
     let navigation = 0;
@@ -171,10 +174,24 @@ export default function App() {
 
   const handleSessionRefresh = useCallback((nextAuth) => {
     setAuth(nextAuth);
-    if (!nextAuth) { clearMediaCache(); goTo(LOGIN_ROUTE); }
-  }, []);
+    if (!nextAuth) { selectNotificationTask(null); clearMediaCache(); goTo(LOGIN_ROUTE); }
+  }, [selectNotificationTask]);
   const sessionRefresh = useSessionRefresh(auth?.token, auth?.user?.id, handleSessionRefresh);
   useEffect(() => { clearMediaCache(); }, [auth?.user?.id]);
+
+  useEffect(() => subscribeStoredAuth((next) => {
+    if (!auth?.user?.id) return;
+    if (auth.user.id !== next?.user?.id) {
+      // Another tab signed out or changed accounts. Stop the old workspace
+      // before it can write back the previous session's data.
+      cancelDraftWrites();
+      selectNotificationTask(null);
+      updateGuideUser(null);
+      clearDesktopReturn();
+      goTo(next ? CREATE_ROUTE : LOGIN_ROUTE);
+    }
+    setAuth(next);
+  }), [auth?.user?.id, selectNotificationTask]);
 
   useEffect(() => {
     void hideNativeSplash();
@@ -224,9 +241,10 @@ export default function App() {
   }
 
   function handleLogout() {
+    selectNotificationTask(null);
     clearMediaCache();
     clearDesktopReturn();
-    void clearUserDrafts();
+    if (auth?.user?.id) void clearUserDrafts(auth.user.id);
     updateGuideUser(null);
     setAuth(null);
     clearStoredAuth();
@@ -469,7 +487,9 @@ export default function App() {
 
   return <>{auth?.user && sessionRefresh.warning ? <div className="session-warning" role="status">{sessionRefresh.warning} <button type="button" onClick={sessionRefresh.retry}>重试连接</button></div> : null}
     {showBanner ? <SiteNotificationBanner key={auth.user.id} token={auth.token} /> : null}
-    <RouteErrorBoundary key={page + ':' + (auth?.user?.id || '')}><Suspense fallback={<PageLoader />}>{renderPage()}</Suspense></RouteErrorBoundary>
+    <TaskNotificationContext.Provider value={taskNotification}>
+      <RouteErrorBoundary key={page + ':' + (auth?.user?.id || '')}><Suspense fallback={<PageLoader />}>{renderPage()}</Suspense></RouteErrorBoundary>
+    </TaskNotificationContext.Provider>
     {page === 'create' && auth?.user && guideUserId !== auth.user.id ? <InstallAppHint /> : null}
     <AppUpdateDialog /></>;
 }

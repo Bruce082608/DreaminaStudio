@@ -17,6 +17,15 @@ export interface StoredAuth {
 const AUTH_STORAGE_KEY = 'dreamina_studio_session_auth';
 const LEGACY_AUTH_STORAGE_KEY = 'dreamina_studio_auth';
 
+export function subscribeStoredAuth(onChange: (auth: StoredAuth | null) => void) {
+  const handle = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== AUTH_STORAGE_KEY) return;
+    onChange(readStoredAuth());
+  };
+  window.addEventListener('storage', handle);
+  return () => window.removeEventListener('storage', handle);
+}
+
 function readStorageValue(storage: Storage, key: string): string | null {
   try {
     return storage.getItem(key);
