@@ -387,7 +387,9 @@ function PlanShot({
 function FollowUpNote({ view, busy, onToggleFollow }) {
   const maxRetries = view.maxAutoRetries ?? 30;
   const item = view.phase === 'references' ? '参考图' : '镜头';
-  const nextStep = view.phase === 'references' ? '出图后将素材挂到分镜' : '持续跟进至交付';
+  const nextStep = view.phase === 'references'
+    ? (view.autoExecute ? '出图后将自动挂到分镜并衔接视频生成' : '出图后将素材挂到分镜')
+    : '持续跟进至交付';
   if (view.status === 'pending') {
     return (
       <label className="agent-follow-toggle">
@@ -484,7 +486,14 @@ function PlanCard({
       {view.summary ? <p className="agent-plan-summary">{view.summary}</p> : null}
       <PlanParameters view={view} videoShots={videoShots} />
       {referencePhase && decidable ? (
-        <p className="agent-action-note">出图后会自动挂到对应分镜。{view.videoShotCount} 个视频镜头将单独确认。</p>
+        <p className="agent-action-note">
+          {view.autoExecute
+            ? `全托管模式：出图后会自动挂到对应分镜，并自动继续生成 ${view.videoShotCount} 个视频镜头。`
+            : `出图后会自动挂到对应分镜。${view.videoShotCount} 个视频镜头将单独确认。`}
+        </p>
+      ) : null}
+      {referencePhase && view.autoExecute && view.status === 'running' ? (
+        <p className="agent-action-note">全托管模式：参考图全部成功后将自动进入视频生成。</p>
       ) : null}
       {view.referenceShots?.length ? (
         <details className="agent-plan-assets">

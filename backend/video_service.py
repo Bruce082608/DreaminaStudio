@@ -160,7 +160,7 @@ def assert_owned_references(reference_ids: List[str], expected_kind: str, user_i
         if not reference or reference.userId != user_id:
             raise HTTPException(
                 status_code=400,
-                detail=f"存在无效或无权访问的参考{kind_label}",
+                detail=f"参考{kind_label} {reference_id} 不存在或已失效，请重新核对或上传参考素材",
             )
         if (reference.mediaType or "image") != expected_kind:
             raise HTTPException(
@@ -726,9 +726,14 @@ def get_balance(user: UserRecord) -> int:
     return int(get_state_store().get_user(user_id=user.id).get("creditBalance", 0))
 
 
-def list_references(user: UserRecord) -> List[Dict[str, str]]:
+def list_references(user: UserRecord) -> List[Dict[str, Any]]:
     return [
-        {"id": reference.id, "name": reference.name, "mediaType": reference.mediaType or "image"}
+        {
+            "id": reference.id,
+            "name": reference.name,
+            "mediaType": reference.mediaType or "image",
+            **({"inLibrary": True, "category": reference.libraryCategory or "character"} if reference.inLibrary else {}),
+        }
         for reference in uploaded_references.values()
         if reference.userId == user.id
     ]

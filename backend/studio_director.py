@@ -124,7 +124,11 @@ async def run_director(action_id: str, conversation_id: str) -> None:
                     notice,
                     message_history=await run_blocking('director_history_load', studio_agent.load_history, conversation),
                     deps=studio_agent.StudioAgentDeps(
-                        user=user, conversation_id=conversation_id, automatic_followup=True,
+                        user=user,
+                        conversation_id=conversation_id,
+                        automatic_followup=True,
+                        video_mode=conversation.get("videoMode", "preset"),
+                        execution_mode=conversation.get("executionMode") or "confirm",
                     ),
                     model=model,
                     model_settings=model.reply_settings(reasoning_effort),

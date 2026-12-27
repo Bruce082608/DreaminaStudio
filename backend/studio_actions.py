@@ -505,6 +505,7 @@ def propose_plan(
     shots: List[PlanShotInput],
     *,
     autopilot: bool = True,
+    auto_execute: bool = False,
     reference_images: Sequence[ReferenceImageInput] = (),
     style: str = "",
     frame_image_model: str = DEFAULT_FRAME_IMAGE_MODEL,
@@ -653,6 +654,7 @@ def propose_plan(
             "shots": stored_shots,
             "totalCredits": sum(shot["credits"] for shot in first_batch),
             "autopilot": {"enabled": bool(autopilot)},
+            **({"autoExecute": True} if auto_execute else {}),
             "events": [],
             **({"reviewDisabled": True, "review": {"enabled": False, "retakes": 0, "reason": "uncensored"}} if review_disabled else {}),
             **({"phase": PHASE_REFERENCES, "referenceCount": len(image_shots)} if image_shots else {}),
@@ -886,6 +888,48 @@ async def edit_plan_shot(
         store = get_state_store()
         store.update_studio_action(action_id, status=status, payload=payload)
         return action_view(get_owned_action(action_id, user), user)
+
+
+async def auto_dispatch_edited_shot(action_id: str, index: int, user: UserRecord) -> Dict[str, Any]:
+    """Immediately submit a shot revised in full-autonomy mode without waiting for manual click."""
+    assert_task_submission_allowed(user)
+    should_approve = False
+    approve_phase: Optional[str] = None
+    approve_credits: Optional[int] = None
+    should_dispatch = False
+    async with plan_lock(action_id):
+        action = get_owned_action(action_id, user)
+        if action["kind"] != KIND_PLAN:
+            raise HTTPException(status_code=400, detail="只有制作方案支持自动执行分镜修改")
+        payload = action["payload"]
+        shot = _find_shot(payload, index)
+        if shot not in _phase_shots(payload):
+            return action_view(action, user, include_takes=False)
+        if action["status"] == STATUS_RUNNING and shot.get("approvalRequired"):
+            price = price_shot(AgentCreatePayload(**shot["request"]), user)
+            shot.update(credits=price, approvedCredits=price)
+            balance = video_service.get_balance(user)
+            if balance < price:
+                raise HTTPException(
+                    status_code=402,
+                    detail=f"积分不足，重新生成这个镜头需要 {price} 积分，当前余额 {balance} 积分",
+                )
+            shot.pop("approvalRequired", None)
+            payload["totalCredits"] = sum(item["credits"] for item in _phase_shots(payload))
+            get_state_store().update_studio_action(action_id, payload=payload, expected_statuses=[STATUS_RUNNING])
+            should_dispatch = True
+        elif action["status"] in {STATUS_PENDING, STATUS_PARTIAL} and _needs_submission(shot):
+            should_approve = True
+            approve_phase = payload.get("phase")
+            approve_credits = sum(item["credits"] for item in _phase_shots(payload) if _needs_submission(item))
+    if should_dispatch:
+        await dispatch_plan(action_id, per_shot=True)
+        return action_view(get_owned_action(action_id, user), user, include_takes=False)
+    if should_approve:
+        return await approve(
+            action_id, user, phase=approve_phase, expected_credits=approve_credits,
+        )
+    return action_view(get_owned_action(action_id, user), user, include_takes=False)
 
 
 def _take_request(payload: Dict[str, Any], shot: Dict[str, Any], kind: str) -> AgentCreatePayload:
@@ -1416,6 +1460,7 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
         _note_finished_runs(payload, user)
         _schedule_quality_reviews(action_id, payload, user)
         status = _settle_status(payload, pause_reason)
+        auto_continue_video = False
         if (
             status == STATUS_RUNNING
             and payload.get("phase") == PHASE_REFERENCES
@@ -1431,8 +1476,33 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                 logger.exception("Studio plan %s could not save a generated reference", action_id)
                 status = _settle_status(payload, "参考图文件保存失败，请稍后继续")
             else:
-                status = STATUS_PENDING
+                if payload.get("autoExecute"):
+                    try:
+                        assert_task_submission_allowed(user)
+                        video_shots = _phase_shots(payload)
+                        prices = [price_shot(AgentCreatePayload(**shot["request"]), user) for shot in video_shots]
+                        for shot, price in zip(video_shots, prices):
+                            shot.update(credits=price, approvedCredits=price, status="waiting", error=None)
+                            shot.pop("approvalRequired", None)
+                        payload["totalCredits"] = sum(shot["credits"] for shot in video_shots)
+                        remaining = sum(shot["credits"] for shot in video_shots if _needs_submission(shot))
+                        balance = video_service.get_balance(user)
+                        if balance < remaining:
+                            raise HTTPException(
+                                status_code=402,
+                                detail=f"积分不足，视频阶段还需要 {remaining} 积分，当前余额 {balance} 积分",
+                            )
+                        payload["perShotRetries"] = True
+                        payload["pauseReason"] = None
+                        status = STATUS_RUNNING
+                        auto_continue_video = True
+                    except HTTPException as exc:
+                        status = _settle_status(payload, str(exc.detail))
+                else:
+                    status = STATUS_PENDING
         store.update_studio_action(action_id, status=status, payload=payload, expected_statuses=[STATUS_RUNNING])
+    if auto_continue_video:
+        await dispatch_plan(action_id, per_shot=True)
 
 
 async def dispatch_running_plans() -> None:
@@ -1889,7 +1959,10 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
         "只报告已确认的进度。"
     )
     if reference_phase:
-        details.append("成功出图后，系统会自动把图片挂到方案中的对应分镜，视频需由用户在原卡片上另外确认。")
+        if payload.get("autoExecute"):
+            details.append("成功出图后，系统会自动把图片挂到方案中的对应分镜，并在积分充足时自动继续提交视频生成。")
+        else:
+            details.append("成功出图后，系统会自动把图片挂到方案中的对应分镜，视频需由用户在原卡片上另外确认。")
     details.append("面向用户准确转述上方中文失败原因，不得改写成笼统的生成失败或服务不可用，不得猜测原因。新错误暂未有可靠中文释义时保留官方原因标识；不输出日志编号、内部路径或命令。")
     return "\n".join(summary_lines) + "\n" + NOTICE_DETAILS_MARKER + "\n" + "\n".join(details)
 
@@ -2104,6 +2177,7 @@ def action_view(action: Dict[str, Any], user: UserRecord, *, include_takes: bool
             pauseReason=payload.get("pauseReason"),
             replacedBy=payload.get("replacedBy"),
             autoFollow=autopilot_enabled(payload),
+            autoExecute=bool(payload.get("autoExecute")),
             maxAutoRetries=MAX_AUTO_RETRIES,
             directorBusy=action["id"] in director_busy,
             delivered=bool(payload.get("delivered")),

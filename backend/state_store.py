@@ -504,6 +504,8 @@ class StateStore:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN title_customized INTEGER NOT NULL DEFAULT 0")
             if "pinned_at" not in columns:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN pinned_at REAL")
+            if "execution_mode" not in columns:
+                connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN execution_mode TEXT")
             self._mark_legacy_users_email_verified(connection)
         self._migrate_upload_metadata()
         self._migrate_history_index()
@@ -1780,6 +1782,7 @@ class StateStore:
             "reasoningEffort": row["reasoning_effort"],
             "videoMode": row["video_mode"],
             "modelChoice": row["model_choice"],
+            "executionMode": row["execution_mode"],
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
@@ -1815,7 +1818,7 @@ class StateStore:
 
     def get_studio_conversation_metadata(self, conversation_id: str) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
-            row = connection.execute('''SELECT id,user_id,title,pinned_at,message_count,reasoning_effort,video_mode,model_choice,created_at,updated_at
+            row = connection.execute('''SELECT id,user_id,title,pinned_at,message_count,reasoning_effort,video_mode,model_choice,execution_mode,created_at,updated_at
                 FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
             return self._decode_studio_conversation(row, include_messages=False) if row else None
 
@@ -1829,7 +1832,7 @@ class StateStore:
                 self._decode_studio_conversation(row, include_messages=False)
                 for row in connection.execute(
                     f"""
-                    SELECT id, user_id, title, pinned_at, message_count, reasoning_effort, video_mode, model_choice, created_at, updated_at
+                    SELECT id, user_id, title, pinned_at, message_count, reasoning_effort, video_mode, model_choice, execution_mode, created_at, updated_at
                     FROM studio_agent_conversations
                     WHERE user_id = ? {pin_filter} ORDER BY pinned_at DESC, updated_at DESC, id DESC LIMIT ? OFFSET ?
                     """,
@@ -1865,7 +1868,7 @@ class StateStore:
 
     def set_studio_conversation_options(
         self, *, conversation_id: str, user_id: str, reasoning_effort: str, video_mode: Optional[str] = None,
-        model_choice: Optional[str] = None,
+        model_choice: Optional[str] = None, execution_mode: Optional[str] = None,
     ) -> bool:
         if reasoning_effort not in ("low", "high", "max"):
             raise ValueError("Invalid director reasoning level")
@@ -1873,12 +1876,15 @@ class StateStore:
             raise ValueError("Invalid director video mode")
         if model_choice not in (None, "normal", "uncensored"):
             raise ValueError("Invalid director model choice")
+        if execution_mode not in (None, "auto", "confirm"):
+            raise ValueError("Invalid director execution mode")
         with self.transaction() as connection:
             cursor = connection.execute(
                 """UPDATE studio_agent_conversations SET reasoning_effort = ?, video_mode = COALESCE(?, video_mode),
-                          model_choice = COALESCE(?, model_choice)
+                          model_choice = COALESCE(?, model_choice),
+                          execution_mode = COALESCE(?, execution_mode)
                    WHERE id = ? AND user_id = ?""",
-                (reasoning_effort, video_mode, model_choice, conversation_id, user_id),
+                (reasoning_effort, video_mode, model_choice, execution_mode, conversation_id, user_id),
             )
             return cursor.rowcount > 0
 

@@ -176,6 +176,7 @@ class ChatOptions(BaseModel):
     reasoningEffort: Optional[Literal["low", "high", "max"]] = None
     videoMode: Optional[studio_agent.DirectorVideoMode] = None
     modelChoice: Optional[DirectorModelChoice] = None
+    executionMode: Optional[studio_agent.DirectorExecutionMode] = None
 
 
 def ensure_enabled() -> None:
@@ -253,6 +254,8 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
     reasoning_effort = options.reasoningEffort or (conversation or {}).get("reasoningEffort", "high")
     video_mode = options.videoMode or (conversation or {}).get("videoMode", "preset")
     model_choice = options.modelChoice or (conversation or {}).get("modelChoice", "normal")
+    requested_execution_mode = options.executionMode or (conversation or {}).get("executionMode")
+    execution_mode: studio_agent.DirectorExecutionMode = requested_execution_mode or "confirm"
 
     resources = AsyncExitStack()
     active_conversations.add(conversation_id)
@@ -276,7 +279,8 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         await run_blocking('director_compact', studio_agent.compact_history, history + adapter.messages, model_choice)
         await run_blocking('director_options_save', store.set_studio_conversation_options,
             conversation_id=conversation_id, user_id=current_user.id,
-            reasoning_effort=reasoning_effort, video_mode=video_mode, model_choice=model_choice)
+            reasoning_effort=reasoning_effort, video_mode=video_mode, model_choice=model_choice,
+            execution_mode=requested_execution_mode)
     except BaseException:
         active_conversations.discard(conversation_id)
         await resources.aclose()
@@ -301,7 +305,8 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             message_history=history,
             conversation_id=conversation_id,
             deps=studio_agent.StudioAgentDeps(
-                user=current_user, conversation_id=conversation_id, director_defaults=director_defaults, video_mode=video_mode,
+                user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
+                video_mode=video_mode, execution_mode=execution_mode,
             ),
             model=model,
             model_settings=model.reply_settings(reasoning_effort),
@@ -404,6 +409,7 @@ def get_conversation(conversation_id: str, current_user: UserRecord = Depends(ge
             "reasoningEffort": conversation["reasoningEffort"],
             "videoMode": conversation["videoMode"],
             "modelChoice": conversation["modelChoice"],
+            "executionMode": conversation.get("executionMode"),
             "contextUsage": studio_agent.context_usage(conversation["messages"], conversation["modelChoice"]),
         }
     plans = get_state_store().list_studio_actions(
@@ -459,6 +465,7 @@ def get_conversation_activity(
         "updatedAt": conversation["updatedAt"],
         "videoMode": conversation["videoMode"],
         "modelChoice": conversation["modelChoice"],
+        "executionMode": conversation.get("executionMode"),
         "directorWorking": studio_director.is_working(conversation_id),
         "following": following,
         "contextUsage": context_usage,

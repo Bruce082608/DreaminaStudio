@@ -3171,8 +3171,9 @@ test('the director choices keep clear of each other and open inside the screen',
     await page.goto('/#/create');
     await page.reload();
     if (width < 721) await directorTab.click();
-    await expect(choices).toHaveCount(3);
-    await expect(choices.first()).toHaveText('无审查');
+    await expect(choices).toHaveCount(4);
+    await expect(choices.nth(0)).toHaveText('全托管');
+    await expect(choices.nth(1)).toHaveText('无审查');
     const row = [composer.getByRole('button', { name: '上传参考素材' }), ...await choices.all(), composer.getByRole('button', { name: '发送' })];
     const boxes = await Promise.all(row.map(async (button) => (await button.boundingBox())!));
     for (let i = 1; i < boxes.length; i += 1) {
@@ -3193,6 +3194,46 @@ test('the director choices keep clear of each other and open inside the screen',
       await expect(menu).toHaveCount(0);
     }
   }
+});
+
+test('the director composer defaults to 全托管 execution mode and sends executionMode changes', async ({ page }) => {
+  await app(page, { chat: true });
+  let savedExecutionMode: string | null = null;
+  const sentModes: string[] = [];
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', updatedAt: 1, executionMode: savedExecutionMode, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/conversations/conversation-test/activity', (route) => route.fulfill({
+    json: { exists: true, updatedAt: 1, executionMode: savedExecutionMode },
+  }));
+  await page.route('**/api/studio-agent/chat', (route) => {
+    savedExecutionMode = route.request().postDataJSON().executionMode;
+    sentModes.push(savedExecutionMode ?? '');
+    return route.fulfill({
+      contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' }, body: 'data: [DONE]\n\n',
+    });
+  });
+
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const mode = composer.getByRole('button', { name: /^执行模式/ });
+  const input = composer.getByRole('textbox', { name: '给 AI 导演发消息' });
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  await expect(mode).toHaveText('全托管');
+
+  await input.fill('直接帮我生成一支咖啡宣传片');
+  await send.click();
+  await expect.poll(() => sentModes).toEqual(['auto']);
+
+  await mode.click();
+  await composer.getByRole('option', { name: /确认/ }).click();
+  await expect(mode).toHaveText('确认');
+  await input.fill('下一条先让我确认');
+  await send.click();
+  await expect.poll(() => sentModes).toEqual(['auto', 'confirm']);
+
+  await page.reload();
+  await expect(mode).toHaveText('确认');
 });
 
 test('the director composer remembers the chosen video mode and sends it with the next message', async ({ page }) => {

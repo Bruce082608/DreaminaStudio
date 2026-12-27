@@ -87,6 +87,7 @@ export function formatUserError(error, fallback = '操作失败，请稍后重�
     [/已取消|cancelled|canceled/i, '操作已取消。'],
     [/登录.*(?:过期|失效)|token.*expired|unauthorized|未登录/i, '登录已过期，请重新登录。'],
     [/invalid.*(?:password|credentials)|密码错误|邮箱或密码|账号或密码/i, '账号或密码错误，请重新输入。'],
+    [/存在无效或无权访问的参考(?:图片|视频|音频)|参考(?:图片|视频|音频).*不存在或已失效/i, '部分参考素材已失效或不存在，请重新选择或上传后再试。'],
     [/permission|forbidden|无权|无权限/i, '暂无操作权限，请联系管理员。'],
     [/下载链接已过期|output link.*(?:invalid|expired)/i, '下载链接已过期，请刷新后重试。'],
     [/上传.*(?:异常|失败)/i, '素材上传失败，请稍后重试。'],

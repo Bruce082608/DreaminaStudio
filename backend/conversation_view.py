@@ -68,5 +68,6 @@ def page(conversation_id, user_id, *, limit=50, before=None, version=None):
             WHERE conversation_id=? AND sequence>=? AND sequence<? ORDER BY sequence''', (conversation_id,start,end))]
     return {'id':metadata['id'],'title':metadata['title'],'updatedAt':metadata['updatedAt'],
             'reasoningEffort':metadata['reasoningEffort'],'videoMode':metadata['videoMode'],'modelChoice':metadata['modelChoice'],
+            'executionMode':metadata.get('executionMode'),
             'contextUsage':usage,'messages':messages,
             'totalMessages':total,'before':start if start else None,'version':metadata['updatedAt']}

@@ -2430,6 +2430,10 @@ function Workspace({
       openRunFromAgent,
       openShotFromAgent,
       refreshBilling,
+      refreshWorkspaceFromAgent: () => {
+        outputFolders.refresh();
+        setAssetLibraryRevision((current) => current + 1);
+      },
     };
   });
 
@@ -2478,6 +2482,10 @@ function Workspace({
   const handleOpenShotFromAgent = useCallback((shot) => panelHandlersRef.current.openShotFromAgent(shot), []);
   const handleAgentCreditsChanged = useCallback(
     () => panelHandlersRef.current.refreshBilling().catch(() => {}),
+    [],
+  );
+  const handleAgentWorkspaceChanged = useCallback(
+    () => panelHandlersRef.current.refreshWorkspaceFromAgent(),
     [],
   );
 
@@ -3415,6 +3423,7 @@ function Workspace({
             onPendingInspirationTaken={clearAgentInspiration}
             onOpenShot={handleOpenShotFromAgent}
             onCreditsChanged={handleAgentCreditsChanged}
+            onWorkspaceChanged={handleAgentWorkspaceChanged}
             reviewHost={planReviewHost}
           />
         </Suspense>

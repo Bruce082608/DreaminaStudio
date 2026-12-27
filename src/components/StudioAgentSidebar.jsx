@@ -12,7 +12,6 @@ import {
   ArrowUpRight,
   BellRing,
   Brain,
-  BrainCircuit,
   Check,
   ChevronLeft,
   Clapperboard,
@@ -32,12 +31,21 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  ShieldCheck,
-  ShieldOff,
   Square,
   Trash2,
   Zap,
 } from 'lucide-react';
+import {
+  DirectorFramesVideoIcon,
+  DirectorNormalModelIcon,
+  DirectorPresetVideoIcon,
+  DirectorUncensoredModelIcon,
+  ModeFullAccessIcon,
+  ModeManualIcon,
+  ThoughtHighIcon,
+  ThoughtLowIcon,
+  ThoughtMediumIcon,
+} from './LocalAgentIcons';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
@@ -62,18 +70,32 @@ const CHOICE_FEEDBACK_MS = 240;
 const PAID_MODEL_REQUIREMENT = '由于成本原因，无审查模型的使用仅开放给plus充值档位及以上用户。';
 // The stored values stay low / high / max; people pick by what each costs them.
 const REASONING_LABELS = { low: '快速', high: '标准', max: '深入' };
-const REASONING_ICONS = { low: Zap, high: Brain, max: BrainCircuit };
+const REASONING_ICONS = { low: ThoughtLowIcon, high: ThoughtMediumIcon, max: ThoughtHighIcon };
 const REASONING_DESCRIPTIONS = { low: '尽快回复，思考较少', high: '速度与质量均衡', max: '思考更充分，等待更久' };
 const REASONING_OPTIONS = REASONING_LEVELS.map((value) => ({
   value, label: REASONING_LABELS[value], description: REASONING_DESCRIPTIONS[value], icon: REASONING_ICONS[value],
 }));
 const VIDEO_MODE_OPTIONS = [
-  { value: 'preset', label: '跟随预设', description: '按创作预设生成分镜', icon: Clapperboard },
-  { value: 'frames2video', label: '首尾帧', description: '用首帧和尾帧控制镜头', icon: Film },
+  { value: 'preset', label: '跟随预设', description: '按创作预设生成分镜', icon: DirectorPresetVideoIcon },
+  { value: 'frames2video', label: '首尾帧', description: '用首帧和尾帧控制镜头', icon: DirectorFramesVideoIcon },
 ];
+const EXECUTION_MODE_OPTIONS = [
+  { value: 'auto', label: '全托管', description: '自动执行生成与站内操作，全程托管', icon: ModeFullAccessIcon },
+  { value: 'confirm', label: '确认', description: '生成方案或删除前先在卡片确认', icon: ModeManualIcon },
+];
+function normalizeExecutionMode(value) {
+  return value === 'confirm' ? 'confirm' : 'auto';
+}
 // Below this share of the context window the usage numbers are not shown.
 const CONTEXT_QUIET_BELOW = 70;
 const ACTION_TOOLS = new Set(['propose_production_plan', 'revise_plan_shot', 'propose_cancel_runs', 'propose_delete_runs']);
+const WORKSPACE_MUTATING_TOOLS = new Set([
+  'propose_production_plan', 'revise_plan_shot', 'propose_cancel_runs', 'propose_delete_runs',
+  'create_single_run', 'create_run_follow_up', 'generate_shot_take', 'select_shot_take',
+  'save_image_to_library', 'update_library_asset', 'delete_library_asset',
+  'create_output_folder', 'rename_history_group', 'move_runs_to_folder', 'delete_output_folder',
+  'update_my_preferences', 'update_current_conversation',
+]);
 const CONVERSATION_STORAGE_KEY = 'dreamina_studio_agent_conversation';
 // Which side of the panel is showing: the site's AI 导演, or the user's own agent.
 const SOURCE_STORAGE_KEY = 'dreamina_studio_agent_source';
@@ -290,8 +312,32 @@ const TOOL_LABELS = {
   get_action_status: '查询方案进度',
   list_conversation_plans: '查询本对话的方案',
   retry_shot: '重新提交镜头',
-  propose_cancel_runs: '准备取消任务',
-  propose_delete_runs: '准备删除记录',
+  propose_cancel_runs: '取消排队任务',
+  propose_delete_runs: '删除历史记录',
+  create_single_run: '提交生成任务',
+  quote_run_follow_up: '查询转正片 / 超分报价',
+  create_run_follow_up: '提交转正片 / 超分',
+  generate_shot_take: '生成分镜试拍',
+  select_shot_take: '采用分镜版本',
+  set_plan_autopilot: '更新方案自动跟进',
+  set_run_auto_retry: '更新任务自动重试',
+  list_library_assets: '读取资产库',
+  save_image_to_library: '保存到资产库',
+  update_library_asset: '更新资产信息',
+  delete_library_asset: '删除资产',
+  list_output_folders: '读取输出文件夹',
+  create_output_folder: '新建输出文件夹',
+  rename_history_group: '重命名历史分组',
+  move_runs_to_folder: '移动作品到文件夹',
+  delete_output_folder: '删除输出文件夹',
+  browse_history: '浏览历史作品',
+  search_inspiration: '搜索创意灵感',
+  create_inspiration_report: '发起视频灵感拆解',
+  get_inspiration_reports: '读取灵感拆解报告',
+  get_my_preferences: '读取个人创作偏好',
+  update_my_preferences: '更新个人创作偏好',
+  manage_my_notifications: '管理站内通知',
+  update_current_conversation: '更新对话标题 / 置顶',
 };
 
 const RUN_STATUS_LABELS = {
@@ -507,7 +553,9 @@ function ToolStep({ part, onOpenRun }) {
   let runs = null;
   if (output && !output.error) {
     if (name === 'list_my_runs') runs = output.runs;
-    if (name === 'get_run_status') runs = [output];
+    if (name === 'get_run_status' || name === 'create_single_run' || name === 'create_run_follow_up') {
+      if (output.id) runs = [output];
+    }
   }
   const showCard = ACTION_TOOLS.has(name) && output?.actionId;
   // A failed plan is usually fixed by the assistant in the same reply, so keep its note short.
@@ -674,6 +722,7 @@ function ChatPane({
   initialReasoningEffort,
   initialVideoMode = 'preset',
   initialModelChoice = 'normal',
+  initialExecutionMode,
   modelAccess,
   refreshModelAccess,
   initialContextUsage,
@@ -685,6 +734,7 @@ function ChatPane({
   onOpenRun,
   onOpenShot,
   onCreditsChanged,
+  onWorkspaceChanged,
   onConversationChanged,
   pendingAssets,
   onPendingAssetsTaken,
@@ -746,6 +796,14 @@ function ChatPane({
     restoredDraft?.videoMode === initialVideoMode ? null : restoredDraft?.videoMode ?? null
   );
   const videoMode = draftVideoMode ?? savedVideoMode;
+  const normalizedInitialExecutionMode = normalizeExecutionMode(initialExecutionMode);
+  const [savedExecutionMode, setSavedExecutionMode] = useState(normalizedInitialExecutionMode);
+  const [draftExecutionMode, setDraftExecutionMode] = useState(() => (
+    restoredDraft?.executionMode && restoredDraft.executionMode !== normalizedInitialExecutionMode
+      ? restoredDraft.executionMode
+      : null
+  ));
+  const executionMode = draftExecutionMode ?? savedExecutionMode;
   const [attachments, setAttachments] = useState(() => (
     restoredDraft?.attachments || libraryAttachments(initialInspiration?.assets, []).accepted
   ));
@@ -758,11 +816,12 @@ function ChatPane({
     const ready = attachments.filter((item) => item.status === 'ready' && item.id).map((item) => ({
       localId: item.localId, id: item.id, name: item.name, mediaType: item.mediaType, status: 'ready',
     }));
-    writeStored(draftKey, input || inspiration || ready.length || draftVideoMode || draftModelChoice
+    writeStored(draftKey, input || inspiration || ready.length || draftVideoMode || draftModelChoice || draftExecutionMode
       ? JSON.stringify({
-        input, inspiration, attachments: ready, reasoningEffort, videoMode: draftVideoMode, modelChoice: draftModelChoice,
+        input, inspiration, attachments: ready, reasoningEffort, videoMode: draftVideoMode,
+        modelChoice: draftModelChoice, executionMode: draftExecutionMode,
       }) : null);
-  }, [draftKey, input, inspiration, attachments, reasoningEffort, draftVideoMode, draftModelChoice]);
+  }, [draftKey, input, inspiration, attachments, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
@@ -785,7 +844,7 @@ function ChatPane({
       body: {
         id, trigger, messageId, messages: messages.slice(-1),
         reasoningEffort: normalizeReasoning(body?.reasoningEffort), videoMode: body?.videoMode,
-        modelChoice: body?.modelChoice,
+        modelChoice: body?.modelChoice, executionMode: body?.executionMode,
       },
     }),
   }), [token]);
@@ -827,6 +886,11 @@ function ChatPane({
       }
       // Our own reply is already on screen; only adopt the server's new stamp.
       checkActivityRef.current({ adopt: true });
+      const lastAssistant = finishedMessages.findLast((item) => item.role === 'assistant');
+      if (lastAssistant?.parts?.some((part) => WORKSPACE_MUTATING_TOOLS.has(toolNameOf(part)))) {
+        onCreditsChanged?.();
+        onWorkspaceChanged?.();
+      }
       if (!isError) onConversationChanged?.();
     },
   });
@@ -854,6 +918,10 @@ function ChatPane({
       }
       if (latest.modelChoice) {
         setDraftModelChoice((current) => current === latest.modelChoice ? null : current);
+      }
+      if (latest.executionMode) {
+        setSavedExecutionMode(latest.executionMode);
+        setDraftExecutionMode((current) => current === latest.executionMode ? null : current);
       }
       if (!latest.exists || latest.updatedAt === serverStampRef.current) return;
       if (adopt) {
@@ -1113,7 +1181,7 @@ function ChatPane({
     stickToBottomRef.current = true;
     setRetryQuestion(null);
     pendingSend.current = { input, inspiration, question, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
-    const body = { reasoningEffort, videoMode, modelChoice };
+    const body = { reasoningEffort, videoMode, modelChoice, executionMode };
     if (readyAttachments.length) {
       sendMessage({
         text: trimmed,
@@ -1271,14 +1339,17 @@ function ChatPane({
 
   const composerTools = (
     <div className="agent-composer-tools">
-      <SingleDropdownControl compact type="director" label="导演模型" icon={ShieldCheck}
+      <SingleDropdownControl compact type="director" label="执行模式" icon={ModeFullAccessIcon}
+        value={executionMode} options={EXECUTION_MODE_OPTIONS} disabled={busy || directorWorking}
+        onChange={(choice) => setDraftExecutionMode(choice === savedExecutionMode ? null : choice)} />
+      <SingleDropdownControl compact type="director" label="导演模型" icon={DirectorNormalModelIcon}
         value={waitingForModelAccess ? 'uncensored' : modelChoice}
         disabled={busy || directorWorking}
         describedBy={showModelNotice ? modelNoticeId : undefined}
         options={[
-          { value: 'normal', label: '正常', description: '默认模型，适合日常创作', icon: ShieldCheck },
+          { value: 'normal', label: '正常', description: '默认模型，适合日常创作', icon: DirectorNormalModelIcon },
           {
-            value: 'uncensored', label: '无审查', description: '对话限制更少', icon: ShieldOff,
+            value: 'uncensored', label: '无审查', description: '对话限制更少', icon: DirectorUncensoredModelIcon,
             meta: uncensoredStatus, metaIcon: modelAccess ? LockKeyhole : undefined,
           },
         ]}
@@ -1287,10 +1358,10 @@ function ChatPane({
           setShowModelRequirement(blocked);
           if (!blocked) setDraftModelChoice(choice === savedModelChoice ? null : choice);
         }} />
-      <SingleDropdownControl compact type="director" label="分镜生成方式" icon={Clapperboard}
+      <SingleDropdownControl compact type="director" label="分镜生成方式" icon={DirectorPresetVideoIcon}
         value={videoMode} options={VIDEO_MODE_OPTIONS} disabled={busy || directorWorking}
         onChange={(choice) => setDraftVideoMode(choice === savedVideoMode ? null : choice)} />
-      <SingleDropdownControl compact align="end" type="director" label="思考强度" icon={Brain}
+      <SingleDropdownControl compact align="end" type="director" label="思考强度" icon={ThoughtMediumIcon}
         value={reasoningEffort} options={REASONING_OPTIONS} disabled={busy || directorWorking}
         onChange={setReasoningEffort} />
     </div>
@@ -1579,6 +1650,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   onOpenRun,
   onOpenShot,
   onCreditsChanged,
+  onWorkspaceChanged,
   requestedConversation,
   onHistoryChange,
   pendingAssets,
@@ -1663,7 +1735,8 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
     if (data.id !== id) throw new Error("找不到这个对话");
     writeStored(storageKey, id);
     setConversation({ id: data.id, messages: data.messages || [], latestPlan: data.latestPlan, updatedAt: data.updatedAt,
-      reasoningEffort: data.reasoningEffort, videoMode: data.videoMode, modelChoice: data.modelChoice, contextUsage: data.contextUsage,
+      reasoningEffort: data.reasoningEffort, videoMode: data.videoMode, modelChoice: data.modelChoice,
+      executionMode: data.executionMode, contextUsage: data.contextUsage,
       before: data.before, version: data.version });
     setView('chat');
   }, [storageKey]);
@@ -1928,6 +2001,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
             initialReasoningEffort={conversation.reasoningEffort}
             initialVideoMode={conversation.videoMode}
             initialModelChoice={conversation.modelChoice}
+            initialExecutionMode={conversation.executionMode}
             modelAccess={modelAccess}
             refreshModelAccess={refreshModelAccess}
             initialContextUsage={conversation.contextUsage}
@@ -1939,6 +2013,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
             onOpenRun={onOpenRun}
             onOpenShot={onOpenShot}
             onCreditsChanged={onCreditsChanged}
+            onWorkspaceChanged={onWorkspaceChanged}
             onConversationChanged={onHistoryChange ? updateConversationHistory : undefined}
             pendingAssets={pendingAssets}
             onPendingAssetsTaken={onPendingAssetsTaken}

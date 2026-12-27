@@ -474,9 +474,8 @@ class StudioAgentToolTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         return run
 
     async def test_registered_tools(self):
-        # Tools that change things only propose an action; see test_studio_actions.
-        # retry_shot is the exception: it reruns a failed shot of a plan the user
-        # already approved, within that approval (see test_studio_followup).
+        # Tools that spend credits or delete data obey ctx.deps.execution_mode
+        # ("confirm" awaits card approval / declines destructive ops; "auto" executes).
         self.assertEqual(
             set(studio_agent.studio_agent._function_toolset.tools),
             {
@@ -495,6 +494,30 @@ class StudioAgentToolTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
                 "retry_shot",
                 "propose_cancel_runs",
                 "propose_delete_runs",
+                "create_single_run",
+                "quote_run_follow_up",
+                "create_run_follow_up",
+                "generate_shot_take",
+                "select_shot_take",
+                "set_plan_autopilot",
+                "set_run_auto_retry",
+                "list_library_assets",
+                "save_image_to_library",
+                "update_library_asset",
+                "delete_library_asset",
+                "list_output_folders",
+                "create_output_folder",
+                "rename_history_group",
+                "move_runs_to_folder",
+                "delete_output_folder",
+                "browse_history",
+                "search_inspiration",
+                "create_inspiration_report",
+                "get_inspiration_reports",
+                "get_my_preferences",
+                "update_my_preferences",
+                "manage_my_notifications",
+                "update_current_conversation",
             },
         )
 

@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import re
+import secrets
 from functools import lru_cache
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -54,7 +55,21 @@ from pydantic_ai.providers.deepseek import DeepSeekProvider  # noqa: E402
 from pydantic_ai.usage import UsageLimits  # noqa: E402
 
 try:
-    from . import app_config, studio_actions, studio_media_review, studio_plan_preferences, video_service, studio_context, studio_gateway
+    from . import (
+        account_service,
+        app_config,
+        follow_up_service,
+        history_service,
+        run_retries,
+        studio_actions,
+        studio_context,
+        studio_gateway,
+        studio_inspiration,
+        studio_media_review,
+        studio_plan_preferences,
+        upload_service,
+        video_service,
+    )
     from .billing_service import get_user_transactions, load_generation_pricing
     from .dreamina_capabilities import (
         PER_SECOND_VIDEO_INPUT_PROVIDERS,
@@ -74,20 +89,27 @@ try:
     from .generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
     from .generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from .runtime_state import uploaded_references
-    from .schemas import AgentRun, DirectorModelChoice, UserRecord
+    from .schemas import AccountSettingsUpdate, AgentRun, DirectorModelChoice, UserRecord
     from .settings_service import (
         default_generation_model,
         effective_studio_agent_config,
         load_custom_studio_agent_instructions,
     )
+    from .state_store import RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
+    import account_service
     import app_config
+    import follow_up_service
+    import history_service
+    import run_retries
     import studio_actions
-    import studio_media_review
-    import studio_plan_preferences
-    import video_service
     import studio_context
     import studio_gateway
+    import studio_inspiration
+    import studio_media_review
+    import studio_plan_preferences
+    import upload_service
+    import video_service
     from billing_service import get_user_transactions, load_generation_pricing
     from dreamina_capabilities import (
         PER_SECOND_VIDEO_INPUT_PROVIDERS,
@@ -107,25 +129,26 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
     from generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from runtime_state import uploaded_references
-    from schemas import AgentRun, DirectorModelChoice, UserRecord
+    from schemas import AccountSettingsUpdate, AgentRun, DirectorModelChoice, UserRecord
     from settings_service import (
         default_generation_model,
         effective_studio_agent_config,
         load_custom_studio_agent_instructions,
     )
+    from state_store import RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
 
 # Model requests in one reply. The last one is sent without tools, so the
 # assistant always ends with a summary instead of hitting the hard limit.
-MAX_STEPS_PER_REPLY = 14
+MAX_STEPS_PER_REPLY = 24
 # Every request re-sends the conversation, so a total-token cap grows with the
 # square of the reply length and cut off long but normal replies. What is
 # capped instead: tokens the model writes, and the context of each request
 # (see compact_history).
 USAGE_LIMITS = UsageLimits(
     request_limit=MAX_STEPS_PER_REPLY + 2,
-    tool_calls_limit=40,
+    tool_calls_limit=80,
     output_tokens_limit=60_000,
 )
 THINKING_OUTPUT_TOKENS_LIMIT = 200_000
@@ -145,6 +168,7 @@ TaskTypeName = Literal[
     "multiframe2video",
 ]
 DirectorVideoMode = Literal["preset", "frames2video"]
+DirectorExecutionMode = Literal["auto", "confirm"]
 
 
 @dataclass
@@ -155,6 +179,21 @@ class StudioAgentDeps:
     director_defaults: Optional[Dict[str, Any]] = None
     clarification_pending: bool = False
     video_mode: DirectorVideoMode = "preset"
+    execution_mode: DirectorExecutionMode = "confirm"
+
+
+AUTO_EXECUTION_INSTRUCTIONS = """
+## 全托管自主执行模式（当前已开启，优先于上方关于「等待点确认」的说明）
+- 当前对话已开启「全托管」模式：你已获得用户授权，可直接自主完成用户权限范围内的全部站内创作与管理操作，实现「一句话交付，全程托管」。
+- 只要需求明确、无需关键澄清，不要反问琐碎细节，也不要停下来要求用户点「确认并生成」——直接设计分镜并调用工具启动执行：
+  1. 调用 propose_production_plan 时系统会自动批准并立刻提交生成；两阶段方案（先补参考图再生成视频）在参考图全部成功后会自动衔接进入视频生成，无需二次确认。
+  2. 单条图片/视频生成或要指定输出文件夹时，可直接调用 create_single_run；修改既有方案单个镜头时，revise_plan_shot 会直接更新并重新提交生成。
+  3. 样片转正片、视频超分（create_run_follow_up）、镜头试拍与采用（generate_shot_take / select_shot_take）、取消/删除任务（propose_cancel_runs / propose_delete_runs）、资产库管理（保存生成图或参考图到资产库、改名分类、删除）、输出文件夹与历史整理（创建/重命名/移动/删除文件夹、检索历史）、找灵感搜索与视频拆解（search_inspiration / create_inspiration_report / get_inspiration_reports）、调整个人创作/导演预设与通知偏好（get_my_preferences / update_my_preferences / manage_my_notifications）、控制自动跟进与重试（set_plan_autopilot / set_run_auto_retry）、重命名或置顶当前对话（update_current_conversation）均可直接执行。
+- 严格依据工具返回值向用户汇报：
+  - 若工具返回 autoExecuted=true 或 status=running/queued/completed，明确告知用户已自动启动生成或已完成操作，并汇报扣费积分与任务/方案编号。
+  - 若工具返回 autoExecuted=false（例如积分余额不足或通道维护），准确转述 autoExecuteError 原因，并告知用户当前方案卡片已保留，待条件满足后可继续。
+- 权限边界：绝不涉及密码、两步验证、登录凭证、充值付费或管理员后台功能；遇到这类需求时提示用户前往对应页面自行操作。
+""".strip()
 
 
 FRAME_PLANNING_INSTRUCTIONS = """
@@ -252,10 +291,15 @@ INSTRUCTIONS = """
 
 ## 其他操作
 - 积分：get_my_balance、estimate_cost、get_billing_records（积分流水）。
-- 任务：list_my_runs、get_run_status。
+- 任务与历史：list_my_runs、get_run_status、browse_history、create_single_run（全托管下直接提交单条生成）、quote_run_follow_up、create_run_follow_up（样片转正片 / 视频超分）。
+- 试拍与重试控制：generate_shot_take、select_shot_take、set_plan_autopilot、set_run_auto_retry。
+- 资产库：list_library_assets、save_image_to_library（把生成图或参考图存入角色/场景资产库）、update_library_asset、delete_library_asset。
+- 输出文件夹与对话整理：list_output_folders、create_output_folder、rename_history_group、move_runs_to_folder、delete_output_folder、update_current_conversation。
+- 找灵感与拆解：search_inspiration、create_inspiration_report、get_inspiration_reports。
+- 个人偏好与通知：get_my_preferences、update_my_preferences（创作预设、AI 导演预设、通知偏好、低余额提醒阈值）、manage_my_notifications。
 - 取消排队中的任务用 propose_cancel_runs，删除已结束的历史记录用 propose_delete_runs。
-  这两个工具只会生成确认卡片，用户点确认后才会执行；删除无法恢复，要提醒用户。
-- 你不能充值，也不能修改账号设置；遇到这类需求，告诉用户去对应页面操作。
+  在「确认」模式下这两个工具只会生成确认卡片，用户点确认后才会执行；在「全托管」模式下会直接执行。删除无法恢复，执行前确保符合用户意图。
+- 你不能充值、修改密码/两步验证/登录凭证或操作管理员后台；遇到这类需求，告诉用户去对应页面操作。
 
 ## 规则
 - 始终使用简体中文回答，简洁、具体，避免空话。
@@ -320,6 +364,8 @@ def _studio_instructions(ctx: RunContext[StudioAgentDeps]) -> str:
                 "用户可在输入框切换生成方式。"
                 "如果预设的视频模型不支持首尾帧，从 get_studio_options 提供的首尾帧模型中选择符合其余要求的可用模型。"
             )
+    if ctx.deps.execution_mode == "auto" and not ctx.deps.automatic_followup:
+        instructions += f"\n\n{AUTO_EXECUTION_INSTRUCTIONS}"
     return instructions
 
 
@@ -434,6 +480,7 @@ async def get_studio_options(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]
         **({"directorDefaults": {"frameImageModel": studio_actions.DEFAULT_FRAME_IMAGE_MODEL, **ctx.deps.director_defaults}}
            if ctx.deps.director_defaults is not None else {}),
         "videoMode": ctx.deps.video_mode,
+        "executionMode": ctx.deps.execution_mode,
         "pricing": {
             "videoCreditsPer5SecondsByModel": pricing.videoModels,
             "videoResolutionMultipliers": pricing.videoResolutionMultipliers,
@@ -560,6 +607,10 @@ async def get_run_status(ctx: RunContext[StudioAgentDeps], run_id: str) -> Dict[
         # Admins can open any run over HTTP; the assistant stays within the user's own work.
         return {"error": "找不到这个任务"}
     summary = run_summary(run)
+    if run.folderKey:
+        summary["folderKey"] = run.folderKey
+    if run.sourceRunId:
+        summary["sourceRunId"] = run.sourceRunId
     summary["scenes"] = [
         {
             "title": scene.title,
@@ -652,7 +703,7 @@ async def revise_plan_shot(
     ctx: RunContext[StudioAgentDeps], action_id: str, shot_number: int, edit: studio_actions.ShotEdit,
     duration_quote: str = "",
 ) -> Dict[str, Any]:
-    """只修改指定分镜并等待用户确认。改时长时在 duration_quote 填写用户原话。"""
+    """修改指定分镜；在全托管模式下会直接重新提交生成，在确认模式下等待用户确认。改时长时在 duration_quote 填写用户原话。"""
     if ctx.deps.automatic_followup or ctx.deps.clarification_pending:
         return {"error": "请等待用户确认后再修改分镜"}
     try:
@@ -669,6 +720,15 @@ async def revise_plan_shot(
                 return {"error": "改动单镜头时长需要用户明确要求，请在 duration_quote 填写其原话。"}
         await studio_actions.edit_plan_shot(action_id, shot["index"], ctx.deps.user, edit,
                                            director_style=(ctx.deps.director_defaults or {}).get("style", ""))
+        if ctx.deps.execution_mode == "auto":
+            try:
+                approved = await studio_actions.auto_dispatch_edited_shot(action_id, shot["index"], ctx.deps.user)
+                return {**approved, "autoExecuted": True}
+            except HTTPException as exc:
+                view = studio_actions.action_view(
+                    studio_actions.get_owned_action(action_id, ctx.deps.user), ctx.deps.user, include_takes=False,
+                )
+                return {**view, "autoExecuted": False, "autoExecuteError": str(exc.detail)}
         return studio_actions.action_view(
             studio_actions.get_owned_action(action_id, ctx.deps.user), ctx.deps.user, include_takes=False,
         )
@@ -686,13 +746,12 @@ async def propose_production_plan(
     preset_overrides: Optional[List[studio_plan_preferences.PresetOverride]] = None,
     total_duration: Optional[studio_plan_preferences.TotalDuration] = None,
 ) -> Dict[str, Any]:
-    """提交一份视频制作方案，等待用户在卡片上确认。确认前不会生成，也不会扣积分。
+    """提交一份视频制作方案。全托管模式下会自动批准并立刻开始生成（含两阶段参考图到视频的自动衔接）；确认模式下等待用户在卡片上确认。
 
     方案会逐个镜头校验参数并计算积分；返回 shotErrors 时请修改对应镜头后重新提交。
     同一对话里重新提交方案会替换还没确认的旧方案。剧本需要在多个镜头保持一致的道具、
     背景、角色等却缺少参考图时，把缺失项列入 reference_images，并在相关镜头的 image_ids
-    用 asset:代号绑定。用户先确认生图，成功后系统把实际图片自动挂到分镜上，原卡片转为
-    待确认视频。totalCredits 是当前阶段的费用。
+    用 asset:代号绑定。totalCredits 是当前阶段的费用。
 
     Args:
         title: 方案标题，例如「咖啡品牌 15 秒广告」。
@@ -713,12 +772,26 @@ async def propose_production_plan(
     )
     if error:
         return error
-    return await run_blocking(
+    auto_mode = ctx.deps.execution_mode == "auto"
+    result = await run_blocking(
         "director_plan_quote", studio_actions.propose_plan,
         ctx.deps.user, ctx.deps.conversation_id, title, summary, shots,
+        auto_execute=auto_mode,
         reference_images=reference_images or (), style=defaults.get("style", ""),
         frame_image_model=defaults.get("frameImageModel", studio_actions.DEFAULT_FRAME_IMAGE_MODEL),
     )
+    if auto_mode and result.get("actionId") and "error" not in result:
+        try:
+            approved = await studio_actions.approve(
+                result["actionId"],
+                ctx.deps.user,
+                phase=result.get("phase"),
+                expected_credits=result.get("totalCredits"),
+            )
+            return {**approved, "autoExecuted": True}
+        except HTTPException as exc:
+            return {**result, "autoExecuted": False, "autoExecuteError": str(exc.detail)}
+    return result
 
 
 # The plan card shows every attempt. The model only gets the latest ones, so a
@@ -788,26 +861,44 @@ async def retry_shot(
 
 @studio_agent.tool
 async def propose_cancel_runs(ctx: RunContext[StudioAgentDeps], run_ids: List[str]) -> Dict[str, Any]:
-    """请求取消排队中的任务（取消后按规则退还积分）。只会生成确认卡片，用户确认后才执行。
+    """取消排队中的任务（取消后按规则退还积分）。全托管模式下立即执行，确认模式下生成确认卡片。
 
     Args:
         run_ids: 要取消的任务 id，来自 list_my_runs。
     """
-    return studio_actions.propose_run_change(
+    result = studio_actions.propose_run_change(
         ctx.deps.user, ctx.deps.conversation_id, studio_actions.KIND_CANCEL, run_ids
     )
+    if ctx.deps.execution_mode == "auto" and result.get("actionId") and "error" not in result:
+        try:
+            executed = await studio_actions.approve(result["actionId"], ctx.deps.user)
+            if "rejected" in result:
+                executed = {**executed, "rejected": result["rejected"]}
+            return {**executed, "autoExecuted": True}
+        except HTTPException as exc:
+            return {**result, "autoExecuted": False, "autoExecuteError": str(exc.detail)}
+    return result
 
 
 @studio_agent.tool
 async def propose_delete_runs(ctx: RunContext[StudioAgentDeps], run_ids: List[str]) -> Dict[str, Any]:
-    """请求删除已结束的历史记录及其生成结果（无法恢复）。只会生成确认卡片，用户确认后才执行。
+    """删除已结束的历史记录及其生成结果（无法恢复）。全托管模式下立即执行，确认模式下生成确认卡片。
 
     Args:
         run_ids: 要删除的任务 id，来自 list_my_runs。
     """
-    return studio_actions.propose_run_change(
+    result = studio_actions.propose_run_change(
         ctx.deps.user, ctx.deps.conversation_id, studio_actions.KIND_DELETE, run_ids
     )
+    if ctx.deps.execution_mode == "auto" and result.get("actionId") and "error" not in result:
+        try:
+            executed = await studio_actions.approve(result["actionId"], ctx.deps.user)
+            if "rejected" in result:
+                executed = {**executed, "rejected": result["rejected"]}
+            return {**executed, "autoExecuted": True}
+        except HTTPException as exc:
+            return {**result, "autoExecuted": False, "autoExecuteError": str(exc.detail)}
+    return result
 
 
 @studio_agent.tool
@@ -829,6 +920,799 @@ async def get_billing_records(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any
             for item in transactions
         ],
     }
+
+
+# ------------------------------------------------------------------
+# Extended user-scoped studio tools (full-autonomy coverage)
+# ------------------------------------------------------------------
+
+@studio_agent.tool
+async def create_single_run(
+    ctx: RunContext[StudioAgentDeps],
+    task_type: TaskTypeName,
+    prompt: str,
+    model: str = "",
+    ratio: str = "",
+    resolution: str = "",
+    duration: Optional[int] = None,
+    generate_num: int = 1,
+    image_ids: Optional[List[str]] = None,
+    video_ids: Optional[List[str]] = None,
+    audio_ids: Optional[List[str]] = None,
+    image_roles: Optional[List[str]] = None,
+    transition_prompts: Optional[List[str]] = None,
+    transition_durations: Optional[List[int]] = None,
+    folder_key: str = "",
+) -> Dict[str, Any]:
+    """在全托管模式下直接提交一条独立的图片/视频生成任务，可选归入指定输出文件夹。
+
+    Args:
+        task_type: 任务类型，取值见 get_studio_options。
+        prompt: 完整的生成提示词。
+        model: 模型；留空使用默认模型。
+        ratio: 画幅，例如 16:9、9:16。
+        resolution: 分辨率，例如 720p、1080p、2k、4k。
+        duration: 视频时长（秒），图片任务忽略。
+        generate_num: 图片生成张数（1-4）。
+        image_ids: 参考图 id 列表。
+        video_ids: 参考视频 id 列表。
+        audio_ids: 参考音频 id 列表。
+        image_roles: 全能参考时每张图片的简短名称。
+        transition_prompts: 智能多帧各段转场提示词。
+        transition_durations: 智能多帧各段转场时长（秒）。
+        folder_key: 目标输出文件夹 key（如 folder:xxx），留空归入未归档。
+    """
+    if ctx.deps.clarification_pending:
+        return {"error": "请等待用户回答选择题后再提交生成"}
+    if ctx.deps.automatic_followup:
+        return {"error": "后台跟进期间不能新建独立生成任务"}
+    if ctx.deps.execution_mode != "auto":
+        return {"error": "当前处于「确认」模式，请改用 propose_production_plan 提交方案等待用户确认，或让用户切换到「全托管」模式"}
+    try:
+        media = task_media_kind(task_type)
+        chosen_model = model.strip() or await run_blocking("director_default_model", default_generation_model, task_type)
+        chosen_resolution = resolution.strip()
+        if not chosen_resolution:
+            if media == "video":
+                chosen_resolution = "720p"
+            else:
+                resolutions = task_resolutions(task_type, chosen_model)
+                chosen_resolution = resolutions[0] if resolutions else ""
+        chosen_ratio = ratio.strip()
+        if not chosen_ratio:
+            ratios = task_ratios(task_type, chosen_model)
+            if ratios:
+                chosen_ratio = "16:9" if "16:9" in ratios else ratios[0]
+        shot_input = studio_actions.PlanShotInput(
+            task_type=task_type,
+            prompt=prompt,
+            model=chosen_model,
+            ratio=chosen_ratio,
+            resolution=chosen_resolution,
+            duration=duration,
+            generate_num=generate_num,
+            image_ids=image_ids or [],
+            video_ids=video_ids or [],
+            audio_ids=audio_ids or [],
+            image_roles=image_roles or [],
+            transition_prompts=transition_prompts or [],
+            transition_durations=transition_durations or [],
+        )
+        payload = studio_actions.build_shot_payload(shot_input)
+        if folder_key.strip():
+            payload = payload.model_copy(update={"folderKey": folder_key.strip()})
+        run = await video_service.create_run(payload, ctx.deps.user)
+        return {**run_summary(run), "folderKey": run.folderKey, "autoExecuted": True}
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def quote_run_follow_up(
+    ctx: RunContext[StudioAgentDeps],
+    run_id: str,
+    kind: Literal["finalize", "upscale"],
+    resolution: str = "",
+    mode: str = "",
+) -> Dict[str, Any]:
+    """查询已完成视频执行「样片转正片（finalize）」或「视频超分（upscale）」的可用性与积分报价。
+
+    Args:
+        run_id: 已完成的视频任务 id。
+        kind: finalize（480p 样片转 1080p 正片）或 upscale（视频超分）。
+        resolution: 超分目标分辨率（1080p / 2k / 4k）；finalize 留空。
+        mode: 超分版本（fast / standard / cinema）；finalize 留空。
+    """
+    try:
+        source, _ = await run_blocking(
+            "director_followup_source", follow_up_service._source_run_and_shot, run_id, ctx.deps.user,
+        )
+        quote = await run_blocking(
+            "director_followup_quote",
+            lambda: follow_up_service.quote_follow_up(source, kind, resolution=resolution, mode=mode),
+        )
+        balance = await run_blocking("director_balance", video_service.get_balance, ctx.deps.user)
+        return {
+            **quote,
+            "runId": source.id,
+            "kind": kind,
+            "creditBalance": balance,
+            "affordable": balance >= quote["credits"],
+        }
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def create_run_follow_up(
+    ctx: RunContext[StudioAgentDeps],
+    run_id: str,
+    kind: Literal["finalize", "upscale"],
+    resolution: str = "",
+    mode: str = "",
+) -> Dict[str, Any]:
+    """对已完成视频执行「样片转正片（finalize）」或「视频超分（upscale）」。全托管模式下立即扣费提交。
+
+    Args:
+        run_id: 已完成的视频任务 id。
+        kind: finalize 或 upscale。
+        resolution: 超分目标分辨率（1080p / 2k / 4k）。
+        mode: 超分版本（fast / standard / cinema）。
+    """
+    if ctx.deps.clarification_pending:
+        return {"error": "请等待用户回答选择题后再执行操作"}
+    if ctx.deps.automatic_followup:
+        return {"error": "后台跟进期间不能发起新的后续处理"}
+    try:
+        source, _ = await run_blocking(
+            "director_followup_source", follow_up_service._source_run_and_shot, run_id, ctx.deps.user,
+        )
+        quote = await run_blocking(
+            "director_followup_quote",
+            lambda: follow_up_service.quote_follow_up(source, kind, resolution=resolution, mode=mode),
+        )
+        if ctx.deps.execution_mode != "auto":
+            balance = await run_blocking("director_balance", video_service.get_balance, ctx.deps.user)
+            return {
+                **quote,
+                "creditBalance": balance,
+                "requiresConfirmation": True,
+                "error": "当前处于「确认」模式，不能自动执行转正片或超分。请告知用户所需积分，或提示切换到「全托管」模式",
+            }
+        run = await follow_up_service.create_follow_up_run(
+            run_id, kind, ctx.deps.user, resolution=resolution, mode=mode,
+        )
+        return {
+            **run_summary(run),
+            "sourceRunId": run.sourceRunId,
+            "upscaleMode": run.upscaleMode,
+            "autoExecuted": True,
+        }
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def generate_shot_take(
+    ctx: RunContext[StudioAgentDeps],
+    action_id: str,
+    shot_number: int,
+    kind: Literal["frame", "video"] = "video",
+) -> Dict[str, Any]:
+    """为方案中的指定视频分镜试拍预览图（frame）或备选视频版本（video）。全托管模式下立即扣费提交。
+
+    Args:
+        action_id: 制作方案 id。
+        shot_number: 视频分镜序号，从 1 开始。
+        kind: frame（静态构图预览图）或 video（视频备选版本）。
+    """
+    if ctx.deps.clarification_pending or ctx.deps.automatic_followup:
+        return {"error": "当前状态不能发起试拍"}
+    try:
+        action = studio_actions.get_owned_action(action_id, ctx.deps.user)
+        if action["kind"] != studio_actions.KIND_PLAN:
+            return {"error": "只有制作方案可以试拍"}
+        shots = studio_actions._video_shots(action["payload"])
+        if not 1 <= shot_number <= len(shots):
+            return {"error": "分镜序号无效"}
+        shot = shots[shot_number - 1]
+        quote = await run_blocking(
+            "director_take_quote", studio_actions.quote_take, action_id, shot["index"], kind, ctx.deps.user,
+        )
+        if ctx.deps.execution_mode != "auto":
+            return {
+                **quote,
+                "requiresConfirmation": True,
+                "error": "当前处于「确认」模式，不能自动扣费试拍。请提示用户在方案卡片上点击试拍，或切换到「全托管」模式",
+            }
+        view = await studio_actions.generate_take(
+            action_id, shot["index"], kind, quote["credits"], secrets.token_hex(8), ctx.deps.user,
+        )
+        updated_shot = next(
+            (item for item in [*view.get("shots", []), *view.get("videoShots", [])] if item["index"] == shot["index"]),
+            None,
+        )
+        return {
+            "actionId": action_id,
+            "shotNumber": shot_number,
+            "kind": kind,
+            "credits": quote["credits"],
+            "takes": updated_shot.get("takes", []) if updated_shot else [],
+            "autoExecuted": True,
+        }
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def select_shot_take(
+    ctx: RunContext[StudioAgentDeps],
+    action_id: str,
+    shot_number: int,
+    run_id: str,
+) -> Dict[str, Any]:
+    """为方案中的指定视频分镜采用某个已完成的视频版本（试拍或历史尝试）。
+
+    Args:
+        action_id: 制作方案 id。
+        shot_number: 视频分镜序号，从 1 开始。
+        run_id: 要采用的视频任务 id。
+    """
+    try:
+        action = studio_actions.get_owned_action(action_id, ctx.deps.user)
+        if action["kind"] != studio_actions.KIND_PLAN:
+            return {"error": "只有制作方案可以选择分镜版本"}
+        shots = studio_actions._video_shots(action["payload"])
+        if not 1 <= shot_number <= len(shots):
+            return {"error": "分镜序号无效"}
+        shot = shots[shot_number - 1]
+        view = await studio_actions.select_take(action_id, shot["index"], run_id, ctx.deps.user)
+        return {
+            "actionId": action_id,
+            "shotNumber": shot_number,
+            "selectedRunId": run_id,
+            "status": view["status"],
+        }
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def set_plan_autopilot(
+    ctx: RunContext[StudioAgentDeps],
+    enabled: bool,
+    action_id: str = "",
+    stop_all_in_conversation: bool = False,
+) -> Dict[str, Any]:
+    """开启或关闭制作方案的自动跟进与失败重试，或一键停止当前对话所有方案的自动重试。
+
+    Args:
+        enabled: True 开启自动跟进，False 关闭自动跟进/停止自动重试。
+        action_id: 指定方案 id；若 stop_all_in_conversation=True 可留空。
+        stop_all_in_conversation: 为 True 且 enabled=False 时，停止当前对话所有进行中方案的自动重试。
+    """
+    try:
+        if stop_all_in_conversation and not enabled:
+            if not ctx.deps.conversation_id:
+                return {"error": "缺少当前对话上下文"}
+            count = await studio_actions.stop_conversation_retries(ctx.deps.conversation_id, ctx.deps.user)
+            return {"stoppedPlans": count, "autoFollow": False}
+        if not action_id.strip():
+            return {"error": "请提供方案 id，或将 stop_all_in_conversation 设为 True"}
+        view = await studio_actions.set_autopilot(action_id.strip(), ctx.deps.user, enabled)
+        return {
+            "actionId": view["actionId"],
+            "status": view["status"],
+            "autoFollow": view["autoFollow"],
+        }
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def set_run_auto_retry(
+    ctx: RunContext[StudioAgentDeps],
+    run_id: str,
+    enabled: bool,
+) -> Dict[str, Any]:
+    """开启或停止某条独立视频任务的失败自动重试（方案内镜头请用 set_plan_autopilot）。
+
+    Args:
+        run_id: 视频任务 id。
+        enabled: True 开启自动重试，False 停止自动重试。
+    """
+    try:
+        run = await run_retries.update_retry(run_id, ctx.deps.user, enabled)
+        return {
+            "id": run.id,
+            "status": run.status,
+            "autoRetry": run.autoRetry.model_dump() if run.autoRetry else None,
+        }
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def list_library_assets(
+    ctx: RunContext[StudioAgentDeps],
+    category: Literal["all", "character", "scene"] = "all",
+) -> Dict[str, Any]:
+    """列出当前用户资产库里保存的角色或场景图片素材。
+
+    Args:
+        category: 筛选分类：all（全部）、character（角色）、scene（场景）。
+    """
+    assets = await run_blocking(
+        "director_library_list", upload_service.list_user_library_assets, ctx.deps.user.id, category=category,
+    )
+    return {"assets": assets, "count": len(assets)}
+
+
+@studio_agent.tool
+async def save_image_to_library(
+    ctx: RunContext[StudioAgentDeps],
+    run_id: str = "",
+    reference_id: str = "",
+    name: str = "",
+    category: Literal["character", "scene"] = "character",
+    image_index: int = 0,
+) -> Dict[str, Any]:
+    """把已完成的生图结果（run_id）或已上传的参考图片（reference_id）保存到当前用户的资产库。
+
+    Args:
+        run_id: 已完成的生图任务 id（与 reference_id 二选一）。
+        reference_id: 已上传的参考图片 id（与 run_id 二选一）。
+        name: 保存到资产库时的名称，留空沿用原名称或提示词摘要。
+        category: 资产分类：character（角色）或 scene（场景）。
+        image_index: 多图生图结果中的第几张（从 0 开始）。
+    """
+    try:
+        asset = await upload_service.disk_operation(
+            upload_service.save_image_to_library,
+            ctx.deps.user,
+            run_id=run_id,
+            reference_id=reference_id,
+            name=name,
+            category=category,
+            image_index=image_index,
+        )
+        return {"asset": asset}
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def update_library_asset(
+    ctx: RunContext[StudioAgentDeps],
+    asset_id: str,
+    name: Optional[str] = None,
+    category: Optional[Literal["character", "scene"]] = None,
+) -> Dict[str, Any]:
+    """重命名资产库中的素材，或调整它的分类（角色 character / 场景 scene）。
+
+    Args:
+        asset_id: 资产 id，来自 list_library_assets。
+        name: 新名称（可选）。
+        category: 新分类：character 或 scene（可选）。
+    """
+    try:
+        asset = await run_blocking(
+            "director_library_update",
+            lambda: upload_service.update_user_library_asset(
+                ctx.deps.user.id, asset_id, name=name, category=category,
+            ),
+        )
+        return {"asset": asset}
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def delete_library_asset(
+    ctx: RunContext[StudioAgentDeps],
+    asset_id: str,
+) -> Dict[str, Any]:
+    """从当前用户资产库中删除一条素材。全托管模式下直接删除，确认模式下拒绝执行。
+
+    Args:
+        asset_id: 资产 id，来自 list_library_assets。
+    """
+    if ctx.deps.execution_mode != "auto":
+        return {
+            "requiresConfirmation": True,
+            "error": "当前处于「确认」模式，不能直接删除资产库素材。请提示用户在资产库手动删除，或切换到「全托管」模式",
+        }
+    try:
+        return await run_blocking(
+            "director_library_delete", upload_service.delete_user_library_asset, ctx.deps.user.id, asset_id,
+        )
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def list_output_folders(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]:
+    """列出当前用户的所有输出文件夹（含未归档和各文件夹内的作品数量）。"""
+    return await run_blocking("director_folders_list", history_service.list_folders, ctx.deps.user)
+
+
+@studio_agent.tool
+async def create_output_folder(ctx: RunContext[StudioAgentDeps], name: str) -> Dict[str, Any]:
+    """创建一个新的作品输出文件夹。
+
+    Args:
+        name: 文件夹名称（最多 60 字）。
+    """
+    try:
+        folder = await run_blocking("director_folder_create", history_service.create_folder, ctx.deps.user, name)
+        return {"folder": folder}
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def rename_history_group(
+    ctx: RunContext[StudioAgentDeps],
+    group_key: str,
+    name: str,
+) -> Dict[str, Any]:
+    """重命名输出文件夹（folder:xxx）或给 AI 导演历史分组（conversation:xxx / plan:xxx）设置显示名称。
+
+    Args:
+        group_key: 分组或文件夹标识，来自 list_output_folders 或 browse_history。
+        name: 新名称（最多 60 字）。
+    """
+    try:
+        return await run_blocking(
+            "director_group_rename", history_service.rename_group, ctx.deps.user, group_key, name,
+        )
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def move_runs_to_folder(
+    ctx: RunContext[StudioAgentDeps],
+    run_ids: List[str],
+    target_folder_key: str,
+) -> Dict[str, Any]:
+    """把直接提交的历史生成任务移动到另一个输出文件夹（AI 导演方案内的镜头归属原方案，不能移动）。
+
+    Args:
+        run_ids: 要移动的任务 id 列表。
+        target_folder_key: 目标文件夹 key（如 folder:xxx 或 folder:unfiled）。
+    """
+    if not run_ids:
+        return {"error": "请指定要移动的任务 id"}
+    try:
+        return await run_blocking(
+            "director_runs_move", history_service.move_runs, ctx.deps.user, run_ids, target_folder_key,
+        )
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def delete_output_folder(
+    ctx: RunContext[StudioAgentDeps],
+    folder_key: str,
+) -> Dict[str, Any]:
+    """删除自定义输出文件夹（文件夹里的作品记录不会丢失，会自动移回「未归档」）。全托管模式下直接执行。
+
+    Args:
+        folder_key: 要删除的文件夹 key（不能删除 folder:unfiled）。
+    """
+    if ctx.deps.execution_mode != "auto":
+        return {
+            "requiresConfirmation": True,
+            "error": "当前处于「确认」模式，不能直接删除文件夹。请提示用户手动删除或切换到「全托管」模式",
+        }
+    try:
+        return await run_blocking(
+            "director_folder_delete", history_service.delete_folder, ctx.deps.user, folder_key,
+        )
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def browse_history(
+    ctx: RunContext[StudioAgentDeps],
+    category: Literal["all", "single", "director", "failed"] = "all",
+    query: str = "",
+    group_key: str = "",
+    limit: int = 12,
+) -> Dict[str, Any]:
+    """浏览或搜索当前用户的历史作品分组，或查看指定文件夹/导演分组里的任务列表。
+
+    Args:
+        category: 分类筛选：all（全部）、single（独立生成）、director（AI 导演方案）、failed（含失败）。
+        query: 按文件夹名、方案名或提示词关键词搜索（可选）。
+        group_key: 指定文件夹或分组 key（如 folder:unfiled、conversation:xxx）时，直接返回该分组内的任务列表。
+        limit: 返回条数（1-30）。
+    """
+    bounded = min(max(int(limit), 1), 30)
+    try:
+        if group_key.strip():
+            group = await run_blocking(
+                "director_history_group",
+                history_service.get_group,
+                ctx.deps.user,
+                group_key.strip(),
+                limit=bounded,
+            )
+            return {
+                "groupKey": group_key.strip(),
+                "kind": group["kind"],
+                "title": group["title"],
+                "total": group["total"],
+                "runs": [
+                    {
+                        "id": item["id"],
+                        "status": item["status"],
+                        "taskType": item.get("taskType"),
+                        "mediaType": item.get("mediaType"),
+                        "idea": (item.get("idea") or "")[:120],
+                        "model": item.get("jimengModel"),
+                        "resolution": item.get("resolution"),
+                        "duration": item.get("duration"),
+                        "creditCost": item.get("creditCost"),
+                        "folderKey": item.get("folderKey"),
+                    }
+                    for item in group["runs"]
+                ],
+            }
+        page = await run_blocking(
+            "director_history_list",
+            history_service.list_history,
+            ctx.deps.user,
+            limit=bounded,
+            category=category,
+            query=query,
+        )
+        return {
+            "counts": page["counts"],
+            "total": page["total"],
+            "groups": [
+                {
+                    "id": item["id"],
+                    "kind": item["kind"],
+                    "title": item["title"],
+                    "shotCount": item["shotCount"],
+                    "counts": item["counts"],
+                    "conversationId": item.get("conversationId"),
+                    "system": bool(item.get("system")),
+                }
+                for item in page["items"]
+            ],
+        }
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def search_inspiration(ctx: RunContext[StudioAgentDeps], query: str) -> Dict[str, Any]:
+    """按角色、主题或关键词搜索可参考的创意灵感视频候选。
+
+    Args:
+        query: 搜索关键词，例如角色名、题材或风格。
+    """
+    cleaned = query.strip()
+    if not cleaned:
+        return {"error": "请提供搜索关键词"}
+    try:
+        candidates = await studio_inspiration.search_candidates(cleaned)
+        return {"candidates": candidates, "count": len(candidates)}
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def create_inspiration_report(
+    ctx: RunContext[StudioAgentDeps],
+    source_url: str = "",
+    reference_id: str = "",
+    transcript: str = "",
+    characters: str = "",
+    creative_direction: str = "",
+    audience_notes: str = "",
+) -> Dict[str, Any]:
+    """提交视频链接（B 站 / 抖音）、已上传参考视频或字幕稿进行灵感拆解，生成时间轴与二创方向报告。
+
+    Args:
+        source_url: B 站或抖音视频链接（或完整分享文案）。
+        reference_id: 当前用户已上传的参考视频 id。
+        transcript: 视频字幕稿或脚本文本。
+        characters: 希望代入创作的角色或主体（可选）。
+        creative_direction: 期望的改编风格或方向（可选）。
+        audience_notes: 评论区反馈或受众关注点（可选）。
+    """
+    try:
+        analysis_input = studio_inspiration.AnalysisInput(
+            referenceId=reference_id.strip(),
+            sourceUrl=source_url.strip(),
+            characters=characters.strip(),
+            creativeDirection=creative_direction.strip(),
+            transcript=transcript.strip(),
+            audienceNotes=audience_notes.strip(),
+            allowAnalysis=True,
+        )
+        report = await run_blocking(
+            "director_inspiration_create", studio_inspiration.create_report, ctx.deps.user.id, analysis_input,
+        )
+        return {"report": report}
+    except HTTPException as exc:
+        return _error_result(exc)
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+
+@studio_agent.tool
+async def get_inspiration_reports(
+    ctx: RunContext[StudioAgentDeps],
+    report_id: str = "",
+) -> Dict[str, Any]:
+    """查看当前用户的灵感拆解报告列表，或按 report_id 读取某份拆解报告的完整时间轴、洞察和创意点子。
+
+    Args:
+        report_id: 指定报告 id 时返回完整详情；留空返回最近报告列表。
+    """
+    try:
+        result = await run_blocking(
+            "director_inspiration_read", studio_inspiration.user_reports, ctx.deps.user.id, report_id.strip(),
+        )
+        if report_id.strip():
+            return {"report": result}
+        return {"reports": result, "count": len(result)}
+    except HTTPException as exc:
+        return _error_result(exc)
+
+
+@studio_agent.tool
+async def get_my_preferences(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]:
+    """查询当前用户的个人创作预设、AI 导演预设、通知偏好、低余额提醒阈值以及本月/累计用量与资产库存储统计。"""
+    store = app_config.get_state_store()
+    stored_user = await run_blocking("director_prefs_user", store.get_user, user_id=ctx.deps.user.id)
+    settings = account_service.load_settings(stored_user)
+    usage = await run_blocking("director_prefs_usage", account_service.account_usage, ctx.deps.user.id)
+    return {
+        "settings": settings.model_dump(),
+        "usage": usage.model_dump(),
+    }
+
+
+@studio_agent.tool
+async def update_my_preferences(
+    ctx: RunContext[StudioAgentDeps],
+    creation_defaults: Optional[Dict[str, Any]] = None,
+    director_defaults: Optional[Dict[str, Any]] = None,
+    notifications: Optional[Dict[str, Any]] = None,
+    low_balance_threshold: Optional[int] = None,
+) -> Dict[str, Any]:
+    """修改当前用户的个人创作预设、AI 导演预设（如默认模型/时长/画幅/分辨率/画风/首尾帧生图模型）、通知偏好或低余额阈值。不涉及账号安全或密码。
+
+    Args:
+        creation_defaults: 创作台默认参数的部分或全部字段（taskType/model/ratio/resolution/duration/folderKey）。
+        director_defaults: AI 导演默认参数的部分或全部字段（taskType/model/ratio/resolution/duration/frameImageModel/style）。
+        notifications: 通知开关的部分或全部字段（taskCompleted/taskFailed/lowBalance）。
+        low_balance_threshold: 低余额提醒阈值（积分）。
+    """
+    if creation_defaults is None and director_defaults is None and notifications is None and low_balance_threshold is None:
+        return {"error": "请至少提供一项要更新的偏好设置"}
+    try:
+        store = app_config.get_state_store()
+        stored_user = await run_blocking("director_prefs_user", store.get_user, user_id=ctx.deps.user.id)
+        current = account_service.load_settings(stored_user).model_dump()
+        patch: Dict[str, Any] = {}
+        if creation_defaults is not None:
+            patch["creationDefaults"] = {**current["creationDefaults"], **creation_defaults}
+        if director_defaults is not None:
+            patch["directorDefaults"] = {**current["directorDefaults"], **director_defaults}
+        if notifications is not None:
+            patch["notifications"] = {**current["notifications"], **notifications}
+        if low_balance_threshold is not None:
+            patch["lowBalanceThreshold"] = low_balance_threshold
+        update = AccountSettingsUpdate.model_validate(patch)
+        saved = await run_blocking("director_prefs_save", account_service.save_settings, ctx.deps.user.id, update)
+        ctx.deps.director_defaults = saved.directorDefaults.model_dump(exclude_defaults=True)
+        return {"settings": saved.model_dump()}
+    except HTTPException as exc:
+        return _error_result(exc)
+    except (ValueError, RecordNotFoundError) as exc:
+        return {"error": str(exc)}
+
+
+@studio_agent.tool
+async def manage_my_notifications(
+    ctx: RunContext[StudioAgentDeps],
+    unread_only: bool = False,
+    limit: int = 20,
+    mark_read_id: str = "",
+    mark_all_read: bool = False,
+) -> Dict[str, Any]:
+    """查看当前用户的站内通知，或将单条/全部通知标记为已读。
+
+    Args:
+        unread_only: 是否只查看未读通知。
+        limit: 返回条数（1-50）。
+        mark_read_id: 提供某条通知 id 时，将该通知标为已读。
+        mark_all_read: 为 True 时，将全部未读通知标为已读。
+    """
+    store = app_config.get_state_store()
+    try:
+        if mark_all_read:
+            updated = await run_blocking(
+                "director_notif_read_all", store.mark_all_notifications_read, recipient_user_id=ctx.deps.user.id,
+            )
+            return {"markedAllRead": True, "updated": updated}
+        if mark_read_id.strip():
+            item = await run_blocking(
+                "director_notif_read_one",
+                store.mark_notification_read,
+                mark_read_id.strip(),
+                recipient_user_id=ctx.deps.user.id,
+            )
+            return {
+                "notification": {
+                    "id": item["id"],
+                    "title": item["title"],
+                    "readAt": _iso_time(item.get("readAt")),
+                }
+            }
+        items = await run_blocking(
+            "director_notif_list",
+            store.list_notifications,
+            recipient_user_id=ctx.deps.user.id,
+            unread_only=unread_only,
+            limit=min(max(int(limit), 1), 50),
+        )
+        return {
+            "notifications": [
+                {
+                    "id": item["id"],
+                    "type": item["type"],
+                    "severity": item["severity"],
+                    "title": item["title"],
+                    "message": item["message"][:300],
+                    "read": bool(item.get("readAt")),
+                    "createdAt": _iso_time(item.get("createdAt")),
+                }
+                for item in items
+            ],
+            "count": len(items),
+        }
+    except RecordNotFoundError:
+        return {"error": "通知不存在"}
+
+
+@studio_agent.tool
+async def update_current_conversation(
+    ctx: RunContext[StudioAgentDeps],
+    title: Optional[str] = None,
+    pinned: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """重命名或置顶/取消置顶当前的 AI 导演对话。
+
+    Args:
+        title: 新的对话标题（最多 80 字，可选）。
+        pinned: True 置顶对话，False 取消置顶（可选）。
+    """
+    if not ctx.deps.conversation_id:
+        return {"error": "当前没有可更新的对话"}
+    cleaned_title = title.strip()[:80] if title is not None else None
+    if cleaned_title == "" or (cleaned_title is None and pinned is None):
+        return {"error": "请提供新的对话标题或置顶状态"}
+    result = await run_blocking(
+        "director_conv_update",
+        app_config.get_state_store().update_studio_conversation,
+        conversation_id=ctx.deps.conversation_id,
+        user_id=ctx.deps.user.id,
+        title=cleaned_title,
+        pinned=pinned,
+    )
+    if result is None:
+        return {"error": "对话不存在"}
+    return result
 
 
 ATTACHMENT_MARKER = "\u3014\u53c2\u8003\u7d20\u6750\u3015"

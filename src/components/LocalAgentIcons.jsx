@@ -599,3 +599,155 @@ export function WorkspaceFolderIcon({ size = 16, className = '', ...props }) {
     </svg>
   );
 }
+
+// ---------------------------------------------------------------------------
+// AI 导演 composer toolbar icons (vibrant full-color studio gradients)
+// ---------------------------------------------------------------------------
+
+/** AI 导演 normal model: emerald-sky faceted shield with luminous sparkle. */
+export function DirectorNormalModelIcon({ size = 16, className = '', ...props }) {
+  const uid = useId().replace(/:/g, '');
+  const shieldId = `la-dir-norm-${uid}`;
+  const starId = `la-dir-norm-star-${uid}`;
+  return (
+    <svg {...baseSvgProps(size, `is-director-normal ${className}`)} {...props}>
+      <defs>
+        <linearGradient id={shieldId} x1="4" y1="2.5" x2="20" y2="21.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0EA5E9" />
+          <stop offset="55%" stopColor="#10B981" />
+          <stop offset="100%" stopColor="#059669" />
+        </linearGradient>
+        <linearGradient id={starId} x1="8.5" y1="7.5" x2="15.5" y2="15" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#34D399" />
+          <stop offset="100%" stopColor="#0284C7" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M12 2.4 4.4 5.3v5.9c0 4.9 3.25 9.05 7.6 10.4 4.35-1.35 7.6-5.5 7.6-10.4V5.3L12 2.4Z"
+        fill="#10B981"
+        fillOpacity="0.16"
+        stroke={`url(#${shieldId})`}
+        strokeWidth="1.65"
+      />
+      <path
+        d="M12 7.35c.45 2.15 1.55 3.25 3.7 3.7-2.15.45-3.25 1.55-3.7 3.7-.45-2.15-1.55-3.25-3.7-3.7 2.15-.45 3.25-1.55 3.7-3.7Z"
+        fill={`url(#${starId})`}
+      />
+    </svg>
+  );
+}
+
+/** AI 导演 uncensored model: crimson-amber unlocked flame shield. */
+export function DirectorUncensoredModelIcon({ size = 16, className = '', ...props }) {
+  const uid = useId().replace(/:/g, '');
+  const shieldId = `la-dir-unc-${uid}`;
+  const flameId = `la-dir-unc-flame-${uid}`;
+  return (
+    <svg {...baseSvgProps(size, `is-director-uncensored ${className}`)} {...props}>
+      <defs>
+        <linearGradient id={shieldId} x1="4" y1="2.5" x2="20" y2="21.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F43F5E" />
+          <stop offset="55%" stopColor="#EA580C" />
+          <stop offset="100%" stopColor="#B91C1C" />
+        </linearGradient>
+        <linearGradient id={flameId} x1="12" y1="7" x2="12" y2="16.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FDE047" />
+          <stop offset="60%" stopColor="#F97316" />
+          <stop offset="100%" stopColor="#E11D48" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M12 2.4 4.4 5.3v5.9c0 4.9 3.25 9.05 7.6 10.4 4.35-1.35 7.6-5.5 7.6-10.4V5.3L12 2.4Z"
+        fill="#F43F5E"
+        fillOpacity="0.16"
+        stroke={`url(#${shieldId})`}
+        strokeWidth="1.65"
+      />
+      <path
+        d="M12.45 7.1c.6 1.85 2.45 2.85 2.45 5.05a3.1 3.1 0 0 1-6.2 0c0-1.45.75-2.65 1.85-3.55.1.95.65 1.5 1.35 1.5-.3-1.15.05-2.2.55-3Z"
+        fill={`url(#${flameId})`}
+      />
+    </svg>
+  );
+}
+
+/** AI 导演 preset storyboard mode: indigo-violet cinema clapperboard with gold accent. */
+export function DirectorPresetVideoIcon({ size = 16, className = '', ...props }) {
+  const uid = useId().replace(/:/g, '');
+  const boardId = `la-dir-preset-${uid}`;
+  const slateId = `la-dir-slate-${uid}`;
+  return (
+    <svg {...baseSvgProps(size, `is-director-preset ${className}`)} {...props}>
+      <defs>
+        <linearGradient id={boardId} x1="3.5" y1="4" x2="20.5" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#6366F1" />
+          <stop offset="100%" stopColor="#7C3AED" />
+        </linearGradient>
+        <linearGradient id={slateId} x1="4" y1="4" x2="20" y2="9.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#3B82F6" />
+          <stop offset="100%" stopColor="#8B5CF6" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="3.4"
+        y="4.4"
+        width="17.2"
+        height="15.2"
+        rx="3"
+        fill="#6366F1"
+        fillOpacity="0.15"
+        stroke={`url(#${boardId})`}
+        strokeWidth="1.6"
+      />
+      <path d="M3.7 9.4h16.6" stroke={`url(#${slateId})`} strokeWidth="1.45" />
+      <path d="m7.6 4.6 1.7 4.6M13.2 4.6l1.7 4.6" stroke="#8B5CF6" strokeWidth="1.5" />
+      <path d="m10.4 12.1 4.6 2.55-4.6 2.55v-5.1Z" fill="#F59E0B" stroke="#EA580C" strokeWidth="1.05" />
+    </svg>
+  );
+}
+
+/** AI 导演 first/last keyframes mode: warm coral-amber paired frames with motion arrow. */
+export function DirectorFramesVideoIcon({ size = 16, className = '', ...props }) {
+  const uid = useId().replace(/:/g, '');
+  const leftId = `la-dir-fl-${uid}`;
+  const rightId = `la-dir-fr-${uid}`;
+  return (
+    <svg {...baseSvgProps(size, `is-director-frames ${className}`)} {...props}>
+      <defs>
+        <linearGradient id={leftId} x1="2.8" y1="5" x2="10.8" y2="18.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F59E0B" />
+          <stop offset="100%" stopColor="#EA580C" />
+        </linearGradient>
+        <linearGradient id={rightId} x1="13.2" y1="5" x2="21.2" y2="18.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#EC4899" />
+          <stop offset="100%" stopColor="#8B5CF6" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="2.8"
+        y="5.3"
+        width="7.6"
+        height="13.4"
+        rx="2"
+        fill="#F59E0B"
+        fillOpacity="0.18"
+        stroke={`url(#${leftId})`}
+        strokeWidth="1.55"
+      />
+      <rect
+        x="13.6"
+        y="5.3"
+        width="7.6"
+        height="13.4"
+        rx="2"
+        fill="#EC4899"
+        fillOpacity="0.18"
+        stroke={`url(#${rightId})`}
+        strokeWidth="1.55"
+      />
+      <circle cx="6.6" cy="9.4" r="1.25" fill="#F59E0B" />
+      <circle cx="17.4" cy="9.4" r="1.25" fill="#EC4899" />
+      <path d="M9.6 12h4.8m-1.7-1.8 1.85 1.8-1.85 1.8" stroke="#D97706" strokeWidth="1.6" />
+    </svg>
+  );
+}
