@@ -534,6 +534,29 @@ aside.studio-agent-panel .local-agent-guide .local-agent-primary {
   justify-self: end;
 }
 
+.local-agent-copy-fallback {
+  width: 100%;
+  min-width: 0;
+  padding: .55rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  color: var(--studio-ink);
+  font-size: var(--studio-text-sm);
+}
+
+.local-agent-bar .local-agent-copy-fallback {
+  position: absolute;
+  inset: 100% .65rem auto;
+  width: calc(100% - 1.3rem);
+  box-shadow: var(--studio-shadow-pop);
+}
+
+.local-agent-waiting time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .local-agent-guide .local-agent-waiting {
   display: flex;
   align-items: center;

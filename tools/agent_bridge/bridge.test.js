@@ -55,6 +55,7 @@ test('opens a desktop conversation with its history and continues it', async (co
   assert.ok(folders.includes(home));
 
   const opened = await show('open', { sessionId: 'old-1' });
+  assert.equal(opened.title, '桌面上的旧对话');
   assert.deepEqual(opened.items.map(({ type, text }) => [type, text]), [['user', '之前的问题'], ['assistant', '之前的回答']]);
   assert.equal(opened.resumeCommand, 'fake --resume old-1');
 
@@ -66,6 +67,7 @@ test('opens a desktop conversation with its history and continues it', async (co
 
   // A browser that reconnects gets exactly what the live updates built.
   const again = await run('open', { sessionId: 'old-1' });
+  assert.equal(again.title, opened.title);
   assert.deepEqual(again.items, page.conversation.items);
   assert.equal(again.seq, page.conversation.seq);
 });

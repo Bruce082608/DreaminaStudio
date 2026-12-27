@@ -116,19 +116,30 @@ async function readImage(file) {
 }
 
 function CopyButton({ text, label = '复制' }) {
-  const [copied, setCopied] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const copied = feedback?.value === text && feedback.ok;
+  useEffect(() => {
+    if (!feedback) return undefined;
+    const timer = setTimeout(() => setFeedback(null), feedback.ok ? 1500 : 15000);
+    return () => clearTimeout(timer);
+  }, [feedback]);
   return (
+    <>
     <button type="button" className="local-agent-copy" onClick={async () => {
       try {
         await navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        setFeedback({ value: text, ok: true });
       } catch {
-        // Clipboard blocked: the command stays selectable.
+        setFeedback({ value: text, ok: false });
       }
     }}>
       {copied ? <Check size={13} /> : <Copy size={13} />}{copied ? '已复制' : label}
     </button>
+    {feedback?.value === text && !feedback.ok ? (
+      <input className="local-agent-copy-fallback" aria-label="复制失败，请手动复制命令" value={text}
+        readOnly autoFocus onFocus={event => event.target.select()} />
+    ) : null}
+    </>
   );
 }
 
@@ -140,6 +151,7 @@ function ConnectGuide({ token, userId, reconnecting, onConnected, onCancel }) {
   const [full, setFull] = useState(false);
   const [platform, setPlatform] = useState(detectPlatform);
   const [offer, setOffer] = useState(null);
+  const [seconds, setSeconds] = useState(0);
   const [expired, setExpired] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -153,8 +165,11 @@ function ConnectGuide({ token, userId, reconnecting, onConnected, onCancel }) {
       const server = isRealDesktopHost() ? await desktopGetServerConfig() : null;
       const siteUrl = server?.serverUrl?.replace(/\/+$/, '') || window.location.origin;
       const apiUrl = server ? `${siteUrl}${server.apiPrefix ?? '/api'}` : new URL(API_BASE_URL, window.location.origin).href;
-      const pairing = await apiRequest('/local-agent/pairings', { method: 'POST', authToken: token });
-      setOffer({ ...pairing, key: createBrowserKey(), siteUrl, apiUrl });
+      const pairing = await apiRequest('/local-agent/pairings', { method: 'POST', authToken: token,
+        requestPolicy: { requestLabel: '获取连接命令', timeoutMs: 12000 } });
+      const lifetime = Number(pairing.expiresIn) || 600;
+      setSeconds(lifetime);
+      setOffer({ ...pairing, expiresAt: Date.now() + lifetime * 1000, key: createBrowserKey(), siteUrl, apiUrl });
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -166,11 +181,24 @@ function ConnectGuide({ token, userId, reconnecting, onConnected, onCancel }) {
     if (!offer) return undefined;
     let timer = null;
     const controller = new AbortController();
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((offer.expiresAt - Date.now()) / 1000));
+      setSeconds(remaining);
+      if (!remaining) {
+        setOffer(null);
+        setExpired(true);
+        setError('');
+      }
+    };
+    const clock = setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
     async function check() {
       try {
         const { status, bridgeId } = await apiRequest(`/local-agent/pairings/${encodeURIComponent(offer.id)}`, {
-          authToken: token, signal: controller.signal,
+          authToken: token, signal: controller.signal, requestPolicy: { timeoutMs: 8000 },
         });
+        if (controller.signal.aborted) return;
+        setError('');
         if (status === 'paired') {
           saveBrowserKey(userId, bridgeId, offer.key);
           onConnected(bridgeId);
@@ -183,11 +211,17 @@ function ConnectGuide({ token, userId, reconnecting, onConnected, onCancel }) {
         }
       } catch {
         if (controller.signal.aborted) return;
+        setError('暂时无法检查连接状态，正在重试。');
       }
       timer = setTimeout(check, PAIRING_POLL_MS);
     }
     timer = setTimeout(check, PAIRING_POLL_MS);
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      clearInterval(clock);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [offer, onConnected, token, userId]);
 
   const command = offer ? connectCommand({ platform, ...offer }) + (full ? ' --default-full-access' : '') : '';
@@ -223,7 +257,9 @@ function ConnectGuide({ token, userId, reconnecting, onConnected, onCancel }) {
             <CopyButton text={command} label="复制命令" />
           </div>
           <p>{platform === 'windows' ? '粘贴到 PowerShell' : '粘贴到终端'}运行，并保持窗口打开。需要 Node.js 22 或更新版本。</p>
-          <p className="local-agent-waiting" role="status"><Loader2 className="spin" size={13} />等待电脑连接，10 分钟内有效</p>
+          <p className="local-agent-waiting"><Loader2 className="spin" size={13} />等待电脑连接，命令有效期还剩
+            <time>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</time>
+          </p>
         </>
       )}
       {error ? <p className="local-agent-problem" role="alert">{error}</p> : null}
@@ -643,6 +679,9 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
   const request = useCallback((method, params, access) => call(bridgeId, method, params, access), [bridgeId, call]);
 
   function choose(changes) {
+    requestVersion.current += 1;
+    openingRef.current = null;
+    setLoading('');
     const next = { bridgeId, agent: agentId, ...changes };
     setChoice(next);
     writeChoice(next);
@@ -732,6 +771,12 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
   }
 
   if (bridges === null) return <p className="agent-history-state"><Loader2 className="spin" size={14} /> 正在读取连接…</p>;
+  if (!bridge && listError && !connecting) {
+    return <div className="local-agent-guide">
+      <p className="local-agent-problem" role="alert">{listError}</p>
+      <button type="button" className="local-agent-primary" onClick={() => refresh()}>重新读取连接</button>
+    </div>;
+  }
   if (connecting || !bridge || !authorised) {
     return (
       <ConnectGuide token={token} userId={userId} reconnecting={Boolean(bridge) && !authorised && !connecting} onConnected={onConnected}
@@ -751,7 +796,7 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
           </button>
           <span className={`local-agent-dot ${online ? 'is-online' : ''}`} aria-hidden="true" />
           <span>
-            <strong>{conversation.title || '新对话'}</strong>
+            <strong>{conversation.title || listing?.sessions?.find(item => item.sessionId === conversation.sessionId)?.title || '新对话'}</strong>
             <small title={conversation.cwd}>{agentName} · {folderName(conversation.cwd)}{!online ? ' · 离线' : conversation.running ? ' · 处理中' : ''}</small>
           </span>
           {terminal ? <CopyButton text={terminal} label="在终端继续" /> : null}

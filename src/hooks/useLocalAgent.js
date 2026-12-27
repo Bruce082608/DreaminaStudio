@@ -8,6 +8,7 @@ const RECONNECT_MS = 2000;
 export default function useLocalAgent({ active, token, userId, onUpdate, onReconnect, role, onChange }) {
   const [bridges, setBridges] = useState(null);
   const [error, setError] = useState('');
+  const [listError, setListError] = useState('');
   const turns = useRef(new Map());
   useEffect(() => {
     const current = turns.current;
@@ -20,13 +21,16 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
 
   const refresh = useCallback(async (signal) => {
     try {
-      const data = await apiRequest('/local-agent/bridges', { authToken: token, signal });
+      const data = await apiRequest('/local-agent/bridges', {
+        authToken: token, signal, requestPolicy: { requestLabel: '读取电脑连接', timeoutMs: 10000 },
+      });
+      if (signal?.aborted) return;
       setBridges(data.bridges || []);
-      setError('');
+      setListError('');
     } catch (requestError) {
       if (signal?.aborted) return;
       setBridges((current) => current || []);
-      setError(requestError.message);
+      setListError(requestError.message);
     }
   }, [token]);
 
@@ -45,13 +49,16 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
       for (;;) {
         const { done, value } = await reader.read();
         if (done) return;
-        buffer += value;
+        buffer = (buffer + value).replace(/\r\n/g, '\n');
         const blocks = buffer.split('\n\n');
         buffer = blocks.pop();
         for (const block of blocks) {
           if (!block.startsWith('data: ')) continue;
           const message = JSON.parse(block.slice(6));
-          if (message.type === 'bridges') setBridges(message.bridges);
+          if (message.type === 'bridges') {
+            setBridges(message.bridges);
+            setListError('');
+          }
           else if (message.type === 'update' && message.event?.type === 'studioTool') {
             void callbacks.current.receiveTool(message.bridgeId, message.event)
               .catch((cause) => setError('发送网站操作结果失败，重试前请核对网站状态。' + cause.message));
@@ -125,5 +132,5 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
   }, [send, userId]);
   useEffect(() => { callbacks.current = { receiveTool, onUpdate, onReconnect }; }, [receiveTool, onUpdate, onReconnect]);
 
-  return { bridges, error, refresh, call };
+  return { bridges, error: listError || error, refresh, call };
 }

@@ -27,7 +27,7 @@ import { createServer, createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.1.1';
 const WINDOWS = process.platform === 'win32';
 const POLL_TIMEOUT_MS = 45_000;
 const FLUSH_MS = 80;
@@ -643,6 +643,7 @@ export class Agent {
     this.connection = null;
     this.capabilities = {};
     this.known = new Map();
+    this.sessionTitles = new Map();
     this.problem = '';
   }
 
@@ -726,7 +727,11 @@ export class Agent {
       sessions.push(...(page.sessions || []));
       cursor = page.nextCursor;
     } while (cursor && sessions.length < 200);
-    for (const { sessionId, cwd } of sessions) this.known.set(sessionId, cwd);
+    this.sessionTitles.clear();
+    for (const { sessionId, cwd, title } of sessions) {
+      this.known.set(sessionId, cwd);
+      if (title) this.sessionTitles.set(sessionId, clip(title, 120));
+    }
     return sessions
       .map(({ sessionId, cwd, title, updatedAt }) => ({ sessionId, cwd, title: clip(title || '未命名对话', 120), updatedAt: updatedAt || null }))
       .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
@@ -788,7 +793,7 @@ export class Agent {
     const cwd = this.known.get(sessionId);
     if (!cwd) throw new BridgeError('本机找不到这个对话，可能已被删除。');
     if (loaded) await this.close(loaded);
-    const session = this.newSession(sessionId, cwd, '');
+    const session = this.newSession(sessionId, cwd, this.sessionTitles.get(sessionId) || loaded?.title || '');
     session.replaying = true;
     try {
       session.pipe = new StudioPipe(this.emit);

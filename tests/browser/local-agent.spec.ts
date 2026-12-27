@@ -73,6 +73,22 @@ test('connects a computer with one command and remembers the choice', async ({ p
   await expect(panel.getByText('桌面上的分镜讨论')).toBeVisible();
 });
 
+test('a blocked clipboard offers manual copy and an expired pairing hides the command even when polling fails', async ({ page }) => {
+  const { panel } = await open(page, { paired: false });
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+  await page.route('**/api/local-agent/pairings', route => route.fulfill({
+    json: { id: 'offline', code: 'ABCDEFGH2345', expiresIn: 3 },
+  }));
+  await page.route('**/api/local-agent/pairings/offline', route => route.abort());
+  await panel.getByRole('button', { name: '获取连接命令' }).click();
+  await panel.getByRole('button', { name: '复制命令' }).click();
+  const manual = panel.getByLabel('复制失败，请手动复制命令');
+  await expect(manual).toHaveValue(/--code ABCDEFGH2345/);
+  await expect(panel.getByText('上一个连接码已过期。')).toBeVisible({ timeout: 7000 });
+  await expect(manual).toHaveCount(0);
+  await expect(panel.locator('.local-agent-command')).toHaveCount(0);
+});
+
 test('continues a desktop conversation, answers a permission request and fills a prompt', async ({ page }) => {
   const { panel, calls } = await open(page);
   await panel.getByText('桌面上的分镜讨论').click();
