@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Bot, Crown, Lightbulb, RotateCcw, TrendingUp, X, Zap } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bot, Clapperboard, Coins, Lightbulb, Send, Wallet, X } from 'lucide-react';
 import { findVisibleTarget, placeBubble } from '../../utils/coachMark';
+import { formatNumber } from '../../utils/formatters';
 import { motionReduced } from '../../utils/motionPreference';
 import '../../styles/welcome-guide.css';
 
@@ -10,32 +11,33 @@ const SPOTLIGHT_PADDING = 6;
 // preference; when none is on screen the bubble is shown centred instead.
 const steps = [
   {
-    icon: Crown,
+    icon: Clapperboard,
     target: ['.single-composer .single-dropdown-control.is-model', '.single-composer'],
-    title: '注册即享即梦高级会员特权',
-    highlight: '生成视频大幅减少排队等待时间',
-    highlightIcon: Zap,
-    description: '在这里选择即梦模型，写下提示词，就能开始创作。',
+    title: '选模型，写下第一幕',
+    highlight: (balance) => `当前余额 ${formatNumber(balance, '0')} 积分`,
+    highlightIcon: Wallet,
+    description: '先试试文生视频。选好模型，在输入框描述主体、动作和镜头，例如「小船穿过晨雾，镜头缓缓推进」。',
   },
   {
-    icon: RotateCcw,
+    icon: Send,
     target: ['.single-submit-button', '.single-composer'],
-    title: '审核失败，一键自动重试',
-    highlight: '全自动重新提交，大幅增加被卡审核时的成功率',
-    highlightIcon: TrendingUp,
-    description: '点「生成」提交任务。遇到卡审核导致的失败时，在任务结果里点「自动重试」即可。',
+    title: '确认积分，再点生成',
+    highlight: (balance, cost) => cost == null ? '生成前请先查看积分报价'
+      : `当前设置预计消耗 ${formatNumber(cost)} 积分${cost > balance ? '，余额不足' : ''}`,
+    highlightIcon: Coins,
+    description: '调整时长或分辨率会影响积分。提交后可查看任务进度，完成后可预览和下载作品。',
   },
   {
     icon: Bot,
     target: ['.agent-header-button', '.mobile-tabbar .mobile-tab:nth-child(3)'],
-    title: '免费使用 AI 导演',
-    description: '点这里打开 AI 导演，用对话写脚本、规划分镜。提交图片或视频生成任务时，按页面显示的积分扣费。',
+    title: '让 AI 导演帮你分镜',
+    description: '告诉导演想拍什么，或附上参考图。对话可以帮你写脚本、规划镜头，生成图片或视频会消耗积分。',
   },
   {
     icon: Lightbulb,
     target: ['.header-panel-toggles .header-toggle[aria-label="找灵感"]'],
-    title: '隆重推出「找灵感」',
-    description: '在 B 站看到你喜欢的视频，直接把链接粘贴到这里，让 Agent 帮你全自动拆解，仿照原视频做出新点子视频。',
+    title: '从参考作品找灵感',
+    description: '用视频链接、文件或字幕拆解镜头，选中喜欢的点子后可交给 AI 导演。随时能从头像菜单重看引导。',
   },
 ];
 
@@ -93,7 +95,7 @@ function useCoachMarkLayout(step, bubbleRef) {
   return layout;
 }
 
-export default function WelcomeGuide({ onDismiss, onOpenInspiration }) {
+export default function WelcomeGuide({ creditBalance, estimatedCreditCost, onDismiss, onOpenInspiration }) {
   const dialogRef = useRef(null);
   const bubbleRef = useRef(null);
   const descriptionId = useId();
@@ -176,12 +178,12 @@ export default function WelcomeGuide({ onDismiss, onOpenInspiration }) {
           {highlight ? (
             <p className="welcome-guide-highlight">
               <HighlightIcon size={15} aria-hidden="true" />
-              {highlight}
+              {highlight(creditBalance, estimatedCreditCost)}
             </p>
           ) : null}
           <p id={descriptionId}>{description}</p>
         </div>
-        <footer className="welcome-guide-actions">
+        <footer className={`welcome-guide-actions${isLast ? ' is-last' : ''}`}>
           {stepIndex > 0 ? (
             <button type="button" onClick={() => setStepIndex(stepIndex - 1)}>
               <ArrowLeft size={15} aria-hidden="true" />上一步

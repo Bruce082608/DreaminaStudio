@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -18,6 +18,7 @@ import {
   WandSparkles,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { codeSentMessage, readEmailChallenge, saveEmailChallenge } from '../utils/emailChallenge';
 import { formatUserError } from '../utils/userErrors';
 import { REGISTRATION_CLOSED_MESSAGE } from '../utils/appConstants';
 import { getServerConfig, isNativeAndroid } from '../utils/nativeBridge';
@@ -33,25 +34,29 @@ const AUTH_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   const isRegister = mode === 'register';
-  const [isReset, setIsReset] = useState(false);
+  const nativeAndroid = isNativeAndroid();
+  const purpose = isRegister ? 'register' : 'reset';
+  const [challenge, setChallenge] = useState(() => nativeAndroid ? null : readEmailChallenge(purpose));
+  const [isReset, setIsReset] = useState(!isRegister && Boolean(challenge));
   const needsCode = isRegister || isReset;
   const [siteControl, setSiteControl] = useState(null);
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(challenge?.email || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
-  const [verificationChallengeId, setVerificationChallengeId] = useState('');
-  const [verificationEmail, setVerificationEmail] = useState('');
-  const [resendSeconds, setResendSeconds] = useState(0);
+  const verificationChallengeId = challenge?.challengeId;
+  const codeInput = useRef(null);
+  const [now, setNow] = useState(Date.now);
+  const resendSeconds = Math.max(0, Math.ceil(((challenge?.retryAt || 0) - now) / 1000));
+  const expired = Boolean(verificationChallengeId && challenge.expiresAt <= now);
   const [isSendingCode, setIsSendingCode] = useState(false);
-  const [codeMessage, setCodeMessage] = useState('');
+  const [codeMessage, setCodeMessage] = useState(challenge ? '请用刚才收到的验证码继续验证。' : '');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const nativeAndroid = isNativeAndroid();
   const [serverSheetOpen, setServerSheetOpen] = useState(false);
   const [serverRevision, setServerRevision] = useState(0);
   const [serverUrlLabel, setServerUrlLabel] = useState('https://dreamer3.com');
@@ -82,12 +87,31 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   }, [serverRevision]);
 
   useEffect(() => {
-    if (resendSeconds <= 0) return undefined;
-    const timer = window.setTimeout(() => {
-      setResendSeconds((current) => Math.max(0, current - 1));
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [resendSeconds]);
+    if (!challenge) return undefined;
+    let timer;
+    function sync() {
+      window.clearTimeout(timer);
+      const time = Date.now();
+      setNow(time);
+      // Background tabs throttle timers. Recalculate from the server's durations.
+      const untilRetry = challenge.retryAt - time;
+      const untilExpiry = challenge.expiresAt - time;
+      if (untilRetry > 0) timer = window.setTimeout(sync, Math.min(1000, untilRetry));
+      else if (untilExpiry > 0) timer = window.setTimeout(sync, untilExpiry);
+    }
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, [challenge]);
+
+  function updateChallenge(next) {
+    setNow(Date.now());
+    setChallenge(next);
+    if (!nativeAndroid) saveEmailChallenge(next);
+  }
 
   function changeResetMode(next, message = '') {
     setIsReset(next);
@@ -96,10 +120,8 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
     setConfirmPassword('');
     setMfaRequired(false);
     setTotpCode('');
-    setVerificationChallengeId('');
-    setVerificationEmail('');
+    updateChallenge(null);
     setVerificationCode('');
-    setResendSeconds(0);
     setCodeMessage(message);
     setError('');
   }
@@ -109,17 +131,16 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
     setEmail(nextEmail);
     setMfaRequired(false);
     setTotpCode('');
-    if (verificationEmail && nextEmail.trim().toLowerCase() !== verificationEmail) {
+    if (challenge && nextEmail.trim().toLowerCase() !== challenge.email) {
       setVerificationCode('');
-      setVerificationChallengeId('');
-      setVerificationEmail('');
-      setResendSeconds(0);
+      updateChallenge(null);
       setCodeMessage('');
       setError('邮箱已修改，请重新获取验证码。');
     }
   }
 
   async function handleSendVerificationCode() {
+    if (isSendingCode || isSubmitting || resendSeconds > 0) return;
     const normalizedEmail = email.trim().toLowerCase();
     setError('');
     setCodeMessage('');
@@ -138,15 +159,18 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
         method: 'POST',
         body: JSON.stringify({ email: normalizedEmail }),
       });
-      setVerificationChallengeId(result.challengeId);
-      setVerificationEmail(normalizedEmail);
+      const sentAt = Date.now();
+      const lifetime = Number(result.expiresIn) || 300;
+      updateChallenge({
+        purpose, email: normalizedEmail, challengeId: result.challengeId,
+        expiresAt: sentAt + lifetime * 1000, retryAt: sentAt + (Number(result.retryAfter) || 60) * 1000,
+      });
       setVerificationCode('');
-      setResendSeconds(Number(result.retryAfter) || 60);
-      setCodeMessage(isReset ? result.message : '验证码已发送，请在 5 分钟内完成验证；若未收到，请检查垃圾邮件或邮箱拦截文件夹。');
+      setCodeMessage(codeSentMessage(purpose, lifetime, result.message));
+      codeInput.current?.focus();
     } catch (requestError) {
       if (requestError.retryAfterMs > 0) {
-        setResendSeconds(Math.ceil(requestError.retryAfterMs / 1000));
-        setVerificationEmail(normalizedEmail);
+        updateChallenge({ ...challenge, email: normalizedEmail, retryAt: Date.now() + requestError.retryAfterMs });
       }
       setError(requestError.message);
     } finally {
@@ -166,7 +190,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
       setError(registrationMessage);
       return;
     }
-    if (isRegister && normalizedName.length < 2) {
+    if (isRegister && Array.from(normalizedName).length < 2) {
       setError('请输入至少 2 个字符的昵称。');
       return;
     }
@@ -188,9 +212,15 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
     }
     if (
       needsCode
-      && (!verificationChallengeId || verificationEmail !== normalizedEmail || !/^\d{6}$/.test(verificationCode))
+      && (!verificationChallengeId || challenge.email !== normalizedEmail || !/^\d{6}$/.test(verificationCode))
     ) {
       setError('请先获取并输入 6 位邮箱验证码。');
+      codeInput.current?.focus();
+      return;
+    }
+    if (needsCode && challenge.expiresAt <= Date.now()) {
+      setError('验证码已过期，请重新获取。');
+      codeInput.current?.focus();
       return;
     }
 
@@ -227,10 +257,13 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (!nativeAndroid) saveEmailChallenge(null);
       onAuthSuccess(result, isRegister);
     } catch (requestError) {
       if (!needsCode && requestError?.mfaRequired === 'totp') {
         setMfaRequired(true);
+      } else if (needsCode && requestError.status === 400 && requestError.message.includes('验证码')) {
+        codeInput.current?.select();
       }
       setError(requestError.message);
     } finally {
@@ -341,9 +374,18 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
               <div className="auth-verification-row">
                 <ShieldCheck size={17} />
                 <input
+                  ref={codeInput}
                   aria-label="邮箱验证码"
+                  aria-describedby="auth-code-hint"
                   value={verificationCode}
                   onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                  onPaste={(event) => {
+                    const digits = event.clipboardData.getData('text').replace(/\D/g, '');
+                    if (digits.length === 6) {
+                      event.preventDefault();
+                      setVerificationCode(digits);
+                    }
+                  }}
                   placeholder="输入 6 位验证码"
                   autoComplete="one-time-code"
                   inputMode="numeric"
@@ -354,6 +396,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
                 <button
                   className="verification-code-button"
                   type="button"
+                  aria-label={isSendingCode ? '正在发送验证码' : undefined}
                   onClick={handleSendVerificationCode}
                   disabled={
                     isSendingCode
@@ -372,8 +415,9 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
                         : '获取验证码'}
                 </button>
               </div>
-              <p className="auth-field-hint">
-                未收到验证码？请检查垃圾邮件、广告邮件或邮箱拦截文件夹。
+              <p className={`auth-field-hint${expired ? ' is-expired' : codeMessage ? ' is-sent' : ''}`}
+                id="auth-code-hint" role={codeMessage || expired ? 'status' : undefined}>
+                {expired ? '验证码已过期，请重新获取。' : codeMessage || '未收到验证码？请检查垃圾邮件或拦截文件夹。'}
               </p>
             </div>
           ) : null}
@@ -450,6 +494,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
                 <input
                   type="text"
                   inputMode="text"
+                  autoFocus
                   autoComplete="one-time-code"
                   value={totpCode}
                   onChange={(event) => setTotpCode(event.target.value)}
@@ -461,7 +506,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
             </label>
           ) : null}
 
-          {codeMessage ? (
+          {!needsCode && codeMessage ? (
             <div className="api-success auth-code-message" role="status" aria-live="polite">
               <Check size={15} />
               <span>{codeMessage}</span>
@@ -478,7 +523,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
           <button
             className="submit-button"
             type="submit"
-            disabled={isSubmitting || isSendingCode || (isRegister && !registrationEnabled) || (!needsCode && (!email.trim() || !password.trim()))}
+            disabled={isSubmitting || isSendingCode || (isRegister && !registrationEnabled) || (!needsCode && (!email.trim() || !password))}
           >
             {isSubmitting ? <Loader2 className="spin" size={18} /> : null}
             {isSubmitting ? '处理中...' : isReset ? '重置密码' : isRegister ? '注册并进入创作台' : '登录并开始创作'}
@@ -528,6 +573,8 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
           open={serverSheetOpen}
           onClose={() => setServerSheetOpen(false)}
           onSaved={(next) => {
+            changeResetMode(false);
+            setEmail('');
             if (next?.serverUrl) setServerUrlLabel(next.serverUrl);
             setError('');
             setServerRevision((count) => count + 1);

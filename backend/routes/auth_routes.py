@@ -338,8 +338,16 @@ def _request_email_code(
     )
 
 
+def _check_new_password(password: str) -> None:
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="密码至少需要 8 个字符")
+    if not password.strip():
+        raise HTTPException(status_code=400, detail="密码不能全为空格")
+
+
 @router.post("/auth/password-reset", status_code=204)
 def reset_password(payload: PasswordResetPayload):
+    _check_new_password(payload.newPassword)
     try:
         email = normalize_email_address(payload.email)
     except ValueError as error:
@@ -389,9 +397,8 @@ def register_user(payload: RegisterPayload, request: Request):
     verification_code = payload.verificationCode.strip()
 
     if len(name) < 2:
-        raise HTTPException(status_code=400, detail="Name must be at least 2 characters")
-    if len(payload.password) < 8:
-        raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+        raise HTTPException(status_code=400, detail="昵称至少需要 2 个字符")
+    _check_new_password(payload.password)
     if not re.fullmatch(r"\d{6}", verification_code):
         raise HTTPException(status_code=400, detail="验证码无效或已过期")
 
@@ -582,6 +589,7 @@ def update_me(
 
     wants_password_change = bool(payload.newPassword)
     if wants_password_change:
+        _check_new_password(payload.newPassword)
         if not payload.currentPassword or not verify_password(
             payload.currentPassword,
             current_user.passwordHash,

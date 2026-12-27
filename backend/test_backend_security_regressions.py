@@ -1042,6 +1042,29 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         with self.assertRaises(main.RecordNotFoundError):
             main.get_state_store().get_user(email="smtp-failure@example.net")
 
+    def test_password_whitespace_round_trips_and_blank_passwords_are_rejected(self):
+        password = " 这是一个测试密码 "
+        next_password = "  Another password  "
+        user = self.add_user(user_id="space-owner", email="spaces@example.org", password=password)
+        headers = self.auth_headers(user.email)
+        blank = " " * 10
+        challenge = {"email": "other@example.org", "challengeId": "unused-code-challenge", "verificationCode": "012345"}
+        with patch.object(app_config, "ALLOW_PUBLIC_REGISTRATION", True):
+            for result in (
+                self.client.post("/auth/register", json={**challenge, "name": "Other", "password": blank}),
+                self.client.post("/auth/password-reset", json={**challenge, "newPassword": blank}),
+                self.client.patch("/auth/me", headers=headers, json={"currentPassword": password, "newPassword": blank}),
+            ):
+                self.assertEqual(result.status_code, 400)
+                self.assertIn("空格", result.json()["detail"])
+        changed = self.client.patch(
+            "/auth/me", headers=headers, json={"currentPassword": password, "newPassword": next_password},
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        for candidate, expected in ((next_password.strip(), 401), (next_password, 200)):
+            result = self.client.post("/auth/login", json={"email": user.email, "password": candidate})
+            self.assertEqual(result.status_code, expected)
+
     def test_legacy_pbkdf2_password_is_upgraded_after_login(self):
         password = "CorrectPassword123"
         salt = "legacy-login-salt"

@@ -293,7 +293,8 @@ export default function CodexShowcaseSections({
   macosRelease,
   defaultPlatform = 'windows',
   onOpenDownloadModal,
-  onScrollToLogin,
+  onStart,
+  signedIn,
   reducedMotion = false,
 }) {
   const [spotlightPlatform, setSpotlightPlatform] = useState(defaultPlatform);
@@ -330,7 +331,7 @@ export default function CodexShowcaseSections({
     if (canPwaInstall) {
       void triggerPwaInstall();
     } else {
-      onScrollToLogin?.();
+      onStart?.();
     }
   }
 
@@ -368,7 +369,7 @@ export default function CodexShowcaseSections({
       title: '网页版 & PWA',
       meta: '全平台 / iOS',
       text: '免安装打开浏览器即用，iPhone / iPad Safari 与桌面 Chrome 均可添加到主屏幕独立运行。',
-      action: canPwaInstall ? '一键安装 PWA' : '登录网页版',
+      action: canPwaInstall ? '一键安装 PWA' : signedIn ? '返回创作台' : '登录网页版',
       onClick: handleWebOrPwaAction,
     },
   ];

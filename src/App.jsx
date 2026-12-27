@@ -255,7 +255,8 @@ export default function App() {
       return (
         <LandingPage
           key="home"
-          onGoToLogin={() => goTo(LOGIN_ROUTE)}
+          signedIn={Boolean(auth?.user)}
+          onStart={() => goTo(auth?.user ? CREATE_ROUTE : LOGIN_ROUTE)}
           onGoToRegister={() => goTo(REGISTER_ROUTE)}
         />
       );
@@ -431,6 +432,7 @@ export default function App() {
           auth={auth}
           onAuthUpdated={handleAuthUpdated}
           showWelcomeGuide={guideUserId === auth.user.id}
+          onReplayGuide={() => updateGuideUser(auth.user.id)}
           onDismissWelcomeGuide={() => updateGuideUser(null)}
           onShowAdmin={() => goTo(ADMIN_ROUTE)}
           onShowCredits={() => goTo(CREDITS_ROUTE)}

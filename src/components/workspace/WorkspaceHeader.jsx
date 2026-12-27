@@ -20,6 +20,7 @@ export default function WorkspaceHeader({
   onShowAdmin,
   onShowCredits,
   onShowHome,
+  onReplayGuide,
   onShowProfile,
   onToggleAgent,
   onToggleAssets,
@@ -108,6 +109,7 @@ export default function WorkspaceHeader({
           onLogout={onLogout}
           onShowAdmin={onShowAdmin}
           onShowHome={onShowHome}
+          onReplayGuide={onReplayGuide}
           onShowProfile={onShowProfile}
         />
       </div>

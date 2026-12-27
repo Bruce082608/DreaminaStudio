@@ -265,7 +265,7 @@ function mergeRunSnapshot(current, run) {
 }
 
 function Workspace({
-  auth, onShowAdmin, onShowCredits, onShowHome, onShowProfile, onLogout, showWelcomeGuide, onDismissWelcomeGuide,
+  auth, onShowAdmin, onShowCredits, onShowHome, onShowProfile, onLogout, showWelcomeGuide, onDismissWelcomeGuide, onReplayGuide,
   // Windows client: renders the title bar and rail in place of the web header.
   desktopChrome = null,
   desktopCanvas: DesktopCanvas = null,
@@ -1265,8 +1265,8 @@ function Workspace({
     let isMounted = true;
 
     apiRequest('/health')
-      .then((health) => {
-        if (isMounted) setApiStatus(`创作服务：${health.status}`);
+      .then(() => {
+        if (isMounted) setApiStatus('创作服务在线');
       })
       .catch((error) => {
         if (isMounted) {
@@ -1326,7 +1326,11 @@ function Workspace({
             .filter((run) => run.creationMode === 'single')
             .sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0))
           : [];
-        setProjects((current) => desktop ? nextProjects.reduce(mergeRunSnapshot, current) : nextProjects);
+        // The refresh only lists in-flight tasks. Keep the selected result so
+        // renewing the session cannot erase its download, images or retry data.
+        const selected = activeRunIdRef.current;
+        setProjects((current) => nextProjects.reduce(mergeRunSnapshot, desktop
+          ? current : current.filter((project) => project.id === selected)));
       })
       .catch((error) => {
         if (isMounted) setHistoryError(error.message);
@@ -1838,7 +1842,10 @@ function Workspace({
   }
 
   async function downloadActiveResult(fileIndex) {
-    if (!activeProject) return;
+    if (!activeProject) {
+      setResultDownloadStatus({ runId: activeRunId, error: true, message: '任务信息已更新，请从历史记录重新打开作品。' });
+      return;
+    }
     const key = resultDownloadKey(fileIndex);
     const downloads = activeDownloads.current;
     if (downloads.has(key)) return;
@@ -2897,6 +2904,15 @@ function Workspace({
         onShowAdmin={onShowAdmin}
         onShowCredits={onShowCredits}
         onShowHome={onShowHome}
+        onReplayGuide={onReplayGuide && (() => {
+          if (!isDockedLayout()) {
+            if (agentOpenRef.current) updateAgentOpen(false);
+            setAssetsOpen(false);
+          }
+          if (isPhoneRef.current) setMobileView('create');
+          setInspirationOpen(false);
+          onReplayGuide();
+        })}
         onShowProfile={onShowProfile}
         onToggleAgent={() => updateAgentOpen(!agentOpen)}
         onToggleAssets={() => updateAssetsOpen(!assetsOpen)}
@@ -2908,7 +2924,10 @@ function Workspace({
       />
       )}
       {desktop && desktopNotices ? <div className="dt-notices">{desktopNotices}</div> : null}
-      {showWelcomeGuide ? <WelcomeGuide onDismiss={onDismissWelcomeGuide} onOpenInspiration={openInspiration} /> : null}
+      {showWelcomeGuide ? (
+        <WelcomeGuide creditBalance={creditBalance} estimatedCreditCost={estimatedCreditCost}
+          onDismiss={onDismissWelcomeGuide} onOpenInspiration={openInspiration} />
+      ) : null}
 
       {submissionPaused ? (
         <div className="workspace-submission-pause" role="alert">

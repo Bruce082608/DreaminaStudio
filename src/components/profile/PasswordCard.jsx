@@ -14,8 +14,13 @@ export default function PasswordCard({ id, onUpdate }) {
 
   async function handleSubmit(event) {
     event.preventDefault();
-    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+    if (busy) return;
+    if (Array.from(newPassword).length < MIN_PASSWORD_LENGTH) {
       setStatus({ tone: 'error', text: `新密码至少需要 ${MIN_PASSWORD_LENGTH} 个字符。` });
+      return;
+    }
+    if (!newPassword.trim()) {
+      setStatus({ tone: 'error', text: '新密码不能全为空格。' });
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -39,15 +44,15 @@ export default function PasswordCard({ id, onUpdate }) {
 
   const ids = { current: `${fieldId}-current`, next: `${fieldId}-next`, confirm: `${fieldId}-confirm` };
   return (
-    <ProfileSection description="修改后，下次登录请使用新密码。" id={id} onSubmit={handleSubmit} title="登录密码">
+    <ProfileSection description="修改后，其他设备需使用新密码重新登录。" id={id} onSubmit={handleSubmit} title="登录密码">
       <SettingRow htmlFor={ids.current} label="当前密码">
-        <input autoComplete="current-password" id={ids.current} onChange={(event) => setCurrentPassword(event.target.value)} type="password" value={currentPassword} />
+        <input autoComplete="current-password" id={ids.current} maxLength={128} onChange={(event) => setCurrentPassword(event.target.value)} type="password" value={currentPassword} />
       </SettingRow>
       <SettingRow htmlFor={ids.next} hint={`至少 ${MIN_PASSWORD_LENGTH} 个字符`} label="新密码">
-        <input autoComplete="new-password" id={ids.next} minLength={MIN_PASSWORD_LENGTH} onChange={(event) => setNewPassword(event.target.value)} type="password" value={newPassword} />
+        <input autoComplete="new-password" id={ids.next} minLength={MIN_PASSWORD_LENGTH} maxLength={128} onChange={(event) => setNewPassword(event.target.value)} type="password" value={newPassword} />
       </SettingRow>
       <SettingRow htmlFor={ids.confirm} label="确认新密码">
-        <input autoComplete="new-password" id={ids.confirm} onChange={(event) => setConfirmPassword(event.target.value)} type="password" value={confirmPassword} />
+        <input autoComplete="new-password" id={ids.confirm} maxLength={128} onChange={(event) => setConfirmPassword(event.target.value)} type="password" value={confirmPassword} />
       </SettingRow>
       <SaveFooter busy={busy} busyLabel="更新中" disabled={!ready} label="更新密码" status={status} />
     </ProfileSection>

@@ -1799,7 +1799,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
     if (!open || initializedRef.current || !auth?.token) return;
     initializedRef.current = true;
     refreshConversations()
-      .then(async () => {
+      .then(async (list) => {
         // An explicit history selection or a handoff supersedes first-open restoration.
         if (selectionVersion.current) return;
         const storedId = readStored(storageKey) || readStored(CONVERSATION_STORAGE_KEY);
@@ -1807,16 +1807,21 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
           startNewConversation();
           return;
         }
-        try {
-          await loadConversation(storedId);
-        } catch {
-          if (selectionVersion.current > 1) return;
-          if (readDirectorDraft(directorDraftKey(auth.user.id, storedId))) {
-            setConversation({ id: storedId, messages: [] });
-            setView('chat');
-          } else {
-            startNewConversation();
+        // A new conversation only exists on the server after its first message.
+        // Keep an unsent draft without requesting a detail page that cannot exist.
+        if (!Array.isArray(list) || list.some((entry) => entry.id === storedId)) {
+          try {
+            await loadConversation(storedId);
+            return;
+          } catch {
+            if (selectionVersion.current > 1) return;
           }
+        }
+        if (readDirectorDraft(directorDraftKey(auth.user.id, storedId))) {
+          setConversation({ id: storedId, messages: [] });
+          setView('chat');
+        } else {
+          startNewConversation();
         }
       })
       .catch(() => {

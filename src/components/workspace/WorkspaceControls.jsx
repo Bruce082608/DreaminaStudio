@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, Lock, LogOut, Shield, UserRound, Zap } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Globe, Lock, LogOut, Shield, UserRound, Zap } from 'lucide-react';
 import { formatQueueEta, formatQueueNumber, isOfficialQueueInfo, providerQueueLabels } from '../../utils/queueFormat';
 import { placePopoverWithinViewport } from '../../utils/popoverPlacement';
 import { isAdminRole } from '../../utils/roles';
@@ -8,7 +8,7 @@ import ThemeToggle from '../ThemeToggle';
 import usePresence from '../../hooks/usePresence';
 import { providerLogos, zexiSeries } from './providerLogos';
 
-export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowHome, onShowProfile, onLogout, showThemeToggle }) {
+export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowHome, onShowProfile, onReplayGuide, onLogout, showThemeToggle }) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef(null);
   const triggerRef = useRef(null);
@@ -44,6 +44,7 @@ export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowHome, onShowProf
         aria-controls={menuId}
         aria-expanded={isOpen}
         aria-haspopup="menu"
+        aria-label={`${displayName}，账户菜单`}
         className="workspace-account-trigger"
         onClick={() => setIsOpen((open) => !open)}
         ref={triggerRef}
@@ -81,6 +82,16 @@ export function WorkspaceAccountMenu({ auth, onShowAdmin, onShowHome, onShowProf
             <UserRound size={16} />
             个人中心
           </button>
+          {onReplayGuide ? (
+            <button type="button" role="menuitem" onClick={() => {
+              setIsOpen(false);
+              triggerRef.current?.focus();
+              onReplayGuide();
+            }}>
+              <BookOpen size={16} />
+              新手引导
+            </button>
+          ) : null}
           {onShowHome ? (
             <button
               onClick={() => {

@@ -1219,18 +1219,20 @@ test('new registration opens the four-step guide and its inspiration shortcut on
   await page.getByRole('button', { name: '注册并进入创作台' }).click();
 
   const guide = page.getByRole('dialog', { name: '新手引导' });
-  await expect(guide.getByRole('heading', { name: /即梦高级会员特权/ })).toBeVisible();
+  await expect(guide.getByRole('heading', { name: '选模型，写下第一幕' })).toBeVisible();
   await page.reload();
   await expect(guide.getByText('第 1 步 / 共 4 步')).toBeVisible();
   await guide.getByRole('button', { name: '下一步' }).click();
-  await expect(guide.getByRole('heading', { name: /一键自动重试/ })).toBeVisible();
+  await expect(guide.getByRole('heading', { name: '确认积分，再点生成' })).toBeVisible();
   await guide.getByRole('button', { name: '下一步' }).click();
-  await expect(guide.getByRole('heading', { name: '免费使用 AI 导演' })).toBeVisible();
+  await expect(guide.getByRole('heading', { name: '让 AI 导演帮你分镜' })).toBeVisible();
   await guide.getByRole('button', { name: '上一步' }).click();
   await expect(guide.getByText('第 2 步 / 共 4 步')).toBeVisible();
   await guide.getByRole('button', { name: '下一步' }).click();
   await guide.getByRole('button', { name: '下一步' }).click();
-  await expect(guide.getByRole('heading', { name: '隆重推出「找灵感」' })).toBeVisible();
+  await expect(guide.getByRole('heading', { name: '从参考作品找灵感' })).toBeVisible();
+  expect(await guide.locator('footer button').evaluateAll(buttons =>
+    new Set(buttons.map(button => button.getBoundingClientRect().top)).size)).toBe(1);
   expect(await guide.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
   await guide.getByRole('button', { name: '打开找灵感' }).click();
   await expect(guide).toHaveCount(0);
@@ -1258,6 +1260,15 @@ test('returning users see the workspace without a guide and can visit the offici
   await expect(visitHomeItem).toBeVisible();
   await visitHomeItem.click();
   await expect(page).toHaveURL(/#\/home$/);
+  await expect(page.getByRole('button', { name: '创作台', exact: true })).toBeVisible();
+  await expect(page.getByText('还没有账号？立即注册')).toHaveCount(0);
+  await page.getByRole('button', { name: '开始创作' }).first().click();
+  await expect(page).toHaveURL(/#\/create$/);
+  await page.getByRole('button', { name: new RegExp(user.name) }).click();
+  await page.getByRole('menuitem', { name: '新手引导' }).click();
+  await expect(page.getByRole('dialog', { name: '新手引导' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: '新手引导' })).toHaveCount(0);
 });
 
 test('inspiration unfolds inline above the title and composer and folds back on close', async ({ page }) => {
@@ -2358,7 +2369,7 @@ test('clicking a generated image opens its original without triggering download'
   await expect(dialog).toHaveCount(0);
 });
 
-test('preview video download spins for the transfer and can retry after failure', async ({ page }) => {
+test('preview download survives token refresh, spins for the transfer and can retry after failure', async ({ page }) => {
   await app(page);
   const run = {
     id: 'video-download', idea: '下载测试视频', creationMode: 'single',
@@ -2400,6 +2411,13 @@ test('preview video download spins for the transfer and can retry after failure'
   await page.getByRole('button', { name: '查看下载测试视频' }).click();
   const result = page.locator('.single-result-panel');
   const download = result.getByRole('button', { name: '下载 MP4' });
+  await expect(download).toBeEnabled();
+  await page.route('**/api/auth/refresh', route => route.fulfill({ json: { ...auth, token: 'renewed-token' } }));
+  const activeRefresh = page.waitForResponse(response =>
+    response.url().includes('/agent/runs?active=true') && response.request().headers().authorization === 'Bearer renewed-token');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await activeRefresh;
+  await expect(result.getByText('下载测试视频')).toBeVisible();
   await download.click();
   const busy = result.getByRole('button', { name: '下载中…' });
   try {
@@ -3735,8 +3753,8 @@ test('the welcome guide points a bubble at each feature and opens 找灵感 at t
   await page.addInitScript(() => sessionStorage.setItem('dreamina_studio_pending_guide_user', 'browser-user'));
   await page.goto('/#/create');
   const guide = page.getByRole('dialog', { name: '新手引导' });
-  await expect(guide.getByRole('heading', { name: '注册即享即梦高级会员特权' })).toBeVisible();
-  await expect(guide.getByText('生成视频大幅减少排队等待时间')).toBeVisible();
+  await expect(guide.getByRole('heading', { name: '选模型，写下第一幕' })).toBeVisible();
+  await expect(guide.getByText('当前余额 10,000 积分')).toBeVisible();
 
   // The bubble's arrow points at the centre of the highlighted control.
   const pointsAt = async (selector: string) => {
@@ -3752,16 +3770,16 @@ test('the welcome guide points a bubble at each feature and opens 找灵感 at t
   await pointsAt('.single-dropdown-control.is-model');
 
   await guide.getByRole('button', { name: '下一步' }).click();
-  await expect(guide.getByRole('heading', { name: '审核失败，一键自动重试' })).toBeVisible();
-  await expect(guide.getByText('全自动重新提交，大幅增加被卡审核时的成功率')).toBeVisible();
+  await expect(guide.getByRole('heading', { name: '确认积分，再点生成' })).toBeVisible();
+  await expect(guide.getByText(/当前设置预计消耗 [\d,]+ 积分/)).toBeVisible();
   await pointsAt('.single-submit-button');
 
   await guide.getByRole('button', { name: '下一步' }).click();
-  await expect(guide.getByRole('heading', { name: '免费使用 AI 导演' })).toBeVisible();
+  await expect(guide.getByRole('heading', { name: '让 AI 导演帮你分镜' })).toBeVisible();
   await pointsAt('.agent-header-button');
 
   await guide.getByRole('button', { name: '下一步' }).click();
-  await expect(guide.getByRole('heading', { name: '隆重推出「找灵感」' })).toBeVisible();
+  await expect(guide.getByRole('heading', { name: '从参考作品找灵感' })).toBeVisible();
   await pointsAt('.header-toggle[aria-label="找灵感"]');
   await guide.getByRole('button', { name: '打开找灵感' }).click();
   await expect(page.locator('.welcome-guide')).toHaveCount(0);

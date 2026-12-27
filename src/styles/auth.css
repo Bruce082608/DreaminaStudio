@@ -228,6 +228,8 @@ html:has(.auth-scene)::-webkit-scrollbar-thumb { background: #41546a; }
 .auth-shell .verification-code-button { flex: 0 0 auto; min-width: 4.2rem; min-height: 2rem; padding: 0 .65rem; border: 1px solid #ffda9f40; border-radius: 999px; background: #ffda9f12; color: var(--auth-gold); font-size: .73rem; font-weight: 550; }
 .auth-shell .verification-code-button:hover:not(:disabled) { border-color: var(--auth-gold); background: #ffda9f24; color: var(--auth-gold); }
 .auth-shell .auth-field-hint { margin: .45rem 0 0; color: var(--auth-muted); font-size: .72rem; line-height: 1.65; }
+.auth-shell .auth-field-hint.is-sent { color: #b9efd8; }
+.auth-shell .auth-field-hint.is-expired { color: #ffcbc4; }
 .auth-shell .auth-card > .submit-button {
   width: 100%;
   min-height: 3.15rem;
@@ -285,6 +287,13 @@ html:has(.auth-scene)::-webkit-scrollbar-thumb { background: #41546a; }
   .auth-shell .auth-card-head h2 { font-size: 1.55rem; }
   .auth-register .auth-card-head h2 { font-size: 1.25rem; }
   .auth-shell .auth-card-head p { font-size: .75rem; }
+  .auth-shell.auth-register .auth-copy { display: none; }
+  .auth-shell.auth-register .auth-card-head { margin-bottom: 1.2rem; }
+  .auth-shell.auth-register .auth-field { margin-top: .85rem; }
+  .auth-shell.auth-register .auth-card > .submit-button { margin-top: 1.1rem; }
+  .auth-shell .auth-field input { font-size: 1rem; }
+  .auth-shell .auth-field > .auth-verification-row { gap: .4rem; padding-right: .3rem; }
+  .auth-shell .auth-verification-row input::placeholder { font-size: .8rem; }
   .auth-footer { justify-content: center; align-items: center; flex-wrap: wrap; padding: 0.35rem 1rem calc(0.6rem + var(--app-safe-bottom)); font-size: .72rem; }
   .auth-footer:has(> .auth-server-trigger) > span { display: none; }
   .auth-footer .auth-server-trigger { max-width: 100%; }

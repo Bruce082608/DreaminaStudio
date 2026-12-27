@@ -62,7 +62,7 @@
   position: absolute;
   width: min(22rem, calc(100vw - 1.5rem));
   max-height: calc(100dvh - 2rem - var(--app-safe-top) - var(--app-safe-bottom));
-  overflow-y: auto;
+  overflow: visible;
   padding: 0.95rem 1rem 0.85rem;
   border: 1px solid var(--studio-line-hover);
   border-radius: var(--studio-radius-card);
@@ -70,6 +70,10 @@
   box-shadow: var(--studio-shadow-pop);
   --nudge: 0px;
 }
+
+/* Only centred bubbles can be taller than the available space. Scrolling the
+   other placements clips the tip of the arrow outside the rounded card. */
+.welcome-guide-bubble[data-placement="center"] { overflow-y: auto; }
 
 /* Only the arrow moves, nudging toward the control; the buttons stay still. */
 .welcome-guide-bubble[data-placement="bottom"] { --nudge: -3px; }
@@ -186,7 +190,7 @@
   color: var(--studio-brand-ink);
 }
 
-/* Step one's headline benefit. */
+/* Live balance and estimate. */
 .welcome-guide-highlight {
   display: flex;
   align-items: center;
@@ -283,6 +287,13 @@
     width: 2.75rem;
     height: 2.75rem;
   }
+}
+
+@media (max-width: 380px) {
+  .welcome-guide-step h2 { font-size: 1.05rem; }
+  .welcome-guide-actions.is-last { gap: .25rem; }
+  .welcome-guide-actions.is-last button { padding-inline: .4rem; }
+  .welcome-guide-actions.is-last button svg { display: none; }
 }
 
 :root[data-motion='reduce'] .welcome-guide-arrow,

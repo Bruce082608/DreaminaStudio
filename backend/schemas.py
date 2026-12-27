@@ -186,7 +186,8 @@ class ProfileUpdatePayload(BaseModel):
     currentPassword: Optional[str] = Field(default=None, max_length=128)
     newPassword: Optional[str] = Field(default=None, min_length=8, max_length=128)
 
-    @field_validator("name", "currentPassword", "newPassword", mode="before")
+    # Passwords must match registration and login byte-for-byte, including spaces.
+    @field_validator("name", mode="before")
     @classmethod
     def strip_profile_text(cls, value: Any) -> Any:
         return strip_text(value)

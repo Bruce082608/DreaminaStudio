@@ -34,7 +34,7 @@ function Wordmark() {
   );
 }
 
-function Navigation({ onNavigate, onLogin, onDownload }) {
+function Navigation({ onNavigate, onStart, signedIn, onDownload }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [current, setCurrent] = useState(sections[0][0]);
@@ -74,7 +74,7 @@ function Navigation({ onNavigate, onLogin, onDownload }) {
         </nav>
         <div className="cinema-tools">
           <ThemeToggle className="cinema-theme" />
-          <button type="button" className="cinema-login" onClick={onLogin}>登录</button>
+          <button type="button" className="cinema-login" onClick={onStart}>{signedIn ? '创作台' : '登录'}</button>
           <button type="button" className="cinema-download" onClick={() => { setMenuOpen(false); onDownload(); }}>
             <Download size={16} aria-hidden="true" />下载客户端
           </button>
@@ -88,7 +88,7 @@ function Navigation({ onNavigate, onLogin, onDownload }) {
   );
 }
 
-export default function LandingPage({ onGoToLogin, onGoToRegister }) {
+export default function LandingPage({ onStart, signedIn, onGoToRegister }) {
   const [siteControl, setSiteControl] = useState(null);
   const [preferredDesktop] = useState(detectPreferredDesktopPlatform);
   const [downloadTab, setDownloadTab] = useState(null);
@@ -101,6 +101,7 @@ export default function LandingPage({ onGoToLogin, onGoToRegister }) {
   useEffect(() => subscribeMotion(() => setReducedMotion(motionReduced())), []);
 
   useEffect(() => {
+    if (signedIn) return undefined;
     let isMounted = true;
     apiRequest('/submission-control')
       .then((control) => {
@@ -110,7 +111,7 @@ export default function LandingPage({ onGoToLogin, onGoToRegister }) {
         // Non-fatal on landing page when backend is offline.
       });
     return () => { isMounted = false; };
-  }, []);
+  }, [signedIn]);
 
   function scrollToSection(id) {
     document.getElementById(id)?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
@@ -119,8 +120,8 @@ export default function LandingPage({ onGoToLogin, onGoToRegister }) {
   return (
     <MotionConfig reducedMotion={reducedMotion ? 'always' : 'never'}>
       <main className="auth-shell is-codex-landing">
-        <Navigation onNavigate={scrollToSection} onLogin={onGoToLogin} onDownload={() => setDownloadTab(preferredDesktop)} />
-        <CinemaHero onStart={onGoToLogin} onExplore={() => scrollToSection('studio-demo')}
+        <Navigation onNavigate={scrollToSection} onStart={onStart} signedIn={signedIn} onDownload={() => setDownloadTab(preferredDesktop)} />
+        <CinemaHero onStart={onStart} onExplore={() => scrollToSection('studio-demo')}
           reducedMotion={reducedMotion} downloadOpen={downloadTab !== null} />
 
         <section className="codex-section codex-demo-section" id="studio-demo">
@@ -142,14 +143,15 @@ export default function LandingPage({ onGoToLogin, onGoToRegister }) {
           macosRelease={macosRelease}
           defaultPlatform={preferredDesktop}
           onOpenDownloadModal={setDownloadTab}
-          onScrollToLogin={onGoToLogin}
+          onStart={onStart}
+          signedIn={signedIn}
           reducedMotion={reducedMotion}
         />
 
         <section className="cinema-finale" id="auth-signin">
           <h2>下一幕，由你执导。</h2>
-          <button className="cinema-start" type="button" onClick={onGoToLogin}>开始创作 <ArrowUpRight size={19} /></button>
-          {registrationEnabled && <button type="button" onClick={onGoToRegister}>还没有账号？立即注册</button>}
+          <button className="cinema-start" type="button" onClick={onStart}>开始创作 <ArrowUpRight size={19} /></button>
+          {!signedIn && registrationEnabled && <button type="button" onClick={onGoToRegister}>还没有账号？立即注册</button>}
         </section>
         <footer className="cinema-footer">
           <Wordmark />
@@ -157,7 +159,7 @@ export default function LandingPage({ onGoToLogin, onGoToRegister }) {
             <button type="button" onClick={() => setDownloadTab('windows')}>Windows</button>
             <button type="button" onClick={() => setDownloadTab('macos')}>macOS</button>
             <button type="button" onClick={() => setDownloadTab('android')}>Android</button>
-            <button type="button" onClick={onGoToLogin}>登录网页版</button>
+            <button type="button" onClick={onStart}>{signedIn ? '返回创作台' : '登录网页版'}</button>
           </div>
           <button type="button" onClick={() => scrollToSection('studio-home')}>返回顶部 <ArrowUp size={16} /></button>
         </footer>
