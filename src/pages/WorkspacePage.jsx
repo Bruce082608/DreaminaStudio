@@ -55,6 +55,7 @@ import useCreationDraft from '../hooks/useCreationDraft';
 import { defaultDraft } from '../utils/draftStorage';
 import useRunEvents from '../hooks/useRunEvents';
 import useSubmission from '../hooks/useSubmission';
+import useServiceHealth from '../hooks/useServiceHealth';
 import useOutputFolders, { UNFILED_FOLDER_KEY } from '../hooks/useOutputFolders';
 import LiveProgressBar from '../components/workspace/LiveProgressBar';
 import ImageResultGrid from '../components/workspace/ImageResultGrid';
@@ -393,7 +394,7 @@ function Workspace({
     }, { kind: 'preview' });
     transition?.finished.catch(() => {}).finally(() => { tile.style.viewTransitionName = ''; });
   }
-  const [apiStatus, setApiStatus] = useState('正在连接创作服务...');
+  const [apiStatus, setApiStatus] = useState('');
   const [apiError, setApiError] = useState('');
   const [finalVideoUrl, setFinalVideoUrl] = useState('');
   const [runStatus, setRunStatus] = useState('idle');
@@ -1144,11 +1145,8 @@ function Workspace({
     () => projects.filter((project) => activeRunStatuses.has(project.status)).length,
     [projects],
   );
-  const serviceState = apiStatus === '创作服务离线'
-    ? 'offline'
-    : apiStatus.startsWith('正在连接')
-      ? 'pending'
-      : 'online';
+  const serviceState = useServiceHealth();
+  const networkOffline = serviceState === 'offline' && navigator.onLine === false;
   const agentWorkspace = useMemo(() => ({
     draft, availability: modelSettings.availability, isAdmin,
     folder: outputFolders.selected.name, folders: outputFolders.folders,
@@ -1209,8 +1207,8 @@ function Workspace({
   const heroCompact = hasActiveResult || Number(historyTotal) > 0;
   const insufficientCreditsHint = `积分不足：本次需要 ${formatNumber(estimatedCreditCost, '0')} 积分，当前余额 ${formatNumber(creditBalance, '0')} 积分`;
   // Why 生成 is unavailable, shown as an on-demand popover when clicking submit.
-  const submitBlocked = submissionPaused || Boolean(draftError) || Boolean(availabilityError);
-  const submitBlocker = submissionPaused
+  const submitBlocked = networkOffline || submissionPaused || Boolean(draftError) || Boolean(availabilityError);
+  const submitBlocker = networkOffline ? '当前离线，恢复网络后再提交' : submissionPaused
     ? '任务提交功能暂时关闭'
     : availabilityError || draftError || (hasEnoughCredits ? '' : `${insufficientCreditsHint}，点击按钮前往充值`);
   const activeBlockedKey = submitBlocked && submitBlocker ? `${taskType}:${submitBlocker}` : '';
@@ -1259,9 +1257,11 @@ function Workspace({
   // One message under the composer at a time, most urgent first.
   const composerNotice = apiError
     ? { tone: 'danger', text: formatUserError(apiError), onDismiss: () => setApiError('') }
-    : billingError
-      ? { tone: 'danger', text: formatUserError(billingError), onDismiss: () => setBillingError('') }
-      : providerNotice ? { tone: 'info', text: providerNotice } : null;
+    : serviceState === 'offline'
+      ? { tone: 'danger', text: '暂时无法连接创作服务，可以继续编辑草稿。联网后再提交即可。' }
+      : billingError
+        ? { tone: 'danger', text: formatUserError(billingError), onDismiss: () => setBillingError('') }
+        : providerNotice ? { tone: 'info', text: providerNotice } : null;
   const showInspiration = taskType === 'text2video'
     && !historyLoading
     && historyTotal === 0
@@ -1273,21 +1273,7 @@ function Workspace({
 
   useEffect(() => {
     const activeImageUrls = imageUrls.current;
-    let isMounted = true;
-
-    apiRequest('/health')
-      .then(() => {
-        if (isMounted) setApiStatus('创作服务在线');
-      })
-      .catch((error) => {
-        if (isMounted) {
-          setApiStatus('创作服务离线');
-          setApiError(error.message);
-        }
-      });
-
     return () => {
-      isMounted = false;
       activeRunIdRef.current = '';
       pollVersionRef.current += 1;
       timers.current.forEach((timer) => clearTimeout(timer));
@@ -1299,23 +1285,22 @@ function Workspace({
   // Focus, account changes, refunds and task updates can all request a new
   // balance. Never let a slower, older reply replace newer prices or funds.
   const activeBillingRead = useRef(null);
-  const refreshBilling = useCallback(async () => {
+  const refreshBilling = useCallback(() => {
     activeBillingRead.current?.abort();
     const controller = new AbortController();
     activeBillingRead.current = controller;
-    try {
-      const latest = await apiRequest('/billing/me', {
-        authToken: auth?.token, signal: controller.signal,
-        requestPolicy: { requestLabel: '读取积分', timeoutMs: 12000 },
-      });
+    return apiRequest('/billing/me', {
+      authToken: auth?.token, signal: controller.signal,
+      requestPolicy: { requestLabel: '读取积分', timeoutMs: 12000 },
+    }).then(latest => {
       if (controller.signal.aborted) return;
       setBilling(latest);
       setBillingError('');
-    } catch (error) {
+    }).catch(error => {
       if (!controller.signal.aborted) throw error;
-    } finally {
+    }).finally(() => {
       if (activeBillingRead.current === controller) activeBillingRead.current = null;
-    }
+    });
   }, [auth?.token]);
 
   useEffect(() => {
@@ -2283,7 +2268,7 @@ function Workspace({
     setFinalVideoUrl('');
     setRunStatus('idle');
     setQueueInfo(null);
-    setApiStatus('创作服务已连接');
+    setApiStatus('已清空创作内容');
   }
 
   const canUndoClear = clearedDraft?.fresh === draftSnapshot;
@@ -3035,7 +3020,7 @@ function Workspace({
       /> : null}
       <div className="workspace-main-area" hidden={desktop && (agentOpen || assetsOpen)}>
         <main className={`single-workspace ${isPhone ? `mobile-view-${mobileView}` : ''}`}>
-          <p className="sr-only" aria-live="polite">{apiStatus}</p>
+          <p className="sr-only" aria-live="polite">{apiStatus || serviceStateLabel}</p>
           <WorkspaceView {...(desktop ? { className: `dt-studio-view ${hasActiveResult ? 'is-active' : 'is-idle'}`, hidden: desktopView !== 'create' } : {})}>
           {!desktop && inspirationMounted ? (
             <Suspense fallback={inspirationOpen ? <InspirationLoading /> : null}>

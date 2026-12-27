@@ -44,11 +44,13 @@ export default function useModelAvailability(authToken, admin = false) {
     update();
     const timer = window.setInterval(updateVisible, 15000);
     window.addEventListener('focus', update);
+    window.addEventListener('online', update);
     document.addEventListener('visibilitychange', updateVisible);
     return () => {
       requestVersion.current += 1;
       window.clearInterval(timer);
       window.removeEventListener('focus', update);
+      window.removeEventListener('online', update);
       document.removeEventListener('visibilitychange', updateVisible);
     };
   }, [refresh]);

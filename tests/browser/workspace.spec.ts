@@ -2453,6 +2453,41 @@ test('a director folder deletes a shot card with its retries and keeps other sho
   expect(errors).toEqual([]);
 });
 
+test('the workspace recovers its health indicator without clearing drafts or unrelated task errors', async ({ page }) => {
+  const { errors } = await app(page);
+  let healthy = false;
+  let attempts = 0;
+  await page.route('**/api/health', route => route.fulfill({ status: healthy ? 200 : 503, json: { status: healthy ? 'alive' : 'offline' } }));
+  await page.route('**/api/agent/runs', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    attempts += 1;
+    return route.fulfill({ status: 400, json: { detail: '输出文件夹不存在或已删除，请重新选择' } });
+  });
+  await page.goto('/#/create');
+  const dot = page.locator('.workspace-service-dot.offline');
+  await expect(dot).toBeVisible();
+  await expect(page.getByText(/可以继续编辑草稿/)).toBeVisible();
+  const prompt = page.locator('.single-composer textarea').first();
+  await prompt.fill('恢复网络后保留的创意');
+  healthy = true;
+  const online = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await online();
+  await expect(page.locator('.workspace-service-dot')).toHaveCount(0);
+  await expect(page.getByText(/可以继续编辑草稿/)).toHaveCount(0);
+  await expect(prompt).toHaveValue('恢复网络后保留的创意');
+  expect(attempts).toBe(0);
+  await page.locator('.single-submit-button').click();
+  const problem = page.getByText(/输出文件夹不存在/);
+  await expect(problem).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await expect(dot).toBeVisible();
+  await online();
+  await expect(dot).toHaveCount(0);
+  await expect(problem).toBeVisible();
+  expect(attempts).toBe(1);
+  expect(errors).toEqual([]);
+});
+
 test('an accepted submission ignores a second tap and keyboard shortcut until the button returns to generate', async ({ page }) => {
   await app(page);
   const keys: string[] = [];
@@ -4718,6 +4753,27 @@ test('the image preview zooms with the wheel around the pointer and pans while z
 test.describe('motion', () => {
   test.use({ reducedMotion: 'no-preference' });
 
+  // Exit animations last 130–150 ms. Under load the click can finish after
+  // removal, so observe the actual animation and closing state before clicking.
+  async function expectAnimatedExit(target: Locator, name: string, close: () => Promise<void>) {
+    const exit = await target.evaluateHandle(element => {
+      const state = { element, animation: '' };
+      element.addEventListener('animationstart', event => {
+        if (event.target === element && element.getAttribute('data-state') === 'closing') {
+          state.animation = (event as AnimationEvent).animationName;
+        }
+      });
+      return state;
+    });
+    try {
+      await close();
+      await expect.poll(() => exit.evaluate(state => [state.animation, state.element.isConnected])).toEqual([name, false]);
+      await expect(target).toHaveCount(0);
+    } finally {
+      await exit.dispose();
+    }
+  }
+
   test('menus grow out of their trigger and animate out before unmounting', async ({ page }) => {
     await app(page);
     await page.goto('/#/create');
@@ -4728,9 +4784,7 @@ test.describe('motion', () => {
     await expect(menu).toBeVisible();
     expect(await menu.evaluate((node) => node.getAnimations().map((animation) => (animation as CSSAnimation).animationName)))
       .toContain('studio-menu-in');
-    await page.keyboard.press('Escape');
-    await expect(menu).toHaveAttribute('data-state', 'closing');
-    await expect(menu).toHaveCount(0);
+    await expectAnimatedExit(menu, 'studio-menu-out', () => page.keyboard.press('Escape'));
     await expect(trigger).toBeFocused();
   });
 
@@ -4871,27 +4925,21 @@ test.describe('motion', () => {
     const folderToggle = navigation.getByRole('button', { name: '项目文件夹' });
     const folderList = navigation.locator('#dt-folder-list');
     await expect(folderList).toBeVisible();
-    await folderToggle.click();
-    await expect(folderList).toHaveAttribute('data-state', 'closing');
-    await expect(folderList).toHaveCount(0);
+    await expectAnimatedExit(folderList, 'dt-section-out', () => folderToggle.click());
 
     const settingsTrigger = navigation.getByRole('button', { name: '设置', exact: true });
     await settingsTrigger.click();
     const menu = navigation.getByRole('region', { name: '桌面设置' });
     await expect(menu).toBeVisible();
     await expectMotion(menu, 'studio-menu-in');
-    await page.keyboard.press('Escape');
-    await expect(menu).toHaveAttribute('data-state', 'closing');
-    await expect(menu).toHaveCount(0);
+    await expectAnimatedExit(menu, 'studio-menu-out', () => page.keyboard.press('Escape'));
 
     await settingsTrigger.click();
     await menu.getByRole('button', { name: /服务器连接/ }).click();
     const dialog = page.locator('.server-sheet');
     await expect(dialog).toBeVisible();
     await expectMotion(dialog, 'studio-dialog-in');
-    await dialog.getByRole('button', { name: '关闭服务器配置' }).click();
-    await expect(dialog).toHaveAttribute('data-state', 'closing');
-    await expect(dialog).toHaveCount(0);
+    await expectAnimatedExit(dialog, 'studio-dialog-out', () => dialog.getByRole('button', { name: '关闭服务器配置' }).click());
   });
 });
 

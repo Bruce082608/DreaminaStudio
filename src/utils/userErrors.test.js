@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatUserError } from './userErrors.js';
 
+test('a stale output folder identifies the selection that needs to be changed', () => {
+  assert.equal(formatUserError('输出文件夹不存在或已删除，请重新选择'), '输出文件夹不存在或已删除，请重新选择输出位置。');
+  assert.equal(formatUserError('文件夹不存在或已删除'), '文件夹不存在或已删除，请刷新文件夹列表。');
+});
+
 test('stale reference errors are never mislabeled as admin permission errors', () => {
   assert.equal(
     formatUserError('存在无效或无权访问的参考图片'),

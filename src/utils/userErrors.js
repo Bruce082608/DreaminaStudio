@@ -94,6 +94,8 @@ export function formatUserError(error, fallback = '操作失败，请稍后重�
     [/上传.*(?:异常|失败)/i, '素材上传失败，请稍后重试。'],
     [/下载.*失败|文件为空/i, '下载失败，请刷新后重试。'],
     [/failed to fetch/i, '网络连接异常，请稍后重试。'],
+    [/输出文件夹不存在或已删除/, '输出文件夹不存在或已删除，请重新选择输出位置。'],
+    [/文件夹不存在或已删除/, '文件夹不存在或已删除，请刷新文件夹列表。'],
     [/not found|不存在|找不到/i, '记录不存在或已删除，请刷新后重试。'],
   ];
   for (const [pattern, text] of businessRules) if (pattern.test(message)) return finish(text);
