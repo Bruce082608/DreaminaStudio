@@ -154,6 +154,7 @@ export default function LandingPage({ onStart, signedIn, onGoToRegister }) {
           <AppDownloadModal
             initialTab={downloadTab}
             onClose={() => setDownloadTab(null)}
+            onStart={onStart}
             appRelease={appRelease}
             desktopRelease={desktopRelease}
             macosRelease={macosRelease}

@@ -103,6 +103,32 @@ async function app(page: Page, options: {authFailure?: boolean; chat?: boolean; 
   return {errors,requests,uploads};
 }
 
+test('a missing installer offers web access, a temporary download outage offers retry', async ({ page }) => {
+  const { errors } = await app(page, { signedOut: true });
+  let offline = true;
+  await page.route('**/api/app/desktop/latest?platform=macos', route => route.fulfill({ json: { available: false } }));
+  await page.route('**/downloads/desktop-macos-manifest.json', route => route.fulfill({ status: 404, body: '' }));
+  await page.route('**/api/app/android/latest', route => {
+    if (offline) return route.fulfill({ status: 503, json: { detail: '暂时不可用' } });
+    return route.fulfill({ json: { available: true, latest: { versionName: '2.0', downloadUrl: '/app/demo.apk' } } });
+  });
+  await page.goto('/#/home');
+  await page.locator('.cinema-footer').getByRole('button', { name: 'macOS' }).click();
+  const dialog = page.getByRole('dialog', { name: /下载客户端/ });
+  await expect(dialog).toContainText('macOS 安装包暂未发布');
+  await dialog.getByRole('tab', { name: 'Android' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('暂时无法获取 Android 版本信息');
+  offline = false;
+  await dialog.getByRole('button', { name: '重新获取' }).click();
+  await expect(dialog.getByRole('button', { name: /下载 Android 版/ })).toBeVisible();
+  await expect(dialog).toContainText('v2.0');
+  await expect(dialog.getByRole('img', { name: /手机扫码/ })).toHaveCount(0);
+  await dialog.getByRole('tab', { name: 'macOS' }).click();
+  await dialog.getByRole('button', { name: '使用网页版' }).click();
+  await expect(page).toHaveURL(/#\/login$/);
+  expect(errors).toEqual([]);
+});
+
 test('Windows studio previews a recent task above the composer without replacing the draft', async ({ page }) => {
   const { errors } = await app(page);
   const run = {

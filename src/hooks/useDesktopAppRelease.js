@@ -44,12 +44,17 @@ async function fetchStaticDesktopManifest(platform, signal) {
     : 'DreaminaStudio-v1.0.0-win-x64.exe';
   const defaultArch = platform === 'macos' ? 'universal' : 'x64';
 
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(cancel, 5000);
   try {
     const response = await fetch(manifestPath, {
-      signal,
+      signal: controller.signal,
       cache: 'no-cache',
     });
-    if (!response.ok) return null;
+    if (response.status === 404 || response.headers.get('content-type')?.includes('text/html')) return null;
+    if (!response.ok) throw new Error('暂时无法读取安装包清单');
     const data = await response.json();
     if (!data || !data.downloadUrl) return null;
     return {
@@ -65,8 +70,9 @@ async function fetchStaticDesktopManifest(platform, signal) {
       sourceType: 'static',
       publishedAt: Number(data.publishedAt) || 0,
     };
-  } catch {
-    return null;
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', cancel);
   }
 }
 
@@ -78,11 +84,16 @@ async function fetchStaticDesktopManifest(platform, signal) {
  */
 export default function useDesktopAppRelease({ enabled = true, platform = 'windows' } = {}) {
   const normalizedPlatform = normalizePlatform(platform);
+  const [revision, setRevision] = useState(0);
   const [state, setState] = useState({
     loading: enabled,
     available: false,
     release: null,
   });
+  const retry = () => {
+    setState(current => ({ ...current, loading: true, failed: false }));
+    setRevision(current => current + 1);
+  };
 
   useEffect(() => {
     if (!enabled) return undefined;
@@ -92,6 +103,7 @@ export default function useDesktopAppRelease({ enabled = true, platform = 'windo
       : '/app/desktop/latest';
 
     async function load() {
+      let failed = false;
       try {
         const payload = await apiRequest(endpoint, {
           signal: controller.signal,
@@ -112,12 +124,17 @@ export default function useDesktopAppRelease({ enabled = true, platform = 'windo
         }
       } catch {
         if (controller.signal.aborted) return;
+        failed = true;
       }
 
-      const fallback = await fetchStaticDesktopManifest(normalizedPlatform, controller.signal);
+      const fallback = await fetchStaticDesktopManifest(normalizedPlatform, controller.signal).catch(() => {
+        failed = true;
+        return null;
+      });
       if (controller.signal.aborted) return;
       setState({
         loading: false,
+        failed: failed && !fallback?.downloadUrl,
         available: Boolean(fallback?.downloadUrl),
         release: fallback,
       });
@@ -125,7 +142,7 @@ export default function useDesktopAppRelease({ enabled = true, platform = 'windo
 
     void load();
     return () => controller.abort();
-  }, [enabled, normalizedPlatform]);
+  }, [enabled, normalizedPlatform, revision]);
 
   const rawDownloadUrl = state.available && state.release?.downloadUrl ? state.release.downloadUrl : '';
   const downloadHref = rawDownloadUrl
@@ -157,6 +174,8 @@ export default function useDesktopAppRelease({ enabled = true, platform = 'windo
 
   return {
     loading: state.loading,
+    failed: Boolean(state.failed),
+    retry,
     available: state.available,
     release: state.release,
     platform: normalizedPlatform,

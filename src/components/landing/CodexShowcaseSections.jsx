@@ -307,23 +307,17 @@ export default function CodexShowcaseSections({
   const macSizeLabel = macosRelease?.sizeLabel || '';
 
   function handleWindowsPrimaryAction() {
-    if (winAvailable) {
-      desktopRelease.triggerDownload();
-    }
+    if (winAvailable && desktopRelease.triggerDownload()) return;
     onOpenDownloadModal('windows');
   }
 
   function handleMacosPrimaryAction() {
-    if (macAvailable) {
-      macosRelease.triggerDownload();
-    }
+    if (macAvailable && macosRelease.triggerDownload()) return;
     onOpenDownloadModal('macos');
   }
 
   function handleAppPrimaryAction() {
-    if (available) {
-      triggerApkDownload();
-    }
+    if (available && triggerApkDownload()) return;
     onOpenDownloadModal('android');
   }
 
@@ -342,7 +336,7 @@ export default function CodexShowcaseSections({
       title: 'Windows 桌面版',
       meta: winVersionLabel ? `${winVersionLabel} · EXE` : 'Win x64',
       text: '极简无边框 PC 工作台，单文件免安装秒启，硬件加速播放 4K 成片并直存本地。',
-      action: '下载 Windows 版',
+      action: winAvailable ? '下载 Windows 版' : '查看 Windows 版本',
       onClick: handleWindowsPrimaryAction,
     },
     {
@@ -351,7 +345,7 @@ export default function CodexShowcaseSections({
       title: 'macOS 桌面版',
       meta: macVersionLabel ? `${macVersionLabel} · DMG` : 'Apple Silicon & Intel',
       text: '原生 macOS 通用应用，适配 M 系列芯片与 Intel Mac，支持 Finder 直存与静默热更。',
-      action: '下载 macOS 版',
+      action: macAvailable ? '下载 macOS 版' : '查看 macOS 版本',
       onClick: handleMacosPrimaryAction,
     },
     {
@@ -360,7 +354,7 @@ export default function CodexShowcaseSections({
       title: 'Android 客户端',
       meta: appRelease.release?.versionName ? `v${appRelease.release.versionName}` : 'APK',
       text: '原生外壳、震动反馈与静默热更新，随时提交任务、下载成片。',
-      action: '下载 Android 版',
+      action: available ? '下载 Android 版' : '查看手机使用方式',
       onClick: handleAppPrimaryAction,
     },
     {
@@ -432,7 +426,7 @@ export default function CodexShowcaseSections({
         >
           <span className="codex-section-kicker">多端同步</span>
           <h2>换个设备，接着创作</h2>
-          <p>用同一账号登录，同步草稿、AI 导演对话和成片。</p>
+          <p>登录同一账号可查看 AI 导演对话和已提交的作品。未提交的创作草稿保存在当前浏览器。</p>
           <div className="codex-platform-switch" role="tablist" aria-label="客户端平台切换">
             <button
               type="button"
@@ -489,7 +483,7 @@ export default function CodexShowcaseSections({
                 <div className="codex-app-highlights">
                   <span><Zap size={15} aria-hidden="true" />单文件 .exe 免安装秒启</span>
                   <span><FolderDown size={15} aria-hidden="true" />原画直存本地文件夹</span>
-                  <span><Cloud size={15} aria-hidden="true" />全端云同步 · 托盘提醒</span>
+                  <span><Cloud size={15} aria-hidden="true" />作品云同步 · 托盘提醒</span>
                 </div>
                 <div className="codex-app-cta-row">
                   <button
@@ -501,7 +495,7 @@ export default function CodexShowcaseSections({
                     <span>
                       {winAvailable
                         ? `立即下载 Windows 版${winVersionLabel ? ` ${winVersionLabel}` : ''}`
-                        : '获取 Windows 桌面版'}
+                        : '查看 Windows 版本'}
                     </span>
                     {winSizeLabel ? <small className="codex-pill-meta">{winSizeLabel}</small> : null}
                   </button>
@@ -545,7 +539,7 @@ export default function CodexShowcaseSections({
                     <span>
                       {macAvailable
                         ? `立即下载 macOS 版${macVersionLabel ? ` ${macVersionLabel}` : ''}`
-                        : '获取 macOS 桌面版'}
+                        : '查看 macOS 版本'}
                     </span>
                     {macSizeLabel ? <small className="codex-pill-meta">{macSizeLabel}</small> : null}
                   </button>
@@ -583,13 +577,13 @@ export default function CodexShowcaseSections({
                   <button
                     type="button"
                     className="codex-pill-primary codex-pill-shimmer is-large"
-                    onClick={handleAppPrimaryAction}
+                    onClick={available ? handleAppPrimaryAction : onStart}
                   >
-                    <Download size={18} aria-hidden="true" />
+                    {available ? <Download size={18} aria-hidden="true" /> : <Globe size={18} aria-hidden="true" />}
                     <span>
                       {available
                         ? `立即下载 Android App${versionLabel ? ` ${versionLabel}` : ''}`
-                        : '下载 Android App'}
+                        : '使用网页版'}
                     </span>
                     {sizeLabel ? <small className="codex-pill-meta">{sizeLabel}</small> : null}
                   </button>
@@ -599,7 +593,7 @@ export default function CodexShowcaseSections({
                     onClick={() => onOpenDownloadModal('android')}
                   >
                     <QrCode size={17} aria-hidden="true" />
-                    <span>扫码下载 / iOS 指引</span>
+                    <span>{available ? '扫码下载 / iOS 指引' : '网页版与 iOS 指引'}</span>
                   </button>
                 </div>
               </div>

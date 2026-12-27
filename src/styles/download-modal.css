@@ -89,6 +89,7 @@ body:has(.codex-download-modal[open]) { overflow: hidden; }
 }
 :root[data-theme='dark'] .download-tabs [aria-selected='true'] { background: #344356; color: white; }
 .download-info { margin: 1.3rem 0; color: var(--secondary); font-size: .84rem; line-height: 1.65; text-align: center; }
+.download-info .download-retry { display: inline-flex; min-height: 2.75rem; padding: 0 .45rem; text-decoration: underline; color: var(--copy); }
 .download-actions { display: flex; gap: .65rem; position: relative; }
 .download-actions button { min-height: 3.15rem; }
 .download-actions .download-now { flex: 1; background: var(--cta); color: var(--cta-text); font-size: .98rem; font-weight: 600; }

@@ -33,6 +33,11 @@ export default function useAndroidAppRelease({ enabled = true } = {}) {
     otaAvailable: false,
   });
   const [canPwaInstall, setCanPwaInstall] = useState(canPromptInstall);
+  const [revision, setRevision] = useState(0);
+  const retry = () => {
+    setState(current => ({ ...current, loading: true, failed: false }));
+    setRevision(current => current + 1);
+  };
   const [pwaInstalled, setPwaInstalled] = useState(isStandaloneDisplay);
   const iosSafari = isIosSafari();
 
@@ -68,13 +73,14 @@ export default function useAndroidAppRelease({ enabled = true } = {}) {
         if (controller.signal.aborted) return;
         setState({
           loading: false,
+          failed: true,
           available: false,
           release: null,
           otaAvailable: false,
         });
       });
     return () => controller.abort();
-  }, [enabled, nativeAndroid]);
+  }, [enabled, nativeAndroid, revision]);
 
   const downloadHref = state.available && state.release?.downloadUrl
     ? resolveBrowserDownloadUrl(state.release.downloadUrl)
@@ -112,6 +118,8 @@ export default function useAndroidAppRelease({ enabled = true } = {}) {
 
   return {
     loading: state.loading,
+    failed: Boolean(state.failed),
+    retry,
     available: state.available,
     release: state.release,
     otaAvailable: state.otaAvailable,

@@ -13,19 +13,21 @@ const platforms = [
 function MobileOptions({ release, onClose }) {
   const [qr, setQr] = useState('');
   const { qrTargetUrl, available, canPwaInstall, triggerPwaInstall } = release;
+  const loopback = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(qrTargetUrl);
   useEffect(() => {
+    if (loopback || !qrTargetUrl) return undefined;
     let active = true;
     QRCode.toDataURL(qrTargetUrl, { width: 256, margin: 3 })
       .then(url => { if (active) setQr(url); })
       .catch(() => { if (active) setQr(''); });
     return () => { active = false; };
-  }, [qrTargetUrl]);
+  }, [qrTargetUrl, loopback]);
 
   return (
     <div className="download-mobile">
-      {qr && <img width="112" height="112" src={qr} alt="手机扫码获取梦之镜" />}
+      {!loopback && qr && <img width="112" height="112" src={qr} alt="手机扫码获取梦之镜" />}
       <div>
-        {qr && <strong>{available ? '扫码下载 APK' : '扫码打开网页版'}</strong>}
+        {loopback ? <strong>当前预览仅限本机使用</strong> : qr && <strong>{available ? '扫码下载 APK' : '扫码打开网页版'}</strong>}
         {canPwaInstall ? (
           <button type="button" onClick={async () => { if (await triggerPwaInstall()) onClose(); }}>安装网页版到桌面</button>
         ) : <p>iOS：在 Safari 中选择「分享 → 添加到主屏幕」。</p>}
@@ -34,7 +36,7 @@ function MobileOptions({ release, onClose }) {
   );
 }
 
-function ReleasePanel({ platform, release, onClose }) {
+function ReleasePanel({ platform, release, onClose, onStart }) {
   const [feedback, setFeedback] = useState('');
   const android = platform.id === 'android';
   const available = release.available && Boolean(release.downloadHref);
@@ -48,7 +50,7 @@ function ReleasePanel({ platform, release, onClose }) {
   const checksum = release.release?.sha256;
 
   useEffect(() => {
-    if (!feedback) return;
+    if (!feedback || feedback === '请手动复制') return;
     const timer = setTimeout(() => setFeedback(''), 2600);
     return () => clearTimeout(timer);
   }, [feedback]);
@@ -71,11 +73,16 @@ function ReleasePanel({ platform, release, onClose }) {
 
   return (
     <>
-      <p className="download-info">
-        {available ? [system, release.versionLabel, release.sizeLabel].filter(Boolean).join(' · ') : `${platform.label} 安装包暂未发布`}
+      <p className="download-info" role={release.failed ? 'alert' : undefined}>
+        {available ? [system, release.versionLabel, release.sizeLabel].filter(Boolean).join(' · ')
+          : release.failed ? `暂时无法获取 ${platform.label} 版本信息。` : `${platform.label} 安装包暂未发布，可先使用网页版。`}
+        {release.failed && <button className="download-retry" type="button" onClick={release.retry}>重新获取</button>}
       </p>
       {android && <MobileOptions release={release} onClose={onClose} />}
       <div className="download-actions">
+        {!available && (
+          <button type="button" className="download-now" onClick={() => { onClose(); onStart(); }}>使用网页版</button>
+        )}
         {available && (
           <button type="button" className="download-now" onClick={download}>
             {feedback === '已开始下载' ? <><Check size={18} />已开始下载</> : (
@@ -87,7 +94,6 @@ function ReleasePanel({ platform, release, onClose }) {
           <button type="button" className="download-link" onClick={copyLink}
             aria-label={available ? '复制下载链接' : '复制网页链接'} title={available ? '复制下载链接' : '复制网页链接'}>
             {feedback === '已复制链接' ? <Check size={19} /> : <Link2 size={19} />}
-            {!available && '复制网页链接'}
           </button>
         )}
         <span role="status">{feedback}</span>
@@ -105,7 +111,7 @@ function ReleasePanel({ platform, release, onClose }) {
   );
 }
 
-export default function AppDownloadModal({ initialTab, onClose, appRelease, desktopRelease, macosRelease }) {
+export default function AppDownloadModal({ initialTab, onClose, onStart, appRelease, desktopRelease, macosRelease }) {
   const [selected, setSelected] = useState(initialTab);
   const dialog = useRef(null);
   const id = useId();
@@ -146,7 +152,7 @@ export default function AppDownloadModal({ initialTab, onClose, appRelease, desk
             ))}
           </div>
           <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${selected}`}>
-            <ReleasePanel key={selected} platform={platform} release={releases[selected]} onClose={onClose} />
+            <ReleasePanel key={selected} platform={platform} release={releases[selected]} onClose={onClose} onStart={onStart} />
           </div>
         </div>
       </div>
