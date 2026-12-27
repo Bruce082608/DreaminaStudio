@@ -721,9 +721,15 @@ def get_owned_action(action_id: str, user: UserRecord) -> Dict[str, Any]:
     return action
 
 
+def _check_plan_revision(action: Dict[str, Any], expected: Optional[float]) -> None:
+    if expected is not None and expected != action["updatedAt"]:
+        raise HTTPException(status_code=409, detail="方案已更新，请核对最新分镜和积分后再操作")
+
+
 async def approve(
     action_id: str, user: UserRecord, *, phase: Optional[str] = None,
     expected_credits: Optional[int] = None, review_retries: Optional[int] = None,
+    expected_updated_at: Optional[float] = None,
 ) -> Dict[str, Any]:
     action = get_owned_action(action_id, user)
     store = get_state_store()
@@ -733,6 +739,7 @@ async def approve(
         assert_task_submission_allowed(user)
         async with plan_lock(action_id):
             action = get_owned_action(action_id, user)
+            _check_plan_revision(action, expected_updated_at)
             if action["status"] not in {STATUS_PENDING, STATUS_PARTIAL}:
                 raise HTTPException(status_code=409, detail=_closed_message(action["status"]))
             payload = action["payload"]
@@ -747,11 +754,12 @@ async def approve(
                     shot.update(credits=price, approvedCredits=price)
                 payload["totalCredits"] = sum(shot["credits"] for shot in _phase_shots(payload))
                 if increased:
-                    store.update_studio_action(action_id, payload=payload, expected_statuses=[action["status"]])
+                    store.update_studio_action(action_id, payload=payload, expected_statuses=[action["status"]],
+                                               expected_updated_at=action["updatedAt"])
                     raise HTTPException(status_code=409, detail="生成所需积分已更新，请查看新价格后再确认")
             remaining = sum(shot["credits"] for shot in to_submit)
             if expected_credits is not None and remaining > expected_credits:
-                store.update_studio_action(action_id, payload=payload)
+                store.update_studio_action(action_id, payload=payload, expected_updated_at=action["updatedAt"])
                 raise HTTPException(status_code=409, detail="生成所需积分已更新，请查看新价格后再确认")
             if _plan_disables_review(payload, action.get("conversationId")):
                 payload["reviewDisabled"] = True
@@ -780,6 +788,7 @@ async def approve(
                 status=STATUS_RUNNING,
                 payload=payload,
                 expected_statuses=[action["status"]],
+                expected_updated_at=action["updatedAt"],
             ):
                 raise HTTPException(status_code=409, detail="这个方案的状态刚刚变化了，请刷新后再试")
         await dispatch_plan(action_id)
@@ -796,6 +805,7 @@ async def approve(
 
 
 class ShotEdit(BaseModel):
+    expectedUpdatedAt: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     title: Optional[str] = Field(default=None, min_length=1, max_length=40)
     prompt: Optional[str] = Field(default=None, min_length=1, max_length=5000)
     composition: Optional[str] = Field(default=None, max_length=300)
@@ -837,6 +847,7 @@ async def edit_plan_shot(
 ) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
+        _check_plan_revision(action, edit.expectedUpdatedAt)
         payload = action["payload"]
         shot = _find_shot(payload, index)
         if _shot_is_active(shot, user) or action_id in director_busy:
@@ -886,7 +897,9 @@ async def edit_plan_shot(
                 shot[name] = value.strip()
         payload["totalCredits"] = sum(item["credits"] for item in _phase_shots(payload))
         store = get_state_store()
-        store.update_studio_action(action_id, status=status, payload=payload)
+        if not store.update_studio_action(action_id, status=status, payload=payload,
+                                          expected_updated_at=action["updatedAt"]):
+            raise HTTPException(status_code=409, detail="方案已更新，请核对最新分镜后再保存")
         return action_view(get_owned_action(action_id, user), user)
 
 
@@ -1500,7 +1513,10 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                         status = _settle_status(payload, str(exc.detail))
                 else:
                     status = STATUS_PENDING
-        store.update_studio_action(action_id, status=status, payload=payload, expected_statuses=[STATUS_RUNNING])
+        # Idle polling is not a plan revision. It must not invalidate a user's
+        # open editor or rewrite a large payload while waiting for delivery.
+        if recovered or status != action["status"] or payload != previous_payload:
+            store.update_studio_action(action_id, status=status, payload=payload, expected_statuses=[STATUS_RUNNING])
     if auto_continue_video:
         await dispatch_plan(action_id, per_shot=True)
 
@@ -2181,6 +2197,9 @@ def action_view(action: Dict[str, Any], user: UserRecord, *, include_takes: bool
             maxAutoRetries=MAX_AUTO_RETRIES,
             directorBusy=action["id"] in director_busy,
             delivered=bool(payload.get("delivered")),
+            awaitingDelivery=action["status"] == STATUS_RUNNING and any(
+                event.get("type") == EVENT_ALL_SUCCEEDED for event in payload.get("events", [])
+            ),
             siteDailyQuotaEnabled=False,
             reviewDisabled=review_disabled,
             reviewRetries=0 if review_disabled else payload.get("review", {}).get("retakes"),

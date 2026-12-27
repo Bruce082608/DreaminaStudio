@@ -38,7 +38,9 @@ function formatBrief(item, idea, { direction, characters, notes }) {
     insight.hypothesis.slice(0, 140),
   ].filter(Boolean).join(' · '));
   return [
-    '根据这份灵感简报，创作一条约 60 秒的原创《绝区零》小剧场。请先给可确认的制作方案，借用叙事手法，重新设计台词、镜头和结尾。以简报的出演角色、创作方向和补充要求为准，按需调整所选点子的设定。',
+    item.theme === 'general'
+      ? '根据这份灵感简报，设计原创短片的制作方案。按创作方向和补充要求安排题材、时长和出镜对象，重新设计镜头和结尾。'
+      : '根据这份灵感简报，设计一条约 60 秒的原创《绝区零》小剧场制作方案。借用叙事手法，重新设计台词、镜头和结尾。以简报的出演角色、创作方向和补充要求为准。',
     characters && `出演角色\n${characters}`,
     direction && `创作方向\n${direction}`,
     notes && `补充要求\n${notes}`,
@@ -195,9 +197,18 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
   const fileInput = useRef(null);
   const reportScroll = useRef(null);
   const token = auth?.token;
-  const followKey = `dreamina_inspiration_following:${auth?.user?.id || ''}`;
+  const legacyFollowKey = `dreamina_inspiration_following:${auth?.user?.id || ''}`;
+  const themeKey = `dreamina_inspiration_theme:${auth?.user?.id || ''}`;
   const { upload } = useUploads(token);
   const [config, setConfig] = useState(null);
+  const [configError, setConfigError] = useState('');
+  const [configRevision, setConfigRevision] = useState(0);
+  const [theme, setTheme] = useState(() => readFollowing(themeKey) || (readFollowing(legacyFollowKey) ? 'zzz' : 'general'));
+  const themesEnabled = config?.themes?.includes('general');
+  const general = themesEnabled && theme === 'general';
+  const followKey = theme === 'general' ? legacyFollowKey + ':general' : legacyFollowKey;
+  const quota = config?.quota;
+  const exhausted = quota?.remaining === 0;
   const [reports, setReports] = useState([]);
   const [item, setItem] = useState(null);
   const [activeId, setActiveId] = useState('');
@@ -205,11 +216,13 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
   const [briefDrafts, setBriefDrafts] = useState({});
   const [following, setFollowing] = useState(() => readFollowing(followKey));
   const [query, setQuery] = useState(following);
+  const keyword = query.trim() || (general ? '' : '新角色');
   const [searchResult, setSearchResult] = useState(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [serviceError, setServiceError] = useState('');
   const [reportError, setReportError] = useState('');
+  const [reportRevision, setReportRevision] = useState(0);
   const [sourceUrl, setSourceUrl] = useState('');
   const [characters, setCharacters] = useState('');
   const [creativeDirection, setCreativeDirection] = useState('');
@@ -234,6 +247,20 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
   const showUpload = !hasLink || manualUpload || Boolean(file) || config?.linkAvailable === false;
   const candidates = searchResult?.videos || null;
   const poll = reports.some(pending) || pending(focusedReport);
+  const canAnalyze = Boolean(config?.analysisAvailable && !configError && !exhausted);
+  const canSearch = Boolean(config?.searchAvailable && !configError);
+
+  function changeTheme(next) {
+    if (next === theme) return;
+    setTheme(next);
+    try { localStorage.setItem(themeKey, next); } catch { /* Tab-only preference. */ }
+    const saved = readFollowing(next === 'general' ? legacyFollowKey + ':general' : legacyFollowKey);
+    setFollowing(saved);
+    setQuery(saved);
+    setSearchResult(null);
+    setSearchError('');
+    lastSearch.current = null;
+  }
 
   // Opening moves focus to the title, so keyboard and screen-reader users land
   // in the panel; the page itself is scrolled by WorkspacePage.
@@ -244,12 +271,23 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
   useEffect(() => {
     if (!open || !token) return undefined;
     const controller = new AbortController();
-    const options = { authToken: token, signal: controller.signal };
-    apiRequest('/inspiration/config', options).then((value) => { setConfig(value); setServiceError(''); }).catch((error) => {
-      if (!controller.signal.aborted) setServiceError(formatUserError(error.message));
+    const options = { authToken: token, signal: controller.signal, requestPolicy: { timeoutMs: 10000 } };
+    apiRequest('/inspiration/config', options).then((value) => {
+      if (controller.signal.aborted) return;
+      setConfig(value);
+      setConfigError('');
+    }).catch((error) => {
+      if (!controller.signal.aborted) setConfigError(formatUserError(error.message));
     });
     return () => controller.abort();
-  }, [open, token]);
+  }, [open, token, configRevision]);
+
+  useEffect(() => {
+    if (!open || !quota?.nextAvailableAt || !exhausted) return undefined;
+    const delay = Math.max(30000, quota.nextAvailableAt * 1000 - Date.now() + 1000);
+    const timer = window.setTimeout(() => setConfigRevision(n => n + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [open, quota, exhausted]);
 
   useEffect(() => {
     if (!open || !token) return undefined;
@@ -257,31 +295,35 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
     let timer;
     async function refresh() {
       const options = { authToken: token, signal: controller.signal, requestPolicy: { timeoutMs: 10000 } };
-      try {
-        const [list, detail] = await Promise.all([
-          apiRequest('/inspiration/reports', options),
-          activeId ? apiRequest(`/inspiration/reports/${encodeURIComponent(activeId)}`, options) : null,
-        ]);
-        if (controller.signal.aborted) return;
-        setReports(Array.isArray(list) ? list : []);
-        if (detail) setItem(detail);
+      const [list, detail] = await Promise.allSettled([
+        apiRequest('/inspiration/reports', options),
+        activeId ? apiRequest(`/inspiration/reports/${encodeURIComponent(activeId)}`, options) : null,
+      ]);
+      if (controller.signal.aborted) return;
+      if (list.status === 'fulfilled') setReports(Array.isArray(list.value) ? list.value : []);
+      if (detail.status === 'fulfilled' && detail.value) setItem(detail.value);
+      if (detail.status === 'rejected') {
+        setReportError(detail.reason?.status === 404
+          ? '这份报告已不可用，请选择其他报告。' : '拆解报告读取失败，请重试。');
+      } else if (list.status === 'rejected') {
+        setReportError('最近拆解列表读取失败，请重试。');
+      } else {
         setReportError('');
-      } catch (error) {
-        if (!controller.signal.aborted) setReportError(formatUserError(error.message));
       }
       if (poll && !controller.signal.aborted) timer = window.setTimeout(refresh, 3500);
     }
     refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [open, token, activeId, poll]);
+  }, [open, token, activeId, poll, reportRevision]);
 
   const findCandidates = useCallback(async (keyword) => {
-    if (activeSearch.current) return;
+    if (activeSearch.current || !keyword || !canSearch) return;
     activeSearch.current = true;
     setSearching(true);
     setSearchError('');
     try {
       const params = new URLSearchParams({ q: keyword });
+      if (themesEnabled) params.set('theme', theme);
       const videos = await apiRequest(`/inspiration/search?${params}`, { authToken: token, requestPolicy: { timeoutMs: 24000, requestLabel: '搜索 B 站' } });
       setSearchResult({ keyword, videos });
       lastSearch.current = { keyword, at: Date.now() };
@@ -291,7 +333,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
       activeSearch.current = false;
       setSearching(false);
     }
-  }, [token]);
+  }, [token, canSearch, themesEnabled, theme]);
 
   useEffect(() => {
     if (!open || !following || !config?.searchAvailable) return undefined;
@@ -302,7 +344,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
   }, [open, following, config?.searchAvailable, findCandidates]);
 
   function toggleFollowing() {
-    const keyword = query.trim() || '新角色';
+    if (!keyword) return;
     const value = following === keyword ? '' : keyword;
     setFollowing(value);
     try {
@@ -327,6 +369,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
   }
 
   function selectReport(id) {
+    setReportError('');
     setActiveId(id);
     revealReport();
   }
@@ -338,7 +381,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
 
   async function submit(event) {
     event.preventDefault();
-    if (submission || !config?.analysisAvailable || !hasInput) return;
+    if (submission || !canAnalyze || !hasInput) return;
     setServiceError('');
     setSubmission(file ? '上传参考视频…' : '提交拆解…');
     try {
@@ -356,15 +399,18 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
         body: JSON.stringify({
           referenceId, sourceUrl: sourceUrl.trim(), characters: characters.trim(), creativeDirection: creativeDirection.trim(),
           transcript, audienceNotes, allowAnalysis: true, analysisProvider: config.analysisProvider,
+          ...(themesEnabled ? { theme } : {}),
         }),
       });
       if (value.sourceUrl) {
         setSourceUrl((current) => current === sourceUrl ? value.sourceUrl : current);
       }
       setItem(value);
+      setConfigRevision(n => n + 1);
       selectReport(value.id);
       setPane('report');
     } catch (error) {
+      if (error.status === 429 || error.status === 409) setConfigRevision(n => n + 1);
       setServiceError(formatUserError(error.message));
     } finally {
       setSubmission('');
@@ -389,6 +435,22 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
         <section className="inspiration-inputs" aria-label="参考素材">
           <form className="inspiration-form" onSubmit={submit}>
             <h3>拆解视频</h3>
+            {themesEnabled ? (
+              <div className="inspiration-segments" role="group" aria-label="创作主题">
+                <button type="button" disabled={searching || Boolean(submission)} aria-pressed={general}
+                  onClick={() => changeTheme('general')}>通用短片</button>
+                <button type="button" disabled={searching || Boolean(submission)} aria-pressed={!general}
+                  onClick={() => changeTheme('zzz')}>绝区零小剧场</button>
+              </div>
+            ) : null}
+            {configError ? <div className="inspiration-error" role="alert">
+              {configError} <button className="inspiration-button" type="button" onClick={() => setConfigRevision(n => n + 1)}>重新读取</button>
+            </div> : null}
+            {config && !config.analysisAvailable ? <p className="inspiration-note">{isAdminRole(auth?.user?.role) ? '配置后台「AI 导演」的 DeepSeek 官方密钥后即可拆解。' : '视频拆解暂未开放，请稍后再试。'}</p> : null}
+            {config?.analysisAvailable && quota ? <p className="inspiration-note" role="status">
+              近 24 小时剩余 {quota.remaining} / {quota.limit} 次拆解
+              {exhausted && quota.nextAvailableAt ? `，预计 ${new Date(quota.nextAvailableAt * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 恢复一次` : ''}
+            </p> : null}
             <label>视频来源（可选）
               <textarea ref={linkInput} rows={2} maxLength={MAX_SOURCE_LENGTH} spellCheck={false}
                 placeholder="粘贴 B 站或抖音视频链接，也可粘贴完整分享文案"
@@ -399,16 +461,16 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
               : '直接提交链接，系统会尝试读取可用的音画、字幕或网页资料。'}</p> : null}
             {hasLink && config?.linkAvailable === false ? <p className="inspiration-note">{isAdminRole(auth?.user?.role) ? '当前分析服务需要 DeepSeek 官方配置或链接素材服务才能读取链接。' : '暂时无法读取这个链接，请直接上传视频文件。'}</p> : null}
             {showUpload ? <>
-              <label>参考视频<input ref={fileInput} type="file" accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm" disabled={Boolean(submission) || config?.videoAvailable === false} onChange={(event) => setFile(event.target.files[0] || null)} /></label>
+              <label>参考视频<input ref={fileInput} type="file" accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm" disabled={Boolean(submission) || config?.videoAvailable === false || config?.analysisAvailable === false} onChange={(event) => { setFile(event.target.files[0] || null); setServiceError(''); }} /></label>
               {file ? <button type="button" className="inspiration-button" disabled={Boolean(submission)} onClick={() => {
                 fileInput.current.value = '';
                 setFile(null);
                 setManualUpload(false);
               }}>清除已选视频</button> : null}
-              {config ? <p className="inspiration-note">{config.videoAvailable ? `MP4、MOV 或 WebM，${config.maxVideoSeconds} 秒和 ${Math.floor(config.maxVideoBytes / 1024 ** 2)} MB 以内。` : '服务器暂不支持视频预处理，可提交字幕稿。'}</p> : null}
+              {config?.analysisAvailable ? <p className="inspiration-note">{config.videoAvailable ? `MP4、MOV 或 WebM，${config.maxVideoSeconds} 秒和 ${Math.floor(config.maxVideoBytes / 1024 ** 2)} MB 以内。` : '服务器暂不支持视频预处理，可提交字幕稿。'}</p> : null}
             </> : config?.videoAvailable ? <button type="button" className="inspiration-button" onClick={() => setManualUpload(true)}>改用本地视频</button> : null}
-            <label>本次创作的角色<input maxLength={100} placeholder="如菲欧妮 × 小照" value={characters} onChange={(event) => setCharacters(event.target.value)} /></label>
-            <label>创作方向（可选）<input maxLength={MAX_DIRECTION_LENGTH} placeholder="如甜蜜互动、俏皮挑逗、轻松调情" value={creativeDirection} onChange={(event) => setCreativeDirection(event.target.value)} /></label>
+            <label>本次创作的角色<input maxLength={100} placeholder={general ? '可选，如船夫和乘客' : '如菲欧妮 × 小照'} value={characters} onChange={(event) => setCharacters(event.target.value)} /></label>
+            <label>创作方向（可选）<input maxLength={MAX_DIRECTION_LENGTH} placeholder={general ? '如 15 秒咖啡广告，突出冰块和水珠' : '如甜蜜互动、俏皮挑逗、轻松调情'} value={creativeDirection} onChange={(event) => setCreativeDirection(event.target.value)} /></label>
             <details className="inspiration-notes">
               <summary>填写字幕或互动资料</summary>
               <label>字幕稿<textarea rows={3} maxLength={8000} placeholder="没有视频时，可提交带时间戳的字幕或对白" value={transcript} onChange={(event) => setTranscript(event.target.value)} /></label>
@@ -419,25 +481,27 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
                 ? '开始拆解时，视频关键帧、待转写的音轨和填写的资料会提交给 DeepSeek。'
                 : '开始拆解时，所选素材会提交给阿里云百炼进行分析。'}
             </p> : null}
-            {config && !config.analysisAvailable ? <p className="inspiration-note">{isAdminRole(auth?.user?.role) ? '配置后台「AI 导演」的 DeepSeek 官方密钥后即可拆解。' : '视频拆解暂未开放，请稍后再试。'}</p> : null}
             {serviceError ? <p role="alert" className="inspiration-error">{serviceError}</p> : null}
-            <button className="inspiration-button primary" type="submit" disabled={Boolean(submission) || !config?.analysisAvailable || !hasInput}>
+            <button className="inspiration-button primary" type="submit" disabled={Boolean(submission) || !canAnalyze || !hasInput}>
               {submission ? <Loader2 size={16} className="spin" /> : <FileVideo size={16} />}{submission || (useLink ? '读取链接并拆解' : '开始拆解')}
             </button>
           </form>
           <section className="inspiration-source-search">
             <h3>找参考视频</h3>
-            <form className="inspiration-search" onSubmit={(event) => { event.preventDefault(); findCandidates(query.trim() || '新角色'); }}>
+            <form className="inspiration-search" onSubmit={(event) => { event.preventDefault(); findCandidates(keyword); }}>
               <input aria-label="角色或关键词" placeholder="角色名、搭档或关键词" maxLength={100} value={query} onChange={(event) => setQuery(event.target.value)} />
-              <button className="inspiration-button" type="submit" disabled={!config?.searchAvailable || searching} aria-label="搜索 B 站"><Search size={15} />搜索</button>
+              <button className="inspiration-button" type="submit" disabled={!canSearch || !keyword || searching} aria-label="搜索 B 站"><Search size={15} />搜索</button>
             </form>
             {config?.searchAvailable ? (
               <div className="inspiration-follow">
-                <button className="inspiration-button" type="button" disabled={searching} onClick={toggleFollowing}>{following === (query.trim() || '新角色') ? '取消关注' : '关注关键词'}</button>
+                <button className="inspiration-button" type="button" disabled={searching || !keyword} onClick={toggleFollowing}>{following && following === keyword ? '取消关注' : '关注关键词'}</button>
                 {following ? <span className="inspiration-note">打开时自动查找「{following}」</span> : null}
               </div>
             ) : null}
-            {config && !config.searchAvailable ? <p className="inspiration-note">{isAdminRole(auth?.user?.role) ? 'B 站搜索尚未配置，也可直接提交视频或字幕。' : '参考视频搜索暂不可用，可直接提交视频或字幕。'}</p> : null}
+            {config && !config.searchAvailable ? <p className="inspiration-note">
+              {isAdminRole(auth?.user?.role) ? 'B 站搜索尚未配置。' : '参考视频搜索暂不可用。'}
+              {canAnalyze ? (config.videoAvailable ? '可直接提交视频或字幕。' : '可直接提交字幕稿。') : ''}
+            </p> : null}
             {searching ? <p role="status" className="inspiration-note">正在搜索 B 站…</p> : null}
             {searchError ? <p role="alert" className="inspiration-error">{searchError}</p> : null}
             {candidates?.length ? <>
@@ -445,7 +509,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
               <ul className="inspiration-candidates">{candidates.map((entry) => (
                 <li key={entry.url}>
                   <a href={entry.url} target="_blank" rel="noreferrer">{entry.title || '打开 B 站视频'} <ArrowUpRight size={13} /></a>
-                  <button type="button" className="inspiration-button" onClick={() => { setSourceUrl(entry.url); if (!characters.trim() && searchResult.keyword !== '新角色') setCharacters(searchResult.keyword); if (!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches) linkInput.current?.focus(); else linkInput.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>选为来源</button>
+                  <button type="button" className="inspiration-button" onClick={() => { setSourceUrl(entry.url); if (!general && !characters.trim() && searchResult.keyword !== '新角色') setCharacters(searchResult.keyword); if (!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches) linkInput.current?.focus(); else linkInput.current?.scrollIntoView({ behavior: motionReduced() ? 'auto' : 'smooth', block: 'center' }); }}>选为来源</button>
                 </li>
               ))}</ul>
             </> : candidates && !searching ? <p className="inspiration-note">没有找到匹配的候选。试试角色全名或别名。</p> : null}
@@ -468,7 +532,12 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
             </div> : null}
           </header>
           <div className="inspiration-results-content" ref={reportScroll}>
-            {reportError ? <p className="inspiration-error" role="alert">{reportError}</p> : null}
+            {reportError ? <div role="alert" className="inspiration-error">
+              {reportError} <button type="button" className="inspiration-button" onClick={() => {
+                setReportError('');
+                setReportRevision(n => n + 1);
+              }}>重新加载报告</button>
+            </div> : null}
             {open && focusedReport ? <ReportView
               key={focusedReport.id}
               item={focusedReport}
@@ -479,7 +548,7 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
               showIdeas={showIdeas}
               onLibraryChange={onLibraryChange}
               onHandoff={onHandoff}
-            /> : (
+            /> : reportError ? null : (
               <div className="inspiration-empty" role="status"><FileVideo size={24} />{activeId ? '正在读取报告…' : '提交参考视频后，拆解结果会显示在这里。'}</div>
             )}
           </div>

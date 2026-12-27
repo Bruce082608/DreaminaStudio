@@ -46,6 +46,47 @@ class InspirationTest(IsolatedDataMixin, unittest.TestCase):
             deepseekApiKey="director-api-key-test", deepseekBaseUrl=url, deepseekModel="deepseek-v4-pro",
         ))
 
+    def test_general_theme_uses_the_keyword_and_keeps_quota_per_account(self):
+        self.configure_deepseek()
+        calls = []
+
+        def upstream(request):
+            body = json.loads(request.content)
+            calls.append(body)
+            if request.url.path.endswith('/search'):
+                return httpx.Response(200, json={"results": []})
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(REPORT)}}]})
+
+        with patch.object(inspiration, "DAILY_LIMIT", 1):
+            client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+            with patch.object(inspiration.httpx, "AsyncClient", return_value=client):
+                lookup = self.client.get("/inspiration/search", headers=self.alice,
+                                         params={"q": "水乡航拍", "theme": "general"})
+            self.assertEqual(lookup.status_code, 200)
+            self.assertEqual([call["query"] for call in calls],
+                             ["site:www.bilibili.com 水乡航拍", "site:www.bilibili.com 水乡航拍 短片"])
+            payload = {"transcript": "00:00 小船驶过水乡", "allowAnalysis": True, "theme": "general"}
+            submitted = self.client.post("/inspiration/reports", headers=self.alice, json=payload)
+            self.assertEqual(submitted.status_code, 202, submitted.text)
+            self.assertEqual(submitted.json()["theme"], "general")
+            duplicate = self.client.post("/inspiration/reports", headers=self.alice, json=payload)
+            self.assertEqual(duplicate.json()["id"], submitted.json()["id"])
+            exhausted = self.client.get("/inspiration/config", headers=self.alice).json()["quota"]
+            self.assertEqual(exhausted["remaining"], 0)
+            self.assertGreater(exhausted["nextAvailableAt"], submitted.json()["createdAt"])
+            self.assertEqual(self.client.get("/inspiration/config", headers=self.bob).json()["quota"]["remaining"], 1)
+            denied = self.client.post("/inspiration/reports", headers=self.alice, json={**payload, "theme": "zzz"})
+            self.assertEqual(denied.status_code, 429)
+            self.assertGreater(int(denied.headers["Retry-After"]), 0)
+            row, lease = inspiration._claim()
+            client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+            with patch.object(inspiration.httpx, "AsyncClient", return_value=client):
+                asyncio.run(inspiration.analyze(row, lease))
+            instructions = calls[-1]["messages"][0]["content"]
+            self.assertNotIn("绝区零", instructions)
+            self.assertNotIn("约60秒", instructions)
+            self.assertIn("按用户提供的题材", instructions)
+
     def test_existing_director_key_enables_official_search(self):
         self.configure_deepseek()
         calls = []

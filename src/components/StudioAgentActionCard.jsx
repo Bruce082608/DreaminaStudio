@@ -23,7 +23,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
-import { getTaskDurationRange, modelDisplayName, modelProvider } from '../config/creation';
+import { getTaskDurationRange, modelDisplayName } from '../config/creation';
 import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
 import { ReferenceTile } from './StudioAgentMedia';
@@ -43,6 +43,11 @@ const PLAN_STATUS = {
   dismissed: { label: '已取消', tone: 'muted' },
   superseded: { label: '已被新方案替换', tone: 'muted' },
 };
+
+function planStatus(view) {
+  if (view.status === 'running' && view.awaitingDelivery) return { label: '已生成，待交付', tone: 'done' };
+  return PLAN_STATUS[view.status] || PLAN_STATUS.pending;
+}
 
 const CHANGE_STATUS = {
   pending: { label: '待确认', tone: 'pending' },
@@ -197,9 +202,10 @@ function PlanParameters({ view, videoShots }) {
 }
 
 
-function ShotEditor({ shot, busy, onClose, onSave }) {
+function ShotEditor({ shot, busy, stale, onClose, onSave }) {
   const canEditDuration = shot.mediaType === 'video' && shot.taskType !== 'multiframe2video';
-  const [minDuration, maxDuration] = (modelProvider(shot.model) === 'zexi' && getTaskDurationRange(shot.taskType, shot.model)) || [1, 60];
+  const videos = shot.references?.filter(item => item.mediaType === 'video').length || 0;
+  const [minDuration, maxDuration] = getTaskDurationRange(shot.taskType, shot.model, videos) || [1, 60];
   const [draft, setDraft] = useState(() => ({
     title: shot.title, prompt: shot.prompt, duration: canEditDuration ? shot.duration : null,
     composition: shot.composition || '', cut: shot.cut || '',
@@ -207,28 +213,32 @@ function ShotEditor({ shot, busy, onClose, onSave }) {
   function setField(field, value) {
     setDraft((current) => ({ ...current, [field]: value }));
   }
+  const invalidDuration = canEditDuration && (!Number.isInteger(draft.duration)
+    || draft.duration < minDuration || draft.duration > maxDuration);
   return (
-    <div className="agent-shot-editor">
+    <fieldset className="agent-shot-editor" disabled={busy} aria-label="编辑分镜">
       <label>镜头标题<input value={draft.title} maxLength={40} onChange={(event) => setField('title', event.target.value)} /></label>
       <label>生成提示词<textarea rows={4} value={draft.prompt} maxLength={5000}
         onChange={(event) => setField('prompt', event.target.value)} /></label>
       {shot.mediaType === 'video' ? (
         <>
           {canEditDuration ? <label>时长（秒）<input type="number" min={minDuration} max={maxDuration} value={draft.duration ?? ''}
+            aria-invalid={invalidDuration}
             onChange={(event) => setField('duration', event.target.value === '' ? null : Number(event.target.value))} /></label> : null}
+          {invalidDuration ? <span role="alert" className="agent-action-note warn">请输入 {minDuration}–{maxDuration} 秒的整数时长。</span> : null}
           <label>构图与运镜<textarea rows={2} value={draft.composition} maxLength={300}
             onChange={(event) => setField('composition', event.target.value)} /></label>
           <label>下一镜如何衔接<textarea rows={2} value={draft.cut} maxLength={200}
             onChange={(event) => setField('cut', event.target.value)} /></label>
         </>
       ) : null}
+      {stale ? <span className="agent-action-note warn" role="alert">方案已更新。请先复制需要保留的修改，再取消编辑并重新打开最新分镜。</span> : null}
       <div className="agent-shot-tools">
         <button type="button" disabled={busy} onClick={onClose}>取消编辑</button>
-        <button type="button" disabled={busy || !draft.title.trim() || !draft.prompt.trim() ||
-          (canEditDuration && (!Number.isInteger(draft.duration) || draft.duration < minDuration || draft.duration > maxDuration))}
+        <button type="button" disabled={busy || stale || !draft.title.trim() || !draft.prompt.trim() || invalidDuration}
           onClick={async () => { if (await onSave(draft)) onClose(); }}>保存分镜</button>
       </div>
-    </div>
+    </fieldset>
   );
 }
 
@@ -287,11 +297,11 @@ function ShotTakes({ shot, token, busy, editable, onQuote, onGenerate, onSelect 
 
 function PlanShot({
   shot, number, token, canOpenShot, onOpenShot, onOpenRun, editable, busy, onEdit,
-  onQuoteTake, onGenerateTake, onSelectTake,
+  onQuoteTake, onGenerateTake, onSelectTake, editor, setEditor, updatedAt,
 }) {
-  const [editing, setEditing] = useState(false);
-  const canEdit = editable && !['generating', 'reviewing'].includes(shot.state);
-  const canOpenDraft = canOpenShot && !shot.references?.some((reference) => reference.pending);
+  const editing = editable && editor && editor.index === shot.index;
+  const canEdit = editable && !editor && !['generating', 'reviewing'].includes(shot.state);
+  const canOpenDraft = !editor && canOpenShot && !shot.references?.some((reference) => reference.pending);
   const runState = shot.run?.status || (shot.status === 'failed' ? 'failed' : 'waiting');
   const ShotIcon = shot.mediaType === 'image' ? ImageIcon : Clapperboard;
   const style = shot.draft?.directorStyle;
@@ -334,7 +344,8 @@ function PlanShot({
           })}
         </div>
       ) : null}
-      {editing ? <ShotEditor shot={shot} busy={busy} onClose={() => setEditing(false)} onSave={onEdit} /> : null}
+      {editing ? <ShotEditor shot={shot} busy={busy} stale={editor.updatedAt !== updatedAt}
+        onClose={() => setEditor(null)} onSave={onEdit} /> : null}
       <details className="agent-shot-details">
         <summary>
           <ChevronRight size={14} aria-hidden="true" />
@@ -349,7 +360,7 @@ function PlanShot({
           <ShotPrompt key={shot.prompt} prompt={shot.prompt} />
           <ShotHistory history={shot.history} />
           {shot.mediaType === 'video' && (editable || shot.takes?.length) ? (
-            <ShotTakes shot={shot} token={token} busy={busy} editable={editable}
+            <ShotTakes shot={shot} token={token} busy={busy || Boolean(editor)} editable={editable}
               onQuote={onQuoteTake} onGenerate={onGenerateTake} onSelect={onSelectTake} />
           ) : null}
         </div>
@@ -360,7 +371,7 @@ function PlanShot({
           {shotStatusText(shot)}
         </span>
         <span className="agent-plan-shot-actions">
-          {editable ? <button type="button" disabled={busy || !canEdit} onClick={() => setEditing(!editing)}>
+          {editable && !editing ? <button type="button" disabled={busy || !canEdit} onClick={() => setEditor({ index: shot.index, updatedAt })}>
             <PencilLine size={12} />编辑
           </button> : null}
           {shot.run ? (
@@ -372,7 +383,7 @@ function PlanShot({
             <button
               type="button"
               disabled={!canOpenDraft}
-              title={canOpenDraft ? '把这个镜头的参数和素材填进左侧创作台，手动调整后再生成' : '请等创作台和参考素材就绪'}
+              title={editor ? '请先保存或取消编辑' : canOpenDraft ? '把这个镜头的参数和素材填进创作台，手动调整后再生成' : '请等创作台和参考素材就绪'}
               onClick={() => onOpenShot(shot)}
             >
               <PencilLine size={12} />在创作台打开
@@ -410,7 +421,8 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
     <div className={`agent-follow-state ${view.autoFollow ? 'on' : ''}`}>
       <BotMessageSquare size={13} />
       <span>
-        {!view.autoFollow ? '自动重试已关闭。已提交的任务会继续处理。'
+        {view.awaitingDelivery ? '作品已生成，可直接打开结果。AI 导演的交付消息稍后送达。'
+          : !view.autoFollow ? '自动重试已关闭。已提交的任务会继续处理。'
           : view.status === 'partial' ? `自动跟进已暂停：${view.pauseReason || '请查看失败原因后继续生成。'}`
             : view.directorBusy ? 'AI 导演正在根据生成结果处理…'
             : `失败的${item}会单独按原提示词重提，${nextStep}。`}
@@ -426,7 +438,8 @@ function PlanCard({
   view, token, busy, error, onApprove, onDismiss, onToggleFollow, canOpenShot, onOpenShot, onOpenRun, decide, quoteTake,
 }) {
   const [reviewChoice, setReviewChoice] = useState(null);
-  const status = PLAN_STATUS[view.status] || PLAN_STATUS.pending;
+  const [editor, setEditor] = useState(null);
+  const status = planStatus(view);
   const shots = view.shots || [];
   const referencePhase = view.phase === 'references';
   const videoPhase = view.phase === 'video';
@@ -462,7 +475,10 @@ function PlanCard({
           onOpenRun={onOpenRun}
           editable={editable}
           busy={busy}
-          onEdit={(payload) => decide('shots/' + shot.index + '/edit', payload)}
+          editor={editor}
+          setEditor={setEditor}
+          updatedAt={view.updatedAt}
+          onEdit={(payload) => decide('shots/' + shot.index + '/edit', { ...payload, expectedUpdatedAt: editor?.updatedAt })}
           onQuoteTake={(kind) => quoteTake(shot.index, kind)}
           onGenerateTake={(payload) => decide('shots/' + shot.index + '/takes', payload)}
           onSelectTake={(runId) => decide('shots/' + shot.index + '/takes/select', { runId })}
@@ -523,7 +539,7 @@ function PlanCard({
         ) : (
           <div className="agent-review-settings">
             <label>抽帧审阅未通过时的自动重拍
-              <select aria-label="画面审阅自动重拍次数" value={reviewRetries} disabled={busy || !view.autoFollow}
+              <select aria-label="画面审阅自动重拍次数" value={reviewRetries} disabled={busy || Boolean(editor) || !view.autoFollow}
                 onChange={(event) => setReviewChoice(Number(event.target.value))}>
                 <option value={0}>只审阅</option>
                 <option value={1}>每镜最多 1 次</option>
@@ -538,33 +554,34 @@ function PlanCard({
         <p className="agent-action-note warn"><CirclePause size={13} />已暂停：{formatUserError(view.pauseReason)}</p>
       ) : null}
       {view.status === 'running' && submitted < shots.length ? (
-        <p className="agent-action-note"><Loader2 className="spin" size={13} />已提交 {submitted} / {shots.length} {item}，其余将自动排队提交。结果会出现在左侧历史记录里。</p>
+        <p className="agent-action-note"><Loader2 className="spin" size={13} />已提交 {submitted} / {shots.length} {item}，其余将自动排队提交。可在历史记录中查看结果。</p>
       ) : null}
       {view.status === 'completed' ? (
         <p className="agent-action-note done">
           <Check size={13} />
-          {view.delivered ? '全部镜头已生成成功，AI 导演已在对话里交付。' : '全部镜头已处理完毕，可在左侧历史记录中查看结果。'}
+          {view.delivered ? '全部镜头已生成成功，AI 导演已在对话里交付。' : '全部镜头已处理完毕，可在历史记录中查看结果。'}
         </p>
       ) : null}
-      <FollowUpNote view={view} busy={busy} onToggleFollow={onToggleFollow} />
+      <FollowUpNote view={view} busy={busy || Boolean(editor)} onToggleFollow={onToggleFollow} />
       {error ? <p className="agent-action-note error" role="alert"><AlertTriangle size={13} />{formatUserError(error)}</p> : null}
       {decidable ? (
         <footer>
           <span className="agent-action-total">
+            {editor ? <small role="status">请先保存或取消编辑</small> : null}
             <span>本次{view.status === 'partial' ? '还需' : '确认'} <strong>{remainingCredits}</strong> 积分</span>
             {referencePhase && view.projectCredits != null ? <small>整案预计 {view.projectCredits} 积分</small>
               : balanceKnown ? <small>余额 {view.creditBalance} 积分</small> : null}
             {!referencePhase && view.autoFollow && reviewBudget > 0 && <small>审阅重拍最多另需 {reviewBudget} 积分</small>}
           </span>
-          <button type="button" className="agent-action-secondary" disabled={busy} onClick={onDismiss}>
+          <button type="button" className="agent-action-secondary" disabled={busy || Boolean(editor)} onClick={onDismiss}>
             不用了
           </button>
           <button
             type="button"
             className="agent-action-primary"
-            disabled={busy || shortOfCredits}
-            title={shortOfCredits ? '积分不足，请先充值' : ''}
-            onClick={() => onApprove({ phase: view.phase, expectedCredits: remainingCredits,
+            disabled={busy || Boolean(editor) || shortOfCredits}
+            title={editor ? '请先保存或取消编辑' : shortOfCredits ? '积分不足，请先充值' : ''}
+            onClick={() => onApprove({ phase: view.phase, expectedCredits: remainingCredits, expectedUpdatedAt: view.updatedAt,
               ...(referencePhase ? {} : { reviewRetries: !reviewDisabled && view.autoFollow ? reviewRetries : 0 }) })}
           >
             {busy ? <Loader2 className="spin" size={13} /> : <Sparkles size={13} />}
@@ -782,6 +799,7 @@ export default function StudioAgentActionCard({
   if (view.kind === 'generation_plan') {
     const card = view.shots ? (
       <PlanCard
+        key={actionId}
         {...shared}
         token={token}
         canOpenShot={canOpenShot}
@@ -793,7 +811,7 @@ export default function StudioAgentActionCard({
     ) : null;
     if (!pinned) return card;
 
-    const status = PLAN_STATUS[view.status] || PLAN_STATUS.pending;
+    const status = planStatus(view);
     const body = card || (loadError
       ? <button className="agent-pinned-retry" type="button" onClick={refresh}>重新加载方案</button>
       : <p className="agent-pinned-loading" role="status">正在加载方案…</p>);

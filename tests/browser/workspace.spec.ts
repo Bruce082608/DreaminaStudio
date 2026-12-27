@@ -1470,6 +1470,7 @@ test('inspiration edits a brief and stages character and scene references for th
   await page.getByRole('button', { name: '发送', exact: true }).click();
   const body = (await chat).postDataJSON();
   expect(body.id).toBe(newId);
+  expect(body.executionMode).toBe('confirm');
   const message = body.messages.at(-1);
   expect(message.metadata.referenceIds).toEqual([sceneAsset.id, asset.id, uploadedAsset.id]);
   expect(message.parts[0].text).toContain('双人伞');
@@ -1499,6 +1500,55 @@ test('inspiration edits a brief and stages character and scene references for th
   await expect(charactersInput).toHaveValue('菲欧妮');
   expect((await panel.boundingBox())?.width).toBeLessThan(390);
   expect(errors).toEqual([]);
+});
+
+test('general inspiration keeps neutral keywords, shows quota and recovers a failed report', async ({ page }) => {
+  await app(page);
+  let first = true;
+  let available = true;
+  const report = { id: 'general-video', theme: 'general', status: 'completed', title: '清晨咖啡' };
+  await page.route('**/api/inspiration/**', route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname.endsWith('/config')) return route.fulfill({ json: {
+      themes: ['general', 'zzz'], searchAvailable: true, videoAvailable: false, linkAvailable: true,
+      analysisProvider: 'deepseek', analysisAvailable: true, quota: { limit: 8, remaining: available ? 1 : 0 },
+    } });
+    if (url.pathname.endsWith('/search')) {
+      expect(url.searchParams.get('theme')).toBe('general');
+      return route.fulfill({ json: [{ url: 'https://www.bilibili.com/video/BVsample/', title: '咖啡店' }] });
+    }
+    if (request.method() === 'POST') {
+      expect(request.postDataJSON()).toMatchObject({ theme: 'general', characters: '' });
+      available = false;
+      return route.fulfill({ status: 202, json: report });
+    }
+    if (url.pathname.endsWith('/reports')) return route.fulfill({ json: [report] });
+    if (first) {
+      first = false;
+      return route.fulfill({ status: 503, json: { detail: '临时故障' } });
+    }
+    return route.fulfill({ json: { ...report, report: {
+      title: '实际报告', coverage: 'link_page', summary: '清晨的水面', timeline: [], insights: [], ideas: [],
+    } } });
+  });
+  await page.goto('/#/create');
+  await page.getByRole('button', { name: '找灵感', exact: true }).click();
+  const panel = page.locator('.inspiration-inline');
+  await expect(panel.getByRole('button', { name: '通用短片' })).toHaveAttribute('aria-pressed', 'true');
+  await panel.getByRole('button', { name: '绝区零小剧场' }).click();
+  await panel.getByRole('button', { name: '通用短片' }).click();
+  await panel.getByLabel('角色或关键词').fill('咖啡');
+  await panel.getByRole('button', { name: '搜索 B 站' }).click();
+  await panel.getByRole('button', { name: '选为来源' }).click();
+  await expect(panel.getByLabel('本次创作的角色')).toHaveValue('');
+  const submit = panel.getByRole('button', { name: '读取链接并拆解' });
+  await submit.click();
+  await expect(panel).toContainText('剩余 0 / 8 次拆解');
+  await expect(submit).toBeDisabled();
+  await expect(panel.getByLabel('最近拆解')).toBeVisible();
+  await panel.getByRole('button', { name: '重新加载报告' }).click();
+  await expect(panel.getByText('清晨的水面')).toBeVisible();
 });
 
 test('inspiration submits multiline Douyin share text and displays the extracted source', async ({ page }) => {
@@ -3373,6 +3423,22 @@ test('the director choices keep clear of each other and open inside the screen',
   }
 });
 
+test('failed director submissions keep the draft without accumulating duplicate messages', async ({ page }) => {
+  await app(page, { chat: true });
+  await page.route('**/api/studio-agent/chat', route => route.fulfill({ status: 503, json: { detail: 'AI 导演暂不可用' } }));
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  await input.fill('暂时无法发送的消息');
+  await expect(composer).toContainText('全托管可自动生成并扣积分');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await composer.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(page.locator('.agent-error')).toContainText('AI 导演暂不可用');
+    await expect(input).toHaveValue('暂时无法发送的消息');
+    await expect(page.locator('.agent-message.user').filter({ hasText: '暂时无法发送的消息' })).toHaveCount(0);
+  }
+});
+
 test('the director composer defaults to 全托管 execution mode and sends executionMode changes', async ({ page }) => {
   await app(page, { chat: true });
   let savedExecutionMode: string | null = null;
@@ -4073,6 +4139,7 @@ test('director exposes the full estimate and edits a video shot before paying fo
   await page.route('**/api/studio-agent/actions/editable/shots/1/edit', (route) => {
     const payload = route.request().postDataJSON();
     expect(payload.prompt).toBe('暖色咖啡杯和清晰的水汽');
+    expect(payload.expectedUpdatedAt).toBe(1);
     view = { ...view, updatedAt: 2, videoShots: [{ ...video, prompt: payload.prompt }, last] };
     return route.fulfill({ json: view });
   });
@@ -4083,13 +4150,15 @@ test('director exposes the full estimate and edits a video shot before paying fo
   const first = upcoming.locator('.agent-plan-shot').first();
   await expect(first.getByText('低机位推近', { exact: false })).toBeVisible();
   await first.getByRole('button', { name: '编辑', exact: true }).click();
+  await expect(page.getByRole('button', { name: '确认生图（12 积分）' })).toBeDisabled();
+  await expect(page.getByText('请先保存或取消编辑')).toBeVisible();
   await first.getByRole('textbox', { name: '生成提示词' }).fill('暖色咖啡杯和清晰的水汽');
   await first.getByRole('button', { name: '保存分镜' }).click();
   await first.getByText('镜头详情', { exact: true }).click();
   await expect(first.getByText('暖色咖啡杯和清晰的水汽')).toBeVisible();
   await expect(upcoming.getByRole('button', { name: /^(上移|下移) / })).toHaveCount(0);
   await expect(page.getByText('每项最多 30 次。', { exact: false })).toBeVisible();
-  await expect(page.getByRole('button', { name: '确认生图（12 积分）' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '确认生图（12 积分）' })).toBeEnabled();
 });
 
 test('the composer presents director choices with selected feedback and sends an answer', async ({ page }) => {

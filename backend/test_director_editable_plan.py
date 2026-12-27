@@ -24,6 +24,33 @@ class EditableDirectorPlanTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
     def proposal(self, *shots, **options):
         return studio_actions.propose_plan(self.user, "director-edit-test", "分镜编辑测试", "", list(shots), **options)
 
+    async def test_stale_edits_and_same_price_approvals_cannot_replace_another_tabs_plan(self):
+        plan = self.proposal(shot())
+        action_id = plan["actionId"]
+        stamp = plan["updatedAt"]
+        revised = await studio_actions.edit_plan_shot(
+            action_id, 0, self.user, studio_actions.ShotEdit(prompt="清晨的纸船", expectedUpdatedAt=stamp),
+        )
+        self.assertGreater(revised["updatedAt"], stamp)
+        self.assertEqual(plan["remainingCredits"], revised["remainingCredits"])
+        with self.assertRaises(HTTPException) as stale:
+            await studio_actions.edit_plan_shot(
+                action_id, 0, self.user, studio_actions.ShotEdit(prompt="过时的编辑", expectedUpdatedAt=stamp),
+            )
+        self.assertEqual(stale.exception.status_code, 409)
+        with self.assertRaises(HTTPException) as approval:
+            await studio_actions.approve(action_id, self.user, expected_credits=plan["remainingCredits"], expected_updated_at=stamp)
+        self.assertEqual(approval.exception.status_code, 409)
+        self.assertFalse(main.get_state_store().update_studio_action(
+            action_id, status="running", expected_updated_at=stamp,
+        ))
+        self.assertEqual(self.action(action_id)["status"], "pending")
+        self.assertEqual(self.balance(self.user), 500)
+        approved = await studio_actions.approve(action_id, self.user, expected_credits=revised["remainingCredits"],
+                                                expected_updated_at=revised["updatedAt"])
+        self.assertEqual(approved["shots"][0]["prompt"], "清晨的纸船")
+        self.assertEqual(self.balance(self.user), 500 - revised["remainingCredits"])
+
     async def test_reference_phase_shows_total_and_preserves_previously_saved_shot_order_on_edit(self):
         plan = self.proposal(
             shot(task_type="image2video", image_ids=["asset:cafe"], composition="桌面俯拍", cut="切到杯口"),

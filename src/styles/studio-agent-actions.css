@@ -882,6 +882,12 @@ body.agent-composer-resizing * {
   font-size: 0.7rem;
 }
 
+fieldset.agent-shot-editor {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
 .agent-shot-editor,
 .agent-shot-takes,
 .agent-review-settings {

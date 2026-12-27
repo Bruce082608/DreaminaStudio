@@ -521,6 +521,7 @@ def get_action(action_id: str, current_user: UserRecord = Depends(get_current_us
 class ActionApproval(BaseModel):
     phase: Optional[Literal["references", "video"]] = None
     expectedCredits: Optional[int] = Field(None, ge=0)
+    expectedUpdatedAt: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     reviewRetries: Optional[int] = Field(None, ge=0, le=2)
 
 
@@ -536,6 +537,7 @@ async def approve_action(
         action_id, current_user,
         phase=approval.phase if approval else None,
         expected_credits=approval.expectedCredits if approval else None,
+        expected_updated_at=approval.expectedUpdatedAt if approval else None,
         review_retries=approval.reviewRetries if approval else None,
     )
 

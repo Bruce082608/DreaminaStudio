@@ -4,7 +4,7 @@ import { runViewTransition } from '../utils/motion';
 import { useChat } from '@ai-sdk/react';
 import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
-import { DefaultChatTransport } from 'ai';
+import { DefaultChatTransport, generateId } from 'ai';
 import {
   AlertTriangle,
   ArrowRight,
@@ -796,7 +796,9 @@ function ChatPane({
     restoredDraft?.videoMode === initialVideoMode ? null : restoredDraft?.videoMode ?? null
   );
   const videoMode = draftVideoMode ?? savedVideoMode;
-  const normalizedInitialExecutionMode = normalizeExecutionMode(initialExecutionMode);
+  // A brief asks for a proposal first. Normal new chats retain their usual default.
+  const normalizedInitialExecutionMode = normalizeExecutionMode(initialExecutionMode
+    ?? (initialInspiration || restoredDraft?.inspiration ? 'confirm' : undefined));
   const [savedExecutionMode, setSavedExecutionMode] = useState(normalizedInitialExecutionMode);
   const [draftExecutionMode, setDraftExecutionMode] = useState(() => (
     restoredDraft?.executionMode && restoredDraft.executionMode !== normalizedInitialExecutionMode
@@ -864,9 +866,6 @@ function ChatPane({
     transport,
     experimental_throttle: 60,
     onError: () => {
-      const question = pendingSend.current?.question;
-      if (question) setRetryQuestion(question);
-      pendingSend.current = null;
       if (modelChoice === 'uncensored') refreshModelAccess();
     },
     onFinish: ({ isError, isAbort, isDisconnect, messages: finishedMessages }) => {
@@ -874,6 +873,11 @@ function ChatPane({
       setLastPlan((current) => newerPlan(current, latestPlan));
       const sent = pendingSend.current;
       pendingSend.current = null;
+      // A failed request keeps its text and attachments in the composer.
+      // Remove only its local echo, never an answer that already started streaming.
+      if ((isError || isAbort || isDisconnect) && sent && finishedMessages.at(-1)?.id === sent.messageId) {
+        setMessages((current) => current.at(-1)?.id === sent.messageId ? current.slice(0, -1) : current);
+      }
       if ((isError || isAbort || isDisconnect) && sent?.question) setRetryQuestion(sent.question);
       if (sent && !isError && !isAbort && !isDisconnect) {
         setInput((current) => current === sent.input ? '' : current);
@@ -1180,20 +1184,17 @@ function ChatPane({
     clearError();
     stickToBottomRef.current = true;
     setRetryQuestion(null);
-    pendingSend.current = { input, inspiration, question, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
+    const messageId = generateId();
+    pendingSend.current = { messageId, input, inspiration, question, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
     const body = { reasoningEffort, videoMode, modelChoice, executionMode };
-    if (readyAttachments.length) {
-      sendMessage({
-        text: trimmed,
-        metadata: {
-          referenceIds: readyAttachments.map((item) => item.id),
-          // Only for showing thumbnails until the conversation is reloaded from the server.
-          references: readyAttachments.map((item) => ({ id: item.id, name: item.name, mediaType: item.mediaType })),
-        },
-      }, { body });
-    } else {
-      sendMessage({ text: trimmed }, { body });
-    }
+    sendMessage({
+      id: messageId, role: 'user', parts: [{ type: 'text', text: trimmed }],
+      metadata: readyAttachments.length ? {
+        referenceIds: readyAttachments.map((item) => item.id),
+        // Only for showing thumbnails until the conversation is reloaded from the server.
+        references: readyAttachments.map((item) => ({ id: item.id, name: item.name, mediaType: item.mediaType })),
+      } : undefined,
+    }, { body });
     setAttachError('');
     return true;
   }
@@ -1241,7 +1242,9 @@ function ChatPane({
   const overLimit = draftText.length > MAX_MESSAGE_CHARS;
   const composerStatus = draftText.length > MAX_MESSAGE_CHARS * 0.8
     ? `${draftText.length} / ${MAX_MESSAGE_CHARS}`
-    : uploading ? '素材上传中…' : directorWorking ? '跟进中，可发送「停止重试」' : '';
+    : uploading ? '素材上传中…' : directorWorking ? '跟进中，可发送「停止重试」'
+      : !busy && executionMode === 'auto' && (draftText.trim() || readyAttachments.length)
+        ? '全托管可自动生成并扣积分。如需先审阅，请切换为「确认」。' : '';
   const context = modelChoice === savedModelChoice ? composerContext(contextUsage, draftText) : null;
 
   function fillStarter(starter) {

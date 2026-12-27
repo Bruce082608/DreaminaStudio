@@ -109,11 +109,11 @@ export default function DirectorBriefEditor({
         <p className="inspiration-note">所选点子 · {idea.title}</p>
       </header>
       <div className="inspiration-brief-fields">
-        <label>给导演的创作方向<textarea rows={2} maxLength={DIRECTION_LIMIT} value={direction} placeholder="如甜蜜互动、俏皮调情" onChange={(event) => {
+        <label>给导演的创作方向<textarea rows={2} maxLength={DIRECTION_LIMIT} value={direction} placeholder={item.theme === 'general' ? '如清晨的水乡，节奏舒缓，时长 15 秒' : '如甜蜜互动、俏皮调情'} onChange={(event) => {
           const value = event.target.value;
           onChange((current) => ({ ...current, direction: value }));
         }} /></label>
-        <label>出演角色<input maxLength={CHARACTER_LIMIT} value={characters} placeholder="如菲欧妮 × 小照，可写角色关系" onChange={(event) => {
+        <label>出演角色<input maxLength={CHARACTER_LIMIT} value={characters} placeholder={item.theme === 'general' ? '可选，如船夫和乘客' : '如菲欧妮 × 小照，可写角色关系'} onChange={(event) => {
           const value = event.target.value;
           onChange((current) => ({ ...current, characters: value }));
         }} /></label>
@@ -203,6 +203,7 @@ export default function DirectorBriefEditor({
           </div>
         ) : null}
       </div>
+      <p className="inspiration-note">简报会带入新对话，默认先确认方案。你可以在发送前修改内容和执行模式。</p>
       <button className="inspiration-button primary" type="button" disabled={uploading} onClick={() => onHandoff({
         direction: direction.trim(), characters: characters.trim(), notes: notes.trim(), references,
       })}>

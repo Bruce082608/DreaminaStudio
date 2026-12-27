@@ -2086,9 +2086,11 @@ class StateStore:
         status: Optional[str] = None,
         payload: Optional[Dict[str, Any]] = None,
         expected_statuses: Optional[Sequence[str]] = None,
+        expected_updated_at: Optional[float] = None,
     ) -> bool:
-        """Update status and/or payload; with ``expected_statuses`` only from those states."""
-        assignments = ["updated_at = ?"]
+        """Optionally condition a write on both status and the revision read by the editor."""
+        # Sequential edits within one OS clock tick still need distinct revisions.
+        assignments = ["updated_at = MAX(?, updated_at + 0.000001)"]
         parameters: List[Any] = [time.time()]
         if status is not None:
             assignments.append("status = ?")
@@ -2101,6 +2103,9 @@ class StateStore:
         if expected_statuses:
             sql += f" AND status IN ({','.join('?' for _ in expected_statuses)})"
             parameters.extend(expected_statuses)
+        if expected_updated_at is not None:
+            sql += " AND updated_at = ?"
+            parameters.append(expected_updated_at)
         with self.transaction() as connection:
             return connection.execute(sql, parameters).rowcount > 0
 
