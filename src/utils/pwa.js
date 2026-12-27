@@ -6,6 +6,21 @@ import { isNativeApp } from './nativeBridge.js';
 const INSTALL_EVENT = 'dreamina:install-prompt';
 let deferredInstallPrompt = null;
 
+// The first navigation loads the bundle before a worker is controlling the
+// tab. Hand over only the public code and styles already used on this page.
+function rememberLoadedModules() {
+  const worker = navigator.serviceWorker.controller;
+  if (!worker) return;
+  const paths = new Set();
+  for (const entry of performance.getEntriesByType('resource')) {
+    const url = new URL(entry.name, location.href);
+    if (url.origin === location.origin && /^\/assets\/[^/]+\.(js|css)$/.test(url.pathname) && !url.search) {
+      paths.add(url.pathname);
+    }
+  }
+  if (paths.size) worker.postMessage({ type: 'remember-modules', paths: [...paths] });
+}
+
 export function registerServiceWorker() {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
   if (isNativeApp()) return;
@@ -23,6 +38,7 @@ export function registerServiceWorker() {
   });
 
   window.addEventListener('load', () => {
+    navigator.serviceWorker.addEventListener('controllerchange', rememberLoadedModules);
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
       // The site still works without offline support.
     });

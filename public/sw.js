@@ -17,6 +17,7 @@ const SHELL_URLS = ['/index.html', '/manifest.webmanifest', '/dreamina-logo-192.
 const STATIC_PATHS = new Set(['/manifest.webmanifest', '/dreamina-logo-192.png', '/theme-init.js']);
 // Large media (login wallpaper video etc.) stays with the HTTP cache.
 const MEDIA_PATTERN = /\.(mp4|webm|mov|m4a|mp3)$/i;
+const MODULE_PATH = /^\/assets\/[\w.-]+-[\w-]{6,}\.(?:js|css)$/;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -40,6 +41,25 @@ function isCacheable(response) {
   return response && response.status === 200 && response.type === 'basic';
 }
 
+// Warm the missed first-load modules using the browser's HTTP cache. Requests
+// are restricted to Vite's hashed JS/CSS in /assets, never private API data.
+self.addEventListener('message', (event) => {
+  if (event.data?.type !== 'remember-modules' || !Array.isArray(event.data.paths)) return;
+  const paths = event.data.paths.slice(0, MAX_ASSET_ENTRIES).filter(path =>
+    typeof path === 'string' && MODULE_PATH.test(path));
+  event.waitUntil((async () => {
+    const cache = await caches.open(ASSET_CACHE);
+    await Promise.allSettled(paths.map(async path => {
+      if (await cache.match(path, { ignoreVary: true })) return;
+      const response = await fetch(path, { cache: 'force-cache' });
+      if (isCacheable(response) && !response.headers.get('content-type')?.includes('text/html')) {
+        await cache.put(path, response);
+      }
+    }));
+    await trimAssets();
+  })().catch(() => undefined));
+});
+
 async function trimAssets() {
   const cache = await caches.open(ASSET_CACHE);
   const keys = await cache.keys();
@@ -47,37 +67,41 @@ async function trimAssets() {
   if (excess > 0) await Promise.all(keys.slice(0, excess).map((key) => cache.delete(key)));
 }
 
-async function handleNavigation(request) {
-  const cache = await caches.open(SHELL_CACHE);
+async function handleNavigation(request, event) {
+  const cache = await caches.open(SHELL_CACHE).catch(() => null);
   try {
     const response = await fetch(request, { cache: 'no-store' });
     const isHtml = (response.headers.get('content-type') || '').includes('text/html');
-    if (isCacheable(response) && isHtml) cache.put('/index.html', response.clone());
+    if (cache && isCacheable(response) && isHtml) {
+      event.waitUntil(cache.put('/index.html', response.clone()).catch(() => undefined));
+    }
     return response;
   } catch (error) {
-    const cached = await cache.match('/index.html');
+    const cached = await cache?.match('/index.html');
     if (cached) return cached;
     throw error;
   }
 }
 
-async function handleAsset(request) {
-  const cache = await caches.open(ASSET_CACHE);
-  const cached = await cache.match(request);
+async function handleAsset(request, event) {
+  const cache = await caches.open(ASSET_CACHE).catch(() => null);
+  // Browsers send Origin for module loads but not for every worker fetch.
+  // Only these same-origin, content-hashed bundles are invariant across them.
+  const hashedModule = MODULE_PATH.test(new URL(request.url).pathname);
+  const cached = await cache?.match(request, { ignoreVary: hashedModule }).catch(() => null);
   if (cached) return cached;
   const response = await fetch(request);
-  if (isCacheable(response)) {
-    await cache.put(request, response.clone());
-    trimAssets().catch(() => undefined);
+  if (cache && isCacheable(response) && !response.headers.get('content-type')?.includes('text/html')) {
+    event.waitUntil(cache.put(request, response.clone()).then(trimAssets).catch(() => undefined));
   }
   return response;
 }
 
 async function handleStatic(request, event) {
-  const cache = await caches.open(SHELL_CACHE);
-  const cached = await cache.match(request, { ignoreSearch: true });
-  const refresh = fetch(request).then((response) => {
-    if (isCacheable(response)) cache.put(new URL(request.url).pathname, response.clone());
+  const cache = await caches.open(SHELL_CACHE).catch(() => null);
+  const cached = await cache?.match(request, { ignoreSearch: true }).catch(() => null);
+  const refresh = fetch(request).then(async (response) => {
+    if (cache && isCacheable(response)) await cache.put(new URL(request.url).pathname, response.clone()).catch(() => undefined);
     return response;
   });
   if (cached) {
@@ -97,9 +121,9 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/')) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(handleNavigation(request));
+    event.respondWith(handleNavigation(request, event));
   } else if (url.pathname.startsWith('/assets/') && !MEDIA_PATTERN.test(url.pathname)) {
-    event.respondWith(handleAsset(request));
+    event.respondWith(handleAsset(request, event));
   } else if (STATIC_PATHS.has(url.pathname) || url.pathname.startsWith('/icons/')) {
     event.respondWith(handleStatic(request, event));
   }
