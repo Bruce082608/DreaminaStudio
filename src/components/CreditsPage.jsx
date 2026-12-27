@@ -27,7 +27,7 @@ import ThemeToggle from './ThemeToggle';
 import { PageMobileTabBar } from './MobileTabBar';
 import useMediaQuery from '../hooks/useMediaQuery';
 import usePresence from '../hooks/usePresence';
-import CountUpNumber from './CountUpNumber';
+import useCountUp from '../hooks/useCountUp';
 import { PHONE_QUERY } from '../utils/mobileNav';
 import { isNativeAndroid, openNativeExternalUrl } from '../utils/nativeBridge';
 import { PROFILE_ROUTE, goTo } from '../config/routes';
@@ -84,6 +84,8 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
   const [error, setError] = useState('');
   const [ledgerScrollable, setLedgerScrollable] = useState(false);
   const ledgerScrollRef = useRef(null);
+  const displayedBalance = useCountUp(billing?.balance, 900);
+  const balanceText = formatNumber(displayedBalance, isLoading ? '…' : '—');
 
   const rechargeEnabled = siteControl && siteControl.rechargeEnabled !== false && !billingError;
   const rechargeMessage = siteControl?.rechargeMessage || RECHARGE_CLOSED_MESSAGE;
@@ -292,7 +294,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
           <button className="credit-header-button" type="button" disabled>
             <Coins size={16} />
             <span>剩余积分</span>
-            <strong><CountUpNumber value={billing?.balance ?? auth?.user?.creditBalance ?? 0} /></strong>
+            <strong>{balanceText}</strong>
           </button>
           <button className="icon-text-button workspace-back-button" type="button" onClick={onShowCreate}>
             <ArrowLeft size={16} />
@@ -322,7 +324,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
           </div>
           <div className="credits-balance-display">
             <span>可用积分</span>
-            <strong>{billing ? <CountUpNumber value={billing.balance} duration={900} /> : isLoading ? '…' : '—'}</strong>
+            <strong>{balanceText}</strong>
             <small>{billingError ? (billing ? '上次读取的余额' : '余额读取失败')
               : billing ? `已显示 ${billing.transactions?.length ?? 0} 条积分流水` : '正在读取余额'}</small>
           </div>

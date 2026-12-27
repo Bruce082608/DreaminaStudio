@@ -317,7 +317,8 @@ function Workspace({
   const submission = useSubmission();
   const { inFlight: submissionInFlightRef, controller: submissionController, isSubmitting, setPhase: setSubmissionPhase } = submission;
   const submitAccepted = submission.phase === 'accepted';
-  // The button reads 已提交 for a moment after a task is accepted.
+  // Keep the success state non-actionable. Editing is still allowed, but
+  // a quick second tap must not start a separately charged run.
   useEffect(() => {
     if (!submitAccepted) return undefined;
     const timer = setTimeout(() => setSubmissionPhase((phase) => (phase === 'accepted' ? 'idle' : phase)), 1400);
@@ -1295,19 +1296,31 @@ function Workspace({
     };
   }, []);
 
+  // Focus, account changes, refunds and task updates can all request a new
+  // balance. Never let a slower, older reply replace newer prices or funds.
+  const activeBillingRead = useRef(null);
+  const refreshBilling = useCallback(async () => {
+    activeBillingRead.current?.abort();
+    const controller = new AbortController();
+    activeBillingRead.current = controller;
+    try {
+      const latest = await apiRequest('/billing/me', {
+        authToken: auth?.token, signal: controller.signal,
+        requestPolicy: { requestLabel: '读取积分', timeoutMs: 12000 },
+      });
+      if (controller.signal.aborted) return;
+      setBilling(latest);
+      setBillingError('');
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      if (activeBillingRead.current === controller) activeBillingRead.current = null;
+    }
+  }, [auth?.token]);
+
   useEffect(() => {
     let isMounted = true;
-
-    apiRequest('/billing/me', { authToken: auth?.token })
-      .then((nextBilling) => {
-        if (isMounted) {
-          setBilling(nextBilling);
-          setBillingError('');
-        }
-      })
-      .catch((error) => {
-        if (isMounted) setBillingError(error.message);
-      });
+    refreshBilling().catch(error => setBillingError(error.message));
 
     apiRequest('/submission-control')
       .then((control) => {
@@ -1319,8 +1332,9 @@ function Workspace({
 
     return () => {
       isMounted = false;
+      activeBillingRead.current?.abort();
     };
-  }, [auth?.token, auth?.user?.creditBalance]);
+  }, [refreshBilling, auth?.user?.creditBalance]);
 
   useEffect(() => {
     function onControl({ detail }) {
@@ -1386,13 +1400,6 @@ function Workspace({
     pollFailureRef.current = { runId: '', attempts: 0 };
     pollVersionRef.current += 1;
   }
-
-  const refreshBilling = useCallback(async () => {
-    const nextBilling = await apiRequest('/billing/me', { authToken: auth?.token });
-    setBilling(nextBilling);
-    setBillingError('');
-    return nextBilling;
-  }, [auth?.token]);
 
   useEffect(() => {
     const onFocus = () => { refreshBilling().catch(() => {}); };
@@ -2040,7 +2047,7 @@ function Workspace({
   }
 
   async function handleSubmit() {
-    if (runLocked || submissionInFlightRef.current) return;
+    if (runLocked || submitAccepted || submissionInFlightRef.current) return;
     if (availabilityError) {
       setApiError(availabilityError);
       return;
@@ -2155,11 +2162,7 @@ function Workspace({
       setApiStatus(`任务已创建：${agentRun.id}`);
       if (desktop) requestDesktopStageBottom(true);
       syncAgentRun(agentRun);
-      try {
-        await refreshBilling();
-      } catch (billingRefreshError) {
-        setBillingError(billingRefreshError.message);
-      }
+      refreshBilling().catch(cause => setBillingError(cause.message));
       timers.current = [setTimeout(() => pollAgentRun(agentRun.id), 400)];
       outputFolders.refresh();
     } catch (error) {
@@ -2172,6 +2175,8 @@ function Workspace({
       }
       if (error.requiredCredits) {
         setRevisedQuote({ draft: JSON.stringify(draft), credits: error.requiredCredits, original: calculatedCost });
+      }
+      if (error.requiredCredits || error.status === 402) {
         refreshBilling().catch((cause) => setBillingError(cause.message));
       }
       setRunStatus(error.requiredCredits ? 'idle' : 'failed');
@@ -2194,7 +2199,7 @@ function Workspace({
         syncAgentRun(cancelledRun);
         setIsGenerating(false);
       }
-      await refreshBilling();
+      refreshBilling().catch(cause => setBillingError(cause.message));
     } catch (error) {
       if (activeRunIdRef.current !== runId) return;
       setApiError(error.message);
@@ -2313,7 +2318,7 @@ function Workspace({
   }
 
   function handlePrimaryAction() {
-    if (runLocked) return;
+    if (runLocked || submitAccepted) return;
     if (submitBlocked) {
       if (activeBlockedKey) {
         setBlockedHintKey(activeBlockedKey);
@@ -2418,7 +2423,7 @@ function Workspace({
       if (key === 'enter') {
         const target = event.target instanceof Element ? event.target : null;
         if (!document.querySelector('.dt-studio-view:not([hidden])') || (target && target !== document.body && !target.closest('.single-composer'))) return;
-        actions.submitFromShortcut?.();
+        if (!event.repeat) actions.submitFromShortcut?.();
       } else if (key === 'n' && !event.shiftKey) {
         actions.startNewDesktopSession?.();
       } else if (key === 'b') {
@@ -3312,9 +3317,9 @@ function Workspace({
                     aria-disabled={submitBlocked || undefined}
                     aria-describedby={blockedHintOpen && submitBlocked && submitBlocker ? submitHintId : undefined}
                     className={`single-submit-button ${submitBlocked ? 'is-blocked' : ''} ${!hasEnoughCredits && !isSubmitting && !submitBlocked ? 'is-warning' : ''} ${submitAccepted ? 'is-submitted' : ''}`}
-                    disabled={runLocked}
+                    disabled={runLocked || submitAccepted}
                     onClick={handlePrimaryAction}
-                    title={submitBlocker || `提交${taskOption.label}任务`}
+                    title={submitAccepted ? '任务已提交，请勿重复点击' : submitBlocker || `提交${taskOption.label}任务`}
                     type="button"
                   >
                     <span className="single-submit-cost" title={perVideoPriceLabel || undefined}>

@@ -2453,6 +2453,69 @@ test('a director folder deletes a shot card with its retries and keeps other sho
   expect(errors).toEqual([]);
 });
 
+test('an accepted submission ignores a second tap and keyboard shortcut until the button returns to generate', async ({ page }) => {
+  await app(page);
+  const keys: string[] = [];
+  await page.route('**/api/agent/runs', route => {
+    const request = route.request();
+    if (request.method() === 'POST') keys.push(request.headers()['idempotency-key']);
+    return route.fallback();
+  });
+  await page.goto('/?desktop=1#/create');
+  const prompt = page.locator('.single-composer textarea').first();
+  await prompt.fill('水乡晨雾');
+  const button = page.locator('.single-submit-button');
+  await button.click();
+  await expect(button).toHaveAccessibleName('已提交');
+  await expect(button).toBeDisabled();
+  await expect(prompt).toBeEditable();
+  const position = (await button.boundingBox())!;
+  await page.mouse.click(position.x + position.width / 2, position.y + position.height / 2);
+  await prompt.press('Control+Enter');
+  await expect(button).toHaveAccessibleName('生成');
+  expect(keys).toHaveLength(1);
+  await button.click();
+  await expect.poll(() => keys.length).toBe(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).not.toEqual(keys[0]);
+});
+
+test('a slow balance read cannot overwrite a newer grant or block generation', async ({ page }) => {
+  await app(page);
+  const overview = (balance: number) => ({ balance, pricing: testPricing, transactions: [], packages: [] });
+  await page.route('**/api/billing/me', route => route.fulfill({ json: overview(2) }));
+  await page.goto('/#/create');
+  const submit = page.locator('.single-submit-button');
+  const balance = page.locator('.credit-header-button strong');
+  await expect(balance).toHaveText('2');
+  await page.locator('.single-composer textarea').first().fill('一叶小舟');
+  await expect(submit).toHaveAccessibleName('积分不足');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let held = false;
+  await page.route('**/api/billing/me', async route => {
+    if (!held) {
+      held = true;
+      await gate;
+      return route.fulfill({ json: overview(2) });
+    }
+    return route.fulfill({ json: overview(102) });
+  });
+  const focus = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await focus();
+  await expect.poll(() => held).toBe(true);
+  const abandoned = page.waitForEvent('requestfailed', request => request.url().endsWith('/billing/me'));
+  await focus();
+  try {
+    await expect(balance).toHaveText('102');
+  } finally {
+    release();
+  }
+  await abandoned;
+  await expect(submit).toHaveAccessibleName('生成');
+  await expect(balance).toHaveText('102');
+});
+
 test('a changed quote keeps the draft, asks before charging and retains the retry key', async ({ page }) => {
   const { errors } = await app(page);
   const attempts: { key: string, cost: number }[] = [];
@@ -3295,6 +3358,7 @@ test('credits keep the real balance during a partial outage and load older trans
   await expect(page.getByRole('link', { name: '去购买' })).toHaveCount(0);
   await page.reload();
   await expect(balance).toHaveText('—');
+  await expect(page.locator('.credit-header-button strong')).toHaveText('—');
   await expect(page.getByText('暂无积分流水。')).toHaveCount(0);
 });
 

@@ -2194,7 +2194,7 @@ body.is-resizing-prompt * {
   background: var(--studio-ink-hover);
 }
 
-.workspace-shell .single-submit-button:disabled,
+.workspace-shell .single-submit-button:disabled:not(.is-submitted),
 .workspace-shell .single-submit-button.is-blocked {
   background: var(--studio-n150);
   box-shadow: none;
@@ -2205,12 +2205,12 @@ body.is-resizing-prompt * {
   cursor: not-allowed;
 }
 
-.workspace-shell .single-submit-button:disabled .single-submit-cost,
+.workspace-shell .single-submit-button:disabled:not(.is-submitted) .single-submit-cost,
 .workspace-shell .single-submit-button.is-blocked .single-submit-cost {
   color: var(--studio-n500);
 }
 
-.workspace-shell .single-submit-button:disabled .single-submit-icon,
+.workspace-shell .single-submit-button:disabled:not(.is-submitted) .single-submit-icon,
 .workspace-shell .single-submit-button.is-blocked .single-submit-icon {
   background: var(--studio-n300);
   color: var(--studio-n100);
