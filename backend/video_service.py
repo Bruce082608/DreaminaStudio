@@ -391,6 +391,17 @@ async def charge_and_enqueue_run(
     return agent_run_with_queue_info(run)
 
 
+def assert_credit_limit(credits: int, maximum: Optional[int]) -> None:
+    """Check the confirmed quote after resolving replays, before charging."""
+    if maximum is not None and credits > maximum:
+        reason = "生成所需积分已上涨" if maximum else "已获取最新报价"
+        raise HTTPException(
+            status_code=409,
+            detail=f"{reason}，本次需要 {credits} 积分。尚未扣分，请确认后重新提交。",
+            headers={"X-Required-Credits": str(credits)},
+        )
+
+
 async def create_run(
     payload: AgentCreatePayload,
     user: UserRecord,
@@ -457,8 +468,7 @@ async def create_run(
                 existing_run = await run_blocking('generation_restore', _restore_run_from_store, store, persisted_run, scoped_idempotency_key)
                 return agent_run_with_queue_info(existing_run)
 
-        if max_credit_cost is not None and estimated_credit_cost > max_credit_cost:
-            raise HTTPException(status_code=409, detail="生成所需积分已上涨，请重新确认费用")
+        assert_credit_limit(estimated_credit_cost, max_credit_cost)
         await run_blocking('generation_submission_gate', assert_task_submission_allowed, user)
         await run_blocking('generation_availability', assert_model_available, task_type, validated_request.model, user)
         await run_blocking('generation_provider_ready', assert_provider_ready, validated_request.model, user)

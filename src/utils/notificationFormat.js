@@ -7,6 +7,13 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
 export const BANNER_CHANGED_EVENT = 'dreamina:notification-banner-changed';
+export const ACCOUNT_CHANGED_EVENT = 'dreamina:account-changed';
+export const SITE_CONTROL_EVENT = 'dreamina:site-control';
+
+export function currentSiteControl(previous, next) {
+  const version = value => Math.max(value?.updatedAt || 0, value?.registrationUpdatedAt || 0, value?.rechargeUpdatedAt || 0);
+  return version(previous) > version(next) ? previous : next;
+}
 export const BANNER_MESSAGE_LIMIT = 160;
 
 export function bannerActionHref(path) {

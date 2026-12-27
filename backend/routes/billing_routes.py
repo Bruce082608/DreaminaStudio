@@ -22,6 +22,7 @@ try:
         user_transaction_page,
     )
     from ..deps import get_current_user, require_super_admin
+    from ..notification_service import publish_account_change
     from ..roles import is_admin_role
     from ..schemas import UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -37,6 +38,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         user_transaction_page,
     )
     from deps import get_current_user, require_super_admin
+    from notification_service import publish_account_change
     from roles import is_admin_role
     from schemas import UserRecord
 
@@ -143,7 +145,10 @@ def redeem_credits(
 ):
     assert_redeem_allowed(request, current_user.id)
     try:
-        return recharge_codes.redeem_recharge_code(payload, current_user)
+        result = recharge_codes.redeem_recharge_code(payload, current_user)
+        if not result.alreadyRedeemed:
+            publish_account_change(current_user.id)
+        return result
     except HTTPException as exc:
         if exc.status_code in {400, 404, 409}:
             record_redeem_failure(request, current_user.id)

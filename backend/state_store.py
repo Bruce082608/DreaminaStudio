@@ -226,6 +226,8 @@ class StateStore:
                     ON agent_runs(user_id, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS ix_agent_runs_user_created
                     ON agent_runs(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS ix_agent_runs_created_id
+                    ON agent_runs(created_at DESC, id DESC);
 
                 CREATE TABLE IF NOT EXISTS agent_run_auto_retries (
                     root_run_id TEXT PRIMARY KEY,
@@ -1423,6 +1425,7 @@ class StateStore:
         transaction_type: Optional[str] = None,
         limit: Optional[int] = None,
         before_id: Optional[str] = None,
+        funding_only: bool = False,
         connection: Optional[sqlite3.Connection] = None,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
@@ -1435,16 +1438,22 @@ class StateStore:
             if value is not None:
                 clauses.append(f"{column} = ?")
                 parameters.append(value)
+        if funding_only:
+            clauses.append("type IN ('admin_grant', 'recharge')")
         if before_id is not None:
-            if not user_id:
-                raise ValueError("A ledger cursor requires a user")
             # Resolve the marker inside the same account. Identical timestamps
             # are common on refunds, so use insertion order as the tie breaker.
-            clauses.append(
-                "(created_at, rowid) < (SELECT created_at, rowid FROM credit_transactions "
-                "WHERE user_id = ? AND id = ?)"
-            )
-            parameters.extend((user_id, before_id))
+            if user_id:
+                clauses.append(
+                    "(created_at, rowid) < (SELECT created_at, rowid FROM credit_transactions "
+                    "WHERE user_id = ? AND id = ?)"
+                )
+                parameters.extend((user_id, before_id))
+            elif funding_only:
+                clauses.append("(created_at, rowid) < (SELECT created_at, rowid FROM credit_transactions WHERE id = ?)")
+                parameters.append(before_id)
+            else:
+                raise ValueError("A ledger cursor requires a user or the admin funding view")
         sql = "SELECT * FROM credit_transactions"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
@@ -1681,6 +1690,8 @@ class StateStore:
         statuses: Optional[Sequence[str]] = None,
         limit: Optional[int] = None,
         order_by_created: bool = False,
+        before_id: Optional[str] = None,
+        search: str = "",
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         parameters: List[Any] = []
@@ -1691,10 +1702,28 @@ class StateStore:
             placeholders = ",".join("?" for _ in statuses)
             clauses.append(f"status IN ({placeholders})")
             parameters.extend(statuses)
+        if before_id:
+            if not order_by_created:
+                raise ValueError("A task cursor requires submission order")
+            clauses.append("(created_at, id) < (SELECT created_at, id FROM agent_runs WHERE id = ?)")
+            parameters.append(before_id)
+        if search.strip():
+            # Treat %, _ and backslashes in filenames and prompts literally.
+            # Only hydrate the matching page, including when the match is old.
+            clauses.append("""(
+                instr(lower(id), ?) > 0 OR instr(lower(user_email), ?) > 0
+                OR user_id IN (SELECT id FROM users WHERE instr(lower(json_extract(payload, '$.name')), ?) > 0)
+                OR instr(lower(json_extract(payload, '$.idea')), ?) > 0
+                OR instr(lower(json_extract(payload, '$.jimengModel')), ?) > 0
+                OR instr(lower(json_extract(payload, '$.taskType')), ?) > 0
+                OR instr(lower(json_extract(payload, '$.imageNames', '$.imageRoles', '$.videoNames',
+                                           '$.audioNames', '$.transitionPrompts')), ?) > 0
+            )""")
+            parameters.extend([search.strip().lower()] * 7)
         sql = "SELECT * FROM agent_runs"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC" if order_by_created else " ORDER BY updated_at DESC"
+        sql += " ORDER BY created_at DESC, id DESC" if order_by_created else " ORDER BY updated_at DESC"
         if limit is not None:
             sql += " LIMIT ?"
             parameters.append(max(0, int(limit)))
@@ -1747,6 +1776,11 @@ class StateStore:
                 """
             ).fetchone()
             shot_row = connection.execute("SELECT COUNT(*) AS generated_shots FROM shots").fetchone()
+            # This compact history index includes one entry per run, regardless
+            # of how many pictures or shots a task produced.
+            image_runs = connection.execute(
+                "SELECT COUNT(*) FROM agent_run_history WHERE media_type = 'image'"
+            ).fetchone()[0]
         return {
             "totalUsers": int(user_row["total_users"]),
             "activeUsers": int(user_row["active_users"]),
@@ -1756,6 +1790,8 @@ class StateStore:
             "userCreditBalance": int(user_row["user_credit_balance"]),
             "rechargeRevenueCny": round(float(tx_row["recharge_revenue_cny"] or 0), 2),
             "agentRuns": int(run_row["agent_runs"]),
+            "imageAgentRuns": int(image_runs),
+            "videoAgentRuns": int(run_row["agent_runs"]) - int(image_runs),
             "activeAgentRuns": int(run_row["active_agent_runs"]),
             "failedAgentRuns": int(run_row["failed_agent_runs"]),
             "generatedShots": int(shot_row["generated_shots"]),

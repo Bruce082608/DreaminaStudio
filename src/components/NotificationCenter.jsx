@@ -19,7 +19,9 @@ import { PHONE_QUERY } from '../utils/mobileNav';
 import { registerNativeBackHandler } from '../utils/nativeBridge';
 import { formatUserError } from '../utils/userErrors';
 import {
+  ACCOUNT_CHANGED_EVENT,
   BANNER_CHANGED_EVENT,
+  SITE_CONTROL_EVENT,
   formatNotificationTime,
   formatNotificationTimestamp,
   groupNotifications,
@@ -118,7 +120,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
     () => (streamReadyToken === auth?.token ? notifications : []),
     [auth?.token, notifications, streamReadyToken],
   );
-  const visibleToast = streamReadyToken === auth?.token ? toast : null;
+  const visibleToast = !isOpen && streamReadyToken === auth?.token ? toast : null;
   // The panel and the toast animate out before unmounting; the toast keeps
   // showing the last notification while it leaves.
   const panelRef = useRef(null);
@@ -212,7 +214,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
       if (!notification?.id) return;
       cursorRef.current = Math.max(cursorRef.current, Number(notification.createdAt || 0));
       setNotifications((current) => mergeNotifications(current, [notification]));
-      setToast(notification);
+      if (!panelRef.current) setToast(notification);
       setError('');
       onNotificationRef.current?.(notification);
     }
@@ -246,6 +248,11 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
               const block = buffer.slice(0, boundary);
               buffer = buffer.slice(boundary + 2);
               const lines = block.split('\n');
+              if (lines.includes('event: account')) {
+                window.dispatchEvent(new Event(ACCOUNT_CHANGED_EVENT));
+                boundary = buffer.indexOf('\n\n');
+                continue;
+              }
               if (lines.includes('event: banner')) {
                 window.dispatchEvent(new Event(BANNER_CHANGED_EVENT));
                 boundary = buffer.indexOf('\n\n');
@@ -257,7 +264,13 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
                 .join('\n');
               if (data) {
                 try {
-                  acceptNotification(JSON.parse(data));
+                  const value = JSON.parse(data);
+                  if (lines.includes('event: control')) {
+                    if (!value.paused) setToast(current => current?.type === 'submission_paused' ? null : current);
+                    window.dispatchEvent(new CustomEvent(SITE_CONTROL_EVENT, { detail: value }));
+                  } else {
+                    acceptNotification(value);
+                  }
                 } catch {
                   // Ignore malformed events and keep the stream alive.
                 }
@@ -345,6 +358,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
   }
 
   function togglePanel() {
+    setToast(null);
     setOpenedAt(Date.now());
     setIsOpen((current) => !current);
   }
@@ -380,7 +394,10 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
                     <CheckCheck size={15} />全部已读
                   </button>
                 ) : null}
-                <button className="notification-close" aria-label="关闭通知" onClick={() => setIsOpen(false)} title="关闭" type="button">
+                <button className="notification-close" aria-label="关闭通知" onClick={() => {
+                  setIsOpen(false);
+                  bellRef.current?.focus();
+                }} title="关闭" type="button">
                   <X size={16} />
                 </button>
               </div>
@@ -428,7 +445,7 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
         return panelNode && isPhone ? createPortal(panelNode, document.body) : panelNode;
       })()}
 
-      {toastPresence.rendered && shownToast ? createPortal(
+      {!isOpen && toastPresence.rendered && shownToast ? createPortal(
         <div className={`notification-toast tone-${toastKind.tone}`} data-state={toastPresence.state} inert={toastPresence.closing}
           ref={toastRef} role="alert" aria-live="assertive">
           <NotificationIcon type={shownToast.type} size={18} />

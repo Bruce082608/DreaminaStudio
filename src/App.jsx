@@ -175,6 +175,7 @@ export default function App() {
   const handleSessionRefresh = useCallback((nextAuth) => {
     setAuth(nextAuth);
     if (!nextAuth) { selectNotificationTask(null); clearMediaCache(); goTo(LOGIN_ROUTE); }
+    else if (getPageFromHash() === 'admin' && !isAdminRole(nextAuth.user.role)) goTo(CREATE_ROUTE);
   }, [selectNotificationTask]);
   const sessionRefresh = useSessionRefresh(auth?.token, auth?.user?.id, handleSessionRefresh);
   useEffect(() => { clearMediaCache(); }, [auth?.user?.id]);

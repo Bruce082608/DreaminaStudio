@@ -36,6 +36,24 @@ except ImportError:  # pragma: no cover - flat layout fallback
 logger = logging.getLogger("dreamina_backend")
 
 
+def publish_account_change(user_id: str) -> None:
+    """Ask only the affected account to refresh. Never include private details."""
+    try:
+        event_bus.publish(user_topic(user_id), {"type": "account_changed"})
+    except Exception:
+        logger.warning("Could not signal an account refresh", exc_info=True)
+
+
+def publish_site_control(control: Dict[str, Any]) -> None:
+    """Update already open pages without sending another inbox message."""
+    try:
+        for topic in event_bus.topics():
+            if topic.startswith("user:"):
+                event_bus.publish(topic, {"type": "site_control", "control": control})
+    except Exception:
+        logger.warning("Could not signal the site controls update", exc_info=True)
+
+
 def publish_notification_event(notification: Dict[str, Any]) -> None:
     """Fan a freshly persisted notification out to the recipient's streams."""
     try:

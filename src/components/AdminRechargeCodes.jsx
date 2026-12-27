@@ -15,12 +15,12 @@ function downloadCodesFile(codes, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function AdminRechargeCodes({ packages = [], token }) {
+export default function AdminRechargeCodes({ packages = [], token, exports: codeExports = [], setExports }) {
   const eligiblePackages = packages.filter((item) => !item.firstPurchaseOnly);
   const [packageId, setPackageId] = useState('');
   const [quantity, setQuantity] = useState('10');
   const [batches, setBatches] = useState([]);
-  const [issued, setIssued] = useState(null);
+  const [batchError, setBatchError] = useState('');
   const [code, setCode] = useState('');
   const [codeInfo, setCodeInfo] = useState(null);
   const [action, setAction] = useState('');
@@ -30,14 +30,19 @@ export default function AdminRechargeCodes({ packages = [], token }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    apiRequest(`${codesPath}/batches`, { authToken: token, signal: controller.signal })
-      .then(setBatches)
-      .catch((cause) => { if (!controller.signal.aborted) setError(cause.message); });
+    apiRequest(`${codesPath}/batches`, { authToken: token, signal: controller.signal, requestPolicy: { timeoutMs: 12000 } })
+      .then(data => { if (!controller.signal.aborted) { setBatches(data); setBatchError(''); } })
+      .catch((cause) => { if (!controller.signal.aborted) setBatchError(cause.message); });
     return () => controller.abort();
   }, [token]);
 
   async function refreshBatches() {
-    setBatches(await apiRequest(`${codesPath}/batches`, { authToken: token, cache: 'no-store' }));
+    try {
+      setBatches(await apiRequest(`${codesPath}/batches`, { authToken: token, cache: 'no-store', requestPolicy: { timeoutMs: 12000 } }));
+      setBatchError('');
+    } catch {
+      setBatchError('批次列表暂未更新，请刷新列表，无需重复操作。');
+    }
   }
 
   async function issue(event) {
@@ -56,7 +61,7 @@ export default function AdminRechargeCodes({ packages = [], token }) {
           priceCny: selectedPackage.priceCny,
         }),
       });
-      setIssued({ ...batch, packageId: selectedId });
+      setExports((current) => [{ ...batch, packageId: selectedId, label: selectedPackage.label, downloaded: false }, ...current]);
       await refreshBatches();
     } catch (cause) {
       setError(cause.message);
@@ -65,8 +70,14 @@ export default function AdminRechargeCodes({ packages = [], token }) {
     }
   }
 
-  function downloadCodes() {
+  function downloadCodes(issued) {
     downloadCodesFile(issued.codes, `recharge-${issued.packageId}-${issued.id}.txt`);
+    setExports(current => current.map(item => item.id === issued.id ? { ...item, downloaded: true } : item));
+  }
+
+  function forgetCodes(issued) {
+    if (!window.confirm('清除此批次的下载内容？已生成的兑换码仍有效，清除后无法重新下载。')) return;
+    setExports(current => current.filter(item => item.id !== issued.id));
   }
 
   async function checkCode(operation) {
@@ -114,12 +125,14 @@ export default function AdminRechargeCodes({ packages = [], token }) {
           {action === 'issue' ? <Loader2 className="spin" size={15} /> : null} 生成兑换码
         </button>
       </form>
-      {issued ? (
-        <div className="admin-billing-message" role="status">
-          <span>已生成 {issued.codes.length} 枚。请在离开本页前下载 TXT，后台仅保留校验摘要。</span>
-          <button className="ghost-button" type="button" onClick={downloadCodes}><Download size={15} /> 下载 TXT</button>
+      {codeExports.map(issued => (
+        <div key={issued.id} className="admin-billing-message admin-code-export" role="status">
+          <span>{issued.label} · 已生成 {issued.codes.length} 枚 · 批次 {issued.id.slice(0, 8)}。
+            {issued.downloaded ? '已发起下载，请检查 TXT 文件。' : '请在刷新或离开后台前下载 TXT，后台仅保留校验摘要。'}</span>
+          <button className="ghost-button" type="button" onClick={() => downloadCodes(issued)}><Download size={15} /> 下载 TXT</button>
+          <button className="ghost-button" type="button" onClick={() => forgetCodes(issued)}>清除此批下载</button>
         </div>
-      ) : null}
+      ))}
       <form className="admin-pricing-group admin-code-form" onSubmit={(event) => { event.preventDefault(); checkCode('lookup'); }}>
         <label>
           <span>售后查询</span>
@@ -140,10 +153,11 @@ export default function AdminRechargeCodes({ packages = [], token }) {
       {error ? <div className="admin-billing-message error" role="alert">{error}</div> : null}
       <div className="admin-billing-subhead">
         <div><strong>最近生成批次</strong><small>未核销包含链动小铺未售和售出后尚未兑换的卡密。</small></div>
-        <button className="ghost-button" type="button" disabled={Boolean(action)} onClick={() => refreshBatches().catch((cause) => setError(cause.message))}>刷新</button>
+        <button className="ghost-button" type="button" disabled={Boolean(action)} onClick={refreshBatches}>刷新</button>
       </div>
+      {batchError ? <p className="admin-billing-message error" role="alert">{batchError}</p> : null}
       <div className="admin-recharge-list">
-        {batches.length === 0 ? <p>暂无批次</p> : batches.map((batch) => (
+        {batches.length === 0 ? (batchError ? null : <p>暂无批次</p>) : batches.map((batch) => (
           <article className="admin-code-batch" key={batch.id}>
             <div>
               <strong>{batch.packageLabel} · {formatNumber(batch.credits)} 积分 · {formatCny(batch.priceFen / 100)}</strong>

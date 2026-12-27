@@ -1,4 +1,5 @@
 """User persistence, credit ledger and recharge workflows."""
+import hashlib
 import json
 import logging
 import re
@@ -265,6 +266,9 @@ def save_recharge_package_pricing(package_id: str, pricing: RechargePackagePrici
         if not isinstance(prices, dict):
             prices = {}
         existing = prices.get(package_id) if isinstance(prices.get(package_id), dict) else None
+        if existing is None:
+            external = _extract_packages_map(_read_external_pricing_file().get("packages"), invalid_status=503)
+            existing = external.get(package_id)
         values = _validate_package_pricing_values(
             package_id,
             pricing,
@@ -531,8 +535,10 @@ def save_generation_pricing(pricing: GenerationPricing) -> GenerationPricing:
 def export_pricing_snapshot(*, connection: Optional[sqlite3.Connection] = None) -> PricingSnapshot:
     pricing, pricing_source = load_generation_pricing_with_source(connection=connection)
     packages, packages_source, unconfigured = load_recharge_packages_with_source(connection=connection)
+    contents = json.dumps(jsonable_encoder([pricing, packages]), sort_keys=True, separators=(",", ":"))
     return PricingSnapshot(
         version=1,
+        revision=hashlib.sha256(contents.encode()).hexdigest(),
         exportedAt=time.time(),
         pricingSource=pricing_source,
         packagesSource=packages_source,
@@ -546,12 +552,15 @@ def export_pricing_snapshot(*, connection: Optional[sqlite3.Connection] = None) 
 
 
 def import_pricing_snapshot(payload: PricingSnapshotImport) -> PricingSnapshot:
+    if payload.version != 1:
+        raise HTTPException(status_code=400, detail="不支持的定价配置版本，请使用版本 1 的文件")
     if payload.pricing is None and payload.packages is None:
         raise HTTPException(status_code=400, detail="请至少提供模型定价或充值套餐配置")
-    validated_pricing: Optional[GenerationPricing] = None
+    pricing_changes = {}
     if payload.pricing is not None:
-        validated_pricing = validate_generation_pricing(payload.pricing.model_copy(deep=True))
-        validated_pricing.updatedAt = time.time()
+        pricing_changes = payload.pricing.model_dump(exclude_unset=True, exclude={"updatedAt"})
+        if not pricing_changes:
+            raise HTTPException(status_code=400, detail="模型定价配置不能为空")
     validated_packages: Dict[str, Dict[str, Any]] = {}
     if payload.packages is not None:
         validated_packages = _extract_packages_map(payload.packages, invalid_status=400)
@@ -560,7 +569,18 @@ def import_pricing_snapshot(payload: PricingSnapshotImport) -> PricingSnapshot:
 
     store = get_state_store()
     with store.transaction() as connection:
-        if validated_pricing is not None:
+        if payload.expectedRevision:
+            current = export_pricing_snapshot(connection=connection)
+            if current.revision != payload.expectedRevision:
+                raise HTTPException(status_code=409, detail="预览后定价已改变，未导入。请重新选择文件核对最新差异。")
+        if pricing_changes:
+            # Full exports can bootstrap strict mode. Older or partial files
+            # must preserve every omitted category from the current database.
+            if set(pricing_changes) != set(GenerationPricing.model_fields) - {"updatedAt"}:
+                active, _ = load_generation_pricing_with_source(connection=connection)
+                pricing_changes = {**active.model_dump(), **pricing_changes}
+            validated_pricing = validate_generation_pricing(GenerationPricing(**pricing_changes))
+            validated_pricing.updatedAt = time.time()
             store.set_metadata(
                 GENERATION_PRICING_METADATA_KEY,
                 jsonable_encoder(validated_pricing),
@@ -570,14 +590,30 @@ def import_pricing_snapshot(payload: PricingSnapshotImport) -> PricingSnapshot:
             existing = store.get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection) or {}
             if not isinstance(existing, dict):
                 existing = {}
-            existing.update(validated_packages)
+            # Compact maps often contain just credits and the sale price.
+            # Keep omitted listing flags, labels, links and original prices.
+            entries = payload.packages if isinstance(payload.packages, dict) else {
+                item.id: item for item in payload.packages
+            }
+            external = _extract_packages_map(_read_external_pricing_file().get("packages"), invalid_status=503)
+            for key, values in validated_packages.items():
+                stored = existing.get(key) or external.get(key)
+                original = billing.get_recharge_package(key).model_dump()
+                if isinstance(stored, dict):
+                    original.update(stored)
+                if "originalPriceCny" not in entries[key].model_fields_set:
+                    values.pop("originalPriceCny", None)
+                existing[key] = _validate_package_pricing_values(key, {**original, **values})
             store.set_metadata(
                 RECHARGE_PRICING_METADATA_KEY,
                 existing,
                 connection=connection,
             )
+        # A failure to read back the combined configuration (e.g. incomplete
+        # strict-mode bootstrap) must roll back the entire import.
+        saved = export_pricing_snapshot(connection=connection)
     _sync_pricing_file_mirror()
-    return export_pricing_snapshot()
+    return saved
 
 
 def pricing_readiness_status() -> Dict[str, Any]:
@@ -685,7 +721,7 @@ def create_credit_transaction(
     )
 
 def get_user_transactions(user: UserRecord, limit: int = 20, *, before_id: Optional[str] = None) -> List[CreditTransaction]:
-    return [
+    transactions = [
         CreditTransaction(**transaction)
         for transaction in get_state_store().list_credit_transactions(
             user_id=user.id,
@@ -693,6 +729,11 @@ def get_user_transactions(user: UserRecord, limit: int = 20, *, before_id: Optio
             before_id=before_id,
         )
     ]
+    # Keep the operator address in the admin audit ledger only.
+    for transaction in transactions:
+        if transaction.type == "admin_grant" and transaction.runId and transaction.runId.startswith("admin-user-grant:"):
+            transaction.description = re.sub(r"（操作人：[^（）]*）$", "", transaction.description)
+    return transactions
 
 
 def user_transaction_page(user: UserRecord, before_id: Optional[str] = None) -> billing.CreditTransactionPage:
@@ -944,11 +985,14 @@ def grant_admin_self_credits(
             f"管理员自助加分：{payload.reason}",
             run_id=run_id,
         )
-        result = store.apply_credit_change(
-            user_id=current_admin.id,
-            amount=payload.amount,
-            transaction=jsonable_encoder(transaction),
-        )
+        try:
+            result = store.apply_credit_change(
+                user_id=current_admin.id,
+                amount=payload.amount,
+                transaction=jsonable_encoder(transaction),
+            )
+        except IdempotencyConflictError as exc:
+            raise HTTPException(status_code=409, detail="该加分请求与已完成操作冲突") from exc
         refreshed_admin = UserRecord(**store.get_user(user_id=current_admin.id))
         return AdminSelfGrantResult(
             billing=build_billing_overview(refreshed_admin),

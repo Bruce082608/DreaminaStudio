@@ -29,7 +29,8 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
-import { jimengCliDocs, jimengModelOptions, modelDisplayName } from '../config/creation';
+import { getTaskTypeOption, jimengCliDocs, jimengModelOptions, modelDisplayName, taskMediaKind } from '../config/creation';
+import useAdminTasks from '../hooks/useAdminTasks';
 import { formatNumber } from '../utils/formatters';
 import { LOGIN_ROUTE, goTo } from '../config/routes';
 import { API_BASE_URL, apiRequest } from '../utils/api';
@@ -49,6 +50,7 @@ import AdminSubTabs, { AdminTabPanel } from '../components/AdminSubTabs';
 import AdminUsersPanel from '../components/AdminUsersPanel';
 import JimengAccountsPanel from '../components/JimengAccountsPanel';
 import NotificationCenter from '../components/NotificationCenter';
+import { currentSiteControl, SITE_CONTROL_EVENT } from '../utils/notificationFormat';
 import ThemeToggle from '../components/ThemeToggle';
 import BrandLogo from '../components/BrandLogo';
 import useModelAvailability from '../hooks/useModelAvailability';
@@ -56,6 +58,21 @@ import '../styles/studio-surfaces.css';
 import '../styles/admin.css';
 
 const TASK_GROUP_MIN_SIZE = 3;
+
+function taskSummary(run) {
+  if (run.taskType === 'image_upscale') return run.imageNames?.[0] || '图片放大';
+  return run.idea || run.transitionPrompts?.find(Boolean) || run.imageNames?.[0] || '（无提交内容）';
+}
+
+function taskLabel(run) {
+  return getTaskTypeOption(run.taskType || 'text2video')?.label || run.taskType;
+}
+
+async function fetchAdminUsers(token, signal) {
+  const list = await apiRequest('/admin/users', { authToken: token, signal, requestPolicy: { timeoutMs: 12000 } });
+  if (!Array.isArray(list)) throw new Error('用户列表暂时不可用，请稍后同步数据。');
+  return list;
+}
 
 function runStatusTone(status) {
   if (status === 'failed') return 'failed';
@@ -65,6 +82,7 @@ function runStatusTone(status) {
 }
 
 function AdminPage({ auth, onShowCreate, onLogout }) {
+  const token = auth?.token;
   const isAdmin = isAdminRole(auth?.user?.role);
   const isSuperAdmin = isSuperAdminRole(auth?.user?.role);
   const [activeAdminView, setActiveAdminView] = useState('overview');
@@ -83,6 +101,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const [jimengPoolAction, setJimengPoolAction] = useState('');
   const [jimengPoolMessage, setJimengPoolMessage] = useState('');
   const [jimengPoolError, setJimengPoolError] = useState('');
+  const [poolRefreshError, setPoolRefreshError] = useState('');
   const [agentForm, setAgentForm] = useState({
     jimengMode: 'cli',
     jimengApiUrl: '',
@@ -94,6 +113,20 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const [isSavingAgentConfig, setIsSavingAgentConfig] = useState(false);
   const [adminBilling, setAdminBilling] = useState(null);
   const [creditTransactions, setCreditTransactions] = useState([]);
+  const [codeExports, setCodeExports] = useState([]);
+  const pendingExports = codeExports.filter(batch => !batch.downloaded).length;
+  useEffect(() => {
+    if (!pendingExports) return undefined;
+    function warnBeforeLeaving(event) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warnBeforeLeaving);
+    return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
+  }, [pendingExports]);
+  const [loadingLedger, setLoadingLedger] = useState(false);
+  const [moreFunding, setMoreFunding] = useState(false);
+  const [ledgerError, setLedgerError] = useState('');
   const [billingActionKey, setBillingActionKey] = useState('');
   const [billingMessage, setBillingMessage] = useState('');
   const [billingError, setBillingError] = useState('');
@@ -120,12 +153,21 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const [notificationSendError, setNotificationSendError] = useState('');
   const [bannerListRevision, setBannerListRevision] = useState(0);
   const [operatingRevision, setOperatingRevision] = useState(0);
-  const [agentRuns, setAgentRuns] = useState([]);
   const [stoppingRunId, setStoppingRunId] = useState('');
   const [submissionControl, setSubmissionControl] = useState(null);
+  useEffect(() => {
+    const sync = ({ detail }) => setSubmissionControl(current => currentSiteControl(current, detail));
+    window.addEventListener(SITE_CONTROL_EVENT, sync);
+    return () => window.removeEventListener(SITE_CONTROL_EVENT, sync);
+  }, []);
   const [taskUserFilter, setTaskUserFilter] = useState('all');
   const [taskStatusFilter, setTaskStatusFilter] = useState('all');
   const [taskSearch, setTaskSearch] = useState('');
+  const tasks = useAdminTasks({
+    active: isSuperAdmin && currentAdminView === 'tasks', token: auth?.token,
+    status: taskStatusFilter, user: taskUserFilter, search: taskSearch,
+  });
+  const agentRuns = tasks.runs;
   const [submissionControlAction, setSubmissionControlAction] = useState('');
   const [submissionControlMessage, setSubmissionControlMessage] = useState('');
   const [submissionControlError, setSubmissionControlError] = useState('');
@@ -180,87 +222,94 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   }, [mobileMenuOpen]);
 
   const loadUsersSection = useCallback(async (force = false) => {
-    if (!auth?.token || !isAdmin) return null;
+    if (!token || !isAdmin) return null;
     if (!force && loadedSectionsRef.current.users) return null;
-    const nextUsers = await apiRequest('/admin/users', { authToken: auth.token });
+    const nextUsers = await fetchAdminUsers(token);
     loadedSectionsRef.current.users = true;
     setUsers(nextUsers);
     setUserListError('');
     return nextUsers;
-  }, [auth?.token, isAdmin]);
+  }, [token, isAdmin]);
+
+  const overviewVersion = useRef(0);
+  const agentFormDirty = useRef(false);
+  const [overviewWarning, setOverviewWarning] = useState('');
+  const [statsWarning, setStatsWarning] = useState('');
+  const [billingWarning, setBillingWarning] = useState('');
+  const billingVersion = useRef(0);
+
+  // A failure in one provider must not hide the rest of the dashboard.
+  const readSections = useCallback(async (entries, current, signal) => {
+    const failures = await Promise.all(entries.map(async ([label, path, accept]) => {
+      try {
+        const value = await apiRequest(path, { authToken: token, signal,
+          requestPolicy: { requestLabel: label, timeoutMs: 12000 } });
+        if (current()) accept(value);
+        return '';
+      } catch {
+        return label;
+      }
+    }));
+    const missing = failures.filter(Boolean);
+    return missing.length ? `${missing.join('、')}未能更新，请点击「同步数据」重试。` : '';
+  }, [token]);
+
+  const loadOverview = useCallback(async (signal) => {
+    const version = ++overviewVersion.current;
+    const current = () => !signal?.aborted && version === overviewVersion.current;
+    const fields = [
+      ['统计数据', '/admin/stats', setStats],
+      ['服务配置', '/admin/agent/config', (value) => {
+        setAgentConfig(value);
+        if (!agentFormDirty.current) setAgentForm({
+          jimengMode: value.jimengMode, jimengApiUrl: value.jimengApiUrl || '',
+          jimengModel: value.jimengModel, jimengRegion: value.jimengRegion,
+        });
+      }],
+      ['任务状态', '/admin/agent/status', setAgentStatus],
+      ['站点开关', '/admin/submission-control', value => setSubmissionControl(current => currentSiteControl(current, value))],
+    ];
+    if (isSuperAdmin) fields.push(['即梦账号', '/admin/jimeng/accounts', setJimengPool]);
+    const warning = await readSections(fields, current, signal);
+    if (current()) {
+      setOverviewWarning(warning);
+      setStatsWarning('');
+    }
+  }, [isSuperAdmin, readSections]);
 
   const loadBillingSection = useCallback(async (force = false) => {
-    if (!auth?.token || !isAdmin) return null;
-    if (!force && loadedSectionsRef.current.billing) return null;
-    const [
-      nextNotificationConfig,
-      nextAdminBilling,
-      nextCreditTransactions,
-      nextGenerationPricing,
-    ] = await Promise.all([
-      apiRequest('/admin/notification-config', { authToken: auth.token }),
-      apiRequest('/billing/me', { authToken: auth.token }),
-      apiRequest('/admin/credit-transactions?limit=200', { authToken: auth.token }),
-      apiRequest('/admin/pricing', { authToken: auth.token }),
-    ]);
-    loadedSectionsRef.current.billing = true;
-    setNotificationConfig(nextNotificationConfig);
-    setAdminBilling(nextAdminBilling);
-    setCreditTransactions(nextCreditTransactions);
-    setGenerationPricing(nextGenerationPricing);
-    return nextAdminBilling;
-  }, [auth?.token, isAdmin]);
+    if (!auth?.token || !isAdmin || (!force && loadedSectionsRef.current.billing)) return;
+    const version = ++billingVersion.current;
+    const current = () => version === billingVersion.current;
+    const warning = await readSections([
+      ['通知配置', '/admin/notification-config', setNotificationConfig],
+      ['积分余额', '/billing/me', setAdminBilling],
+      ['积分流水', '/admin/credit-transactions?funding_only=true&limit=51', (items) => {
+        setCreditTransactions(Array.isArray(items) ? items.slice(0, 50) : []);
+        setMoreFunding(items?.length > 50);
+        setLedgerError('');
+      }],
+      ['模型定价', '/admin/pricing', setGenerationPricing],
+    ], current);
+    if (current()) {
+      loadedSectionsRef.current.billing = !warning;
+      setBillingWarning(warning);
+    }
+  }, [auth?.token, isAdmin, readSections]);
 
   useEffect(() => {
     loadedSectionsRef.current = { users: false, billing: false };
-    if (!isAdmin || !auth?.token) {
-      setIsLoading(false);
-      return undefined;
-    }
-    let isMounted = true;
-
-    async function loadAdminData() {
-      try {
-        const [
-          nextStats,
-          nextConfig,
-          nextAgentStatus,
-          nextJimengPool,
-          nextSubmissionControl,
-        ] = await Promise.all([
-          apiRequest('/admin/stats', { authToken: auth?.token }),
-          apiRequest('/admin/agent/config', { authToken: auth?.token }),
-          apiRequest('/admin/agent/status', { authToken: auth?.token }),
-          isSuperAdmin ? apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }) : Promise.resolve(null),
-          apiRequest('/admin/submission-control', { authToken: auth?.token }),
-        ]);
-
-        if (isMounted) {
-          setStats(nextStats);
-          setAgentConfig(nextConfig);
-          setAgentStatus(nextAgentStatus);
-          setJimengPool(nextJimengPool);
-          setSubmissionControl(nextSubmissionControl);
-          setAgentForm({
-            jimengMode: nextConfig.jimengMode,
-            jimengApiUrl: nextConfig.jimengApiUrl || '',
-            jimengModel: nextConfig.jimengModel,
-            jimengRegion: nextConfig.jimengRegion,
-          });
-          setError('');
-        }
-      } catch (requestError) {
-        if (isMounted) setError(requestError.message);
-      } finally {
-        if (isMounted) setIsLoading(false);
-      }
-    }
-
-    loadAdminData();
+    if (!isAdmin || !auth?.token) return undefined;
+    const controller = new AbortController();
+    loadOverview(controller.signal).finally(() => {
+      if (!controller.signal.aborted) setIsLoading(false);
+    });
     return () => {
-      isMounted = false;
+      controller.abort();
+      overviewVersion.current += 1;
+      billingVersion.current += 1;
     };
-  }, [auth?.token, isAdmin, isSuperAdmin]);
+  }, [auth?.token, isAdmin, loadOverview]);
 
   useEffect(() => {
     if (!isAdmin || !auth?.token) return undefined;
@@ -270,8 +319,8 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     if (!needsUsers && !needsBilling) return undefined;
 
     Promise.all([
-      needsUsers ? loadUsersSection(false) : Promise.resolve(null),
-      needsBilling ? loadBillingSection(false) : Promise.resolve(null),
+      needsUsers ? loadUsersSection(currentAdminView === 'notifications') : Promise.resolve(null),
+      needsBilling ? loadBillingSection(true) : Promise.resolve(null),
     ]).catch((requestError) => {
       if (!cancelled) setError(requestError.message);
     });
@@ -282,7 +331,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   }, [auth?.token, currentAdminView, isAdmin, loadBillingSection, loadUsersSection]);
 
   useEffect(() => {
-    if (!isSuperAdmin || currentAdminView !== 'jimeng' || !auth?.token) return undefined;
+    if (!isSuperAdmin || currentAdminView !== 'jimeng' || !auth?.token || jimengPoolAction) return undefined;
     let cancelled = false;
     let loading = false;
 
@@ -290,10 +339,13 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       if (loading || document.visibilityState !== 'visible') return;
       loading = true;
       try {
-        const nextPool = await apiRequest('/admin/jimeng/accounts', { authToken: auth.token });
-        if (!cancelled) setJimengPool(nextPool);
+        const nextPool = await apiRequest('/admin/jimeng/accounts', { authToken: auth.token, requestPolicy: { timeoutMs: 12000 } });
+        if (!cancelled) {
+          setJimengPool(nextPool);
+          setPoolRefreshError('');
+        }
       } catch (requestError) {
-        if (!cancelled) setJimengPoolError((current) => current || requestError.message);
+        if (!cancelled) setPoolRefreshError(`账号池未能同步，${requestError.message}`);
       } finally {
         loading = false;
       }
@@ -307,37 +359,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refreshPoolSilently);
     };
-  }, [auth?.token, currentAdminView, isSuperAdmin]);
-
-  useEffect(() => {
-    if (!isSuperAdmin || currentAdminView !== 'tasks' || !auth?.token) return undefined;
-    let cancelled = false;
-    let loading = false;
-
-    async function refreshTaskQueueSilently() {
-      if (loading || document.visibilityState !== 'visible') return;
-      loading = true;
-      try {
-        const nextRuns = await apiRequest('/admin/agent/runs?limit=500', {
-          authToken: auth.token,
-        });
-        if (!cancelled) setAgentRuns(nextRuns);
-      } catch (requestError) {
-        if (!cancelled) setError((current) => current || requestError.message);
-      } finally {
-        loading = false;
-      }
-    }
-
-    refreshTaskQueueSilently();
-    const timer = window.setInterval(refreshTaskQueueSilently, 5000);
-    document.addEventListener('visibilitychange', refreshTaskQueueSilently);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refreshTaskQueueSilently);
-    };
-  }, [auth?.token, currentAdminView, isSuperAdmin]);
+  }, [auth?.token, currentAdminView, isSuperAdmin, jimengPoolAction]);
 
   useEffect(() => {
     if (!isAdmin || currentAdminView !== 'users' || !auth?.token || isLoading || billingActionKey) return undefined;
@@ -348,7 +370,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       if (refreshing || document.visibilityState !== 'visible') return;
       refreshing = true;
       try {
-        const nextUsers = await apiRequest('/admin/users', { authToken: auth.token, signal: controller.signal });
+        const nextUsers = await fetchAdminUsers(auth.token, controller.signal);
         if (!controller.signal.aborted) {
           loadedSectionsRef.current.users = true;
           setUsers(nextUsers);
@@ -405,7 +427,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         authToken: auth?.token,
         body: JSON.stringify(payload),
       }),
-      '账号栏位已创建，请点击登录并扫码。',
+      '账号栏位已创建，请按需要选择官方授权、短剧 CLI 授权或旧版登录。',
     );
   }
 
@@ -496,14 +518,10 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         authToken: auth?.token,
         body: JSON.stringify(agentForm),
       });
-      const [nextAgentStatus, nextJimengPool] = await Promise.all([
-        apiRequest('/admin/agent/status', { authToken: auth?.token }),
-        isSuperAdmin ? apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }) : Promise.resolve(null),
-      ]);
+      agentFormDirty.current = false;
       setAgentConfig(savedConfig);
-      setAgentStatus(nextAgentStatus);
-      setJimengPool(nextJimengPool);
       setAgentMessage('服务配置已保存');
+      void loadOverview();
     } catch (requestError) {
       setAgentMessage('');
       setAgentConfigError(requestError.message);
@@ -513,12 +531,35 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   }
 
   function updateAgentForm(field, value) {
+    agentFormDirty.current = true;
+    setAgentMessage('');
     setAgentForm((current) => ({ ...current, [field]: value }));
   }
 
   function switchAdminView(view) {
+    if (view === 'overview' && currentAdminView !== view) void loadOverview();
     setActiveAdminView(view);
     window.requestAnimationFrame(() => window.scrollTo({ top: 0, left: 0 }));
+  }
+
+  async function loadEarlierFunding() {
+    if (loadingLedger || !moreFunding || !creditTransactions.length) return;
+    const before = creditTransactions.at(-1).id;
+    const version = billingVersion.current;
+    setLoadingLedger(true);
+    setLedgerError('');
+    try {
+      const older = await apiRequest(`/admin/credit-transactions?funding_only=true&limit=51&before=${encodeURIComponent(before)}`, {
+        authToken: auth.token, requestPolicy: { timeoutMs: 12000, requestLabel: '读取流水' },
+      });
+      if (version !== billingVersion.current) return;
+      setMoreFunding(older.length > 50);
+      setCreditTransactions(current => current.at(-1)?.id !== before ? current : [...current, ...older.slice(0, 50)]);
+    } catch (cause) {
+      if (version === billingVersion.current) setLedgerError(cause.message);
+    } finally {
+      setLoadingLedger(false);
+    }
   }
 
   async function handleStopReconciliation(runId) {
@@ -530,7 +571,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         method: 'POST',
         authToken: auth.token,
       });
-      setAgentRuns((current) => current.map((item) => (item.id === runId ? updatedRun : item)));
+      tasks.replace(updatedRun);
       try {
         const nextStatus = await apiRequest('/admin/agent/status', { authToken: auth.token });
         setAgentStatus(nextStatus);
@@ -553,38 +594,13 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     try {
       const needsUsers = loadedSectionsRef.current.users || ['users', 'tasks', 'billing', 'notifications'].includes(currentAdminView);
       const needsBilling = loadedSectionsRef.current.billing || currentAdminView === 'billing';
-      const needsTasks = isSuperAdmin && currentAdminView === 'tasks';
-      const [
-        nextStats,
-        nextConfig,
-        nextAgentStatus,
-        nextJimengPool,
-        nextSubmissionControl,
-        nextAgentRuns,
-      ] = await Promise.all([
-        apiRequest('/admin/stats', { authToken: auth?.token }),
-        apiRequest('/admin/agent/config', { authToken: auth?.token }),
-        apiRequest('/admin/agent/status', { authToken: auth?.token }),
-        isSuperAdmin ? apiRequest('/admin/jimeng/accounts', { authToken: auth?.token }) : Promise.resolve(null),
-        apiRequest('/admin/submission-control', { authToken: auth?.token }),
-        needsTasks ? apiRequest('/admin/agent/runs?limit=500', { authToken: auth?.token }) : Promise.resolve(null),
-        needsUsers ? loadUsersSection(true) : Promise.resolve(null),
-        needsBilling ? loadBillingSection(true) : Promise.resolve(null),
+      if (isSuperAdmin && currentAdminView === 'tasks') tasks.refresh();
+      await Promise.all([
+        loadOverview(),
+        needsUsers ? loadUsersSection(true) : null,
+        needsBilling ? loadBillingSection(true) : null,
+        modelSettings.refresh().catch(() => {}),
       ]);
-
-      setStats(nextStats);
-      setAgentConfig(nextConfig);
-      setAgentStatus(nextAgentStatus);
-      setJimengPool(nextJimengPool);
-      setSubmissionControl(nextSubmissionControl);
-      if (nextAgentRuns !== null) setAgentRuns(nextAgentRuns);
-      setAgentForm((current) => ({
-        ...current,
-        jimengMode: nextConfig.jimengMode,
-        jimengApiUrl: nextConfig.jimengApiUrl || '',
-        jimengModel: nextConfig.jimengModel,
-        jimengRegion: nextConfig.jimengRegion,
-      }));
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -634,7 +650,19 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     }
   }
 
+  // A confirmed write remains successful even if a secondary dashboard read fails.
+  async function updateStatsAfterWrite() {
+    try {
+      const latest = await apiRequest('/admin/stats', { authToken: auth.token, requestPolicy: { timeoutMs: 12000 } });
+      setStats(latest);
+      setStatsWarning('');
+    } catch {
+      setStatsWarning('操作已生效，概览统计暂未同步。请点击「同步数据」刷新，无需重复提交。');
+    }
+  }
+
   async function handleAdminSelfGrant({ amount, reason }) {
+    if (billingActionKey) return null;
     const signature = JSON.stringify({ amount, reason });
     if (adminGrantAttemptRef.current.signature !== signature) {
       adminGrantAttemptRef.current = {
@@ -650,6 +678,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       const result = await apiRequest('/admin/billing/self-grant', {
         method: 'POST',
         authToken: auth?.token,
+        requestPolicy: { timeoutMs: 15000, requestLabel: '增加积分' },
         body: JSON.stringify({
           amount,
           reason,
@@ -661,14 +690,11 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         result.transaction,
         ...current.filter((item) => item.id !== result.transaction.id),
       ]);
-      const [nextStats, nextUsers] = await Promise.all([
-        apiRequest('/admin/stats', { authToken: auth?.token }),
-        apiRequest('/admin/users', { authToken: auth?.token }),
-      ]);
-      setStats(nextStats);
-      setUsers(nextUsers);
+      setUsers((current) => current.map(user => user.id === auth.user.id
+        ? { ...user, creditBalance: result.billing.balance } : user));
       setBillingMessage(`已给当前管理员增加 ${formatNumber(amount)} 积分。`);
       adminGrantAttemptRef.current = { signature: '', key: '' };
+      void updateStatsAfterWrite();
       return result;
     } catch (requestError) {
       setBillingError(requestError.message);
@@ -679,6 +705,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   }
 
   async function handleAdminUserGrant({ userId, amount, reason }) {
+    if (billingActionKey) return null;
     const signature = JSON.stringify({ userId, amount, reason });
     if (userGrantAttemptRef.current.signature !== signature) {
       userGrantAttemptRef.current = {
@@ -694,6 +721,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       const result = await apiRequest(`/admin/users/${encodeURIComponent(userId)}/credits`, {
         method: 'POST',
         authToken: auth?.token,
+        requestPolicy: { timeoutMs: 15000, requestLabel: '增加积分' },
         body: JSON.stringify({
           amount,
           reason,
@@ -710,10 +738,9 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       if (result.user.id === auth?.user?.id) {
         setAdminBilling((current) => current ? { ...current, balance: result.user.creditBalance } : current);
       }
-      const nextStats = await apiRequest('/admin/stats', { authToken: auth?.token });
-      setStats(nextStats);
       setUserGrantMessage(`已给 ${result.user.email} 增加 ${formatNumber(amount)} 积分。`);
       userGrantAttemptRef.current = { signature: '', key: '' };
+      void updateStatsAfterWrite();
       return result;
     } catch (requestError) {
       setUserGrantError(requestError.message);
@@ -724,6 +751,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   }
 
   async function handleAdminUserRoleChange({ userId, role }) {
+    if (billingActionKey) return null;
     setBillingActionKey(`user-role:${userId}`);
     setUserGrantMessage('');
     setUserGrantError('');
@@ -737,8 +765,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       setUsers((current) => current.map((item) => (
         item.id === result.user.id ? result.user : item
       )));
-      const nextStats = await apiRequest('/admin/stats', { authToken: auth?.token });
-      setStats(nextStats);
+      void updateStatsAfterWrite();
       setUserGrantMessage(
         role === 'admin'
           ? `已将 ${result.user.email} 设为管理员。`
@@ -747,6 +774,25 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       return result;
     } catch (requestError) {
       setUserGrantError(requestError.message);
+      return null;
+    } finally {
+      setBillingActionKey('');
+    }
+  }
+
+  async function handleRevokeUser(user) {
+    if (billingActionKey) return null;
+    setBillingActionKey(`revoke:${user.id}`);
+    setUserGrantMessage('');
+    setUserGrantError('');
+    try {
+      const result = await apiRequest(`/admin/users/${encodeURIComponent(user.id)}/revoke-sessions`, {
+        method: 'POST', authToken: auth.token, requestPolicy: { timeoutMs: 15000, requestLabel: '退出设备' },
+      });
+      setUserGrantMessage(`已让 ${user.email} 的所有设备退出登录。`);
+      return result;
+    } catch (cause) {
+      setUserGrantError(cause.message);
       return null;
     } finally {
       setBillingActionKey('');
@@ -838,7 +884,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         authToken: auth?.token,
         body: JSON.stringify({ paused: nextPaused }),
       });
-      setSubmissionControl(saved);
+      setSubmissionControl(current => currentSiteControl(current, saved));
       setSubmissionControlMessage(
         saved.paused
           ? `已暂停所有普通用户提交，并通知 ${saved.notifiedUsers ?? 0} 位用户。`
@@ -864,7 +910,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         authToken: auth?.token,
         body: JSON.stringify({ [field]: nextEnabled }),
       });
-      setSubmissionControl(saved);
+      setSubmissionControl(current => currentSiteControl(current, saved));
       if (isRegistration) {
         setSiteControlMessage(
           saved.registrationEnabled ? '已恢复新用户注册。' : '已停止新用户注册，现有用户登录不受影响。',
@@ -885,25 +931,9 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     () => new Map(users.map((userItem) => [userItem.id, userItem])),
     [users],
   );
-  const normalizedTaskSearch = taskSearch.trim().toLowerCase();
-  const filteredAgentRuns = useMemo(() => agentRuns.filter((run) => {
-    const runUser = usersById.get(run.userId);
-    const matchesUser = taskUserFilter === 'all' || run.userId === taskUserFilter;
-    const matchesStatus = taskStatusFilter === 'all' || run.status === taskStatusFilter;
-    const searchText = [
-      run.id,
-      run.idea,
-      run.userEmail,
-      runUser?.name,
-      ...(run.imageNames || []),
-      ...(run.imageRoles || []),
-    ].filter(Boolean).join(' ').toLowerCase();
-    return matchesUser && matchesStatus && (!normalizedTaskSearch || searchText.includes(normalizedTaskSearch));
-  }), [agentRuns, normalizedTaskSearch, taskStatusFilter, taskUserFilter, usersById]);
-  const recentRuns = useMemo(
-    () => (agentRuns.length > 0 ? agentRuns : (agentStatus?.recentRuns || [])).slice(0, 6),
-    [agentRuns, agentStatus?.recentRuns],
-  );
+  const filteredAgentRuns = agentRuns.filter(run => (taskUserFilter === 'all' || run.userId === taskUserFilter)
+    && (taskStatusFilter === 'all' || (taskStatusFilter === 'active' ? activeRunStatuses.has(run.status) : run.status === taskStatusFilter)));
+  const recentRuns = (agentStatus?.recentRuns || []).slice(0, 6);
 
   if (!auth?.user || !isAdmin) {
     return (
@@ -925,10 +955,11 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   }
 
   const jimengPoolSummary = jimengPool?.summary || {};
-  const runningRunCount = agentStatus?.runningRuns ?? stats?.activeAgentRuns ?? 0;
-  const failedRunCount = agentStatus?.failedRuns ?? stats?.failedAgentRuns ?? 0;
-  const queueSize = agentStatus?.queueSize ?? stats?.queueSize ?? 0;
-  const jimengAvailable = Number(jimengPoolSummary.available ?? 0);
+  const runningRunCount = agentStatus?.runningRuns ?? stats?.activeAgentRuns;
+  const failedRunCount = agentStatus?.failedRuns ?? stats?.failedAgentRuns;
+  const queueSize = agentStatus?.queueSize ?? stats?.queueSize;
+  const mockMode = agentConfig?.jimengMode === 'mock';
+  const jimengAvailable = Number(jimengPoolSummary.dispatchable ?? jimengPoolSummary.available ?? 0);
   const jimengTotal = Number(jimengPoolSummary.total ?? 0);
 
   const kpiCards = [
@@ -936,23 +967,23 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       label: '注册用户',
       value: formatNumber(stats?.totalUsers, '-'),
       icon: Users,
-      detail: `启用 ${formatNumber(stats?.activeUsers ?? 0)} · 7 日活跃 ${formatNumber(stats?.recentActiveUsers, '—')} · 7 日登录 ${formatNumber(stats?.recentLogins ?? 0)}`,
+      detail: `启用 ${formatNumber(stats?.activeUsers, '—')} · 7 日活跃 ${formatNumber(stats?.recentActiveUsers, '—')} · 7 日登录 ${formatNumber(stats?.recentLogins, '—')}`,
     },
     {
       label: '创作任务',
       value: formatNumber(stats?.agentRuns, '-'),
       icon: Bot,
-      detail: `视频任务 ${formatNumber(stats?.generatedShots ?? 0)} · 失败 ${formatNumber(stats?.failedAgentRuns ?? 0)}`,
+      detail: `视频 ${formatNumber(stats?.videoAgentRuns, '—')} · 图片 ${formatNumber(stats?.imageAgentRuns, '—')} · 失败 ${formatNumber(stats?.failedAgentRuns, '—')}`,
     },
     {
       label: '已入账充值金额',
-      value: `¥${formatNumber(stats?.rechargeRevenueCny ?? 0)}`,
+      value: stats ? `¥${formatNumber(stats.rechargeRevenueCny ?? 0)}` : '—',
       icon: CreditCard,
       detail: '按充值到账记录汇总',
     },
     {
       label: '用户积分余额',
-      value: formatNumber(stats?.userCreditBalance ?? 0),
+      value: formatNumber(stats?.userCreditBalance, '—'),
       icon: Coins,
       detail: '全站用户可用积分合计',
     },
@@ -961,35 +992,37 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   const healthItems = [
     {
       label: '生成服务',
-      value: agentConfig?.jimengCliAvailable ? '已接入' : '不可用',
-      detail: agentConfig?.jimengCliAvailable ? '即梦 CLI 已内置' : '请检查后端镜像中的即梦 CLI',
-      tone: agentConfig ? (agentConfig.jimengCliAvailable ? 'good' : 'bad') : 'idle',
+      value: !agentConfig ? '待同步' : agentConfig.jimengMode === 'mock' ? '本地测试' : agentConfig.jimengCliAvailable ? '已接入' : '不可用',
+      detail: !agentConfig ? '暂未读取服务状态' : agentConfig.jimengMode === 'mock' ? '当前使用模拟生成结果'
+        : agentConfig.jimengCliAvailable ? '即梦 CLI 已内置' : '请检查后端镜像中的即梦 CLI',
+      tone: agentConfig ? (agentConfig.jimengMode === 'mock' ? 'warn' : agentConfig.jimengCliAvailable ? 'good' : 'bad') : 'idle',
       view: 'agent',
     },
     ...(isSuperAdmin ? [{
       label: '即梦账号',
-      value: `${jimengAvailable}/${jimengTotal} 可用`,
-      detail: `普通并发 ${jimengPoolSummary.availableConcurrency ?? 0} · VIP / 图片执行中 ${jimengPoolSummary.parallelActive ?? 0}`,
-      tone: jimengPool ? (jimengAvailable > 0 ? 'good' : 'bad') : 'idle',
+      value: jimengPool?.summary ? `${jimengAvailable}/${jimengTotal} 可用` : '待同步',
+      detail: !jimengPool?.summary ? '暂未读取账号状态' : mockMode ? '测试模式下模拟生成无需授权'
+        : `普通并发 ${jimengPoolSummary.availableConcurrency ?? 0} · VIP / 图片执行中 ${jimengPoolSummary.parallelActive ?? 0}`,
+      tone: jimengPool?.summary && !mockMode ? (jimengAvailable > 0 ? 'good' : 'bad') : 'idle',
       view: 'jimeng',
     }] : []),
     {
       label: '任务队列',
-      value: `${queueSize} 排队`,
-      detail: `${runningRunCount} 个运行中 · ${failedRunCount} 个失败`,
-      tone: failedRunCount > 0 ? 'warn' : 'good',
+      value: queueSize == null ? '待同步' : `${queueSize} 排队`,
+      detail: `${runningRunCount ?? '—'} 个运行中 · ${failedRunCount ?? '—'} 个失败`,
+      tone: failedRunCount == null ? 'idle' : failedRunCount > 0 ? 'warn' : 'good',
       view: 'tasks',
     },
     {
       label: '任务提交',
-      value: submissionControl?.paused ? '已暂停' : '开放',
-      detail: submissionControl?.paused ? '普通用户暂时不能提交' : '普通用户可以正常提交',
+      value: !submissionControl ? '待同步' : submissionControl.paused ? '已暂停' : '开放',
+      detail: !submissionControl ? '暂未读取站点开关' : submissionControl.paused ? '普通用户暂时不能提交' : '普通用户可以正常提交',
       tone: submissionControl ? (submissionControl.paused ? 'warn' : 'good') : 'idle',
       view: 'tasks',
     },
     {
       label: '注册与充值',
-      value: `${submissionControl?.registrationEnabled === false ? '注册关闭' : '注册开放'} · ${submissionControl?.rechargeEnabled === false ? '充值关闭' : '充值开放'}`,
+      value: !submissionControl ? '待同步' : `${submissionControl.registrationEnabled === false ? '注册关闭' : '注册开放'} · ${submissionControl.rechargeEnabled === false ? '充值关闭' : '充值开放'}`,
       detail: '在系统配置中调整站点开关',
       tone: submissionControl
         ? (submissionControl.registrationEnabled === false || submissionControl.rechargeEnabled === false ? 'warn' : 'good')
@@ -999,7 +1032,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   ];
 
   const todoItems = [
-    { id: 'tasks', icon: Loader2, label: '运行中任务', count: runningRunCount, tone: runningRunCount ? 'active' : '' },
+    { id: 'tasks', status: 'active', icon: Loader2, label: '运行中任务', count: runningRunCount, tone: runningRunCount ? 'active' : '' },
     { id: 'tasks', status: 'failed', icon: AlertTriangle, label: '失败任务', count: failedRunCount, tone: failedRunCount ? 'bad' : '' },
     ...(isSuperAdmin ? [
       { id: 'jimeng', icon: Clapperboard, label: '不可调度账号', count: Number(jimengPoolSummary.offline ?? 0), tone: Number(jimengPoolSummary.offline ?? 0) ? 'bad' : '' },
@@ -1037,6 +1070,9 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
   ];
 
   function openTasks(status = 'all') {
+    tasks.first();
+    setTaskSearch('');
+    setTaskUserFilter('all');
     setTaskStatusFilter(status);
     switchAdminView('tasks');
   }
@@ -1118,6 +1154,21 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
         </header>
 
         <div className="admin-content">
+          {isSuperAdmin && pendingExports > 0 && (currentAdminView !== 'billing' || billingSection !== 'billing-codes') ? (
+            <div className="admin-task-pager" role="status">
+              <span>有 {pendingExports} 批兑换码尚未下载，刷新或离开后台后无法找回。</span>
+              <button className="ghost-button" type="button" onClick={() => {
+                setBillingSection('billing-codes');
+                switchAdminView('billing');
+              }}>前往下载</button>
+            </div>
+          ) : null}
+          {overviewWarning || statsWarning || (currentAdminView === 'billing' && billingWarning) ? (
+            <div className="agent-message error admin-page-error" role="alert">
+              <AlertTriangle size={15} />
+              <span>{[overviewWarning, statsWarning, currentAdminView === 'billing' && billingWarning].filter(Boolean).join(' ')}</span>
+            </div>
+          ) : null}
           {error && currentAdminView !== 'users' ? (
             <p className="agent-message error admin-page-error" role="alert"><AlertTriangle size={15} />{error}</p>
           ) : null}
@@ -1159,8 +1210,8 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                             <li key={run.id}>
                               <span className="admin-avatar" aria-hidden="true">{(runUser?.name || run.userEmail || '?').slice(0, 1).toUpperCase()}</span>
                               <div>
-                                <strong title={run.idea}>{run.idea || '（无提交内容）'}</strong>
-                                <small>{runUser?.name || run.userEmail || '未知用户'} · {modelDisplayName(run.taskType || 'text2video', run.jimengModel)}</small>
+                                <strong title={taskSummary(run)}>{taskSummary(run)}</strong>
+                                <small>{runUser?.name || run.userEmail || '未知用户'} · {taskLabel(run)}{run.jimengModel ? ` · ${modelDisplayName(run.taskType || 'text2video', run.jimengModel)}` : ''}</small>
                               </div>
                               <time>{formatTaskSubmitTime(run.createdAt)}</time>
                               <em className={`status-pill ${runStatusTone(run.status)}`}>{runStatusLabels[run.status] || run.status}</em>
@@ -1199,7 +1250,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                           >
                             <span className="admin-todo-icon"><Icon size={15} /></span>
                             <span>{item.label}</span>
-                            <strong>{item.count}</strong>
+                            <strong>{item.count ?? '—'}</strong>
                             <ChevronRight size={14} />
                           </button>
                         );
@@ -1239,7 +1290,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                     {submissionControl?.paused ? <Lock size={17} /> : <ShieldCheck size={17} />}
                   </span>
                   <div>
-                    <strong>{submissionControl?.paused ? '普通用户提交已暂停' : '普通用户可以正常提交'}</strong>
+                    <strong>{!submissionControl ? '暂未读取站点开关' : submissionControl.paused ? '普通用户提交已暂停' : '普通用户可以正常提交'}</strong>
                     <p>
                       {submissionControl?.paused
                         ? submissionControl.message
@@ -1256,7 +1307,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                   {submissionControlAction ? <Loader2 className="spin" size={15} /> : submissionControl?.paused ? <Play size={15} /> : <Lock size={15} />}
                   {submissionControlAction
                     ? '正在更新...'
-                    : submissionControl?.paused ? '恢复用户提交' : '暂停所有用户提交'}
+                    : submissionControl?.paused ? '恢复用户提交' : '暂停普通用户提交'}
                 </button>
               </div>
 
@@ -1268,7 +1319,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                   <div className="admin-card-head">
                     <div>
                       <h2 id="admin-task-title">用户任务记录</h2>
-                      <p>最近 {agentRuns.length} 条任务 · 同一用户有 {TASK_GROUP_MIN_SIZE} 条及以上匹配记录时默认折叠</p>
+                      <p>按提交时间排序 · 同一用户本页有 {TASK_GROUP_MIN_SIZE} 条及以上记录时默认折叠</p>
                     </div>
                     <span className="admin-count">{filteredAgentRuns.length} 条</span>
                   </div>
@@ -1278,15 +1329,16 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                       <Search size={15} aria-hidden="true" />
                       <input
                         aria-label="搜索提交内容"
-                        onChange={(event) => setTaskSearch(event.target.value)}
-                        placeholder="搜索创意、邮箱、任务 ID、参考图角色"
+                        maxLength={200}
+                        onChange={(event) => { tasks.first(); setTaskSearch(event.target.value); }}
+                        placeholder="搜索全部任务、邮箱、昵称或素材名"
                         type="search"
                         value={taskSearch}
                       />
                     </label>
                     <select
                       aria-label="筛选提交用户"
-                      onChange={(event) => setTaskUserFilter(event.target.value)}
+                      onChange={(event) => { tasks.first(); setTaskUserFilter(event.target.value); }}
                       value={taskUserFilter}
                     >
                       <option value="all">全部用户</option>
@@ -1296,20 +1348,30 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                     </select>
                     <select
                       aria-label="筛选任务状态"
-                      onChange={(event) => setTaskStatusFilter(event.target.value)}
+                      onChange={(event) => { tasks.first(); setTaskStatusFilter(event.target.value); }}
                       value={taskStatusFilter}
                     >
                       <option value="all">全部状态</option>
+                      <option value="active">运行中（含排队与回收）</option>
                       {Object.entries(runStatusLabels).map(([status, label]) => (
                         <option key={status} value={status}>{label}</option>
                       ))}
                     </select>
                   </div>
 
-                  {filteredAgentRuns.length === 0 ? (
+                  {tasks.error ? <div className="admin-task-pager" role="alert">
+                    <span>任务同步失败。{tasks.error}</span>
+                    <button className="ghost-button" type="button" onClick={tasks.refresh}>重新读取任务</button>
+                  </div> : null}
+                  {tasks.loading ? <div className="admin-empty" role="status">正在读取任务…</div>
+                  : filteredAgentRuns.length === 0 ? (
                     <div className="admin-empty">
                       <FileText size={20} />
-                      <span>{agentRuns.length ? '没有符合当前筛选条件的任务。' : '还没有用户提交任务。'}</span>
+                      <span>{tasks.error ? '任务列表暂不可用' : tasks.number > 1 || taskSearch.trim() || taskUserFilter !== 'all' || taskStatusFilter !== 'all'
+                        ? '没有符合当前筛选条件的任务。' : '还没有用户提交任务。'}</span>
+                      {taskSearch || taskUserFilter !== 'all' || taskStatusFilter !== 'all' ? (
+                        <button type="button" className="admin-link-button" onClick={() => openTasks()}>清除筛选</button>
+                      ) : null}
                     </div>
                   ) : (
                     <AdminTaskList
@@ -1319,6 +1381,13 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                       usersById={usersById}
                     />
                   )}
+                  {tasks.hasNext || tasks.number > 1 ? (
+                    <nav aria-label="任务翻页" className="admin-task-pager">
+                      <span>第 {tasks.number} 页</span>
+                      <button className="ghost-button" type="button" disabled={tasks.number === 1} onClick={tasks.previous}>上一页</button>
+                      <button className="ghost-button" type="button" disabled={!tasks.hasNext} onClick={tasks.next}>下一页</button>
+                    </nav>
+                  ) : null}
                 </section>
               ) : (
                 <section className="admin-card admin-task-panel" aria-labelledby="admin-task-title">
@@ -1394,7 +1463,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                         </div>
                       </label>
 
-                      <button className="submit-button" disabled={isSavingAgentConfig} type="submit">
+                      <button className="submit-button" disabled={!agentConfig || isSavingAgentConfig} type="submit">
                         {isSavingAgentConfig ? <Loader2 className="spin" size={16} /> : <ShieldCheck size={16} />}
                         {isSavingAgentConfig ? '正在验证并保存...' : '保存服务配置'}
                       </button>
@@ -1406,38 +1475,38 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                   <div className="agent-status-panel">
                     <div className="agent-status-grid">
                       <div className="agent-status-card">
-                        <span>即梦 CLI</span>
-                        <strong>{agentStatus?.config?.jimengCliAvailable ? '已内置' : '不可用'}</strong>
-                        <small>默认模型：{modelDisplayName('text2video', agentStatus?.config?.jimengModel)}</small>
+                        <span>当前接入模式</span>
+                        <strong>{!agentConfig ? '待同步' : mockMode ? '本地测试' : agentConfig.jimengCliAvailable ? '内置 CLI' : 'CLI 不可用'}</strong>
+                        <small>默认模型：{agentConfig ? modelDisplayName('text2video', agentConfig.jimengModel) : '—'}</small>
                       </div>
                       <div className="agent-status-card">
                         <span>运行中任务</span>
-                        <strong>{agentStatus?.runningRuns ?? 0}</strong>
-                        <small>{agentStatus?.failedRuns ?? 0} 个失败任务</small>
+                        <strong>{runningRunCount ?? '—'}</strong>
+                        <small>{failedRunCount ?? '—'} 个失败任务</small>
                       </div>
                     </div>
 
-                    <section className="admin-card agent-run-list" aria-labelledby="admin-agent-runs-title">
+                    {isSuperAdmin ? <section className="admin-card agent-run-list" aria-labelledby="admin-agent-runs-title">
                       <div className="admin-card-head">
                         <div><h2 id="admin-agent-runs-title">最近运行</h2></div>
-                        <span className="admin-count">{(agentStatus?.recentRuns || []).length} 条</span>
+                        <span className="admin-count">{agentStatus?.recentRuns?.length ?? '—'} 条</span>
                       </div>
                       {(agentStatus?.recentRuns || []).length === 0 ? (
-                        <div className="admin-empty"><FileText size={20} /><span>还没有创作运行记录。</span></div>
+                        <div className="admin-empty"><FileText size={20} /><span>{agentStatus ? '还没有创作运行记录。' : '暂未读取到运行记录，请同步数据。'}</span></div>
                       ) : (
                         <ul className="admin-run-list compact">
                           {agentStatus.recentRuns.map((run) => (
                             <li key={run.id}>
                               <div>
-                                <strong title={run.idea}>{run.idea}</strong>
-                                <small>{run.userEmail} · {modelDisplayName(run.taskType || 'text2video', run.jimengModel)}</small>
+                                <strong title={taskSummary(run)}>{taskSummary(run)}</strong>
+                                <small>{run.userEmail} · {taskLabel(run)}{run.jimengModel ? ` · ${modelDisplayName(run.taskType || 'text2video', run.jimengModel)}` : ''}</small>
                               </div>
                               <em className={`status-pill ${runStatusTone(run.status)}`}>{runStatusLabels[run.status] || run.status}</em>
                             </li>
                           ))}
                         </ul>
                       )}
-                    </section>
+                    </section> : null}
                   </div>
                 </div>
               </AdminTabPanel>
@@ -1522,7 +1591,16 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               modelMessage={modelMessage}
               onModelToggle={handleModelToggle}
               onModelsChanged={() => Promise.all([modelSettings.refresh(), loadBillingSection(true)])}
-              onSectionChange={setBillingSection}
+              onSectionChange={(id) => {
+                setBillingSection(id);
+                if (id === 'billing-ledger') void loadBillingSection(true);
+              }}
+              codeExports={codeExports}
+              setCodeExports={setCodeExports}
+              loadingLedger={loadingLedger}
+              moreFunding={moreFunding}
+              ledgerError={ledgerError}
+              onLoadEarlierFunding={loadEarlierFunding}
               section={billingSection}
               onTestNotificationConfig={handleNotificationConfigTest}
               pricing={generationPricing}
@@ -1541,7 +1619,8 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
             <JimengAccountsPanel
               actionKey={jimengPoolAction}
               authToken={auth?.token}
-              error={jimengPoolError}
+              error={jimengPoolError || poolRefreshError}
+              mockMode={mockMode}
               message={jimengPoolMessage}
               onCreate={handleJimengAccountCreate}
               onDelete={handleJimengAccountDelete}
@@ -1666,6 +1745,8 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
               isLoading={isLoading}
               onGrant={handleAdminUserGrant}
               onRoleChange={handleAdminUserRoleChange}
+              onRevoke={handleRevokeUser}
+              onClearFeedback={() => { setUserGrantError(''); setUserGrantMessage(''); }}
               users={users}
             />
           ) : null}
@@ -1693,7 +1774,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                     </span>
                     <div>
                       <small>新用户注册</small>
-                      <strong>{submissionControl?.registrationEnabled === false ? '注册已停止' : '允许新用户注册'}</strong>
+                      <strong>{!submissionControl ? '待同步' : submissionControl.registrationEnabled === false ? '注册已停止' : '允许新用户注册'}</strong>
                       <p>
                         {submissionControl?.registrationEnabled === false
                           ? submissionControl.registrationMessage || REGISTRATION_CLOSED_MESSAGE
@@ -1723,7 +1804,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                     </span>
                     <div>
                       <small>用户充值</small>
-                      <strong>{submissionControl?.rechargeEnabled === false ? '充值已停止' : '允许用户充值'}</strong>
+                      <strong>{!submissionControl ? '待同步' : submissionControl.rechargeEnabled === false ? '充值已停止' : '允许用户充值'}</strong>
                       <p>
                         {submissionControl?.rechargeEnabled === false
                           ? submissionControl.rechargeMessage || RECHARGE_CLOSED_MESSAGE
@@ -1873,20 +1954,32 @@ function AdminTaskGroup({ onStopReconciliation, runs, runUser, stoppingRunId }) 
 }
 
 function AdminTaskRow({ grouped = false, onStopReconciliation, run, runUser, stoppingRunId }) {
+  const image = (run.mediaType || taskMediaKind(run.taskType)) === 'image';
+  const output = image ? `${formatNumber(run.generateNum || 1)} 张` : formatProjectDuration(run.duration);
+  const inputs = [
+    run.imageIds?.length && `${run.imageIds.length} 张参考图`,
+    run.videoIds?.length && `${run.videoIds.length} 段视频`,
+    run.audioIds?.length && `${run.audioIds.length} 段音频`,
+  ].filter(Boolean);
+  const dimensions = run.width && run.height ? `${run.width} × ${run.height}` : run.ratio;
+  const parameters = [taskLabel(run), output, dimensions, run.resolution].filter(Boolean);
+  const refund = Number(run.creditRefund || 0);
   return (
     <article className="admin-task-row">
       <div className={`admin-task-row-main${grouped ? ' grouped' : ''}`}>
         {grouped ? null : <span className="admin-avatar" aria-hidden="true">{(runUser?.name || run.userEmail || '?').slice(0, 1).toUpperCase()}</span>}
         <div className="admin-task-body">
-          <p className="admin-task-idea">{run.idea || '（无提交内容）'}</p>
+          <p className="admin-task-idea">{taskSummary(run)}</p>
           <div className="admin-task-meta">
             {grouped ? null : <>
               <span className="admin-task-author" title={run.userEmail}>{runUser?.name || '未知用户'}</span>
               <span className="admin-task-email">{run.userEmail}</span>
             </>}
-            <span>{modelDisplayName(run.taskType || 'text2video', run.jimengModel)}</span>
-            <span>{formatProjectDuration(run.duration)}</span>
-            <span>{run.imageIds?.length || 0} 张参考图</span>
+            <span>{taskLabel(run)}</span>
+            {run.jimengModel ? <span>{modelDisplayName(run.taskType || 'text2video', run.jimengModel)}</span> : null}
+            <span>{output}</span>
+            {inputs.map(text => <span key={text}>{text}</span>)}
+            {refund > 0 ? <span>已退 {formatNumber(refund)} 积分</span> : null}
             <span className="admin-task-id" title={run.id}>{run.id}</span>
           </div>
           <AdminTaskQueueSummary run={run} />
@@ -1895,25 +1988,39 @@ function AdminTaskRow({ grouped = false, onStopReconciliation, run, runUser, sto
             <div className="admin-task-detail-grid">
               <div>
                 <strong>创作参数</strong>
-                <p>画幅：{run.ratio} · 时长：{run.duration} 秒</p>
+                <p>{parameters.join(' · ')}</p>
+                {run.creditCost != null ? <p>扣除 {formatNumber(run.creditCost)} 积分{refund > 0
+                  ? ` · 退回 ${formatNumber(refund)} 积分 · 实扣 ${formatNumber(run.creditCost - refund)} 积分` : ''}</p> : null}
               </div>
               <div>
-                <strong>参考图片与名称</strong>
-                {(run.imageNames || []).length ? (
+                <strong>参考素材</strong>
+                {run.imageNames?.length || run.videoNames?.length || run.audioNames?.length ? (
                   <ul>
-                    {run.imageNames.map((name, index) => (
-                      <li key={`${run.id}-${name}-${index}`}>{name}：{run.imageRoles?.[index] || '未填写名称'}</li>
+                    {(run.imageNames || []).map((name, index) => (
+                      <li key={`image-${index}`}>图 {index + 1} · {name}{run.imageRoles?.[index] ? `（${run.imageRoles[index]}）` : ''}</li>
                     ))}
+                    {(run.videoNames || []).map((name, index) => <li key={`video-${index}`}>视频 {index + 1} · {name}</li>)}
+                    {(run.audioNames || []).map((name, index) => <li key={`audio-${index}`}>音频 {index + 1} · {name}</li>)}
                   </ul>
-                ) : <p>未提交参考图片。</p>}
+                ) : <p>未提交参考素材。</p>}
               </div>
             </div>
-            {(run.scenes || []).length ? (
+            {run.transitionPrompts?.length ? (
+              <div className="admin-task-scenes">
+                <strong>逐段转场</strong>
+                {run.transitionPrompts.map((prompt, index) => (
+                  <div key={index}>
+                    <span>图 {index + 1} → 图 {index + 2} · {formatProjectDuration(run.transitionDurations?.[index])}</span>
+                    <p>{prompt}</p>
+                  </div>
+                ))}
+              </div>
+            ) : run.scenes?.some(scene => scene.prompt) ? (
               <div className="admin-task-scenes">
                 <strong>生成提示词</strong>
                 {run.scenes.map((scene) => (
                   <div key={scene.id}>
-                    <span>{scene.number} · {scene.title} · {scene.duration} 秒</span>
+                    <span>{[scene.number, scene.title, !image && scene.duration && formatProjectDuration(scene.duration)].filter(Boolean).join(' · ')}</span>
                     <p>{scene.prompt}</p>
                   </div>
                 ))}

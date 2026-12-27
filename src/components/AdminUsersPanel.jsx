@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -8,15 +8,20 @@ import {
   Check,
   Coins,
   Loader2,
+  LogOut,
   Plus,
+  Search,
   Shield,
   Users,
   X,
 } from 'lucide-react';
+import ModalLayer from './ModalLayer';
 import { DEFAULT_USER_SORT, nextUserSort, sortAdminUsers } from '../utils/adminUserSort';
 import { formatDate, formatNumber } from '../utils/formatters';
 import { isAdminRole, isSuperAdminRole, roleDisplayLabel } from '../utils/roles';
 import '../styles/admin-users.css';
+
+const USER_PAGE_SIZE = 25;
 
 function SortableHeader({ field, label, sort, onSort, title }) {
   const active = sort.key === field;
@@ -46,7 +51,7 @@ function UserAvatar({ url, name, email }) {
     <span className="user-avatar" aria-hidden="true">
       {url && !failed ? (
         <img alt="" src={url} loading="lazy" decoding="async" onError={() => setFailed(true)} />
-      ) : (name || email).slice(0, 1).toUpperCase()}
+      ) : Array.from(name || email || '?')[0].toUpperCase()}
     </span>
   );
 }
@@ -62,49 +67,73 @@ export default function AdminUsersPanel({
   isLoading,
   onGrant,
   onRoleChange,
+  onRevoke,
+  onClearFeedback,
   users,
 }) {
   const [selectedUser, setSelectedUser] = useState(null);
+  const [operation, setOperation] = useState('grant');
+  const [search, setSearch] = useState('');
+  const [role, setRole] = useState('all');
+  const [status, setStatus] = useState('all');
+  const [page, setPage] = useState(0);
   const [amount, setAmount] = useState('100');
   const [reason, setReason] = useState('管理员手动加分');
   const [formError, setFormError] = useState('');
   const [sort, setSort] = useState(DEFAULT_USER_SORT);
-  const sortedUsers = useMemo(() => sortAdminUsers(users, sort), [users, sort]);
-  const handleSort = (field) => setSort((current) => nextUserSort(current, field));
+  const sortedUsers = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    const matched = users.filter((user) =>
+      (role === 'all' || user.role === role)
+      && (status === 'all' || (status === 'active') === (user.status === 'active'))
+      && (!term || [user.email, user.name, user.id].some(value => value?.toLowerCase().includes(term))));
+    return sortAdminUsers(matched, sort);
+  }, [users, sort, search, role, status]);
+  const totalPages = Math.max(1, Math.ceil(sortedUsers.length / USER_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages - 1);
+  const visibleUsers = sortedUsers.slice(currentPage * USER_PAGE_SIZE, (currentPage + 1) * USER_PAGE_SIZE);
+  const listTop = useRef(null);
+  const handleSort = (field) => { setPage(0); setSort((current) => nextUserSort(current, field)); };
+  function turnPage(next) {
+    setPage(next);
+    listTop.current?.scrollIntoView({ block: 'start' });
+  }
   const amountId = useId();
   const reasonId = useId();
   const amountInputRef = useRef(null);
-  const isSubmitting = selectedUser && actionKey === `user-grant:${selectedUser.id}`;
+  const isSubmitting = Boolean(selectedUser && actionKey);
+  const granting = operation === 'grant';
+  const promoting = operation === 'role' && selectedUser?.role !== 'admin';
+  const operationLabel = granting ? '加积分' : operation === 'revoke' ? '退出所有设备' : promoting ? '设为管理员' : '取消管理员';
 
-  useEffect(() => {
-    if (!selectedUser) return undefined;
-    amountInputRef.current?.focus();
-    function handleKeyDown(event) {
-      if (event.key === 'Escape' && !isSubmitting) setSelectedUser(null);
-    }
-    globalThis.addEventListener('keydown', handleKeyDown);
-    return () => globalThis.removeEventListener('keydown', handleKeyDown);
-  }, [isSubmitting, selectedUser]);
-
-  function openGrant(user) {
+  function openAction(user, kind) {
+    onClearFeedback?.();
+    setOperation(kind);
     setSelectedUser(user);
     setAmount('100');
     setReason('管理员手动加分');
     setFormError('');
   }
 
-  function closeGrant() {
+  function closeAction() {
     if (!isSubmitting) setSelectedUser(null);
   }
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (isSubmitting || !selectedUser) return;
+    if (!granting) {
+      const result = operation === 'revoke' ? await onRevoke(selectedUser)
+        : await onRoleChange({ userId: selectedUser.id, role: promoting ? 'admin' : 'user' });
+      if (result) setSelectedUser(null);
+      return;
+    }
     const numericAmount = Number(amount);
     if (!Number.isInteger(numericAmount) || numericAmount < 1 || numericAmount > 1_000_000) {
       setFormError('请输入 1 到 1,000,000 之间的整数积分。');
       return;
     }
-    if (reason.trim().length < 2) {
+    if (Array.from(reason.trim()).length < 2) {
       setFormError('请填写本次加分原因。');
       return;
     }
@@ -118,16 +147,35 @@ export default function AdminUsersPanel({
   }
 
   return (
-    <section className="admin-panel admin-users-panel">
+    <section className="admin-panel admin-users-panel" ref={listTop}>
       <div className="section-heading">
         <span>
           <Users size={18} />
           用户列表
         </span>
-        <small>{isLoading ? '同步中...' : `${users.length} 位用户`}</small>
+        <small aria-live="polite">{isLoading ? '同步中…' : sortedUsers.length === users.length
+          ? `${users.length} 位用户` : `匹配 ${sortedUsers.length} / ${users.length} 位用户`}</small>
       </div>
 
-      {error || grantError ? (
+      <div className="admin-task-filters admin-user-filters">
+        <label className="admin-search-field">
+          <Search size={15} aria-hidden="true" />
+          <input type="search" aria-label="搜索用户" placeholder="搜索昵称、邮箱或用户 ID" value={search}
+            onChange={event => { setSearch(event.target.value); setPage(0); }} />
+        </label>
+        <select value={role} aria-label="筛选用户角色" onChange={event => { setRole(event.target.value); setPage(0); }}>
+          <option value="all">全部角色</option>
+          <option value="user">普通用户</option>
+          <option value="admin">管理员</option>
+          <option value="super_admin">超级管理员</option>
+        </select>
+        <select value={status} aria-label="筛选账号状态" onChange={event => { setStatus(event.target.value); setPage(0); }}>
+          <option value="all">全部状态</option>
+          <option value="active">正常</option>
+          <option value="disabled">已停用</option>
+        </select>
+      </div>
+      {error || (!selectedUser && grantError) ? (
         <div className="admin-user-message error" role="alert">
           <AlertTriangle size={16} />
           <span>{grantError || error}</span>
@@ -158,12 +206,11 @@ export default function AdminUsersPanel({
           />
           <span>操作</span>
         </div>
-        {sortedUsers.map((userItem) => {
+        {visibleUsers.map((userItem) => {
           const isSelf = Boolean(currentUserId && userItem.id === currentUserId);
           const isTargetSuperAdmin = isSuperAdminRole(userItem.role);
           const canGrantUser = canSelfGrant || !isSelf;
           const canToggleRole = Boolean(canManageRoles && onRoleChange && !isTargetSuperAdmin && !isSelf);
-          const nextRole = userItem.role === 'admin' ? 'user' : 'admin';
           const isRoleUpdating = actionKey === `user-role:${userItem.id}`;
           const lastActiveAt = userItem.lastActiveAt ?? userItem.lastLoginAt;
           const roleClassName = isTargetSuperAdmin
@@ -205,7 +252,7 @@ export default function AdminUsersPanel({
                     className="user-credit-grant-button"
                     disabled={Boolean(actionKey)}
                     type="button"
-                    onClick={() => openGrant(userItem)}
+                    onClick={() => openAction(userItem, 'grant')}
                   >
                     <Plus size={15} />
                     加积分
@@ -220,48 +267,64 @@ export default function AdminUsersPanel({
                     className={`user-role-toggle-button ${userItem.role === 'admin' ? 'demote' : 'promote'}`}
                     disabled={Boolean(actionKey)}
                     type="button"
-                    onClick={() => onRoleChange({ userId: userItem.id, role: nextRole })}
+                    onClick={() => openAction(userItem, 'role')}
                   >
                     {isRoleUpdating ? <Loader2 className="spin" size={14} /> : <Shield size={14} />}
                     {userItem.role === 'admin' ? '取消管理员' : '设为管理员'}
+                  </button>
+                ) : null}
+                {!isSelf && !isTargetSuperAdmin && onRevoke ? (
+                  <button type="button" className="user-device-button" disabled={Boolean(actionKey)}
+                    title="退出所有设备" aria-label={`让 ${userItem.email} 退出所有设备`}
+                    onClick={() => openAction(userItem, 'revoke')}>
+                    <LogOut size={15} /><span>退出设备</span>
                   </button>
                 ) : null}
               </div>
             </div>
           );
         })}
+        {!visibleUsers.length && !isLoading && !error ? (
+          <div className="admin-empty">
+            <span>{users.length ? '没有符合筛选条件的用户。' : '暂无用户记录。'}</span>
+            {users.length ? <button className="admin-link-button" type="button" onClick={() => {
+              setRole('all'); setStatus('all'); setSearch(''); setPage(0);
+            }}>清除筛选</button> : null}
+          </div>
+        ) : null}
       </div>
+      {totalPages > 1 ? <nav className="admin-task-pager" aria-label="用户翻页">
+        <span>第 {currentPage + 1} / {totalPages} 页</span>
+        <button className="ghost-button" type="button" disabled={currentPage === 0} onClick={() => turnPage(currentPage - 1)}>上一页</button>
+        <button className="ghost-button" type="button" disabled={currentPage + 1 === totalPages} onClick={() => turnPage(currentPage + 1)}>下一页</button>
+      </nav> : null}
 
       {/* Out of the panel: its blur makes it the containing block of fixed children. */}
       {selectedUser ? createPortal(
-        <div
+        <ModalLayer
           className="admin-user-grant-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) closeGrant();
-          }}
+          onDismiss={closeAction}
+          initialFocus={granting ? amountInputRef : undefined}
+          aria-labelledby="admin-user-grant-label admin-user-grant-title"
         >
-          <section
-            aria-labelledby="admin-user-grant-title"
-            aria-modal="true"
-            className="admin-user-grant-dialog"
-            role="dialog"
-          >
+          <section className="admin-user-grant-dialog">
             <header>
-              <span><Coins size={20} /></span>
+              <span>{granting ? <Coins size={20} /> : operation === 'role' ? <Shield size={20} /> : <LogOut size={20} />}</span>
               <div>
-                <small>管理员加积分</small>
+                <small id="admin-user-grant-label">{granting ? '管理员加积分' : operationLabel}</small>
                 <h2 id="admin-user-grant-title">{selectedUser.name}</h2>
                 <p>{selectedUser.email}</p>
               </div>
-              <button aria-label="关闭加积分窗口" disabled={isSubmitting} type="button" onClick={closeGrant}>
+              <button aria-label={`关闭${operationLabel}窗口`} disabled={isSubmitting} type="button" onClick={closeAction}>
                 <X size={18} />
               </button>
             </header>
-            <div className="admin-user-grant-balance">
+            {granting ? <div className="admin-user-grant-balance">
               <span>当前积分</span>
               <strong>{formatNumber(selectedUser.creditBalance ?? 0)}</strong>
-            </div>
-            <form onSubmit={handleSubmit}>
+            </div> : null}
+            <form onSubmit={handleSubmit} noValidate>
+              {granting ? <>
               <label htmlFor={amountId}>增加积分</label>
               <input
                 id={amountId}
@@ -270,6 +333,7 @@ export default function AdminUsersPanel({
                 min="1"
                 step="1"
                 type="number"
+                readOnly={isSubmitting}
                 value={amount}
                 onChange={(event) => setAmount(event.target.value)}
               />
@@ -278,21 +342,26 @@ export default function AdminUsersPanel({
                 id={reasonId}
                 maxLength="200"
                 type="text"
+                readOnly={isSubmitting}
                 value={reason}
                 onChange={(event) => setReason(event.target.value)}
               />
-              {formError ? <div className="admin-user-grant-error" role="alert">{formError}</div> : null}
               <p>确认后积分立即到账，并记录操作管理员、目标用户及原因。</p>
+              </> : <p className="admin-user-confirm">{operation === 'revoke'
+                ? '此账号在所有浏览器和设备上的登录将失效，用户需要重新登录。已提交的任务会继续执行。'
+                : promoting ? '该用户将获得管理后台权限，可管理用户积分、站点开关并发送通知。'
+                  : '该账号将恢复为普通用户，失去管理员权限。已有作品和积分会保留。'}</p>}
+              {formError || grantError ? <div className="admin-user-grant-error" role="alert">{formError || grantError}</div> : null}
               <div className="admin-user-grant-actions">
-                <button disabled={isSubmitting} type="button" onClick={closeGrant}>取消</button>
+                <button disabled={isSubmitting} type="button" onClick={closeAction}>取消</button>
                 <button className="primary" disabled={isSubmitting} type="submit">
-                  {isSubmitting ? <Loader2 className="spin" size={16} /> : <Plus size={16} />}
-                  {isSubmitting ? '正在加分...' : '确认加积分'}
+                  {isSubmitting ? <Loader2 className="spin" size={16} /> : granting ? <Plus size={16} /> : null}
+                  {isSubmitting ? '处理中…' : `确认${operationLabel}`}
                 </button>
               </div>
             </form>
           </section>
-        </div>,
+        </ModalLayer>,
         document.querySelector('.admin-shell') || document.body,
       ) : null}
     </section>

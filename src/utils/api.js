@@ -184,6 +184,10 @@ async function fetchApiResponse(path, options = {}, bodyKind = 'json') {
         const error = new Error(formatApiErrorDetail(errorBody?.detail, response.status));
         error.status = response.status;
         error.headers = response.headers;
+        if (response.status === 409) {
+          const requiredCredits = Number(response.headers.get('X-Required-Credits'));
+          if (Number.isSafeInteger(requiredCredits) && requiredCredits > 0) error.requiredCredits = requiredCredits;
+        }
         error.mfaRequired = response.headers.get('X-MFA-Required') || '';
         error.attempts = attempt + 1;
         error.retryAfterMs = retryAfterMilliseconds(response.headers.get('Retry-After'));

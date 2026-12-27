@@ -154,6 +154,40 @@ class AdminAndCachePerformanceTest(unittest.TestCase):
         self.assertEqual(runtime_state.agent_runs, {})
         self.assertEqual(runtime_state.shots_db, {})
 
+    def test_admin_filters_search_and_paging_cover_old_runs_and_tied_timestamps(self):
+        with self.store.transaction() as connection:
+            image = self._seed_run(0, connection=connection)
+            image.mediaType, image.taskType, image.generateNum = "image", "text2image", 4
+            image.imageRoles = ["老街_%"]
+            self.store.upsert_agent_run(agent_service.agent_run_storage_payload(image), connection=connection)
+            self._seed_run(1, status="cancelled", connection=connection)
+            self._seed_run(2, status="reconciling", connection=connection)
+            self._seed_run(3, status="queued", connection=connection)
+            self._seed_run(4, status="generating", connection=connection)
+            for number in range(5, 508):
+                self._seed_run(number, connection=connection)
+            connection.execute("UPDATE agent_runs SET created_at=1800000000 WHERE id IN ('run-506', 'run-507')")
+        headers = self.headers(self.super_admin.email)
+
+        def ids(**params):
+            response = self.client.get("/admin/agent/runs", params=params, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text[:200])
+            return [item["id"] for item in response.json()]
+
+        self.assertEqual(ids(limit=1), ["run-507"])
+        self.assertEqual(ids(limit=2, before="run-507"), ["run-506", "run-505"])
+        self.assertEqual(ids(status="cancelled"), ["run-1"])
+        self.assertEqual(ids(status="active"), ["run-4", "run-3", "run-2"])
+        self.assertEqual(ids(q="老街_%"), ["run-0"])
+        self.assertEqual(ids(q="IDEA 0"), ["run-0"])
+        self.assertEqual(ids(q="idea 0", user_id=self.admin.id), [])
+        self.assertEqual(ids(q="Member", status="queued"), ["run-3"])
+        stats = self.client.get("/admin/stats", headers=headers).json()
+        self.assertEqual(stats["imageAgentRuns"], 1)
+        self.assertEqual(stats["videoAgentRuns"], 507)
+        self.assertEqual(stats["agentRuns"], 508)
+        self.assertEqual(self.client.get("/admin/agent/runs?q=Member", headers=self.headers(self.admin.email)).status_code, 403)
+
     def test_admin_stats_and_agent_status_aggregate_from_sqlite_accurately(self):
         now = time.time()
         with self.store.transaction() as connection:

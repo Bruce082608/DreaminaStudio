@@ -82,6 +82,41 @@ const pricing = () => ({
   novelVideoModels: {}, videoUpscale: {}, multiframePer5Seconds: 15, updatedAt: null,
 });
 
+test('an administrator reviews the actual changes before importing a pricing backup', async ({ page }) => {
+  await open(page, 'admin', { pricing: pricing(), availability: {} }, '/#/admin');
+  const saved: unknown[] = [];
+  await page.route('**/api/admin/pricing/snapshot', route => {
+    const request = route.request();
+    if (request.method() === 'PUT') saved.push(request.postDataJSON());
+    return route.fulfill({ json: {
+      version: 1, pricing: pricing(), packages: [{ id: 'starter_100', label: 'Standard', credits: 126, priceCny: 9.5 }],
+      pricingSource: 'database', packagesSource: 'database', revision: 'current-version',
+    } });
+  });
+  await page.getByRole('button', { name: /积分与充值/ }).first().click();
+  await page.getByRole('tab', { name: '充值套餐' }).click();
+  const file = page.getByLabel('选择定价配置文件');
+  const load = (data: object) => file.setInputFiles({
+    name: '备份.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)),
+  });
+  await load({ pricing: {} });
+  await expect(page.getByRole('alert').filter({ hasText: '模型定价配置不能为空' })).toBeVisible();
+  const packages = { starter_100: { credits: 100, priceCny: 8 } };
+  const data = { packages, expectedRevision: 'old-file-version' };
+  await load(data);
+  const review = page.getByRole('dialog', { name: '核对定价变更' });
+  await expect(review).toContainText('共 2 项变化');
+  await expect(review).toContainText('126 → 100');
+  await expect(review).toContainText('9.5 → 8');
+  await page.keyboard.press('Escape');
+  await expect(review).toHaveCount(0);
+  expect(saved).toHaveLength(0);
+  await load(data);
+  await review.getByRole('button', { name: '确认导入' }).click();
+  await expect(page.getByText('定价 JSON 已导入并立即生效')).toBeVisible();
+  expect(saved).toEqual([{ version: 1, packages, expectedRevision: 'current-version' }]);
+});
+
 test('an administrator detects an official model, fills the gaps and adds it', async ({ page }) => {
   const posted = await open(page, 'admin', { pricing: pricing(), availability: {} }, '/#/admin');
   await page.getByRole('button', { name: /积分与充值/ }).first().click();

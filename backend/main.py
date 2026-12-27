@@ -113,7 +113,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
-    expose_headers=["X-MFA-Required", "Retry-After"],
+    expose_headers=["X-MFA-Required", "Retry-After", "X-Required-Credits"],
 )
 
 app.include_router(auth_routes.router)

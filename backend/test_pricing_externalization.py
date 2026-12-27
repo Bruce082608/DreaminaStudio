@@ -144,6 +144,42 @@ class PricingExternalizationTest(unittest.TestCase):
             res = self.client.get("/pricing")
             self.assertEqual(res.status_code, 503)
 
+    def test_partial_import_preserves_other_prices_and_rejects_stale_confirmation(self):
+        path = "/admin/pricing/snapshot"
+        headers = self._admin_headers()
+        packages = _sample_live_packages()
+        packages[0].update(label="保留档位", enabled=False, originalPriceCny=10, purchaseUrl="https://wzyp.cn/item/Test1")
+        original = self.client.put(path, json={"pricing": _sample_live_pricing(), "packages": packages}, headers=headers)
+        self.assertEqual(original.status_code, 200, original.text)
+        revision = original.json()["revision"]
+        self.assertEqual(self.client.get(path, headers=headers).json()["revision"], revision)
+        change = {
+            "expectedRevision": revision, "pricing": {"arkCreditsPerYuan": 28},
+            "packages": {"starter_50": {"credits": 110, "priceCny": 7}},
+        }
+        applied = self.client.put(path, json=change, headers=headers)
+        self.assertEqual(applied.status_code, 200, applied.text)
+        result = applied.json()
+        self.assertEqual(result["pricing"]["videoModels"]["seedance2.5"], 115)
+        self.assertEqual(result["pricing"]["arkCreditsPerYuan"], 28)
+        first = result["packages"][0]
+        self.assertEqual((first["credits"], first["label"], first["enabled"]), (110, "保留档位", False))
+        self.assertEqual((first["originalPriceCny"], first["purchaseUrl"]), (10, "https://wzyp.cn/item/Test1"))
+        self.assertNotEqual(result["revision"], revision)
+        self.assertEqual(self.client.put(path, json=change, headers=headers).status_code, 409)
+        for invalid in ({"pricing": {}}, {"pricing": {"typo": 25}}, {"version": 2, "pricing": _sample_live_pricing()}):
+            with self.subTest(keys=invalid.keys()):
+                self.assertIn(self.client.put(path, json=invalid, headers=headers).status_code, (400, 422))
+        self.assertEqual(self.client.get(path, headers=headers).json()["revision"], result["revision"])
+
+    def test_incomplete_first_import_in_strict_mode_is_atomic(self):
+        with patch.object(app_config, "REQUIRE_STORED_PRICING", True):
+            response = self.client.put(
+                "/admin/pricing/snapshot", json={"pricing": _sample_live_pricing()}, headers=self._admin_headers(),
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertIsNone(self.store.get_metadata(billing_service.GENERATION_PRICING_METADATA_KEY))
+
     def test_snapshot_export_import_roundtrip_is_atomic_and_mirrors_file(self):
         # Reject unknown package without partial write to model pricing.
         bad = self.client.put(

@@ -289,8 +289,11 @@ class NovelLoginTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         started = await self.pool.start_novel_login(self.account_id, actor="admin@example.com")
         self.assertEqual(started["novelLoginState"], "authorizing")
         self.assertFalse(novel_provider.is_lane_account_available(self.account_id))
-        _, account = self.snapshot_account()
+        starting, account = self.snapshot_account()
         self.assertTrue(account["novelLogin"]["running"])
+        self.assertEqual(account["dispatchState"], "logging_in")
+        self.assertEqual(starting["summary"]["loggingIn"], 1)
+        self.assertEqual(starting["summary"]["offline"], 0)
         self.assertIn("cli-auth", account["novelLogin"]["verificationUri"])
         self.assertEqual(account["novelLogin"]["userCode"], "c0ffee42")
         self.assertFalse(account["novelReady"])
@@ -312,6 +315,17 @@ class NovelLoginTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(account["novelReady"])
         self.assertIsNone(account["novelLogin"]["verificationUri"])
         self.assertEqual(snapshot["summary"]["novelReady"], 1)
+        self.assertEqual(snapshot["summary"]["dispatchable"], 1)
+        self.assertEqual(snapshot["summary"]["offline"], 0)
+        self.assertEqual(account["dispatchState"], "idle")
+        active = self.pool.snapshot({
+            "accounts": [{"id": novel_provider.lane_account_id(self.account_id), "active": 2}],
+            "active": 5, "parallelActive": 3,
+        })
+        self.assertEqual(active["summary"]["active"], 2)
+        self.assertEqual(active["summary"]["busy"], 1)
+        self.assertEqual(active["summary"]["parallelActive"], 0)
+        self.assertEqual(active["accounts"][0]["dispatchState"], "busy")
         self.assertTrue(novel_provider.is_lane_account_available(self.account_id))
         events = [event["eventType"] for event in app_config.get_state_store().list_jimeng_account_events(limit=10)]
         self.assertIn("novel_login_started", events)
@@ -912,6 +926,20 @@ class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.scheduler.tasks, [])
         self.assertEqual(self.balance(self.user), 5000)
 
+    async def test_follow_up_price_increase_needs_new_confirmation(self):
+        source, _ = self.finished_run()
+        for kind, options in (("finalize", {}), ("upscale", {"resolution": "2k", "mode": "cinema"})):
+            with self.subTest(kind=kind):
+                quote = follow_up_service.quote_follow_up(source, kind, **options)
+                with self.assertRaises(HTTPException) as raised:
+                    await follow_up_service.create_follow_up_run(
+                        source.id, kind, self.user, max_credit_cost=quote["credits"] - 1, **options,
+                    )
+                self.assertEqual(raised.exception.status_code, 409)
+                self.assertEqual(raised.exception.headers["X-Required-Credits"], str(quote["credits"]))
+        self.assertEqual(self.scheduler.tasks, [])
+        self.assertEqual(self.balance(self.user), 5000)
+
     async def test_upscale_requires_a_higher_target_and_bills_per_second(self):
         source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")
         self.assertEqual(
@@ -931,6 +959,7 @@ class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((run.taskType, run.resolution, run.upscaleMode, run.creditCost), ("video_upscale", "2k", "cinema", 80))
         again = await follow_up_service.create_follow_up_run(
             source.id, "upscale", self.user, resolution="2k", mode="cinema", idempotency_key="up-1",
+            max_credit_cost=0,
         )
         self.assertEqual(again.id, run.id)
         self.assertEqual(self.balance(self.user), 5000 - 80)

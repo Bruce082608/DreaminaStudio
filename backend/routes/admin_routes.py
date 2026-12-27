@@ -56,6 +56,8 @@ try:
     from ..jimeng_cli import get_account_snapshot
     from ..notification_service import (
         get_qq_bot_access_token,
+        publish_account_change,
+        publish_site_control,
         publish_notification_event,
         send_qq_group_message,
         validate_qq_notification_settings,
@@ -142,6 +144,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from jimeng_cli import get_account_snapshot
     from notification_service import (
         get_qq_bot_access_token,
+        publish_account_change,
+        publish_site_control,
         publish_notification_event,
         send_qq_group_message,
         validate_qq_notification_settings,
@@ -279,8 +283,12 @@ def get_admin_credit_transactions(
     transaction_type: Optional[str] = None,
     user_id: Optional[str] = None,
     limit: int = 200,
+    funding_only: bool = False,
+    before: Optional[str] = Query(default=None, max_length=128),
     _: UserRecord = Depends(require_admin),
 ):
+    if before and not (funding_only or user_id):
+        raise HTTPException(status_code=400, detail="请指定用户或切换到充值与加分流水")
     bounded_limit = min(max(int(limit), 1), 500)
     return [
         CreditTransaction(**item)
@@ -288,6 +296,8 @@ def get_admin_credit_transactions(
             user_id=user_id,
             transaction_type=transaction_type,
             limit=bounded_limit,
+            funding_only=funding_only,
+            before_id=before or None,
         )
     ]
 
@@ -330,7 +340,9 @@ def create_admin_self_grant(
     payload: AdminSelfGrantPayload,
     admin: UserRecord = Depends(require_super_admin),
 ):
-    return grant_admin_self_credits(admin, payload)
+    result = grant_admin_self_credits(admin, payload)
+    publish_account_change(admin.id)
+    return result
 
 
 @router.get("/admin/users", response_model=List[PublicUser])
@@ -380,6 +392,8 @@ def send_admin_notification(
                 raise HTTPException(status_code=404, detail="接收用户不存在") from exc
         else:
             recipients = store.list_users(status="active", connection=connection)
+            if payload.expectedRecipientCount is not None and payload.expectedRecipientCount != len(recipients):
+                raise HTTPException(status_code=409, detail="正常账号数量已变化，请同步数据并重新确认接收范围")
 
         if not recipients:
             raise HTTPException(status_code=400, detail="没有可接收通知的用户")
@@ -426,7 +440,9 @@ def create_admin_user_grant(
     payload: AdminSelfGrantPayload,
     admin: UserRecord = Depends(require_admin),
 ):
-    return grant_user_credits(admin, user_id, payload)
+    result = grant_user_credits(admin, user_id, payload)
+    publish_account_change(user_id)
+    return result
 
 
 @router.put("/admin/users/{user_id}/role", response_model=AdminUserRoleUpdateResult)
@@ -436,6 +452,7 @@ def update_admin_user_role(
     super_admin: UserRecord = Depends(require_super_admin),
 ):
     updated = update_user_role(super_admin, user_id, payload.role)
+    publish_account_change(user_id)
     return AdminUserRoleUpdateResult(user=user_to_public(updated))
 
 
@@ -455,6 +472,7 @@ def admin_revoke_user_sessions(
         updated = revoke_user_sessions(user_id)
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="用户不存在") from exc
+    publish_account_change(user_id)
     return {"user": user_to_public(updated), "tokenVersion": updated.tokenVersion}
 
 
@@ -463,6 +481,8 @@ def get_admin_agent_runs(
     status: Optional[str] = None,
     user_id: Optional[str] = None,
     limit: int = 500,
+    before: Optional[str] = Query(default=None, max_length=160),
+    q: str = Query(default="", max_length=200),
     _: UserRecord = Depends(require_super_admin),
 ):
     allowed_statuses = {
@@ -471,15 +491,19 @@ def get_admin_agent_runs(
         "reconciling",
         "completed",
         "failed",
+        "cancelled",
+        "active",
     }
     if status and status not in allowed_statuses:
         raise HTTPException(status_code=400, detail="不支持的任务状态")
     bounded_limit = min(max(int(limit), 1), 1000)
     persisted_runs = get_state_store().list_agent_runs(
         user_id=user_id,
-        statuses=[status] if status else None,
+        statuses=["queued", "generating", "reconciling"] if status == "active" else [status] if status else None,
         limit=bounded_limit,
         order_by_created=True,
+        before_id=before,
+        search=q,
     )
     return video_service.hydrate_runs(persisted_runs)
 
@@ -503,6 +527,7 @@ async def update_submission_control(
     admin: UserRecord = Depends(require_admin),
 ):
     notified_users = 0
+    pause_notices = []
     async with agent_submission_lock:
         store = get_state_store()
         with store.transaction() as connection:
@@ -584,9 +609,13 @@ async def update_submission_control(
                         },
                         connection=connection,
                     )
-                    publish_notification_event(created_pause_notification)
+                    pause_notices.append(created_pause_notification)
                 notified_users = len(recipients)
 
+    # Clients should only see changes that were committed successfully.
+    for notice in pause_notices:
+        publish_notification_event(notice)
+    publish_site_control(next_control.model_dump())
     return SubmissionControlAdminResult(
         **next_control.model_dump(),
         notifiedUsers=notified_users,
@@ -676,7 +705,7 @@ def get_agent_status(current_user: UserRecord = Depends(require_admin)):
     store = get_state_store()
     run_counts = store.get_run_status_counts()
     recent_runs = (
-        video_service.hydrate_runs(store.list_agent_runs(limit=8))
+        video_service.hydrate_runs(store.list_agent_runs(limit=8, order_by_created=True))
         if is_super_admin_role(current_user.role)
         else []
     )

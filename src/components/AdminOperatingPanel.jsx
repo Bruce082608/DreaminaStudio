@@ -240,6 +240,8 @@ export default function AdminOperatingPanel({ authToken, refreshVersion }) {
   }, [authToken, loadKey, selectedDate]);
 
   function changeDraft(field, value) {
+    setNotice('');
+    setActionError('');
     setDraft((current) => ({ ...current, [field]: value }));
   }
 
@@ -291,7 +293,7 @@ export default function AdminOperatingPanel({ authToken, refreshVersion }) {
   }
 
   async function stopMonthlyExpense(expense) {
-    if (activeAction) return;
+    if (activeAction || !window.confirm(`停止「${expense.title}」的每月记账？已入账的支出会保留，后续月份不再自动登记。`)) return;
     setActiveAction(expense.id);
     setActionError('');
     setNotice('');

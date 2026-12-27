@@ -292,6 +292,7 @@ class PricingSnapshot(BaseModel):
     """Exportable, portable snapshot of live model pricing and recharge tiers."""
 
     version: int = 1
+    revision: str
     exportedAt: float
     pricingSource: Literal["database", "file", "bootstrap"]
     packagesSource: Literal["database", "file", "partial", "bootstrap"]
@@ -303,13 +304,20 @@ class PricingSnapshot(BaseModel):
     packages: List[RechargePackage]
 
 
+class ImportedGenerationPricing(GenerationPricing):
+    # Reject misspelled keys in uploaded files rather than silently replacing
+    # the corresponding active prices with model defaults.
+    model_config = ConfigDict(extra="forbid")
+
+
 class PricingSnapshotImport(BaseModel):
     """Import payload compatible with both exported snapshots and compact maps."""
 
     model_config = ConfigDict(extra="ignore")
 
-    version: Optional[int] = 1
-    pricing: Optional[GenerationPricing] = None
+    version: int = Field(default=1, strict=True)
+    expectedRevision: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    pricing: Optional[ImportedGenerationPricing] = None
     packages: Optional[
         Union[List[PricingSnapshotPackageEntry], Dict[str, RechargePackagePricing]]
     ] = None

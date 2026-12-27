@@ -191,7 +191,7 @@ class RealtimeStreamTest(unittest.TestCase):
 
         class FakeRequest:
             def __init__(self):
-                self.disconnect_after = 3
+                self.disconnect_after = 5
                 self.calls = 0
 
             async def is_disconnected(self):
@@ -223,6 +223,8 @@ class RealtimeStreamTest(unittest.TestCase):
                     "notification": {"type": "admin_banner", "title": "横幅正文"},
                 })
                 event_bus.publish(user_topic(self.user.id), {"type": "banner_changed"})
+                event_bus.publish(user_topic(self.user.id), {"type": "account_changed"})
+                event_bus.publish(user_topic(self.user.id), {"type": "site_control", "control": {"paused": False}})
 
             feeder_task = asyncio.create_task(feeder())
             try:
@@ -237,6 +239,8 @@ class RealtimeStreamTest(unittest.TestCase):
         self.assertIn("历史通知", joined)
         self.assertIn("实时通知", joined)
         self.assertEqual(joined.count("event: banner"), 3)
+        self.assertEqual(joined.count("event: control"), 2)
+        self.assertEqual(joined.count("event: account"), 1)
         self.assertNotIn("横幅正文", joined)
         self.assertEqual(event_bus.subscriber_count(user_topic(self.user.id)), 0)
 

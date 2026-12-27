@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { StoredAuth } from '../utils/session';
 import { apiRequest } from '../utils/api';
 import { clearStoredAuth, writeStoredAuth } from '../utils/session';
+import { ACCOUNT_CHANGED_EVENT } from '../utils/notificationFormat';
 
 export default function useSessionRefresh(token: string | undefined, userId: string | undefined, onRefresh: (auth: StoredAuth | null) => void) {
   const [warning, setWarning] = useState('');
@@ -29,7 +30,13 @@ export default function useSessionRefresh(token: string | undefined, userId: str
     void refresh();
     const online = () => { if (!disposed) setAttempt((value) => value + 1); };
     window.addEventListener('online', online);
-    return () => { disposed = true; controller.abort(); window.removeEventListener('online', online); };
+    window.addEventListener(ACCOUNT_CHANGED_EVENT, online);
+    return () => {
+      disposed = true;
+      controller.abort();
+      window.removeEventListener('online', online);
+      window.removeEventListener(ACCOUNT_CHANGED_EVENT, online);
+    };
   }, [userId, attempt, onRefresh]);
   return { warning, retry: () => setAttempt((value) => value + 1) };
 }

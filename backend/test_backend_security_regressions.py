@@ -95,6 +95,21 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         main.save_users({user.email: user})
         return user
 
+    def test_admin_funding_pages_filter_before_limiting_results(self):
+        admin = self.add_user(user_id="ledger-admin", email="operator@example.org", role="admin")
+        member = self.add_user(user_id="member", email="creator@example.org")
+        store = main.get_state_store()
+        for key, kind in enumerate(("recharge", "admin_grant", "debit", "refund")):
+            store.append_credit_transaction({
+                "id": f"tx-{key}", "userId": member.id, "userEmail": member.email, "description": "测试流水",
+                "amount": 1, "balanceAfter": 1, "type": kind, "createdAt": 200.0,
+            })
+        path = "/admin/credit-transactions?funding_only=true&limit=1"
+        headers = self.auth_headers(admin.email)
+        self.assertEqual(self.client.get(path, headers=headers).json()[0]["type"], "admin_grant")
+        self.assertEqual(self.client.get(path + "&before=tx-1", headers=headers).json()[0]["type"], "recharge")
+        self.assertEqual(self.client.get(path, headers=self.auth_headers(member.email)).status_code, 403)
+
     def test_ledger_pages_are_stable_across_new_entries_and_scoped_to_the_owner(self):
         member = self.add_user(user_id="ledger-owner", email="owner@example.org")
         other = self.add_user(user_id="ledger-other", email="other@example.org")
@@ -472,6 +487,12 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             json=payload,
             headers=self.auth_headers(super_admin.email),
         )
+        conflict = self.client.post(
+            "/admin/billing/self-grant",
+            json={**payload, "amount": payload["amount"] + 1},
+            headers=self.auth_headers(super_admin.email),
+        )
+        self.assertEqual(conflict.status_code, 409)
         second_grant = self.client.post(
             "/admin/billing/self-grant",
             json={**payload, "amount": 5, "idempotencyKey": "grant-test-002"},
@@ -566,6 +587,9 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(granted.json()["transaction"]["amount"], 120)
         self.assertEqual(granted.json()["transaction"]["type"], "admin_grant")
         self.assertIn("operator@example.com", granted.json()["transaction"]["description"])
+        user_ledger = self.client.get("/billing/me", headers=self.auth_headers(target.email))
+        self.assertNotIn("operator@example.com", user_ledger.json()["transactions"][0]["description"])
+        self.assertIn(payload["reason"], user_ledger.json()["transactions"][0]["description"])
         self.assertEqual(
             main.get_state_store().get_user(user_id=target.id)["creditBalance"],
             135,
@@ -732,6 +756,13 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             "/notifications",
             headers=self.auth_headers(target.email),
         )
+        changed_count = self.client.post(
+            "/admin/notifications",
+            json={"audience": "all", "expectedRecipientCount": 1000, "title": "范围已变化",
+                  "message": "该内容不应送达", "idempotencyKey": "broadcast-count-changed"},
+            headers=self.auth_headers(admin.email),
+        )
+        self.assertEqual(changed_count.status_code, 409)
         broadcast = self.client.post(
             "/admin/notifications",
             json={

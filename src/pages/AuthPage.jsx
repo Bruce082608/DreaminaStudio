@@ -18,6 +18,7 @@ import {
   WandSparkles,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import usePublicSiteControl from '../hooks/usePublicSiteControl';
 import { codeSentMessage, readEmailChallenge, saveEmailChallenge } from '../utils/emailChallenge';
 import { formatUserError } from '../utils/userErrors';
 import { REGISTRATION_CLOSED_MESSAGE } from '../utils/appConstants';
@@ -39,7 +40,6 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   const [challenge, setChallenge] = useState(() => nativeAndroid ? null : readEmailChallenge(purpose));
   const [isReset, setIsReset] = useState(!isRegister && Boolean(challenge));
   const needsCode = isRegister || isReset;
-  const [siteControl, setSiteControl] = useState(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState(challenge?.email || '');
   const [password, setPassword] = useState('');
@@ -59,6 +59,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
   const [error, setError] = useState('');
   const [serverSheetOpen, setServerSheetOpen] = useState(false);
   const [serverRevision, setServerRevision] = useState(0);
+  const { control: siteControl, refresh: refreshControl } = usePublicSiteControl(true, serverRevision);
   const [serverUrlLabel, setServerUrlLabel] = useState('https://dreamer3.com');
   const registrationEnabled = siteControl?.registrationEnabled !== false;
   const registrationMessage = siteControl?.registrationMessage || REGISTRATION_CLOSED_MESSAGE;
@@ -71,20 +72,6 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
       })
       .catch(() => {});
   }, [nativeAndroid, serverRevision]);
-
-  useEffect(() => {
-    let isMounted = true;
-    apiRequest('/submission-control')
-      .then((control) => {
-        if (isMounted) setSiteControl(control);
-      })
-      .catch(() => {
-        // The backend remains authoritative if the public status request is unavailable.
-      });
-    return () => {
-      isMounted = false;
-    };
-  }, [serverRevision]);
 
   useEffect(() => {
     if (!challenge) return undefined;
@@ -169,6 +156,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
       setCodeMessage(codeSentMessage(purpose, lifetime, result.message));
       codeInput.current?.focus();
     } catch (requestError) {
+      if (isRegister && requestError.status === 403) refreshControl();
       if (requestError.retryAfterMs > 0) {
         updateChallenge({ ...challenge, email: normalizedEmail, retryAt: Date.now() + requestError.retryAfterMs });
       }
@@ -260,6 +248,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
       if (!nativeAndroid) saveEmailChallenge(null);
       onAuthSuccess(result, isRegister);
     } catch (requestError) {
+      if (isRegister && requestError.status === 403) refreshControl();
       if (!needsCode && requestError?.mfaRequired === 'totp') {
         setMfaRequired(true);
       } else if (needsCode && requestError.status === 400 && requestError.message.includes('验证码')) {
@@ -328,6 +317,7 @@ function AuthPage({ mode, onAuthSuccess, onSwitchMode, onShowHome }) {
             <div className="api-error" role="alert" aria-live="polite">
               <AlertTriangle size={15} />
               <span>{registrationMessage}</span>
+              <button type="button" className="auth-forgot" onClick={refreshControl}>重新检查</button>
             </div>
           ) : null}
 

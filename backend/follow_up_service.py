@@ -159,6 +159,7 @@ async def create_follow_up_run(
     resolution: str = "",
     mode: str = "",
     idempotency_key: Optional[str] = None,
+    max_credit_cost: Optional[int] = None,
 ) -> AgentRun:
     """Validate, charge and queue a sample-to-final or upscale run."""
     source, source_shot = await run_blocking('follow_up_source', _source_run_and_shot, source_run_id, user)
@@ -196,6 +197,8 @@ async def create_follow_up_run(
                 )
                 return agent_service.agent_run_with_queue_info(existing_run)
 
+        credits = int(quote["credits"])
+        video_service.assert_credit_limit(credits, max_credit_cost)
         await run_blocking('generation_submission_gate', assert_task_submission_allowed, user)
         await run_blocking('generation_availability', assert_model_available, task_type, model, user)
         await run_blocking('generation_provider_ready', assert_provider_ready, model, user)
@@ -206,7 +209,6 @@ async def create_follow_up_run(
 
         label = FOLLOW_UP_TASK_TYPE_LABELS[task_type]
         seconds = _source_seconds(source)
-        credits = int(quote["credits"])
         now = time.time()
         run_id = f"agent-{int(now * 1000)}-{secrets.token_hex(4)}"
         run = AgentRun(

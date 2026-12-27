@@ -520,7 +520,9 @@ async def create_agent_run(
     current_user: UserRecord = Depends(get_current_user),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
-    run = await video_service.create_run(payload, current_user, idempotency_key)
+    run = await video_service.create_run(
+        payload, current_user, idempotency_key, max_credit_cost=payload.maxCreditCost,
+    )
     return video_service.run_for_viewer(run, current_user)
 
 
@@ -552,6 +554,7 @@ async def create_agent_run_follow_up(
         resolution=payload.resolution,
         mode=payload.mode,
         idempotency_key=idempotency_key,
+        max_credit_cost=payload.maxCreditCost,
     )
     return video_service.run_for_viewer(run, current_user)
 

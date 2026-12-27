@@ -21,6 +21,7 @@ import RunMedia from '../components/RunMedia';
 import ImagePreviewDialog from '../components/ImagePreviewDialog';
 import ModalLayer from '../components/ModalLayer';
 import { TaskNotificationContext } from '../utils/taskNotification';
+import { currentSiteControl, SITE_CONTROL_EVENT } from '../utils/notificationFormat';
 import { canChooseDownloadDirectory } from '../utils/downloadDirectory';
 import { canShareFile, downloadHistoryItem, downloadLocationMessage, shareFile } from '../utils/historyDownloads';
 import {
@@ -556,10 +557,12 @@ function Workspace({
     return validateGenerationDraft(draft);
   }, [draft, customSizeActive]);
 
-  const estimatedCreditCost = useMemo(
-    () => calculateTaskCreditCost(draft, billing?.pricing),
-    [billing?.pricing, draft],
-  );
+  // A server quote can include measured reference durations the browser did
+  // not know. A second click confirms it only for the unchanged draft.
+  const [revisedQuote, setRevisedQuote] = useState(null);
+  const calculatedCost = useMemo(() => calculateTaskCreditCost(draft, billing?.pricing), [billing?.pricing, draft]);
+  const estimatedCreditCost = revisedQuote && revisedQuote.original === calculatedCost
+    && revisedQuote.draft === JSON.stringify(draft) ? revisedQuote.credits : calculatedCost;
 
   const runLocked = isSubmitting || !draftReady;
   // Phones get bottom tabs: 创作 (composer + current result), 任务 (progress
@@ -1308,7 +1311,7 @@ function Workspace({
 
     apiRequest('/submission-control')
       .then((control) => {
-        if (isMounted) setSubmissionControl(control);
+        if (isMounted) setSubmissionControl(current => currentSiteControl(current, control));
       })
       .catch(() => {
         // The backend remains authoritative; a failed status check must not hide the workspace.
@@ -1317,7 +1320,16 @@ function Workspace({
     return () => {
       isMounted = false;
     };
-  }, [auth?.token]);
+  }, [auth?.token, auth?.user?.creditBalance]);
+
+  useEffect(() => {
+    function onControl({ detail }) {
+      setSubmissionControl(current => currentSiteControl(current, detail));
+      if (!detail.paused) setApiError(current => current === SUBMISSION_PAUSED_MESSAGE ? '' : current);
+    }
+    window.addEventListener(SITE_CONTROL_EVENT, onControl);
+    return () => window.removeEventListener(SITE_CONTROL_EVENT, onControl);
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -1383,11 +1395,10 @@ function Workspace({
   }, [auth?.token]);
 
   useEffect(() => {
-    if (petAwake) return undefined;
     const onFocus = () => { refreshBilling().catch(() => {}); };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [petAwake, refreshBilling]);
+  }, [refreshBilling]);
 
   function syncAgentRun(latestRun) {
     if (activeRunIdRef.current !== latestRun.id) {
@@ -2129,10 +2140,13 @@ function Workspace({
         authToken: auth?.token,
         headers: { 'Idempotency-Key': submissionAttemptRef.current.key },
         requestPolicy: apiRequestPolicies.createAgentRun,
-        body: JSON.stringify(payload),
+        // Keep the cost out of the idempotency signature. A lost response
+        // followed by a price change must still recover the original run.
+        body: JSON.stringify({ ...payload, maxCreditCost: estimatedCreditCost ?? 0 }),
       });
 
       outcome = 'accepted';
+      setRevisedQuote(null);
       setActiveRunId(agentRun.id);
       activeRunIdRef.current = agentRun.id;
       // A successful deliberate click starts a fresh generation, even when
@@ -2156,7 +2170,11 @@ function Workspace({
       if (error.message === SUBMISSION_PAUSED_MESSAGE) {
         setSubmissionControl({ paused: true, message: error.message });
       }
-      setRunStatus('failed');
+      if (error.requiredCredits) {
+        setRevisedQuote({ draft: JSON.stringify(draft), credits: error.requiredCredits, original: calculatedCost });
+        refreshBilling().catch((cause) => setBillingError(cause.message));
+      }
+      setRunStatus(error.requiredCredits ? 'idle' : 'failed');
       setIsGenerating(false);
     } finally {
       submission.finish(controller.signal.aborted ? 'cancelled' : outcome);
@@ -2363,13 +2381,10 @@ function Workspace({
 
   function handleHeaderNotification(notification) {
     if (notification.type === 'submission_paused') {
-      setSubmissionControl((current) => ({
-        ...current,
-        paused: true,
-        message: notification.message || SUBMISSION_PAUSED_MESSAGE,
+      setSubmissionControl((current) => Number(current?.updatedAt || 0) >= notification.createdAt ? current : ({
+        ...current, paused: true, message: notification.message || SUBMISSION_PAUSED_MESSAGE,
         updatedAt: notification.createdAt,
       }));
-      setApiError(notification.message || SUBMISSION_PAUSED_MESSAGE);
     }
   }
 
@@ -2728,6 +2743,7 @@ function Workspace({
                 key={activeRunId}
                 availability={modelSettings.availability}
                 onCreated={handleFollowUpCreated}
+                onPriceChanged={() => refreshBilling().catch((cause) => setBillingError(cause.message))}
                 pricing={billing?.pricing}
                 run={activeProject}
                 token={auth?.token}
@@ -3302,7 +3318,7 @@ function Workspace({
                     type="button"
                   >
                     <span className="single-submit-cost" title={perVideoPriceLabel || undefined}>
-                      {estimatedCreditCost === null ? '读取报价' : `${estimatedCreditCost} 积分`}
+                      {estimatedCreditCost === null ? '获取报价' : `${estimatedCreditCost} 积分`}
                     </span>
                     <strong key={submitLabel}>{submitLabel}</strong>
                     <span className="single-submit-icon" aria-hidden="true">

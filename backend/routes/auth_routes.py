@@ -872,6 +872,10 @@ async def stream_notifications(
             for notification in reversed(catch_up):
                 cursor = max(cursor, float(notification["createdAt"]))
                 yield f"event: notification\ndata: {encode(notification)}\n\n"
+            # A resume has no inbox notice. Resync on every reconnect, after
+            # replaying any older pause notifications from the catch-up list.
+            control = await asyncio.to_thread(load_submission_control)
+            yield f"event: control\ndata: {control.model_dump_json()}\n\n"
             while not await request.is_disconnected():
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15)
@@ -879,6 +883,12 @@ async def stream_notifications(
                     yield ": heartbeat\n\n"
                     continue
                 notification = event.get("notification") or {}
+                if event.get("type") == "account_changed":
+                    yield "event: account\ndata: {}\n\n"
+                    continue
+                if event.get("type") == "site_control":
+                    yield f"event: control\ndata: {json.dumps(event['control'], ensure_ascii=False)}\n\n"
+                    continue
                 if event.get("type") == "banner_changed" or notification.get("type") == ADMIN_BANNER_TYPE:
                     yield "event: banner\ndata: {}\n\n"
                     continue

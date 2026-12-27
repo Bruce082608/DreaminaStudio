@@ -293,6 +293,7 @@
 .admin-shell :is(.agent-message:not(.error), .admin-user-message.success, .admin-billing-message.success, .admin-notification-feedback.success, .jimeng-pool-notice.success) { border-color: var(--a-good-border); background: var(--a-good-bg); color: var(--a-good); }
 .admin-shell :is(.agent-message.error, .admin-user-message.error, .admin-billing-message.error, .admin-notification-feedback.error, .jimeng-pool-notice.error, .jimeng-account-error) { border-color: var(--a-bad-border); background: var(--a-bad-bg); color: var(--a-bad); }
 .admin-shell .jimeng-pool-notice.warning { border-color: var(--a-warn-border); background: var(--a-warn-bg); color: var(--a-warn); }
+.admin-shell .jimeng-pool-notice.info { border-color: var(--a-border); background: var(--a-sunken); color: var(--a-text-2); }
 
 /* Status pills & badges */
 .admin-shell :is(.role-badge, .status-badge, .status-pill) {
@@ -590,9 +591,10 @@
 .admin-shell .admin-model-switch[aria-checked='true'] { border-color: var(--a-good); background: var(--a-good); }
 
 /* ---------- Jimeng account pool ---------- */
-.admin-shell .jimeng-pool-panel { display: grid; gap: 1rem; }
+.admin-shell .jimeng-pool-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .admin-shell .jimeng-pool-panel .section-heading { margin-bottom: 0; }
 .admin-shell .jimeng-pool-heading > div { display: flex; align-items: center; gap: 0.75rem; }
+.admin-shell .jimeng-pool-heading button { flex: none; white-space: nowrap; }
 .admin-shell :is(.jimeng-pool-heading button, .jimeng-account-actions button, .user-credit-grant-button) { min-height: 2rem; padding: 0 0.7rem; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); color: var(--a-text-2); font-size: 0.75rem; font-weight: 550; box-shadow: var(--a-shadow); }
 .admin-shell :is(.jimeng-pool-heading button, .jimeng-account-actions button, .user-credit-grant-button):hover:not(:disabled) { border-color: var(--a-border-strong); background: var(--a-surface); color: var(--a-text); }
 .admin-shell :is(.jimeng-account-create button, .jimeng-account-actions button.primary) { border-color: var(--a-ink); background: var(--a-ink); color: var(--a-on-ink); box-shadow: var(--a-shadow); }
@@ -652,10 +654,37 @@
 .admin-shell .jimeng-pool-empty { border-color: var(--a-border-strong); border-radius: var(--a-radius); background: var(--a-sunken); color: var(--a-faint); }
 
 /* ---------- Users ---------- */
-.admin-shell .admin-users-panel { display: grid; gap: 1rem; }
+.admin-shell .admin-users-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; scroll-margin-top: 6rem; container: admin-users / inline-size; }
+.admin-shell .admin-users-panel > * { min-width: 0; }
+.admin-shell .admin-users-panel .admin-user-filters { margin: 0; }
+.admin-shell .admin-user-table .user-identity > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.admin-shell .admin-user-table .user-identity :is(strong, small) { white-space: normal; overflow-wrap: anywhere; }
+@container admin-users (min-width: 34rem) {
+  .admin-shell .admin-users-panel .admin-user-filters { grid-template-columns: minmax(0, 1fr) minmax(8rem, 24%) minmax(8rem, 22%); }
+}
+.admin-shell .user-device-button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: .3rem;
+  min-height: 2rem;
+  min-width: 2rem;
+  border: 1px solid var(--a-border);
+  border-radius: var(--a-radius-sm);
+  background: var(--a-surface);
+  color: var(--a-muted);
+  font-size: .75rem;
+  cursor: pointer;
+}
+.admin-shell .user-device-button:hover:not(:disabled) { color: var(--a-bad); border-color: currentColor; }
+.admin-shell .user-device-button > span { display: none; }
+.admin-shell .admin-user-grant-dialog form > p.admin-user-confirm { font-size: .88rem; color: var(--a-text-2); }
+.admin-shell .admin-user-grant-dialog header > div { min-width: 0; overflow-wrap: anywhere; }
 .admin-shell .admin-users-panel .section-heading { margin-bottom: 0; }
 .admin-shell :is(.jimeng-task-table, .jimeng-model-table, .user-table) { overflow-x: auto; border: 1px solid var(--a-border); border-radius: var(--a-radius-sm); background: var(--a-surface); }
-.admin-shell .admin-user-table .user-row { grid-template-columns: minmax(14rem, 1.6fr) 5.5rem 5.5rem minmax(4.5rem, 0.6fr) minmax(5rem, 0.6fr) minmax(4.5rem, 0.5fr) repeat(2, minmax(7rem, 0.8fr)) 6.5rem; min-width: 67.5rem; }
+.admin-shell .admin-user-table .user-row { grid-template-columns: minmax(12rem, 1.6fr) 5.1rem 4.2rem minmax(4rem, .6fr) minmax(4rem, .6fr) 3.6rem repeat(2, minmax(6rem, .8fr)) 14.5rem; min-width: 67.5rem; }
+.admin-shell .admin-user-table .user-row-actions { gap: .32rem; }
+.admin-shell .admin-user-table .user-row-actions > button { white-space: nowrap; }
 .admin-shell :is(.jimeng-task-head, .jimeng-model-head, .user-row-head) { background: var(--a-sunken); color: var(--a-muted); }
 .admin-shell .user-row-head span { color: var(--a-muted); font-size: 0.72rem; font-weight: 550; }
 .admin-shell :is(.jimeng-task-row, .user-row) { border-color: var(--a-border); }
@@ -827,9 +856,12 @@
   .admin-shell .agent-status-grid { grid-template-columns: minmax(0, 1fr); }
   .admin-shell .empty-admin-state { margin: 12dvh 1rem; padding: 1.5rem; }
 
-  /* Responsive mobile cards for admin user table (replaces 1080px horizontal-scroll-only grid). */
+}
+
+/* The sidebar changes the usable width. Keep all actions on screen even
+   when a landscape tablet has more than 720px of viewport width. */
+@container admin-users (max-width: 68rem) {
   .admin-shell .admin-user-table { overflow: visible; }
-  .admin-shell .admin-user-table .user-row.user-head { display: none; }
   .admin-shell .admin-user-table .user-row {
     min-width: 0;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -897,9 +929,11 @@
   .admin-shell :is(.admin-recharge-list, .admin-credit-transaction-list) { max-height: none; overflow: visible; }
   .admin-shell .jimeng-pool-heading { flex-wrap: wrap; align-items: center; }
   :root .admin-shell .jimeng-pool-heading > div { flex-flow: row nowrap; align-items: center; justify-content: space-between; gap: 0.75rem; width: 100%; }
-  .admin-shell .jimeng-pool-heading > div > :first-child { min-width: 0; text-align: left; }
+  .admin-shell .jimeng-pool-heading > div > :first-child { min-width: 0; text-align: left; white-space: normal; }
 
-  /* 用户管理: sort buttons in one scrolling row, then one labelled card per user. */
+}
+
+@container admin-users (max-width: 68rem) {
   .admin-shell .admin-user-table .user-row.user-row-head {
     display: flex;
     gap: 0.4rem;
@@ -936,7 +970,33 @@
   .admin-shell .admin-user-table .user-row > em.status-badge { justify-self: start; }
   .admin-shell .admin-user-table .user-row > .user-row-actions > button { flex: 1; justify-content: center; }
   .admin-shell .user-identity strong { overflow-wrap: anywhere; }
+}
 
+@container admin-users (min-width: 34rem) and (max-width: 68rem) {
+  .admin-shell .admin-user-table { border: 0; background: transparent; }
+  .admin-shell .admin-user-table .user-row:not(.user-row-head) {
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    gap: .8rem .45rem;
+    align-items: center;
+  }
+  .admin-shell .admin-user-table .user-row > .user-identity { grid-column: 1 / 4; min-width: 0; }
+  .admin-shell .admin-user-table .user-row > .role-badge { grid-column: 4 / 6; }
+  .admin-shell .admin-user-table .user-row > .status-badge { grid-column: 6 / 7; min-width: 0; }
+  .admin-shell .admin-user-table .user-row > em[data-label] { grid-column: span 2; align-self: start; min-width: 0; }
+  .admin-shell .admin-user-table .user-row > .user-row-actions {
+    grid-column: 7 / 11; grid-row: 1;
+    border: 0; padding: 0; justify-content: flex-end; gap: .35rem;
+  }
+  .admin-shell .admin-user-table .user-row > .user-row-actions > button { flex: none; min-height: 2.5rem; }
+  .admin-shell .admin-user-table .user-row > .user-row-actions > .user-device-button { width: 2.5rem; }
+}
+
+@container admin-users (min-width: 34rem) and (max-width: 40rem) {
+  .admin-shell .admin-user-table .user-row-actions :is(.user-role-toggle-button, .user-credit-grant-button) { padding-inline: .45rem; }
+  .admin-shell .admin-user-table .user-row-actions :is(.user-role-toggle-button, .user-credit-grant-button) svg { display: none; }
+}
+
+@media (max-width: 720px) {
   /* The dialog sits at the top so the keyboard never covers its buttons. */
   .admin-user-grant-backdrop { place-items: start center; }
 }
@@ -964,4 +1024,37 @@
 @media (min-width: 721px) {
   html.is-native-android .admin-shell .admin-topbar { padding-top: calc(0.6rem + var(--app-safe-top)); height: auto; }
   html.is-native-android .admin-shell .admin-sidebar { padding-top: calc(0.5rem + var(--app-safe-top)); padding-bottom: calc(0.75rem + var(--app-safe-bottom)); }
+}
+.admin-shell .admin-task-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .85rem 1rem;
+  border-top: 1px solid var(--a-border);
+  font-size: .8rem;
+  color: var(--a-muted);
+}
+.admin-shell .admin-task-pager > span { margin-right: auto; overflow-wrap: anywhere; }
+.admin-shell .admin-task-pager[role='alert'] { color: var(--studio-danger-ink); }
+.admin-shell .admin-task-detail-grid li { overflow-wrap: anywhere; }
+.admin-shell .admin-code-export { flex-wrap: wrap; }
+.admin-shell .admin-code-export > span { flex: 1 1 17rem; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .admin-shell .admin-user-table .user-row > .user-row-actions > .user-device-button { flex: 0 0 2.75rem; min-height: 2.75rem; }
+  .admin-shell .admin-user-table .user-row > .user-row-actions > button { min-width: 0; padding-inline: .35rem; }
+  .admin-shell .admin-user-table .user-row.user-row-head { width: 100%; max-width: 100%; }
+  .admin-shell .admin-user-grant-dialog .admin-user-grant-actions { flex-wrap: wrap; }
+  .admin-shell .admin-user-grant-dialog .admin-user-grant-actions button { min-width: 0; padding-inline: .8rem; }
+  .admin-shell .admin-user-grant-dialog form { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 400px) {
+  .admin-shell .admin-user-table .user-row.user-row-head { display: grid; grid-template-columns: 1fr 1fr; }
+  .admin-shell .admin-user-table .user-row.user-row-head > span[role='columnheader'] { width: 100%; }
+  .admin-shell .admin-user-table .user-row-head .user-sort-button { width: 100%; justify-content: center; }
+  .admin-shell .admin-user-table .user-row-actions .user-role-toggle-button svg { display: none; }
+  .admin-shell .admin-topbar-actions { gap: .2rem; }
+  .admin-shell .admin-topbar-heading { gap: .4rem; }
+  .admin-shell.admin-dashboard-shell .admin-topbar .admin-topbar-title h1 { font-size: 1rem; white-space: nowrap; }
 }

@@ -50,7 +50,7 @@ const dispatchLabels = {
 };
 
 function formatPoolTime(value) {
-  if (!Number.isFinite(Number(value))) return '暂无';
+  if (!Number.isFinite(Number(value)) || Number(value) <= 0) return '暂无';
   return new Intl.DateTimeFormat('zh-CN', {
     month: '2-digit',
     day: '2-digit',
@@ -86,6 +86,7 @@ export default function JimengAccountsPanel({
   authToken,
   error,
   message,
+  mockMode,
   onCreate,
   onDelete,
   onHealth,
@@ -102,6 +103,8 @@ export default function JimengAccountsPanel({
   const qrUrlsRef = useRef({});
   const accounts = Array.isArray(pool?.accounts) ? pool.accounts : [];
   const summary = pool?.summary || {};
+  const available = summary.dispatchable ?? summary.available ?? '—';
+  const acting = Boolean(actionKey);
   const loggingKey = accounts
     .filter((account) => account.login?.running)
     .map((account) => `${account.id}@${account.login?.startedAt || 0}`)
@@ -175,45 +178,50 @@ export default function JimengAccountsPanel({
       <div className="section-heading jimeng-pool-heading">
         <span><ServerCog size={18} />即梦账号池</span>
         <div>
-          <small>{summary.available ?? 0} 个账号可接单，当前 {summary.active ?? 0} 个任务执行中</small>
-          <button disabled={actionKey === 'refresh'} onClick={onRefresh} type="button">
+          <small>{pool ? `${available} 个账号可接单，当前 ${summary.active ?? '—'} 个任务执行中` : '账号状态待同步'}</small>
+          <button disabled={acting} onClick={onRefresh} type="button">
             <RefreshCw className={actionKey === 'refresh' ? 'spin' : ''} size={14} />
             刷新
           </button>
         </div>
       </div>
 
-      <div className="jimeng-pool-summary">
+      {pool ? <div className="jimeng-pool-summary">
         <SummaryCard icon={ServerCog} label="账号总数" value={summary.total ?? 0} />
-        <SummaryCard icon={BadgeCheck} label="当前可用" tone="good" value={summary.available ?? 0} />
+        <SummaryCard icon={BadgeCheck} label="当前可用" tone={available > 0 ? 'good' : ''} value={available} />
         <SummaryCard
           icon={ShieldCheck}
-          label="官方 CLI 已授权"
-          tone={Number(summary.officialReady) > 0 ? 'good' : 'warning'}
+          label="官方 CLI 可用"
+          tone={Number(summary.officialReady) > 0 ? 'good' : mockMode ? '' : 'warning'}
           value={summary.officialReady ?? 0}
         />
         <SummaryCard
           icon={Clapperboard}
-          label="短剧 CLI 已授权"
+          label="短剧 CLI 可用"
           tone={Number(summary.novelReady) > 0 ? 'good' : ''}
           value={summary.novelCliAvailable === false ? '未安装' : summary.novelReady ?? 0}
         />
-        <SummaryCard icon={Workflow} label="执行中" tone="active" value={summary.busy ?? 0} />
+        <SummaryCard icon={Workflow} label="忙碌账号" tone="active" value={summary.busy ?? 0} />
         <SummaryCard icon={Clock3} label="登录/授权中" value={summary.loggingIn ?? 0} />
         <SummaryCard icon={CircleOff} label="不可调度" tone="warning" value={summary.offline ?? 0} />
         <SummaryCard
           icon={ShieldCheck}
-          label="普通模型可用并发"
+          label={mockMode ? '本地测试并发' : '普通模型可用并发'}
           tone="primary"
           value={`${summary.availableConcurrency ?? 0}/${summary.totalConcurrency ?? 0}`}
         />
-      </div>
+      </div> : null}
 
-      {Number(summary.officialReady ?? 0) === 0 ? (
+      {mockMode ? (
+        <div className="jimeng-pool-notice info" role="status">
+          <ServerCog size={15} />当前为本地测试模式，模拟生成无需授权。切换到内置 CLI 前请核对账号状态。
+        </div>
+      ) : pool && Number(summary.officialReady) === 0 ? (
         <div className="jimeng-pool-notice warning" role="alert">
           <AlertTriangle size={15} />
-          图片生成等任务类型必须使用官方 dreamina CLI。当前没有账号完成官方授权，
-          请在下方账号上点击“官方授权”并打开授权链接完成登录，否则图片任务无法提交。
+          {summary.officialCliAvailable === false
+            ? '服务器未安装官方 dreamina CLI，依赖官方授权的模型暂不可用。'
+            : '暂无可用的官方授权账号。使用需要官方 CLI 的模型前，请先启用账号并完成下方的「官方授权」。'}
         </div>
       ) : null}
 
@@ -237,7 +245,7 @@ export default function JimengAccountsPanel({
             <option value="us">美国</option>
           </select>
         </label>
-        <button disabled={!displayName.trim() || actionKey === 'create'} type="submit">
+        <button disabled={!displayName.trim() || acting} type="submit">
           {actionKey === 'create' ? <Loader2 className="spin" size={16} /> : <Plus size={16} />}
           创建栏位
         </button>
@@ -247,11 +255,11 @@ export default function JimengAccountsPanel({
       {message ? <div className="jimeng-pool-notice success" role="status"><BadgeCheck size={15} />{message}</div> : null}
 
       <div className="jimeng-account-rows">
-        {accounts.length === 0 ? (
+        {!pool ? null : accounts.length === 0 ? (
           <div className="jimeng-pool-empty">
             <ServerCog size={24} />
             <strong>账号池还是空的</strong>
-            <span>创建第一个栏位后，点击登录并扫码即可加入号池。</span>
+            <span>创建第一个栏位后，按所用模型选择官方授权、短剧 CLI 授权或旧版登录。</span>
           </div>
         ) : accounts.map((account) => {
           const loginAction = actionKey === `${account.id}:login`;
@@ -261,7 +269,8 @@ export default function JimengAccountsPanel({
           const healthAction = actionKey === `${account.id}:health`;
           const toggleAction = actionKey === `${account.id}:toggle`;
           const deleteAction = actionKey === `${account.id}:delete`;
-          const accountBusy = Number(account.active) > 0;
+          const accountBusy = Number(account.active) > 0 || Number(account.novelActive) > 0;
+          const signingIn = account.login?.running || account.officialLogin?.running || account.novelLogin?.running;
           const qrEntry = qrUrls[account.id];
           const currentQrUrl = qrEntry?.sessionKey === String(account.login?.startedAt || 0)
             ? qrEntry.url
@@ -304,13 +313,14 @@ export default function JimengAccountsPanel({
                     <strong>{account.novelActive ?? 0}{account.novelMaxConcurrency ? `/${account.novelMaxConcurrency}` : ''}</strong>
                   </span>
                   <span><small>短剧 CLI 积分</small><strong>{account.novelCredit ?? '待同步'}</strong></span>
-                  <span><small>累计完成</small><strong>{account.completed ?? 0}</strong></span>
+                  <span><small>累计完成</small><strong>{(account.completed ?? 0) + (account.novelCompleted ?? 0)}</strong></span>
                   <span><small>最近使用</small><strong>{formatPoolTime(account.lastUsedAt)}</strong></span>
                 </div>
                 <div className="jimeng-account-actions">
                   <button
                     className="primary"
-                    disabled={officialAction || account.login?.running}
+                    disabled={acting || account.login?.running || summary.officialCliAvailable === false}
+                    title={summary.officialCliAvailable === false ? '服务器未安装官方 dreamina CLI' : undefined}
                     onClick={() => onOfficialLogin(
                       account.id,
                       Boolean(account.officialLogin?.running)
@@ -331,7 +341,7 @@ export default function JimengAccountsPanel({
                         : '官方授权'}
                   </button>
                   <button
-                    disabled={novelAction || summary.novelCliAvailable === false}
+                    disabled={acting || summary.novelCliAvailable === false}
                     onClick={() => onNovelLogin(
                       account.id,
                       Boolean(account.novelLogin?.running) || novelState === 'logged_in' || novelState === 'expired',
@@ -349,7 +359,7 @@ export default function JimengAccountsPanel({
                       : novelState === 'logged_in' ? '重新授权短剧 CLI' : '短剧 CLI 授权'}
                   </button>
                   <button
-                    disabled={loginAction || account.officialLogin?.running}
+                    disabled={acting || account.officialLogin?.running}
                     onClick={() => onLogin(account.id, Boolean(account.login?.running))}
                     type="button"
                   >
@@ -363,7 +373,7 @@ export default function JimengAccountsPanel({
                       : account.loginState === 'logged_in' ? '旧版重新登录' : '旧版登录'}
                   </button>
                   <button
-                    disabled={healthAction || account.login?.running || account.officialLogin?.running}
+                    disabled={acting || signingIn}
                     onClick={() => onHealth(account.id)}
                     type="button"
                   >
@@ -374,7 +384,8 @@ export default function JimengAccountsPanel({
                   <button
                     aria-checked={Boolean(account.enabled)}
                     className={`account-switch ${account.enabled ? 'on' : 'off'}`}
-                    disabled={toggleAction}
+                    disabled={acting}
+                    aria-label={`${account.displayName} 接收新任务`}
                     onClick={() => onToggle(account.id, !account.enabled)}
                     role="switch"
                     title={account.enabled ? '点击停用：不再接收新任务' : '点击启用：重新参与任务调度'}
@@ -388,9 +399,9 @@ export default function JimengAccountsPanel({
                   {!account.enabled && onDelete && account.source !== 'environment' ? (
                     <button
                       className="danger"
-                      disabled={deleteAction || accountBusy}
+                      disabled={acting || accountBusy || signingIn}
                       onClick={() => handleDelete(account)}
-                      title={accountBusy ? '等该账号当前的任务结束后才能删除' : '删除账号栏位并清除服务器上保存的登录凭证'}
+                      title={accountBusy || signingIn ? '等该账号当前的任务或登录结束后才能删除' : '删除账号栏位并清除服务器上保存的登录凭证'}
                       type="button"
                     >
                       {deleteAction ? <Loader2 className="spin" size={15} /> : <Trash2 size={15} />}

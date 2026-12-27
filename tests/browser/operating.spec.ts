@@ -112,6 +112,10 @@ test('admin reports visualize expenses and manage one-off and monthly entries', 
   const monthlyList = page.getByRole('table', { name: '每月固定支出' });
   await expect(monthlyList.getByText('2026-12-27')).toBeVisible();
   await expect(day.getByText('¥1.75')).toBeVisible();
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await monthlyList.getByRole('button', { name: '停止记账 对象存储月费' }).click();
+  await expect(monthlyList).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
   await monthlyList.getByRole('button', { name: '停止记账 对象存储月费' }).click();
   await expect(monthlyList).toHaveCount(0);
   await expect(ledger.getByText('固定支出', { exact: true })).toBeVisible();

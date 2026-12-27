@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, BellRing, Check, Clapperboard, Coins, CreditCard, Download, Gauge, Image, Loader2, Lock, Package, Plus, Save, Send, Upload, Video } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { reviewPricingImport } from '../utils/pricingImport';
 import { formatDate, formatNumber } from '../utils/formatters';
 import { arkEstimatedCostYuan, calculateArkCreditCost, calculateMinimaxCreditCost, minimaxEstimatedCostFen, modelDisplayName, novelDraftFinalModels, novelUpscaleModel, videoModelDisplayNames, videoUpscaleModeLabels } from '../config/creation';
 import { calculateZexiCreditCost, isModelAvailable, zexiEstimatedCostYuan, zexiModels, zexiPricing, zexiStatusLabels, zexiUnitLabels } from '../config/creation';
@@ -9,9 +10,10 @@ import AdminRechargePricing from './AdminRechargePricing';
 import AdminRechargeCodes from './AdminRechargeCodes';
 import AdminModelCatalog, { AdminProviderLocks } from './AdminModelCatalog';
 import AdminSubTabs, { AdminTabPanel } from './AdminSubTabs';
+import ModalLayer from './ModalLayer';
 
 const transactionLabels = {
-  admin_grant: '管理员自助加分',
+  admin_grant: '管理员加分',
   recharge: '用户充值到账',
 };
 
@@ -82,11 +84,12 @@ const PRICING_SOURCE_LABELS = {
   bootstrap: '初始默认（请核对保存）',
 };
 
-function PricingSnapshotBar({ token, onImported, onSnapshotLoaded, refreshKey = 0 }) {
+function PricingSnapshotBar({ token, onImported, onSnapshotLoaded, refreshKey = 0, unsavedPrices }) {
   const [snapshotInfo, setSnapshotInfo] = useState(null);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [review, setReview] = useState(null);
   const fileInputRef = useRef(null);
 
   useEffect(() => {
@@ -114,7 +117,7 @@ function PricingSnapshotBar({ token, onImported, onSnapshotLoaded, refreshKey = 
         setSnapshotInfo(data);
         onSnapshotLoaded?.(data);
       }
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
       const blob = new Blob([`${JSON.stringify(data, null, 2)}\n`], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -136,21 +139,40 @@ function PricingSnapshotBar({ token, onImported, onSnapshotLoaded, refreshKey = 
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file || busy || !token) return;
-    setBusy('import');
+    setBusy('review');
     setMessage('');
     setError('');
     try {
       const text = await file.text();
       let parsed;
       try {
-        parsed = JSON.parse(text);
+        parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
       } catch {
         throw new Error('所选文件不是有效的 JSON');
       }
+      const current = await apiRequest('/admin/pricing/snapshot', { authToken: token }).catch(cause => {
+        // Strict mode supports an initial import before any prices exist.
+        if (cause.status === 503 && cause.message.includes('尚未配置')) return null;
+        throw cause;
+      });
+      setReview({ name: file.name, initial: !current, ...reviewPricingImport(parsed, current) });
+    } catch (cause) {
+      setError(cause.message || '预览定价配置失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function confirmImport() {
+    if (!review || busy || !token) return;
+    setBusy('import');
+    setMessage('');
+    setError('');
+    try {
       const saved = await apiRequest('/admin/pricing/snapshot', {
         method: 'PUT',
         authToken: token,
-        body: JSON.stringify(parsed),
+        body: JSON.stringify(review.payload),
       });
       if (saved?.pricingSource) {
         setSnapshotInfo(saved);
@@ -161,6 +183,7 @@ function PricingSnapshotBar({ token, onImported, onSnapshotLoaded, refreshKey = 
     } catch (cause) {
       setError(cause.message || '导入定价配置失败');
     } finally {
+      setReview(null);
       setBusy('');
     }
   }
@@ -197,7 +220,7 @@ function PricingSnapshotBar({ token, onImported, onSnapshotLoaded, refreshKey = 
           onClick={() => fileInputRef.current?.click()}
           type="button"
         >
-          {busy === 'import' ? <Loader2 className="spin" size={14} /> : <Upload size={14} />}
+          {busy === 'review' ? <Loader2 className="spin" size={14} /> : <Upload size={14} />}
           导入价格 JSON
         </button>
         <input
@@ -211,6 +234,36 @@ function PricingSnapshotBar({ token, onImported, onSnapshotLoaded, refreshKey = 
       </div>
       {message ? <div className="admin-billing-message success" role="status"><Check size={15} />{message}</div> : null}
       {error ? <div className="admin-billing-message error" role="alert"><AlertTriangle size={15} />{error}</div> : null}
+      {review ? (
+        <ModalLayer className="admin-pricing-review-layer" onDismiss={() => !busy && setReview(null)} aria-labelledby="pricing-review-title">
+          <section className="admin-pricing-review">
+            <header>
+              <h2 id="pricing-review-title">核对定价变更</h2>
+              <small>{review.name}</small>
+            </header>
+            <p>{review.initial ? '当前未完成首次配置，请核对导入内容。' : review.changes.length
+              ? `共 ${review.changes.length} 项变化。确认后立即生效，未列出的配置保持不变。`
+              : '与当前定价一致。确认后将这份配置保存到数据库。'}</p>
+            {unsavedPrices && review.payload.pricing ? <p role="alert">导入将替换尚未保存的模型定价编辑。</p> : null}
+            {review.changes.length ? (
+              <ul aria-label="变更明细" tabIndex={0}>
+                {review.changes.map((change, index) => (
+                  <li key={index}>
+                    <span>{change.label}</span>
+                    <span><del>{change.before}</del> → <strong>{change.after}</strong></span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <footer>
+              <button type="button" className="secondary-link-button" disabled={Boolean(busy)} onClick={() => setReview(null)}>取消</button>
+              <button type="button" className="primary-button" disabled={Boolean(busy)} onClick={confirmImport}>
+                {busy === 'import' ? '导入中…' : '确认导入'}
+              </button>
+            </footer>
+          </section>
+        </ModalLayer>
+      ) : null}
     </div>
   );
 }
@@ -237,6 +290,12 @@ export default function AdminBillingPanel({
   pricingError,
   pricingMessage,
   transactions,
+  moreFunding,
+  loadingLedger,
+  ledgerError,
+  onLoadEarlierFunding,
+  codeExports,
+  setCodeExports,
   availability,
   modelAction,
   modelError,
@@ -275,17 +334,19 @@ export default function AdminBillingPanel({
 
   async function handleGrant(event) {
     event.preventDefault();
+    if (actionKey) return;
     const numericAmount = Number(amount);
     if (!Number.isInteger(numericAmount) || numericAmount < 1 || numericAmount > 1_000_000) {
       setFormError('请输入 1 到 1,000,000 之间的整数积分。');
       return;
     }
-    if (reason.trim().length < 2) {
+    if (Array.from(reason.trim()).length < 2) {
       setFormError('请填写本次加分原因。');
       return;
     }
     setFormError('');
-    await onGrant({ amount: numericAmount, reason: reason.trim() });
+    const saved = await onGrant({ amount: numericAmount, reason: reason.trim() });
+    if (saved) setAmount('');
   }
 
   async function handleNotificationSubmit(event) {
@@ -356,7 +417,8 @@ export default function AdminBillingPanel({
   const billingTabs = [
     { id: 'billing-ledger', label: '积分流水', icon: Coins },
     { id: 'billing-packages', label: '充值套餐', icon: Package },
-    ...(canSelfGrant ? [{ id: 'billing-codes', label: '兑换码', icon: CreditCard }] : []),
+    ...(canSelfGrant ? [{ id: 'billing-codes', label: '兑换码', icon: CreditCard,
+      badge: codeExports?.some(item => !item.downloaded) ? '待下载' : null }] : []),
     { id: 'billing-models', label: '模型定价', icon: Gauge, badge: pricesChanged ? '未保存' : null },
     { id: 'billing-notify', label: 'QQ 群通知', icon: BellRing },
   ];
@@ -372,7 +434,7 @@ export default function AdminBillingPanel({
       <div className="admin-credit-summary">
         <div>
           <span>我的可用积分</span>
-          <strong>{formatNumber(billing?.balance ?? 0, '0')}</strong>
+          <strong>{billing?.balance == null ? '—' : formatNumber(billing.balance, '0')}</strong>
           <small>{canSelfGrant ? '管理员加分不会计入充值收入' : '仅超级管理员可给自己增加积分'}</small>
         </div>
         {canSelfGrant ? (
@@ -423,7 +485,7 @@ export default function AdminBillingPanel({
           <div className="admin-billing-subhead">
             <div>
               <span>充值与加分流水</span>
-              <strong>{billingTransactions.length} 条记录</strong>
+              <strong>{moreFunding ? '已加载 ' : ''}{billingTransactions.length} 条记录</strong>
             </div>
             <CreditCard size={18} />
           </div>
@@ -435,16 +497,21 @@ export default function AdminBillingPanel({
                 <article key={transaction.id}>
                   <div>
                     <strong>{transaction.userEmail}</strong>
-                    <span>{transactionLabels[transaction.type] || transaction.type}</span>
+                    <span>{transaction.type === 'admin_grant' && transaction.runId?.startsWith('admin-grant:')
+                      ? '管理员自助加分' : transactionLabels[transaction.type] || transaction.type}</span>
                     <small>{transaction.description} / {formatDate(transaction.createdAt)}</small>
                   </div>
                   <div>
-                    <strong>+{formatNumber(transaction.amount)}</strong>
+                    <strong>{transaction.amount >= 0 ? '+' : ''}{formatNumber(transaction.amount)}</strong>
                     <small>余额 {formatNumber(transaction.balanceAfter)}</small>
                   </div>
                 </article>
               ))
             )}
+            {ledgerError ? <p className="admin-billing-message error" role="alert">{ledgerError}</p> : null}
+            {moreFunding ? <button className="ghost-button" disabled={loadingLedger} type="button" onClick={onLoadEarlierFunding}>
+              {loadingLedger ? '正在读取…' : '加载更早的入账记录'}
+            </button> : null}
           </div>
         </section>
       </div>
@@ -457,6 +524,7 @@ export default function AdminBillingPanel({
             onImported={onPricingSnapshotImported}
             onSnapshotLoaded={setSnapshotInfo}
             refreshKey={snapshotRevision}
+            unsavedPrices={pricesChanged}
           />
         ) : null}
         <AdminRechargePricing
@@ -474,7 +542,9 @@ export default function AdminBillingPanel({
 
       {canSelfGrant ? (
         <AdminTabPanel id="billing-codes" active={section}>
-          {section === 'billing-codes' ? <AdminRechargeCodes packages={billing?.packages} token={authToken} /> : null}
+          {section === 'billing-codes' ? (
+            <AdminRechargeCodes packages={billing?.packages} token={authToken} exports={codeExports} setExports={setCodeExports} />
+          ) : null}
         </AdminTabPanel>
       ) : null}
 
@@ -489,7 +559,7 @@ export default function AdminBillingPanel({
             pricing={pricing}
             unsavedPrices={pricesChanged}
           />
-          <PricingSnapshotBar token={authToken} onImported={onPricingSnapshotImported} />
+          <PricingSnapshotBar token={authToken} onImported={onPricingSnapshotImported} unsavedPrices={pricesChanged} />
         </>
       ) : null}
       <section className="admin-pricing-config">

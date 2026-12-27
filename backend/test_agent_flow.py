@@ -101,6 +101,9 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             main.AgentCreatePayload(idea="时长越界", duration=61)
         with self.assertRaises(ValidationError):
             main.AgentCreatePayload(idea="非法任务类型", taskType="not-a-task")
+        for invalid in (-1, 1.5, True):
+            with self.assertRaises(ValidationError):
+                self.payload(maxCreditCost=invalid)
 
     async def test_mini_reference_submission_charges_once_and_is_idempotent(self):
         reference = main.UploadedReference(
@@ -128,8 +131,16 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             return len(queued)
 
         with patch.object(self.scheduler, "submit_many", AsyncMock(side_effect=accept)):
-            created = await main.create_agent_run(payload, self.user, "mini-reference-1")
-            duplicate = await main.create_agent_run(payload, self.user, "mini-reference-1")
+            for maximum in (0, 29):
+                with self.assertRaises(HTTPException) as raised:
+                    await main.create_agent_run(payload.model_copy(update={"maxCreditCost": maximum}), self.user, "mini-reference-1")
+                self.assertEqual(raised.exception.status_code, 409)
+                self.assertEqual(raised.exception.headers["X-Required-Credits"], "30")
+                self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 200)
+                self.assertEqual(queued, [])
+            created = await main.create_agent_run(payload.model_copy(update={"maxCreditCost": 30}), self.user, "mini-reference-1")
+            # A replay must recover the charged run even if the quote differs.
+            duplicate = await main.create_agent_run(payload.model_copy(update={"maxCreditCost": 0}), self.user, "mini-reference-1")
 
         self.assertEqual(created.id, duplicate.id)
         self.assertEqual(created.creationMode, "single")

@@ -2420,6 +2420,36 @@ test('a director folder deletes a shot card with its retries and keeps other sho
   expect(errors).toEqual([]);
 });
 
+test('a changed quote keeps the draft, asks before charging and retains the retry key', async ({ page }) => {
+  const { errors } = await app(page);
+  const attempts: { key: string, cost: number }[] = [];
+  await page.route('**/api/agent/runs', async route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.fallback();
+    attempts.push({ key: request.headers()['idempotency-key'], cost: request.postDataJSON().maxCreditCost });
+    if (attempts.length > 1) return route.fallback();
+    return route.fulfill({
+      status: 409, headers: { 'X-Required-Credits': '17' },
+      json: { detail: '本次需要 17 积分。尚未扣分，请确认后重新提交。' },
+    });
+  });
+  await page.goto('/#/create');
+  const prompt = page.locator('.single-composer textarea').first();
+  await prompt.fill('一朵白云');
+  const submit = page.locator('.single-submit-button');
+  await expect(submit).toContainText('10 积分');
+  await submit.click();
+  await expect(page.getByText(/尚未扣分/)).toBeVisible();
+  await expect(submit).toContainText('17 积分');
+  await expect(prompt).toHaveValue('一朵白云');
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0].cost).toBe(10);
+  await submit.click();
+  await expect.poll(() => attempts.length).toBe(2);
+  expect(attempts[1]).toEqual({ key: attempts[0].key, cost: 17 });
+  expect(errors).toEqual([]);
+});
+
 test('the new Jimeng model menu and preview-only follow-ups display the applicable prices', async ({ page }) => {
   const { errors, requests } = await app(page);
   const run = {
@@ -2483,6 +2513,19 @@ test('the new Jimeng model menu and preview-only follow-ups display the applicab
   await followUp.click();
   await expect(panel.getByRole('button', { name: '开始超分 · 20 积分' })).toBeVisible();
   expect(requests.filter((path) => path.includes('/follow-ups'))).toEqual([]);
+  const quotes: number[] = [];
+  await page.route('**/api/agent/runs/sample-video/follow-ups', (route) => {
+    quotes.push(route.request().postDataJSON().maxCreditCost);
+    return route.fulfill({
+      status: 409, headers: { 'X-Required-Credits': '35' },
+      json: { detail: '本次需要 35 积分。尚未扣分，请确认后重新提交。' },
+    });
+  });
+  await panel.getByRole('button', { name: '开始超分 · 20 积分' }).click();
+  await expect(panel.getByRole('alert')).toContainText('尚未扣分');
+  await expect(panel.getByRole('button', { name: '开始超分 · 35 积分' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '转为正片 · 420 积分' })).toBeVisible();
+  expect(quotes).toEqual([20]);
   expect(errors).toEqual([]);
 });
 
@@ -2728,7 +2771,7 @@ test('an admin can preview, color, send and review a top banner below the editor
   await page.route('**/api/admin/notifications', async (route) => {
     const payload = route.request().postDataJSON();
     expect(payload).toMatchObject({
-      presentation: 'banner', audience: 'all', title: '维护公告', message: '今晚维护',
+      presentation: 'banner', audience: 'all', expectedRecipientCount: 1, title: '维护公告', message: '今晚维护',
       actionLabel: '查看详情', actionPath: '#/credits', bannerColor: '#8b3589',
     });
     sentBanners.unshift({ ...payload, batchId: 'new', notifiedUsers: 1, pendingUsers: 1, sentAt: 2 });
@@ -2846,6 +2889,82 @@ test('a top banner appears live and stays dismissed on another device', async ({
   } finally {
     await secondDevice.close();
   }
+});
+
+test('admin filters users, confirms role changes and treats a grant as successful if the stats refresh fails', async ({ page }) => {
+  const admin = { ...auth, user: { ...user, id: 'operator', role: 'super_admin' } };
+  const list = Array.from({ length: 32 }, (_, i) => ({ ...user,
+    email: `member-${i}@example.test`, id: `member-${i}`, name: `创作者 ${i}`, createdAt: 1 + i }));
+  let mutations = 0;
+  await app(page, { signedOut: true });
+  await page.addInitScript(value => localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(value)), admin);
+  await page.route('**/api/auth/refresh', route => route.fulfill({ json: admin }));
+  await page.route('**/api/admin/users', route => route.fulfill({ json: list }));
+  await page.route('**/api/admin/agent/status', route => route.fulfill({ status: 503, json: { detail: '暂不可用' } }));
+  await page.route('**/api/admin/stats', route => mutations
+    ? route.fulfill({ status: 503, json: { detail: '暂不可用' } })
+    : route.fulfill({ json: { totalUsers: 32, agentRuns: 13, videoAgentRuns: 9, imageAgentRuns: 4, failedAgentRuns: 1 } }));
+  await page.route('**/api/admin/users/member-6/credits', route => {
+    mutations++;
+    list[6].creditBalance += 100;
+    return route.fulfill({ json: { user: list[6], transaction: { id: 'tx-grant' } } });
+  });
+  await page.goto('/#/admin');
+  await expect(page.getByText('视频 9 · 图片 4 · 失败 1')).toBeVisible();
+  await expect(page.getByText(/任务状态未能更新/)).toBeVisible();
+  await page.getByRole('button', { name: '用户管理', exact: true }).click();
+  const table = page.locator('.admin-user-table');
+  await expect(table.locator('.user-row:not(.user-row-head)')).toHaveCount(25);
+  await page.getByRole('button', { name: '下一页' }).click();
+  await expect(table.locator('.user-row:not(.user-row-head)')).toHaveCount(7);
+  await page.getByLabel('搜索用户', { exact: true }).fill('MEMBER-6@');
+  await expect(table.locator('.user-row:not(.user-row-head)')).toHaveCount(1);
+  await page.getByRole('button', { name: '设为管理员', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText(list[6].email);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '加积分', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('增加积分')).toBeFocused();
+  await dialog.getByLabel('增加积分').fill('0');
+  await dialog.getByRole('button', { name: '确认加积分' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('整数积分');
+  await dialog.getByLabel('增加积分').fill('100');
+  await dialog.getByRole('button', { name: '确认加积分' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/操作已生效/)).toBeVisible();
+  await expect(page.getByText(/已给 member-6/)).toBeVisible();
+  await expect(table.locator('.user-credit-balance')).toHaveText('10,100');
+  expect(mutations).toBe(1);
+  for (const width of [320, 768, 901, 1024]) {
+    await page.setViewportSize({ width, height: 660 });
+    await expect.poll(() => table.evaluate(node => {
+      const identity = node.querySelector('.user-identity')!;
+      return Math.max(node.getBoundingClientRect().right - innerWidth, node.scrollWidth - node.clientWidth,
+        identity.scrollWidth - identity.clientWidth);
+    })).toBeLessThanOrEqual(1);
+  }
+});
+
+test('account pool distinguishes simulation and missing activity from real CLI failures on narrow screens', async ({ page }) => {
+  const admin = { ...auth, user: { ...user, role: 'super_admin' } };
+  await app(page, { signedOut: true });
+  await page.addInitScript(value => localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(value)), admin);
+  await page.route('**/api/auth/refresh', route => route.fulfill({ json: admin }));
+  await page.route('**/api/admin/agent/config', route => route.fulfill({ json: { jimengMode: 'mock' } }));
+  await page.route('**/api/admin/jimeng/accounts', route => route.fulfill({ json: {
+    summary: { total: 1, dispatchable: 1, officialReady: 0, available: 0, active: 1, busy: 1 },
+    accounts: [{ id: 'demo', region: 'hk', displayName: '短剧测试', enabled: false, dispatchState: 'disabled',
+      novelActive: 1, lastUsedAt: null, lastHealthAt: null }],
+  } }));
+  await page.goto('/#/admin');
+  await page.getByRole('button', { name: '即梦账号', exact: true }).click();
+  await page.setViewportSize({ width: 320, height: 660 });
+  const pool = page.locator('.jimeng-pool-panel');
+  await expect(pool).toContainText('模拟生成无需授权');
+  await expect(pool).toContainText('最近检测：暂无');
+  await expect(pool.locator('.jimeng-pool-heading')).toContainText('1 个账号可接单');
+  await expect(pool.getByRole('button', { name: '删除' })).toBeDisabled();
+  await expect.poll(() => pool.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 });
 
 test('admin user activity refreshes separately from sign-in data', async ({ page }) => {
@@ -3277,6 +3396,9 @@ test('the super admin downloads a code batch as one card per line', async ({ pag
   await expect(page.getByRole('combobox', { name: '充值套餐' }).locator('option')).toHaveCount(1);
   await page.getByLabel('生成数量').fill('2');
   await page.getByRole('button', { name: '生成兑换码' }).click();
+  await expect(page.getByRole('button', { name: '下载 TXT' })).toBeVisible();
+  await page.getByRole('tab', { name: '积分流水' }).click();
+  await page.getByRole('button', { name: '前往下载' }).click();
   const downloadEvent = page.waitForEvent('download');
   await page.getByRole('button', { name: '下载 TXT' }).click();
   const download = await downloadEvent;

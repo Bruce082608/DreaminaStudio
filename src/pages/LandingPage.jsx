@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { ArrowUp, ArrowUpRight, Download, Menu, X } from 'lucide-react';
-import { apiRequest } from '../utils/api';
+import usePublicSiteControl from '../hooks/usePublicSiteControl';
 import { motionReduced, subscribeMotion } from '../utils/motionPreference';
 import useAndroidAppRelease from '../hooks/useAndroidAppRelease';
 import useDesktopAppRelease, { detectPreferredDesktopPlatform } from '../hooks/useDesktopAppRelease';
@@ -89,7 +89,7 @@ function Navigation({ onNavigate, onStart, signedIn, onDownload }) {
 }
 
 export default function LandingPage({ onStart, signedIn, onGoToRegister }) {
-  const [siteControl, setSiteControl] = useState(null);
+  const { control: siteControl } = usePublicSiteControl(!signedIn);
   const [preferredDesktop] = useState(detectPreferredDesktopPlatform);
   const [downloadTab, setDownloadTab] = useState(null);
   const [reducedMotion, setReducedMotion] = useState(motionReduced);
@@ -99,19 +99,6 @@ export default function LandingPage({ onStart, signedIn, onGoToRegister }) {
   const registrationEnabled = siteControl?.registrationEnabled !== false;
 
   useEffect(() => subscribeMotion(() => setReducedMotion(motionReduced())), []);
-
-  useEffect(() => {
-    if (signedIn) return undefined;
-    let isMounted = true;
-    apiRequest('/submission-control')
-      .then((control) => {
-        if (isMounted) setSiteControl(control);
-      })
-      .catch(() => {
-        // Non-fatal on landing page when backend is offline.
-      });
-    return () => { isMounted = false; };
-  }, [signedIn]);
 
   function scrollToSection(id) {
     document.getElementById(id)?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });

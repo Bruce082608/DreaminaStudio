@@ -1430,8 +1430,10 @@ class JimengAccountPoolService:
                 not self.novel_login_running(record["id"])
                 and novel_provider.record_available(record)
             )
-            any_login_running = self.login_running(record["id"]) or self.official_login_running(
-                record["id"]
+            novel_active = int(novel_runtime.get("active") or 0)
+            any_login_running = (
+                self.login_running(record["id"]) or self.official_login_running(record["id"])
+                or self.novel_login_running(record["id"])
             )
             account = {
                 **record,
@@ -1444,9 +1446,9 @@ class JimengAccountPoolService:
                     else "logging_in"
                     if any_login_running
                     else "busy"
-                    if active > 0
+                    if active > 0 or novel_active > 0
                     else "idle"
-                    if available
+                    if available or novel_ready
                     else "offline"
                 ),
                 "active": active,
@@ -1479,7 +1481,7 @@ class JimengAccountPoolService:
                 },
                 "novelLoginState": record.get("novelLoginState") or "not_logged_in",
                 "novelReady": novel_ready,
-                "novelActive": int(novel_runtime.get("active") or 0),
+                "novelActive": novel_active,
                 "novelMaxConcurrency": int(novel_runtime.get("maxConcurrency") or 0),
                 "novelCompleted": int(novel_runtime.get("completed") or 0),
                 "novelFailed": int(novel_runtime.get("failed") or 0),
@@ -1492,32 +1494,32 @@ class JimengAccountPoolService:
                 },
             }
             accounts.append(account)
+        # Readiness probes require a regular CLI login. The pool dashboard
+        # separately counts accounts ready for at least one of the two lanes.
         summary = {
             "total": len(accounts),
             "enabled": len([account for account in accounts if account["enabled"]]),
             "available": len([account for account in accounts if account["available"]]),
+            "dispatchable": sum(bool(account["available"] or account["novelReady"]) for account in accounts),
             "officialReady": len([account for account in accounts if account["officialReady"]]),
             "officialCliAvailable": bool(resolve_dreamina_command()),
             "novelReady": len([account for account in accounts if account["novelReady"]]),
             "novelCliAvailable": novel_provider.novel_cli_available(),
             "novelActive": sum(int(account["novelActive"]) for account in accounts),
-            "busy": len([account for account in accounts if account["active"] > 0]),
+            "busy": sum(account["active"] + account["novelActive"] > 0 for account in accounts),
             "loggingIn": len([
                 account for account in accounts
-                if account["login"]["running"] or account["officialLogin"]["running"]
+                if account["login"]["running"] or account["officialLogin"]["running"] or account["novelLogin"]["running"]
             ]),
             "offline": len([
                 account for account in accounts
-                if account["enabled"]
-                and not account["available"]
-                and not account["login"]["running"]
-                and not account["officialLogin"]["running"]
+                if account["dispatchState"] == "offline"
             ]),
             "totalConcurrency": sum(int(account["maxConcurrency"]) for account in accounts if account["enabled"]),
             "availableConcurrency": scheduler_snapshot.get("availableConcurrency", 0),
-            "active": scheduler_snapshot.get("active", 0),
-            "serialActive": scheduler_snapshot.get("serialActive", 0),
-            "parallelActive": scheduler_snapshot.get("parallelActive", 0),
+            "active": sum(account["active"] + account["novelActive"] for account in accounts),
+            "serialActive": sum(account["serialActive"] for account in accounts),
+            "parallelActive": sum(account["parallelActive"] for account in accounts),
             "queued": scheduler_snapshot.get("queued", 0),
         }
         return {"summary": summary, "accounts": accounts, "events": self.store.list_jimeng_account_events(limit=30)}

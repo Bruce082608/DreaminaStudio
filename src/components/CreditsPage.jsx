@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { currentSiteControl, SITE_CONTROL_EVENT } from '../utils/notificationFormat';
 import { formatUserError } from '../utils/userErrors';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
@@ -98,6 +99,15 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
   }, [trialCheckout]);
 
   useEffect(() => {
+    const sync = ({ detail }) => {
+      setSiteControl(current => currentSiteControl(current, detail));
+      setControlError('');
+    };
+    window.addEventListener(SITE_CONTROL_EVENT, sync);
+    return () => window.removeEventListener(SITE_CONTROL_EVENT, sync);
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     const version = ++balanceVersion.current;
@@ -116,7 +126,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
     const sales = apiRequest('/submission-control', { signal, requestPolicy })
       .then((control) => {
         if (signal.aborted) return;
-        setSiteControl(control);
+        setSiteControl(current => currentSiteControl(current, control));
         setControlError('');
       }).catch(() => {
         if (signal.aborted) return;
@@ -127,7 +137,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
       if (!signal.aborted) setIsLoading(false);
     });
     return () => controller.abort();
-  }, [auth?.token, revision]);
+  }, [auth?.token, auth?.user?.creditBalance, revision]);
 
   useEffect(() => {
     const viewport = ledgerScrollRef.current;

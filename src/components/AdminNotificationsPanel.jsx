@@ -44,7 +44,7 @@ export default function AdminNotificationsPanel({
   const [actionLabel, setActionLabel] = useState('');
   const [actionPath, setActionPath] = useState('');
   const [bannerColor, setBannerColor] = useState('');
-  const [broadcastConfirmed, setBroadcastConfirmed] = useState(false);
+  const [confirmedCount, setConfirmedCount] = useState(null);
   const [formError, setFormError] = useState('');
   const [showSendFeedback, setShowSendFeedback] = useState(true);
 
@@ -60,17 +60,12 @@ export default function AdminNotificationsPanel({
       || user.email.toLocaleLowerCase().includes(normalizedQuery)
     ));
   }, [userQuery, users]);
-  const selectableUsers = useMemo(() => {
-    if (!selectedUser || filteredUsers.some((user) => user.id === selectedUser.id)) {
-      return filteredUsers;
-    }
-    return [selectedUser, ...filteredUsers];
-  }, [filteredUsers, selectedUser]);
   const activeUserCount = useMemo(
     () => users.filter((user) => user.status === 'active').length,
     [users],
   );
   const normalizedTitle = title.trim();
+  const broadcastConfirmed = activeUserCount > 0 && confirmedCount === activeUserCount;
   const normalizedMessage = message.trim();
   const isBanner = presentation === 'banner';
   const messageLimit = isBanner ? BANNER_MESSAGE_LIMIT : 2000;
@@ -79,7 +74,7 @@ export default function AdminNotificationsPanel({
   function changeAudience(nextAudience) {
     if (isSending) return;
     setAudience(nextAudience);
-    setBroadcastConfirmed(false);
+    setConfirmedCount(null);
   }
 
   function dismissFeedback() {
@@ -91,7 +86,7 @@ export default function AdminNotificationsPanel({
     event.preventDefault();
     if (isSending) return;
 
-    if (audience === 'user' && !recipientUserId) {
+    if (audience === 'user' && (!selectedUser || !filteredUsers.includes(selectedUser))) {
       setFormError('请选择一位接收用户。');
       return;
     }
@@ -122,6 +117,7 @@ export default function AdminNotificationsPanel({
       presentation,
       audience,
       recipientUserId: audience === 'user' ? recipientUserId : null,
+      ...(audience === 'all' ? { expectedRecipientCount: activeUserCount } : {}),
       title: normalizedTitle,
       message: normalizedMessage,
       ...(isBanner && buttonLabel ? { actionLabel: buttonLabel, actionPath: buttonPath } : {}),
@@ -133,7 +129,7 @@ export default function AdminNotificationsPanel({
     if (!result) return;
 
     setMessage('');
-    setBroadcastConfirmed(false);
+    setConfirmedCount(null);
   }
 
   const previewRecipient = audience === 'user' && selectedUser ? (
@@ -159,7 +155,7 @@ export default function AdminNotificationsPanel({
                       name="notification-presentation"
                       onChange={() => {
                         setPresentation(value);
-                        setBroadcastConfirmed(false);
+                        setConfirmedCount(null);
                       }}
                       type="radio"
                       value={value}
@@ -201,7 +197,13 @@ export default function AdminNotificationsPanel({
                     placeholder="搜索姓名或邮箱"
                     type="search"
                     value={userQuery}
-                    onChange={(event) => setUserQuery(event.target.value)}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setUserQuery(value);
+                      const term = value.trim().toLocaleLowerCase();
+                      if (selectedUser && term && ![selectedUser.email, selectedUser.name]
+                        .some(text => text.toLocaleLowerCase().includes(term))) setRecipientUserId('');
+                    }}
                   />
                 </div>
               </div>
@@ -214,16 +216,13 @@ export default function AdminNotificationsPanel({
                   onChange={(event) => setRecipientUserId(event.target.value)}
                 >
                   <option value="">{filteredUsers.length ? '请选择用户' : '没有匹配的用户'}</option>
-                  {selectableUsers.map((user) => (
+                  {filteredUsers.map((user) => (
                     <option key={user.id} value={user.id}>
                       {user.name} · {user.email}{user.status === 'active' ? '' : ' · 已停用'}
                     </option>
                   ))}
                 </select>
               </div>
-              {userQuery.trim() && filteredUsers.length === 0 && selectedUser ? (
-                <small>没有匹配的用户，已保留当前选择。</small>
-              ) : null}
             </div>
           ) : null}
 
@@ -313,9 +312,9 @@ export default function AdminNotificationsPanel({
             <label className="admin-notification-confirm">
               <input
                 checked={broadcastConfirmed}
-                disabled={isSending}
+                disabled={isSending || !activeUserCount}
                 type="checkbox"
-                onChange={(event) => setBroadcastConfirmed(event.target.checked)}
+                onChange={(event) => setConfirmedCount(event.target.checked ? activeUserCount : null)}
               />
               <span>确认发送给 {activeUserCount} 位正常账号</span>
             </label>

@@ -21,7 +21,7 @@ function newIdempotencyKey() {
  * 视频预览区的后续处理：Seedance 2.5 / 可灵 4.5 样片转 1080p 正片、视频超分。
  * 两项都会新建一条独立计费的任务，结果出现在历史记录里。
  */
-export default function RunFollowUps({ run, token, availability, pricing, onCreated }) {
+export default function RunFollowUps({ run, token, availability, pricing, onCreated, onPriceChanged }) {
   const finalizeAvailable = canFinalizeRun(run, availability);
   const upscaleAvailable = canUpscaleRun(run, availability);
   const triggerLabel = finalizeAvailable && upscaleAvailable
@@ -32,6 +32,7 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
   const [target, setTarget] = useState('');
   const [submitting, setSubmitting] = useState('');
   const [error, setError] = useState('');
+  const [revisedQuote, setRevisedQuote] = useState(null);
   const rootRef = useRef(null);
   // 同一次打开只对应一个幂等键：重复点击或网络重试不会重复扣费。
   const attemptKey = useRef('');
@@ -60,10 +61,15 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
 
   if (!finalizeAvailable && !upscaleAvailable) return null;
 
-  const finalizeCost = finalizeAvailable ? calculateFollowUpCreditCost(run, 'finalize', {}, pricing) : null;
-  const upscaleCost = upscaleAvailable && activeTarget
+  const finalizeEstimate = finalizeAvailable ? calculateFollowUpCreditCost(run, 'finalize', {}, pricing) : null;
+  const upscaleEstimate = upscaleAvailable && activeTarget
     ? calculateFollowUpCreditCost(run, 'upscale', { resolution: activeTarget, mode: activeMode }, pricing)
     : null;
+  const upscaleKey = `upscale-${activeTarget}-${activeMode}`;
+  const cost = (key, estimate) => revisedQuote?.key === key && revisedQuote.original === estimate
+    ? revisedQuote.credits : estimate;
+  const finalizeCost = cost('finalize', finalizeEstimate);
+  const upscaleCost = cost(upscaleKey, upscaleEstimate);
 
   function toggle() {
     setError('');
@@ -79,15 +85,24 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
       const created = await apiRequest(`/agent/runs/${encodeURIComponent(run.id)}/follow-ups`, {
         method: 'POST',
         authToken: token,
-        headers: { 'Idempotency-Key': `${attemptKey.current}-${kind}-${activeTarget}-${activeMode}` },
+        headers: { 'Idempotency-Key': `${attemptKey.current}-${kind === 'finalize' ? kind : upscaleKey}` },
         requestPolicy: apiRequestPolicies.createAgentRun,
         body: JSON.stringify(
-          kind === 'finalize' ? { kind } : { kind, resolution: activeTarget, mode: activeMode },
+          kind === 'finalize' ? { kind, maxCreditCost: finalizeCost ?? 0 }
+            : { kind, resolution: activeTarget, mode: activeMode, maxCreditCost: upscaleCost ?? 0 },
         ),
       });
       setIsOpen(false);
       onCreated?.(created);
     } catch (cause) {
+      if (cause.requiredCredits) {
+        setRevisedQuote({
+          key: kind === 'finalize' ? kind : upscaleKey,
+          original: kind === 'finalize' ? finalizeEstimate : upscaleEstimate,
+          credits: cause.requiredCredits,
+        });
+        onPriceChanged?.();
+      }
       setError(formatUserError(cause.message));
     } finally {
       setSubmitting('');
@@ -125,7 +140,7 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
                 type="button"
               >
                 {submitting === 'finalize' ? <Loader2 className="spin" size={13} /> : null}
-                <span>{finalizeCost == null ? '转为正片' : `转为正片 · ${finalizeCost} 积分`}</span>
+                <span>{finalizeCost == null ? '获取转正片报价' : `转为正片 · ${finalizeCost} 积分`}</span>
               </button>
             </section>
           ) : null}
@@ -139,13 +154,13 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
               <div className="history-follow-up-fields">
                 <label>
                   <span>目标分辨率</span>
-                  <select value={activeTarget} onChange={(event) => setTarget(event.target.value)}>
+                  <select disabled={Boolean(submitting)} value={activeTarget} onChange={(event) => { setTarget(event.target.value); setError(''); }}>
                     {targets.map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}
                   </select>
                 </label>
                 <label>
                   <span>版本</span>
-                  <select value={activeMode} onChange={(event) => setMode(event.target.value)}>
+                  <select disabled={Boolean(submitting)} value={activeMode} onChange={(event) => { setMode(event.target.value); setError(''); }}>
                     {modes.map((value) => (
                       <option key={value} value={value}>{videoUpscaleModeLabels[value] || value}</option>
                     ))}
@@ -159,7 +174,7 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
                 type="button"
               >
                 {submitting === 'upscale' ? <Loader2 className="spin" size={13} /> : null}
-                <span>{upscaleCost == null ? '开始超分' : `开始超分 · ${upscaleCost} 积分`}</span>
+                <span>{upscaleCost == null ? '获取超分报价' : `开始超分 · ${upscaleCost} 积分`}</span>
               </button>
             </section>
           ) : null}

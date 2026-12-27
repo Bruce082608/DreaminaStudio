@@ -280,6 +280,7 @@ class AdminNotificationSendPayload(BaseModel):
     presentation: Literal["message", "banner"] = "message"
     audience: Literal["user", "all"] = "user"
     recipientUserId: Optional[str] = Field(default=None, max_length=128)
+    expectedRecipientCount: Optional[int] = Field(default=None, ge=1)
     title: str = Field(min_length=1, max_length=80)
     message: str = Field(min_length=1, max_length=2000)
     actionLabel: Optional[str] = Field(default=None, min_length=1, max_length=24)
@@ -555,6 +556,10 @@ class StudioAgentInstructionsPublic(BaseModel):
 class AgentCreatePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # A ceiling on the charge the caller has seen, never a client-set price.
+    # Older clients may omit it. Zero requests a quote without a paid run.
+    maxCreditCost: Optional[int] = Field(default=None, ge=0, strict=True)
+
     creationMode: Literal["single"] = "single"
     # Empty taskType keeps legacy clients working: it is inferred as
     # multimodal2video when imageIds is non-empty and text2video otherwise.
@@ -804,6 +809,7 @@ class FollowUpCreatePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["finalize", "upscale"]
+    maxCreditCost: Optional[int] = Field(default=None, ge=0, strict=True)
     # Upscale only: target resolution and version (fast / standard / cinema).
     resolution: str = Field(default="", max_length=16)
     mode: str = Field(default="", max_length=16)
