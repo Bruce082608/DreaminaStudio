@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import { browserKey, signCommand, verifySiteEvent } from '../utils/localAgent';
-
-const RECONNECT_MS = 2000;
+import { followLiveEvents } from '../utils/liveEvents';
 
 /** Computers the user connected, and a live feed of what their agents do. */
 export default function useLocalAgent({ active, token, userId, onUpdate, onReconnect, role, onChange }) {
@@ -38,43 +37,23 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
     if (!active || !token) return undefined;
     const controller = new AbortController();
     const { signal } = controller;
-    async function listen() {
-      const response = await fetch(`${API_BASE_URL}/local-agent/events`, {
-        headers: { Authorization: `Bearer ${token}` }, signal, cache: 'no-store',
-      });
-      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-      callbacks.current.onReconnect();
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = '';
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        buffer = (buffer + value).replace(/\r\n/g, '\n');
-        const blocks = buffer.split('\n\n');
-        buffer = blocks.pop();
-        for (const block of blocks) {
-          if (!block.startsWith('data: ')) continue;
-          const message = JSON.parse(block.slice(6));
-          if (message.type === 'bridges') {
-            setBridges(message.bridges);
-            setListError('');
-          }
-          else if (message.type === 'update' && message.event?.type === 'studioTool') {
-            void callbacks.current.receiveTool(message.bridgeId, message.event)
-              .catch((cause) => setError('发送网站操作结果失败，重试前请核对网站状态。' + cause.message));
-          } else if (message.type === 'update') callbacks.current.onUpdate(message.bridgeId, message.event);
-        }
-      }
-    }
     async function keepListening() {
       await refresh(signal);
-      while (!signal.aborted) {
-        // The stream ends when the site restarts or the network drops.
-        await listen().catch(() => {});
-        if (!signal.aborted) await new Promise((resolve) => { setTimeout(resolve, RECONNECT_MS); });
-      }
+      await followLiveEvents({
+        url: `${API_BASE_URL}/local-agent/events`, token, signal,
+        onOpen: () => callbacks.current.onReconnect(),
+        onEvent(message) {
+          if (message?.type === 'bridges') {
+            setBridges(message.bridges);
+            setListError('');
+          } else if (message?.type === 'update' && message.event?.type === 'studioTool') {
+            void callbacks.current.receiveTool(message.bridgeId, message.event)
+              .catch((cause) => setError('发送网站操作结果失败，重试前请核对网站状态。' + cause.message));
+          } else if (message?.type === 'update') callbacks.current.onUpdate(message.bridgeId, message.event);
+        },
+      });
     }
-    keepListening();
+    void keepListening();
     return () => controller.abort();
   }, [active, refresh, token]);
 

@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
+import { followLiveEvents } from '../utils/liveEvents';
 import usePresence from '../hooks/usePresence';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { PHONE_QUERY } from '../utils/mobileNav';
@@ -108,6 +109,8 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
   const [toast, setToast] = useState(null);
   const [error, setError] = useState('');
   const [streamReadyToken, setStreamReadyToken] = useState('');
+  const sessionRole = auth?.user?.role;
+  const sessionBalance = auth?.user?.creditBalance;
   const [revision, setRevision] = useState(0);
   const [markingAll, setMarkingAll] = useState(false);
   const cursorRef = useRef(0);
@@ -177,6 +180,8 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
     if (!auth?.token) return undefined;
     const controller = new AbortController();
     const activeToken = auth.token;
+    let retryTimer;
+    function retry() { setRevision(value => value + 1); }
 
     cursorRef.current = 0;
 
@@ -197,18 +202,28 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
         setStreamReadyToken(activeToken);
       })
       .catch((requestError) => {
-        if (!controller.signal.aborted) setError(requestError.message);
+        if (controller.signal.aborted) return;
+        setError(requestError.message);
+        if ([401, 403].includes(requestError.status)) {
+          window.dispatchEvent(new Event(ACCOUNT_CHANGED_EVENT));
+          return;
+        }
+        // A failed initial list must not leave the live feed disconnected
+        // indefinitely when the page stays open.
+        retryTimer = window.setTimeout(retry, 15000);
+        window.addEventListener('online', retry, { once: true });
       });
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      window.clearTimeout(retryTimer);
+      window.removeEventListener('online', retry);
+    };
   }, [auth?.token, revision]);
 
   useEffect(() => {
     if (!auth?.token || streamReadyToken !== auth.token) return undefined;
-    let cancelled = false;
-    let activeController = null;
-    let reconnectTimer = null;
-    let finishReconnect;
+    const controller = new AbortController();
 
     function acceptNotification(notification) {
       if (!notification?.id) return;
@@ -219,87 +234,29 @@ export default function NotificationCenter({ auth, onNotification, onOpenNotific
       onNotificationRef.current?.(notification);
     }
 
-    async function connect() {
-      while (!cancelled) {
-        activeController = new AbortController();
-        try {
-          const response = await fetch(
-            `${API_BASE_URL}/notifications/stream?after=${encodeURIComponent(cursorRef.current)}`,
-            {
-              headers: { Authorization: `Bearer ${auth.token}` },
-              signal: activeController.signal,
-              cache: 'no-store',
-            },
-          );
-          if (!response.ok || !response.body) {
-            throw new Error(`通知连接失败：${response.status}`);
-          }
-          if (cancelled) break;
-          setError((message) => message === '通知连接正在重试' ? '' : message);
-          const reader = response.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = '';
-          while (!cancelled) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-            let boundary = buffer.indexOf('\n\n');
-            while (boundary >= 0) {
-              const block = buffer.slice(0, boundary);
-              buffer = buffer.slice(boundary + 2);
-              const lines = block.split('\n');
-              if (lines.includes('event: account')) {
-                window.dispatchEvent(new Event(ACCOUNT_CHANGED_EVENT));
-                boundary = buffer.indexOf('\n\n');
-                continue;
-              }
-              if (lines.includes('event: banner')) {
-                window.dispatchEvent(new Event(BANNER_CHANGED_EVENT));
-                boundary = buffer.indexOf('\n\n');
-                continue;
-              }
-              const data = lines
-                .filter((line) => line.startsWith('data:'))
-                .map((line) => line.slice(5).trim())
-                .join('\n');
-              if (data) {
-                try {
-                  const value = JSON.parse(data);
-                  if (lines.includes('event: control')) {
-                    if (!value.paused) setToast(current => current?.type === 'submission_paused' ? null : current);
-                    window.dispatchEvent(new CustomEvent(SITE_CONTROL_EVENT, { detail: value }));
-                  } else {
-                    acceptNotification(value);
-                  }
-                } catch {
-                  // Ignore malformed events and keep the stream alive.
-                }
-              }
-              boundary = buffer.indexOf('\n\n');
-            }
-          }
-        } catch (streamError) {
-          if (!cancelled && streamError.name !== 'AbortError') {
-            setError('通知连接正在重试');
-          }
+    void followLiveEvents({
+      url: () => `${API_BASE_URL}/notifications/stream?after=${encodeURIComponent(cursorRef.current)}`,
+      token: auth.token,
+      signal: controller.signal,
+      onOpen: () => setError((message) => message === '通知连接正在重试' ? '' : message),
+      onDisconnect: cause => { if (cause) setError('通知连接正在重试'); },
+      onUnauthorized: () => window.dispatchEvent(new Event(ACCOUNT_CHANGED_EVENT)),
+      onEvent(value, event) {
+        if (event === 'account' || (event === 'session' && value
+          && (value.role !== sessionRole || value.creditBalance !== sessionBalance))) {
+          window.dispatchEvent(new Event(ACCOUNT_CHANGED_EVENT));
+        } else if (event === 'banner') {
+          window.dispatchEvent(new Event(BANNER_CHANGED_EVENT));
+        } else if (event === 'control' && typeof value?.paused === 'boolean') {
+          if (!value.paused) setToast(current => current?.type === 'submission_paused' ? null : current);
+          window.dispatchEvent(new CustomEvent(SITE_CONTROL_EVENT, { detail: value }));
+        } else {
+          acceptNotification(value);
         }
-        if (!cancelled) {
-          await new Promise((resolve) => {
-            finishReconnect = resolve;
-            reconnectTimer = window.setTimeout(resolve, 2000);
-          });
-        }
-      }
-    }
-
-    connect();
-    return () => {
-      cancelled = true;
-      activeController?.abort();
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      finishReconnect?.();
-    };
-  }, [auth?.token, streamReadyToken]);
+      },
+    });
+    return () => controller.abort();
+  }, [auth?.token, streamReadyToken, sessionRole, sessionBalance]);
 
   useEffect(() => {
     if (!toast) return undefined;

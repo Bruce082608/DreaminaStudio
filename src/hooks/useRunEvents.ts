@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import type { RunSummary } from '../types/studio';
 import { API_BASE_URL, apiRequest, apiRequestPolicies } from '../utils/api';
 import { activeRunStatuses } from '../utils/appConstants';
+import { followLiveEvents } from '../utils/liveEvents';
 
 const IN_FLIGHT_RECONCILE_INTERVAL = 15000;
 const IN_FLIGHT_RECONCILE_HEALTHY_INTERVAL = 45000;
@@ -20,9 +21,6 @@ export default function useRunEvents(options: Options) {
     if (!authToken) return undefined;
     let cancelled = false;
     const reconciliationController = new AbortController();
-    let activeController: AbortController | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let finishReconnect: (() => void) | null = null;
 
     function handleRunEvent(payload: RunSummary & { deleted?: boolean }) {
       if (!payload?.id) return;
@@ -99,72 +97,24 @@ export default function useRunEvents(options: Options) {
     }
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    async function connect() {
-      while (!cancelled) {
-        activeController = new AbortController();
-        try {
-          const response = await fetch(`${API_BASE_URL}/agent/events`, {
-            headers: { Authorization: `Bearer ${authToken}` },
-            signal: activeController.signal,
-            cache: 'no-store',
-          });
-          if (!response.ok || !response.body) {
-            throw new Error(`事件流连接失败：${response.status}`);
-          }
-          sseHealthyRef.current = true;
-          reconcileInFlightRuns();
-          const reader = response.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = '';
-          while (!cancelled) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-            let boundary = buffer.indexOf('\n\n');
-            while (boundary >= 0) {
-              const block = buffer.slice(0, boundary);
-              buffer = buffer.slice(boundary + 2);
-              const data = block
-                .split('\n')
-                .filter((line) => line.startsWith('data:'))
-                .map((line) => line.slice(5).trim())
-                .join('\n');
-              if (data) {
-                try {
-                  handleRunEvent(JSON.parse(data));
-                } catch {
-                  // Ignore malformed events and keep the stream alive.
-                }
-              }
-              boundary = buffer.indexOf('\n\n');
-            }
-          }
-        } catch (streamError) {
-          if (!cancelled && (streamError as Error).name !== 'AbortError') {
-            // Fall back to frequent polling until the stream reconnects.
-          }
-        }
-        sseHealthyRef.current = false;
-        if (!cancelled) {
-          await new Promise<void>((resolve) => {
-            finishReconnect = resolve;
-            reconnectTimer = window.setTimeout(resolve, 2000);
-          });
-        }
-      }
-    }
-
-    connect();
+    void followLiveEvents({
+      url: `${API_BASE_URL}/agent/events`,
+      token: authToken,
+      signal: reconciliationController.signal,
+      onOpen() {
+        sseHealthyRef.current = true;
+        void reconcileInFlightRuns();
+      },
+      onDisconnect() { sseHealthyRef.current = false; },
+      onEvent: handleRunEvent,
+    });
 
     return () => {
       cancelled = true;
       sseHealthyRef.current = false;
       window.clearInterval(reconcileTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      if (activeController) activeController.abort();
       reconciliationController.abort();
-      finishReconnect?.();
     };
   }, [authToken, activeRunIdRef, sseHealthyRef, timers]);
 

@@ -876,6 +876,11 @@ async def stream_notifications(
             # replaying any older pause notifications from the catch-up list.
             control = await asyncio.to_thread(load_submission_control)
             yield f"event: control\ndata: {control.model_dump_json()}\n\n"
+            # Grants and role changes need not create an inbox record. Allow
+            # this authenticated client to detect missed changes on reconnect,
+            # without forcing a token refresh on every healthy new connection.
+            session = {"creditBalance": current_user.creditBalance, "role": current_user.role}
+            yield f"event: session\ndata: {json.dumps(session)}\n\n"
             while not await request.is_disconnected():
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15)

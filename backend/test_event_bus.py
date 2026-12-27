@@ -1,5 +1,6 @@
 """Event bus + realtime stream tests (pub/sub fan-out and SSE delivery)."""
 import asyncio
+import json
 import tempfile
 import time
 import unittest
@@ -241,6 +242,10 @@ class RealtimeStreamTest(unittest.TestCase):
         self.assertEqual(joined.count("event: banner"), 3)
         self.assertEqual(joined.count("event: control"), 2)
         self.assertEqual(joined.count("event: account"), 1)
+        session = next(chunk for chunk in chunks if chunk.startswith("event: session\n"))
+        self.assertEqual(json.loads(session.split("data: ", 1)[1]), {
+            "creditBalance": self.user.creditBalance, "role": self.user.role,
+        })
         self.assertNotIn("横幅正文", joined)
         self.assertEqual(event_bus.subscriber_count(user_topic(self.user.id)), 0)
 

@@ -2824,6 +2824,34 @@ test('an admin can preview, color, send and review a top banner below the editor
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
+test('a reconnect catches a missed demotion and credit change without an auth refresh loop', async ({ page }) => {
+  const { errors } = await app(page, { signedOut: true });
+  const admin = { ...auth, user: { ...user, role: 'admin' } };
+  const changed = { token: 'new-role', user: { ...user, creditBalance: 205 } };
+  let current = admin;
+  let refreshes = 0;
+  await page.addInitScript(value => localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(value)), admin);
+  await page.route('**/api/auth/refresh', route => {
+    ++refreshes;
+    return route.fulfill({ json: current });
+  });
+  await page.route('**/api/billing/me', route => route.fulfill({ json: { balance: current.user.creditBalance, pricing: testPricing } }));
+  await page.route('**/api/notifications/stream?**', route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: `event: session\ndata: ${JSON.stringify({ role: current.user.role, creditBalance: current.user.creditBalance })}\n\n`,
+  }));
+  await page.goto('/#/admin');
+  await expect(page.locator('.admin-menu')).toBeVisible();
+  await expect.poll(() => refreshes).toBeGreaterThan(0);
+  const initial = refreshes;
+  current = changed;
+  await expect(page).toHaveURL(/#\/create$/, { timeout: 10000 });
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('dreamina_studio_session_auth')!).user.creditBalance)).toBe(205);
+  await page.waitForResponse(response => response.url().includes('/notifications/stream') && response.request().headers().authorization === 'Bearer new-role');
+  expect(refreshes).toBe(initial + 1);
+  expect(errors).toEqual([]);
+});
+
 test('a top banner appears live and stays dismissed on another device', async ({ page, browser, baseURL }) => {
   const banner = { id: 'banner-1', title: '维护公告', message: '今晚维护', actionLabel: '查看详情', actionPath: '#/credits', bannerColor: '#8b3589' };
   let published = false;
