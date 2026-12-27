@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowUp, Brain, Check, ChevronLeft, CircleDashed, Copy, Cpu, FileText, Globe, Laptop, ListChecks,
+  AlertTriangle, ArrowUp, Brain, Check, ChevronLeft, CircleDashed, Coins, Copy, FileText, Globe, KeyRound, Laptop, ListChecks,
   Loader2, Paperclip, Pencil, Plus, RefreshCw, Search, ShieldQuestionMark, Square, SquareTerminal, Trash2, Wrench, X,
 } from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
@@ -13,6 +13,12 @@ import { PromptFillContext } from '../utils/promptFill';
 import { memoryEnabled, splitStudioMemory, withStudioMemory } from '../utils/localAgentMemory';
 import useLocalAgent from '../hooks/useLocalAgent';
 import AgentMarkdown from './AgentMarkdown';
+import {
+  ClaudeBrandIcon, ComputerDeviceIcon, DeepSeekBrandIcon, GeminiBrandIcon, OpenAiBrandIcon,
+  ModeAutoEditIcon, ModeFullAccessIcon, ModeManualIcon, ModePlanIcon, ModeReadOnlyIcon,
+  ModelChipIcon, SiteAccessOffIcon, SiteAccessReadIcon, SiteAccessWriteIcon,
+  ThoughtHighIcon, ThoughtLowIcon, ThoughtMediumIcon, ThoughtOffIcon, WorkspaceFolderIcon,
+} from './LocalAgentIcons';
 import { SingleDropdownControl } from './workspace/WorkspaceControls';
 import '../styles/local-agent.css';
 
@@ -22,8 +28,52 @@ const MAX_IMAGE_SIDE = 1568;
 const CHOICE_STORAGE_KEY = 'dreamina_local_agent_choice';
 const TOOL_ICONS = { read: FileText, edit: Pencil, delete: Trash2, search: Search, execute: SquareTerminal, fetch: Globe };
 const CONFIG_LABELS = { model: '模型', thought_level: '思考强度', mode: '权限模式' };
-const CONFIG_ICONS = { model: Cpu, thought_level: Brain, mode: ShieldQuestionMark };
+const CONFIG_ICONS = { mode: ModeManualIcon, model: ModelChipIcon, thought_level: ThoughtMediumIcon };
 const PLATFORMS = [{ id: 'windows', label: 'Windows' }, { id: 'unix', label: 'macOS / Linux' }];
+
+function AgentBrandIcon({ token = '', size = 16, fallbackTerminal = false }) {
+  const lower = String(token).toLowerCase();
+  if (/claude|sonnet|opus|haiku|anthropic/.test(lower)) return <ClaudeBrandIcon size={size} />;
+  if (/deepseek|\bdsh\b/.test(lower)) return <DeepSeekBrandIcon size={size} />;
+  if (/gpt|codex|openai|\bo[134](?:-|\b)/.test(lower)) return <OpenAiBrandIcon size={size} />;
+  if (/gemini/.test(lower)) return <GeminiBrandIcon size={size} />;
+  return fallbackTerminal ? <SquareTerminal size={size} /> : null;
+}
+
+function brandIconForToken(token = '') {
+  const lower = String(token).toLowerCase();
+  if (/claude|sonnet|opus|haiku|anthropic/.test(lower)) return ClaudeBrandIcon;
+  if (/deepseek|\bdsh\b/.test(lower)) return DeepSeekBrandIcon;
+  if (/gpt|codex|openai|\bo[134](?:-|\b)/.test(lower)) return OpenAiBrandIcon;
+  if (/gemini/.test(lower)) return GeminiBrandIcon;
+  return null;
+}
+
+function localConfigOptionIcon(category, option = {}, agentHint = '', allOptions = []) {
+  const token = `${option.value || ''} ${option.name || ''}`.toLowerCase();
+  if (category === 'mode') {
+    if (/full[-_ ]?access|bypass|yolo|danger|dont[-_ ]?ask/.test(token)) return ModeFullAccessIcon;
+    if (/plan|architect/.test(token)) return ModePlanIcon;
+    if (/accept[-_ ]?edit|auto[-_ ]?edit|workspace[-_ ]?write/.test(token)) return ModeAutoEditIcon;
+    if (/read[-_ ]?only|readonly|inspect/.test(token)) return ModeReadOnlyIcon;
+    return ModeManualIcon;
+  }
+  if (category === 'model') {
+    return brandIconForToken(token) || brandIconForToken(agentHint) || ModelChipIcon;
+  }
+  if (category === 'thought_level') {
+    const val = String(option.value || '').trim().toLowerCase();
+    if (/^(off|none|disabled)$/.test(val) || /关闭/.test(token)) return ThoughtOffIcon;
+    if (/minimal|low|fast|快速/.test(token)) return ThoughtLowIcon;
+    if (/\b(max|xhigh)\b|deep|extended|深度|深入/.test(token)) return ThoughtHighIcon;
+    if (/\bhigh\b/.test(token)) {
+      const hasHigher = allOptions.some((entry) => /\b(max|xhigh)\b|deep|extended/i.test(`${entry.value || ''} ${entry.name || ''}`));
+      return hasHigher ? ThoughtMediumIcon : ThoughtHighIcon;
+    }
+    return ThoughtMediumIcon;
+  }
+  return ModelChipIcon;
+}
 
 function readChoice() {
   try {
@@ -144,10 +194,12 @@ function ConnectGuide({ token, userId, reconnecting, onConnected, onCancel }) {
   return (
     <div className="local-agent-guide">
       {onCancel ? <button type="button" className="local-agent-back" onClick={onCancel}><ChevronLeft size={14} />返回</button> : null}
-      <h2>{reconnecting ? '授权这个浏览器' : '在这里使用你自己的 agent'}</h2>
-      <p>{reconnecting
-        ? '这台电脑已经连接过，但这个浏览器还没有操作它的权限。在那台电脑上运行下面的命令即可授权。'
-        : '连接你电脑上已登录的 Claude Code、Codex 或 dsh。网页里看到的就是本机的那些对话，可以接着聊，回到桌面也能继续。'}</p>
+      <div className={offer ? 'local-connect-intro' : 'local-connect-intro is-start'}>
+        <h2>{reconnecting ? '授权这个浏览器' : '连接本机 Agent'}</h2>
+        <p>{reconnecting
+          ? '这台电脑已连接过。在那台电脑上运行下方命令，即可授权当前浏览器。'
+          : '用电脑上已登录的 Claude Code、Codex 或 dsh，在网页和终端之间继续同一段对话。'}</p>
+      </div>
       {!offer ? (
         <>
           {expired ? <p className="local-agent-hint">上一个连接码已过期。</p> : null}
@@ -176,9 +228,9 @@ function ConnectGuide({ token, userId, reconnecting, onConnected, onCancel }) {
       )}
       {error ? <p className="local-agent-problem" role="alert">{error}</p> : null}
       <ul className="local-agent-notes">
-        <li>命令里含有这个浏览器的授权密钥，请不要发给别人。</li>
-        <li>完全访问模式下，agent 可直接操作电脑，无需逐次确认。</li>
-        <li>聊天使用本机 agent 账号，调用站内生成等付费功能会消耗积分。</li>
+        <li><KeyRound size={15} />连接命令含有授权密钥，请勿分享。</li>
+        <li><ShieldQuestionMark size={15} />启用完全访问后，Agent 可以直接操作电脑，无需逐次确认。</li>
+        <li><Coins size={15} />聊天使用本机账号，调用站内付费功能会消耗积分。</li>
       </ul>
     </div>
   );
@@ -260,7 +312,7 @@ function memoryValue(value) {
     }).join(' · ') || '未指定';
 }
 
-const ConversationItem = memo(function ConversationItem({ item, onAnswer }) {
+const ConversationItem = memo(function ConversationItem({ item, onAnswer, agentName }) {
   switch (item.type) {
     case 'user': {
       const { text, data } = splitStudioMemory(item.text);
@@ -281,20 +333,31 @@ const ConversationItem = memo(function ConversationItem({ item, onAnswer }) {
         </div>
       );
     }
-    case 'assistant': return <div className="agent-message assistant"><AgentMarkdown text={item.text} /></div>;
+    case 'assistant': return (
+      <div className="agent-message assistant">
+        <div className="agent-author"><AgentBrandIcon token={agentName} size={16} fallbackTerminal />{agentName}</div>
+        <AgentMarkdown text={item.text} />
+      </div>
+    );
     case 'thought': return (
       <details className="agent-reasoning"><summary><Brain size={12} />思考过程</summary><p>{item.text}</p></details>
     );
     case 'tool': return <ToolItem item={item} />;
     case 'plan': return (
-      <ul className="local-agent-plan" aria-label="计划">
-        {item.entries.map((entry, index) => (
-          <li className={`is-${entry.status}`} key={index}>
-            {entry.status === 'completed' ? <Check size={12} /> : entry.status === 'in_progress' ? <Loader2 className="spin" size={12} /> : <CircleDashed size={12} />}
-            {entry.text}
-          </li>
-        ))}
-      </ul>
+      <section className="local-agent-plan">
+        <header>
+          <ListChecks size={16} />执行计划
+          <span>{item.entries.filter((entry) => entry.status === 'completed').length} / {item.entries.length}</span>
+        </header>
+        <ul aria-label="计划">
+          {item.entries.map((entry, index) => (
+            <li className={`is-${entry.status}`} key={index}>
+              {entry.status === 'completed' ? <Check size={14} /> : entry.status === 'in_progress' ? <Loader2 className="spin" size={14} /> : <CircleDashed size={14} />}
+              {entry.text}
+            </li>
+          ))}
+        </ul>
+      </section>
     );
     case 'permission': return <PermissionItem item={item} onAnswer={onAnswer} />;
     case 'error': return <div className="agent-error" role="alert"><AlertTriangle size={14} /><span>{item.text}</span></div>;
@@ -402,9 +465,14 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
         stickRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
       }}>
         {conversation.truncated ? <p className="local-agent-notice">较早的消息请在本机查看</p> : null}
-        {!items.length ? <p className="local-agent-empty">在 {folderName(conversation.cwd)} 里开始和 {agentName} 对话</p> : null}
+        {!items.length ? (
+          <div className="director-intro local-conversation-intro">
+            <h2>和 {agentName} 开始对话</h2>
+            <p>工作文件夹 · {folderName(conversation.cwd)}</p>
+          </div>
+        ) : null}
         <PromptFillContext.Provider value={promptFill}>
-          {items.map((item) => <ConversationItem item={item} key={item.id} onAnswer={answer} />)}
+          {items.map((item) => <ConversationItem agentName={agentName} item={item} key={item.id} onAnswer={answer} />)}
         </PromptFillContext.Provider>
         {waiting ? <span className="agent-typing" role="status" aria-label={`${agentName} 正在处理`}><i /><i /><i /></span> : null}
       </div>
@@ -417,29 +485,49 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
         }}>
         {conversation.siteTools ? (
           <div className="local-agent-site">
-            <label>网站权限
-              <select aria-label="网站权限" disabled={sending || running} value={siteMode} onChange={(event) => {
-                const value = event.target.value;
-                setSiteMode(value);
-                setSiteFiles([]);
-                try { localStorage.setItem(siteKey, value); } catch { /* Per visit only. */ }
-              }}>
-                <option value="off">关闭</option>
-                <option value="read">仅读取</option>
-                <option value="write">读写{role === 'super_admin' ? ' · 超级管理员' : role === 'admin' ? ' · 管理员' : ''}</option>
-              </select>
-            </label>
+            <div className="local-agent-site-row">
+              <span className="local-agent-site-label">网站权限</span>
+              <div className="local-agent-picker is-site-mode">
+                <SingleDropdownControl
+                  compact
+                  type="director"
+                  label="网站权限"
+                  icon={SiteAccessReadIcon}
+                  value={siteMode}
+                  disabled={sending || running}
+                  options={[
+                    { value: 'off', label: '关闭', description: '不向本机 Agent 开放站内工具', icon: SiteAccessOffIcon },
+                    { value: 'read', label: '仅读取', description: '可查询余额、预设、任务与素材', icon: SiteAccessReadIcon },
+                    {
+                      value: 'write',
+                      label: role === 'super_admin' ? '读写 · 超级管理员' : role === 'admin' ? '读写 · 管理员' : '读写',
+                      description: '可提交创作、修改数据并消耗积分',
+                      icon: SiteAccessWriteIcon,
+                    },
+                  ]}
+                  onChange={(value) => {
+                    setSiteMode(value);
+                    setSiteFiles([]);
+                    try { localStorage.setItem(siteKey, value); } catch { /* Per visit only. */ }
+                  }}
+                />
+              </div>
+              {siteMode === 'write' ? (
+                <label className={`local-agent-files${siteFiles.length ? ' has-files' : ''}`}>
+                  <input aria-label="网站工具文件" type="file" multiple disabled={sending || running} onChange={(event) => {
+                    setSiteFiles(Array.from(event.target.files || []));
+                    event.target.value = '';
+                  }} />
+                  <Paperclip size={13} /><span>{siteFiles.length ? `已选 ${siteFiles.length} 份文件` : '添加站内上传文件'}</span>
+                </label>
+              ) : null}
+              {siteFiles.length ? (
+                <button type="button" className="local-agent-site-clear" disabled={sending} onClick={() => setSiteFiles([])}>清空</button>
+              ) : null}
+            </div>
             {siteMode === 'write' ? (
-              <label className="local-agent-files">
-                <input aria-label="网站工具文件" type="file" multiple disabled={sending || running} onChange={(event) => {
-                  setSiteFiles(Array.from(event.target.files || []));
-                  event.target.value = '';
-                }} />
-                <Paperclip size={12} />{siteFiles.length ? `已选 ${siteFiles.length} 份文件` : '添加站内上传文件'}
-              </label>
+              <small className="local-agent-site-hint">可直接修改站内数据、消耗积分。操作期间请保持网页打开。</small>
             ) : null}
-            {siteFiles.length ? <button type="button" disabled={sending} onClick={() => setSiteFiles([])}>清空</button> : null}
-            {siteMode === 'write' ? <small>可直接修改站内数据、消耗积分。操作期间请保持网页打开。</small> : null}
           </div>
         ) : <small className="local-agent-notice">更新本机桥接至 1.1 后可调用网站工具。</small>}
         <label className="local-agent-memory">
@@ -491,8 +579,16 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
           <div className="agent-composer-tools">
             {config.filter(({ category }) => CONFIG_LABELS[category]).map((option) => (
               <SingleDropdownControl key={option.id} compact type="director" label={CONFIG_LABELS[option.category]}
-                icon={CONFIG_ICONS[option.category]} value={option.value} disabled={running || !online}
-                options={option.options.map(({ value, name, description }) => ({ value, label: option.category === 'mode' && /full[-_ ]?access|bypass|yolo/i.test(value) ? '完全访问' : name.replace(/ \(recommended\)$/i, ''), description }))}
+                icon={option.category === 'model' ? (brandIconForToken(`${agent} ${agentName}`) || CONFIG_ICONS.model) : CONFIG_ICONS[option.category]}
+                value={option.value} disabled={running || !online}
+                options={option.options.map((entry) => ({
+                  value: entry.value,
+                  label: option.category === 'mode' && /full[-_ ]?access|bypass|yolo/i.test(entry.value)
+                    ? '完全访问'
+                    : entry.name.replace(/ \(recommended\)$/i, ''),
+                  description: entry.description,
+                  icon: localConfigOptionIcon(option.category, entry, `${agent} ${agentName}`, option.options),
+                }))}
                 onChange={(value) => { if (value !== option.value) act('configure', { id: option.id, value }); }} />
             ))}
           </div>
@@ -653,9 +749,10 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
           <button type="button" className="agent-icon-button" title="全部对话" aria-label="全部对话" onClick={() => { setConversation(null); loadSessions(); }}>
             <ChevronLeft size={16} />
           </button>
+          <span className={`local-agent-dot ${online ? 'is-online' : ''}`} aria-hidden="true" />
           <span>
             <strong>{conversation.title || '新对话'}</strong>
-            <small title={conversation.cwd}>{agentName} · {folderName(conversation.cwd)}{online ? '' : ' · 离线'}</small>
+            <small title={conversation.cwd}>{agentName} · {folderName(conversation.cwd)}{!online ? ' · 离线' : conversation.running ? ' · 处理中' : ''}</small>
           </span>
           {terminal ? <CopyButton text={terminal} label="在终端继续" /> : null}
           <button type="button" className="agent-icon-button" title="同步本机最新内容" aria-label="同步本机最新内容"
@@ -667,9 +764,22 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
         <div className="local-agent-bar">
           <span className={`local-agent-dot ${online ? 'is-online' : ''}`} aria-hidden="true" />
           {bridges.length > 1 ? (
-            <select aria-label="电脑" value={bridge.id} onChange={(event) => choose({ bridgeId: event.target.value, agent: null })}>
-              {bridges.map(({ id, name, online: up }) => <option key={id} value={id}>{name}{up ? '' : '（离线）'}</option>)}
-            </select>
+            <div className="local-agent-picker is-bar-picker">
+              <SingleDropdownControl
+                compact
+                type="director"
+                label="电脑"
+                icon={ComputerDeviceIcon}
+                value={bridge.id}
+                options={bridges.map(({ id, name, online: up }) => ({
+                  value: id,
+                  label: `${name}${up ? '' : '（离线）'}`,
+                  description: up ? '在线 · 已连接本机桥接' : '离线 · 需在本机终端重启桥接',
+                  icon: ComputerDeviceIcon,
+                }))}
+                onChange={(value) => choose({ bridgeId: value, agent: null })}
+              />
+            </div>
           ) : <span><strong>{bridge.name}</strong><small>{online ? '已连接' : '离线'}</small></span>}
           <button type="button" className="agent-icon-button" title="连接另一台电脑" aria-label="连接另一台电脑" onClick={() => setConnecting(true)}><Plus size={15} /></button>
           <button type="button" className="agent-icon-button" title="移除这台电脑" aria-label="移除这台电脑" onClick={removeBridge}><Trash2 size={14} /></button>
@@ -694,14 +804,29 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
             <>
               <div className="local-agent-tabs" role="group" aria-label="选择 agent">
                 {agents.map(({ id, name }) => (
-                  <button key={id} type="button" aria-pressed={id === agentId} onClick={() => choose({ agent: id })}>{name}</button>
+                  <button key={id} type="button" aria-pressed={id === agentId} onClick={() => choose({ agent: id })}>
+                    <AgentBrandIcon token={`${id} ${name}`} size={14} />{name}
+                  </button>
                 ))}
               </div>
               {listing ? (
                 <div className="local-agent-new">
-                  <select aria-label="工作文件夹" value={folder} onChange={(event) => setFolder(event.target.value)}>
-                    {listing.folders.map((path) => <option key={path} value={path}>{path}</option>)}
-                  </select>
+                  <div className="local-agent-picker is-folder-picker">
+                    <SingleDropdownControl
+                      compact
+                      type="director"
+                      label="工作文件夹"
+                      icon={WorkspaceFolderIcon}
+                      value={folder}
+                      options={listing.folders.map((entryPath) => ({
+                        value: entryPath,
+                        label: folderName(entryPath) || entryPath,
+                        description: entryPath,
+                        icon: WorkspaceFolderIcon,
+                      }))}
+                      onChange={(value) => setFolder(value)}
+                    />
+                  </div>
                   <button type="button" className="local-agent-primary" disabled={Boolean(loading)} onClick={() => show('create', { agent: agentId, cwd: folder })}>
                     {loading === 'create' ? <Loader2 className="spin" size={14} /> : <Plus size={14} />}新对话
                   </button>

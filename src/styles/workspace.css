@@ -791,6 +791,10 @@
   transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
 }
 
+.workspace-shell .single-composer-head .single-composer-clear {
+  margin-left: auto;
+}
+
 .workspace-shell .single-composer-clear:hover:not(:disabled) {
   background: var(--studio-n100);
   color: var(--studio-ink);

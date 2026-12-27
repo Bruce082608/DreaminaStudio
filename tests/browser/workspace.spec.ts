@@ -1806,6 +1806,53 @@ test('transient authentication failure preserves session and user draft',async({
   expect(state.errors).toEqual([]);
 });
 
+test('web director starters and conversation search preserve the unsent draft', async ({ page }) => {
+  const { requests, errors } = await app(page);
+  await page.addInitScript(() => localStorage.setItem('dreamina_studio_agent_open', '1'));
+  await page.goto('/#/create');
+  const panel = page.locator('aside.studio-agent-panel');
+  await expect(panel.getByRole('heading', { name: '今天想拍什么？' })).toBeVisible();
+  await expect(panel.locator('.director-welcome img')).toHaveCount(0);
+  await panel.getByRole('button', { name: '换一组' }).click();
+  await panel.getByRole('button', { name: '设计电影运镜' }).click();
+  const draft = panel.getByLabel('给 AI 导演发消息');
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue(/霓虹雨夜/);
+  await panel.getByRole('button', { name: '历史对话' }).click();
+  const search = panel.getByRole('searchbox', { name: '搜索对话标题' });
+  await search.fill('不存在');
+  await expect(panel.getByText('没有匹配的对话')).toBeVisible();
+  await search.fill(' long ');
+  await expect(panel.getByText('Long chat')).toBeVisible();
+  await panel.getByRole('button', { name: '返回对话' }).click();
+  await expect(draft).toHaveValue(/霓虹雨夜/);
+  expect(requests).not.toContain('/studio-agent/chat');
+  expect(errors).toEqual([]);
+});
+
+test('web asset sidebar switches thumbnail size without losing the category or filter', async ({ page }) => {
+  const { errors } = await app(page);
+  await page.route('**/api/agent/assets', (route) => route.fulfill({ json: ['小雨', '小林'].map((name, i) => ({
+    id: 'actor-' + i, name, size: 1024, mediaType: 'image', category: 'character', createdAt: 1,
+  })) }));
+  await page.route('**/api/agent/uploads/actor-*', (route) => route.fulfill({ body: png, contentType: 'image/png' }));
+  await page.goto('/#/create');
+  await page.getByRole('button', { name: '打开资产库', exact: true }).click();
+  const panel = page.locator('aside.asset-library-panel');
+  await expect(panel.getByRole('progressbar', { name: '资产库图片容量' })).toHaveJSProperty('value', 2);
+  await panel.getByRole('searchbox').fill('小雨');
+  const tile = panel.getByRole('button', { name: '查看 小雨 全图' });
+  const initial = await tile.boundingBox();
+  const large = panel.getByRole('button', { name: '大图模式' });
+  await large.click();
+  await expect(large).toHaveAttribute('aria-pressed', 'true');
+  expect((await tile.boundingBox())!.width).toBeGreaterThan(initial!.width);
+  await expect(panel.locator('.asset-tile')).toHaveCount(1);
+  await large.click();
+  expect((await tile.boundingBox())!.width).toBe(initial!.width);
+  expect(errors).toEqual([]);
+});
+
 test('long chat renders bounded pages and retains access to earliest messages',async({page})=>{
   const state=await app(page,{chat:true});
   await page.goto('/#/create');

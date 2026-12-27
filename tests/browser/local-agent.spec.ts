@@ -136,9 +136,11 @@ test('workspace memory refreshes before signing, supports opt-out and leaves sla
 test('only this tab can execute signed site tools, once, and return the result through the bridge', async ({ page }) => {
   const { panel, calls } = await open(page, { siteTools: true, role: 'super_admin', permissions: false });
   await panel.getByText('桌面上的分镜讨论').click();
-  const mode = panel.getByRole('combobox', { name: '网站权限' });
-  await expect(mode).toHaveValue('off');
-  await mode.selectOption('write');
+  const mode = panel.getByRole('button', { name: '网站权限：关闭' });
+  await expect(mode).toBeVisible();
+  await mode.click();
+  await panel.getByRole('option', { name: /读写 · 超级管理员/ }).click();
+  await expect(panel.getByRole('button', { name: '网站权限：读写 · 超级管理员' })).toBeVisible();
   let writes = 0;
   await page.route('**/api/admin/submission-control', async (route) => {
     expect(route.request().method()).toBe('PUT');

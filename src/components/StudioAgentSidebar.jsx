@@ -9,28 +9,33 @@ import {
   AlertTriangle,
   ArrowRight,
   ArrowUp,
+  ArrowUpRight,
   BellRing,
   Brain,
   BrainCircuit,
   Check,
   ChevronLeft,
   Clapperboard,
+  Coins,
   Film,
   History,
   ImageIcon,
+  ListChecks,
   Loader2,
   LockKeyhole,
   MessageCircleQuestionMark,
-  MessageSquarePlus,
+  MessageSquare,
   PanelRightClose,
-  Paperclip,
+  PanelsTopLeft,
+  PenLine,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   ShieldOff,
   Square,
   Trash2,
-  WandSparkles,
   Zap,
 } from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
@@ -299,9 +304,44 @@ const RUN_STATUS_LABELS = {
 };
 
 const DIRECTOR_STARTERS = [
-  { title: '从想法拆分镜', image: '/samples/water-town.jpg', text: '我想拍一支关于江南水乡的短片，请按我的预设设计分镜。' },
-  { title: '用参考图做首尾帧', image: '/samples/iced-coffee.jpg', text: '我想用产品参考图拍一支广告，请为每个镜头设计首帧和尾帧。', mode: 'frames2video' },
+  { title: '从想法拆分镜', icon: Clapperboard, text: '我想拍一支关于江南水乡的短片，请按我的预设设计分镜。' },
+  { title: '用参考图做首尾帧', icon: PanelsTopLeft, text: '我想用产品参考图拍一支广告，请为每个镜头设计首帧和尾帧。', mode: 'frames2video' },
 ];
+
+const STARTER_SETS = [
+  DIRECTOR_STARTERS,
+  [
+    { title: '设计电影运镜', icon: Film, text: '我想拍一场霓虹雨夜的追逐戏，请设计三个连贯的运镜，标出机位和转场。' },
+    { title: '编写奇幻故事', icon: PenLine, text: '请围绕一头飞过云海的鲸鱼写一篇短片脚本，结尾揭开它远行的原因。' },
+  ],
+];
+
+function DirectorWelcome({ onFill }) {
+  const [page, setPage] = useState(0);
+  return (
+    <div className="agent-welcome director-welcome">
+      <div className="director-intro">
+        <h2><StudioDirectorIcon size={29} />今天想拍什么？</h2>
+      </div>
+      <div className="agent-starters">
+        {STARTER_SETS[page].map((starter) => (
+          <button key={starter.title} type="button" onClick={() => onFill(starter)}>
+            <starter.icon size={17} />
+            <span>{starter.title}</span>
+            <ArrowUpRight size={15} />
+          </button>
+        ))}
+      </div>
+      <div className="agent-quick-queries">
+        <button type="button" onClick={() => onFill({ text: '我还有多少积分？最近都花在哪了？' })}><Coins size={14} />查积分</button>
+        <button type="button" onClick={() => onFill({ text: '我最近的生成任务进度怎么样？' })}><ListChecks size={15} />查任务进度</button>
+        <button type="button" onClick={() => setPage((index) => (index + 1) % STARTER_SETS.length)}>
+          <RefreshCw size={13} />换一组
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function readStored(key) {
   try {
@@ -569,7 +609,7 @@ function UserMessage({ message }) {
   );
 }
 
-const MessageItem = memo(function MessageItem({ message, onOpenRun, composerQuestionId, pinnedActionId }) {
+const MessageItem = memo(function MessageItem({ message, onOpenRun, composerQuestionId, pinnedActionId, sidebar }) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role !== 'assistant') return null;
   const parts = message.parts.filter((part) => (
@@ -580,6 +620,7 @@ const MessageItem = memo(function MessageItem({ message, onOpenRun, composerQues
 
   return (
     <div className="agent-message assistant">
+      {sidebar ? <div className="agent-author"><StudioDirectorIcon size={17} />AI 导演</div> : null}
       {parts.map((part, index) => {
         const key = `${message.id}-${index}`;
         if (part.type === 'text') {
@@ -1204,8 +1245,8 @@ function ChatPane({
       aria-label="给 AI 导演发消息"
       placeholder={composerQuestion ? '也可以直接写下你的答案…' : videoMode === 'frames2video'
         ? '描述你想做的视频。可附上首尾帧，缺少的画面由导演准备。'
-        : coarsePointer ? '描述你想做的视频，可附上参考图、视频、音频'
-          : workspaceMode ? '描述你想做的视频，或拖入参考素材…' : '描述你想做的视频，可拖入或粘贴参考图、视频、音频，也可从资产库拖入图片'}
+        : workspaceMode ? '描述你想做的视频，或拖入参考素材…'
+          : coarsePointer ? '写下想法，或添加参考素材…' : '写下想法，或拖入参考素材…'}
       rows={workspaceMode && !composerQuestion ? 1 : (composerQuestion ? 2 : 3)}
       value={input}
       onChange={(event) => setInput(event.target.value)}
@@ -1332,16 +1373,13 @@ function ChatPane({
                   <span className="dt-agent-mascot" aria-hidden="true">
                     <StudioDirectorIcon size={24} />
                   </span>
-                  {DIRECTOR_STARTERS.map((starter, index) => {
-                    const Icon = index === 0 ? Clapperboard : WandSparkles;
-                    return (
-                      <button key={starter.title} type="button" className="dt-agent-empty-row" onClick={() => fillStarter(starter)}>
-                        <Icon size={15} aria-hidden="true" />
-                        <span>{starter.title}</span>
-                        <ArrowRight size={14} className="dt-agent-empty-arrow" aria-hidden="true" />
-                      </button>
-                    );
-                  })}
+                  {DIRECTOR_STARTERS.map((starter) => (
+                    <button key={starter.title} type="button" className="dt-agent-empty-row" onClick={() => fillStarter(starter)}>
+                      <starter.icon size={15} aria-hidden="true" />
+                      <span>{starter.title}</span>
+                      <ArrowRight size={14} className="dt-agent-empty-arrow" aria-hidden="true" />
+                    </button>
+                  ))}
                 </div>
                 <div className="dt-agent-empty-card">
                   <button type="button" className="dt-agent-empty-row" onClick={() => fillStarter({ text: '我还有多少积分？最近都花在哪了？' })}>
@@ -1358,28 +1396,13 @@ function ChatPane({
               </div>
             </div>
           ) : (
-            <div className="agent-welcome">
-              <h2>你想拍什么？</h2>
-              <p>写下想法或放入参考图，先看分镜和预算。</p>
-              <div className="agent-starters">
-                {DIRECTOR_STARTERS.map((starter) => (
-                  <button key={starter.title} type="button" onClick={() => fillStarter(starter)}>
-                    <img src={starter.image} alt="" />
-                    <span>{starter.title}<ArrowRight size={16} /></span>
-                  </button>
-                ))}
-              </div>
-              <div className="agent-quick-queries">
-                <button type="button" onClick={() => fillStarter({ text: '我还有多少积分？最近都花在哪了？' })}>查积分</button>
-                <button type="button" onClick={() => fillStarter({ text: '我最近的生成任务进度怎么样？' })}>查任务进度</button>
-              </div>
-            </div>
+            <DirectorWelcome onFill={fillStarter} />
           )
         ) : null}
         <PromptFillContext.Provider value={promptFill}>
           <ActionCardContext.Provider value={actionCards}>
             {messages.slice(-60).map((message) => (
-              <MessageItem key={message.id} message={message} onOpenRun={openResult}
+              <MessageItem key={message.id} sidebar={!workspaceMode} message={message} onOpenRun={openResult}
                 pinnedActionId={pinnedPlan?.actionId}
                 composerQuestionId={composerQuestion?.id} />
             ))}
@@ -1491,7 +1514,7 @@ function ChatPane({
                 disabled={attachments.length >= MAX_ATTACHMENTS}
                 onClick={() => fileInputRef.current?.click()}
               >
-                <Paperclip size={15} />
+                <Plus size={19} />
               </button>
               {composerTools}
               {composerContextUsage}
@@ -1505,29 +1528,41 @@ function ChatPane({
 }
 
 function ConversationHistory({ conversations, loading, error, activeId, onSelect, onDelete }) {
+  const [query, setQuery] = useState('');
   if (loading) return <p className="agent-history-state"><Loader2 className="spin" size={14} /> 正在读取对话...</p>;
   if (error) return <p className="agent-history-state error">{formatUserError(error)}</p>;
   if (!conversations.length) return <p className="agent-history-state">还没有历史对话</p>;
+  const keyword = query.trim().toLocaleLowerCase();
+  const filtered = conversations.filter((item) => (item.title || '新对话').toLocaleLowerCase().includes(keyword));
   return (
-    <ul className="agent-history-list">
-      {conversations.map((conversation) => (
-        <li key={conversation.id} className={conversation.id === activeId ? 'active' : ''}>
-          <button type="button" className="agent-history-item" onClick={() => onSelect(conversation.id)}>
-            <strong>{conversation.title}</strong>
-            <small>{formatConversationTime(conversation.updatedAt)}</small>
-          </button>
-          <button
-            type="button"
-            className="agent-history-delete"
-            aria-label={`删除对话：${conversation.title}`}
-            title="删除对话"
-            onClick={() => onDelete(conversation.id)}
-          >
-            <Trash2 size={13} />
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      <label className="agent-history-search">
+        <Search size={15} aria-hidden="true" />
+        <input type="search" aria-label="搜索对话标题" placeholder="搜索对话标题" value={query}
+          onChange={(event) => setQuery(event.target.value)} />
+      </label>
+      {!filtered.length ? <p className="agent-history-state" role="status">没有匹配的对话</p> : null}
+      <ul className="agent-history-list">
+        {filtered.map((conversation) => (
+          <li key={conversation.id} className={conversation.id === activeId ? 'active' : ''}>
+            <button type="button" className="agent-history-item" onClick={() => onSelect(conversation.id)}>
+              <MessageSquare size={16} aria-hidden="true" />
+              <strong>{conversation.title || '新对话'}</strong>
+              <small>{formatConversationTime(conversation.updatedAt)}</small>
+            </button>
+            <button
+              type="button"
+              className="agent-history-delete"
+              aria-label={`删除对话：${conversation.title}`}
+              title="删除对话"
+              onClick={() => onDelete(conversation.id)}
+            >
+              <Trash2 size={13} />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -1782,9 +1817,13 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   const activeConversationTitle = conversations.find((item) => item.id === conversation?.id)?.title || '';
   const sourceSwitch = (
     <span className="agent-source-switch" role="group" aria-label="对话对象">
-      <button type="button" aria-pressed={!showingLocal} onClick={() => chooseSource('director')}>AI 导演</button>
+      <button type="button" aria-pressed={!showingLocal} onClick={() => chooseSource('director')}>
+        AI 导演
+      </button>
       <button type="button" aria-pressed={showingLocal} onClick={() => chooseSource('local')}
-        title="连接你电脑上的 Claude Code、Codex 或 dsh">我的 agent</button>
+        title="连接你电脑上的 Claude Code、Codex 或 dsh">
+        我的 Agent
+      </button>
     </span>
   );
   return (
@@ -1796,8 +1835,6 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
           <button type="button" className="agent-icon-button" title="返回对话" aria-label="返回对话" onClick={() => setView('chat')}>
             <ChevronLeft size={16} />
           </button>
-        ) : !workspaceMode ? (
-          <span className="agent-panel-mark"><StudioDirectorIcon size={22} /></span>
         ) : null}
         <span className="agent-panel-title">
           {view === 'history' && !showingLocal ? (
@@ -1806,7 +1843,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
               <small>选择一个对话继续，已置顶的会话会保留</small>
             </>
           ) : workspaceMode ? (
-            <strong>{showingLocal ? '我的 agent' : activeConversationTitle || '新会话'}</strong>
+            <strong>{showingLocal ? '我的 Agent' : activeConversationTitle || '新会话'}</strong>
           ) : sourceSwitch}
         </span>
         <div className="agent-panel-actions">
@@ -1820,7 +1857,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
               onClick={openHistory}
               disabled={Boolean(unavailable)}
             >
-              <History size={15} />
+              <History size={16} />
             </button>
           ) : null}
           {!showingLocal ? (
@@ -1832,12 +1869,12 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
               onClick={() => startNewConversation()}
               disabled={Boolean(unavailable)}
             >
-              <MessageSquarePlus size={15} />
+              <PenLine size={16} />
             </button>
           ) : null}
           {!workspaceMode ? (
             <button type="button" className="agent-icon-button" title="收起" aria-label="收起 AI 导演" onClick={onClose}>
-              <PanelRightClose size={15} />
+              <PanelRightClose size={16} />
             </button>
           ) : null}
         </div>

@@ -72,7 +72,11 @@ const PRESETS = [
     name: 'DeepSeek Harness',
     command: 'dsh',
     args: ['--profile', 'acp'],
-    login: '请先运行 dsh web，在设置里保存模型密钥，再重试。',
+    windowsFallbackBins: [
+      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin'),
+      path.join(process.env.ProgramFiles || '', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin'),
+    ],
+    login: '请先在 DeepSeek Harness 登录账号（并在模型菜单选择 DeepSeek-V4.1-Flash / DeepSeek-V4-Pro），或运行 dsh web 配置模型密钥。',
   },
 ];
 
@@ -651,6 +655,9 @@ export class Agent {
   }
 
   friendly(error) {
+    if (/no API key for provider route/i.test(error.message)) {
+      return new BridgeError('当前所选模型需要 API Key。若已登录 DeepSeek 账号，请在左下角「模型」菜单切换到 DeepSeek-V4.1-Flash 或 DeepSeek-V4-Pro；或配置 DEEPSEEK_API_KEY。');
+    }
     if (error.code === -32000 || /authenticat|not logged in|please run \/login/i.test(error.message)) {
       return new BridgeError(`${this.preset.name} 还没有登录。${this.preset.login || ''}`);
     }
@@ -999,7 +1006,15 @@ function installAdapter(preset, home, reuseInstalled) {
 /** [command, args, options] that start a preset, or null when it is not installed. */
 function launchPlan(preset, home) {
   const found = findOnPath(preset.command);
-  if (!found.length) return null;
+  if (!found.length) {
+    if (WINDOWS && Array.isArray(preset.windowsFallbackBins)) {
+      const binDir = preset.windowsFallbackBins.find((dir) => dir && existsSync(path.join(dir, `${preset.command}.cmd`)));
+      if (binDir) {
+        return [preset.command, preset.args, { shell: true, env: { PATH: `${binDir};${process.env.PATH || ''}` } }];
+      }
+    }
+    return null;
+  }
   if (!preset.package) {
     // Constant words; Windows needs the shell to run npm's .cmd shim.
     return WINDOWS ? [preset.command, preset.args, { shell: true }] : [found[0], preset.args, {}];

@@ -342,43 +342,21 @@ export function StudioTasksIcon({ size = 18, className = '', ...props }) {
 }
 
 export function StudioDirectorIcon({ size = 18, className = '', ...props }) {
-  const uid = useId().replace(/:/g, '');
-  const bodyId = `sd-body-${uid}`;
   return (
     <svg
       aria-hidden="true"
       className={`studio-icon is-director ${className}`.trim()}
-      fill="none"
+      fill="var(--director-accent, #bd603e)"
       height={size}
       viewBox="0 0 24 24"
       width={size}
       {...props}
     >
-      <defs>
-        <linearGradient id={bodyId} x1="6" x2="18" y1="6" y2="19" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#4f46e5" />
-          <stop offset="100%" stopColor="#7c3aed" />
-        </linearGradient>
-      </defs>
-      <rect
-        x="2.5"
-        y="2.5"
-        width="19"
-        height="19"
-        rx="5.2"
-        fill="#6366f1"
-        fillOpacity="0.12"
-        stroke="#6366f1"
-        strokeOpacity="0.44"
-        strokeWidth="1.4"
-      />
-      <path d="M12 5.4V7.8" stroke="#6366f1" strokeLinecap="round" strokeWidth="1.6" />
-      <circle cx="12" cy="5" r="1.25" fill="#38bdf8" />
-      <rect x="6" y="7.8" width="12" height="9.4" rx="3.4" fill={`url(#${bodyId})`} />
-      <rect x="7.8" y="10.2" width="8.4" height="4.4" rx="2.1" fill="#0f172a" fillOpacity="0.48" />
-      <circle cx="10.2" cy="12.4" r="1.1" fill="#22d3ee" />
-      <circle cx="13.8" cy="12.4" r="1.1" fill="#22d3ee" />
-      <path d="M9.6 18.6H14.4" stroke="#6366f1" strokeOpacity="0.72" strokeLinecap="round" strokeWidth="1.6" />
+      <g transform="translate(12 12) rotate(14)">
+        {[0, 60, 120, 180, 240, 300].map((angle) => (
+          <path key={angle} transform={`rotate(${angle})`} d="M.35-11.3A11.3 11.3 0 0 1 9.54-6.05H-2.68Z" />
+        ))}
+      </g>
     </svg>
   );
 }

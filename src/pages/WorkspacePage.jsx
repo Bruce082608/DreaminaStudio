@@ -2715,7 +2715,7 @@ function Workspace({
         onSelect={outputFolders.select}
         selectedKey={outputFolders.selectedKey}
       />
-      <span className="draft-save-status" role="status" title={draftSaveStatus}>{draftSaveStatus}</span>
+      {draftSaveStatus ? <span className="draft-save-status" role="status" title={draftSaveStatus}>{draftSaveStatus}</span> : null}
       <button
         className="single-composer-clear"
         disabled={runLocked}
@@ -2967,7 +2967,6 @@ function Workspace({
           <section className={`single-clip-stage ${heroCompact ? 'is-compact' : ''}`}>
             {!desktop ? <div className="single-clip-title">
               <h1>你好，想创作什么？</h1>
-              <p>描述你的创意并选好输出文件夹，提交后在这里跟踪排队、预览与下载。</p>
             </div> : null}
 
             <TaskTypeSwitch
@@ -3281,7 +3280,6 @@ function Workspace({
             <section className="single-inspiration">
               <div className="single-section-heading">
                 <div>
-                  <span>灵感</span>
                   <strong>试试这些镜头</strong>
                 </div>
               </div>

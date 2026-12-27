@@ -6,6 +6,7 @@ import { ThemeProvider } from './components/ThemeToggle.jsx'
 import { registerServiceWorker } from './utils/pwa.js'
 import { initMotionPreference } from './utils/motionPreference.js'
 import './styles/pwa.css'
+import './styles/paper.css'
 
 initMotionPreference()
 registerServiceWorker()

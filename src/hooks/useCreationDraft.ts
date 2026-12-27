@@ -54,7 +54,7 @@ export default function useCreationDraft(userId: string, token: string, objectUr
         restoredUrls.forEach((url) => ownedUrls.add(url));
         dispatch({ type: 'restore', draft: saved.draft });
         setRestored(true);
-        setSaveStatus(missing ? '已恢复文字与参数，部分本地素材需重新选择' : '已恢复本机草稿');
+        setSaveStatus(missing ? '已恢复文字与参数，部分本地素材需重新选择' : '');
         if (missing) setRestoreWarning('部分本地素材未能恢复，请移除后重新选择。');
         setReady(true);
         // Text and parameters are ready immediately; remote previews never hold
@@ -91,7 +91,7 @@ export default function useCreationDraft(userId: string, token: string, objectUr
     const time = Date.now();
     try { persistTextFallback(userId, value, time); } catch { /* Report if durable save also fails. */ }
     saveChain.current = saveChain.current.catch(() => {}).then(() => saveDraft(userId, value, time));
-    saveChain.current.then(() => { if (notify && version === saveVersion.current) setSaveStatus('草稿已保存到本机'); })
+    saveChain.current.then(() => { if (notify && version === saveVersion.current) setSaveStatus(''); })
       .catch(() => { if (notify && version === saveVersion.current) setSaveStatus('本机存储不足或不可用，素材可能无法恢复，请保留页面'); });
   }, [userId]);
   useEffect(() => {

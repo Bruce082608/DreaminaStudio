@@ -5,10 +5,12 @@ import {
   ArrowRightLeft,
   Bot,
   Check,
+  Grid2X2,
   ImagePlus,
   Images,
   Loader2,
   Mountain,
+  PanelLeftClose,
   Pencil,
   Plus,
   Search,
@@ -21,6 +23,9 @@ import { apiRequest } from '../utils/api';
 import { forgetAsset, rememberAssetBlob, sessionIdentity } from '../utils/assetBlobs';
 import useAssetThumb from '../hooks/useAssetThumb';
 import ImagePreviewDialog from './ImagePreviewDialog';
+import portrait from '../assets/shot-templates/portrait.webp';
+import street from '../assets/shot-templates/atmosphere.webp';
+import forest from '../assets/jade-forest.webp';
 import { StudioAssetsIcon } from './StudioIcons';
 import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
@@ -400,6 +405,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
+  const [largeTiles, setLargeTiles] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [previewAssetId, setPreviewAssetId] = useState(null);
   const fileInputRef = useRef(null);
@@ -827,6 +833,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   const visibleAssets = normalizedQuery
     ? categoryAssets.filter((item) => item.name.toLocaleLowerCase().includes(normalizedQuery))
     : categoryAssets;
+  const capacity = uploads.policy?.maxLibraryAssets;
   const readyCount = assets.filter((item) => item.status === 'ready').length;
   const totalBytes = assets.reduce((sum, item) => sum + (item.status === 'ready' ? Number(item.size) || 0 : 0), 0);
   const previewAsset = assets.find((item) => item.id === previewAssetId);
@@ -860,7 +867,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
         <span className="asset-library-mark"><StudioAssetsIcon size={22} /></span>
         <span className="asset-library-title">
           <strong>资产库</strong>
-          <small>{readyCount ? `${readyCount} 张图片 · ${formatAssetSize(totalBytes)}` : '保存常用图片素材'}</small>
+          {workspaceMode ? <small>{readyCount ? `${readyCount} 张图片 · ${formatAssetSize(totalBytes)}` : '保存常用图片素材'}</small> : null}
         </span>
         <span className="asset-library-actions">
           <button type="button" className="asset-icon-button" onClick={() => fileInputRef.current?.click()} title={`添加图片到「${categoryLabel}」`} aria-label={`添加图片到「${categoryLabel}」`}>
@@ -868,7 +875,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
           </button>
           {!workspaceMode ? (
             <button type="button" className="asset-icon-button" onClick={() => { setPreviewAssetId(null); onClose(); }} title="收起资产库" aria-label="收起资产库">
-              <X size={16} />
+              <PanelLeftClose size={16} />
             </button>
           ) : null}
         </span>
@@ -932,16 +939,25 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
       </div>
 
       {categoryAssets.length > 0 ? (
-        <label className="asset-library-search">
-          <Search size={13} aria-hidden="true" />
-          <input
-            type="search"
-            placeholder={`搜索${categoryLabel}名称`}
-            aria-label={`搜索${categoryLabel}名称`}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </label>
+        <div className="asset-library-filter">
+          <label className="asset-library-search">
+            <Search size={13} aria-hidden="true" />
+            <input
+              type="search"
+              placeholder={`搜索${categoryLabel}名称`}
+              aria-label={`搜索${categoryLabel}名称`}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+          {!workspaceMode ? (
+            <button type="button" className="asset-icon-button" aria-pressed={largeTiles}
+              aria-label="大图模式" title={largeTiles ? '切换为小图' : '切换为大图'}
+              onClick={() => setLargeTiles(!largeTiles)}>
+              <Grid2X2 size={16} />
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       {notice ? (
@@ -974,14 +990,18 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
             className={`asset-library-empty ${reorder?.target?.kind === 'end' ? 'drop-target' : ''}`}
             onClick={() => fileInputRef.current?.click()}
           >
-            <Upload size={20} />
-            <strong>{reorder ? `松开移到「${categoryLabel}」` : `拖入或点击上传${categoryLabel}图片`}</strong>
-            <small>支持 JPG、PNG、WebP，{uploads.policy ? '单张最多 ' + uploads.policy.maxFileBytes.image / 1048576 + ' MiB' : '大小限制以服务器配置为准'}。保存后可在创作台和 AI 导演中反复引用。</small>
+            <span className="asset-photo-stack" aria-hidden="true">
+              <img src={street} alt="" draggable="false" />
+              <img src={category === 'scene' ? portrait : forest} alt="" draggable="false" />
+              <img src={category === 'scene' ? forest : portrait} alt="" draggable="false" />
+            </span>
+            <strong>{reorder ? `松开移到「${categoryLabel}」` : `拖入${categoryLabel}图片`}</strong>
+            <span className="asset-upload-label"><Upload size={14} />上传图片</span>
           </button>
         ) : visibleAssets.length === 0 ? (
           <p className="asset-library-state">没有名称包含「{query.trim()}」的素材</p>
         ) : (
-          <ul className="asset-library-grid">
+          <ul className={largeTiles ? 'asset-library-grid large-tiles' : 'asset-library-grid'}>
             {visibleAssets.map((asset) => (
               <AssetTile
                 key={asset.id}
@@ -1006,8 +1026,18 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
         )}
       </div>
 
-      {assets.length > 0 ? (
-        <p className="asset-library-footer">点击图片查看全图；拖动图片调整顺序，拖到另一分类标签可移入；也可拖到创作台 / AI 导演输入框添加参考</p>
+      {!loading && !loadError && !workspaceMode ? (
+        <footer className="asset-library-footer">
+          <div className="asset-library-usage">
+            <Images size={14} />
+            <span>{readyCount}{capacity ? ` / ${capacity}` : ''} 张</span>
+            <span>{formatAssetSize(totalBytes)}</span>
+          </div>
+          {capacity ? <progress aria-label="资产库图片容量" value={readyCount} max={capacity} /> : null}
+          <span>{assets.length ? '拖动图片可排序，拖到分类上可移动。' : '上传后可拖入创作台或 AI 导演对话。'}</span>
+        </footer>
+      ) : assets.length > 0 ? (
+        <p className="asset-library-footer">点击查看全图，拖动可排序、切换分类或添加参考。</p>
       ) : null}
 
       {dragging ? (
