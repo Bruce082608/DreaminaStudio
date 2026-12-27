@@ -176,7 +176,9 @@ testWithScrollbars('Windows admin keeps the wide user table scrollable inside a 
   await page.goto('/?desktop=1#/admin');
   await page.getByRole('button', { name: '用户管理', exact: true }).click();
   const table = page.getByRole('region', { name: '用户列表' });
-  await expect(table.getByText('Test user 78', { exact: true })).toBeAttached();
+  await expect(table.getByText('Test user 24', { exact: true })).toBeAttached();
+  const next = page.getByRole('navigation', { name: '用户翻页' }).getByRole('button', { name: '下一页' });
+  await expect(next).toBeInViewport();
   const before = await table.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
     const trackLeft = bounds.left + element.clientLeft;
@@ -200,6 +202,15 @@ testWithScrollbars('Windows admin keeps the wide user table scrollable inside a 
   await expect.poll(() => table.evaluate((element) => element.scrollLeft)).toBeGreaterThanOrEqual(before.availableX - 1);
   await table.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   const lastAction = table.locator('.user-row').last().getByRole('button', { name: '加积分' });
+  await expect(lastAction).toBeInViewport();
+  for (const first of [25, 50, 75]) {
+    await next.click();
+    await expect(table.getByText(`Test user ${first}`, { exact: true })).toBeInViewport();
+    await expect.poll(() => table.evaluate(el => el.scrollTop + el.scrollLeft)).toBe(0);
+  }
+  await expect(next).toBeDisabled();
+  await expect(table.getByText('Test user 78', { exact: true })).toBeAttached();
+  await lastAction.scrollIntoViewIfNeeded();
   await expect(lastAction).toBeInViewport();
   await lastAction.click();
   await expect(page.getByRole('dialog', { name: 'Test user 78' })).toBeVisible();

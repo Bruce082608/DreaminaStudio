@@ -598,6 +598,13 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   expect(footMetrics.centerSpread).toBeLessThanOrEqual(4);
   expect(footMetrics.paramsWidth).toBeLessThanOrEqual(44);
   expect(footMetrics.overlaps).toBe(false);
+  const multiFrame = page.getByRole('tab', { name: '智能多帧' });
+  await multiFrame.click({ trial: true });
+  expect(await multiFrame.evaluate(el => {
+    const cat = document.querySelector('.workspace-pet-button')!.getBoundingClientRect();
+    const tab = el.getBoundingClientRect();
+    return cat.left >= tab.right || cat.top >= tab.bottom;
+  })).toBe(true);
 
   await expect(foot.locator('.single-dropdown-control.is-model .single-dropdown-trigger-logo img')).toBeVisible();
   await expect(foot.locator('.single-params-control .composer-studio-icon')).toBeVisible();
@@ -3924,9 +3931,11 @@ test('the site theme persists across routes and styles dialogs mounted outside t
   await page.goto('/#/credits');
   await page.getByRole('button', { name: '联系客服', exact: true }).click();
   const contact = page.getByRole('dialog', { name: '添加 QQ 技术服务群' });
-  await expect(contact).toHaveCSS('background-color', 'rgb(34, 34, 32)');
+  await expect(contact.locator('.contact-modal')).toHaveCSS('background-color', 'rgb(34, 34, 32)');
+  await expect(contact.getByRole('button', { name: '关闭联系方式' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(contact).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '联系客服', exact: true })).toBeFocused();
 
   await page.goto('/#/register');
   // Pages switch once their code has loaded; wait for the sign-up form itself.

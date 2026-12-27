@@ -3332,7 +3332,7 @@ function Workspace({
             </div>
 
             {desktop ? (
-              <div className="dt-composer-foot" data-foot-compact={widthRem < 34 ? 'true' : undefined}>
+              <div className="dt-composer-foot">
                 <FolderPicker
                   disabled={runLocked}
                   folders={outputFolders.folders}

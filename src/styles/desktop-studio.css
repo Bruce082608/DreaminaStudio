@@ -871,6 +871,21 @@
   margin-bottom: 0.45rem;
 }
 
+/* Reserve the cat's click target only while docked on the composer. */
+@media (min-width: 721px) {
+  .workspace-shell.dt-workspace .task-switch:has(+ .single-composer > .workspace-pet:not(.is-floating)) {
+    padding-inline-end: calc(60px + 1.45rem);
+  }
+}
+@media (max-width: 720px) {
+  .workspace-shell.dt-workspace .task-switch:has(+ .single-composer > .workspace-pet:not(.is-floating)) {
+    margin-bottom: 48px;
+  }
+  .workspace-shell.dt-workspace .task-switch + .single-composer:has(> .workspace-pet:not(.is-floating)) {
+    margin-top: 0;
+  }
+}
+
 .workspace-shell.dt-workspace .task-kind-toggle {
   padding: 2px;
   background: var(--studio-n100);
@@ -885,6 +900,13 @@
 
 .workspace-shell.dt-workspace .single-task-tabs {
   justify-content: flex-start;
+}
+
+@media (max-width: 860px) {
+  .workspace-shell.dt-workspace .task-kind-toggle button,
+  .workspace-shell.dt-workspace .single-task-tab {
+    padding-inline: 0.31rem;
+  }
 }
 
 .workspace-shell.dt-workspace .single-task-tabs[data-indicator]::before,
@@ -1251,6 +1273,7 @@
 }
 
 .dt-composer-foot {
+  container: desktop-foot / inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1331,18 +1354,21 @@
   height: 1rem;
 }
 
-.dt-composer-foot[data-foot-compact='true'] .single-params-control {
-  flex: none;
-  width: 1.9rem;
-}
+/* Apply the new width in the resize frame, before React's ResizeObserver. */
+@container desktop-foot (max-width: 34rem) {
+  .dt-composer-foot .single-params-control {
+    flex: none;
+    width: 1.9rem;
+  }
 
-.dt-composer-foot[data-foot-compact='true'] .single-params-control .single-dropdown-trigger {
-  justify-content: center;
-  padding: 0;
-}
+  .dt-composer-foot .single-params-control .single-dropdown-trigger {
+    justify-content: center;
+    padding: 0;
+  }
 
-.dt-composer-foot[data-foot-compact='true'] .single-params-control .single-dropdown-trigger > :is(strong, .single-dropdown-chevron) {
-  display: none;
+  .dt-composer-foot .single-params-control .single-dropdown-trigger > :is(strong, .single-dropdown-chevron) {
+    display: none;
+  }
 }
 
 .dt-composer-foot .single-composer-clear {
@@ -3203,6 +3229,8 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+    /* The native window has a dedicated scrolling table and sticky header. */
+    container-name: none;
   }
 
   .dt-subpage .admin-main-users .admin-user-table {

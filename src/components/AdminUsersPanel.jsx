@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -93,6 +93,11 @@ export default function AdminUsersPanel({
   const currentPage = Math.min(page, totalPages - 1);
   const visibleUsers = sortedUsers.slice(currentPage * USER_PAGE_SIZE, (currentPage + 1) * USER_PAGE_SIZE);
   const listTop = useRef(null);
+  const table = useRef(null);
+  useLayoutEffect(() => {
+    // The native desktop client scrolls inside the table itself.
+    table.current?.scrollTo({ top: 0, left: 0 });
+  }, [currentPage, sort, role, status, search]);
   const handleSort = (field) => { setPage(0); setSort((current) => nextUserSort(current, field)); };
   function turnPage(next) {
     setPage(next);
@@ -188,7 +193,7 @@ export default function AdminUsersPanel({
         </div>
       ) : null}
 
-      <div className="user-table admin-user-table" role="region" aria-label="用户列表" tabIndex={0}>
+      <div className="user-table admin-user-table" role="region" aria-label="用户列表" tabIndex={0} ref={table}>
         <div className="user-row user-row-head">
           <span>用户</span>
           <span>角色</span>

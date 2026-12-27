@@ -3329,8 +3329,8 @@ body.is-resizing-prompt * {
   }
 
   /* The cat sits on the card's top edge; keep it clear of the tabs above. */
-  .workspace-shell .single-composer:has(> .workspace-pet, .workspace-pet) {
-    margin-top: 0.85rem;
+  .workspace-shell .single-composer:has(> .workspace-pet:not(.is-floating)) {
+    margin-top: max(.85rem, calc(48px - 1.5rem));
   }
 
   /* Image results are as wide as the phone allows: two per row, or one when there is only one. */
