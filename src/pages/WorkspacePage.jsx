@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom';
 import { AlertTriangle, ArrowUp, BadgeCheck, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, Eraser, Film, FolderOpen, ImagePlus, Info, Loader2, Lock, Music, RotateCcw, Trash2, X } from 'lucide-react';
 import { ComposerAudioIcon, ComposerImageIcon, ComposerModelIcon, ComposerVideoIcon } from '../components/workspace/ComposerIcons';
 import { StudioInspirationIcon } from '../components/StudioIcons';
-import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, generateNumRange, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, modelLockMessage, taskLockMessage, getTaskRatios, getTaskResolutions, getTaskTypeOption, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft } from '../config/creation';
+import { calculateTaskCreditCost, creditYuanHint, customSizeLimits, getDefaultTaskModel, getGenerateNumRange, getSelectedTaskModel, getReferenceLimits, getTaskDurationRange, getTaskModels, isFollowUpTaskType, isModelAvailable, isModelVisibleTo, isNovelModel, isPerVideoModel, isTaskAvailable, modelLockMessage, taskLockMessage, getTaskRatios, getTaskResolutions, getTaskTypeOption, modelDisplayName, modelMenuLabel, modelProvider, modelProviderGroups, multiframeDefaultSegmentDuration, multiframeSegmentDurationRange, novelVideoPricePer5Seconds, taskMediaKind, taskTypeOptions, validateGenerationDraft } from '../config/creation';
 import { zexiModels, zexiPricing, zexiStatusLabels, zexiUnitLabels } from '../config/creation';
 import { zexiModelSeries } from '../components/workspace/providerLogos';
 import { formatNumber } from '../utils/formatters';
@@ -51,6 +51,7 @@ import '../styles/studio-agent.css';
 import useModelAvailability from '../hooks/useModelAvailability';
 import useUploads from '../hooks/useUploads';
 import useCreationDraft from '../hooks/useCreationDraft';
+import { defaultDraft } from '../utils/draftStorage';
 import useRunEvents from '../hooks/useRunEvents';
 import useSubmission from '../hooks/useSubmission';
 import useOutputFolders, { UNFILED_FOLDER_KEY } from '../hooks/useOutputFolders';
@@ -339,7 +340,11 @@ function Workspace({
     selectedModel, setJimengModel, draftResolution, setResolution, generateNum, setGenerateNum,
     useCustomSize, setUseCustomSize, customWidth, setCustomWidth, customHeight, setCustomHeight,
     references, setReferences, transitions, setTransitions, draftReady, draftRestored, draftSaveStatus,
+    draftSnapshot, replaceDraft,
   } = useCreationDraft(auth?.user?.id, auth?.token, imageUrls);
+  const [clearedDraft, setClearedDraft] = useState(null);
+  const undoTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(undoTimer.current), []);
   const [isGenerating, setIsGenerating] = useState(false);
   const [progress, setProgress] = useState(0);
   const [projects, setProjects] = useState([]);
@@ -756,7 +761,7 @@ function Workspace({
   }
 
   // ---------- asset library ----------
-  const [sidebarAssetsOpen, setAssetsOpen] = useState(() => !desktop && readInitialAssetsOpen());
+  const [sidebarAssetsOpen, setAssetsOpen] = useState(() => !desktop && (initialMobileRequest === 'assets' || readInitialAssetsOpen()));
   const assetsOpen = desktop ? desktopView === 'assets' : sidebarAssetsOpen;
 
   useEffect(() => {
@@ -1158,7 +1163,7 @@ function Workspace({
       ? '已暂停'
       : !modelAvailable
         ? (modelLockReason ? '维护中' : '模型已下架')
-      : hasEnoughCredits
+      : hasEnoughCredits || draftError || availabilityError
         ? '生成'
         : '积分不足';
   // The toolbar adapts to the composer's own width: with both side panels open
@@ -1648,7 +1653,7 @@ function Workspace({
       taskMediaKind(nextTaskType),
     ));
     setDuration(nextRange ? clampToRange(project.duration || 5, nextRange) : 5);
-    setGenerateNum(clampToRange(Number(project.generateNum) || 1, generateNumRange));
+    setGenerateNum(clampToRange(Number(project.generateNum) || 1, getGenerateNumRange(nextModel)));
     const hasCustomSize = Boolean(project.width && project.height);
     setUseCustomSize(hasCustomSize);
     setCustomWidth(project.width ? String(project.width) : '');
@@ -2227,24 +2232,26 @@ function Workspace({
     setRestoringProjectId('');
     clearTaskTimers();
     submissionAttemptRef.current = { signature: '', key: '' };
-    references.forEach(releaseReference);
-    const fresh = creationDraftFromDefaults(creationDefaults, modelSettings.availability, isAdmin);
-    setTaskType(fresh.taskType);
-    setIdea('');
-    setDuration(fresh.draftDuration);
-    setRatio(fresh.ratio);
-    setJimengModel(fresh.selectedModel);
-    setResolution(fresh.draftResolution);
+    const fresh = { ...defaultDraft(), ...creationDraftFromDefaults(creationDefaults, modelSettings.availability, isAdmin) };
+    window.clearTimeout(undoTimer.current);
+    clearedDraft?.previous.references.forEach(releaseReference);
+    if (!desktop && (idea || references.length || transitions.length)) {
+      // Keep original file handles and object URLs in memory only. As soon
+      // as a new edit replaces this exact empty draft, undo is no longer offered.
+      setClearedDraft({ previous: draftSnapshot, fresh, folderKey: outputFolders.selectedKey });
+      undoTimer.current = window.setTimeout(() => {
+        references.forEach(releaseReference);
+        setClearedDraft(null);
+      }, 12000);
+    } else {
+      setClearedDraft(null);
+      references.forEach(releaseReference);
+    }
+    replaceDraft(fresh);
     // A deliberately chosen default folder comes back too; 未归档 leaves the current choice.
     if (creationDefaults?.folderKey && creationDefaults.folderKey !== UNFILED_FOLDER_KEY) {
       outputFolders.select(creationDefaults.folderKey);
     }
-    setGenerateNum(1);
-    setUseCustomSize(false);
-    setCustomWidth('');
-    setCustomHeight('');
-    setReferences([]);
-    setTransitions([]);
     setActiveRunId('');
     activeRunIdRef.current = '';
     setIsGenerating(false);
@@ -2254,6 +2261,19 @@ function Workspace({
     setRunStatus('idle');
     setQueueInfo(null);
     setApiStatus('创作服务已连接');
+  }
+
+  const canUndoClear = clearedDraft?.fresh === draftSnapshot;
+  function undoClear() {
+    if (runLocked || !canUndoClear) return;
+    window.clearTimeout(undoTimer.current);
+    uploadSelectionVersion.current += 1;
+    restoreDraftRequestRef.current += 1;
+    setRestoringProjectId('');
+    replaceDraft(clearedDraft.previous);
+    outputFolders.select(clearedDraft.folderKey);
+    setClearedDraft(null);
+    setApiStatus('已恢复清空前的草稿');
   }
 
   // Copies a sample's prompt, ratio and length; the model stays the user's own choice.
@@ -2758,14 +2778,14 @@ function Workspace({
       />
       {draftSaveStatus ? <span className="draft-save-status" role="status" title={draftSaveStatus}>{draftSaveStatus}</span> : null}
       <button
-        className="single-composer-clear"
+        className={`single-composer-clear${canUndoClear ? ' is-undo' : ''}`}
         disabled={runLocked}
-        onClick={resetWorkspace}
-        title="清空提示词、素材和参数，开始新的创作"
+        onClick={canUndoClear ? undoClear : resetWorkspace}
+        title={canUndoClear ? '恢复清空前的提示词、素材和参数' : '清空提示词、素材和参数，开始新的创作'}
         type="button"
       >
-        <Eraser size={14} />
-        <span>清空</span>
+        {canUndoClear ? <RotateCcw size={14} /> : <Eraser size={14} />}
+        <span>{canUndoClear ? '撤销清空' : '清空'}</span>
       </button>
     </>
   );

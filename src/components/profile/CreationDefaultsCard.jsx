@@ -96,7 +96,9 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
     : getTaskDurationRange(taskType, effectiveModel);
   const durationOutsideRange = isDirector && form.duration != null
     && (!range || form.duration < range[0] || form.duration > range[1]);
-  const folderOptions = folders.length ? folders : [{ key: UNFILED, name: '未归档' }];
+  const folderOptions = folders === null
+    ? [{ key: form.folderKey || UNFILED, name: '暂未读取，保留当前设置' }]
+    : folders.length ? folders : [{ key: UNFILED, name: '未归档' }];
   const folderKey = folderOptions.some((folder) => folder.key === form.folderKey) ? form.folderKey : UNFILED;
   const automaticOption = isDirector ? <option value="">由 AI 导演选择</option> : null;
 
@@ -197,11 +199,14 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
       </SettingRow>
       {isDirector ? (
         <>
-        <SettingRow htmlFor={ids.frameModel} label="首尾帧生图模型" hint="补帧时优先使用，实际模型见方案。">
+        <SettingRow htmlFor={ids.frameModel} label="首尾帧生图模型"
+          hint={isModelAvailable('text2image', form.frameImageModel, availability)
+            ? '补帧时优先使用，实际模型见方案。'
+            : '当前预设暂不可用。导演会尝试使用支持该画幅的其他模型，请在方案中核对模型和积分。'}>
           <select id={ids.frameModel} onChange={(event) => update('frameImageModel', event.target.value)} value={form.frameImageModel}>
             {getTaskModels('text2image').filter((model) => isModelVisibleTo(model, isAdmin)).map((model) => {
               const listed = isModelAvailable('text2image', model, availability);
-              return <option key={model} value={model}>{modelDisplayName('text2image', model)}{listed ? '' : modelLockMessage('text2image', model, availability) ? '（维护中）' : '（已下架）'}</option>;
+              return <option key={model} value={model} disabled={!listed}>{modelDisplayName('text2image', model)}{listed ? '' : modelLockMessage('text2image', model, availability) ? '（维护中）' : '（已下架）'}</option>;
             })}
           </select>
         </SettingRow>
@@ -211,7 +216,7 @@ export default function CreationDefaultsCard({ availability, defaults, directorD
         </>
       ) : (
         <SettingRow htmlFor={ids.folder} label="输出文件夹">
-          <select id={ids.folder} onChange={(event) => update('folderKey', event.target.value)} value={folderKey}>
+          <select id={ids.folder} disabled={folders === null} onChange={(event) => update('folderKey', event.target.value)} value={folderKey}>
             {folderOptions.map((folder) => <option key={folder.key} value={folder.key}>{folder.name}</option>)}
           </select>
         </SettingRow>

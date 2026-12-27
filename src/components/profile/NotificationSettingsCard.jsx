@@ -32,15 +32,16 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
 
   async function handleSubmit(event) {
     event.preventDefault();
-    if (!thresholdValid) {
+    if (busy) return;
+    if (form.notifications.lowBalance && !thresholdValid) {
       setStatus({ tone: 'error', text: '提醒线请填写 0 到 1,000,000 之间的整数。' });
       return;
     }
     setBusy(true);
     setStatus(null);
     try {
-      await onSave({ notifications: form.notifications, lowBalanceThreshold: threshold });
-      setDraft(null);
+      await onSave({ notifications: form.notifications, lowBalanceThreshold: thresholdValid ? threshold : Number(saved.threshold) });
+      setDraft((current) => current === draft ? null : current);
       setStatus({ tone: 'success', text: '通知设置已保存' });
     } catch (requestError) {
       setStatus({ tone: 'error', text: requestError.message });
@@ -65,6 +66,7 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
           <div className="profile-row-control">
             <Switch
               checked={form.notifications[option.key]}
+              disabled={busy}
               label={option.label}
               onChange={(value) => toggle(option.key, value)}
             />
@@ -78,7 +80,7 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
             余额低于
             <input
               aria-label="积分不足提醒线"
-              disabled={!form.notifications.lowBalance}
+              disabled={busy || !form.notifications.lowBalance}
               inputMode="numeric"
               maxLength={7}
               onChange={(event) => {
@@ -93,6 +95,7 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
         <div className="profile-row-control">
           <Switch
             checked={form.notifications.lowBalance}
+            disabled={busy}
             label="积分不足"
             onChange={(value) => toggle('lowBalance', value)}
           />

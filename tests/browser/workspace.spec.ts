@@ -3889,6 +3889,64 @@ test('the director preset has its own optional visual style and saves independen
   expect(errors).toEqual([]);
 });
 
+test('profile distinguishes a failed status from disabled 2FA and keeps the threshold when turning alerts off', async ({ page }) => {
+  const { errors } = await app(page);
+  const calls = await mockAccount(page);
+  await page.setViewportSize({ width: 320, height: 660 });
+  await page.route('**/api/auth/me/mfa', route => route.fulfill({ status: 503, json: { detail: '状态读取失败' } }));
+  await page.goto('/#/profile');
+  const mfa = page.locator('#profile-2fa');
+  await expect(mfa.getByText('状态读取失败')).toBeVisible();
+  await expect(mfa.getByText('未开启')).toHaveCount(0);
+  await page.route('**/api/auth/me/mfa', route => route.fulfill({ json: { enabled: false } }));
+  await page.route('**/api/auth/me/mfa/setup', route => route.fulfill({
+    json: { secret: 'EXAMPLE', otpauthUri: 'otpauth://totp/Test%20Account?secret=EXAMPLE', recoveryCodes: ['DEMO-ONLY'] },
+  }));
+  await mfa.getByRole('button', { name: '重新读取两步验证状态' }).click();
+  await mfa.getByRole('button', { name: '开启两步验证' }).click();
+  await expect(mfa.getByAltText('用于绑定验证器的二维码')).toHaveAttribute('src', /^data:image\/png/);
+  await mfa.getByLabel('确认动态码').fill('012 345');
+  await expect(mfa.getByLabel('确认动态码')).toHaveValue('012345');
+  await expect(mfa.getByRole('button', { name: '确认启用两步验证' })).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await mfa.getByRole('button', { name: '取消' }).click();
+  await expect(mfa.locator('code,img')).toHaveCount(0);
+  const notifications = page.locator('#profile-notifications');
+  await notifications.getByLabel('积分不足提醒线').fill('');
+  await notifications.getByRole('switch', { name: '积分不足' }).click();
+  await notifications.getByRole('button', { name: '保存' }).click();
+  await expect(notifications.getByText('通知设置已保存')).toBeVisible();
+  expect(calls.at(-1)?.body).toMatchObject({ lowBalanceThreshold: 100, notifications: { lowBalance: false } });
+  expect(errors).toEqual([]);
+});
+
+test('undo clear restores frame order and transition text, but cannot overwrite a new edit', async ({ page }) => {
+  const { errors } = await app(page);
+  await page.goto('/#/create');
+  await page.getByRole('tab', { name: '智能多帧' }).click();
+  await page.locator('.single-clip-stage input[type=file]').first().setInputFiles(
+    ['river.png', 'boat.png', 'bridge.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })));
+  await page.getByLabel('转场 1 提示词').fill('小船靠岸');
+  await page.getByLabel('转场 2 提示词').fill('低机位向上摇');
+  await page.getByLabel('转场 2 时长（秒）').fill('4');
+  const clear = page.locator('.single-composer-clear');
+  await clear.click();
+  await expect(page.locator('.single-reference-item')).toHaveCount(0);
+  const undo = page.getByRole('button', { name: '撤销清空' });
+  await undo.click();
+  await expect(page.getByLabel('转场 2 提示词')).toHaveValue('低机位向上摇');
+  await expect(page.getByLabel('转场 2 时长（秒）')).toHaveValue('4');
+  const frames = page.locator('.single-reference-item img');
+  await expect(frames).toHaveCount(3);
+  await expect(frames.nth(1)).toHaveAttribute('alt', 'boat.png');
+  await expect.poll(() => frames.evaluateAll(nodes =>
+    nodes.every(img => (img as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  await clear.click();
+  await page.getByRole('textbox', { name: '文生视频提示词' }).fill('新的镜头');
+  await expect(undo).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test('a fresh workspace and 清空 start from the saved creation defaults', async ({ page }) => {
   const state = await app(page);
   await mockAccount(page, {

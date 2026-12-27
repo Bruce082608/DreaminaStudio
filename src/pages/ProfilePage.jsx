@@ -35,7 +35,7 @@ import { formatJoinDate } from '../components/profile/profileFormat';
 import useModelAvailability from '../hooks/useModelAvailability';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { PageMobileTabBar } from '../components/MobileTabBar';
-import { PHONE_QUERY } from '../utils/mobileNav';
+import { PHONE_QUERY, requestMobileView } from '../utils/mobileNav';
 import { stashProfileAssetsReturn } from '../utils/desktopNavigation';
 import { apiRequest } from '../utils/api';
 import { formatNumber } from '../utils/formatters';
@@ -117,7 +117,7 @@ export default function ProfilePage({
   const user = auth?.user;
   const token = auth?.token;
   const isAdmin = isAdminRole(user?.role);
-  const { availability } = useModelAvailability(token);
+  const { availability, error: modelsError, refresh: refreshModels } = useModelAvailability(token);
   const [name, setName] = useState(user?.name || '');
   const [avatarPreview, setAvatarPreview] = useState(user?.avatarUrl || '');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -130,7 +130,9 @@ export default function ProfilePage({
   const [usageError, setUsageError] = useState('');
   const [logins, setLogins] = useState(null);
   const [loginsError, setLoginsError] = useState('');
-  const [folders, setFolders] = useState([]);
+  const [folders, setFolders] = useState(null);
+  const [foldersError, setFoldersError] = useState('');
+  const [loadRevision, setLoadRevision] = useState(0);
   const nativeAndroid = isNativeAndroid();
   const nativeDesktop = isNativeDesktop();
   const realDesktopHost = nativeDesktop && isRealDesktopHost();
@@ -249,19 +251,24 @@ export default function ProfilePage({
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    const load = (path, onData, onError) => apiRequest(path, { authToken: token })
-      .then((data) => { if (!cancelled) onData(data); })
-      .catch((cause) => { if (!cancelled) onError?.(cause.message); });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = (path, onData, onError) => apiRequest(path, {
+      authToken: token, signal, requestPolicy: { timeoutMs: 12000 },
+    }).then((data) => {
+      if (signal.aborted) return;
+      onError('');
+      onData(data);
+    }).catch((cause) => { if (!signal.aborted) onError(cause.message); });
     load('/auth/me/settings', (data) => setSettings(data && typeof data === 'object' ? data : {}), setSettingsError);
     load('/auth/me/usage', (data) => {
       if (data?.month && data?.total && data?.storage) setUsage(data);
       else setUsageError('创作数据暂时无法读取，请稍后刷新');
     }, setUsageError);
     load('/auth/me/logins', (data) => setLogins(Array.isArray(data) ? data : []), setLoginsError);
-    load('/agent/folders', (data) => setFolders(Array.isArray(data?.folders) ? data.folders : []));
-    return () => { cancelled = true; };
-  }, [token]);
+    load('/agent/folders', (data) => setFolders(Array.isArray(data?.folders) ? data.folders : []), setFoldersError);
+    return () => controller.abort();
+  }, [token, loadRevision]);
 
   const saveSettings = useCallback(async (changes) => {
     const next = await apiRequest('/auth/me/settings', {
@@ -324,7 +331,7 @@ export default function ProfilePage({
   async function handleNameSubmit(event) {
     event.preventDefault();
     const nextName = name.trim();
-    if (nextName.length < 2) {
+    if (Array.from(nextName).length < 2) {
       setNameStatus({ tone: 'error', text: '昵称至少需要 2 个字符。' });
       return;
     }
@@ -357,8 +364,9 @@ export default function ProfilePage({
       onShowCreate();
       return;
     }
+    requestMobileView('assets');
     try {
-      window.localStorage.setItem(ASSETS_OPEN_STORAGE_KEY, '1');
+      if (!isPhone) window.localStorage.setItem(ASSETS_OPEN_STORAGE_KEY, '1');
     } catch {
       // Storage may be unavailable; the library button is in the workspace header.
     }
@@ -468,6 +476,15 @@ export default function ProfilePage({
         </aside>
 
         <div className="profile-content">
+          {settingsError || usageError || loginsError || foldersError || (!availability && modelsError) ? (
+            <div className="profile-card profile-retry" role="alert">
+              <span>部分资料未能更新，已填写的内容会保留。</span>
+              <button className="profile-secondary" type="button" onClick={() => {
+                setLoadRevision((current) => current + 1);
+                if (!availability && modelsError) refreshModels().catch(() => {});
+              }}>重新读取</button>
+            </div>
+          ) : null}
           <ProfileUsageCard error={usageError} id="profile-usage" onOpenLibrary={openAssetLibrary} usage={usage} />
 
           <ProfileSection
@@ -481,7 +498,8 @@ export default function ProfilePage({
                 autoComplete="nickname"
                 id={nameId}
                 maxLength={80}
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => { setNameStatus(null); setName(event.target.value); }}
+                readOnly={savingName}
                 value={name}
               />
             </SettingRow>
@@ -494,7 +512,7 @@ export default function ProfilePage({
             <SaveFooter busy={savingName} disabled={!nameChanged} status={nameStatus} />
           </ProfileSection>
 
-          {settings ? (
+          {settings && availability ? (
             <CreationDefaultsCard
               availability={availability}
               defaults={settings.creationDefaults}
@@ -507,7 +525,7 @@ export default function ProfilePage({
           ) : (
             <ProfileSection id="profile-creation" title="创作偏好">
               <p className={`profile-loading${settingsError ? ' is-error' : ''}`} role={settingsError ? 'alert' : 'status'}>
-                {settingsError || <><Loader2 className="spin" size={15} />正在读取设置</>}
+                {settingsError || (modelsError ? '模型列表读取失败，请重试。' : <><Loader2 className="spin" size={15} />正在读取设置</>)}
               </p>
             </ProfileSection>
           )}

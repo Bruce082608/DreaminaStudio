@@ -3,6 +3,23 @@ import { Copy, Check, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../../utils/api';
 import { ProfileSection, SettingRow, StatusLine } from './ProfileParts';
 
+function AuthenticatorCode({ uri }) {
+  const [image, setImage] = useState('');
+  useEffect(() => {
+    let active = true;
+    // An otpauth URI contains the binding secret. Encode it on this device.
+    import('qrcode').then(({ default: qr }) => qr.toDataURL(uri, { width: 320, margin: 4 }))
+      .then(url => { if (active) setImage(url); })
+      .catch(() => { /* Manual entry remains available below. */ });
+    return () => { active = false; };
+  }, [uri]);
+  return image ? (
+    <SettingRow label="扫描二维码" hint="用验证器扫描，或手动输入下方密钥。请勿分享此页截图。">
+      <img className="profile-authenticator-code" src={image} alt="用于绑定验证器的二维码" />
+    </SettingRow>
+  ) : null;
+}
+
 export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
   const fieldId = useId();
   const token = auth?.token;
@@ -15,15 +32,17 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
   const [copiedField, setCopiedField] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(null);
+  const [reload, setReload] = useState(0);
   const loading = Boolean(token && mfaState?.loadedToken !== token && !status?.errorLoad);
 
   useEffect(() => {
     if (!token) return undefined;
     let cancelled = false;
-    apiRequest('/auth/me/mfa', { authToken: token, cache: 'no-store' })
+    apiRequest('/auth/me/mfa', { authToken: token, cache: 'no-store', requestPolicy: { timeoutMs: 12000 } })
       .then((data) => {
         if (!cancelled) {
           setMfaState({ ...data, loadedToken: token });
+          setStatus(current => current?.errorLoad ? null : current);
         }
       })
       .catch((error) => {
@@ -34,11 +53,11 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, reload]);
 
   async function copyText(field, text) {
     try {
-      await navigator.clipboard?.writeText(text);
+      await navigator.clipboard.writeText(text);
       setCopiedField(field);
       window.setTimeout(() => setCopiedField((prev) => (prev === field ? '' : prev)), 2000);
     } catch {
@@ -62,7 +81,7 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
 
   async function handleEnable(event) {
     event.preventDefault();
-    if (!enableCode.trim()) return;
+    if (busy || !/^\d{6}$/.test(enableCode)) return;
     setBusy(true);
     setStatus(null);
     try {
@@ -74,7 +93,7 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
       onAuthUpdated(nextAuth);
       setSetupData(null);
       setEnableCode('');
-      setMfaState((prev) => ({ ...(prev || {}), enabled: true, recoveryRemaining: 8 }));
+      setMfaState((prev) => ({ ...(prev || {}), enabled: true, recoveryRemaining: setupData.recoveryCodes.length }));
       setStatus({ tone: 'success', text: '两步验证已开启，请妥善保存备用恢复码' });
     } catch (error) {
       setStatus({ tone: 'error', text: error.message });
@@ -124,7 +143,14 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
         <p className="profile-loading"><Loader2 className="spin" size={15} />正在读取两步验证状态</p>
       ) : null}
 
-      {!loading && !enabled && !setupData ? (
+      {status?.errorLoad ? (
+        <button className="profile-secondary" type="button" onClick={() => {
+          setStatus(null);
+          setReload(value => value + 1);
+        }}>重新读取两步验证状态</button>
+      ) : null}
+
+      {!loading && !status?.errorLoad && !enabled && !setupData ? (
         <div className="profile-2fa-panel">
           <SettingRow
             hint={mfaState?.requiredForRole ? '当前站点策略要求管理员账户必须开启两步验证。' : '建议开启以防止密码泄露导致账号或生成记录被盗用。'}
@@ -141,9 +167,10 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
         </div>
       ) : null}
 
-      {!loading && !enabled && setupData ? (
+      {!loading && !status?.errorLoad && !enabled && setupData ? (
         <form className="profile-2fa-setup" onSubmit={handleEnable}>
-          <SettingRow hint="若验证器不支持扫码链接，可手动输入此 Base32 密钥。" label="绑定密钥">
+          <AuthenticatorCode uri={setupData.otpauthUri} />
+          <SettingRow hint="在验证器中选择手动添加，使用此密钥。" label="绑定密钥">
             <div className="profile-readonly">
               <code>{setupData.secret}</code>
               <button className="profile-secondary" type="button" onClick={() => copyText('secret', setupData.secret)}>
@@ -154,14 +181,14 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
           </SettingRow>
           <SettingRow hint="可复制链接到支持导入 otpauth URI 的密码管理器中。" label="验证器链接">
             <div className="profile-readonly">
-              <code title={setupData.otpauthUri}>{setupData.otpauthUri.slice(0, 44)}...</code>
+              <input readOnly value={setupData.otpauthUri} aria-label="验证器导入链接" onFocus={(event) => event.target.select()} />
               <button className="profile-secondary" type="button" onClick={() => copyText('uri', setupData.otpauthUri)}>
                 {copiedField === 'uri' ? <Check size={14} /> : <Copy size={14} />}
                 {copiedField === 'uri' ? '已复制' : '复制链接'}
               </button>
             </div>
           </SettingRow>
-          <SettingRow hint="请离线保存这些一次性备用恢复码；验证器丢失时可用于登录或解绑。" label="备用恢复码">
+          <SettingRow hint="启用后不再显示。请先离线保存这些一次性恢复码，验证器丢失时可用来登录或解绑。" label="备用恢复码">
             <div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '0.5rem' }}>
                 {setupData.recoveryCodes.map((code) => (
@@ -184,13 +211,13 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
               id={ids.enableCode}
               inputMode="numeric"
               maxLength={12}
-              onChange={(event) => setEnableCode(event.target.value)}
+              onChange={(event) => setEnableCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
               placeholder="输入 6 位动态码"
               value={enableCode}
             />
           </SettingRow>
           <div className="profile-section-foot">
-            <button className="profile-primary" disabled={busy || !enableCode.trim()} type="submit">
+            <button className="profile-primary" disabled={busy || enableCode.length !== 6} type="submit">
               {busy ? '验证中...' : '确认启用两步验证'}
             </button>
             <button
@@ -205,7 +232,7 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
         </form>
       ) : null}
 
-      {!loading && enabled ? (
+      {!loading && !status?.errorLoad && enabled ? (
         <div className="profile-2fa-enabled">
           <SettingRow
             hint={`剩余 ${mfaState?.recoveryRemaining ?? 0} 个一次性备用恢复码。`}

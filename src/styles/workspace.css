@@ -1336,6 +1336,15 @@ body.is-resizing-prompt * {
   display: none;
 }
 
+.workspace-shell .single-composer-head .single-composer-clear.is-undo {
+  color: var(--studio-brand-ink);
+  background: var(--studio-brand-soft);
+}
+.workspace-shell .single-composer .single-composer-head .single-composer-clear.is-undo > span {
+  display: inline;
+  white-space: nowrap;
+}
+
 .workspace-shell .single-composer:is([data-toolbar-density='medium'], [data-toolbar-density='compact-params'], [data-toolbar-density='compact-icons']) :is(.single-dropdown-trigger > span:not(.single-dropdown-trigger-logo), .single-reference-trigger > span) {
   display: none;
 }

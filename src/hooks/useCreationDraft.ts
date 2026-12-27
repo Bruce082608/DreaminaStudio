@@ -112,6 +112,7 @@ export default function useCreationDraft(userId: string, token: string, objectUr
     document.addEventListener('visibilitychange', visibility);
     return () => { flush(); window.removeEventListener('pagehide', flush); document.removeEventListener('visibilitychange', visibility); };
   }, [ready, queueSave]);
-  return { ...draft, ...setters, draftReady: ready, draftRestored: restored,
+  return { ...draft, ...setters, draftReady: ready, draftRestored: restored, draftSnapshot: draft,
+    replaceDraft: (next: CreationDraft) => dispatch({ type: 'restore', draft: next }),
     draftSaveStatus: restoreWarning && draft.references.some((item) => !item.file && !item.uploadId) ? restoreWarning : saveStatus };
 }

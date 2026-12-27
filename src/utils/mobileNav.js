@@ -8,7 +8,7 @@
 export const PHONE_QUERY = '(max-width: 720px)';
 
 const VIEW_REQUEST_KEY = 'dreamina_studio_mobile_view';
-const VIEWS = new Set(['create', 'tasks', 'agent']);
+const VIEWS = new Set(['create', 'tasks', 'agent', 'assets']);
 
 export function requestMobileView(view) {
   if (!VIEWS.has(view)) return;
@@ -19,7 +19,7 @@ export function requestMobileView(view) {
   }
 }
 
-/** The requested tab, removed once read; '' when none was left. */
+/** The requested tab or drawer, removed once read. */
 export function takeMobileViewRequest() {
   try {
     const view = window.sessionStorage.getItem(VIEW_REQUEST_KEY) || '';

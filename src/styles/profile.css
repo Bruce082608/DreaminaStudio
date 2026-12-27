@@ -465,6 +465,26 @@
   font-size: var(--studio-text-sm);
 }
 
+.profile-shell .profile-authenticator-code {
+  display: block;
+  width: min(100%, 12rem);
+  height: auto;
+  border-radius: .5rem;
+  border: 1px solid var(--studio-line);
+}
+
+.profile-shell .profile-card.profile-retry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem;
+  font-size: var(--studio-text-sm);
+  color: var(--studio-warm-ink);
+  background: var(--studio-warm-soft);
+}
+
 .profile-shell .profile-download-location,
 .profile-shell .profile-download-location-actions {
   display: flex;

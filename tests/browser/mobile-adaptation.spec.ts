@@ -292,6 +292,24 @@ test.describe('Comprehensive mobile layout adaptation', () => {
     expect(errors).toEqual([]);
   });
 
+  test('personal storage opens the asset drawer once and does not overwrite the draft', async ({ page }) => {
+    const { errors } = await setupMobileApp(page, { signedIn: true });
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto('/#/create');
+    const prompt = page.getByRole('textbox', { name: '文生视频提示词' });
+    await prompt.fill('雨后水乡');
+    await page.getByRole('button', { name: '我的', exact: true }).click();
+    await page.getByRole('button', { name: '管理素材库' }).click();
+    const library = page.getByRole('complementary', { name: '资产库' });
+    await expect(library).toBeVisible();
+    await library.getByRole('button', { name: '收起资产库' }).click();
+    await expect(prompt).toHaveValue('雨后水乡');
+    await page.reload();
+    await expect(prompt).toHaveValue('雨后水乡');
+    await expect(library).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test('All five task types fit by default and larger text only scrolls the task row', async ({ page }) => {
     const { errors } = await setupMobileApp(page, { signedIn: true });
     await page.setViewportSize({ width: 360, height: 640 });
