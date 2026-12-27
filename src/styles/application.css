@@ -1,4 +1,18 @@
 /* Shared application design system. */
+:root:has(dialog.studio-modal-layer[open]) { overflow: hidden; }
+dialog.studio-modal-layer {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+dialog.studio-modal-layer::backdrop { background: transparent; }
+
 .auth-shell,
 .workspace-shell,
 .admin-shell {

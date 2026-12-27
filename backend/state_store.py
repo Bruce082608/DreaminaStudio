@@ -1422,6 +1422,7 @@ class StateStore:
         run_id: Optional[str] = None,
         transaction_type: Optional[str] = None,
         limit: Optional[int] = None,
+        before_id: Optional[str] = None,
         connection: Optional[sqlite3.Connection] = None,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
@@ -1434,10 +1435,20 @@ class StateStore:
             if value is not None:
                 clauses.append(f"{column} = ?")
                 parameters.append(value)
+        if before_id is not None:
+            if not user_id:
+                raise ValueError("A ledger cursor requires a user")
+            # Resolve the marker inside the same account. Identical timestamps
+            # are common on refunds, so use insertion order as the tie breaker.
+            clauses.append(
+                "(created_at, rowid) < (SELECT created_at, rowid FROM credit_transactions "
+                "WHERE user_id = ? AND id = ?)"
+            )
+            parameters.extend((user_id, before_id))
         sql = "SELECT * FROM credit_transactions"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC"
+        sql += " ORDER BY created_at DESC, rowid DESC"
         if limit is not None:
             sql += " LIMIT ?"
             parameters.append(max(0, int(limit)))

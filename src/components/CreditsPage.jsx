@@ -21,6 +21,7 @@ import { formatUserError } from '../utils/userErrors';
 import { formatCny, formatDate, formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
 import NotificationCenter from './NotificationCenter';
+import ModalLayer from './ModalLayer';
 import ThemeToggle from './ThemeToggle';
 import { PageMobileTabBar } from './MobileTabBar';
 import useMediaQuery from '../hooks/useMediaQuery';
@@ -51,11 +52,24 @@ function isPlainClick(event) {
   return event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
 
+function unitPrice(credits, price) {
+  const rate = credits / price;
+  return Number.isInteger(rate)
+    ? `1元=${formatNumber(rate)}积分`
+    : `1元≈${formatNumber(Number(rate.toFixed(2)))}积分`;
+}
+
 export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout }) {
   const isPhone = useMediaQuery(PHONE_QUERY);
   const [billing, setBilling] = useState(null);
   const [siteControl, setSiteControl] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const [billingError, setBillingError] = useState('');
+  const [controlError, setControlError] = useState('');
+  const [ledgerError, setLedgerError] = useState('');
+  const [loadingMore, setLoadingMore] = useState(false);
+  const balanceVersion = useRef(0);
   const [redeemCode, setRedeemCode] = useState('');
   const [redeeming, setRedeeming] = useState(false);
   const [redeemFeedback, setRedeemFeedback] = useState(null);
@@ -70,9 +84,12 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
   const [ledgerScrollable, setLedgerScrollable] = useState(false);
   const ledgerScrollRef = useRef(null);
 
-  const rechargeEnabled = siteControl?.rechargeEnabled !== false;
+  const rechargeEnabled = siteControl && siteControl.rechargeEnabled !== false && !billingError;
   const rechargeMessage = siteControl?.rechargeMessage || RECHARGE_CLOSED_MESSAGE;
   const redeemRechargeEnabled = billing?.redeemRechargeEnabled === true;
+  const packages = (billing?.packages || []).filter((item) => !item.firstPurchaseOnly);
+  const canPurchase = rechargeEnabled && redeemRechargeEnabled && packages.some((item) =>
+    item.enabled !== false && billing.rechargeProductUrls?.[item.id]);
   const contactRef = useRef(null);
   const contact = usePresence(contactOpen, contactRef);
 
@@ -81,29 +98,36 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
   }, [trialCheckout]);
 
   useEffect(() => {
-    let isMounted = true;
-
-    Promise.all([
-      apiRequest('/billing/me', { authToken: auth?.token }),
-      apiRequest('/submission-control'),
-    ])
-      .then(([nextBilling, nextSiteControl]) => {
-        if (!isMounted) return;
-        setBilling(nextBilling);
-        setSiteControl(nextSiteControl);
-        setError('');
-      })
-      .catch((requestError) => {
-        if (isMounted) setError(requestError.message);
-      })
-      .finally(() => {
-        if (isMounted) setIsLoading(false);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const version = ++balanceVersion.current;
+    const requestPolicy = { timeoutMs: 12000 };
+    // Loading the sales switch must never hide a valid balance or ledger.
+    const overview = apiRequest('/billing/me', { authToken: auth?.token, signal, requestPolicy })
+      .then((next) => {
+        if (signal.aborted || version !== balanceVersion.current) return;
+        setBilling(next);
+        setBillingError('');
+        setLedgerError('');
+        if (!next.firstTrialCheckoutAvailable) setTrialCheckout(null);
+      }).catch((cause) => {
+        if (!signal.aborted && version === balanceVersion.current) setBillingError(formatUserError(cause));
       });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [auth?.token]);
+    const sales = apiRequest('/submission-control', { signal, requestPolicy })
+      .then((control) => {
+        if (signal.aborted) return;
+        setSiteControl(control);
+        setControlError('');
+      }).catch(() => {
+        if (signal.aborted) return;
+        setSiteControl(null);
+        setControlError('暂时无法确认充值状态，购买入口已暂停。请刷新余额后重试。');
+      });
+    Promise.all([overview, sales]).then(() => {
+      if (!signal.aborted) setIsLoading(false);
+    });
+    return () => controller.abort();
+  }, [auth?.token, revision]);
 
   useEffect(() => {
     const viewport = ledgerScrollRef.current;
@@ -117,34 +141,29 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    if (!contactOpen) return undefined;
-    const previousOverflow = document.body.style.overflow;
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setContactOpen(false);
-    };
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [contactOpen]);
-
-  async function refreshBilling() {
+  function refreshBilling() {
     setIsLoading(true);
     setError('');
+    setRevision((value) => value + 1);
+  }
+
+  async function loadOlderTransactions() {
+    const before = billing?.transactions?.at(-1)?.id;
+    if (!before || loadingMore || !billing.hasMoreTransactions) return;
+    setLoadingMore(true);
+    setLedgerError('');
     try {
-      const [nextBilling, nextSiteControl] = await Promise.all([
-        apiRequest('/billing/me', { authToken: auth?.token }),
-        apiRequest('/submission-control'),
-      ]);
-      setBilling(nextBilling);
-      setSiteControl(nextSiteControl);
-    } catch (requestError) {
-      setError(requestError.message);
+      const page = await apiRequest(`/billing/transactions?before=${encodeURIComponent(before)}`, {
+        authToken: auth?.token, requestPolicy: { requestLabel: '读取积分流水', timeoutMs: 12000 },
+      });
+      setBilling((current) => current !== billing ? current : {
+        ...current, transactions: [...current.transactions, ...page.transactions],
+        hasMoreTransactions: page.hasMoreTransactions,
+      });
+    } catch (cause) {
+      setLedgerError(formatUserError(cause));
     } finally {
-      setIsLoading(false);
+      setLoadingMore(false);
     }
   }
 
@@ -211,7 +230,11 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
         body: JSON.stringify({ code }),
         requestPolicy: { requestLabel: '兑换积分', timeoutMs: 15000 },
       });
+      // A slower pre-redemption refresh must not overwrite the new balance.
+      balanceVersion.current += 1;
       setBilling(result.billing);
+      setBillingError('');
+      setLedgerError('');
       setRedeemCode('');
       if (!result.billing.firstTrialCheckoutAvailable) setTrialCheckout(null);
       const credits = formatNumber(result.transaction.amount);
@@ -285,12 +308,13 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
               积分中心
             </span>
             <h1>管理创作预算与充值记录</h1>
-            <p>本站的积分与即梦官网的积分为1:1等量消耗，无需在即梦充值昂贵的高级会员也能在这里享受到廉价积分。</p>
+            <p>生成前可在创作台查看预计消耗。每次扣费、退款和充值都能在下方的积分流水中核对。</p>
           </div>
           <div className="credits-balance-display">
             <span>可用积分</span>
-            <strong>{isLoading ? '...' : <CountUpNumber value={billing?.balance ?? 0} duration={900} />}</strong>
-            <small>{billing?.transactions?.length ?? 0} 条近期积分流水</small>
+            <strong>{billing ? <CountUpNumber value={billing.balance} duration={900} /> : isLoading ? '…' : '—'}</strong>
+            <small>{billingError ? (billing ? '上次读取的余额' : '余额读取失败')
+              : billing ? `已显示 ${billing.transactions?.length ?? 0} 条积分流水` : '正在读取余额'}</small>
           </div>
         </section>
 
@@ -301,20 +325,24 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
               <Headphones size={16} />
               联系客服
             </button>
-            <button className="ghost-button" type="button" onClick={refreshBilling} disabled={isLoading}>
+            <button className="ghost-button" type="button" onClick={refreshBilling} disabled={isLoading || redeeming}>
               {isLoading ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
               刷新余额
             </button>
           </div>
         </div>
 
-        {error ? (
+        {billingError || controlError || error ? (
           <div className="credits-message error" role="alert">
             <AlertTriangle size={16} />
-            {formatUserError(error)}
+            <div>
+              {billingError ? <span>积分信息读取失败，请刷新重试。{billingError}</span> : null}
+              {controlError ? <span>{controlError}</span> : null}
+              {error ? <span>{formatUserError(error)}</span> : null}
+            </div>
           </div>
         ) : null}
-        {!rechargeEnabled ? (
+        {siteControl?.rechargeEnabled === false ? (
           <div className="credits-message maintenance" role="status">
             <AlertTriangle size={16} />
             <div>
@@ -334,10 +362,13 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
               </div>
             </header>
             <ol className="credits-redeem-steps">
-              <li>
+              {canPurchase ? <li>
                 <strong>选择套餐并付款</strong>
                 <span>在下方选择套餐，点击「去购买」，在新页面的链动小铺付款。</span>
-              </li>
+              </li> : <li>
+                <strong>核对充值账号</strong>
+                <span>积分将充入 {auth.user.email}，请确认这是你的账号。</span>
+              </li>}
               <li>
                 <strong>从订单复制兑换码</strong>
                 <span>
@@ -358,7 +389,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
                 autoComplete="off"
                 disabled={redeeming}
                 maxLength={80}
-                onChange={(event) => setRedeemCode(event.target.value)}
+                onChange={(event) => { setRedeemCode(event.target.value); setRedeemFeedback(null); }}
                 placeholder="粘贴订单中的兑换码"
                 required
                 spellCheck={false}
@@ -430,11 +461,11 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
                 已付款？找兑换码
               </a>
             ) : (
-              <small>站内购买暂未开放</small>
+              <small>{billing ? '站内购买暂未开放' : isLoading ? '正在读取套餐…' : '套餐读取失败'}</small>
             )}
           </div>
           <div className="credit-package-grid">
-            {(billing?.packages || []).filter((item) => !item.firstPurchaseOnly).map((packageItem) => {
+            {packages.map((packageItem) => {
               const packageEnabled = packageItem.enabled !== false;
               const purchaseUrl = billing?.rechargeProductUrls?.[packageItem.id];
               return (
@@ -451,7 +482,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
                     </span>
                     {packageItem.priceCny > 0 ? (
                       <small className="credit-package-unit-price">
-                        1元={formatNumber(Math.round(packageItem.credits / packageItem.priceCny))}积分
+                        {unitPrice(packageItem.credits, packageItem.priceCny)}
                       </small>
                     ) : null}
                   </p>
@@ -486,7 +517,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
           >
             <div className="credit-ledger-list">
               {(billing?.transactions || []).length === 0 ? (
-                <p className="credits-empty">暂无积分流水。</p>
+                <p className="credits-empty">{billing ? '暂无积分流水。' : isLoading ? '正在读取流水…' : '积分流水读取失败，请刷新重试。'}</p>
               ) : (
                 billing.transactions.map((transaction) => (
                   <article key={transaction.id}>
@@ -502,26 +533,30 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
                   </article>
                 ))
               )}
+              {ledgerError ? <p className="credits-message error" role="alert">{ledgerError}</p> : null}
+              {billing?.hasMoreTransactions ? (
+                <button className="ghost-button credit-ledger-more" type="button" disabled={loadingMore || isLoading}
+                  onClick={loadOlderTransactions}>
+                  {loadingMore ? '正在读取…' : ledgerError ? '重试读取流水' : '加载更早的流水'}
+                </button>
+              ) : null}
             </div>
           </div>
         </section>
       </main>
 
       {contact.rendered ? createPortal(
-        <div
+        <ModalLayer
           className="contact-modal-backdrop studio-layer"
+          aria-labelledby="contact-modal-title"
           data-state={contact.state}
-          inert={contact.closing}
-          onClick={(event) => {
-            if (event.target === event.currentTarget) closeContact();
-          }}
+          closing={contact.closing}
+          onDismiss={closeContact}
         >
           <section
-            aria-labelledby="contact-modal-title"
-            aria-modal="true"
             className="contact-modal"
+            inert={contact.closing}
             ref={contactRef}
-            role="dialog"
           >
             <header>
               <div>
@@ -548,7 +583,7 @@ export default function CreditsPage({ auth, onShowAdmin, onShowCreate, onLogout 
               <button className="contact-modal-done" type="button" onClick={closeContact}>知道了</button>
             </div>
           </section>
-        </div>,
+        </ModalLayer>,
         document.body,
       ) : null}
       {isPhone ? (

@@ -95,6 +95,37 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         main.save_users({user.email: user})
         return user
 
+    def test_ledger_pages_are_stable_across_new_entries_and_scoped_to_the_owner(self):
+        member = self.add_user(user_id="ledger-owner", email="owner@example.org")
+        other = self.add_user(user_id="ledger-other", email="other@example.org")
+        store = main.get_state_store()
+
+        def post_row(user, key):
+            store.append_credit_transaction({
+                "id": key, "userId": user.id, "userEmail": user.email, "description": "测试流水",
+                "amount": 1, "balanceAfter": 1, "type": "bonus", "createdAt": 200.0,
+            })
+
+        for number in range(41):
+            post_row(member, f"tx-{number}")
+        post_row(other, "private")
+        headers = self.auth_headers(member.email)
+        first = self.client.get("/billing/me", headers=headers).json()
+        self.assertTrue(first["hasMoreTransactions"])
+        self.assertEqual(len(first["transactions"]), 20)
+        ids = [row["id"] for row in first["transactions"]]
+        post_row(member, "arrived-later")
+        for has_more in (True, False):
+            response = self.client.get("/billing/transactions", params={"before": ids[-1]}, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            page = response.json()
+            ids.extend(row["id"] for row in page["transactions"])
+            self.assertEqual(page["hasMoreTransactions"], has_more)
+        self.assertEqual(ids, [f"tx-{number}" for number in reversed(range(41))])
+        foreign = self.client.get("/billing/transactions?before=private", headers=headers)
+        self.assertEqual(foreign.json(), {"transactions": [], "hasMoreTransactions": False})
+        self.assertEqual(self.client.get("/billing/transactions").status_code, 401)
+
     def test_recharge_codes_credit_once_and_keep_issued_package_values(self):
         admin = self.add_user(user_id="code-admin", email="code-admin@example.com", role="super_admin")
         buyer = self.add_user(user_id="code-buyer", email="code-buyer@example.com")

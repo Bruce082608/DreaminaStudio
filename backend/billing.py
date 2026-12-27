@@ -254,7 +254,12 @@ class GenerationPricing(BaseModel):
     updatedAt: Optional[float] = None
 
 
-class BillingOverview(BaseModel):
+class CreditTransactionPage(BaseModel):
+    transactions: List[CreditTransaction] = Field(default_factory=list)
+    hasMoreTransactions: bool = False
+
+
+class BillingOverview(CreditTransactionPage):
     balance: int
     workspacePetAwake: bool = False
     firstRechargeAvailable: bool
@@ -263,7 +268,6 @@ class BillingOverview(BaseModel):
     packages: List[RechargePackage]
     redeemRechargeEnabled: bool = False
     rechargeProductUrls: Dict[str, str] = Field(default_factory=dict)
-    transactions: List[CreditTransaction] = Field(default_factory=list)
 
 
 class PublicRechargePackage(BaseModel):

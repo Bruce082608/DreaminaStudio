@@ -19,6 +19,7 @@ import WorkspaceHistory from '../components/WorkspaceHistory';
 import RunFollowUps from '../components/RunFollowUps';
 import RunMedia from '../components/RunMedia';
 import ImagePreviewDialog from '../components/ImagePreviewDialog';
+import ModalLayer from '../components/ModalLayer';
 import { canChooseDownloadDirectory } from '../utils/downloadDirectory';
 import { canShareFile, downloadHistoryItem, downloadLocationMessage, shareFile } from '../utils/historyDownloads';
 import {
@@ -1250,15 +1251,6 @@ function Workspace({
   const showSampleVideos = !historyLoading
     && historyTotal === 0
     && (!activeRunId || runStatus === 'idle');
-
-  useEffect(() => {
-    if (!supportDialogOpen) return undefined;
-    function handleSupportDialogKeyDown(event) {
-      if (event.key === 'Escape') setSupportDialogOpen(false);
-    }
-    window.addEventListener('keydown', handleSupportDialogKeyDown);
-    return () => window.removeEventListener('keydown', handleSupportDialogKeyDown);
-  }, [supportDialogOpen]);
 
   useEffect(() => {
     const activeImageUrls = imageUrls.current;
@@ -3470,21 +3462,18 @@ function Workspace({
       ) : null}
 
       {supportDialog.rendered ? (
-        <div
+        <ModalLayer
           className="workspace-support-backdrop"
+          aria-labelledby="workspace-support-title"
           data-state={supportDialog.state}
-          inert={supportDialog.closing || undefined}
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !supportDialog.closing) setSupportDialogOpen(false);
-          }}
+          closing={supportDialog.closing}
+          onDismiss={() => setSupportDialogOpen(false)}
         >
           <section
-            aria-labelledby="workspace-support-title"
-            aria-modal="true"
+            inert={supportDialog.closing}
             className="workspace-support-dialog"
             data-state={supportDialog.state}
             ref={supportDialogRef}
-            role="dialog"
           >
             <header>
               <span><CircleHelp size={21} /></span>
@@ -3509,7 +3498,7 @@ function Workspace({
               <p className="workspace-support-copy-error" role="alert">自动复制失败，请手动选择群号复制。</p>
             ) : null}
           </section>
-        </div>
+        </ModalLayer>
       ) : null}
     </div>
   );

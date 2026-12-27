@@ -684,14 +684,23 @@ def create_credit_transaction(
         original_price_cny=original_price_cny,
     )
 
-def get_user_transactions(user: UserRecord, limit: int = 20) -> List[CreditTransaction]:
+def get_user_transactions(user: UserRecord, limit: int = 20, *, before_id: Optional[str] = None) -> List[CreditTransaction]:
     return [
         CreditTransaction(**transaction)
         for transaction in get_state_store().list_credit_transactions(
             user_id=user.id,
             limit=limit,
+            before_id=before_id,
         )
     ]
+
+
+def user_transaction_page(user: UserRecord, before_id: Optional[str] = None) -> billing.CreditTransactionPage:
+    page_size = 20
+    rows = get_user_transactions(user, page_size + 1, before_id=before_id)
+    return billing.CreditTransactionPage(
+        transactions=rows[:page_size], hasMoreTransactions=len(rows) > page_size,
+    )
 
 
 def env_ldxp_product_urls() -> Dict[str, str]:
@@ -755,6 +764,7 @@ def build_billing_overview(user: UserRecord) -> BillingOverview:
         if is_admin_role(user.role)
         else [package.model_copy(update={"purchaseUrl": None}) for package in packages]
     )
+    page = user_transaction_page(user)
     return BillingOverview(
         balance=user.creditBalance,
         workspacePetAwake=user.lifetimeRechargeCny > 0,
@@ -764,7 +774,8 @@ def build_billing_overview(user: UserRecord) -> BillingOverview:
         packages=visible_packages,
         redeemRechargeEnabled=app_config.ENABLE_REDEEM_RECHARGE,
         rechargeProductUrls=recharge_product_urls(packages) if app_config.ENABLE_REDEEM_RECHARGE else {},
-        transactions=get_user_transactions(user),
+        transactions=page.transactions,
+        hasMoreTransactions=page.hasMoreTransactions,
     )
 
 def find_assigned_trial_checkout(connection: sqlite3.Connection, user_id: str) -> Optional[sqlite3.Row]:

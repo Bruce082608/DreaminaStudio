@@ -8,17 +8,18 @@ through their owning modules at call time.
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 
 try:
     from .. import app_config, recharge_codes
     from ..auth import assert_redeem_allowed, record_redeem_failure
-    from ..billing import BillingOverview, GenerationPricing, PublicRechargePackage
+    from ..billing import BillingOverview, CreditTransactionPage, GenerationPricing, PublicRechargePackage
     from ..creation_contract import build_creation_contract
     from ..billing_service import (
         build_billing_overview,
         list_public_recharge_packages,
         load_generation_pricing,
+        user_transaction_page,
     )
     from ..deps import get_current_user, require_super_admin
     from ..roles import is_admin_role
@@ -27,12 +28,13 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     import recharge_codes
     from auth import assert_redeem_allowed, record_redeem_failure
-    from billing import BillingOverview, GenerationPricing, PublicRechargePackage
+    from billing import BillingOverview, CreditTransactionPage, GenerationPricing, PublicRechargePackage
     from creation_contract import build_creation_contract
     from billing_service import (
         build_billing_overview,
         list_public_recharge_packages,
         load_generation_pricing,
+        user_transaction_page,
     )
     from deps import get_current_user, require_super_admin
     from roles import is_admin_role
@@ -122,6 +124,15 @@ def get_public_recharge_packages():
 @router.get("/billing/me", response_model=BillingOverview)
 def get_billing_overview(current_user: UserRecord = Depends(get_current_user)):
     return build_billing_overview(current_user)
+
+
+@router.get("/billing/transactions", response_model=CreditTransactionPage)
+def get_my_credit_transactions(
+    before: Optional[str] = Query(default=None, min_length=1, max_length=128),
+    current_user: UserRecord = Depends(get_current_user),
+):
+    """Read the next page using the last transaction ID from the previous page."""
+    return user_transaction_page(current_user, before)
 
 
 @router.post("/billing/redeem", response_model=recharge_codes.RechargeCodeResult)

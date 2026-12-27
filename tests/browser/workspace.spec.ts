@@ -2905,8 +2905,56 @@ test('an admin can update recharge pricing and the credits page shows the saved 
   await form.getByRole('button', { name: '保存' }).click();
   await expect(form.getByRole('status')).toHaveText('已保存');
   await page.goto('/#/credits');
-  await expect(page.getByText('1元=13积分', { exact: true })).toBeVisible();
+  await expect(page.getByText('1元≈12.97积分', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '暂未开放购买' })).toBeDisabled();
+});
+
+test('credits keep the real balance during a partial outage and load older transactions without replacing it', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 360, height: 720 });
+  const overview = {
+    balance: 27, redeemRechargeEnabled: true, hasMoreTransactions: true,
+    rechargeProductUrls: { plan: 'https://shop.example.test/package' },
+    packages: [{ id: 'plan', label: '体验包', credits: 100, priceCny: 8 }],
+    transactions: [{ id: 'latest', type: 'debit', amount: -3, balanceAfter: 27, description: '第一张图', createdAt: 2 }],
+  };
+  await page.route('**/api/submission-control', route => route.fulfill({ status: 503, json: { detail: '维护中' } }));
+  await page.route('**/api/billing/me', route => route.fulfill({ json: overview }));
+  await page.route('**/api/billing/transactions?before=latest', route => route.fulfill({
+    json: { hasMoreTransactions: false, transactions: [
+      { id: 'earlier', type: 'bonus', amount: 30, balanceAfter: 30, description: '很早的注册奖励', createdAt: 1 },
+    ] },
+  }));
+  await page.goto('/#/credits');
+  const balance = page.locator('.credits-balance-display strong');
+  await expect(balance).toHaveText('27');
+  await expect(page.getByText(/暂时无法确认充值状态/)).toBeVisible();
+  await expect(page.getByRole('link', { name: '去购买' })).toHaveCount(0);
+  await expect(page.getByText('1元≈12.5积分')).toBeVisible();
+  const more = page.getByRole('button', { name: '加载更早的流水' });
+  await more.click();
+  await expect(more).toHaveCount(0);
+  await expect(page.getByText('很早的注册奖励')).toBeVisible();
+  await expect(page.locator('.credit-ledger-list article')).toHaveCount(2);
+  await expect(balance).toHaveText('27');
+  const contact = page.getByRole('button', { name: '联系客服', exact: true });
+  await contact.click();
+  await expect(page.getByRole('button', { name: '关闭联系方式' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: '复制群号' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(contact).toBeFocused();
+  await page.route('**/api/submission-control', route => route.fulfill({ json: { rechargeEnabled: true } }));
+  await page.getByRole('button', { name: '刷新余额' }).click();
+  await expect(page.getByRole('link', { name: '去购买' })).toBeVisible();
+  await page.route('**/api/billing/me', route => route.fulfill({ status: 503, json: { detail: '维护中' } }));
+  await page.getByRole('button', { name: '刷新余额' }).click();
+  await expect(page.getByText('上次读取的余额')).toBeVisible();
+  await expect(balance).toHaveText('27');
+  await expect(page.getByRole('link', { name: '去购买' })).toHaveCount(0);
+  await page.reload();
+  await expect(balance).toHaveText('—');
+  await expect(page.getByText('暂无积分流水。')).toHaveCount(0);
 });
 
 test('a shop code can be recovered from checkout and redeemed from the mobile credits page', async ({ page, context }) => {
