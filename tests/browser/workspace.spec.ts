@@ -1841,6 +1841,41 @@ test('web director starters and conversation search preserve the unsent draft', 
   expect(errors).toEqual([]);
 });
 
+test('a phone can use an asset from a text draft, clear a category filter and keep the prompt', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({
+    baseURL, viewport: { width: 320, height: 660 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce',
+  });
+  try {
+    const page = await context.newPage();
+    const { errors } = await app(page);
+    await page.route('**/api/agent/assets', route => route.fulfill({ json: [
+      { id: 'rain', name: '小雨', category: 'character', thumbUrl: '/rain.png' },
+      { id: 'river', name: '江南漫步与水乡早晨.png', category: 'scene', thumbUrl: '/river.png' },
+    ] }));
+    await page.route(/\/(rain|river)\.png$/, route => route.fulfill({ body: png, contentType: 'image/png' }));
+    await page.goto('/#/create');
+    await page.getByRole('textbox', { name: '文生视频提示词' }).fill('清晨江面');
+    await page.getByRole('button', { name: '打开资产库' }).click();
+    const panel = page.getByRole('complementary', { name: '资产库' });
+    await panel.getByRole('searchbox').fill('找不到的角色');
+    await expect(panel.getByRole('button', { name: '清除搜索' })).toBeVisible();
+    await panel.getByRole('tab', { name: /场景/ }).click();
+    await expect(panel.getByRole('searchbox')).toHaveValue('');
+    const use = panel.getByRole('button', { name: /用作创作台参考图/ });
+    await expect(use).toBeDisabled();
+    await panel.getByRole('button', { name: /切换到图生视频/ }).click();
+    await expect(use).toBeEnabled();
+    await expect(use).toBeInViewport();
+    await use.click();
+    await expect(page.getByRole('tab', { name: '图生视频' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('textbox', { name: '图生视频提示词' })).toHaveValue('清晨江面');
+    await expect(page.getByRole('button', { name: /移除江南/ })).toBeVisible();
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 test('web asset sidebar switches thumbnail size without losing the category or filter', async ({ page }) => {
   const { errors } = await app(page);
   await page.route('**/api/agent/assets', (route) => route.fulfill({ json: ['小雨', '小林'].map((name, i) => ({

@@ -381,6 +381,10 @@ main.asset-library-panel .asset-library-search { flex: none; margin-top: .7rem; 
 
 .asset-library-panel .asset-library-notice span {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  max-height: 5.5rem;
+  overflow-y: auto;
 }
 
 .asset-library-panel .asset-library-notice button {
@@ -394,6 +398,29 @@ main.asset-library-panel .asset-library-search { flex: none; margin-top: .7rem; 
 }
 
 /* ---------- body ---------- */
+
+.asset-library-panel .asset-reference-mode {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  margin: .45rem .75rem 0;
+  min-height: 2.25rem;
+  padding: .4rem;
+  color: var(--studio-brand-ink);
+  background: var(--studio-brand-soft);
+  border: 1px solid transparent;
+  border-radius: var(--studio-radius-control);
+  font-size: var(--studio-text-xs);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.asset-library-panel .asset-reference-mode:hover { border-color: var(--studio-brand); }
+@media (pointer: coarse) {
+  .asset-library-panel .asset-reference-mode { min-height: 2.75rem; }
+}
 
 .asset-library-panel .asset-library-body {
   flex: 1;
@@ -413,6 +440,7 @@ main.asset-library-panel .asset-library-search { flex: none; margin-top: .7rem; 
   color: var(--studio-faint);
   font-size: var(--studio-text-xs);
   text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .asset-library-panel .asset-library-state.error {
@@ -543,6 +571,7 @@ aside.asset-library-panel footer.asset-library-footer {
 
 .asset-library-usage {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: .4rem;
   color: var(--studio-text);
@@ -970,4 +999,39 @@ aside.asset-library-panel footer.asset-library-footer {
   .asset-library-panel .asset-tile-actions button {
     height: 2.65rem;
   }
+}
+
+/* On phones keep the thumbnail and its actions together. Large preview mode
+   remains available from the size toggle above the list. */
+@media (max-width: 520px) and (pointer: coarse) {
+  .asset-library-panel .asset-library-grid:not(.large-tiles) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .asset-library-grid:not(.large-tiles) .asset-tile {
+    grid-template-columns: clamp(4.25rem, 22vw, 6rem) minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    gap: .35rem .65rem;
+    align-items: center;
+  }
+  .asset-library-grid:not(.large-tiles) .asset-tile-thumb {
+    grid-area: 1 / 1 / 3 / 2;
+  }
+  .asset-library-grid:not(.large-tiles) .asset-tile :is(.asset-tile-name, .asset-tile-rename) {
+    grid-area: 1 / 2;
+    font-size: var(--studio-text-sm);
+    color: var(--studio-ink);
+  }
+  .asset-library-grid:not(.large-tiles) .asset-tile .asset-tile-actions {
+    grid-area: 2 / 2;
+    padding: 0;
+  }
+  .asset-library-grid:not(.large-tiles) .asset-tile-dismiss {
+    left: 0;
+    right: auto;
+    top: 0;
+  }
+  .asset-library-grid:not(.large-tiles) .asset-upload-error {
+    grid-column: 1 / -1;
+  }
+  .asset-library-panel .asset-tile-actions svg { width: 1rem; height: 1rem; }
 }

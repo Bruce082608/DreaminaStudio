@@ -16,7 +16,7 @@ export interface CreationDraft {
 }
 export interface UploadPolicy {
   maxFileBytes: Record<MediaKind, number>; maxTotalBytes: number;
-  maxReferences: number; maxLibraryAssets: number;
+  maxReferences: number; maxLibraryAssets: number; maxLibraryBytes?: number;
 }
 export interface UploadedMedia { id: string; name: string; mediaType: MediaKind; size?: number; createdAt?: number; durationSeconds?: number | null }
 export interface GenerationPricing {

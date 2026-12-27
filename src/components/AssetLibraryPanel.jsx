@@ -199,7 +199,8 @@ function AssetTile({
       {errored ? <button type="button" className="upload-retry" onClick={() => onRetry(asset)}>重试上传</button> : null}
       {errored ? <small className="asset-upload-error" role="alert">{formatUserError(asset.error)}</small> : null}
       {errored || pending ? (
-        <button type="button" className="asset-tile-dismiss" onClick={() => onDelete(asset)} aria-label="移除失败的上传">
+        <button type="button" className="asset-tile-dismiss" onClick={() => onDelete(asset)}
+          aria-label={pending ? '取消上传' : '移除失败的上传'}>
           <X size={12} />
         </button>
       ) : null}
@@ -388,6 +389,8 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   onClose,
   canUseInComposer,
   composerHint,
+  referenceMode,
+  onSwitchReferenceMode,
   onUseInComposer,
   onSendToAgent,
   onAssetDeleted,
@@ -491,15 +494,18 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
     const images = [];
     const invalid = [];
     const version = selectionVersion.current;
-    for (const file of files.filter(isAssetImageFile)) {
+    const supported = files.filter(isAssetImageFile);
+    for (const file of supported) {
       try {
         const error = await uploads.validate(file, 'image');
         if (error) invalid.push(error); else images.push(file);
       } catch (error) { invalid.push(error.message); }
     }
     if (version !== selectionVersion.current) return;
-    setNotice(images.length < files.length ? `已忽略 ${files.length - images.length} 个文件：资产库只支持 JPG、PNG、WebP 图片。` : '');
-    if (invalid.length) setNotice(invalid.join('；'));
+    if (supported.length < files.length) {
+      invalid.unshift(`已忽略 ${files.length - supported.length} 个文件，资产库只支持 JPG、PNG、WebP 图片。`);
+    }
+    setNotice(invalid.join('；'));
     const placeholders = images.map((file) => {
       uploadSequence += 1;
       const previewUrl = URL.createObjectURL(file);
@@ -517,6 +523,11 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
       };
     });
     if (!placeholders.length) return;
+    // Otherwise the active search can hide the new files, including failed uploads.
+    if (category === latest.current.category) {
+      setQuery('');
+      bodyRef.current?.scrollTo({ top: 0 });
+    }
     setAssets((current) => [...placeholders, ...current]);
     placeholders.forEach(uploadOne);
   }
@@ -556,6 +567,11 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   }
 
   function selectCategory(next) {
+    if (next !== category) {
+      setQuery('');
+      setNotice('');
+      bodyRef.current?.scrollTo({ top: 0 });
+    }
     setCategory(next);
     try {
       window.localStorage.setItem(CATEGORY_STORAGE_KEY, next);
@@ -834,6 +850,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
     ? categoryAssets.filter((item) => item.name.toLocaleLowerCase().includes(normalizedQuery))
     : categoryAssets;
   const capacity = uploads.policy?.maxLibraryAssets;
+  const byteCapacity = uploads.policy?.maxLibraryBytes;
   const readyCount = assets.filter((item) => item.status === 'ready').length;
   const totalBytes = assets.reduce((sum, item) => sum + (item.status === 'ready' ? Number(item.size) || 0 : 0), 0);
   const previewAsset = assets.find((item) => item.id === previewAssetId);
@@ -967,6 +984,13 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
         </p>
       ) : null}
 
+      {!workspaceMode && referenceMode && categoryAssets.length > 0 ? (
+        <button type="button" className="asset-reference-mode" onClick={onSwitchReferenceMode}>
+          <ImagePlus size={15} aria-hidden="true" />
+          切换到{referenceMode}，使用参考图
+        </button>
+      ) : null}
+
       <div
         className="asset-library-body"
         ref={bodyRef}
@@ -999,7 +1023,10 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
             <span className="asset-upload-label"><Upload size={14} />上传图片</span>
           </button>
         ) : visibleAssets.length === 0 ? (
-          <p className="asset-library-state">没有名称包含「{query.trim()}」的素材</p>
+          <p className="asset-library-state" role="status">
+            没有名称包含「{query.trim()}」的素材
+            <button type="button" onClick={() => setQuery('')}>清除搜索</button>
+          </p>
         ) : (
           <ul className={largeTiles ? 'asset-library-grid large-tiles' : 'asset-library-grid'}>
             {visibleAssets.map((asset) => (
@@ -1031,10 +1058,11 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
           <div className="asset-library-usage">
             <Images size={14} />
             <span>{readyCount}{capacity ? ` / ${capacity}` : ''} 张</span>
-            <span>{formatAssetSize(totalBytes)}</span>
+            <span>{formatAssetSize(totalBytes)}{byteCapacity ? ` / ${formatAssetSize(byteCapacity)}` : ''}</span>
           </div>
           {capacity ? <progress aria-label="资产库图片容量" value={readyCount} max={capacity} /> : null}
-          <span>{assets.length ? '拖动图片可排序，拖到分类上可移动。' : '上传后可拖入创作台或 AI 导演对话。'}</span>
+          <span>{assets.length && composerHint && !referenceMode ? composerHint
+            : assets.length ? '拖动图片可排序，拖到分类上可移动。' : '支持 JPG、PNG 和 WebP 图片。'}</span>
         </footer>
       ) : assets.length > 0 ? (
         <p className="asset-library-footer">点击查看全图，拖动可排序、切换分类或添加参考。</p>

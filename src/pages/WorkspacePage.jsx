@@ -823,11 +823,17 @@ function Workspace({
   const [agentAssetQueue, setAgentAssetQueue] = useState([]);
   const [assetDropActive, setAssetDropActive] = useState(false);
   const imageReferenceLimit = referenceLimits.image[1];
+  const suggestedReferenceType = taskType === 'text2video' ? 'image2video' : taskType === 'text2image' ? 'image2image' : '';
+  const canSwitchReferenceType = suggestedReferenceType && !runLocked && modelSettings.availability
+    && isTaskAvailable(suggestedReferenceType, modelSettings.availability);
   const composerAssetHint = runLocked
     ? '任务提交中，请稍候'
-    : imageReferenceLimit > 0
-      ? ''
-      : `「${taskOption.label}」不使用参考图，请切换到图生视频、全能参考等任务`;
+    : imageReferenceLimit <= 0
+      ? `「${taskOption.label}」不使用参考图，请先切换到支持图片的任务。`
+      : references.length >= (referenceLimits.total ?? Infinity)
+        ? `参考素材已达 ${referenceLimits.total} 个，请先移除部分素材。`
+        : imageRefs.length >= imageReferenceLimit
+          ? `已添加 ${imageReferenceLimit} 张参考图。如需更换，请先移除原图。` : '';
 
   function updateAssetsOpen(nextOpen) {
     if (desktop) {
@@ -848,24 +854,25 @@ function Workspace({
 
   async function addAssetToComposer(asset) {
     if (runLocked || !asset?.id) return;
-    if (imageReferenceLimit <= 0) {
-      setApiError(`${composerAssetHint}后再使用资产库图片。`);
+    if (composerAssetHint) {
+      setApiError(composerAssetHint);
       return;
     }
     if (references.some((item) => item.uploadId === asset.id)) {
       setApiError(`「${asset.name}」已在参考素材中。`);
       return;
     }
-    if (imageRefs.length >= imageReferenceLimit) {
-      setApiError(`该任务最多上传 ${imageReferenceLimit} 个参考图片。`);
-      return;
-    }
+    const version = uploadSelectionVersion.current;
     let url = asset.thumbUrl || '';
     let ownsBlobUrl = false;
     if (!url) {
       try {
         url = await loadAssetThumbUrl(asset.id, auth?.token, { sessionKey: auth?.user?.id });
         ownsBlobUrl = true;
+        if (version !== uploadSelectionVersion.current || submissionInFlightRef.current) {
+          URL.revokeObjectURL(url);
+          return;
+        }
       } catch (error) {
         setApiError(`读取资产失败：${error.message}`);
         return;
@@ -875,7 +882,8 @@ function Workspace({
     setReferences((current) => {
       const currentImages = current.filter((item) => item.mediaKind === 'image');
       // Re-check against the latest list: the thumbnail load above may be async.
-      if (current.some((item) => item.uploadId === asset.id) || currentImages.length >= imageReferenceLimit) {
+      if (current.some((item) => item.uploadId === asset.id) || currentImages.length >= imageReferenceLimit
+        || current.length >= (referenceLimits.total ?? Infinity)) {
         if (ownsBlobUrl) {
           URL.revokeObjectURL(url);
           imageUrls.current.delete(url);
@@ -957,7 +965,7 @@ function Workspace({
     }
     if (!isAssetDrag(event.dataTransfer)) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = runLocked || imageReferenceLimit <= 0 ? 'none' : 'copy';
+    event.dataTransfer.dropEffect = composerAssetHint ? 'none' : 'copy';
     setAssetDropActive(true);
   }
 
@@ -1898,14 +1906,17 @@ function Workspace({
       setApiError(`添加视频后最多保留 ${withVideo.image} 张图片和 ${withVideo.audio} 段音频，请先移除超出部分。`);
       return;
     }
-    const room = Math.max(maxForKind - currentOfKind, 0);
+    const totalLimit = referenceLimits.total ?? Infinity;
+    const room = Math.max(0, Math.min(maxForKind - currentOfKind, totalLimit - references.length));
 
     if (invalid.length) {
       setApiError(invalid.join('；'));
     } else if (unsupportedCount > 0) {
       setApiError(`已忽略 ${unsupportedCount} 个不支持的文件，请上传有效的参考${kindLabel}。`);
     } else if (supportedFiles.length > room) {
-      setApiError(`该任务最多上传 ${maxForKind} 个参考${kindLabel}。`);
+      setApiError(room < maxForKind - currentOfKind
+        ? `全能参考素材总数不能超过 ${totalLimit} 个，已忽略超出部分。`
+        : `该任务最多上传 ${maxForKind} 个参考${kindLabel}。`);
     } else {
       setApiError('');
     }
@@ -1926,7 +1937,8 @@ function Workspace({
       };
     });
     if (accepted.length > 0) setReferences((current) => {
-      const remaining = Math.max(0, maxForKind - current.filter((item) => item.mediaKind === kind).length);
+      const remaining = Math.max(0, Math.min(totalLimit - current.length,
+        maxForKind - current.filter((item) => item.mediaKind === kind).length));
       accepted.slice(remaining).forEach(releaseReference);
       return [...current, ...accepted.slice(0, remaining)];
     });
@@ -2413,6 +2425,9 @@ function Workspace({
       toggleAgent: () => updateAgentOpen(!agentOpen),
       toggleInspiration: () => setInspiration(!inspirationOpen),
       updateAssetsOpen,
+      switchReferenceMode: () => {
+        if (canSwitchReferenceType) applyTaskType(suggestedReferenceType);
+      },
       addAssetToComposer,
       sendAssetToAgent,
       handleAssetDeleted,
@@ -2437,6 +2452,7 @@ function Workspace({
   });
 
   const handleCloseAssets = useCallback(() => panelHandlersRef.current.updateAssetsOpen(false), []);
+  const handleReferenceMode = useCallback(() => panelHandlersRef.current.switchReferenceMode(), []);
   const handleUseAssetInComposer = useCallback((asset) => panelHandlersRef.current.addAssetToComposer(asset), []);
   const handleSendAssetToAgent = useCallback((asset) => panelHandlersRef.current.sendAssetToAgent(asset), []);
   const handlePanelAssetDeleted = useCallback((asset) => panelHandlersRef.current.handleAssetDeleted(asset), []);
@@ -2747,7 +2763,9 @@ function Workspace({
           onChange={applyModel}
           disabled={runLocked}
           type="model"
-          groups={modelProviderGroups}
+          groups={isImageGen ? modelProviderGroups.map((group) => ({
+            ...group, description: `${group.label}图片生成 · 按张计价`,
+          })) : modelProviderGroups}
           options={taskModelValues.map((value) => {
             const previewRes = getTaskResolutions(taskType, value).includes(resolution)
               ? resolution
@@ -2941,6 +2959,8 @@ function Workspace({
         onClose={handleCloseAssets}
         canUseInComposer={!composerAssetHint}
         composerHint={composerAssetHint}
+        referenceMode={canSwitchReferenceType ? getTaskTypeOption(suggestedReferenceType).label : ''}
+        onSwitchReferenceMode={handleReferenceMode}
         onUseInComposer={handleUseAssetInComposer}
         onSendToAgent={handleSendAssetToAgent}
         onAssetDeleted={handlePanelAssetDeleted}

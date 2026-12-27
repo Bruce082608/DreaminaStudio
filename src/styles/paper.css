@@ -463,11 +463,16 @@
   }
 
   @media (max-width: 720px) {
+    /* The phone workspace body already supplies the page gutters. */
+    & .workspace-shell:not(.profile-shell, .credits-shell) .single-workspace {
+      width: 100%;
+    }
     & .workspace-shell .single-clip-title h1 {
       font-size: 1.6rem;
     }
     & .workspace-shell .single-task-tab {
-      padding-inline: 0.6rem;
+      padding-inline: clamp(.2rem, 8vw - 1.42rem, .6rem);
+      font-size: clamp(.75rem, 3.6vw, var(--studio-text-sm));
     }
     & .workspace-shell .single-composer-head {
       padding: 0.4rem 0.65rem 0.1rem;

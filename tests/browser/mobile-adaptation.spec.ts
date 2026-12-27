@@ -292,12 +292,20 @@ test.describe('Comprehensive mobile layout adaptation', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Task types scroll inside their own row instead of widening a 360px phone', async ({ page }) => {
+  test('All five task types fit by default and larger text only scrolls the task row', async ({ page }) => {
     const { errors } = await setupMobileApp(page, { signedIn: true });
     await page.setViewportSize({ width: 360, height: 640 });
     await page.goto('/#/create');
     const tabs = page.locator('.single-task-tabs');
     await expect(tabs).toBeVisible();
+    await expect(tabs.getByRole('tab')).toHaveCount(5);
+    for (const width of [320, 360, 390]) {
+      await page.setViewportSize({ width, height: 660 });
+      await expect.poll(() => tabs.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await expectNoHorizontalOverflow(page, `task types ${width}px`);
+    }
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.addStyleTag({ content: '.single-task-tabs .single-task-tab { font-size: 20px !important }' });
     const row = await tabs.evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth, right: el.getBoundingClientRect().right }));
     expect(row.right).toBeLessThanOrEqual(361);
     expect(row.scroll).toBeGreaterThan(row.client);
