@@ -47,15 +47,16 @@ function useReferenceImageUrl(reference, token) {
 const KIND_ICONS = { image: ImageIcon, video: Film, audio: Music };
 
 /** A small tile for an attached image, video or audio file. */
-export function ReferenceTile({ reference, token, label, onRemove, onRetry, compact = false }) {
+export function ReferenceTile({ reference, token, label, onRemove, onRetry, compact = false, inline = false }) {
   const { url, failed, onError } = useReferenceImageUrl(reference, token);
   const Icon = KIND_ICONS[reference.mediaType] || ImageIcon;
   const uploading = ['queued', 'uploading'].includes(reference.status);
   const hasError = Boolean(reference.error) || failed;
   const caption = label || reference.name;
+  const Tile = inline ? 'span' : 'div';
 
   return (
-    <div
+    <Tile
       className={`agent-reference-tile ${compact ? 'compact' : ''} ${hasError ? 'error' : ''}`}
       title={reference.error ? formatUserError(reference.error) : reference.name}
     >
@@ -64,7 +65,7 @@ export function ReferenceTile({ reference, token, label, onRemove, onRetry, comp
         {uploading ? <span className="agent-reference-overlay"><Loader2 className="spin" size={14} /></span> : null}
         {reference.error ? <span className="agent-reference-overlay"><AlertTriangle size={14} /></span> : null}
       </span>
-      <small>{caption}</small>
+      {!inline && <small>{caption}</small>}
       {uploading ? <small role="status">{reference.status === 'queued' ? '等待上传' : '上传中'}</small> : null}
       {onRetry ? <button type="button" className="upload-retry" onClick={onRetry}>重试</button> : null}
       {onRemove ? (
@@ -72,6 +73,6 @@ export function ReferenceTile({ reference, token, label, onRemove, onRetry, comp
           <X size={11} />
         </button>
       ) : null}
-    </div>
+    </Tile>
   );
 }

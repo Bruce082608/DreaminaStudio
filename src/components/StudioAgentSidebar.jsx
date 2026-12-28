@@ -64,6 +64,7 @@ import { ATTACHMENT_ACCEPT, MAX_DIRECTOR_ATTACHMENTS as MAX_ATTACHMENTS, mediaKi
 import { REASONING_LEVELS, normalizeReasoning, composerContext, contextTitle, formatContextTokens } from '../utils/studioContext';
 import '../styles/studio-agent.css';
 import '../styles/studio-agent-actions.css';
+import '../styles/studio-plan.css';
 
 const MAX_MESSAGE_CHARS = 4000;
 const CHOICE_FEEDBACK_MS = 240;

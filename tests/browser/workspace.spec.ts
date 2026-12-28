@@ -251,7 +251,8 @@ test('Windows studio swaps the central view and switches between creation and di
   expect(agentBottom).toBeGreaterThan(595);
   expect(agentBottom).toBeLessThanOrEqual(620);
   await toggle.click();
-  await expect(agent.getByText('桥下推镜', { exact: true })).toBeVisible();
+  await agent.getByRole('button', { name: '1 个分镜' }).click();
+  await expect(agent.getByRole('button', { name: /镜头详情.*桥下推镜/ })).toBeVisible();
   await navigation.getByRole('button', { name: '打开资产库' }).click();
   const library = page.getByRole('main', { name: '资产库' });
   await expect(library).toBeVisible();
@@ -3977,6 +3978,9 @@ test('the director keeps polling a paused plan until the retry-limit follow-up r
   await expect(card.getByRole('button', { name: '继续生成' })).toHaveCount(0);
   await expect(card.getByRole('button', { name: '停止自动重试' })).toBeVisible();
   submitted = true;
+  await card.getByRole('button', { name: '1 个分镜' }).click();
+  await expect(card.getByRole('button', { name: /镜头详情.*茶馆.*生成中/ })).toBeVisible({ timeout: 10000 });
+  await card.getByRole('button', { name: /镜头详情.*茶馆/ }).click();
   await expect(card.getByText(/微调内容.*光影/)).toBeVisible({ timeout: 10000 });
 });
 
@@ -4135,6 +4139,8 @@ test('the director card waits for a separate video approval after attaching gene
 
   await page.goto('/#/create');
   await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
+  await page.getByRole('button', { name: '1 个分镜' }).click();
+  await page.getByRole('button', { name: /镜头详情.*开场/ }).click();
   await expect(page.getByText('尾帧待生成 · 咖啡馆背景.png', { exact: true })).toBeVisible();
   await expect(page.getByText(/参考图 2 张（1 张待生成）/)).toBeVisible();
   await page.getByRole('button', { name: '确认生图（12 积分）' }).click();
@@ -4689,18 +4695,21 @@ test('director exposes the full estimate and edits a video shot before paying fo
   });
   await page.goto('/#/create');
   await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
+  await page.getByRole('button', { name: /^\d+ 个分镜/ }).click();
   const upcoming = page.getByRole('region', { name: '后续视频分镜与整案估价' });
   await expect(upcoming.getByText('视频预计 55 积分 · 整案预计 67 积分')).toBeVisible();
   const first = upcoming.locator('.agent-plan-shot').first();
+  await expect(first.getByText('低机位推近', { exact: false })).toBeHidden();
+  await first.getByRole('button', { name: /镜头详情/ }).click();
   await expect(first.getByText('低机位推近', { exact: false })).toBeVisible();
   await first.getByRole('button', { name: '编辑', exact: true }).click();
   await expect(page.getByRole('button', { name: '确认生图（12 积分）' })).toBeDisabled();
   await expect(page.getByText('请先保存或取消编辑')).toBeVisible();
   await first.getByRole('textbox', { name: '生成提示词' }).fill('暖色咖啡杯和清晰的水汽');
   await first.getByRole('button', { name: '保存分镜' }).click();
-  await first.getByText('镜头详情', { exact: true }).click();
   await expect(first.getByText('暖色咖啡杯和清晰的水汽')).toBeVisible();
   await expect(upcoming.getByRole('button', { name: /^(上移|下移) / })).toHaveCount(0);
+  await page.getByText('生成设置', { exact: true }).click();
   await expect(page.getByText('每项最多 30 次。', { exact: false })).toBeVisible();
   await expect(page.getByRole('button', { name: '确认生图（12 积分）' })).toBeEnabled();
 });
@@ -4771,7 +4780,8 @@ test('director quotes a single video take and lets the user adopt the result', a
   });
   await page.goto('/#/create');
   await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
-  await page.getByText('镜头详情', { exact: true }).click();
+  await page.getByRole('button', { name: /^\d+ 个分镜/ }).click();
+  await page.getByRole('button', { name: /镜头详情.*收尾/ }).click();
   await page.getByRole('button', { name: '出构图', exact: true }).click();
   const quote = page.getByRole('group', { name: '试生成报价' });
   await expect(quote.getByText('构图预览 3 积分')).toBeVisible();
@@ -4823,23 +4833,25 @@ test('the latest director plan stays pinned across message pages and a new plan 
   const pinned = page.getByRole('region', { name: '最新方案' });
   const toggle = pinned.getByRole('button', { name: /^最新方案/ });
   await expect(toggle).toHaveText(/当前咖啡方案/);
-  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeHidden();
+  const firstShot = page.getByRole('region', { name: '方案详情' }).getByRole('button', { name: /镜头详情.*镜头一/ });
+  await expect(firstShot).toBeHidden();
   await toggle.click();
-  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeVisible();
+  await page.getByRole('region', { name: '方案详情' }).getByRole('button', { name: '1 个分镜' }).click();
+  await expect(firstShot).toBeVisible();
 
   await page.getByRole('button', { name: '查看更早消息' }).click();
   await expect(page.locator('.agent-message-list').getByText('旧版咖啡方案')).toBeVisible();
   await expect(page.locator('.agent-message-list').getByText('当前咖啡方案')).toHaveCount(0);
-  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeVisible();
+  await expect(firstShot).toBeVisible();
   await pinned.getByRole('button', { name: '收起方案' }).click();
-  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeHidden();
+  await expect(firstShot).toBeHidden();
 
   await page.getByRole('button', { name: '返回最新消息' }).click();
   await toggle.click();
   await page.getByRole('textbox', { name: '给 AI 导演发消息' }).fill('再来一个新版');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(toggle).toHaveText(/新版咖啡方案/);
-  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头一', { exact: true })).toBeHidden();
+  await expect(firstShot).toBeHidden();
   await expect(page.locator('.agent-message-list').getByText('新版咖啡方案')).toHaveCount(0);
 });
 
@@ -4885,7 +4897,10 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   await expect(assets).toBeVisible();
   await expect(chat).toBeVisible();
   await expect(opened.getByRole('button', { name: '确认并生成（80 积分）' })).toBeInViewport();
+  await opened.getByRole('button', { name: '更多方案选项' }).click();
+  await opened.getByRole('button', { name: '制作参数与费用' }).click();
   await expect(opened.getByRole('region', { name: '本方案生成参数' })).toContainText('5 秒');
+  await opened.getByRole('tab', { name: '分镜大纲' }).click();
   const sheet = (await opened.boundingBox())!;
   expect(sheet.x + sheet.width).toBeLessThanOrEqual(sidebar.x + 1);
   expect(sheet.y + sheet.height).toBeLessThanOrEqual((await greeting.boundingBox())!.y);
@@ -4894,6 +4909,7 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   await page.mouse.wheel(0, 800);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
   await page.evaluate(() => window.scrollTo(0, 0));
+  await opened.locator('.agent-plan-shot').first().getByRole('button', { name: /镜头详情/ }).click();
   await opened.locator('.agent-plan-shot').first().getByRole('button', { name: '编辑', exact: true }).click();
   const draftTitle = opened.getByRole('textbox', { name: '镜头标题' });
   await draftTitle.fill('未保存的分镜标题');
@@ -4936,7 +4952,8 @@ test('a revised plan makes the floating card flash and read 已更新 until it i
   await expect(toggle).toContainText('已更新');
   await expect(toggle.locator('.agent-plan-flash')).toHaveCount(1);
   await toggle.click();
-  await expect(page.getByRole('region', { name: '方案详情' }).getByText('镜头二', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '2 个分镜' }).click();
+  await expect(page.getByRole('region', { name: '方案详情' }).getByRole('button', { name: /镜头详情.*镜头二/ })).toBeVisible();
   await pinned.getByRole('button', { name: '收起方案' }).click();
   await expect(toggle).not.toHaveClass(/has-update/);
   await expect(toggle).not.toContainText('已更新');
@@ -5203,7 +5220,303 @@ test.describe('motion', () => {
   });
 });
 
-test('an opened shot shows its details compactly inside the review grid', async ({ page }) => {
+async function openStoryPlan(page: Page, phone = false) {
+  const { errors } = await app(page, { chat: true });
+  await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 2048, height: 990 });
+  await page.addInitScript(() => {
+    localStorage.setItem('dreamina_studio_agent_width', '680');
+    localStorage.setItem('dreamina_asset_library_width', '400');
+  });
+  const references = ['蓝发少女', '银发妈妈', '红沙发客厅', '奶瓶'].map((role, index) => ({
+    mediaType: 'image', role, id: 'ref-story-' + index, name: role + '.png',
+  }));
+  const scenes = [
+    ['开场：端奶瓶的娇小妈妈', '固定机位中景，红拉扣沙发居中，蓝发少女窝在沙发内，妈妈从画面左侧入画。'],
+    ['拉锯：不许躲，张嘴啊', '固定机位双人近景，妈妈坐在沙发边，轻轻捧住女儿的脸。'],
+    ['投降：真香，一滴不剩', '双人特写，两人靠近，蒸汽在二人之间上升。'],
+    ['收尾：明天继续哦', '镜头回到中景，妈妈擦嘴摸头，女儿露出藏不住的笑意。'],
+  ];
+  const plan = {
+    kind: 'generation_plan', actionId: 'demo-story', updatedAt: 1, phase: 'video', status: 'completed', videoDuration: 60,
+    title: '《不许躲，喝完它》1 分钟温馨母女小剧场（换装重制版）',
+    summary: '原方案的 4 个镜头各重试 30 次后重新制作。保留红沙发客厅与玻璃奶瓶两张原图，先补 2 张人物参考图。全片 4 镜 × 15 秒，16:9，720p，全能参考 novel_seedance2.0fast_vip。用固定机位和快节奏对白，拍出母女间一场温柔的拉锯战。',
+    shots: scenes.map(([title, composition], index) => ({
+      index: index + 2, title, mediaType: 'video', taskType: 'multimodal2video', taskLabel: '全能参考',
+      model: 'novel_seedance2.0fast_vip', ratio: '16:9', resolution: '720p', credits: 90, duration: 15,
+      references, composition, prompt: '画风：温暖柔和的手绘质感\n' + composition + ' 茶几上有一只玻璃杯。',
+      draft: { directorStyle: '温暖柔和的手绘质感' }, state: 'succeeded', status: 'submitted',
+      run: { id: 'run-scene-' + index, status: 'completed', hasResult: true },
+    })),
+    referenceShots: references.slice(0, 2).map((ref, index) => ({
+      index, title: ref.role, mediaType: 'image', prompt: '人物定妆图', generatedReferenceId: ref.id,
+      credits: 6, state: 'succeeded', run: { id: 'look-' + index, status: 'completed', hasResult: true },
+    })),
+  };
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: plan, updatedAt: 1, messages: [
+      { id: 'demo-message', role: 'assistant', parts: [{ type: 'text', text: '四个镜头都完成了。' }] },
+    ] },
+  }));
+  await page.route('**/api/studio-agent/actions/demo-story', route => route.fulfill({ json: plan }));
+  await page.route('**/api/agent/uploads/ref-story-*/thumb*', route => route.fulfill({ contentType: 'image/png', body: png }));
+  await page.route('**/api/agent/runs/run-scene-*', route => {
+    const id = route.request().url().split('/').pop();
+    return route.fulfill({ json: { id, status: 'completed', finalVideoUrl: '/' + id + '.webm' } });
+  });
+  await page.route('**/run-scene-*.webm', route => route.fulfill({ contentType: 'video/webm', body: previewClip }));
+  await page.goto('/#/create');
+  const glName = await page.evaluate(() => {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    return gl && ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown';
+  });
+  console.log('Storyboard WebGL renderer', glName);
+  if (phone) await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 导演', exact: true }).click();
+  else await page.getByRole('button', { name: '打开资产库' }).click();
+  const pinned = page.getByRole('region', { name: '最新方案' });
+  await pinned.getByRole('button', { name: /^最新方案/ }).click();
+  const card = (phone ? pinned : page.getByRole('region', { name: '方案详情' })).locator('.agent-action-card.plan');
+  await expect(card).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  return { card, errors };
+}
+
+test('storyboard overview keeps the story visible and moves production details behind controls', async ({ page }) => {
+  const { card, errors } = await openStoryPlan(page);
+  const story = card.getByRole('tabpanel', { name: '分镜大纲' });
+  const details = story.getByRole('button', { name: /镜头详情/ });
+  await expect(card.getByRole('heading', { name: '不许躲，喝完它' })).toBeVisible();
+  await expect(card.getByRole('button', { name: '连播' })).toBeVisible();
+  await expect(card.locator('.plan-frame canvas:not([hidden])')).toHaveCount(4);
+  await expect(card.getByRole('tablist')).toHaveCount(0);
+  await expect(details).toHaveCount(0);
+  await expect(card.getByText(/原方案的 4 个镜头/)).toBeHidden();
+  await expect(card.getByText(/90 积分/).first()).toBeHidden();
+  await expect(card.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0);
+  expect((await card.boundingBox())!.height).toBeLessThan(265);
+  await page.screenshot({ path: 'test-results/plan-desktop.png' });
+  await card.screenshot({ path: 'test-results/plan-overview.png' });
+  await card.getByRole('button', { name: '展开4 个分镜' }).click();
+  await expect(details).toHaveCount(4);
+  await expect(story.locator('.agent-reference-tile')).toHaveCount(0);
+  await expect(story.locator('.plan-shot-time')).toHaveText(['00:00 – 00:15', '00:15 – 00:30', '00:30 – 00:45', '00:45 – 01:00']);
+  await expect(story.getByRole('button', { name: /打开结果/ })).toHaveCount(4);
+  await page.setViewportSize({ width: 2048, height: 1220 });
+  await details.first().click();
+  await expect(story.getByRole('button', { name: '编辑', exact: true })).toHaveCount(1);
+  await expect(story.getByText('参考图 4 张')).toBeVisible();
+  await expect(story.locator('.agent-reference-tile')).toHaveCount(4);
+  await expect(story.getByText('90 积分', { exact: true })).toBeVisible();
+  await card.screenshot({ path: 'test-results/plan-open.png' });
+  await story.getByRole('button', { name: /镜头详情.*真香/ }).click();
+  await expect(story.getByRole('button', { name: /收起详情/ })).toHaveCount(1);
+  await expect(story.getByRole('button', { name: /镜头详情.*开场/ })).toHaveAttribute('aria-expanded', 'false');
+  await card.getByRole('tab', { name: '分镜大纲' }).press('ArrowRight');
+  const assets = card.getByRole('tabpanel', { name: /参考素材/ });
+  await expect(assets).toBeVisible();
+  await expect(assets.getByRole('button', { name: /镜头详情/ })).toHaveCount(2);
+  await expect(assets.locator('.agent-reference-tile')).toHaveCount(4);
+  await expect(assets.locator('.agent-reference-tile img')).toHaveCount(4);
+  await expect(card.getByRole('tab', { name: /参考素材/ })).toHaveText('参考素材4');
+  await card.getByRole('tab', { name: /参考素材/ }).press('ArrowRight');
+  const info = card.getByRole('tabpanel', { name: '制作详情' });
+  await expect(info.getByText(/原方案的 4 个镜头/)).toBeVisible();
+  await expect(info.getByText(/温柔的拉锯战/)).toBeVisible();
+  await expect(info.getByText('90 积分')).toHaveCount(4);
+  await info.getByText('查看画风原文').click();
+  await expect(info.getByText('温暖柔和的手绘质感', { exact: true })).toBeVisible();
+  await card.screenshot({ path: 'test-results/plan-information.png' });
+  await card.getByRole('tab', { name: '制作详情' }).press('Home');
+  await story.getByRole('button', { name: /收起详情/ }).click();
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await card.screenshot({ path: 'test-results/plan-dark.png' });
+  await page.route('**/api/agent/runs/run-scene-2', route => route.fulfill({
+    json: { id: 'run-scene-2', creationMode: 'single', taskType: 'text2video', idea: '第三镜的结果',
+      mediaType: 'video', status: 'completed', stage: 'completed', createdAt: 1, updatedAt: 1,
+      scenes: [{ status: 'completed', mediaUrls: ['/scene-three.webm'] }], finalVideoUrl: '/scene-three.webm' },
+  }));
+  await page.route('**/scene-three.webm', route => route.fulfill({ contentType: 'video/webm', body: previewClip }));
+  await story.getByRole('button', { name: /打开结果.*真香/ }).click();
+  await expect(page.locator('.single-result-panel video')).toHaveAttribute('src', /scene-three\.webm/);
+  await expect(card).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('storyboard player opens at the selected shot, advances, and links back to its details', async ({ page }) => {
+  const { card, errors } = await openStoryPlan(page);
+  const player = page.getByRole('dialog', { name: '方案审片' });
+  await card.getByRole('button', { name: /预览第 2 镜/ }).click();
+  await expect(player).toBeVisible();
+  const active = player.locator('[aria-current=true]');
+  await expect(active).toContainText('收尾');
+  await expect.poll(() => player.locator('.reel-stage video').evaluate((video: HTMLVideoElement) => video.ended)).toBe(true);
+  await player.getByRole('button', { name: '上一镜' }).click();
+  await player.getByRole('button', { name: '静音' }).click();
+  await expect(player.getByRole('button', { name: '取消静音' })).toBeVisible();
+  await player.getByRole('button', { name: '参考素材' }).click();
+  await expect(player).toHaveCount(0);
+  await expect(card.getByRole('tabpanel', { name: /参考素材/ })).toBeVisible();
+  await card.getByRole('button', { name: '连播' }).click();
+  await expect(player).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(player).toHaveCount(0);
+  await expect(card.getByRole('button', { name: '连播' })).toBeFocused();
+  await card.getByRole('button', { name: /查看分镜.*真香/ }).click();
+  await expect(card.getByRole('button', { name: /收起详情.*真香/ })).toBeVisible();
+  await card.getByRole('button', { name: '收起方案详情' }).click();
+  await expect(card.getByRole('tablist')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('pending story keeps the quote in view while review settings and shot costs stay secondary', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const plan = {
+    kind: 'generation_plan', actionId: 'pending-film', updatedAt: 3, status: 'pending', videoDuration: 30,
+    title: '雨停之前', summary: '一把留在末班车上的伞，让两位错过彼此的老朋友在清晨重逢。',
+    autoFollow: true, remainingCredits: 60, creditBalance: 300, reviewRetries: 1,
+    shots: ['末班车上的一把伞', '桥下等雨的人', '久别重逢'].map((title, index) => ({
+      index, title, mediaType: 'video', duration: 10, taskType: 'text2video', taskLabel: '文生视频',
+      prompt: '雨滴在玻璃上滑落，窗外灯光逐渐亮起。', state: 'waiting', credits: 20,
+    })),
+  };
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', updatedAt: 1, latestPlan: plan, messages: [] },
+  }));
+  let completed = false;
+  await page.route('**/api/studio-agent/actions/pending-film', route => route.fulfill({ json: completed ? {
+    ...plan, updatedAt: 5, status: 'completed',
+    shots: plan.shots.map((shot, index) => ({
+      ...shot, state: 'succeeded', run: { id: 'last-' + index, status: 'completed' },
+      preferredRunId: 'chosen-' + index, takes: [
+        { kind: 'video', id: 'last-' + index, status: 'completed', url: '/last-' + index + '.webm' },
+        { kind: 'video', id: 'chosen-' + index, status: 'completed', url: '/chosen-' + index + '.webm' },
+      ],
+    })),
+  } : plan }));
+  const loaded = new Set<string>();
+  await page.route(/\/(chosen|last)-\d+\.webm$/, route => {
+    loaded.add(new URL(route.request().url()).pathname);
+    return route.fulfill({ contentType: 'video/webm', body: previewClip });
+  });
+  await page.route('**/api/studio-agent/actions/pending-film/approve', route => route.fulfill({
+    json: { ...plan, status: 'running', updatedAt: 4 },
+  }));
+  await page.goto('/#/create');
+  await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
+  const card = page.getByRole('region', { name: '方案详情' });
+  const submit = card.getByRole('button', { name: '确认并生成（60 积分）' });
+  const review = card.getByRole('combobox', { name: '画面审阅自动重拍次数' });
+  await expect(submit).toBeInViewport();
+  await expect(card.getByText(plan.summary)).toBeVisible();
+  await expect(card.getByRole('tablist')).toHaveCount(0);
+  await expect(card.getByRole('button', { name: '3 个分镜' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(review).toHaveCount(0);
+  await expect(card.locator('footer')).toContainText('审阅重拍最多另需 60 积分');
+  await card.locator('.studio-plan').screenshot({ path: 'test-results/plan-pending.png' });
+  const stack = card.getByRole('button', { name: /查看当前镜头/ });
+  await expect(stack).toHaveAccessibleName(/末班车上的一把伞/);
+  const box = (await stack.boundingBox())!;
+  await page.mouse.move(box.x + box.width * .8, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * .3, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(stack).toHaveAccessibleName(/桥下等雨的人/);
+  await expect(card.getByRole('tablist')).toHaveCount(0);
+  await stack.press('ArrowLeft');
+  await card.getByRole('button', { name: '上一镜' }).click();
+  await expect(stack).toHaveAccessibleName(/久别重逢/);
+  await stack.click();
+  await expect(card.getByRole('button', { name: /收起详情.*久别重逢/ })).toBeVisible();
+  await card.getByRole('button', { name: '下一镜' }).click();
+  await expect(card.getByRole('button', { name: /收起详情.*末班车上的一把伞/ })).toBeVisible();
+  await card.getByRole('button', { name: '收起方案详情' }).click();
+  await card.getByText('生成设置', { exact: true }).click();
+  await review.selectOption('2');
+  await card.getByText('生成设置', { exact: true }).click();
+  await expect(card.locator('footer')).toContainText('审阅重拍最多另需 120 积分');
+  const accepted = page.waitForRequest('**/api/studio-agent/actions/pending-film/approve');
+  await submit.click();
+  expect((await accepted).postDataJSON()).toMatchObject({ expectedCredits: 60, reviewRetries: 2, expectedUpdatedAt: 3 });
+  await expect(card.getByRole('button', { name: '停止自动重试' })).toBeVisible();
+  await expect(card.getByRole('progressbar')).toBeVisible();
+  expect(loaded.size).toBe(0);
+  completed = true;
+  await expect(card.getByRole('button', { name: '连播' })).toBeVisible({ timeout: 10000 });
+  await expect(stack).toHaveCount(0);
+  await expect(card.locator('.plan-frame canvas:not([hidden])')).toHaveCount(3);
+  expect([...loaded].sort()).toEqual(['/chosen-0.webm', '/chosen-1.webm', '/chosen-2.webm']);
+  await card.getByRole('button', { name: /预览第 3 镜/ }).click();
+  const player = page.getByRole('dialog', { name: '方案审片' });
+  await expect(player.locator('.reel-stage video')).toHaveAttribute('src', '/chosen-2.webm');
+  await player.getByRole('button', { name: '关闭预览' }).click();
+  expect(errors).toEqual([]);
+});
+
+test('phone storyboard stays compact and scrolls within the plan drawer', async ({ page }) => {
+  const { card, errors } = await openStoryPlan(page, true);
+  const outline = card.getByRole('tabpanel', { name: '分镜大纲' });
+  await expect(card.locator('.plan-frame canvas:not([hidden])')).toHaveCount(4);
+  await page.screenshot({ path: 'test-results/plan-phone.png' });
+  await card.getByRole('button', { name: /预览第 4 镜/ }).click();
+  const player = page.getByRole('dialog', { name: '方案审片' });
+  await expect(player.locator('.reel-stage video')).toHaveAttribute('src', '/run-scene-3.webm');
+  expect(await player.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await player.getByRole('button', { name: '关闭预览' }).click();
+  await card.getByRole('button', { name: '更多方案选项' }).click();
+  await card.getByRole('button', { name: '分镜大纲' }).click();
+  await expect(outline.getByRole('button', { name: /镜头详情/ })).toHaveCount(4);
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    for (const tab of await card.getByRole('tab').all()) {
+      await tab.click();
+      expect(await card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await card.getByRole('tab', { name: '分镜大纲' }).click();
+    await outline.getByRole('button', { name: /镜头详情.*拉锯/ }).click();
+    await expect(card.getByText('参考图 4 张')).toBeVisible();
+    expect(await card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await outline.getByRole('button', { name: /收起详情/ }).click();
+  }
+  expect(errors).toEqual([]);
+});
+
+test('a long storyboard scrolls horizontally and recovers expired video links while previewing', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const plan = { kind: 'generation_plan', actionId: 'long-story', title: '沿海公路', status: 'completed', updatedAt: 1,
+    shots: Array.from({ length: 9 }, (_, index) => ({
+      index, title: '沿海公路很长的一段分镜标题 ' + index, mediaType: 'video', duration: 5, state: 'succeeded',
+      preferredRunId: 'scene-' + index, takes: [{ id: 'scene-' + index, kind: 'video', url: '/old-' + index + '.webm' }],
+    })) };
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: plan, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/long-story', route => route.fulfill({ json: plan }));
+  await page.route('**/old-*.webm', route => route.fulfill({ status: 403 }));
+  await page.route('**/api/agent/runs/scene-*', route => {
+    const id = route.request().url().split('/').pop();
+    return route.fulfill({ json: { id, finalVideoUrl: '/fresh-' + id + '.webm' } });
+  });
+  await page.route('**/fresh-scene-*.webm', route => route.fulfill({ contentType: 'video/webm', body: previewClip }));
+  await page.goto('/#/create');
+  await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
+  const card = page.getByRole('region', { name: '方案详情' }).locator('.studio-plan');
+  const track = card.locator('.plan-frames');
+  await expect(track.locator('canvas:not([hidden])').first()).toBeVisible();
+  expect(await card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await card.getByRole('button', { name: '向后浏览分镜' }).click();
+  await expect.poll(() => track.evaluate(node => node.scrollLeft)).toBeGreaterThan(50);
+  await card.getByRole('button', { name: /预览第 9 镜/ }).click();
+  const player = page.getByRole('dialog', { name: '方案审片' });
+  await expect(player.locator('.reel-stage video')).toHaveAttribute('src', '/fresh-scene-8.webm');
+  await expect(player.locator('[aria-current=true]')).toBeInViewport();
+  await player.locator('.reel-detail').click();
+  await expect(card.getByRole('button', { name: /收起详情 · 9/ })).toBeInViewport();
+  expect(errors).toEqual([]);
+});
+
+test('an opened shot shows its details below the selected story beat', async ({ page }) => {
   await app(page, { chat: true });
   const prompt = [
     '虚拟现实写实风格，写实三维虚拟角色渲染，柔和暖光，浅景深。参考 @小挽昼 还原银发少女的面部、发型与服装，参考 @菲欧妮 还原金发少女的手与服装细节，参考 @沙发场景 还原房间与沙发。',
@@ -5226,11 +5539,12 @@ test('an opened shot shows its details compactly inside the review grid', async 
   await page.goto('/#/create');
   const pinned = page.getByRole('region', { name: '最新方案' });
   await pinned.getByRole('button', { name: /^最新方案/ }).click();
+  await page.getByRole('button', { name: '3 个分镜' }).click();
   const shots = page.getByRole('region', { name: '方案详情' }).locator('.agent-plan-shot');
   await expect(shots).toHaveCount(3);
   const second = shots.nth(1);
-  await second.getByText('镜头详情', { exact: true }).click();
-  await expect(second.getByText('收起详情', { exact: true })).toBeVisible();
+  await second.getByRole('button', { name: /镜头详情/ }).click();
+  await expect(second.getByRole('button', { name: /收起详情/ })).toBeVisible();
   await expect(second.getByRole('list', { name: '生成参数' }).getByRole('listitem')).toHaveText(
     ['全能参考', 'Seedance 2.0 Fast VIP', '15 秒', '16:9 · 720p']);
   await expect(second.getByText('指尖拨开耳侧，切到过肩视角。')).toBeVisible();
