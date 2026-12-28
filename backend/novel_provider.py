@@ -629,7 +629,35 @@ def novel_prompt(prompt: str, alias_count: int, image_labels: Iterable[str] = ()
     if labels:
         mapping = "、".join(f"{label}={{{{图片{index}}}}}" for index, label in enumerate(labels, start=1))
         text = f"参考素材对应关系：{mapping}。{text}"
+    elif alias_count:
+        # Image-to-image nodes have no role labels. Give their --ref aliases
+        # explicit bindings too, without duplicating existing inline markers.
+        aliases = [f"{{{{图片{index}}}}}" for index in range(1, alias_count + 1)]
+        missing = [alias for alias in aliases if alias not in text]
+        if missing:
+            text = f"参考图：{'、'.join(missing)}。{text}"
     return text
+
+
+def _check_saved_references(envelope: NovelEnvelope, arguments: Sequence[str]) -> None:
+    """Check the saved canvas configuration before the paid node run."""
+    expected = [value.partition("=")[0] for flag, value in zip(arguments, arguments[1:]) if flag == "--ref"]
+    if not expected:
+        return
+    config = envelope.data.get("config")
+    generation = config.get("generation") if isinstance(config, dict) else None
+    if not isinstance(generation, dict):
+        # Older CLI versions return only the node id and state.
+        logger.info("Novel node did not echo a generation config for %d references.", len(expected))
+        return
+    saved = generation.get("references") or []
+    actual = [item["name"] for item in saved
+              if isinstance(item, dict) and isinstance(item.get("name"), str) and item.get("ref")]
+    if len(actual) != len(expected) or set(actual) != set(expected):
+        raise ExternalProviderError(
+            f"即梦画布参考素材与任务不符（预期 {len(expected)} 个，已保存 {len(actual)} 个），未提交生成",
+            code="ReferenceMismatch", retryable=True, retry_delay_seconds=10.0,
+        )
 
 
 def build_node_arguments(
@@ -663,6 +691,8 @@ def build_node_arguments(
             raise ExternalProviderError("首尾帧需要首帧与尾帧两张图片", code="InvalidReferences")
         references += ["--first-frame", f"file:{images[0]}", "--last-frame", f"file:{images[1]}"]
     elif task_type in {"multimodal2video", "image2image"}:
+        if not images and (task_type == "image2image" or not (videos or audios)):
+            raise ExternalProviderError("参考素材已失效，请重新上传后生成", code="MissingReference")
         alias_count = len(images)
         for index, path in enumerate(images, start=1):
             references += ["--ref", f"图片{index}=file:{path}"]
@@ -998,9 +1028,10 @@ async def _generate_novel_node(
     fresh = False
     if not decode_task_ref(task_ref):
         project_id = await ensure_project(context)
+        arguments = build_arguments()
         try:
             envelope = await run_novel(
-                ["node", "create", "--project-id", project_id, "--key", key, *build_arguments()],
+                ["node", "create", "--project-id", project_id, "--key", key, *arguments],
                 env=context.env, cwd=context.cwd, timeout_seconds=NODE_CREATE_TIMEOUT_SECONDS,
             )
         except NovelCommandTimeout as exc:
@@ -1012,6 +1043,7 @@ async def _generate_novel_node(
         # (a previous attempt crashed after submitting); just follow it.
         if str((envelope.error or {}).get("code") or "") != "GUARD_REJECTED":
             raise_for_error(envelope, account_id=context.account_id, creating_node=True)
+            _check_saved_references(envelope, arguments)
             fresh = True
         task_ref = encode_task_ref(project_id, key)
         logger.info("jimeng-novel node %s saved on account %s.", key, context.account_id)

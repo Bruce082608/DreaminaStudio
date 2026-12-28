@@ -67,7 +67,6 @@ export function ReferenceTile({ reference, token, label, onRemove, onRetry, comp
       <small>{caption}</small>
       {uploading ? <small role="status">{reference.status === 'queued' ? '等待上传' : '上传中'}</small> : null}
       {onRetry ? <button type="button" className="upload-retry" onClick={onRetry}>重试</button> : null}
-      {onRetry && reference.error ? <small role="alert">{formatUserError(reference.error)}</small> : null}
       {onRemove ? (
         <button type="button" className="agent-reference-remove" aria-label={`移除 ${reference.name}`} onClick={onRemove}>
           <X size={11} />

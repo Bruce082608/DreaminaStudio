@@ -128,6 +128,8 @@ if args[:2] == ["node", "create"]:
         fail("COMMAND_FAILED", "canvas runtime pipe closed; inspect canvas before retrying")
     state["nodes"][key] = {"status": "idle", "polls": 0, "prompt": opt("--prompt"), "type": opt("--type")}
     save(state)
+    if "[missing-reference]" in opt("--prompt"):
+        out("success", {"key": key, "config": {"generation": {"references": [{"name": "图片2", "ref": "saved"}]}}})
     out("success", {"key": key, "nodeId": "n1", "created": True, "saved": True, "state": {"status": "ready"}})
 if args[:2] == ["credit", "estimate"]:
     out("success", {"items": [{"key": key, "estimatedCredits": 15, "priceStatus": "available"}], "total": 15})
@@ -452,6 +454,16 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.commands().count("node create"), 2)
         self.assertEqual(self.commands().count("node run"), 1)
 
+    async def test_missing_saved_image_alias_prevents_paid_submission(self):
+        run, scene, shot = self.job(prompt="[missing-reference] 茶馆")
+        with self.assertRaises(ExternalProviderError) as raised:
+            await self.generate(run, scene, shot, task_type="multimodal2video",
+                                image_paths=[Path("cup.png"), Path("table.png")], image_labels=["杯子", "桌子"])
+        self.assertEqual(raised.exception.code, "ReferenceMismatch")
+        self.assertTrue(agent_service.is_retryable_generation_error(raised.exception))
+        self.assertIsNone(shot.externalTaskId)
+        self.assertEqual(self.commands(), ["canvas create", "node create"])
+
     async def test_unknown_node_run_outcome_queries_the_accepted_node_without_resubmitting(self):
         run, scene, shot = self.job(prompt="[submit-response-timeout] 海边")
         with self.assertRaises(ExternalTaskPending) as raised:
@@ -649,6 +661,13 @@ class NovelArgumentTest(unittest.TestCase):
         self.assertIn("小明{{图片1}} 和小红{{图片2}} 走路", prompt)
         self.assertIn("小明={{图片1}}、小红={{图片2}}", prompt)
         self.assertNotIn("@image_file", prompt)
+
+    def test_image_to_image_explicitly_binds_every_alias(self):
+        argv = self.build(task_type="image2image", model="5.5", prompt="处理{{图片2}}",
+                          image_paths=[Path("cup.png"), Path("table.png")])
+        prompt = argv[argv.index("--prompt") + 1]
+        self.assertEqual(prompt.count("{{图片1}}"), 1)
+        self.assertEqual(prompt.count("{{图片2}}"), 1)
 
     def test_sample_model_never_sends_a_resolution(self):
         argv = self.build(model=NOVEL_DRAFT_MODEL, resolution="480p")

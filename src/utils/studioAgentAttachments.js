@@ -3,10 +3,10 @@ export const ATTACHMENT_MARKER = '〔参考素材〕';
 export const MAX_DIRECTOR_ATTACHMENTS = 9;
 
 export const ATTACHMENT_ACCEPT = [
-  'image/jpeg', 'image/png', 'image/webp',
+  'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/avif',
   'video/mp4', 'video/quicktime', 'video/webm',
   'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/flac',
-  '.jpg', '.jpeg', '.png', '.webp', '.mp4', '.mov', '.webm', '.mkv', '.mp3', '.m4a', '.wav', '.ogg', '.flac',
+  '.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.avif', '.mp4', '.mov', '.webm', '.mkv', '.mp3', '.m4a', '.wav', '.ogg', '.flac',
 ].join(',');
 
 export function mediaKindOfFile(file) {
@@ -15,7 +15,7 @@ export function mediaKindOfFile(file) {
   if (type.startsWith('video/')) return 'video';
   if (type.startsWith('audio/')) return 'audio';
   const extension = (file.name.split('.').pop() || '').toLowerCase();
-  if (['jpg', 'jpeg', 'png', 'webp'].includes(extension)) return 'image';
+  if (['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'avif'].includes(extension)) return 'image';
   if (['mp4', 'mov', 'webm', 'mkv'].includes(extension)) return 'video';
   if (['mp3', 'm4a', 'wav', 'ogg', 'flac'].includes(extension)) return 'audio';
   return null;

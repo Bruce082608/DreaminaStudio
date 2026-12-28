@@ -304,6 +304,9 @@ function PlanShot({
   const canOpenDraft = !editor && canOpenShot && !shot.references?.some((reference) => reference.pending);
   const runState = shot.run?.status || (shot.status === 'failed' ? 'failed' : 'waiting');
   const ShotIcon = shot.mediaType === 'image' ? ImageIcon : Clapperboard;
+  const images = shot.references?.filter(ref => ref.mediaType === 'image');
+  const pending = images?.filter(ref => ref.pending).length;
+  const referenceCount = images && `参考图 ${images.length} 张${pending ? `（${pending} 张待生成）` : ''}`;
   const style = shot.draft?.directorStyle;
   const styleHeader = style && '画风：' + style + '\n';
   const scene = styleHeader && shot.prompt?.startsWith(styleHeader) ? shot.prompt.slice(styleHeader.length) : shot.prompt;
@@ -317,7 +320,11 @@ function PlanShot({
             {shot.title}
             {shot.attempt > 1 ? <span className="agent-plan-attempt"><RotateCcw size={10} />第 {shot.attempt} 次</span> : null}
           </strong>
-          <small><ShotIcon size={12} />{shot.mediaType === 'image' ? shotMeta(shot) : [shot.taskLabel, shot.duration && shot.duration + ' 秒'].filter(Boolean).join(' · ')}</small>
+          <small><ShotIcon size={12} />{[
+            shot.mediaType === 'image' ? shotMeta(shot) : shot.taskLabel,
+            shot.mediaType === 'video' && shot.duration && shot.duration + ' 秒',
+            referenceCount,
+          ].filter(Boolean).join(' · ')}</small>
         </span>
         <em>{shot.credits} 积分</em>
       </div>
@@ -332,7 +339,7 @@ function PlanShot({
           {shot.references.map((reference, index) => {
             const frame = shot.taskType === 'frames2video' && reference.mediaType === 'image'
               ? ['首帧', '尾帧'][index] : null;
-            const key = frame || `${reference.mediaType}-${reference.id}`;
+            const key = frame || `${reference.mediaType}-${reference.id}-${index}`;
             if (reference.pending) {
               return <span className="agent-pending-reference" key={key}>
                 {frame && <ImageIcon size={18} aria-hidden="true" />}
@@ -736,7 +743,7 @@ export default function StudioAgentActionCard({
   // marked 已更新 until it is opened. The first load is the baseline.
   const planSignature = view.kind === 'generation_plan' && view.shots ? JSON.stringify([
     view.status, view.phase, view.title, view.summary,
-    shots.map((shot) => [shot.title, shot.prompt, shot.duration, shot.model, shot.ratio, shot.mediaType]),
+    shots.map((shot) => [shot.title, shot.prompt, shot.duration, shot.model, shot.ratio, shot.mediaType, shot.references]),
   ]) : null;
   const [planWatch, setPlanWatch] = useState(() => ({ last: planSignature, unseen: announce, flashes: announce ? 1 : 0 }));
   if (planSignature && planSignature !== planWatch.last) {

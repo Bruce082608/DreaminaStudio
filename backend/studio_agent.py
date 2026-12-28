@@ -67,6 +67,7 @@ try:
         studio_inspiration,
         studio_media_review,
         studio_plan_preferences,
+        studio_references,
         upload_service,
         video_service,
     )
@@ -108,6 +109,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_inspiration
     import studio_media_review
     import studio_plan_preferences
+    import studio_references
     import upload_service
     import video_service
     from billing_service import get_user_transactions, load_generation_pricing
@@ -180,6 +182,7 @@ class StudioAgentDeps:
     clarification_pending: bool = False
     video_mode: DirectorVideoMode = "preset"
     execution_mode: DirectorExecutionMode = "confirm"
+    images: studio_references.ImageSelection = studio_references.ImageSelection()
 
 
 AUTO_EXECUTION_INSTRUCTIONS = """
@@ -206,6 +209,16 @@ FRAME_PLANNING_INSTRUCTIONS = """
   分镜约定的 ratio 用于准备图片，实际视频画幅由首帧决定。一份首尾帧方案最多 10 个分镜、20 张待生成图片。
 - 补图和生成视频分开确认。用户要求改变既有方案的生成方式时，重新提交方案供确认。
 - 补帧按个人中心的 frameImageModel 优先选模，默认 Seedream 5.5。以方案卡片返回的实际模型和积分为准。
+""".strip()
+
+
+REFERENCE_INSTRUCTIONS = """
+## 提交前逐镜核对参考图
+- 消息里的图片用于理解需求。生成模型只收到工具参数 image_ids 提交的原图，文字描述、文件名、@名称 或查询素材库都不能代替传图。
+- 先按用户要求核对本次附件和对话中明确沿用的图片。用户要求使用资产库中的角色或场景时用 list_library_assets 查真实 id，重名时先确认。不要自行使用无关旧图。
+- 每个涉及该角色、商品或场景的镜头都要单独绑定所需原图。全能参考的 image_roles 与 image_ids 按顺序对应，在提示词里用 @名称。不得为了通过数量限制或预设而删图或换成纯文字生成。
+- 如果先补首尾帧或其他图片，在 reference_images 对应项的 image_ids 填原图，再在分镜引用 asset:代号。多张图分属不同镜头时按用途分配，不要全部塞进每一镜。
+- 工具返回 missingImageIds、excludedImageIds 或其他绑定错误时，先核对再修正提交。每项用途不清、用户只想分析或明确排除某图时，遵从用户要求，必要时先澄清。只能按工具实际返回的 references 或 imageIds 说明哪些图片已用于生成。
 """.strip()
 
 
@@ -281,7 +294,7 @@ INSTRUCTIONS = """
 
 ## 参考素材
 - 用户在对话里上传的素材会以「〔参考素材〕id | 类型 | 文件名」的形式附在消息末尾；之前上传的素材可用 list_my_references 查看。
-- 用户上传的图片会随消息一起发给你，你能直接看到图片内容。请仔细观察图片里的主体、外观、颜色、材质、
+- 当消息中附有实际图片时，你能直接看到图片内容。仅有素材标记时不能声称已看图。请仔细观察图片里的主体、外观、颜色、材质、
   服装、场景、光线和风格，把看到的具体细节准确写进相关镜头的提示词（每个镜头都要完整写出，不能只写「参考图中的人物」）。
 - 如收到参考视频的时间戳抽样帧，可据此理解画面、动作和镜头。无法看到的时段和对白不要猜。音频只提供文件名。
 - 素材用法：图生视频、图生图用 image_ids；首尾帧需要 2 张图（首帧、尾帧顺序）；
@@ -308,7 +321,7 @@ INSTRUCTIONS = """
 - 工具返回 error 字段时，用通俗的话告诉用户原因和下一步可以怎么做。
 - 视频提示词写法：画面主体、动作、镜头运动、现场音效和对白要具体同步；不要写字幕和背景音乐。
 - 用户只想要提示词时，把提示词单独放进一个 ``` 代码块（代码块里只放提示词本身），界面会提供「填入创作台」按钮。
-""".strip() + "\n\n" + RETRY_INSTRUCTIONS + "\n\n" + SCOPE_INSTRUCTIONS
+""".strip() + "\n\n" + REFERENCE_INSTRUCTIONS + "\n\n" + RETRY_INSTRUCTIONS + "\n\n" + SCOPE_INSTRUCTIONS
 
 # The built-in prompt; an admin may replace it from the 后台 (see ``current_instructions``).
 DEFAULT_INSTRUCTIONS = INSTRUCTIONS
@@ -336,7 +349,13 @@ def _studio_instructions(ctx: RunContext[StudioAgentDeps]) -> str:
     # Read on every request, so a saved change applies to the next message.
     instructions = current_instructions()
     if instructions != DEFAULT_INSTRUCTIONS:
-        instructions += f"\n\n{RETRY_INSTRUCTIONS}\n\n{SCOPE_INSTRUCTIONS}"
+        instructions += f"\n\n{REFERENCE_INSTRUCTIONS}\n\n{RETRY_INSTRUCTIONS}\n\n{SCOPE_INSTRUCTIONS}"
+    if ctx.deps.images.required:
+        instructions += "\n\n本次生成需要绑定的图片 id（附件按上传顺序列出）：" + "、".join(ctx.deps.images.required)
+    if ctx.deps.images.excluded:
+        instructions += "\n本次不要传给生成模型的图片 id：" + "、".join(ctx.deps.images.excluded)
+    if not app_config.STUDIO_AGENT_IMAGE_INPUT:
+        instructions += "\n当前未启用图片理解，只能依据用户描述和素材标记绑定图片，不能声称看到了图片。"
     if ctx.deps.director_defaults and not ctx.deps.automatic_followup:
         instructions += (
             "\n\n## 用户的创作预设\n"
@@ -391,6 +410,8 @@ def run_summary(run: AgentRun) -> Dict[str, Any]:
         "idea": (run.idea or "")[:120],
         "duration": run.duration,
         "model": run.jimengModel,
+        "imageIds": run.imageIds,
+        "imageRoles": run.imageRoles,
         "resolution": run.resolution,
         "creditCost": run.creditCost or run.estimatedCreditCost,
         "createdAt": _iso_time(run.createdAt),
@@ -423,6 +444,7 @@ def task_option(task_type: str, availability=None, user=None) -> Dict[str, Any]:
             {
                 "model": model,
                 "resolutions": list(task_resolutions(task_type, model)),
+                "imageInputs": dict(zip(("min", "max"), image_input_range(task_type, model))),
                 **(
                     {"durationRange": list(task_duration_range(task_type, model))}
                     if task_duration_range(task_type, model)
@@ -700,10 +722,10 @@ async def ask_clarification(
 
 @studio_agent.tool
 async def revise_plan_shot(
-    ctx: RunContext[StudioAgentDeps], action_id: str, shot_number: int, edit: studio_actions.ShotEdit,
+    ctx: RunContext[StudioAgentDeps], action_id: str, shot_number: int, edit: studio_actions.DirectorShotEdit,
     duration_quote: str = "",
 ) -> Dict[str, Any]:
-    """修改指定分镜；在全托管模式下会直接重新提交生成，在确认模式下等待用户确认。改时长时在 duration_quote 填写用户原话。"""
+    """修改指定分镜。改图时在 edit.image_ids 给出本镜完整图序，并同步 image_roles。全托管模式会重新提交该镜，确认模式等待确认。改时长时在 duration_quote 填写用户原话。"""
     if ctx.deps.automatic_followup or ctx.deps.clarification_pending:
         return {"error": "请等待用户确认后再修改分镜"}
     try:
@@ -714,6 +736,10 @@ async def revise_plan_shot(
         if not 1 <= shot_number <= len(shots):
             return {"error": "分镜序号无效"}
         shot = shots[shot_number - 1]
+        ids = getattr(edit, "image_ids", None)
+        if error := ctx.deps.images.check(ids if ids is not None else shot["request"].get("imageIds") or []):
+            error["error"] = "请在 edit.image_ids 中补齐本镜所需的参考图，包含保留的旧图，并同步 image_roles。"
+            return error
         if edit.duration is not None and edit.duration != shot["request"].get("duration"):
             quote = studio_plan_preferences.override_clause(duration_quote, _recent_plan_user_messages(ctx))
             if not studio_plan_preferences.quote_allows_duration(quote, edit.duration, shot_number):
@@ -772,6 +798,11 @@ async def propose_production_plan(
     )
     if error:
         return error
+    binding_error = ctx.deps.images.check(
+        key for item in [*shots, *(reference_images or ())] for key in item.image_ids
+    )
+    if binding_error:
+        return binding_error
     auto_mode = ctx.deps.execution_mode == "auto"
     result = await run_blocking(
         "director_plan_quote", studio_actions.propose_plan,
@@ -968,6 +999,8 @@ async def create_single_run(
         return {"error": "后台跟进期间不能新建独立生成任务"}
     if ctx.deps.execution_mode != "auto":
         return {"error": "当前处于「确认」模式，请改用 propose_production_plan 提交方案等待用户确认，或让用户切换到「全托管」模式"}
+    if error := ctx.deps.images.check(image_ids or []):
+        return error
     try:
         media = task_media_kind(task_type)
         chosen_model = model.strip() or await run_blocking("director_default_model", default_generation_model, task_type)
@@ -999,6 +1032,7 @@ async def create_single_run(
             transition_durations=transition_durations or [],
         )
         payload = studio_actions.build_shot_payload(shot_input)
+        studio_actions.check_image_mentions(payload)
         if folder_key.strip():
             payload = payload.model_copy(update={"folderKey": folder_key.strip()})
         run = await video_service.create_run(payload, ctx.deps.user)
@@ -1116,6 +1150,9 @@ async def generate_shot_take(
         if not 1 <= shot_number <= len(shots):
             return {"error": "分镜序号无效"}
         shot = shots[shot_number - 1]
+        if error := ctx.deps.images.check(shot["request"].get("imageIds") or []):
+            error["error"] = "试拍只能使用原镜头的参考图。请先核对新图片并修改方案。"
+            return error
         quote = await run_blocking(
             "director_take_quote", studio_actions.quote_take, action_id, shot["index"], kind, ctx.deps.user,
         )
@@ -1715,11 +1752,8 @@ async def update_current_conversation(
     return result
 
 
-ATTACHMENT_MARKER = "\u3014\u53c2\u8003\u7d20\u6750\u3015"
-_VISUAL_ATTACHMENT_LINE = re.compile(
-    rf"^\s*{re.escape(ATTACHMENT_MARKER)}(\S+) \| (image|video) \| (.*)$",
-    re.MULTILINE,
-)
+ATTACHMENT_MARKER = studio_references.ATTACHMENT_MARKER
+_VISUAL_ATTACHMENT_LINE = studio_references.VISUAL_ATTACHMENT_LINE
 IMAGE_MEDIA_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -1781,7 +1815,10 @@ def attach_reference_images(messages: List[ModelMessage], user_id: str) -> List[
             if not isinstance(part, UserPromptPart) or not isinstance(part.content, str):
                 continue
             content: List[Any] = [part.content]
-            for match in _VISUAL_ATTACHMENT_LINE.finditer(part.content):
+            # A pair of videos can consume eight slots. Prioritize actual
+            # images in this turn, keeping the user's first/last frame order.
+            matches = sorted(_VISUAL_ATTACHMENT_LINE.finditer(part.content), key=lambda match: match[2] != "image")
+            for match in matches:
                 if budget <= 0:
                     break
                 reference_id, kind, name = match.groups()

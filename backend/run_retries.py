@@ -122,10 +122,10 @@ def set_enabled(run_id: str, user: UserRecord, enabled: bool) -> AgentRun:
 
 
 def _original_payload(run: AgentRun) -> AgentCreatePayload:
-    groups = (run.imageIds, run.videoIds, run.audioIds)
-    for ids, paths in zip(groups, agent_service.get_run_reference_media(run)):
-        if len(ids) != len(paths) or any(not path.is_file() for path in paths):
-            raise HTTPException(status_code=400, detail="原任务的参考素材已缺失，请补齐素材后重新生成")
+    try:
+        agent_service.get_run_reference_media(run)
+    except agent_service.ExternalProviderError as exc:
+        raise HTTPException(status_code=400, detail="原任务的参考素材已缺失，请补齐素材后重新生成") from exc
     fields = run.model_dump(include=set(AgentCreatePayload.model_fields))
     fields["folderKey"] = run.folderKey or ""
     if run.taskType == "multiframe2video":

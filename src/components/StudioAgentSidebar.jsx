@@ -493,6 +493,7 @@ function RunCards({ runs, onOpenRun }) {
         const details = [
           run.taskLabel,
           RUN_STATUS_LABELS[run.status] || run.status,
+          Array.isArray(run.imageIds) && `参考图 ${run.imageIds.length} 张`,
           run.status === 'generating' && typeof run.progress === 'number' ? `${run.progress}%` : '',
         ].filter(Boolean).join(' · ');
         return (
@@ -559,7 +560,11 @@ function ToolStep({ part, onOpenRun }) {
   }
   const showCard = ACTION_TOOLS.has(name) && output?.actionId;
   // A failed plan is usually fixed by the assistant in the same reply, so keep its note short.
-  const errorText = formatUserError(output?.shotErrors?.[0]?.error || output?.error || part.errorText);
+  const errorText = output?.missingImageIds?.length
+    ? `有 ${output.missingImageIds.length} 张参考图未绑定，已拦截本次提交。`
+    : output?.excludedImageIds?.length
+      ? '包含已排除的参考图，已拦截本次提交。'
+      : formatUserError(output?.shotErrors?.[0]?.error || output?.error || part.errorText);
 
   const question = clarificationOutput(part);
   if (question) return <p className="agent-asked-question">{question.question}</p>;
@@ -682,8 +687,6 @@ const MessageItem = memo(function MessageItem({ message, onOpenRun, composerQues
   );
 });
 
-let attachmentSequence = 0;
-
 /** Ready attachments for library images not already attached, within the per-message cap. */
 function libraryAttachments(assets, current) {
   const knownIds = new Set(current.map(({ id }) => id));
@@ -770,8 +773,6 @@ function ChatPane({
   useEffect(() => () => pageRequestRef.current?.abort(), []);
   useEffect(() => () => activityRequest.current?.abort(), []);
   const uploads = useUploads(token);
-  const attachmentSelection = useRef(0);
-  useEffect(() => () => { attachmentSelection.current += 1; }, []);
   const [reasoningEffort, setReasoningEffort] = useState(() => normalizeReasoning(restoredDraft?.reasoningEffort ?? initialReasoningEffort));
   const [activity, setActivity] = useState(null);
   const savedModelChoice = activity?.modelChoice || initialModelChoice;
@@ -815,12 +816,17 @@ function ChatPane({
   const choiceTimer = useRef(null);
   useEffect(() => () => window.clearTimeout(choiceTimer.current), []);
   useEffect(() => {
-    const ready = attachments.filter((item) => item.status === 'ready' && item.id).map((item) => ({
-      localId: item.localId, id: item.id, name: item.name, mediaType: item.mediaType, status: 'ready',
+    // File objects cannot survive a reload. Keep a visible placeholder instead
+    // of silently turning a partially uploaded draft into a sendable message.
+    const saved = attachments.map(({ localId, id, name, mediaType, status }) => ({
+      localId, name, mediaType,
+      ...(status === 'ready' && id
+        ? { status, id }
+        : { status: 'error', id: '', error: '上传未完成，请移除后重新添加' }),
     }));
-    writeStored(draftKey, input || inspiration || ready.length || draftVideoMode || draftModelChoice || draftExecutionMode
+    writeStored(draftKey, input || inspiration || saved.length || draftVideoMode || draftModelChoice || draftExecutionMode
       ? JSON.stringify({
-        input, inspiration, attachments: ready, reasoningEffort, videoMode: draftVideoMode,
+        input, inspiration, attachments: saved, reasoningEffort, videoMode: draftVideoMode,
         modelChoice: draftModelChoice, executionMode: draftExecutionMode,
       }) : null);
   }, [draftKey, input, inspiration, attachments, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode]);
@@ -1065,6 +1071,7 @@ function ChatPane({
   }
 
   function removeAttachment(localId) {
+    setAttachError('');
     uploads.cancel(attachmentsRef.current.find((item) => item.localId === localId)?.uploadKey);
     setAttachments((current) => {
       const removed = current.find((item) => item.localId === localId);
@@ -1077,15 +1084,21 @@ function ChatPane({
     try {
       const uploaded = await uploads.upload({
         file: item.file, kind: item.mediaType, key: item.uploadKey,
-        onStatus: (status) => updateAttachment(item.localId, { status, error: '' }),
+        onStatus: (status) => {
+          if (status !== 'ready') updateAttachment(item.localId, { status, error: '' });
+        },
       });
-      updateAttachment(item.localId, { status: 'ready', id: uploaded.id, mediaType: uploaded.mediaType || item.mediaType });
+      const mediaType = uploaded?.mediaType || item.mediaType;
+      if (typeof uploaded?.id !== 'string' || !uploaded.id.trim() || !['image', 'video', 'audio'].includes(mediaType)) {
+        throw new Error('未收到有效的素材信息');
+      }
+      updateAttachment(item.localId, { status: 'ready', id: uploaded.id.trim(), mediaType, error: '' });
     } catch (uploadError) {
       updateAttachment(item.localId, { status: 'error', error: uploadError.message });
     }
   }
 
-  async function addFiles(fileList) {
+  function addFiles(fileList) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     setAttachError('');
@@ -1094,42 +1107,28 @@ function ChatPane({
       setAttachError(`每条消息最多附带 ${MAX_ATTACHMENTS} 个素材`);
       return;
     }
-    const validated = [];
-    const selection = attachmentSelection.current;
-    for (const file of files.slice(0, room)) {
+    // Reserve slots synchronously, including while /upload-policy is pending.
+    // The shared upload queue validates size and quota before transferring.
+    const accepted = files.slice(0, room).map((file) => {
       const mediaType = mediaKindOfFile(file);
-      if (!mediaType) {
-        setAttachError(`「${file.name}」不是支持的图片、视频或音频格式`);
-        continue;
-      }
-      try {
-        const error = await uploads.validate(file, mediaType);
-        if (error) { setAttachError(error); continue; }
-      } catch (error) { setAttachError(error.message); continue; }
-      if (selection !== attachmentSelection.current) return;
-      validated.push({ file, mediaType });
-    }
-    if (selection !== attachmentSelection.current) return;
-    const remaining = Math.max(0, MAX_ATTACHMENTS - attachmentsRef.current.length);
-    const accepted = validated.slice(0, remaining).map(({ file, mediaType }) => {
-      attachmentSequence += 1;
+      const uploadKey = createUploadKey();
       return {
-        localId: `att-${attachmentSequence}`,
-        file,
+        localId: `att-${uploadKey}`,
+        file: mediaType ? file : null,
         name: file.name,
         mediaType,
-        previewUrl: mediaType === 'image' ? URL.createObjectURL(file) : '',
-        status: 'queued',
-        uploadKey: createUploadKey(),
+        previewUrl: mediaType === 'image' && !/\.(heic|heif|avif)$/i.test(file.name) ? URL.createObjectURL(file) : '',
+        status: mediaType ? 'queued' : 'error',
+        uploadKey,
         id: '',
-        error: '',
+        error: mediaType ? '' : '不支持此文件格式，请移除后重新添加',
       };
     });
     if (files.length > room) setAttachError(`每条消息最多附带 ${MAX_ATTACHMENTS} 个素材，多出的已忽略`);
     if (!accepted.length) return;
     attachmentsRef.current = [...attachmentsRef.current, ...accepted];
     setAttachments((current) => [...current, ...accepted]);
-    accepted.forEach(uploadAttachment);
+    accepted.filter(item => item.file).forEach(uploadAttachment);
   }
 
   // Library images arrive from the workspace already uploaded. Adopt each
@@ -1160,7 +1159,10 @@ function ChatPane({
   }
 
   const uploading = attachments.some((item) => ['queued', 'uploading'].includes(item.status));
-  const readyAttachments = attachments.filter((item) => item.status === 'ready');
+  const readyAttachments = attachments.filter((item) => item.status === 'ready' && item.id);
+  const attachmentsBlocked = readyAttachments.length !== attachments.length;
+  const uniqueAttachments = [...new Map(readyAttachments.map(item => [item.id, item])).values()];
+  const failedAttachment = attachments.find(item => item.status === 'error');
   const briefImages = inspiration?.assets.filter((asset) => readyAttachments.some(({ id }) => id === asset.id)) || [];
   const characterImages = briefImages.filter((asset) => assetCategory(asset) === 'character');
   const sceneImages = briefImages.filter((asset) => assetCategory(asset) === 'scene');
@@ -1176,10 +1178,7 @@ function ChatPane({
     const trimmed = [inspirationText, text.trim()].filter(Boolean).join('\n\n');
     if (olderView || pageLoading) { setPageError('请先返回最新消息后继续对话'); return; }
     if (busy || uploading || waitingForModelAccess || pendingSend.current || trimmed.length > MAX_MESSAGE_CHARS) return;
-    if (attachments.some((item) => item.status === 'error')) {
-      setAttachError('请先重试或移除上传失败的素材，再发送消息。');
-      return;
-    }
+    if (attachmentsBlocked || attachmentsRef.current.some(item => item.status !== 'ready' || !item.id)) return;
     if (!trimmed && !readyAttachments.length) return;
     clearError();
     stickToBottomRef.current = true;
@@ -1190,9 +1189,9 @@ function ChatPane({
     sendMessage({
       id: messageId, role: 'user', parts: [{ type: 'text', text: trimmed }],
       metadata: readyAttachments.length ? {
-        referenceIds: readyAttachments.map((item) => item.id),
+        referenceIds: uniqueAttachments.map((item) => item.id),
         // Only for showing thumbnails until the conversation is reloaded from the server.
-        references: readyAttachments.map((item) => ({ id: item.id, name: item.name, mediaType: item.mediaType })),
+        references: uniqueAttachments.map((item) => ({ id: item.id, name: item.name, mediaType: item.mediaType })),
       } : undefined,
     }, { body });
     setAttachError('');
@@ -1242,7 +1241,7 @@ function ChatPane({
   const overLimit = draftText.length > MAX_MESSAGE_CHARS;
   const composerStatus = draftText.length > MAX_MESSAGE_CHARS * 0.8
     ? `${draftText.length} / ${MAX_MESSAGE_CHARS}`
-    : uploading ? '素材上传中…' : directorWorking ? '跟进中，可发送「停止重试」'
+    : uploading ? `正在上传素材，已完成 ${readyAttachments.length} / ${attachments.length}` : directorWorking ? '跟进中，可发送「停止重试」'
       : !busy && executionMode === 'auto' && (draftText.trim() || readyAttachments.length)
         ? '全托管可自动生成并扣积分。如需先审阅，请切换为「确认」。' : '';
   const context = modelChoice === savedModelChoice ? composerContext(contextUsage, draftText) : null;
@@ -1287,17 +1286,25 @@ function ChatPane({
   );
 
   const composerAttachments = attachments.length ? (
-    <div className="agent-composer-attachments">
-      {attachments.map((item) => (
-        <ReferenceTile
-          key={item.localId}
-          reference={item}
-          token={token}
-          onRemove={() => removeAttachment(item.localId)}
-          onRetry={item.status === 'error' ? () => uploadAttachment(item) : undefined}
-        />
-      ))}
-    </div>
+    <>
+      <div className="agent-composer-attachments">
+        {attachments.map((item) => (
+          <ReferenceTile
+            key={item.localId}
+            reference={item}
+            token={token}
+            onRemove={() => removeAttachment(item.localId)}
+            onRetry={item.status === 'error' && item.file ? () => uploadAttachment(item) : undefined}
+          />
+        ))}
+      </div>
+      {failedAttachment ? (
+        <p role="alert" className="agent-attach-error">
+          {formatUserError(failedAttachment.error).replace(/[。.!！]+$/, '')}。{failedAttachment.file ? '请重试或移除后再发送。' : ''}
+        </p>
+      ) : null}
+      {readyAttachments.length > uniqueAttachments.length && <p className="agent-composer-status">重复素材只发送一次。</p>}
+    </>
   ) : null;
 
   const composerInspiration = inspiration ? (
@@ -1411,7 +1418,7 @@ function ChatPane({
       type="submit"
       title="发送"
       aria-label="发送"
-      disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || uploading || waitingForModelAccess || Boolean(choiceFeedback)}
+      disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || attachmentsBlocked || waitingForModelAccess || Boolean(choiceFeedback)}
     >
       <ArrowUp size={16} />
     </button>
@@ -1540,7 +1547,7 @@ function ChatPane({
               {attachError ? <p className="agent-attach-error" role="alert">{formatUserError(attachError)}</p> : null}
               {composerQuestion ? (
                 <ComposerQuestion key={composerQuestion.id} question={composerQuestion} selectedAnswer={choiceFeedback?.answer}
-                  disabled={busy || uploading || pageLoading || overLimit} onAnswer={answerClarification} />
+                  disabled={busy || attachmentsBlocked || pageLoading || overLimit} onAnswer={answerClarification} />
               ) : null}
               <div className="dt-agent-input-row">
                 {composerFileInput}
@@ -1573,7 +1580,7 @@ function ChatPane({
             {attachError ? <p className="agent-attach-error" role="alert">{formatUserError(attachError)}</p> : null}
             {composerQuestion ? (
               <ComposerQuestion key={composerQuestion.id} question={composerQuestion} selectedAnswer={choiceFeedback?.answer}
-                disabled={busy || uploading || pageLoading || overLimit} onAnswer={answerClarification} />
+                disabled={busy || attachmentsBlocked || pageLoading || overLimit} onAnswer={answerClarification} />
             ) : null}
             {composerTextarea}
             {composerStatus ? <p className={overLimit ? 'agent-composer-status over' : 'agent-composer-status'} role="status">{composerStatus}</p> : null}

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import stat
 import time
 import uuid
 from contextlib import contextmanager
@@ -19,6 +20,15 @@ ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
 PLAN_RUN_KEY = re.compile(r'^studio-plan:([A-Za-z0-9_-]+):(\d+)(?::r(\d+))?$')
 HISTORY_FOLDER_KEY = re.compile(r'^folder:[A-Za-z0-9_-]{1,64}$')
 UNFILED_FOLDER_KEY = 'folder:unfiled'
+
+
+def upload_file_available(path: str, expected_size: int) -> bool:
+    """Reject missing and truncated files, including during deduplication."""
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and (not expected_size or info.st_size == expected_size)
 
 
 class StateStoreError(RuntimeError):
@@ -2836,7 +2846,7 @@ class StateStore:
         ).fetchall()
         for row in rows:
             existing = self._decode_uploaded_reference(row)
-            if not Path(existing["path"]).is_file():
+            if not upload_file_available(existing["path"], existing["sizeBytes"]):
                 continue
             now = time.time()
             connection.execute(
@@ -2890,7 +2900,7 @@ class StateStore:
                         existing = self._decode_uploaded_reference(row)
                         if existing.get("contentSha256") != payload["contentSha256"] or existing["sizeBytes"] != payload["sizeBytes"]:
                             raise IdempotencyConflictError("上传重试标识对应的文件内容不同，请重新选择文件")
-                        if not Path(existing["path"]).is_file():
+                        if not upload_file_available(existing["path"], existing["sizeBytes"]):
                             raise IdempotencyConflictError("此前上传的文件已不可用，请重新选择文件")
                         return existing
                 reusable = self._reusable_reference_upload(connection, payload)

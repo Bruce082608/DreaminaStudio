@@ -247,7 +247,7 @@ def _recover_increased_retry_limit(payload: Dict[str, Any]) -> bool:
     return True
 
 
-class PlanShotInput(BaseModel):
+class PlanShotInput(BaseModel, extra="forbid"):
     """One shot as the assistant describes it (tool argument)."""
 
     title: str = Field(default="", max_length=40, description="镜头标题，例如「开场：咖啡豆特写」")
@@ -279,7 +279,7 @@ class PlanShotInput(BaseModel):
     transition_durations: List[float] = Field(default_factory=list, max_length=19, description="智能多帧每段转场秒数")
 
 
-class ReferenceImageInput(BaseModel):
+class ReferenceImageInput(BaseModel, extra="forbid"):
     key: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$", description="素材代号，例如 cafe，在分镜的 image_ids 中写 asset:cafe")
     title: str = Field(min_length=1, max_length=40, description="素材名称，例如「咖啡馆背景」")
     prompt: str = Field(min_length=1, max_length=5000, description="一张参考图或首尾帧画面的完整生图提示词")
@@ -409,22 +409,49 @@ def _request_duration(request: Dict[str, Any]) -> float:
     )
 
 
-def build_shot_payload(shot: PlanShotInput, *, style: str = "") -> AgentCreatePayload:
-    """Translate the assistant's shot into the workspace's run payload."""
-    if shot.task_type not in TASK_TYPE_LABELS:
-        raise HTTPException(status_code=400, detail=f"不支持的任务类型：{shot.task_type}")
-    image_ids = [item.strip() for item in shot.image_ids if item.strip()]
-    roles = [item.strip() for item in shot.image_roles]
-    if shot.task_type == "multimodal2video" and image_ids:
+def _shot_images(task_type: str, ids: Sequence[str], names: Sequence[str]) -> Dict[str, List[str]]:
+    image_ids = [item.strip() for item in ids]
+    if any(not item for item in image_ids):
+        raise HTTPException(status_code=400, detail="image_ids 不能包含空的参考图 id，请按图片顺序填写")
+    roles = [item.strip() for item in names]
+    if len(roles) > len(image_ids):
+        raise HTTPException(status_code=400, detail="参考图名称多于图片，请核对 image_ids 和 image_roles，不能遗漏参考图")
+    if task_type == "multimodal2video" and image_ids:
         try:
-            roles = agent_service.resolve_multimodal_image_roles(
-                image_ids,
-                roles[: len(image_ids)],
-            )
+            roles = agent_service.resolve_multimodal_image_roles(image_ids, roles)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     else:
         roles = []
+    return {"imageIds": image_ids, "imageNames": _reference_names(image_ids), "imageRoles": roles}
+
+
+def check_image_mentions(payload: AgentCreatePayload, *, other_roles: Sequence[str] = ()) -> None:
+    """A role in the script cannot borrow another shot's attachment."""
+    prompt = payload.idea.replace(payload.directorStyle, "") if payload.directorStyle else payload.idea
+    if "@" not in prompt:
+        return
+    slots = agent_service.build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
+    resolved = agent_service.resolve_reference_mentions(prompt, slots)
+    for match in re.finditer(r"@(?:image_file_|图片?)([0-9]+)(?![a-zA-Z0-9_])", resolved):
+        if len(match[1]) > 2 or not 1 <= int(match[1]) <= len(slots):
+            raise HTTPException(status_code=400, detail=f"{match[0]} 没有对应的参考图，请核对本镜 image_ids 及顺序")
+    # Match against the entire cast, so @主角助理 cannot accidentally bind to
+    # a shorter @主角 in a shot where the assistant's image is missing.
+    bound = {slot["label"] for slot in slots}
+    known = bound | {role for role in other_roles if role and len(role) <= 80}
+    if known - bound:
+        names = "|".join(map(re.escape, sorted(known, key=len, reverse=True)))
+        for match in re.finditer(rf"@(?!image_file_[0-9]+)({names})(?![a-zA-Z0-9_])", prompt):
+            role = match[1]
+            if role not in bound and not re.fullmatch(r"图片?[0-9]+", role):
+                raise HTTPException(status_code=400, detail=f"本镜提到了 @{role}，请在本镜的 image_ids 和 image_roles 绑定对应参考图")
+
+
+def build_shot_payload(shot: PlanShotInput, *, style: str = "") -> AgentCreatePayload:
+    """Translate the assistant's shot into the workspace's run payload."""
+    if shot.task_type not in TASK_TYPE_LABELS:
+        raise HTTPException(status_code=400, detail=f"不支持的任务类型：{shot.task_type}")
     media = task_media_kind(shot.task_type)
     try:
         return AgentCreatePayload(
@@ -436,9 +463,7 @@ def build_shot_payload(shot: PlanShotInput, *, style: str = "") -> AgentCreatePa
             jimengModel=shot.model.strip() or default_generation_model(shot.task_type),
             resolution=shot.resolution.strip() or ("720p" if media == "video" else ""),
             generateNum=shot.generate_num,
-            imageIds=image_ids,
-            imageNames=_reference_names(image_ids),
-            imageRoles=roles,
+            **_shot_images(shot.task_type, shot.image_ids, shot.image_roles),
             videoIds=shot.video_ids,
             videoNames=_reference_names(shot.video_ids),
             audioIds=shot.audio_ids,
@@ -456,11 +481,7 @@ def price_shot(
     payload: AgentCreatePayload, user: UserRecord, *, pending_image_ids: Sequence[str] = (),
 ) -> int:
     """Run the same checks create_run does before charging, and return the price."""
-    video_service.assert_owned_references(
-        [image_id for image_id in payload.imageIds if image_id not in pending_image_ids], "image", user.id,
-    )
-    video_service.assert_owned_references(payload.videoIds, "video", user.id)
-    video_service.assert_owned_references(payload.audioIds, "audio", user.id)
+    video_service.assert_reference_files(payload, user.id, pending_image_ids)
     request = video_service.build_generation_request(payload)
     video_service.assert_model_allowed_for_user(request.model, user)
     video_service.assert_model_available(request.task_type, request.model, user)
@@ -573,6 +594,7 @@ def propose_plan(
 
     stored_shots: List[Dict[str, Any]] = []
     shot_errors: List[Dict[str, Any]] = []
+    plan_roles = list(dict.fromkeys(role.strip() for shot in shots for role in shot.image_roles))
     for index, shot in enumerate([*image_shots, *shots]):
         is_reference = index < len(image_shots)
         error_location = {"reference": index + 1} if is_reference else {"shot": index - len(image_shots) + 1}
@@ -597,6 +619,7 @@ def propose_plan(
                     "image_ids": [reference_ids.get(image_id.strip(), image_id) for image_id in shot.image_ids],
                 })
             payload = build_shot_payload(shot, style=style)
+            check_image_mentions(payload, other_roles=() if is_reference else plan_roles)
             credits = price_shot(
                 payload, user, pending_image_ids=() if is_reference else pending_image_ids,
             )
@@ -757,6 +780,11 @@ async def approve(
                     store.update_studio_action(action_id, payload=payload, expected_statuses=[action["status"]],
                                                expected_updated_at=action["updatedAt"])
                     raise HTTPException(status_code=409, detail="生成所需积分已更新，请查看新价格后再确认")
+            else:
+                # Older clients do not send a quote. Check the whole batch
+                # before charging the first shot even on that approval path.
+                for shot in to_submit:
+                    video_service.assert_reference_files(AgentCreatePayload(**shot["request"]), user.id)
             remaining = sum(shot["credits"] for shot in to_submit)
             if expected_credits is not None and remaining > expected_credits:
                 store.update_studio_action(action_id, payload=payload, expected_updated_at=action["updatedAt"])
@@ -813,6 +841,13 @@ class ShotEdit(BaseModel):
     duration: Optional[int] = Field(default=None, ge=1, le=60)
 
 
+class DirectorShotEdit(ShotEdit, extra="forbid"):
+    """The tool can rebind a shot without resubmitting the whole plan."""
+
+    image_ids: Optional[List[str]] = Field(None, max_length=50, description="改图时列出本镜完整的参考图 id，包含保留的旧图")
+    image_roles: Optional[List[str]] = Field(None, max_length=50, description="全能参考的完整名称列表，与 image_ids 逐一对应")
+
+
 def _editable_plan(action_id: str, user: UserRecord) -> Dict[str, Any]:
     action = get_owned_action(action_id, user)
     if action["kind"] != KIND_PLAN or action["status"] in {STATUS_DISMISSED, STATUS_SUPERSEDED, STATUS_FAILED}:
@@ -856,6 +891,14 @@ async def edit_plan_shot(
             raise HTTPException(status_code=409, detail="这张参考图已用于分镜")
         status = action["status"]
         request = dict(shot["request"])
+        if isinstance(edit, DirectorShotEdit) and (edit.image_ids is not None or edit.image_roles is not None):
+            old_ids = request.get("imageIds") or []
+            ids = edit.image_ids if edit.image_ids is not None else old_ids
+            if _pending_reference_names(payload).keys() & (set(old_ids) - set(ids)):
+                raise HTTPException(status_code=409, detail="不能在单镜修改时移除待生成图片，请先调整补图方案")
+            previous_roles = dict(zip(old_ids, request.get("imageRoles") or []))
+            roles = edit.image_roles if edit.image_roles is not None else [previous_roles.get(key, "") for key in ids]
+            request.update(_shot_images(request["taskType"], ids, roles))
         if edit.prompt is not None:
             if director_style is not None:
                 request["directorStyle"] = director_style
@@ -875,7 +918,14 @@ async def edit_plan_shot(
         if request != shot["request"]:
             if action["status"] == STATUS_RUNNING and not shot.get("runId") and shot in _phase_shots(payload):
                 raise HTTPException(status_code=409, detail="这个镜头正在等待提交，请暂停或等它处理完再修改")
-            new_price = price_shot(AgentCreatePayload(**request), user, pending_image_ids=_pending_reference_names(payload))
+            try:
+                updated_request = AgentCreatePayload(**request)
+            except ValidationError as exc:
+                raise HTTPException(status_code=400, detail="请核对本镜的参考图 id、数量和名称") from exc
+            check_image_mentions(updated_request, other_roles=[
+                role for item in _video_shots(payload) for role in item["request"].get("imageRoles", [])
+            ])
+            new_price = price_shot(updated_request, user, pending_image_ids=_pending_reference_names(payload))
             if shot.get("runId"):
                 _note_finished_runs(payload, user)
                 _start_new_attempt(shot, reason="已修改分镜，等待确认")
@@ -954,7 +1004,7 @@ def _take_request(payload: Dict[str, Any], shot: Dict[str, Any], kind: str) -> A
         if pending.keys() & set(request.imageIds):
             raise HTTPException(status_code=409, detail="请先生成这个镜头使用的参考图")
         return request
-    images = [image_id for image_id in request.imageIds if image_id not in pending][:4]
+    images = [image_id for image_id in request.imageIds if image_id not in pending]
     task_type = "image2image" if images else "text2image"
     model = default_generation_model(task_type)
     resolutions = task_resolutions(task_type, model)

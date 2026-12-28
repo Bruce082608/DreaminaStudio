@@ -157,6 +157,16 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(list((self.root / 'uploads' / self.user.id).glob('*'))), 1)
         self.assert_clean()
 
+    async def test_new_upload_does_not_reuse_a_truncated_reference(self):
+        old = await self.upload(idempotency_key='original')
+        Path(old.path).write_bytes(PNG[:8])
+        with self.assertRaises(HTTPException) as caught:
+            await self.upload(idempotency_key='original')
+        self.assertEqual(caught.exception.status_code, 409)
+        fresh = await self.upload(idempotency_key='fresh')
+        self.assertNotEqual(old.id, fresh.id)
+        self.assertEqual(Path(fresh.path).read_bytes(), PNG)
+
     async def test_idempotency_is_scoped_to_user_and_endpoint(self):
         first = await self.upload(idempotency_key='same')
         library = await self.upload(in_library=True, idempotency_key='same')

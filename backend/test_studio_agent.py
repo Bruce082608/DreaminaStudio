@@ -840,7 +840,7 @@ class StudioAgentInstructionsAdminTest(IsolatedDataMixin, unittest.TestCase):
         self.assertFalse(saved.json()["defaultChangedSinceSave"])
         self.assertEqual(
             self.prompt_seen_by_model(),
-            "\n\n".join((self.CUSTOM, studio_agent.RETRY_INSTRUCTIONS, studio_agent.SCOPE_INSTRUCTIONS)),
+            "\n\n".join((self.CUSTOM, studio_agent.REFERENCE_INSTRUCTIONS, studio_agent.RETRY_INSTRUCTIONS, studio_agent.SCOPE_INSTRUCTIONS)),
         )
 
         reset = self.client.delete(self.PATH, headers=self.auth(self.super_admin))

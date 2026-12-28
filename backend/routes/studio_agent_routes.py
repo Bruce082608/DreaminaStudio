@@ -24,8 +24,9 @@ from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 from pydantic_ai.ui.vercel_ai.response_types import DoneChunk, FinishChunk, StartChunk, TextDeltaChunk, TextEndChunk, TextStartChunk
 
 try:
-    from .. import account_service, app_config, studio_actions, studio_agent, studio_conversations, studio_director, conversation_view, studio_gateway
+    from .. import account_service, agent_service, app_config, studio_actions, studio_agent, studio_conversations, studio_director, conversation_view, studio_gateway
     from ..app_config import get_state_store
+    from ..studio_references import select_images
     from ..runtime_state import uploaded_references
     from ..studio_director_identity import DirectorIdentity, public_messages
     from ..deps import get_current_user, require_super_admin
@@ -49,6 +50,7 @@ try:
     )
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import account_service
+    import agent_service
     import app_config
     import studio_actions
     import studio_agent
@@ -57,6 +59,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import conversation_view
     import studio_gateway
     from app_config import get_state_store
+    from studio_references import select_images
     from runtime_state import uploaded_references
     from studio_director_identity import DirectorIdentity, public_messages
     from deps import get_current_user, require_super_admin
@@ -133,21 +136,27 @@ def latest_attachment_ids(messages: List[UIMessage]) -> List[str]:
         return []
     metadata = messages[-1].metadata
     raw = metadata.get("referenceIds") if isinstance(metadata, dict) else None
-    if raw is None:
+    previews = metadata.get("references") if isinstance(metadata, dict) else None
+    if raw is None and not previews:
         return []
-    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+    if not isinstance(raw, list) or not all(isinstance(item, str) and item.strip() for item in raw):
         raise HTTPException(status_code=400, detail="参考素材格式无效")
-    return list(dict.fromkeys(item.strip() for item in raw if item.strip()))
+    if previews and (not isinstance(previews, list) or
+                     [item.get("id") if isinstance(item, dict) else None for item in previews] != raw):
+        raise HTTPException(status_code=400, detail="预览和实际提交的参考素材不一致，请重新选择")
+    return list(dict.fromkeys(item.strip() for item in raw))
 
 
 def attachment_lines(reference_ids: List[str], user: UserRecord) -> List[str]:
     if len(reference_ids) > MAX_ATTACHMENTS_PER_MESSAGE:
         raise HTTPException(status_code=400, detail=f"每条消息最多附带 {MAX_ATTACHMENTS_PER_MESSAGE} 个参考素材")
     lines = []
-    for reference_id in reference_ids:
+    for position, reference_id in enumerate(reference_ids, 1):
         reference = uploaded_references.get(reference_id)
         if not reference or reference.userId != user.id:
-            raise HTTPException(status_code=400, detail="参考素材不存在或已被清理，请重新上传")
+            raise HTTPException(status_code=400, detail=f"第 {position} 个参考素材不存在或已被清理，请重新上传")
+        if (reference.mediaType or "image") == "image" and not agent_service.reference_file_available(reference):
+            raise HTTPException(status_code=400, detail=f"参考图「{reference.name}」文件缺失或不完整，请重新上传")
         name = re.sub(r"[\r\n|]", " ", reference.name).strip() or reference_id
         lines.append(f"{ATTACHMENT_MARKER}{reference.id} | {reference.mediaType or 'image'} | {name}")
     return lines
@@ -227,7 +236,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         return await stop_retries_from_chat(adapter, conversation_id, current_user, user_text)
 
     ensure_enabled()
-    attachments = attachment_lines(reference_ids, current_user)
+    attachments = await run_blocking("director_attachments", attachment_lines, reference_ids, current_user) if reference_ids else []
     if not user_text and not attachments:
         raise HTTPException(status_code=400, detail="请输入消息内容")
     adapter.prompt_text = compose_user_prompt(user_text, attachments)
@@ -301,12 +310,20 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
 
     try:
         identity = DirectorIdentity(history)
+        images = select_images(user_text, attachments, history, (
+            (agent_service.asset_stem(ref.name), ref.id) for ref in uploaded_references.values()
+            if ref.userId == current_user.id and ref.inLibrary and (ref.mediaType or "image") == "image"
+        ))
+        if attachments or images.required or images.excluded:
+            logger.info("Director %s references: attachments=%d required_images=%d excluded_images=%d vision=%s",
+                        conversation_id, len(attachments), len(images.required), len(images.excluded), model.images)
         stream = adapter.run_stream(
             message_history=history,
             conversation_id=conversation_id,
             deps=studio_agent.StudioAgentDeps(
                 user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
                 video_mode=video_mode, execution_mode=execution_mode,
+                images=images,
             ),
             model=model,
             model_settings=model.reply_settings(reasoning_effort),

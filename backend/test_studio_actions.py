@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import inspect
+from pathlib import Path
 import time
 import unittest
 from types import SimpleNamespace
@@ -191,6 +192,57 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("error", result)
         self.assertEqual(result["shots"][0]["references"][0]["role"], "图1")
         self.assertEqual(result["shots"][0]["references"][0]["name"], "hero.png")
+
+    async def test_malformed_image_slots_and_refs_missing_in_only_one_shot_are_rejected(self):
+        hero = self.add_reference("ref-actor", self.alice)
+        room = self.add_reference("ref-room", self.alice)
+        def scene(ids, roles, prompt):
+            return shot(task_type="multimodal2video", image_ids=ids, image_roles=roles, prompt=prompt)
+        plan = self.propose([
+            scene([hero.id], ["主角"], "@主角喝茶"),
+            scene([room.id], ["茶馆"], "@主角走进@茶馆"),
+            scene([room.id], ["茶馆", "主角"], "门口"),
+            scene(["", hero.id], ["茶馆", "主角"], "喝茶"),
+            scene([hero.id], ["主角"], "@图2开门"),
+            scene([hero.id], ["主角"], "@主角助理在门边等候"),
+            scene([room.id], ["主角助理"], "@主角助理开门"),
+        ])
+        self.assertEqual([item["shot"] for item in plan["shotErrors"]], [2, 3, 4, 5, 6])
+        self.assertIn("@主角", plan["shotErrors"][0]["error"])
+        self.assertEqual(main.get_state_store().list_studio_actions(user_id=self.alice.id), [])
+
+    async def test_missing_file_blocks_approval_and_post_queue_loss_cannot_shift_labels(self):
+        hero = self.add_reference("ref-actor", self.alice)
+        room = self.add_reference("ref-room", self.alice)
+        plan = self.propose([shot(task_type="multimodal2video", image_ids=[hero.id, room.id], image_roles=["主角", "茶馆"])])
+        path = Path(hero.path)
+        path.unlink()
+        for expected in (None, plan["totalCredits"]):
+            with self.assertRaises(HTTPException) as caught:
+                await studio_actions.approve(plan["actionId"], self.alice, expected_credits=expected)
+            self.assertIn("重新上传", caught.exception.detail)
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assertFalse(self.scheduler.tasks)
+        path.write_bytes(b"reference")
+        approved = await studio_actions.approve(plan["actionId"], self.alice)
+        run = main.agent_runs[approved["shots"][0]["run"]["id"]]
+        self.assertEqual(agent_service.get_run_reference_paths(run), [path, Path(room.path)])
+        main.uploaded_references.pop(hero.id)
+        with self.assertRaises(agent_service.ExternalProviderError):
+            agent_service.get_run_reference_media(run)
+
+    async def test_aliases_match_chinese_without_spaces_and_do_not_corrupt_numbered_slots(self):
+        slots = agent_service.build_reference_slots(["a", "b"], [], ["猫", "猫咪"])
+        prompt = "@猫咪追着@猫跑，@图1和@图片2。@图10 @image_file_1"
+        self.assertEqual(agent_service.resolve_reference_mentions(prompt, slots),
+                         "猫咪@image_file_2追着猫@image_file_1跑，图1@image_file_1和图片2@image_file_2。@图10 @image_file_1")
+
+    async def test_frame_preview_does_not_drop_fifth_reference(self):
+        ids = [self.add_reference(f"ref-preview-{index}", self.alice).id for index in range(5)]
+        plan = self.propose([shot(task_type="multimodal2video", image_ids=ids)])
+        payload = main.get_state_store().get_studio_action(plan["actionId"])["payload"]
+        preview = studio_actions._take_request(payload, payload["shots"][0], "frame")
+        self.assertEqual(preview.imageIds, ids)
 
     async def test_reference_stage_rejects_an_output_from_another_run(self):
         plan = studio_actions.propose_plan(
@@ -780,6 +832,8 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
             {"referenceIds": ["ref-bob-2"]},
             {"referenceIds": ["ref-missing"]},
             {"referenceIds": "ref-bob-2"},
+            {"references": [{"id": "ref-bob-2"}]},
+            {"referenceIds": [], "references": [{"id": "ref-bob-2"}]},
             {"referenceIds": [f"ref-{index}" for index in range(10)]},
         ):
             with self.subTest(metadata=metadata):

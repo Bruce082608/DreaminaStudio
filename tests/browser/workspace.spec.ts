@@ -3749,6 +3749,155 @@ test('the director choices keep clear of each other and open inside the screen',
   }
 });
 
+test('director waits for upload policy, preserves order across reload and sends both image IDs', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  let releasePolicy!: () => void;
+  const delayed = new Promise<void>(resolve => { releasePolicy = resolve; });
+  await page.route('**/api/agent/upload-policy', async route => {
+    await delayed;
+    await route.fulfill({ json: policy });
+  });
+  let upload = 0;
+  await page.route('**/api/agent/uploads', route => route.fulfill({
+    json: { id: 'ref-' + (++upload), mediaType: 'image' },
+  }));
+  await page.route('**/api/agent/uploads/*/thumb*', route => route.fulfill({ contentType: 'image/png', body: png }));
+  const sent: string[][] = [];
+  await page.route('**/api/studio-agent/chat', route => {
+    sent.push(route.request().postDataJSON().messages[0].metadata?.referenceIds || []);
+    return route.fulfill({
+      contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' }, body: 'data: [DONE]\n\n',
+    });
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  const files = composer.locator('input[type="file"]');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  const renderer = await page.evaluate(() => {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    return gl && ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown';
+  });
+  console.log('Director browser WebGL renderer', renderer);
+  await input.fill('用这两张图做首尾帧');
+  await files.setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: png });
+  try {
+    await input.press('Enter');
+    await expect(composer.getByText('等待上传')).toBeVisible({ timeout: 2000 });
+    await expect(send).toBeDisabled();
+    expect(sent).toEqual([]);
+  } finally {
+    releasePolicy();
+  }
+  await expect(send).toBeEnabled();
+  await page.reload();
+  await expect(input).toHaveValue('用这两张图做首尾帧');
+  await expect(composer.getByText('first.png')).toBeVisible();
+  await files.setInputFiles({ name: 'last.png', mimeType: 'image/png', buffer: png });
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(() => sent).toEqual([['ref-1', 'ref-2']]);
+  await expect(composer.locator('.agent-reference-tile')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('director never sends a partial batch after validation or upload failed', async ({ page }) => {
+  const { requests, uploads } = await app(page, { chat: true });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  await input.fill('用两张图一起生成');
+  await composer.locator('input[type="file"]').setInputFiles([
+    { name: 'good.png', mimeType: 'image/png', buffer: png },
+    { name: 'empty.png', mimeType: 'image/png', buffer: Buffer.alloc(0) },
+  ]);
+  await expect(composer.getByText(/为空/)).toBeVisible();
+  await expect(send).toBeDisabled();
+  await input.press('Enter');
+  await expect.poll(() => uploads.length).toBe(1);
+  await page.reload();
+  await expect(composer.getByText('empty.png', { exact: true })).toBeVisible();
+  await expect(send).toBeDisabled();
+  await composer.getByRole('button', { name: '移除 empty.png' }).click();
+  await expect(send).toBeEnabled();
+  expect(requests).not.toContain('/studio-agent/chat');
+});
+
+test('phone director retries a missing upload ID and retains all images after a failed chat', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const uploadKeys: string[] = [];
+  const sent: string[][] = [];
+  await page.route('**/api/agent/uploads', route => {
+    uploadKeys.push(route.request().headers()['idempotency-key']);
+    return route.fulfill({ json: { id: uploadKeys.length === 1 ? '' : 'ref-mobile', mediaType: 'image' } });
+  });
+  await page.route('**/api/studio-agent/chat', route => {
+    sent.push(route.request().postDataJSON().messages[0].metadata?.referenceIds || []);
+    return route.fulfill({ status: 503, json: { detail: 'AI 导演暂不可用' } });
+  });
+  await page.goto('/#/create');
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 导演', exact: true }).click();
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  await input.fill('按这张图做个分镜');
+  await composer.locator('input[type=file]').setInputFiles({ name: '主角.png', mimeType: 'image/png', buffer: png });
+  await expect(composer.getByRole('alert')).toContainText('未收到有效的素材信息');
+  await expect(send).toBeDisabled();
+  await input.press('Enter');
+  expect(sent).toEqual([]);
+  await composer.screenshot({ path: 'test-results/director-mobile-upload-error.png' });
+  await composer.getByRole('button', { name: '重试', exact: true }).click();
+  await expect(send).toBeEnabled();
+  await expect(composer.getByRole('alert')).toHaveCount(0);
+  expect(uploadKeys).toEqual([uploadKeys[0], uploadKeys[0]]);
+  await send.click();
+  await expect(page.locator('.agent-error')).toContainText('AI 导演暂不可用');
+  await expect(composer.getByRole('button', { name: '移除 主角.png' })).toBeVisible();
+  await expect(input).toHaveValue('按这张图做个分镜');
+  expect(sent).toEqual([['ref-mobile']]);
+  expect(errors).toEqual([]);
+});
+
+test('director preserves selection order when uploads finish out of order and deduplicates identical IDs', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  let finishFirst!: () => void;
+  const first = new Promise<void>(resolve => { finishFirst = resolve; });
+  const completed: string[] = [];
+  await page.route('**/api/agent/uploads', async route => {
+    const name = route.request().postDataBuffer()?.toString('latin1').match(/filename="(\w+)\.png"/)?.[1];
+    if (name === 'first') await first;
+    await route.fulfill({ json: { id: name === 'first' ? 'ref-first' : 'ref-last', mediaType: 'image' } });
+    completed.push(name || '');
+  });
+  await page.route('**/api/studio-agent/chat', route => route.fulfill({
+    contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' }, body: 'data: [DONE]\n\n',
+  }));
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  await composer.getByLabel('给 AI 导演发消息').fill('按顺序用作首尾帧');
+  await composer.locator('input[type=file]').setInputFiles(['first', 'last', 'copy'].map(name => ({
+    name: name + '.png', mimeType: 'image/png', buffer: png,
+  })));
+  try {
+    await expect.poll(() => completed).toEqual(['last', 'copy']);
+    await expect(send).toBeDisabled();
+  } finally {
+    finishFirst();
+  }
+  await expect(composer.getByText('重复素材只发送一次。')).toBeVisible();
+  const sent = page.waitForRequest('**/api/studio-agent/chat');
+  await send.click();
+  const message = (await sent).postDataJSON().messages[0];
+  expect(message.metadata.referenceIds).toEqual(['ref-first', 'ref-last']);
+  expect(message.metadata.references.map((ref: { id: string }) => ref.id)).toEqual(message.metadata.referenceIds);
+  expect(errors).toEqual([]);
+});
+
 test('failed director submissions keep the draft without accumulating duplicate messages', async ({ page }) => {
   await app(page, { chat: true });
   await page.route('**/api/studio-agent/chat', route => route.fulfill({ status: 503, json: { detail: 'AI 导演暂不可用' } }));
@@ -3921,6 +4070,7 @@ test('the director card waits for a separate video approval after attaching gene
   await page.goto('/#/create');
   await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
   await expect(page.getByText('尾帧待生成 · 咖啡馆背景.png', { exact: true })).toBeVisible();
+  await expect(page.getByText(/参考图 2 张（1 张待生成）/)).toBeVisible();
   await page.getByRole('button', { name: '确认生图（12 积分）' }).click();
   await expect.poll(() => approvals).toEqual(['references']);
   await expect(page.getByRole('button', { name: '确认生成视频（50 积分）' })).toHaveCount(0);

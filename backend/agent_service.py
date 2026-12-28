@@ -105,7 +105,7 @@ try:
         UploadedReference,
     )
     from .settings_service import load_agent_settings
-    from .state_store import RecordNotFoundError
+    from .state_store import RecordNotFoundError, upload_file_available
     from . import account_service
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config, runtime_state
@@ -204,7 +204,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         UploadedReference,
     )
     from settings_service import load_agent_settings
-    from state_store import RecordNotFoundError
+    from state_store import RecordNotFoundError, upload_file_available
     import account_service
 
 logger = logging.getLogger("dreamina_backend")
@@ -894,15 +894,17 @@ def format_reference_slot_pairs(slots: List[Dict[str, Any]]) -> str:
 
 def resolve_reference_mentions(prompt: str, slots: List[Dict[str, Any]]) -> str:
     """Translate user-facing @names into the image slots expected by Jimeng."""
-    updated = prompt
-    for item in sorted(slots, key=lambda entry: len(str(entry["label"])), reverse=True):
-        label = str(item["label"]).strip()
-        slot = str(item["slot"])
-        if not label:
-            continue
-        pattern = re.compile(rf"@{re.escape(label)}(?![\w])")
-        updated = pattern.sub(lambda _match: f"{label}{slot}", updated)
-    return updated
+    if not slots or "@" not in prompt:
+        return prompt
+    labels = {str(item["label"]).strip(): item["slot"] for item in slots if str(item["label"]).strip()}
+    # Chinese prose does not need spaces after a mention. Match once, longest
+    # first, without replacing a prefix of @图10 or reprocessing a slot.
+    for index, item in enumerate(slots, 1):
+        labels.setdefault(f"图{index}", item["slot"])
+        labels.setdefault(f"图片{index}", item["slot"])
+    names = "|".join(map(re.escape, sorted(labels, key=len, reverse=True)))
+    pattern = re.compile(rf"@(?!image_file_[0-9]+)({names})(?![a-zA-Z0-9_])")
+    return pattern.sub(lambda match: match[1] + labels[match[1]], prompt)
 
 
 def sync_run_from_shots(run: AgentRun, *, persist: bool = True, shot_lookup=None) -> AgentRun:
@@ -1050,24 +1052,32 @@ def run_media_kind(run: AgentRun) -> str:
     return task_media_kind(run_task_type(run))
 
 
-def _resolve_reference_paths(run: AgentRun, reference_ids: List[str]) -> List[Path]:
+def reference_file_available(reference: UploadedReference) -> bool:
+    """An upload record may outlive its file or point at an interrupted copy."""
+    return upload_file_available(reference.path, reference.sizeBytes)
+
+
+def _resolve_reference_paths(run: AgentRun, reference_ids: List[str], kind: str) -> List[Path]:
     paths = []
     for reference_id in reference_ids:
         reference = uploaded_references.get(reference_id)
-        if reference and reference.userId == run.userId:
-            paths.append(Path(reference.path))
+        if (not reference or reference.userId != run.userId or (reference.mediaType or "image") != kind
+                or not reference_file_available(reference)):
+            # Dropping even one path shifts all subsequent labels and frames.
+            raise ExternalProviderError("参考素材已失效或文件不完整，请重新上传后生成", code="MissingReference")
+        paths.append(Path(reference.path))
     return paths
 
 
 def get_run_reference_paths(run: AgentRun) -> List[Path]:
-    return _resolve_reference_paths(run, run.imageIds)
+    return _resolve_reference_paths(run, run.imageIds, "image")
 
 
 def get_run_reference_media(run: AgentRun) -> tuple[List[Path], List[Path], List[Path]]:
     return (
-        _resolve_reference_paths(run, run.imageIds),
-        _resolve_reference_paths(run, run.videoIds),
-        _resolve_reference_paths(run, run.audioIds),
+        get_run_reference_paths(run),
+        _resolve_reference_paths(run, run.videoIds, "video"),
+        _resolve_reference_paths(run, run.audioIds, "audio"),
     )
 
 
@@ -1858,7 +1868,19 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     task_type = run_task_type(run)
     media_kind = task_media_kind(task_type)
     provider = task.provider or run_provider(run)
-    image_paths, video_paths, audio_paths = get_run_reference_media(run)
+    # Polling an accepted task must not depend on local files. An image batch
+    # can still need them for the next node, even while resuming this one.
+    try:
+        image_paths, video_paths, audio_paths = await run_blocking(
+            "generation_reference_paths", get_run_reference_media, run,
+        )
+    except ExternalProviderError:
+        if not shot.externalTaskId:
+            raise
+        image_paths, video_paths, audio_paths = [], [], []
+    if not shot.externalTaskId and (image_paths or video_paths or audio_paths):
+        logger.info("Generation %s sending references to %s: images=%d videos=%d audio=%d",
+                    run.id, provider, len(image_paths), len(video_paths), len(audio_paths))
     shot.status = "generating"
     shot.progress = max(int(shot.progress or 0), 5)
     shot.error = None
@@ -1930,7 +1952,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
         if task_type == "multimodal2video" and image_paths:
             image_labels = [
                 slot["label"]
-                for slot in build_reference_slots(run.imageIds[: len(image_paths)], run.imageNames, run.imageRoles)
+                for slot in build_reference_slots(run.imageIds, run.imageNames, run.imageRoles)
             ]
         generate = {
             MINIMAX_PROVIDER: minimax_provider.generate_minimax_media,
@@ -1999,7 +2021,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             if task_type == "multimodal2video" and image_paths:
                 image_labels = [
                     slot["label"]
-                    for slot in build_reference_slots(run.imageIds[: len(image_paths)], run.imageNames, run.imageRoles)
+                    for slot in build_reference_slots(run.imageIds, run.imageNames, run.imageRoles)
                 ]
             result = await novel_provider.generate_novel_media(
                 run=run,
@@ -2033,7 +2055,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
         reference_instruction = ""
         if task_type == "multimodal2video" and image_paths:
             slots = build_reference_slots(
-                run.imageIds[: len(image_paths)],
+                run.imageIds,
                 run.imageNames,
                 run.imageRoles,
             )
