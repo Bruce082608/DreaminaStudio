@@ -79,8 +79,9 @@ const VIDEO_MODE_OPTIONS = [
   { value: 'preset', label: '跟随预设', description: '按创作预设生成分镜', icon: DirectorPresetVideoIcon },
   { value: 'frames2video', label: '首尾帧', description: '用首帧和尾帧控制镜头', icon: DirectorFramesVideoIcon },
 ];
+const AUTO_EXECUTION_RISK = '全托管重试总次数不限，每次提交可能消耗积分。每轮原样重试 30 次仍失败，导演会微调提示词并开启下一轮，直到成功或手动停止。保留人物描述和剧情大意，剧本呈现可能有变化。';
 const EXECUTION_MODE_OPTIONS = [
-  { value: 'auto', label: '全托管', description: '自动执行生成与站内操作，全程托管', icon: ModeFullAccessIcon },
+  { value: 'auto', label: '全托管', description: '不限重试 · 扣积分及改稿风险', riskHint: AUTO_EXECUTION_RISK, icon: ModeFullAccessIcon },
   { value: 'confirm', label: '确认', description: '生成方案或删除前先在卡片确认', icon: ModeManualIcon },
 ];
 function normalizeExecutionMode(value) {
@@ -1243,7 +1244,7 @@ function ChatPane({
     ? `${draftText.length} / ${MAX_MESSAGE_CHARS}`
     : uploading ? `正在上传素材，已完成 ${readyAttachments.length} / ${attachments.length}` : directorWorking ? '跟进中，可发送「停止重试」'
       : !busy && executionMode === 'auto' && (draftText.trim() || readyAttachments.length)
-        ? '全托管可自动生成并扣积分。如需先审阅，请切换为「确认」。' : '';
+        ? '全托管可自动生成并扣积分。重试总次数不限，可能微调提示词。如需先审阅，请切换为「确认」。' : '';
   const context = modelChoice === savedModelChoice ? composerContext(contextUsage, draftText) : null;
 
   function fillStarter(starter) {

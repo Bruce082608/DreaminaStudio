@@ -45,6 +45,7 @@ const PLAN_STATUS = {
 };
 
 function planStatus(view) {
+  if (view.awaitingRetryFollowup) return { label: '导演跟进中', tone: 'running' };
   if (view.status === 'running' && view.awaitingDelivery) return { label: '已生成，待交付', tone: 'done' };
   return PLAN_STATUS[view.status] || PLAN_STATUS.pending;
 }
@@ -69,7 +70,7 @@ const RUN_STATUS_LABELS = {
 
 function needsPolling(view) {
   if (!view) return false;
-  if (view.status === 'running') return true;
+  if (view.status === 'running' || view.awaitingRetryFollowup) return true;
   return [...(view.shots || []), ...(view.videoShots || [])].some((shot) => (
     (shot.run && ACTIVE_RUN_STATUSES.has(shot.run.status))
     || shot.takes?.some((take) => ACTIVE_RUN_STATUSES.has(take.status))
@@ -334,6 +335,7 @@ function PlanShot({
         {shot.quality.reason ? ' · ' + shot.quality.reason : ''}
       </p> : null}
       {shot.attempt > 1 && shot.retryReason ? <p className="agent-plan-retry-reason">{shot.retryReason}</p> : null}
+      {shot.tuningNote ? <p className="agent-shot-note">{shot.retryRound > 1 && <span>第 {shot.retryRound} 轮 · </span>}微调内容 · {shot.tuningNote}</p> : null}
       {shot.references?.length ? (
         <div className={'agent-plan-references' + (shot.taskType === 'frames2video' ? ' agent-frame-pair' : '')}>
           {shot.references.map((reference, index) => {
@@ -418,7 +420,8 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
           onChange={(event) => onToggleFollow(event.target.checked)}
         />
         <span>
-          失败的{item}立即按原提示词重提，每项最多 {maxRetries} 次。生成失败退回积分。{nextStep}。
+          失败的{item}立即按原提示词重提，{view.autoExecute ? '每轮' : '每项'}最多 {maxRetries} 次。生成失败退回积分。{nextStep}。
+          {view.autoExecute ? '每轮到限后微调提示词继续，重试总次数不限，可能额外扣积分。' : null}
         </span>
       </label>
     );
@@ -430,8 +433,10 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
       <span>
         {view.awaitingDelivery ? '作品已生成，可直接打开结果。AI 导演的交付消息稍后送达。'
           : !view.autoFollow ? '自动重试已关闭。已提交的任务会继续处理。'
+          : view.awaitingRetryFollowup ? `本轮原样重试已达 ${maxRetries} 次上限，AI 导演正在跟进。`
           : view.status === 'partial' ? `自动跟进已暂停：${view.pauseReason || '请查看失败原因后继续生成。'}`
             : view.directorBusy ? 'AI 导演正在根据生成结果处理…'
+            : view.autoExecute ? `失败的${item}会单独重试。每轮 ${maxRetries} 次后微调提示词继续，重试总次数不限。`
             : `失败的${item}会单独按原提示词重提，${nextStep}。`}
       </span>
       <button type="button" disabled={busy} onClick={() => onToggleFollow(!view.autoFollow)}>
@@ -465,7 +470,7 @@ function PlanCard({
     : shots.filter((shot) => !shot.run).reduce((sum, shot) => sum + shot.credits, 0);
   const balanceKnown = typeof view.creditBalance === 'number';
   const shortOfCredits = balanceKnown && view.creditBalance < remainingCredits;
-  const decidable = view.status === 'pending' || view.status === 'partial';
+  const decidable = view.status === 'pending' || (view.status === 'partial' && !view.awaitingRetryFollowup);
   const continueLabel = referencePhase && shots.every((shot) => shot.state === 'succeeded') ? '重试导入' : '继续生成';
   const approveLabel = referencePhase ? '确认生图' : videoPhase ? '确认生成视频' : '确认并生成';
   const openPlan = !['dismissed', 'superseded', 'failed'].includes(view.status);
@@ -557,7 +562,7 @@ function PlanCard({
           </div>
         )
       ) : null}
-      {view.status === 'partial' && view.pauseReason ? (
+      {view.status === 'partial' && !view.awaitingRetryFollowup && view.pauseReason ? (
         <p className="agent-action-note warn"><CirclePause size={13} />已暂停：{formatUserError(view.pauseReason)}</p>
       ) : null}
       {view.status === 'running' && submitted < shots.length ? (

@@ -17,7 +17,7 @@ except ImportError:  # pragma: no cover
 
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
-PLAN_RUN_KEY = re.compile(r'^studio-plan:([A-Za-z0-9_-]+):(\d+)(?::r(\d+))?$')
+PLAN_RUN_KEY = re.compile(r'^studio-(?:plan|single):([A-Za-z0-9_-]+):(\d+)(?::r(\d+))?$')
 HISTORY_FOLDER_KEY = re.compile(r'^folder:[A-Za-z0-9_-]{1,64}$')
 UNFILED_FOLDER_KEY = 'folder:unfiled'
 
@@ -666,6 +666,11 @@ class StateStore:
             return
         match = PLAN_RUN_KEY.fullmatch(payload.get('idempotencyKey') or '')
         action_id, shot_index, attempt = (match[1], int(match[2]), int(match[3] or 0)) if match else (None, 0, 0)
+        retry_root = payload.get('autoRetryRootId')
+        if match and match[0].startswith("studio-single:"):
+            # Direct director tasks still belong to the user's chosen folder.
+            # Group all their attempts under the stable tracking action.
+            retry_root, action_id = action_id, None
         # Direct runs live in the output folder chosen at submission.
         folder_key = payload.get('folderKey') or ''
         group_key = folder_key if HISTORY_FOLDER_KEY.fullmatch(folder_key) else UNFILED_FOLDER_KEY
@@ -681,7 +686,7 @@ class StateStore:
             (payload['id'], payload['userId'], group_key, action_id, shot_index, attempt,
              payload['createdAt'], payload['status'], payload.get('idea') or '',
              payload.get('mediaType') or ('image' if 'image' in (payload.get('taskType') or '') and 'video' not in payload.get('taskType', '') else 'video'),
-             payload.get('autoRetryRootId') if not action_id else None))
+             retry_root if not action_id else None))
 
     def _migrate_upload_metadata(self) -> None:
         with self.transaction() as connection:
@@ -1968,10 +1973,10 @@ class StateStore:
 
     def append_studio_conversation_messages(
         self, *, conversation_id: str, user_id: str, messages: List[Dict[str, Any]],
-        title: Optional[str] = None,
+        title: Optional[str] = None, connection: Optional[sqlite3.Connection] = None,
     ) -> None:
         """Append a completed turn without overwriting a concurrent stop message."""
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             row = connection.execute(
                 "SELECT messages FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
                 (conversation_id, user_id),
@@ -2133,6 +2138,7 @@ class StateStore:
         payload: Optional[Dict[str, Any]] = None,
         expected_statuses: Optional[Sequence[str]] = None,
         expected_updated_at: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> bool:
         """Optionally condition a write on both status and the revision read by the editor."""
         # Sequential edits within one OS clock tick still need distinct revisions.
@@ -2152,8 +2158,27 @@ class StateStore:
         if expected_updated_at is not None:
             sql += " AND updated_at = ?"
             parameters.append(expected_updated_at)
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             return connection.execute(sql, parameters).rowcount > 0
+
+    def save_director_followup(self, action: Dict[str, Any], messages: List[Dict[str, Any]]) -> bool:
+        """Commit the notice, its acknowledgement and any staged work together."""
+        with self.transaction() as connection:
+            if not connection.execute(
+                "SELECT 1 FROM studio_agent_conversations WHERE id=? AND user_id=?",
+                (action["conversationId"], action["userId"]),
+            ).fetchone():
+                return False
+            if not self.update_studio_action(
+                action["id"], status=action["status"], payload=action["payload"],
+                expected_updated_at=action["updatedAt"], connection=connection,
+            ):
+                return False
+            self.append_studio_conversation_messages(
+                conversation_id=action["conversationId"], user_id=action["userId"],
+                messages=messages, connection=connection,
+            )
+            return True
 
     def list_studio_actions(
         self,

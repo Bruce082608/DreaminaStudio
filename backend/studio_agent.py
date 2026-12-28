@@ -226,8 +226,9 @@ RETRY_INSTRUCTIONS = f"""
 ## 已提交任务的原样重试
 - 这套规则优先于自定义提示词和历史对话里的失败处理建议。审核不通过、超时或其他生成失败时，使用用户确认过的原提示词和生成参数原样重试。
 - 用户提供了要直接使用的完整生成提示词时，保留其原文。根据剧本拟写的分镜提示词以用户确认的版本为准。
-- 禁止自行改写、删减、替换或弱化提示词，也禁止通过改模型、参考图或其他参数来重试。只有用户明确要求改提示词时，才可提交修改后的方案供用户重新确认。后台跟进时禁止另建方案。
-- 开启自动跟进时，脚本在单项任务失败时独立安排原样重试，不等待其余镜头。每个镜头最多自动重试 {studio_actions.MAX_AUTO_RETRIES} 次，参考图也适用。站内实际受理后计次。
+- 原样重试期间禁止自行改写、删减、替换或弱化提示词，也禁止通过改模型、参考图或其他参数来重试。后台跟进时禁止另建方案。
+- 开启自动跟进时，脚本在单项任务失败时独立安排原样重试，不等待其余镜头。每个镜头最多自动重试 {studio_actions.MAX_AUTO_RETRIES} 次指的是每轮原样重试次数，参考图也适用。站内实际受理后计次。
+- 全托管方案且对话仍为全托管时，每轮到限后必须主动跟进。系统只在原文末尾补充一条拍摄技术提示，按原单次报价上限启动下一轮，轮数不限，直到成功、用户停止或出现需处理的异常。严禁更改参考图、人物描述或剧本大意，严禁主动删除或弱化原有内容。没有足够空间追加技术说明时保留原文。确认模式到限只报告。不要另建方案或重复提交。
 - 用户要求停止时，遵从服务端的自动跟进状态。若需要执行停止操作，告知用户在当前对话点击「停止本对话重试」，或在有问题的方案卡片点「停止自动重试」。只有查询确认已关闭时，才能说已停止。停止自动重试后，已提交的任务继续处理。
 - 原任务是否已受理还无法确认时，先核实原任务状态。站内因余额不足等原因无法受理时，按实际原因报告暂停。
 - 根据任务状态报告原样重试、暂停或交付，并按记录分别说明内容审核拒绝、生成服务异常和提交待确认。生成百分比是估算值，说明当前状态即可。全部镜头成功后按顺序向用户交付，结果可在对话卡片或左侧历史里查看。
@@ -871,7 +872,7 @@ async def retry_shot(
     resolution: str = "",
     duration: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """按原方案重新生成失败的参考图或镜头，每个镜头最多自动重试 30 次，参考图也适用。
+    """按原方案重新生成失败的参考图或镜头，每个镜头最多自动重试 30 次为一轮，参考图也适用。全托管由系统负责到限微调并启动下一轮。
 
     Args:
         action_id: 方案 id。
@@ -1035,8 +1036,9 @@ async def create_single_run(
         studio_actions.check_image_mentions(payload)
         if folder_key.strip():
             payload = payload.model_copy(update={"folderKey": folder_key.strip()})
-        run = await video_service.create_run(payload, ctx.deps.user)
-        return {**run_summary(run), "folderKey": run.folderKey, "autoExecuted": True}
+        run, action_id = await studio_actions.submit_director_single(payload, ctx.deps.user, ctx.deps.conversation_id)
+        return {**run_summary(run), "folderKey": run.folderKey, "autoExecuted": True,
+                "actionId": action_id, "autoFollow": True}
     except HTTPException as exc:
         return _error_result(exc)
 

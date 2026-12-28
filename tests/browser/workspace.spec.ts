@@ -3914,6 +3914,72 @@ test('failed director submissions keep the draft without accumulating duplicate 
   }
 });
 
+test('director shows the full-auto charge and prompt adjustment risk on hover and keyboard focus', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', updatedAt: 1, executionMode: 'auto', messages: [] },
+  }));
+  await page.goto('/#/create');
+  const renderer = await page.evaluate(() => {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    return gl && ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown';
+  });
+  console.log('Director risk WebGL renderer', renderer);
+  const composer = page.locator('.agent-composer');
+  const mode = composer.getByRole('button', { name: /^执行模式/ });
+  const hint = page.getByRole('tooltip').filter({ hasText: '原样重试 30 次' });
+  await mode.hover();
+  await expect(hint).toContainText('消耗积分');
+  await expect(hint).toContainText('重试总次数不限');
+  await expect(hint).toContainText('剧本呈现可能有变化');
+  await mode.click();
+  const auto = composer.getByRole('option', { name: '全托管', exact: true });
+  const manual = composer.getByRole('option', { name: '确认', exact: true });
+  await manual.hover();
+  await expect(hint).toHaveCount(0);
+  await auto.hover();
+  await expect(hint).toContainText('微调提示词并开启下一轮');
+  await expect(auto).toHaveAccessibleDescription(/积分.*剧本/);
+  await expect(hint).toBeInViewport({ ratio: 1 });
+  const box = (await page.locator('.studio-agent-panel').boundingBox())!;
+  const top = Math.floor((await hint.boundingBox())!.y) - 12;
+  await page.screenshot({ path: 'test-results/director-retry-risk.png',
+    clip: { x: box.x, y: top, width: box.width, height: box.y + box.height - top } });
+  await page.keyboard.press('ArrowDown');
+  await expect(hint).toHaveCount(0);
+  await page.keyboard.press('ArrowUp');
+  await expect(hint).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(composer.getByRole('listbox')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('the director keeps polling a paused plan until the retry-limit follow-up reaches the card', async ({ page }) => {
+  await app(page, { chat: true });
+  const shot = { index: 0, mediaType: 'video', title: '茶馆', prompt: '杯口的蒸汽', state: 'failed',
+    attempt: 31, credits: 10, run: { id: 'failed-31', status: 'failed' } };
+  const plan = { kind: 'generation_plan', actionId: 'limit-plan', title: '午后茶馆', status: 'partial',
+    updatedAt: 1, autoFollow: true, autoExecute: true, awaitingRetryFollowup: true, shots: [shot] };
+  let submitted = false;
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', updatedAt: 1, latestPlan: plan, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/limit-plan', route => route.fulfill({
+    json: submitted ? { ...plan, updatedAt: 2, status: 'running', awaitingRetryFollowup: false,
+      shots: [{ ...shot, attempt: 32, state: 'generating', tuningNote: '保持相邻帧的纹理与光影过渡连贯。',
+        run: { id: 'new-run', status: 'generating' } }] } : plan,
+  }));
+  await page.goto('/#/create');
+  await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
+  const card = page.getByRole('region', { name: '方案详情' });
+  await expect(card.getByText(/原样重试已达 30 次上限/)).toBeVisible();
+  await expect(card.getByRole('button', { name: '继续生成' })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: '停止自动重试' })).toBeVisible();
+  submitted = true;
+  await expect(card.getByText(/微调内容.*光影/)).toBeVisible({ timeout: 10000 });
+});
+
 test('the director composer defaults to 全托管 execution mode and sends executionMode changes', async ({ page }) => {
   await app(page, { chat: true });
   let savedExecutionMode: string | null = null;

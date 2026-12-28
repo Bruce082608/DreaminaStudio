@@ -272,7 +272,7 @@ def _publish_studio_plan_settled(payload: Dict[str, Any], previous_status: Optio
     key = payload.get("idempotencyKey") or ""
     prefix, _, suffix = key.partition(":")
     action_id, _, _ = suffix.partition(":")
-    if prefix == "studio-plan" and action_id:
+    if prefix in {"studio-plan", "studio-single"} and action_id:
         event_bus.publish("studio-plan-terminal", {"actionId": action_id})
 
 

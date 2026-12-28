@@ -302,8 +302,9 @@ def get_group(user, group_key, *, limit=None, offset=0):
     for run in (video_service.run_for_viewer(item, user) for item in video_service.hydrate_runs([store._decode_agent_run(row) for row in rows])):
         row = retry_rows[run.id]
         auto_retry = {'enabled': True} if row['retry_enabled'] and run.status not in {'completed', 'cancelled'} else None
-        if not is_folder and (key := PLAN_RUN_KEY.fullmatch(run.idempotencyKey or '')):
-            retry = studio_actions.plan_run_auto_retry(run, actions.get(key[1]))
+        if key := PLAN_RUN_KEY.fullmatch(run.idempotencyKey or ''):
+            action = store.get_studio_action(key[1]) if is_folder else actions.get(key[1])
+            retry = studio_actions.plan_run_auto_retry(run, action)
             auto_retry = retry.model_dump() if retry is not None else None
         runs.append(run_summary(run, retry_pending=bool(row['retry_pending']), auto_retry=auto_retry))
     return {
