@@ -753,7 +753,7 @@ function ChatPane({
   const floatingPlan = !workspaceMode && canFloatPlan;
   const desktopReview = !workspaceMode && wideViewport;
   const coarsePointer = useMediaQuery('(hover: none) and (pointer: coarse)');
-  const [reviewId, setReviewId] = useState(null);
+  const [reviewChoice, setReviewChoice] = useState(null);
   const [inspiration, setInspiration] = useState(initialInspiration || restoredDraft?.inspiration || null);
   const [before, setBefore] = useState(initialBefore ?? null);
   const [historyVersion, setHistoryVersion] = useState(initialVersion ?? initialUpdatedAt);
@@ -909,6 +909,14 @@ function ChatPane({
 
   const visiblePlan = useMemo(() => olderView ? null : latestPlanInMessages(messages), [messages, olderView]);
   const pinnedPlan = newerPlan(lastPlan, visiblePlan);
+  const pinnedId = pinnedPlan?.actionId ?? null;
+  // The web column can show the latest plan alongside the conversation.
+  // Remember explicit choices only for this plan, including across polling.
+  const reviewing = Boolean(pinnedId && desktopReview && planVisible
+    && (reviewChoice?.id === pinnedId ? reviewChoice.open : floatingPlan));
+  const closeReview = useCallback(() => {
+    if (pinnedId) setReviewChoice({ id: pinnedId, open: false });
+  }, [pinnedId]);
   const busy = status === 'submitted' || status === 'streaming';
   useEffect(() => {
     busyRef.current = busy;
@@ -993,16 +1001,16 @@ function ChatPane({
   }
 
   const promptFill = useMemo(
-    () => ({ canFill: canFillPrompt, onFill: (text) => { setReviewId(null); return onFillPrompt(text); } }),
-    [canFillPrompt, onFillPrompt],
+    () => ({ canFill: canFillPrompt, onFill: (text) => { closeReview(); return onFillPrompt(text); } }),
+    [canFillPrompt, onFillPrompt, closeReview],
   );
   const onPlanChanged = useCallback(() => {
     setRetryStopResult(null);
     checkActivity({ adopt: true });
   }, [checkActivity]);
   const actionCards = useMemo(
-    () => ({ token, canOpenShot: canFillPrompt, onOpenShot: (shot) => { setReviewId(null); onOpenShot(shot); }, onCreditsChanged, onPlanChanged }),
-    [token, canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged],
+    () => ({ token, canOpenShot: canFillPrompt, onOpenShot: (shot) => { closeReview(); onOpenShot(shot); }, onCreditsChanged, onPlanChanged }),
+    [token, canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged, closeReview],
   );
   const lastMessage = messages.at(-1);
   const questionPart = lastMessage?.role === 'assistant'
@@ -1255,13 +1263,12 @@ function ChatPane({
   }
 
   const openResult = useCallback((runId) => {
-    setReviewId(null);
+    closeReview();
     onOpenRun(runId);
-  }, [onOpenRun]);
+  }, [onOpenRun, closeReview]);
 
   // A plan that replaces the pinned one while the chat is open is announced
   // (it flashes and reads 已更新); the plan a conversation opens with is not.
-  const pinnedId = pinnedPlan?.actionId ?? null;
   const [planArrival, setPlanArrival] = useState({ seen: pinnedId, arrived: null });
   if (pinnedId !== planArrival.seen) {
     setPlanArrival({ seen: pinnedId, arrived: planArrival.seen && pinnedId ? pinnedId : planArrival.arrived });
@@ -1269,10 +1276,10 @@ function ChatPane({
 
   // Opening the plan unfolds it in the creation column above the title and
   // composer; the column glides down and keeps scrolling (motion.css, unfold).
-  function toggleReview(actionId) {
-    const opening = reviewId !== actionId;
+  function toggleReview() {
+    const opening = !reviewing;
     runViewTransition(() => {
-      flushSync(() => setReviewId((current) => (current === actionId ? null : actionId)));
+      flushSync(() => setReviewChoice({ id: pinnedId, open: opening }));
       if (opening && floatingPlan) window.scrollTo({ top: 0, left: 0 });
     }, { kind: 'unfold' });
   }
@@ -1280,8 +1287,8 @@ function ChatPane({
   const pinnedCard = pinnedPlan && (
     <StudioAgentActionCard key={pinnedPlan.actionId} initial={pinnedPlan} pinned
       floating={floatingPlan} sidePane={!floatingPlan && splitPlan}
-      reviewing={desktopReview && planVisible && reviewId === pinnedPlan.actionId}
-      onReview={desktopReview ? () => toggleReview(pinnedPlan.actionId) : undefined}
+      reviewing={reviewing} inlineDefaultOpen={wideViewport}
+      onReview={desktopReview ? toggleReview : undefined}
       announce={planArrival.arrived === pinnedPlan.actionId}
       reviewHost={reviewHost}
       {...actionCards} onOpenRun={openResult} />
@@ -1441,7 +1448,7 @@ function ChatPane({
     <>
       {floatingPlan && planHost ? createPortal(pinnedCard, planHost) : pinnedCard}
       <div className={`agent-message-list ${liveList && !olderView && !pageLoading ? 'is-live' : ''}`} ref={listRef} onScroll={handleScroll}>
-        {desktopReview && reviewId && reviewId === pinnedPlan?.actionId && <h2 className="agent-discussion-title">方案讨论</h2>}
+        {reviewing && <h2 className="agent-discussion-title">方案讨论</h2>}
         {(before !== null || olderView) ? <div className="agent-history-paging">
           {before !== null ? <button type="button" disabled={pageLoading || busy || directorWorking} onClick={() => changeMessagePage(true)}>查看更早消息</button> : null}
           {olderView ? <button type="button" disabled={pageLoading} onClick={() => changeMessagePage(false)}>返回最新消息</button> : null}

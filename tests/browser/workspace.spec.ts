@@ -250,8 +250,7 @@ test('Windows studio swaps the central view and switches between creation and di
   const agentBottom = await bottom(agent.locator('.agent-composer'));
   expect(agentBottom).toBeGreaterThan(595);
   expect(agentBottom).toBeLessThanOrEqual(620);
-  await toggle.click();
-  await agent.getByRole('button', { name: '1 个分镜' }).click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await expect(agent.getByRole('button', { name: /镜头详情.*桥下推镜/ })).toBeVisible();
   await navigation.getByRole('button', { name: '打开资产库' }).click();
   const library = page.getByRole('main', { name: '资产库' });
@@ -3972,13 +3971,11 @@ test('the director keeps polling a paused plan until the retry-limit follow-up r
         run: { id: 'new-run', status: 'generating' } }] } : plan,
   }));
   await page.goto('/#/create');
-  await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
   const card = page.getByRole('region', { name: '方案详情' });
   await expect(card.getByText(/原样重试已达 30 次上限/)).toBeVisible();
   await expect(card.getByRole('button', { name: '继续生成' })).toHaveCount(0);
   await expect(card.getByRole('button', { name: '停止自动重试' })).toBeVisible();
   submitted = true;
-  await card.getByRole('button', { name: '1 个分镜' }).click();
   await expect(card.getByRole('button', { name: /镜头详情.*茶馆.*生成中/ })).toBeVisible({ timeout: 10000 });
   await card.getByRole('button', { name: /镜头详情.*茶馆/ }).click();
   await expect(card.getByText(/微调内容.*光影/)).toBeVisible({ timeout: 10000 });
@@ -4138,8 +4135,6 @@ test('the director card waits for a separate video approval after attaching gene
   await page.route('**/api/agent/uploads/uploaded-cup', (route) => route.fulfill({ contentType: 'image/png', body: png }));
 
   await page.goto('/#/create');
-  await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
-  await page.getByRole('button', { name: '1 个分镜' }).click();
   await page.getByRole('button', { name: /镜头详情.*开场/ }).click();
   await expect(page.getByText('尾帧待生成 · 咖啡馆背景.png', { exact: true })).toBeVisible();
   await expect(page.getByText(/参考图 2 张（1 张待生成）/)).toBeVisible();
@@ -4694,8 +4689,6 @@ test('director exposes the full estimate and edits a video shot before paying fo
     return route.fulfill({ json: view });
   });
   await page.goto('/#/create');
-  await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
-  await page.getByRole('button', { name: /^\d+ 个分镜/ }).click();
   const upcoming = page.getByRole('region', { name: '后续视频分镜与整案估价' });
   await expect(upcoming.getByText('视频预计 55 积分 · 整案预计 67 积分')).toBeVisible();
   const first = upcoming.locator('.agent-plan-shot').first();
@@ -4779,8 +4772,6 @@ test('director quotes a single video take and lets the user adopt the result', a
     return route.fulfill({ json: view });
   });
   await page.goto('/#/create');
-  await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
-  await page.getByRole('button', { name: /^\d+ 个分镜/ }).click();
   await page.getByRole('button', { name: /镜头详情.*收尾/ }).click();
   await page.getByRole('button', { name: '出构图', exact: true }).click();
   const quote = page.getByRole('group', { name: '试生成报价' });
@@ -4794,7 +4785,7 @@ test('director quotes a single video take and lets the user adopt the result', a
   await expect(page.getByText('视频 1 · 已采用')).toBeVisible();
 });
 
-test('the latest director plan stays pinned across message pages and a new plan starts folded', async ({ page }) => {
+test('the latest plan opens with an outline, and a new plan opens after the previous one was folded', async ({ page }) => {
   await app(page, { chat: true });
   const base = { kind: 'generation_plan', status: 'pending', remainingCredits: 10,
     shots: [{ index: 0, title: '镜头一', mediaType: 'video', prompt: '咖啡特写', credits: 10 }] };
@@ -4832,26 +4823,25 @@ test('the latest director plan stays pinned across message pages and a new plan 
   await page.goto('/#/create');
   const pinned = page.getByRole('region', { name: '最新方案' });
   const toggle = pinned.getByRole('button', { name: /^最新方案/ });
-  await expect(toggle).toHaveText(/当前咖啡方案/);
-  const firstShot = page.getByRole('region', { name: '方案详情' }).getByRole('button', { name: /镜头详情.*镜头一/ });
-  await expect(firstShot).toBeHidden();
-  await toggle.click();
-  await page.getByRole('region', { name: '方案详情' }).getByRole('button', { name: '1 个分镜' }).click();
+  const sheet = page.getByRole('region', { name: '方案详情' });
+  await expect(sheet.getByRole('heading', { name: '当前咖啡方案' })).toBeVisible();
+  const firstShot = sheet.getByRole('button', { name: /镜头详情.*镜头一/ });
   await expect(firstShot).toBeVisible();
 
   await page.getByRole('button', { name: '查看更早消息' }).click();
   await expect(page.locator('.agent-message-list').getByText('旧版咖啡方案')).toBeVisible();
+  await expect(page.locator('.agent-message-list').getByRole('tablist')).toHaveCount(0);
   await expect(page.locator('.agent-message-list').getByText('当前咖啡方案')).toHaveCount(0);
   await expect(firstShot).toBeVisible();
   await pinned.getByRole('button', { name: '收起方案' }).click();
   await expect(firstShot).toBeHidden();
 
   await page.getByRole('button', { name: '返回最新消息' }).click();
-  await toggle.click();
+  await expect(toggle).toHaveText(/当前咖啡方案/);
   await page.getByRole('textbox', { name: '给 AI 导演发消息' }).fill('再来一个新版');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  await expect(toggle).toHaveText(/新版咖啡方案/);
-  await expect(firstShot).toBeHidden();
+  await expect(sheet.getByRole('heading', { name: '新版咖啡方案' })).toBeVisible();
+  await expect(firstShot).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('.agent-message-list').getByText('新版咖啡方案')).toHaveCount(0);
 });
 
@@ -4881,6 +4871,10 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   const greeting = page.getByRole('heading', { name: '你好，想创作什么？' });
   await page.getByRole('button', { name: '打开资产库' }).click();
   await expect(assets).toBeVisible();
+  const collapse = pinned.getByRole('button', { name: '收起方案' });
+  await expect(collapse).toHaveAttribute('aria-expanded', 'true');
+  await expect(opened.getByRole('tab', { name: '分镜大纲' })).toHaveAttribute('aria-selected', 'true');
+  await collapse.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(opened).toHaveCount(0);
   await expect(workspace).toBeVisible();
@@ -4889,7 +4883,6 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   const sidebar = (await page.getByRole('complementary', { name: 'AI 导演' }).boundingBox())!;
   expect(floating.x + floating.width).toBeLessThan(sidebar.x);
   await toggle.press('Enter');
-  const collapse = pinned.getByRole('button', { name: '收起方案' });
   await expect(collapse).toBeFocused();
   // The plan opens in the creation column above the title and composer, which stay on the page.
   await expect(opened).toBeVisible();
@@ -4944,6 +4937,8 @@ test('a revised plan makes the floating card flash and read 已更新 until it i
   await page.goto('/#/create');
   const pinned = page.getByRole('region', { name: '最新方案' });
   const toggle = pinned.getByRole('button', { name: /^最新方案/ });
+  await expect(page.getByRole('button', { name: /镜头详情.*镜头一/ })).toBeVisible();
+  await pinned.getByRole('button', { name: '收起方案' }).click();
   await expect(toggle).toContainText('雨夜咖啡馆');
   // Loading the plan and a shot's progress are not updates.
   await expect(toggle).not.toHaveClass(/has-update/);
@@ -4951,8 +4946,8 @@ test('a revised plan makes the floating card flash and read 已更新 until it i
   await expect(toggle).toHaveClass(/has-update/, { timeout: 10000 });
   await expect(toggle).toContainText('已更新');
   await expect(toggle.locator('.agent-plan-flash')).toHaveCount(1);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();
-  await page.getByRole('button', { name: '2 个分镜' }).click();
   await expect(page.getByRole('region', { name: '方案详情' }).getByRole('button', { name: /镜头详情.*镜头二/ })).toBeVisible();
   await pinned.getByRole('button', { name: '收起方案' }).click();
   await expect(toggle).not.toHaveClass(/has-update/);
@@ -5274,7 +5269,12 @@ async function openStoryPlan(page: Page, phone = false) {
   if (phone) await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 导演', exact: true }).click();
   else await page.getByRole('button', { name: '打开资产库' }).click();
   const pinned = page.getByRole('region', { name: '最新方案' });
-  await pinned.getByRole('button', { name: /^最新方案/ }).click();
+  if (phone) {
+    await expect(page.getByRole('textbox', { name: '给 AI 导演发消息' })).toBeVisible();
+    await pinned.getByRole('button', { name: /^最新方案/ }).click();
+  } else {
+    await expect(pinned.getByRole('button', { name: '收起方案' })).toHaveAttribute('aria-expanded', 'true');
+  }
   const card = (phone ? pinned : page.getByRole('region', { name: '方案详情' })).locator('.agent-action-card.plan');
   await expect(card).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
@@ -5288,14 +5288,18 @@ test('storyboard overview keeps the story visible and moves production details b
   await expect(card.getByRole('heading', { name: '不许躲，喝完它' })).toBeVisible();
   await expect(card.getByRole('button', { name: '连播' })).toBeVisible();
   await expect(card.locator('.plan-frame canvas:not([hidden])')).toHaveCount(4);
-  await expect(card.getByRole('tablist')).toHaveCount(0);
-  await expect(details).toHaveCount(0);
+  await expect(card.getByRole('tab', { name: '分镜大纲' })).toHaveAttribute('aria-selected', 'true');
+  await expect(details).toHaveCount(4);
+  await expect(story.locator('.plan-shot-toggle[aria-expanded="true"]')).toHaveCount(0);
   await expect(card.getByText(/原方案的 4 个镜头/)).toBeHidden();
   await expect(card.getByText(/90 积分/).first()).toBeHidden();
   await expect(card.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0);
-  expect((await card.boundingBox())!.height).toBeLessThan(265);
+  expect((await card.boundingBox())!.height).toBeLessThan(570);
   await page.screenshot({ path: 'test-results/plan-desktop.png' });
   await card.screenshot({ path: 'test-results/plan-overview.png' });
+  await card.getByRole('button', { name: '收起方案详情' }).click();
+  await expect(card.getByRole('tablist')).toHaveCount(0);
+  expect((await card.boundingBox())!.height).toBeLessThan(265);
   await card.getByRole('button', { name: '展开4 个分镜' }).click();
   await expect(details).toHaveCount(4);
   await expect(story.locator('.agent-reference-tile')).toHaveCount(0);
@@ -5404,14 +5408,13 @@ test('pending story keeps the quote in view while review settings and shot costs
     json: { ...plan, status: 'running', updatedAt: 4 },
   }));
   await page.goto('/#/create');
-  await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
   const card = page.getByRole('region', { name: '方案详情' });
   const submit = card.getByRole('button', { name: '确认并生成（60 积分）' });
   const review = card.getByRole('combobox', { name: '画面审阅自动重拍次数' });
   await expect(submit).toBeInViewport();
   await expect(card.getByText(plan.summary)).toBeVisible();
-  await expect(card.getByRole('tablist')).toHaveCount(0);
-  await expect(card.getByRole('button', { name: '3 个分镜' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(card.getByRole('tabpanel', { name: '分镜大纲' })).toBeVisible();
+  await expect(card.getByRole('button', { name: '3 个分镜' })).toHaveAttribute('aria-expanded', 'true');
   await expect(review).toHaveCount(0);
   await expect(card.locator('footer')).toContainText('审阅重拍最多另需 60 积分');
   await card.locator('.studio-plan').screenshot({ path: 'test-results/plan-pending.png' });
@@ -5423,7 +5426,8 @@ test('pending story keeps the quote in view while review settings and shot costs
   await page.mouse.move(box.x + box.width * .3, box.y + box.height / 2, { steps: 5 });
   await page.mouse.up();
   await expect(stack).toHaveAccessibleName(/桥下等雨的人/);
-  await expect(card.getByRole('tablist')).toHaveCount(0);
+  await expect(card.getByRole('button', { name: /镜头详情/ })).toHaveCount(3);
+  await expect(card.getByRole('button', { name: /收起详情/ })).toHaveCount(0);
   await stack.press('ArrowLeft');
   await card.getByRole('button', { name: '上一镜' }).click();
   await expect(stack).toHaveAccessibleName(/久别重逢/);
@@ -5445,6 +5449,7 @@ test('pending story keeps the quote in view while review settings and shot costs
   completed = true;
   await expect(card.getByRole('button', { name: '连播' })).toBeVisible({ timeout: 10000 });
   await expect(stack).toHaveCount(0);
+  await expect(card.getByRole('tablist')).toHaveCount(0);
   await expect(card.locator('.plan-frame canvas:not([hidden])')).toHaveCount(3);
   expect([...loaded].sort()).toEqual(['/chosen-0.webm', '/chosen-1.webm', '/chosen-2.webm']);
   await card.getByRole('button', { name: /预览第 3 镜/ }).click();
@@ -5464,8 +5469,7 @@ test('phone storyboard stays compact and scrolls within the plan drawer', async 
   await expect(player.locator('.reel-stage video')).toHaveAttribute('src', '/run-scene-3.webm');
   expect(await player.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   await player.getByRole('button', { name: '关闭预览' }).click();
-  await card.getByRole('button', { name: '更多方案选项' }).click();
-  await card.getByRole('button', { name: '分镜大纲' }).click();
+  await expect(outline).toBeVisible();
   await expect(outline.getByRole('button', { name: /镜头详情/ })).toHaveCount(4);
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 700 });
@@ -5500,7 +5504,6 @@ test('a long storyboard scrolls horizontally and recovers expired video links wh
   });
   await page.route('**/fresh-scene-*.webm', route => route.fulfill({ contentType: 'video/webm', body: previewClip }));
   await page.goto('/#/create');
-  await page.getByRole('region', { name: '最新方案' }).getByRole('button', { name: /^最新方案/ }).click();
   const card = page.getByRole('region', { name: '方案详情' }).locator('.studio-plan');
   const track = card.locator('.plan-frames');
   await expect(track.locator('canvas:not([hidden])').first()).toBeVisible();
@@ -5537,9 +5540,6 @@ test('an opened shot shows its details below the selected story beat', async ({ 
   await page.route('**/api/studio-agent/actions/detail-plan', (route) => route.fulfill({ json: plan }));
 
   await page.goto('/#/create');
-  const pinned = page.getByRole('region', { name: '最新方案' });
-  await pinned.getByRole('button', { name: /^最新方案/ }).click();
-  await page.getByRole('button', { name: '3 个分镜' }).click();
   const shots = page.getByRole('region', { name: '方案详情' }).locator('.agent-plan-shot');
   await expect(shots).toHaveCount(3);
   const second = shots.nth(1);

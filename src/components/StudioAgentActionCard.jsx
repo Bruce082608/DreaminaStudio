@@ -505,12 +505,13 @@ function PlanInformation({ view, videoShots, generated, name, hasVideo }) {
 }
 
 function PlanCard({
-  view, token, busy, error, onApprove, onDismiss, onToggleFollow, canOpenShot, onOpenShot, onOpenRun, decide, quoteTake,
+  view, pinned, token, busy, error, onApprove, onDismiss, onToggleFollow, canOpenShot, onOpenShot, onOpenRun, decide, quoteTake,
 }) {
   const [reviewChoice, setReviewChoice] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editor, setEditor] = useState(null);
-  const [section, setSection] = useState(null);
+  // Only the latest plan starts with its outline. Older cards stay compact.
+  const [section, setSection] = useState(pinned ? 'story' : null);
   const [expandedShot, setExpandedShot] = useState(null);
   const [selectedShot, setSelectedShot] = useState(null);
   const id = useId();
@@ -789,13 +790,15 @@ export default function StudioAgentActionCard({
   pinned = false,
   floating = false,
   sidePane = false,
+  inlineDefaultOpen = false,
   reviewing = false,
   onReview,
   announce = false,
   reviewHost = null,
 }) {
   const panelBodyId = useId();
-  const [expanded, setExpanded] = useState(false);
+  const [expandedChoice, setExpanded] = useState(null);
+  const expanded = pinned && !floating && !sidePane && !reviewing && (expandedChoice ?? inlineDefaultOpen);
   // Back folds the opened plan before it leaves AI 导演.
   useEffect(() => (expanded ? registerNativeBackHandler(() => {
     if (!document.getElementById(panelBodyId)?.closest('.studio-agent-panel.open')) return false;
@@ -925,6 +928,7 @@ export default function StudioAgentActionCard({
     const card = view.shots ? (
       <PlanCard
         key={actionId}
+        pinned={pinned}
         {...shared}
         token={token}
         canOpenShot={canOpenShot}
