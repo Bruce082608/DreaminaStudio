@@ -15,7 +15,9 @@ from backend.test_studio_actions import AcceptingScheduler
 from backend.test_studio_agent import IsolatedDataMixin
 
 TOKEN = "worker-token-for-tests-0123456789"
-MP4_BYTES = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 64
+FTYP = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2"
+# Synthetic container for the worker transport. It is not a decodable movie.
+MP4_BYTES = FTYP + b"\x00\x00\x00\x10moov\x00\x00\x00\x08mvhd\x00\x00\x00\x0cmdatdata"
 PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x03@\x00\x00\x01\xe0\x08\x02\x00\x00\x00"
 
 

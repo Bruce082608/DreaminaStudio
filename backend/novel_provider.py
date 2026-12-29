@@ -425,6 +425,15 @@ async def run_novel(
     stderr_text = stderr.decode("utf-8", errors="replace")
     if paid:
         return _paid_envelope(process.returncode or 0, stdout_text, stderr_text)
+    if tuple(arguments[:2]) == ("node", "result"):
+        # Applying json.loads here would silently replace a duplicate thread,
+        # run or status field before checking the original paid receipt.
+        reply = _paid_envelope(process.returncode or 0, stdout_text, stderr_text)
+        if reply.interrupted or reply.conflicting:
+            # Diagnostics alone cannot authorize a terminal state or identify
+            # a reusable final node. Leave the original receipt unchanged.
+            return NovelEnvelope(-1, None, "", "", conflicting=True)
+        return reply
     return NovelEnvelope(process.returncode or 0, parse_envelope(stdout_text), stdout_text, stderr_text)
 
 

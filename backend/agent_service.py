@@ -1351,7 +1351,7 @@ def _checkpoint_paths_valid(run: AgentRun, shot: Shot, folder: Path, kind: str, 
         # Never let a missing mount turn an accepted upload into a refund.
         try:
             saved = comfy_provider.recover_local_result(run, shot.model_copy(deep=True))
-        except ExternalProviderError:
+        except (ExternalProviderError, JimengCliTaskPending):
             return False
         return bool(saved and saved.submit_id == shot.externalTaskId
                     and _received_media_urls(saved, folder, kind, require_local=True) == urls)
@@ -1756,6 +1756,14 @@ def _settle_local_result(run: AgentRun, shot: Shot, expire_reason: Optional[str]
     """A stored local video is deliverable even if the PC is now offline."""
     try:
         result = comfy_provider.recover_local_result(run, shot, expire_reason=expire_reason)
+    except JimengCliTaskPending as exc:
+        # The worker committed success before the first read. Keep the debit
+        # and receipt while storage is unavailable, even past the deadline.
+        if run.stage != "result_ready" or run.error != str(exc):
+            shot.status, shot.externalStatus, shot.error = "waiting", exc.status, str(exc)
+            run.status, run.stage, run.error = "generating", "result_ready", str(exc)
+            sync_run_from_shots(run)
+        return True
     except ExternalProviderError as exc:
         shot.status = shot.externalStatus = shot.externalReconciliationState = "failed"
         shot.error = str(exc)
@@ -2233,7 +2241,18 @@ async def reconcile_late_official_results() -> int:
     # eligible for re-download alongside the ordinary late-result queries.
     for ready_run in list(agent_runs.values()):
         if ready_run.status == "generating" and ready_run.stage == "result_ready" and ready_run.id not in active:
-            await _resume_single_run(ready_run, poll_missing=False, waiting=candidates)
+            if (run_provider(ready_run) == COMFYUI_PROVIDER and ready_run.scenes
+                    and (shot := shots_db.get(ready_run.scenes[0].id)) and shot.status == "waiting"
+                    and shot.externalTaskId and shot.externalStatus == "succeeded"):
+                try:
+                    await run_blocking("worker_resume", _settle_local_result, ready_run, shot)
+                except (sqlite3.Error, OSError) as exc:
+                    logger.warning("Worker result lookup failed for run %s (%s).", ready_run.id, type(exc).__name__)
+                    continue
+                if shot.status == "completed":
+                    await _persist_received_result(ready_run)
+            else:
+                await _resume_single_run(ready_run, poll_missing=False, waiting=candidates)
             if ready_run.status == "completed":
                 recovered += 1
     for run, shot in _next_recovery_batch(candidates):

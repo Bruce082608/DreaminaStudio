@@ -742,6 +742,45 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.commands().count("node run"), 1)
         self.assertEqual(len(store.list_credit_transactions()), 1)
 
+    async def test_duplicate_node_poll_keys_do_not_overwrite_the_wrong_generation(self):
+        order, task = await self.queued_image("海边")
+        store = app_config.get_state_store()
+        with patch.object(novel_provider, "wait_for_node", side_effect=asyncio.CancelledError()):
+            with self.assertRaises(asyncio.CancelledError):
+                await agent_service.execute_generation_task(task, self.lane_account)
+        receipt = store.get_shot(task.scene_id)["novelNodeReceipt"]
+        self.assertEqual(receipt["runId"], "r1")
+        agent_service.restore_persistent_state()
+        # The second occurrence names our task, but cannot erase the first.
+        program = r'''
+import json, sys
+from pathlib import Path
+args = sys.argv
+assert args[2:4] == ["node", "result"]
+item = {"key": args[args.index("--key") + 1], "runId": "r1", "status": args[1]}
+if "--out" in args:
+    target = Path(args[args.index("--out") + 1]) / "wrong.png"
+    target.write_bytes(b"another generation")
+    item["localPath"] = str(target)
+reply = json.dumps({"status": "success", "data": {"items": [item]}})
+print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
+'''
+        script = self.data_dir / "mock_duplicate_result.py"
+        script.write_text(program, encoding="utf-8")
+        for state in ("failed", "succeeded"):
+            with (
+                self.subTest(state=state),
+                patch.object(novel_provider, "resolve_novel_command", return_value=[sys.executable, str(script), state]),
+                self.assertRaises(ExternalTaskPending),
+            ):
+                await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertEqual(store.get_shot(task.scene_id)["novelNodeReceipt"], receipt)
+        self.assertFalse(store.get_agent_run(order.id).get("finalVideoUrl"))
+        await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertEqual(store.get_agent_run(order.id)["status"], "completed")
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
+
     async def test_partial_acknowledgment_enriched_by_poll_rejects_conflicting_item_error(self):
         cli = novel_provider.run_novel
         run, scene, shot = self.job()

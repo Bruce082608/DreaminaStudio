@@ -1,5 +1,6 @@
 """Exercise paid local jobs through real admission, dispatch, worker HTTP and recovery."""
 import asyncio
+import hashlib
 import sqlite3
 import threading
 import time
@@ -13,7 +14,7 @@ from backend import agent_service, app_config, comfy_provider, main, video_servi
 from backend.generation_scheduler import GenerationAccount, GenerationScheduler
 from backend.routes import worker_routes
 from backend.test_studio_agent import IsolatedDataMixin
-from backend.test_worker_routes import MP4_BYTES, TOKEN, reset_worker_state
+from backend.test_worker_routes import FTYP, MP4_BYTES, TOKEN, reset_worker_state
 
 
 class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
@@ -189,7 +190,7 @@ class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
             return result
 
         with patch.object(worker_routes, "_load_job", delayed):
-            duplicate = asyncio.create_task(self.upload(job, MP4_BYTES + b"duplicate"))
+            duplicate = asyncio.create_task(self.upload(job, MP4_BYTES[:-4] + b"late"))
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 3))
                 self.assertEqual(await self.upload(job), 200)
@@ -245,6 +246,71 @@ class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         await self.claim()
         await self.stop_scheduler()
         self.assertEqual(await self.upload(job), 200)
+        await self.restart(online=False)
+        self.assert_settlement(run_id, "completed", [-10])
+
+    async def test_incomplete_worker_upload_cannot_consume_the_receipt(self):
+        run_id, job = await self.pending()
+        self.assertEqual(await self.claim(), job)
+        for clip in (
+            FTYP[:12], FTYP + b"\x00" * 64, FTYP + b"\x00\x00\x00\x08free",
+            MP4_BYTES.replace(b"isom", b"M4A "), MP4_BYTES[:-1],
+            MP4_BYTES.replace(b"moov", b"free"), MP4_BYTES.replace(b"mdat", b"free"),
+        ):
+            with self.subTest(clip=clip):
+                self.assertEqual(await self.upload(job, clip), 400)
+                self.assertEqual(self.store.get_worker_job(job)["status"], "claimed")
+                self.assertFalse(list(app_config.OUTPUTS_DIR.rglob("*.part")))
+        self.assertEqual(await self.upload(job), 200)
+        await self.scheduler.wait_idle(timeout=3)
+        self.assert_settlement(run_id, "completed", [-10])
+
+    async def check_unavailable_committed_worker_file(self, *, missing):
+        run_id, job = await self.pending()
+        self.assertEqual(await self.claim(), job)
+        await self.stop_scheduler()
+        self.assertEqual(await self.upload(job), 200)
+        path = Path(self.store.get_worker_job(job)["resultPath"])
+        if missing:
+            path.rename(path.with_suffix(".offline"))
+        else:
+            path.write_bytes(MP4_BYTES[:-4] + b"swap")
+        await self.restart(online=False)
+        self.assert_settlement(run_id, "generating", [-10])
+        self.assertEqual(await self.upload(job), 409)
+        with patch.object(self.store, "bind_worker_job", side_effect=sqlite3.OperationalError("worker metadata offline")):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertTrue(agent_service.expire_generation_run(main.agent_runs[run_id]))
+        self.assert_settlement(run_id, "generating", [-10])
+        path.write_bytes(MP4_BYTES)
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assert_settlement(run_id, "completed", [-10])
+        self.assertEqual(len(self.store.list_worker_jobs(provider="comfyui")), 1)
+
+    async def test_missing_worker_result_between_upload_and_first_read_never_refunds(self):
+        await self.check_unavailable_committed_worker_file(missing=True)
+
+    async def test_swapped_worker_result_between_upload_and_first_read_never_delivers(self):
+        await self.check_unavailable_committed_worker_file(missing=False)
+
+    async def test_private_worker_digest_is_server_owned_and_optional_for_legacy_jobs(self):
+        run_id, job = await self.pending()
+        digest = hashlib.sha256(MP4_BYTES).hexdigest()
+        with self.store.transaction() as db:
+            db.execute("UPDATE worker_jobs SET params=json_set(params,'$._resultSha256','forged') WHERE id=?", (job,))
+        claim = await self.client.post("/worker/jobs/claim", headers=self.headers, json={"workerId": "pc"})
+        self.assertNotIn("_resultSha256", claim.text)
+        self.assertEqual(claim.json()["id"], job)
+        await self.stop_scheduler()
+        self.assertEqual(await self.upload(job), 200)
+        saved = self.store.get_worker_job(job)
+        self.assertEqual(saved["resultDigest"], digest)
+        self.assertNotIn(digest, str(worker_routes._job_for_worker(saved)))
+        self.assertNotIn(digest, (await self.client.get(f"/agent/runs/{run_id}")).text)
+        # A pre-upgrade upload has no server fingerprint.
+        with self.store.transaction() as db:
+            db.execute("UPDATE worker_jobs SET params=json_remove(params,'$._resultSha256') WHERE id=?", (job,))
         await self.restart(online=False)
         self.assert_settlement(run_id, "completed", [-10])
 
