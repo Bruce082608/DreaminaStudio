@@ -1393,8 +1393,23 @@ async def select_shot_take(
         if not 1 <= shot_number <= len(shots):
             return {"error": "分镜序号无效"}
         shot = shots[shot_number - 1]
+        choice = ctx.deps.intent.requested_selection() if ctx.deps.intent else None
+        if not choice:
+            return {"error": "请明确指定要采用的镜头和视频版本，或在方案卡片上选择。"}
+        number, ordinal, requested_id = choice
+        if (number is None and len(shots) != 1) or (number is not None and number != shot_number):
+            return {"error": "镜头与用户的选择不一致，请核对方案卡片。"}
+        if ordinal is not None:
+            # Use exactly the ordering displayed in the card, including frames.
+            versions = studio_actions._takes_view(shot, ctx.deps.user)
+            if not 1 <= ordinal <= len(versions) or versions[ordinal - 1]["kind"] != "video":
+                return {"error": "指定的版本不是可采用的视频，请核对方案卡片。"}
+            requested_id = versions[ordinal - 1]["id"]
+        if requested_id != run_id:
+            return {"error": "视频版本与用户的选择不一致，请核对方案卡片。"}
         view = await studio_actions.select_take(
             action_id, shot["index"], run_id, ctx.deps.user, expected_updated_at=action["updatedAt"],
+            director_turn=ctx.deps.turn,
         )
         return {
             "actionId": action_id,
