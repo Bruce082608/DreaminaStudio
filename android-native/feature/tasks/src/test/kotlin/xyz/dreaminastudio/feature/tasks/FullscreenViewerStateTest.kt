@@ -10,6 +10,22 @@ import xyz.dreaminastudio.core.model.AgentRunAutoRetry
 
 class FullscreenViewerStateTest {
     @Test
+    fun retryLimitFollowsTheCurrentDebitEvenIfTheOriginalEstimateIsHigher() {
+        val root = AgentRun(id = "source", userId = "alice", status = "failed", createdAt = 1.0,
+            creditCost = 70, estimatedCreditCost = 150, autoRetry = AgentRunAutoRetry(canStart = true, revision = 0))
+        val initial = FullscreenViewerState(root)
+        assertNull(initial.retryCreditLimit)
+        val current = initial.withDetail(root)
+        assertEquals(70, current.retryCreditLimit)
+        val child = root.copy(id = "new", autoRetryRootId = root.id, creditCost = 10, createdAt = 2.0)
+        val next = current.withDetail(child)
+        assertEquals(10, next.retryCreditLimit)
+        assertEquals(0, next.withDetail(child.copy(creditCost = 0)).retryCreditLimit)
+        assertFalse(next.withDetail(child.copy(creditCost = -1)).canEnableRetry)
+        assertNull(next.withDetail(null).retryCreditLimit)
+    }
+
+    @Test
     fun retryRequiresCurrentDetailWithDisplayedRevisionAndCannotReplayDuringRefresh() {
         val run = AgentRun(id = "source", userId = "alice", status = "failed", updatedAt = 2.0,
             autoRetry = AgentRunAutoRetry(canStart = true, revision = 7))

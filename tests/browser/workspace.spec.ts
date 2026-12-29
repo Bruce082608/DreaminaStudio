@@ -2028,7 +2028,7 @@ test('live progress keeps the active retry stoppable and reflects a remote stop'
 test('workspace follows the latest video retry and lets the user stop it', async ({ page }) => {
   await app(page);
   const failed = {
-    id: 'retry-source', idea: '保存在原任务中的提示词', creationMode: 'single', taskType: 'text2video',
+    id: 'retry-source', creditCost: 70, estimatedCreditCost: 150, idea: '保存在原任务中的提示词', creationMode: 'single', taskType: 'text2video',
     mediaType: 'video', jimengModel: 'seedance2.0fast', resolution: '720p', ratio: '16:9', duration: 5,
     status: 'failed', stage: 'failed', progress: 20, createdAt: 1, updatedAt: 1,
     scenes: [{ status: 'failed', error: '测试生成失败' }], finalVideoUrl: null as string | null,
@@ -2045,7 +2045,7 @@ test('workspace follows the latest video retry and lets the user stop it', async
       const body = route.request().postDataJSON();
       toggles.push(body);
       if (toggles.length === 3) {
-        latest = { ...latest, autoRetry: { ...latest.autoRetry, revision: 8 } };
+        latest = { ...latest, creditCost: 0, autoRetry: { ...latest.autoRetry, revision: 8 } };
         return route.fulfill({ status: 409, json: { detail: '其他窗口刚刚停止了自动重试，请重新确认' } });
       }
       latest = { ...latest, autoRetry: { ...latest.autoRetry, enabled: body.enabled } };
@@ -2064,6 +2064,14 @@ test('workspace follows the latest video retry and lets the user stop it', async
   const start = card.getByRole('button', { name: '自动重试', exact: true });
   const stop = card.getByRole('button', { name: '取消自动提交' });
   await expect(start).toBeVisible();
+  await expect(start).toHaveAccessibleDescription(/每次最多扣 70 积分/);
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 375, height: 740 });
+  const price = card.getByText(/每次最多扣 70 积分/);
+  await price.scrollIntoViewIfNeeded();
+  await expect(price).toBeInViewport({ ratio: 0.95 });
+  await expect(start).toBeInViewport({ ratio: 0.95 });
+  if (viewport) await page.setViewportSize(viewport);
   await prompt.fill('这是编辑器里的新草稿');
   await start.click();
   await expect(stop).toBeVisible();
@@ -2077,12 +2085,14 @@ test('workspace follows the latest video retry and lets the user stop it', async
   await expect(stop).toHaveCount(0);
   await expect(card.getByRole('button', { name: '取消生成' })).toBeVisible();
 
-  latest = { ...failed, id: latest.id, updatedAt: 3, autoRetry: { ...failed.autoRetry, attempts: 1, revision: 7 } };
+  latest = { ...failed, id: latest.id, creditCost: 10, updatedAt: 3, autoRetry: { ...failed.autoRetry, attempts: 1, revision: 7 } };
   await expect(start).toBeVisible({ timeout: 20000 });
+  await expect(start).toHaveAccessibleDescription(/每次最多扣 10 积分/);
   await start.click();
   await expect(page.getByText(/其他窗口刚刚停止了自动重试/).first()).toBeVisible();
   await expect.poll(() => conflictRead).toBe(true);
   await expect(start).toBeEnabled();
+  await expect(start).toHaveAccessibleDescription(/需要积分时会暂停/);
   await expect(prompt).toHaveValue('这是编辑器里的新草稿');
   expect(toggles).toEqual([{ enabled: true, expectedRevision: 0 }, { enabled: false }, { enabled: true, expectedRevision: 7 }]);
   await start.click();

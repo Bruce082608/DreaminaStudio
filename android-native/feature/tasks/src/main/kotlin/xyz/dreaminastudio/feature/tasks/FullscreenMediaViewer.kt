@@ -125,7 +125,7 @@ fun FullscreenMediaViewer(
     var showMoveSheet by remember { mutableStateOf(false) }
     var showCreateFolderSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember(run.id) { mutableStateOf(false) }
-    var confirmRetry by remember(run.id, run.autoRetry?.revision) { mutableStateOf(false) }
+    var confirmRetry by remember(run.id, run.autoRetry?.revision, run.creditCost) { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(
         initialPage = viewerState.initialIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0)),
@@ -500,14 +500,14 @@ fun FullscreenMediaViewer(
         )
     }
 
-    if (confirmRetry && viewerState.canEnableRetry) {
-        val cost = run.creditCost.takeIf { it > 0 } ?: run.estimatedCreditCost
+    val retryLimit = viewerState.retryCreditLimit
+    if (confirmRetry && retryLimit != null) {
         AlertDialog(
             onDismissRequest = { confirmRetry = false },
             containerColor = colors.surfaceOpaque,
             title = { Text("开启自动重试？") },
             text = {
-                val pricing = if (cost > 0) "每次提交最多扣 $cost 积分。" else "每次提交可能扣除积分。"
+                val pricing = if (retryLimit > 0) "每次最多扣 $retryLimit 积分。" else "需要积分时会暂停。"
                 Text("将沿用本次任务的参数和素材，失败后继续尝试。$pricing 可在任务详情停止后续提交。")
             },
             confirmButton = {

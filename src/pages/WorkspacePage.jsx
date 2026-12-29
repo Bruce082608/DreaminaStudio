@@ -2737,16 +2737,26 @@ function Workspace({
               </div>
             ) : null}
             {autoRetry?.canStart && !autoRetry.enabled ? (
-              <button
-                aria-busy={retryChangingRunId === activeRunId}
-                className="single-result-action"
-                disabled={Boolean(retryChangingRunId)}
-                onClick={() => setRunAutoRetry(activeRunId, true, autoRetry?.revision)}
-                type="button"
-              >
-                {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} /> : <RotateCcw size={16} />}
-                自动重试
-              </button>
+              <>
+                <p id="workspace-retry-price" className="single-stage-copy">
+                  沿用原任务的参数和素材。
+                  {Number.isSafeInteger(autoRetry.revision) && Number.isSafeInteger(activeProject.creditCost)
+                    ? (activeProject.creditCost > 0 ? `每次最多扣 ${activeProject.creditCost} 积分。` : '需要积分时会暂停。')
+                    : '每次提交可能扣除积分。'}
+                  失败后继续尝试，可随时停止。
+                </p>
+                <button
+                  aria-busy={retryChangingRunId === activeRunId}
+                  aria-describedby="workspace-retry-price"
+                  className="single-result-action"
+                  disabled={Boolean(retryChangingRunId)}
+                  onClick={() => setRunAutoRetry(activeRunId, true, autoRetry.revision)}
+                  type="button"
+                >
+                  {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} /> : <RotateCcw size={16} />}
+                  自动重试
+                </button>
+              </>
             ) : null}
             {autoRetry?.attempts > 0 ? (
               <p className="single-stage-copy">已重试 {autoRetry.attempts} 次</p>

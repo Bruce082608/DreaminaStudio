@@ -65,8 +65,10 @@ data class FullscreenViewerState(
     val remixSource: AgentRun? get() = run.takeUnless { it.summaryOnly }
 
     val canEnableRetry: Boolean get() = hasCurrentDetail && !isLoadingDetail && retryRequest == null &&
-        run.status == "failed" && run.autoRetry?.let { !it.enabled && it.canStart && it.revision != null } == true
+        run.status == "failed" && run.creditCost >= 0 &&
+        run.autoRetry?.let { !it.enabled && it.canStart && it.revision != null } == true
     val canStopRetry: Boolean get() = !isLoadingDetail && retryRequest == null && run.autoRetry?.enabled == true
+    val retryCreditLimit: Int? get() = run.creditCost.takeIf { canEnableRetry }
 
     fun withDetail(detail: AgentRun?): FullscreenViewerState {
         val next = detail?.takeIf {
