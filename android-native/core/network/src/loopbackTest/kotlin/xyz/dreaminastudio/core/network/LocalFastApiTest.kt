@@ -1,0 +1,174 @@
+package xyz.dreaminastudio.core.network
+
+import java.io.File
+import java.io.IOException
+import java.net.Proxy
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.junit.Assert.*
+import org.junit.Test
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import xyz.dreaminastudio.core.model.*
+
+/** Launched by tests/android/network_e2e.py with an isolated loopback server and two synthetic users. */
+class LocalFastApiTest {
+    // Replace Android-only persistence. PendingSubmissions still uses real files.
+    private class Storage(origin: String) : LoginStore, ServerSettings, UserCache, RunCache {
+        override val currentConfig = ServerConfig(origin, "")
+        override fun saveConfig(rawUrl: String, rawApiPrefix: String?): ServerConfig = error("Fixture cannot switch servers")
+        @Volatile private var bearer: String? = null
+        @Volatile private var cached: PublicUser? = null
+        override fun getToken() = bearer
+        override fun saveToken(token: String) { bearer = token }
+        override fun clearToken() { bearer = null }
+        override fun savedLogin(server: String) = SavedLogin()
+        override fun saveLogin(server: String, email: String, password: String?) = Unit
+        override fun forgetPassword(server: String, email: String) = Unit
+        override fun saveCachedUser(user: PublicUser) { cached = user }
+        override fun loadCachedUser() = cached
+        override fun clearCachedUser() { cached = null }
+        private val runs = ConcurrentHashMap<String, List<AgentRun>>()
+        override fun getRunsForUser(userId: String, limit: Int) = runs[userId].orEmpty().take(limit)
+        override fun replaceRunsForUser(userId: String, runs: List<AgentRun>) { this.runs[userId] = runs }
+        override fun upsertRun(userId: String, run: AgentRun) {
+            runs[userId] = getRunsForUser(userId).filterNot { it.id == run.id } + run
+        }
+        override fun deleteRun(userId: String, runId: String): Int {
+            runs[userId] = getRunsForUser(userId).filterNot { it.id == runId }
+            return 1
+        }
+    }
+
+    @Test
+    fun recoversAfterLostResponseAcrossOfflineRestartAndAccountSwitch() = runBlocking {
+        val origin = requireNotNull(System.getenv("DS_QA_ORIGIN"))
+        check(Regex("http://127[.]0[.]0[.]1:[0-9]+").matches(origin))
+        val fixture = File(requireNotNull(System.getenv("DS_QA_FIXTURE")))
+        val store = Storage(origin)
+        val offline = AtomicBoolean(false)
+        val submissions = mutableListOf<String>()
+        val interruptions = AtomicInteger()
+        val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
+            .addInterceptor(DynamicBaseUrlInterceptor(store))
+            .addInterceptor { chain ->
+                val request = chain.request()
+                check(request.url.host == "127.0.0.1" && request.url.port == origin.substringAfterLast(':').toInt())
+                if (offline.get()) throw IOException("offline")
+                val path = request.url.encodedPath
+                if (path == "/agent/events" && interruptions.getAndIncrement() == 0) throw IOException("disconnect")
+                val response = chain.proceed(request)
+                if (path == "/agent/runs" && request.method == "POST") {
+                    submissions.add(requireNotNull(request.header("Idempotency-Key")))
+                    if (submissions.size == 1 && response.isSuccessful) {
+                        response.close()
+                        throw IOException("lost accepted order")
+                    }
+                }
+                response
+            }
+            .addNetworkInterceptor(AuthInterceptor(store) { origin }).build()
+        lateinit var auth: AuthRepository
+        val api = Retrofit.Builder().baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
+            .callFactory(SessionCallFactory(client) { auth.loginIdentity })
+            .addConverterFactory(DreaminaJson.instance.asConverterFactory("application/json".toMediaType()))
+            .build().create(DreaminaApi::class.java)
+        auth = AuthRepository(api, store, store, store)
+        fun repository() = RunsRepository(api, store, AgentEventStreamClient(client) { auth.loginIdentity },
+            { fixture.resolve("orders") }, pollIntervalMs = 500)
+        var repo = repository()
+        val password = "Demo-password-42"
+        suspend fun register(name: String): PublicUser {
+            val email = "offline-android-$name@example.test"
+            val challenge = auth.requestRegistrationCode(email).getOrThrow()
+            return auth.register(name, email, password, challenge.challengeId, fixture.resolve("code").readText()).getOrThrow()
+        }
+        suspend fun upload(name: String, key: String): AgentUploadResponse {
+            val bytes = fixture.resolve(name).readBytes()
+            val part = MultipartBody.Part.createFormData("image", name, bytes.toRequestBody("image/png".toMediaType()))
+            return api.uploadReference(part, key)
+        }
+        try {
+            val user = register("alice")
+            assertEquals(1000, user.creditBalance)
+            repo.start(user.id, origin)
+            val room = upload("room.png", "room-upload-android")
+            val cup = upload("cup.png", "cup-upload-android")
+            assertEquals(cup.id, upload("cup.png", "cup-upload-android").id)
+            assertNotEquals(cup.id, room.id)
+            withTimeout(10_000) { while (interruptions.get() < 2) delay(50) }
+            val folder = repo.createFolder("海边咖啡馆").getOrThrow()
+            val draft = AgentCreatePayload(
+                maxCreditCost = 10, taskType = "multimodal2video", idea = "海边咖啡馆窗台上的杯子",
+                jimengModel = "seedance2.0fast", resolution = "720p", folderKey = folder.key,
+                imageIds = listOf(cup.id, room.id), imageNames = listOf(cup.name, room.name),
+                imageRoles = listOf("咖啡杯", "窗台"),
+            )
+            assertTrue(repo.createRun(draft).isFailure)
+            assertEquals(1, submissions.size)
+            assertEquals(1, fixture.resolve("orders").listFiles()?.size)
+            repo.stop()
+            // Recreate both repositories offline. No live order state is carried between them.
+            offline.set(true)
+            auth = AuthRepository(api, store, store, store)
+            auth.bootstrap()
+            val local = auth.session.value as SessionState.Authenticated
+            assertTrue(local.offlineDegraded)
+            assertEquals(user.id, local.user.id)
+            repo = repository()
+            offline.set(false)
+            assertTrue(auth.refreshAfterResume(30_000))
+            repo.start(user.id, origin)
+            val recovered = repo.createRun(draft.copy(maxCreditCost = 20, folderKey = "")).getOrThrow()
+            assertEquals(2, submissions.size)
+            assertEquals(submissions.first(), submissions.last())
+            assertEquals(0, fixture.resolve("orders").listFiles()?.size)
+            val ready = withTimeout(12_000) {
+                repo.runs.first { list -> list.any {
+                    it.id == recovered.id && it.status in setOf("completed", "failed", "cancelled")
+                } }.single()
+            }
+            assertEquals(ready.error, "completed", ready.status)
+            assertEquals(draft.imageIds, ready.imageIds)
+            assertEquals(folder.key, ready.folderKey)
+            assertEquals(10, ready.creditCost)
+            assertEquals(990, auth.refreshSession().getOrThrow().creditBalance)
+            assertEquals(ready.id, repo.getHistoryGroup(folder.key).getOrThrow().runs.single().id)
+            assertTrue(repo.listHistory().getOrThrow().items.any { it.id == folder.key })
+            val detail = repo.getRunDetail(ready.id).getOrThrow()
+            val media = store.currentConfig.resolveUrl(requireNotNull(detail.finalVideoUrl))
+            client.newCall(okhttp3.Request.Builder().url(media).build()).execute().use {
+                assertEquals(200, it.code)
+                assertArrayEquals(fixture.resolve("clip.mp4").readBytes(), requireNotNull(it.body).bytes())
+            }
+            repo.stop()
+            auth.logout()
+            val other = register("bob")
+            repo.start(other.id, origin)
+            assertTrue(repo.refreshRuns().getOrThrow().isEmpty())
+            assertTrue(repo.runs.value.isEmpty())
+            assertFalse(repo.listHistory().getOrThrow().items.any { it.id == folder.key })
+            assertEquals(1000, auth.refreshSession().getOrThrow().creditBalance)
+            repo.stop()
+            auth.logout()
+            val again = auth.login(user.email, password).getOrThrow()
+            assertEquals(user.id, again.id)
+            repo.start(again.id, origin)
+            assertEquals(ready.id, repo.refreshRuns().getOrThrow().single().id)
+            fixture.resolve("checked").writeText(ready.id)
+        } finally {
+            repo.stop()
+            client.dispatcher.cancelAll()
+            client.connectionPool.evictAll()
+        }
+    }
+}

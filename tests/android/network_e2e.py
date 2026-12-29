@@ -1,0 +1,150 @@
+"""Drive Android's Kotlin repositories through a disposable FastAPI service.
+
+From the repo root with a configured Android SDK, JDK 21 and cached Gradle
+dependencies: python tests/android/network_e2e.py
+No emulator, real credentials, mail delivery or generation provider is used.
+"""
+
+import asyncio
+import logging
+import os
+from pathlib import Path
+import runpy
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+ANDROID = ROOT / "android-native"
+TEST = "xyz.dreaminastudio.core.network.LocalFastApiTest"
+
+
+def isolate(directory):
+    runpy.run_path(str(ROOT / "scripts/isolated_tests/sitecustomize.py"))
+    sys.path.insert(0, str(ROOT))
+    for name in list(os.environ):
+        if name.startswith(("DREAMINA_", "OPENAI_", "DEEPSEEK_", "ARK_", "MINIMAX_", "JIMENG_", "ZEXI_", "COMFY_")):
+            del os.environ[name]
+    os.environ.update(
+        ENV="development", DREAMINA_DATA_DIR=str(directory / "data"),
+        DREAMINA_AUTH_SECRET=secrets.token_urlsafe(48), DREAMINA_ALLOW_PUBLIC_REGISTRATION="true",
+        TOKEN_POOL_FILE=str(directory / "tokens.json"), NO_PROXY="localhost,127.0.0.1,::1",
+    )
+
+
+def exercise_client(directory, origin):
+    wrapper = "gradlew.bat" if os.name == "nt" else "gradlew"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DREAMINA_")}
+    env.update(DS_QA_ORIGIN=origin, DS_QA_FIXTURE=str(directory))
+    subprocess.run([
+        str(ANDROID / wrapper), "-PloopbackTests=true", ":core:network:testDebugUnitTest", "--tests", TEST,
+        "--rerun", "--no-build-cache", "--offline", "--no-daemon", "--max-workers=2", "--console=plain",
+    ], cwd=ANDROID, env=env, check=True, timeout=300)
+
+
+async def exercise(directory):
+    isolate(directory)
+    import uvicorn
+    from backend import agent_service, app_config, main
+    from backend.generation_scheduler import GenerationAccount, GenerationScheduler
+    from backend.jimeng_cli import JimengCliResult
+    from backend.routes import auth_routes
+    from backend.test_studio_director_autonomy import BLUE_PNG, TINY_PNG
+
+    logging.getLogger().setLevel(logging.WARNING)
+    assert app_config.DATA_DIR == directory / "data"
+    store = app_config.get_state_store()
+    codes = []
+    calls = []
+    requests = []
+
+    def capture(**kw):
+        codes.append(True)
+        (directory / "code").write_text(kw["code"], encoding="ascii")
+
+    auth_routes.FIRST_REGISTER_BONUS_CREDITS = 1000
+    auth_routes.email_service.send_verification_email = capture
+    (directory / "room.png").write_bytes(BLUE_PNG)
+    (directory / "cup.png").write_bytes(TINY_PNG)
+    clip = directory / "clip.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=128x72:d=5:r=24",
+        "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(clip),
+    ], check=True, timeout=10)
+
+    async def generate(**kw):
+        calls.append(kw["task_type"])
+        assert calls == ["multimodal2video"]
+        assert (kw["model"], kw["resolution"], kw["ratio"], kw["duration"]) == ("seedance2.0fast", "720p", "16:9", 5)
+        assert "咖啡杯@image_file_1、窗台@image_file_2" in kw["prompt"], kw["prompt"]
+        assert kw["prompt"].endswith("海边咖啡馆窗台上的杯子"), kw["prompt"]
+        assert [Path(p).read_bytes() for p in kw["image_paths"]] == [TINY_PNG, BLUE_PNG]
+        await kw["before_submit"]()
+        await kw["on_submit"]("android-receipt")
+        destination = kw["output_dir"] / "clip.mp4"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(clip.read_bytes())
+        return JimengCliResult("", [str(destination)], submit_id="android-receipt")
+
+    agent_service.generate_media = generate
+    agent_service.assert_account_pool_supports_task_type = lambda task_type: None
+    scheduler = GenerationScheduler(
+        accounts=[GenerationAccount(id="offline")], executor=agent_service.execute_generation_task,
+        failure_handler=agent_service.handle_generation_failure,
+        retry_predicate=agent_service.is_retryable_generation_error,
+    )
+    agent_service.generation_scheduler = scheduler
+
+    async def observed_app(scope, receive, send):
+        async def observed(message):
+            if message["type"] == "http.response.start":
+                requests.append((scope["method"], scope["path"].split("/")[1:3], message["status"]))
+            await send(message)
+
+        await main.app(scope, receive, observed)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(observed_app, lifespan="off", access_log=False,
+                                                timeout_graceful_shutdown=2, log_level="warning"))
+        running = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                await asyncio.sleep(0.05)
+            assert server.started
+            await asyncio.to_thread(exercise_client, directory, origin)
+            checked = (directory / "checked").read_text()
+            record, = store.list_agent_runs()
+            assert len(codes) == 2 and calls == ["multimodal2video"]
+            assert len(store.list_uploaded_references()) == 2
+            assert record["id"] == checked and record["status"] == "completed"
+            assert store.get_shot(record["scenes"][0]["id"])["externalTaskId"] == "android-receipt"
+            ledger = store.list_credit_transactions(run_id=checked)
+            assert [(e["type"], e["amount"]) for e in ledger] == [("debit", -10)]
+            assert store.get_user(user_id=record["userId"])["creditBalance"] == 990
+            assert len([r for r in requests if r[:2] == ("POST", ["agent", "runs"]) and r[2] == 200]) == 2
+            assert ("GET", ["agent", "events"], 200) in requests
+            with store.transaction(immediate=False) as db:
+                assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            print("Kotlin/FastAPI passed", len(requests), "HTTP responses, 2 users, 2 references, "
+                  "2 accepted POST replies, 1 provider call, debit 10, balance 990, SQLite ok")
+        except Exception:
+            print("Offline HTTP responses (without query strings)", requests)
+            raise
+        finally:
+            server.should_exit = True
+            await running
+            await scheduler.stop()
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run the fixture with Python assertions enabled")
+    with tempfile.TemporaryDirectory(prefix="dreamina-android-") as temp:
+        asyncio.run(exercise(Path(temp).resolve()))

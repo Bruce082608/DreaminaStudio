@@ -17,6 +17,14 @@ android {
     }
 }
 
+// Opt in only when tests/android/network_e2e.py has started its temporary
+// FastAPI service. Normal unit tests require no server or emulator.
+if (providers.gradleProperty("loopbackTests").orNull == "true") {
+    androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+        variant.hostTests.values.forEach { it.sources.kotlin?.addStaticSourceDirectory("src/loopbackTest/kotlin") }
+    }
+}
+
 dependencies {
     api(project(":core:model"))
     implementation(libs.kotlinx.coroutines.android)
