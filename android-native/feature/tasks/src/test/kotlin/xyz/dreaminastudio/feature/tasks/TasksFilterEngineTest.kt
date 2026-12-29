@@ -11,8 +11,22 @@ import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.HistoryGroup
 import xyz.dreaminastudio.core.model.ImageModelOption
 import xyz.dreaminastudio.core.model.ServerConfig
+import xyz.dreaminastudio.core.model.PublicUser
+import xyz.dreaminastudio.core.model.SessionState
 
 class TasksFilterEngineTest {
+    @Test
+    fun `token rotation keeps paginated history but offline recovery reloads it`() {
+        val user = PublicUser("alice", "Alice", "alice@example.test")
+        val session = SessionState.Authenticated("first", user)
+        assertTrue(TasksFilterEngine.needsHistoryReload(null, session))
+        assertFalse(TasksFilterEngine.needsHistoryReload(session, session.copy(token = "second")))
+        assertFalse(TasksFilterEngine.needsHistoryReload(session, session.copy(user = user.copy(creditBalance = 99))))
+        assertTrue(TasksFilterEngine.needsHistoryReload(session.copy(offlineDegraded = true), session))
+        assertTrue(TasksFilterEngine.needsHistoryReload(session, session.copy(user = user.copy(id = "bob"))))
+        assertFalse(TasksFilterEngine.needsHistoryReload(session, null))
+    }
+
 
     @Test
     fun `follow ups cap each charge at the visible quote`() {

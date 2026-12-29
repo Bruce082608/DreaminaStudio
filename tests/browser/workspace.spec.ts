@@ -4553,6 +4553,55 @@ test('resuming a suspended tab reconciles a missed sign-out before a late refres
   expect(await page.evaluate(() => localStorage.getItem('dreamina_studio_session_auth'))).toBeNull();
 });
 
+for (const [refreshStatus, passwordStatus] of [[200, 200], [401, 200], [401, 409]] as const) {
+  test(`password rotation (${passwordStatus}) settles after a concurrent ${refreshStatus} refresh of the previous token`, async ({ page }) => {
+    await app(page);
+    await mockAccount(page);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/auth/me', async route => {
+      await gate;
+      await route.fulfill({
+        status: passwordStatus,
+        json: passwordStatus === 200 ? { token: 'password-token', user } : { detail: 'session changed' },
+      });
+    });
+    const initial = page.waitForResponse('**/api/auth/refresh');
+    await page.goto('/#/profile');
+    await (await initial).finished();
+    await page.route('**/api/auth/refresh', route => route.fulfill({
+      status: refreshStatus,
+      json: refreshStatus === 200 ? { ...auth, token: 'old-refresh' } : { detail: 'revoked' },
+    }));
+    const password = page.locator('#profile-password');
+    await password.getByLabel('当前密码').fill('old-password');
+    await password.getByLabel('新密码', { exact: true }).fill('new-password-1');
+    await password.getByLabel('确认新密码').fill('new-password-1');
+    const started = page.waitForRequest('**/api/auth/me');
+    const completed = page.waitForResponse('**/api/auth/me');
+    await password.getByRole('button', { name: '更新密码', exact: true }).click();
+    await started;
+    try {
+      const refreshed = page.waitForResponse('**/api/auth/refresh');
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await (await refreshed).finished();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await expect(page).toHaveURL(/#\/profile$/);
+    } finally {
+      release();
+    }
+    await (await completed).finished();
+    const savedToken = () => page.evaluate(() => JSON.parse(localStorage.getItem('dreamina_studio_session_auth') || 'null')?.token);
+    if (passwordStatus !== 200) {
+      await expect(page).toHaveURL(/#\/login$/);
+      expect(await savedToken()).toBeUndefined();
+      return;
+    }
+    await expect.poll(savedToken).toBe('password-token');
+    await expect(password.getByText('密码已更新')).toBeVisible();
+  });
+}
+
 for (const next of ['another account', 'signed out'] as const) {
   test(`a late profile update cannot restore the previous session after switching to ${next}`, async ({ page, context }) => {
     const { errors } = await app(page);

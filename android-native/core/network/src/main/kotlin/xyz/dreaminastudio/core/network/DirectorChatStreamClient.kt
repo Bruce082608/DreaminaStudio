@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
  */
 class DirectorChatStreamClient(
     sseOkHttpClient: OkHttpClient,
+    private val currentLogin: () -> Any = { Unit },
 ) {
     private val streamClient: OkHttpClient = if (sseOkHttpClient.readTimeoutMillis == 0) {
         sseOkHttpClient
@@ -29,9 +30,13 @@ class DirectorChatStreamClient(
             .build()
     }
 
-    fun streamChat(request: DirectorChatRequest): Flow<VercelAiStreamChunk> = flow {
+    fun streamChat(request: DirectorChatRequest): Flow<VercelAiStreamChunk> =
+        streamChat(request, RequestOwner(currentLogin))
+
+    private fun streamChat(request: DirectorChatRequest, owner: RequestOwner): Flow<VercelAiStreamChunk> = flow {
         val bodyJson = DreaminaJson.instance.encodeToString(DirectorChatRequest.serializer(), request)
         val httpRequest = Request.Builder()
+            .tag(RequestOwner::class.java, owner)
             .url("${DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL}studio-agent/chat")
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")
@@ -70,6 +75,7 @@ class DirectorChatStreamClient(
 
                 val dataLines = mutableListOf<String>()
                 while (currentCoroutineContext().isActive) {
+                    owner.checkCurrent()
                     val line = try {
                         source.readUtf8Line()
                     } catch (throwable: Throwable) {

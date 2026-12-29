@@ -36,7 +36,10 @@ class RunsRepositoryTest {
 
     private val cache = MemoryCache()
 
-    private fun repository(respond: (Request) -> String): RunsRepository {
+    private fun repository(
+        pollIntervalMs: Long = RunsRepository.RECONCILE_POLL_INTERVAL_MS,
+        respond: (Request) -> String,
+    ): RunsRepository {
         val json = "application/json".toMediaType()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -49,7 +52,42 @@ class RunsRepositoryTest {
         val api = Retrofit.Builder().baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
             .client(client).addConverterFactory(DreaminaJson.instance.asConverterFactory(json))
             .build().create(DreaminaApi::class.java)
-        return RunsRepository(api, cache, AgentEventStreamClient(client))
+        return RunsRepository(api, cache, AgentEventStreamClient(client), pollIntervalMs)
+    }
+
+    @Test
+    fun persistentOfflineStateStopsRetryingAfterThreeRetries() = runBlocking {
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val finished = CompletableDeferred<Unit>()
+        val repo = repository(pollIntervalMs = 30) {
+            if (attempts.incrementAndGet() == 4) finished.complete(Unit)
+            throw java.io.IOException("offline")
+        }
+        try {
+            repo.start("alice")
+            withTimeout(2_000) { finished.await() }
+            kotlinx.coroutines.delay(160)
+            assertEquals(4, attempts.get())
+        } finally {
+            repo.stop()
+        }
+    }
+
+    @Test
+    fun coldStartWithoutCacheRetriesATransientFailureAndStopsAfterRecovery() = runBlocking {
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val repo = repository(pollIntervalMs = 30) {
+            if (attempts.incrementAndGet() == 1) throw java.io.IOException("offline")
+            """[{"id":"synced","userId":"alice","status":"completed"}]"""
+        }
+        try {
+            repo.start("alice")
+            withTimeout(2_000) { repo.runs.first { it.singleOrNull()?.id == "synced" } }
+            kotlinx.coroutines.delay(160)
+            assertEquals(2, attempts.get())
+        } finally {
+            repo.stop()
+        }
     }
 
     @Test

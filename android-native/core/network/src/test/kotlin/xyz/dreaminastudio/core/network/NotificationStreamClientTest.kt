@@ -17,6 +17,8 @@ import org.junit.Test
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
+import xyz.dreaminastudio.core.model.DirectorChatRequest
+import xyz.dreaminastudio.core.model.PublicUser
 
 class NotificationStreamClientTest {
 
@@ -47,6 +49,71 @@ class NotificationStreamClientTest {
                 chain.proceed(rewritten)
             }
             .build()
+    }
+
+    @Test
+    fun liveRefundsAndMissedChangesRefreshOnlyStaleSessions() = runBlocking {
+        val sse = buildString {
+            append("event: session\ndata: {\"creditBalance\":10,\"role\":\"user\"}\n\n")
+            append("event: account\ndata: {}\n\n")
+            append("event: session\ndata: malformed\n\n")
+            append("event: session\ndata: {\"creditBalance\":25,\"role\":\"user\"}\n\n")
+            append("event: session\ndata: {\"creditBalance\":10,\"role\":\"admin\"}\n\n")
+        }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sse))
+        val events = withTimeout(2_000) {
+            NotificationStreamClient(buildTestClient()).events().take(4).toList()
+        }
+        val user = PublicUser("alice", "Alice", "alice@example.test", creditBalance = 10, role = "user")
+        val changes = events.filterIsInstance<NotificationStreamEvent.AccountChanged>()
+        assertEquals(listOf(false, true, true, true), changes.map { it.shouldRefresh(user) })
+        assertEquals(25, changes[2].creditBalance)
+        assertEquals("admin", changes[3].role)
+    }
+
+    @Test
+    fun unauthorizedStreamsRevalidateAndStopOnRevocation() = runBlocking {
+        var login = Any()
+        var checks = 0
+        val revoked: suspend () -> Unit = {
+            checks++
+            login = Any()
+        }
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(403))
+        val client = buildTestClient()
+        withTimeout(2_000) {
+            NotificationStreamClient(client, revoked) { login }.events().toList()
+            AgentEventStreamClient(client, revoked) { login }.events().toList()
+        }
+        assertEquals(2, checks)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun oldStreamsCannotReconnectUnderTheNextLogin() = runBlocking {
+        var login = Any()
+        val credentials = object : TokenStore {
+            override fun getToken() = "bob"
+            override fun saveToken(token: String) = Unit
+            override fun clearToken() = Unit
+        }
+        val client = buildTestClient().newBuilder()
+            .addNetworkInterceptor(AuthInterceptor(credentials) { server.url("/").toString() })
+            .build()
+        val chat = DirectorChatStreamClient(client) { login }.streamChat(
+            DirectorChatRequest(id = "old", messageId = "old-message", messages = emptyList()),
+        )
+        val notifications = NotificationStreamClient(client) { login }.events()
+        val runs = AgentEventStreamClient(client) { login }.events()
+        login = Any()
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        assertTrue(runCatching { chat.toList() }.isFailure)
+        withTimeout(2_000) {
+            assertTrue(notifications.toList().isEmpty())
+            assertTrue(runs.toList().isEmpty())
+        }
+        assertEquals(0, server.requestCount)
     }
 
     @Test

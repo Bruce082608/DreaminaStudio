@@ -1,6 +1,13 @@
 package xyz.dreaminastudio.core.network
 
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -14,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import xyz.dreaminastudio.core.model.AgentCreatePayload
 
 class UploadContractTest {
     private val tokens = object : TokenStore {
@@ -25,6 +33,55 @@ class UploadContractTest {
     private fun client(server: MockWebServer) = OkHttpClient.Builder()
         .addNetworkInterceptor(AuthInterceptor(tokens) { server.url("/api/").toString() })
         .build()
+
+    @Test
+    fun queuedSubmissionCannotUseTheNextAccountsCredentials() = runBlocking {
+        MockWebServer().use { studio ->
+            val login = object : TokenStore {
+                @Volatile var account = "alice"
+                override fun getToken() = account
+                override fun saveToken(token: String) { account = token }
+                override fun clearToken() { account = "" }
+            }
+            val waiting = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            val client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    if (chain.request().url.encodedPath.endsWith("/runs") && chain.request().method == "GET") {
+                        waiting.complete(Unit)
+                        check(release.await(5, TimeUnit.SECONDS))
+                    }
+                    chain.proceed(chain.request())
+                }
+                .addNetworkInterceptor(AuthInterceptor(login) { studio.url("/api/").toString() })
+                .build()
+            client.dispatcher.maxRequests = 1
+            val api = Retrofit.Builder().baseUrl(studio.url("/api/"))
+                .callFactory(SessionCallFactory(client) { login.account })
+                .addConverterFactory(DreaminaJson.instance.asConverterFactory("application/json".toMediaType()))
+                .build().create(DreaminaApi::class.java)
+            studio.enqueue(MockResponse().setBody("[]"))
+            studio.enqueue(MockResponse().setBody("""{"id":"run-new","userId":"bob"}"""))
+            withTimeout(10_000) {
+                val first = async { runCatching { api.getAgentRuns() } }
+                waiting.await()
+                val posted = async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { api.createAgentRun(AgentCreatePayload(), "alice-key") }
+                }
+                try {
+                    assertEquals(1, client.dispatcher.queuedCallsCount())
+                    login.saveToken("bob")
+                } finally {
+                    release.countDown()
+                }
+                first.await()
+                val result = posted.await()
+                val sent = List(studio.requestCount) { studio.takeRequest() }
+                assertTrue("stale requests: ${sent.map { it.method to it.getHeader("Authorization") }}", sent.isEmpty())
+                assertTrue(result.exceptionOrNull() is IOException)
+            }
+        }
+    }
 
     @Test
     fun explicitHeaderAndRedirectCannotBypassApiPrefix() {

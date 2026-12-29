@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,14 +16,21 @@ import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import xyz.dreaminastudio.core.model.NotificationRecord
+import xyz.dreaminastudio.core.model.PublicUser
 import java.math.BigDecimal
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 sealed interface NotificationStreamEvent {
     data class NewNotification(val notification: NotificationRecord) : NotificationStreamEvent
+    data class AccountChanged(val creditBalance: Int? = null, val role: String? = null) : NotificationStreamEvent {
+        fun shouldRefresh(user: PublicUser) = creditBalance != user.creditBalance || role != user.role
+    }
     data object BannerChanged : NotificationStreamEvent
 }
+
+@Serializable
+private data class SessionSnapshot(val creditBalance: Int, val role: String)
 
 /**
  * Connects to `/notifications/stream?after=<cursor>` via OkHttp SSE with zero read timeout,
@@ -30,6 +38,8 @@ sealed interface NotificationStreamEvent {
  */
 class NotificationStreamClient(
     sseOkHttpClient: OkHttpClient,
+    private val onUnauthorized: suspend () -> Unit = {},
+    private val currentLogin: () -> Any = { Unit },
 ) {
     private val streamClient: OkHttpClient = if (sseOkHttpClient.readTimeoutMillis == 0) {
         sseOkHttpClient
@@ -42,17 +52,22 @@ class NotificationStreamClient(
 
     private val eventSourceFactory: EventSource.Factory = EventSources.createFactory(streamClient)
 
-    fun events(initialAfter: Double = 0.0): Flow<NotificationStreamEvent> = channelFlow {
+    fun events(initialAfter: Double = 0.0): Flow<NotificationStreamEvent> =
+        events(initialAfter, RequestOwner(currentLogin))
+
+    private fun events(initialAfter: Double, owner: RequestOwner): Flow<NotificationStreamEvent> = channelFlow {
         var backoffMs = INITIAL_BACKOFF_MS
         var cursor = initialAfter.coerceAtLeast(0.0)
-        while (currentCoroutineContext().isActive) {
-            val outcome = awaitSingleConnection(afterCursor = cursor) { event ->
+        while (currentCoroutineContext().isActive && owner.isCurrent()) {
+            val outcome = awaitSingleConnection(owner, afterCursor = cursor) { event ->
+                if (!owner.isCurrent()) return@awaitSingleConnection
                 if (event is NotificationStreamEvent.NewNotification && event.notification.createdAt > cursor) {
                     cursor = event.notification.createdAt
                 }
                 trySend(event)
             }
-            if (!currentCoroutineContext().isActive) break
+            if (outcome.unauthorized && owner.isCurrent()) onUnauthorized()
+            if (!currentCoroutineContext().isActive || !owner.isCurrent()) break
             backoffMs = if (outcome.opened) {
                 INITIAL_BACKOFF_MS
             } else {
@@ -64,6 +79,7 @@ class NotificationStreamClient(
     }
 
     private suspend fun awaitSingleConnection(
+        owner: RequestOwner,
         afterCursor: Double,
         onEvent: (NotificationStreamEvent) -> Unit,
     ): ConnectionOutcome = suspendCancellableCoroutine { continuation ->
@@ -75,6 +91,7 @@ class NotificationStreamClient(
             .build()
 
         val request = Request.Builder()
+            .tag(RequestOwner::class.java, owner)
             .url(url)
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")
@@ -92,6 +109,13 @@ class NotificationStreamClient(
                 data: String,
             ) {
                 when (type) {
+                    "account" -> onEvent(NotificationStreamEvent.AccountChanged())
+                    "session" -> {
+                        val snapshot = runCatching {
+                            DreaminaJson.instance.decodeFromString(SessionSnapshot.serializer(), data)
+                        }.getOrNull() ?: return
+                        onEvent(NotificationStreamEvent.AccountChanged(snapshot.creditBalance, snapshot.role))
+                    }
                     EVENT_BANNER -> onEvent(NotificationStreamEvent.BannerChanged)
                     EVENT_NOTIFICATION -> {
                         if (data.isBlank()) return

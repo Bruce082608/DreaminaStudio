@@ -37,6 +37,7 @@ class RunsRepository(
     private val api: DreaminaApi,
     private val localCache: RunCache,
     private val eventStreamClient: AgentEventStreamClient,
+    private val pollIntervalMs: Long = RECONCILE_POLL_INTERVAL_MS,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMutex = Mutex()
@@ -50,6 +51,7 @@ class RunsRepository(
     // A fresh identity on each login also rejects replies from a previous login of the same user.
     private class Session(val userId: String, val cacheKey: String) {
         var refresh: Any? = null
+        @Volatile var synced = false
         val followUpKeys = ConcurrentHashMap<Pair<String, FollowUpCreatePayload>, String>()
     }
 
@@ -69,7 +71,6 @@ class RunsRepository(
                 val cached = localCache.getRunsForUser(owner.cacheKey).filter { it.userId == userId }
                 if (cached.isNotEmpty() && _runs.value.isEmpty()) publish(owner, cached)
             }
-            launch { refreshRuns() }
             launch {
                 eventStreamClient.events().collect { event ->
                     when (event) {
@@ -81,9 +82,17 @@ class RunsRepository(
                 }
             }
             launch {
+                var result = refreshRuns()
+                var retries = INITIAL_SYNC_RETRIES
                 while (isActive) {
-                    delay(RECONCILE_POLL_INTERVAL_MS)
-                    if (_runs.value.any { CreationEngine.isInFlightRun(it) }) refreshRuns()
+                    delay(pollIntervalMs)
+                    if (session !== owner || _isRefreshing.value) continue
+                    if (_runs.value.none { CreationEngine.isInFlightRun(it) }) {
+                        val status = (result.exceptionOrNull() as? ApiException)?.error?.statusCode
+                        if (owner.synced || retries <= 0 || status == null || (status != 0 && status < 500)) continue
+                        retries--
+                    }
+                    result = refreshRuns()
                 }
             }
         }
@@ -142,6 +151,7 @@ class RunsRepository(
                 val sorted = next.values.sortedByDescending { it.createdAt }
                 localCache.replaceRunsForUser(owner.cacheKey, sorted)
                 publish(owner, sorted)
+                owner.synced = true
                 sorted
             }
         } finally {
@@ -277,6 +287,7 @@ class RunsRepository(
 
     companion object {
         const val DEFAULT_RUNS_LIMIT = 50
+        private const val INITIAL_SYNC_RETRIES = 3
         const val RECONCILE_POLL_INTERVAL_MS = 20_000L
     }
 }

@@ -3,6 +3,7 @@ package xyz.dreaminastudio.app
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
@@ -32,6 +33,7 @@ import xyz.dreaminastudio.core.network.NotificationsRepository
 import xyz.dreaminastudio.core.network.ProfileRepository
 import xyz.dreaminastudio.core.network.RunsRepository
 import xyz.dreaminastudio.core.network.ServerConfigStore
+import xyz.dreaminastudio.core.network.SessionCallFactory
 import xyz.dreaminastudio.core.network.UploadRepository
 import xyz.dreaminastudio.core.updater.AppUpdateController
 import xyz.dreaminastudio.core.updater.AppUpdateManager
@@ -71,7 +73,7 @@ class AppContainer(context: Context) {
 
     private val retrofit: Retrofit = Retrofit.Builder()
         .baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
-        .client(okHttpClient)
+        .callFactory(SessionCallFactory(okHttpClient) { authRepository.loginIdentity })
         .addConverterFactory(
             DreaminaJson.instance.asConverterFactory("application/json".toMediaType()),
         )
@@ -93,11 +95,15 @@ class AppContainer(context: Context) {
 
     val localRunCache: LocalRunCache = LocalRunCache(appContext)
 
-    val eventStreamClient: AgentEventStreamClient = AgentEventStreamClient(sseOkHttpClient)
+    val eventStreamClient = AgentEventStreamClient(sseOkHttpClient, authRepository::recheckStreamSession) {
+        authRepository.loginIdentity
+    }
 
-    val directorChatStreamClient: DirectorChatStreamClient = DirectorChatStreamClient(sseOkHttpClient)
+    val directorChatStreamClient = DirectorChatStreamClient(sseOkHttpClient) { authRepository.loginIdentity }
 
-    val notificationStreamClient: NotificationStreamClient = NotificationStreamClient(sseOkHttpClient)
+    val notificationStreamClient = NotificationStreamClient(sseOkHttpClient, authRepository::recheckStreamSession) {
+        authRepository.loginIdentity
+    }
 
     val directorRepository: DirectorRepository = DirectorRepository(
         api = api,
@@ -125,6 +131,12 @@ class AppContainer(context: Context) {
     val notificationsRepository: NotificationsRepository = NotificationsRepository(
         api = api,
         streamClient = notificationStreamClient,
+        onAccountChanged = { userId, change ->
+            val session = authRepository.session.value as? SessionState.Authenticated
+            if (session?.user?.id == userId && change.shouldRefresh(session.user)) {
+                if (authRepository.refreshSession().isSuccess) billingRepository.refreshOverview()
+            }
+        },
     )
 
     val profileRepository: ProfileRepository = ProfileRepository(
@@ -162,6 +174,17 @@ class AppContainer(context: Context) {
         currentVersionName = BuildConfig.VERSION_NAME,
         scope = appScope,
     )
+
+    private var foregroundRefresh: Job? = null
+
+    fun onForeground(backgroundMs: Long) {
+        if (foregroundRefresh?.isActive == true) return
+        foregroundRefresh = appScope.launch {
+            if (authRepository.refreshAfterResume(backgroundMs) && !runsRepository.isRefreshing.value) {
+                runsRepository.refreshRuns()
+            }
+        }
+    }
 
     init {
         appScope.launch {

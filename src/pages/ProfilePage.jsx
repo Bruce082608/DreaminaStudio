@@ -105,6 +105,7 @@ function useActiveSection(revision) {
 export default function ProfilePage({
   auth,
   onAuthUpdated,
+  onChangeCredentials,
   onLogout,
   onShowAdmin,
   onShowCreate,
@@ -282,18 +283,19 @@ export default function ProfilePage({
   }, [token]);
 
   async function updateProfile(body) {
-    const nextAuth = await apiRequest('/auth/me', {
+    const request = () => apiRequest('/auth/me', {
       method: 'PATCH',
       authToken: token,
       body: JSON.stringify(body),
     });
+    if (body.newPassword) return onChangeCredentials(request);
+    const nextAuth = await request();
     onAuthUpdated(nextAuth);
     return nextAuth;
   }
 
   async function revokeOtherSessions() {
-    const nextAuth = await apiRequest('/auth/revoke-sessions', { method: 'POST', authToken: token });
-    onAuthUpdated(nextAuth);
+    await onChangeCredentials(() => apiRequest('/auth/revoke-sessions', { method: 'POST', authToken: token }));
   }
 
   async function handleAvatarChange(event) {
@@ -542,7 +544,7 @@ export default function ProfilePage({
           )}
 
           <PasswordCard id="profile-password" onUpdate={updateProfile} />
-          <TwoFactorCard auth={auth} id="profile-2fa" onAuthUpdated={onAuthUpdated} />
+          <TwoFactorCard auth={auth} id="profile-2fa" onChangeCredentials={onChangeCredentials} />
           <DevicesCard error={loginsError} id="profile-devices" logins={logins} onRevoke={revokeOtherSessions} />
           {isNativeClient ? (
             <ProfileSection
