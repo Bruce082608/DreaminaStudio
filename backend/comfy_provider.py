@@ -19,6 +19,7 @@ try:
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .media_probe import probe_image_size
     from .provider_errors import ExternalProviderError, ExternalTaskPending
+    from .provider_media import is_mp4
     from .state_store import IdempotencyConflictError
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -27,6 +28,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from media_probe import probe_image_size
     from provider_errors import ExternalProviderError, ExternalTaskPending
+    from provider_media import is_mp4
     from state_store import IdempotencyConflictError
 
 logger = logging.getLogger("dreamina_backend")
@@ -229,11 +231,55 @@ def fail_local_job(job: Dict[str, Any], message: str) -> bool:
     return bool(updated)
 
 
+def is_worker_video(path: Path) -> bool:
+    """Check top-level MP4 box boundaries and require both metadata and media."""
+    if not is_mp4(path):
+        return False
+    movie = media = False
+    with path.open("rb") as stream:
+        size = stream.seek(0, 2)
+        offset = 0
+        while offset < size:
+            stream.seek(offset)
+            header = stream.read(8)
+            if len(header) != 8:
+                return False
+            length, kind = int.from_bytes(header[:4], "big"), header[4:]
+            if length == 1:
+                header += stream.read(8)
+                if len(header) != 16:
+                    return False
+                length = int.from_bytes(header[8:], "big")
+            elif length == 0:
+                length = size - offset
+            if length < len(header) or length > size - offset:
+                return False
+            movie |= kind == b"moov" and length >= len(header) + 8
+            media |= kind == b"mdat" and length > len(header)
+            offset += length
+    return movie and media
+
+
 def _job_result(job: Dict[str, Any]) -> JimengCliResult:
+    try:
+        from .upload_service import fingerprint_video
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from upload_service import fingerprint_video
+
     result_path = Path(str(job.get("resultPath") or ""))
     expected = app_config.OUTPUTS_DIR.resolve() / job["runId"] / job["sceneId"] / f"wan22-{job['id']}.mp4"
-    if not result_path.is_file() or result_path.resolve() != expected or not result_path.stat().st_size:
-        raise ExternalProviderError("本地 ComfyUI 结果文件缺失", code="ResultMissing", submit_id=job["id"])
+    digest = job.get("resultDigest")
+    try:
+        valid = (
+            result_path.is_file() and result_path.resolve() == expected and is_worker_video(result_path)
+            and (digest is None or fingerprint_video(result_path)[0] == digest)
+        )
+    except (OSError, ValueError, RuntimeError):
+        valid = False
+    if not valid:
+        raise ExternalTaskPending(
+            job["id"], "本地任务已上传，但文件缺失或内容有变，请检查原文件和存储。", status="succeeded",
+        )
     return JimengCliResult(video_url=str(result_path), files=[str(result_path)], submit_id=job["id"], media_type="video")
 
 
@@ -300,7 +346,7 @@ async def generate_local_media(
                 if on_update:
                     await on_update(JimengCliTaskUpdate(submit_id=job_id, status=status))
             if status == "succeeded":
-                return _job_result(job)
+                return await asyncio.to_thread(_job_result, job)
             if status in {"failed", "cancelled"}:
                 raise _job_failure(job)
             now = time.time()

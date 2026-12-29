@@ -5,6 +5,7 @@ downloads the job's reference image, reports progress and uploads the mp4.
 The server never connects to the home PC, and ComfyUI stays on localhost.
 """
 import asyncio
+import hashlib
 import hmac
 import logging
 import os
@@ -195,17 +196,16 @@ async def upload_result(
 
     def publish():
         output_dir.mkdir(parents=True, exist_ok=True)
-        size, header = 0, b""
+        size, digest = 0, hashlib.sha256()
         try:
             with temporary.open("xb") as handle:
                 while chunk := video.file.read(RESULT_CHUNK_BYTES):
                     size += len(chunk)
                     if size > limit:
                         raise HTTPException(status_code=413, detail="Result video is too large")
-                    if len(header) < 12:
-                        header += chunk[: 12 - len(header)]
+                    digest.update(chunk)
                     handle.write(chunk)
-            if len(header) < 8 or header[4:8] != b"ftyp":
+            if not comfy_provider.is_worker_video(temporary):
                 raise HTTPException(status_code=400, detail="Result must be an MP4 video")
 
             # Only the winner may replace the public file. If the move fails,
@@ -215,7 +215,8 @@ async def upload_result(
                 updated = store.update_worker_job(
                     job_id, expected_statuses=("claimed", "running"), worker_id=worker_id,
                     status="succeeded", progress=100, stage="succeeded",
-                    resultPath=str(destination), progressAt=time.time(), connection=connection,
+                    resultPath=str(destination), resultDigest=digest.hexdigest(),
+                    progressAt=time.time(), connection=connection,
                 )
                 if not updated:
                     raise HTTPException(status_code=409, detail="Job is no longer active for this worker")

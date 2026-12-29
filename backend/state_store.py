@@ -4373,6 +4373,10 @@ class StateStore:
     # ------------------------------------------------------------------
 
     def _decode_worker_job(self, row: sqlite3.Row) -> Dict[str, Any]:
+        params = json.loads(row["params"] or "{}")
+        # A successful upload stores a private digest in the existing JSON.
+        # Never expose it in the parameters returned to a worker.
+        digest = params.pop("_resultSha256", None)
         return {
             "id": row["id"],
             "provider": row["provider"],
@@ -4384,7 +4388,8 @@ class StateStore:
             "workerId": row["worker_id"],
             "progress": int(row["progress"] or 0),
             "stage": row["stage"],
-            "params": json.loads(row["params"] or "{}"),
+            "params": params,
+            "resultDigest": digest if row["status"] == "succeeded" else None,
             "inputs": json.loads(row["inputs"] or "[]"),
             "resultPath": row["result_path"],
             "error": row["error"],
@@ -4399,6 +4404,8 @@ class StateStore:
     ) -> Dict[str, Any]:
         job_id = _required_text(payload, "id")
         now = float(payload.get("createdAt") or time.time())
+        params = dict(payload.get("params") or {})
+        params.pop("_resultSha256", None)
         with self._write_scope(connection) as connection:
             connection.execute(
                 "INSERT INTO worker_jobs ("
@@ -4412,7 +4419,7 @@ class StateStore:
                     _required_text(payload, "sceneId"),
                     _required_text(payload, "userId"),
                     _required_text(payload, "template"),
-                    json.dumps(payload.get("params") or {}, ensure_ascii=False),
+                    json.dumps(params, ensure_ascii=False),
                     json.dumps(payload.get("inputs") or [], ensure_ascii=False),
                     now,
                     now,
@@ -4544,6 +4551,10 @@ class StateStore:
         assignments = []
         values: List[Any] = []
         for key, value in fields.items():
+            if key == "resultDigest" and fields.get("status") == "succeeded":
+                assignments.append("params = json_set(params, '$._resultSha256', ?)")
+                values.append(value)
+                continue
             if key not in columns:
                 raise ValueError(f"Unsupported worker job field: {key}")
             assignments.append(f"{columns[key]} = ?")
