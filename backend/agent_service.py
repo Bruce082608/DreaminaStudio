@@ -758,6 +758,21 @@ def external_provider_accounts() -> List[GenerationAccount]:
     return accounts
 
 
+def source_video_shot(source: AgentRun) -> Optional[Shot]:
+    """An older terminal run can be evicted immediately after it was loaded."""
+    if not source.scenes:
+        return None
+    shot_id = source.scenes[0].id
+    cached = shots_db.get(shot_id)
+    if cached is not None:
+        return cached
+    try:
+        saved = get_state_store().get_shot(shot_id)
+    except RecordNotFoundError:
+        return None
+    return Shot(**saved) if saved.get("runId") == source.id else None
+
+
 def follow_up_source_shot(run: AgentRun) -> Optional[Shot]:
     """The finished shot a finalize / upscale run was created from."""
     source_id = getattr(run, "sourceRunId", None) or ""
@@ -767,7 +782,7 @@ def follow_up_source_shot(run: AgentRun) -> Optional[Shot]:
     source = agent_runs.get(source_id) or load_agent_run_from_store(source_id)
     if not source or source.userId != run.userId or not source.scenes:
         return None
-    return shots_db.get(source.scenes[0].id)
+    return source_video_shot(source)
 
 
 def output_url_to_local_path(url: Optional[str]) -> Optional[Path]:

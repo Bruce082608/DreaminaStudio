@@ -39,7 +39,7 @@ try:
     from .novel_provider import decode_task_ref
     from .performance import run_blocking
     from .roles import is_admin_role
-    from .runtime_state import agent_runs, agent_submission_lock, shots_db
+    from .runtime_state import agent_runs, agent_submission_lock
     from .schemas import AgentRun, AgentRunScene, Shot, UserRecord
     from .settings_service import assert_task_submission_allowed
     from .state_store import RecordNotFoundError, StateStore
@@ -65,7 +65,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from novel_provider import decode_task_ref
     from performance import run_blocking
     from roles import is_admin_role
-    from runtime_state import agent_runs, agent_submission_lock, shots_db
+    from runtime_state import agent_runs, agent_submission_lock
     from schemas import AgentRun, AgentRunScene, Shot, UserRecord
     from settings_service import assert_task_submission_allowed
     from state_store import RecordNotFoundError, StateStore
@@ -90,7 +90,7 @@ def _source_run_and_shot(source_run_id: str, user: UserRecord) -> tuple[AgentRun
         raise HTTPException(status_code=403, detail="只能处理自己的生成结果")
     if run.status != "completed" or (run.mediaType or "video") != "video" or not run.scenes:
         raise HTTPException(status_code=409, detail="只有已完成的视频可以执行该操作")
-    shot = shots_db.get(run.scenes[0].id)
+    shot = agent_service.source_video_shot(run)
     if not shot or not shot.videoUrl:
         raise HTTPException(status_code=409, detail="原视频文件不存在或已被清理")
     # A UI or a scheduler update can change the cached objects while we quote.

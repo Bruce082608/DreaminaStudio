@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import httpx
 
-from backend import agent_service, app_config, follow_up_service, main, novel_provider, upload_service, video_service
+from backend import agent_service, app_config, follow_up_service, main, novel_provider, runtime_state, upload_service, video_service
 from backend.test_novel_provider import FollowUpFixture
 from backend.test_studio_actions import AcceptingScheduler
 
@@ -52,6 +52,35 @@ class FollowUpIntegrityTest(FollowUpFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.get_agent_run(child["id"])["status"], "queued")
         self.assertEqual(len(self.store.list_credit_transactions()), 1)
         self.assertEqual((await self.submit(source, "upscale")).json()["id"], child["id"])
+
+    async def test_old_source_remains_quotable_after_falling_out_of_the_terminal_cache(self):
+        source, shot = self.finished_run("agent-old")
+        with patch.object(runtime_state, "MAX_CACHED_TERMINAL_RUNS", 1):
+            self.finished_run("agent-recent")
+            self.assertNotIn(shot.id, main.shots_db)
+            quote = await self.client.get(
+                f"/agent/runs/{source.id}/follow-ups/quote",
+                params={"kind": "upscale", "resolution": "1080p", "mode": "fast"},
+            )
+            self.assertEqual(quote.status_code, 200, quote.text)
+            accepted = await self.submit(source, "upscale")
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            self.assertEqual(self.balance(self.user), 4990)
+            self.assertEqual(len(self.scheduler.tasks), 1)
+
+    async def test_source_evicted_after_upscale_admission_is_loaded_for_dispatch(self):
+        source, shot = self.finished_run("agent-old")
+        accepted = await self.submit(source, "upscale")
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        with patch.object(runtime_state, "MAX_CACHED_TERMINAL_RUNS", 1):
+            self.finished_run("agent-recent")
+            self.assertNotIn(shot.id, main.shots_db)
+            task, = self.scheduler.tasks
+            await agent_service.execute_generation_task(task, self.lane_account)
+            self.assertEqual(self.store.get_agent_run(task.run_id)["status"], "completed")
+            self.assertEqual(self.store.get_shot(task.scene_id)["externalTaskId"], "novel-upscale:ut1:ur1")
+            self.assertEqual(self.balance(self.user), 4990)
+            self.assertEqual(len(self.store.list_credit_transactions()), 1)
 
     async def test_parallel_upscale_uses_one_charge_per_source_target_and_mode(self):
         source, _ = self.finished_run()
