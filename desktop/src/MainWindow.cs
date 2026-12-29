@@ -91,6 +91,9 @@ namespace DreaminaStudio.Desktop
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         private readonly ServerConfigStore _configStore;
+        private string _documentRoute;
+        private string _loadingRoute;
+        private ulong _loadingNavigation;
         private readonly LocalProxyServer _proxyServer;
         private readonly DesktopOtaManager _otaManager;
         private readonly LocalDevUpdater _localDevUpdater;
@@ -335,6 +338,13 @@ namespace DreaminaStudio.Desktop
             core.WebMessageReceived += OnWebMessageReceived;
             core.NewWindowRequested += OnNewWindowRequested;
             core.NavigationStarting += OnNavigationStarting;
+            // A cancelled navigation leaves the previous document running. Bind legacy
+            // OTA calls to a new route only once that document actually loads.
+            core.ContentLoading += (s, e) =>
+            {
+                if (e.NavigationId == _loadingNavigation)
+                    _documentRoute = e.IsErrorPage ? null : _loadingRoute;
+            };
             core.ProcessFailed += OnWebViewProcessFailed;
 
             _webViewReady = true;
@@ -403,6 +413,9 @@ namespace DreaminaStudio.Desktop
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
         {
             string uriStr = e.Uri ?? "";
+            _loadingNavigation = e.NavigationId;
+            _loadingRoute = uriStr.StartsWith(_proxyServer.BaseUrl + "/", StringComparison.OrdinalIgnoreCase)
+                ? _configStore.GetSnapshot().RouteId : null;
             if (uriStr.StartsWith(_proxyServer.BaseUrl, StringComparison.OrdinalIgnoreCase) ||
                 uriStr.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
                 uriStr.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) ||
@@ -601,6 +614,8 @@ namespace DreaminaStudio.Desktop
 
         private async Task<object> DispatchRpcAsync(string method, Dictionary<string, object> p)
         {
+            if (method.StartsWith("ota:", StringComparison.Ordinal))
+                _otaManager.RequireRoute(_documentRoute, GetStr(p, "routeId"));
             switch (method)
             {
                 case "window:startDrag":

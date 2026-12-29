@@ -248,7 +248,7 @@ namespace DreaminaStudio.Desktop
             }
 
             var configStore = new ServerConfigStore();
-            var otaManager = new DesktopOtaManager(configStore.GetAppDataRoot());
+            var otaManager = new DesktopOtaManager(configStore);
             otaManager.PrepareOnStartup(AppVersionCode);
 
             using (var proxy = new LocalProxyServer(configStore, otaManager))

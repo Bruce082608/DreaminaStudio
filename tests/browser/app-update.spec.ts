@@ -24,15 +24,17 @@ async function assertNoHorizontalOverflow(page: Page) {
 
 async function installDesktopBridgeMock(
   page: Page,
-  { versionCode = 1, versionName = '1.0.0', webVersion = 0 } = {},
+  { versionCode = 1, versionName = '1.0.0', webVersion = 0, routeId = '' } = {},
 ) {
-  await page.addInitScript(({ vCode, vName, wVer }) => {
+  await page.addInitScript(({ vCode, vName, wVer, routeId }) => {
     let appliedOtaCount = 0;
     let confirmedOtaCount = 0;
+    const routes: Record<string, unknown> = {};
 
     (window as unknown as Record<string, unknown>).__OTA_STATS__ = () => ({
       appliedOtaCount,
       confirmedOtaCount,
+      routes,
     });
 
     const emit = (event: string, payload: unknown) => {
@@ -74,9 +76,11 @@ async function installDesktopBridgeMock(
           const method = String(msg.method || '');
           const params = msg.params || {};
           if (!id) return;
+          if (method.startsWith('ota:')) routes[method] = params.routeId;
 
           if (method === 'app:getInfo' || method === 'server:getConfig') {
             window.setTimeout(() => reply(id, {
+              routeId,
               isNative: true,
               platform: 'windows',
               arch: 'x64',
@@ -183,7 +187,7 @@ async function installDesktopBridgeMock(
         },
       },
     };
-  }, { vCode: versionCode, vName: versionName, wVer: webVersion });
+  }, { vCode: versionCode, vName: versionName, wVer: webVersion, routeId });
 }
 
 async function mockCommonApi(
@@ -498,7 +502,7 @@ test('ProfilePage manual update check reports up-to-date status on Windows deskt
 
 test('native desktop silently stages OTA hot-update and prompts a lightweight refresh banner', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await installDesktopBridgeMock(page, { versionCode: 2, versionName: '1.1.0', webVersion: 0 });
+  await installDesktopBridgeMock(page, { versionCode: 2, versionName: '1.1.0', webVersion: 0, routeId: 'qa-route' });
   await mockCommonApi(page, {
     latestOta: {
       bundleVersion: 1,
@@ -523,9 +527,12 @@ test('native desktop silently stages OTA hot-update and prompts a lightweight re
   await assertNoHorizontalOverflow(page);
 
   await banner.getByRole('button', { name: '立即刷新' }).click();
-  const stats = await page.evaluate(() => (window as unknown as { __OTA_STATS__: () => { appliedOtaCount: number; confirmedOtaCount: number } }).__OTA_STATS__());
+  const stats = await page.evaluate(() => (window as unknown as {
+    __OTA_STATS__: () => { appliedOtaCount: number; confirmedOtaCount: number; routes: Record<string, string> }
+  }).__OTA_STATS__());
   expect(stats.confirmedOtaCount).toBeGreaterThanOrEqual(1);
   expect(stats.appliedOtaCount).toBe(1);
+  expect(stats.routes).toEqual({ 'ota:confirm': 'qa-route', 'ota:download': 'qa-route', 'ota:apply': 'qa-route' });
 });
 
 test('Admin Console one-click OTA push updates status cleanly on 360px phone', async ({ page }) => {
