@@ -99,8 +99,6 @@ class CreateViewModel(
     val serverConfig: StateFlow<ServerConfig> = serverConfigStore.config
 
     private val uploadJobs = mutableMapOf<String, Job>()
-    private var lastPayloadSignature: AgentCreatePayload? = null
-    private var pendingIdempotencyKey: String? = null
 
     init {
         viewModelScope.launch {
@@ -639,13 +637,6 @@ class CreateViewModel(
         }
 
         val payload = CreateDraftReducer.buildPayload(reconciled)
-        // A price change after a lost response must still recover the original run.
-        val signature = payload.copy(maxCreditCost = 0)
-        if (lastPayloadSignature != signature || pendingIdempotencyKey == null) {
-            lastPayloadSignature = signature
-            pendingIdempotencyKey = UUID.randomUUID().toString()
-        }
-        val idempotencyKey = pendingIdempotencyKey
 
         _uiState.value = reconciled.copy(
             isSubmitting = true,
@@ -654,10 +645,8 @@ class CreateViewModel(
         )
 
         viewModelScope.launch {
-            runsRepository.createRun(payload, idempotencyKey = idempotencyKey).fold(
+            runsRepository.createRun(payload).fold(
                 onSuccess = { createdRun ->
-                    lastPayloadSignature = null
-                    pendingIdempotencyKey = null
                     _uiState.update { state ->
                         CreateDraftReducer.reconcile(state.copy(
                             isSubmitting = false,

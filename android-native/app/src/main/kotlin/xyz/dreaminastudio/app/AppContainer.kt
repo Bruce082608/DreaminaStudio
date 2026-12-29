@@ -151,6 +151,7 @@ class AppContainer(context: Context) {
         api = api,
         localCache = localRunCache,
         eventStreamClient = eventStreamClient,
+        pendingDirectory = { appContext.noBackupFilesDir.resolve("pending-submissions-v1") },
     )
 
     val mediaExportManager: MediaExportManager = MediaExportManager(

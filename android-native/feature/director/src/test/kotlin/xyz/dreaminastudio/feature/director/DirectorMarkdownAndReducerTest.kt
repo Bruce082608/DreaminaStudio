@@ -17,8 +17,151 @@ import xyz.dreaminastudio.core.model.StudioPlanShot
 import xyz.dreaminastudio.core.model.StudioShotRunSummary
 import xyz.dreaminastudio.core.model.StudioShotTake
 import xyz.dreaminastudio.core.model.TakeQuoteResponse
+import xyz.dreaminastudio.core.model.UploadedReferenceItem
+import xyz.dreaminastudio.core.network.DreaminaJson
 
 class DirectorMarkdownAndReducerTest {
+
+    @Test
+    fun `restoring a session cannot send another deployment its last conversation ID`() {
+        val first = conversationStorageKey("alice", "https://first.test/api")
+        val stored = mapOf(first to "old-plan-conversation")
+        assertEquals("old-plan-conversation", stored[conversationStorageKey("alice", "https://first.test/api")])
+        assertNull(stored[conversationStorageKey("alice", "https://second.test/api")])
+        assertNull(stored[conversationStorageKey("alice", "https://first.test/alternate")])
+        assertNull(stored[conversationStorageKey("bob", "https://first.test/api")])
+        assertNull(stored["active_conversation_alice"])
+    }
+
+    @Test
+    fun `failed conversation selection keeps the send target aligned with the visible draft and uploaded assets`() {
+        val state = DirectorUiState(
+            conversationId = "old", draftInput = "仅供旧方案使用",
+            attachments = listOf(UploadedReferenceItem("local", id = "private", name = "reference")),
+            pinnedPlanActionId = "old-plan",
+        )
+        val loading = state.openingConversation()
+        assertFalse(loading.canSend)
+        val failed = loading.copy(isLoadingConversation = false, errorMessage = "offline")
+        assertTrue(failed.canSend)
+        assertEquals("old", failed.conversationId)
+        assertEquals(state.attachments, failed.attachments)
+        assertEquals(state.draftInput, failed.draftInput)
+        assertEquals("old-plan", failed.pinnedPlanActionId)
+    }
+
+    @Test
+    fun `an action confirmation arriving after a conversation switch cannot repopulate the old plan`() {
+        val older = StudioActionView(actionId = "old-plan", status = "pending")
+        val state = DirectorUiState(conversationId = "old", actionViews = mapOf(older.actionId to older))
+        val delayed = older.copy(status = "running", updatedAt = 77.0)
+        assertEquals(delayed, state.withUpdatedAction(delayed).actionViews["old-plan"])
+        val switched = state.switchedTo("new")
+        assertEquals(switched, switched.withUpdatedAction(delayed))
+        val pinned = switched.copy(pinnedPlanActionId = "new-plan")
+        val newPlan = delayed.copy(actionId = "new-plan")
+        assertEquals(newPlan, pinned.withUpdatedAction(newPlan).actionViews["new-plan"])
+    }
+
+    @Test
+    fun `switching to another conversation requires draft confirmation and resets only conversation state`() {
+        val state = DirectorUiState(
+            conversationId = "old", foreground = true, pinnedPlanActionId = "old-plan",
+            conversations = listOf(DirectorConversationSummary(id = "new")),
+            attachments = listOf(UploadedReferenceItem("upload", name = "reference", isUploading = true)),
+            actionViews = mapOf("old-plan" to StudioActionView(actionId = "old-plan")),
+            isFollowing = true,
+        )
+        assertTrue(state.needsDraftConfirmation("new"))
+        assertFalse(state.needsDraftConfirmation("old"))
+        assertTrue(state.copy(attachments = emptyList(), draftInput = "brief").needsDraftConfirmation(null))
+        val waiting = state.openingConversation().copy(isLoadingConversation = false, pendingSwitch = ConversationSwitch())
+        assertEquals(state, waiting.copy(pendingSwitch = null))
+        val switched = waiting.switchedTo("new")
+        assertNull(switched.pendingSwitch)
+        assertEquals("new", switched.conversationId)
+        assertFalse(switched.hasUploadingAttachments)
+        assertFalse(switched.needsDraftConfirmation(null))
+        assertTrue(switched.visiblePlanIds().isEmpty())
+        assertTrue(switched.actionViews.isEmpty())
+        assertFalse(switched.isFollowing)
+        assertTrue(switched.foreground)
+        assertEquals(state.conversations, switched.conversations)
+        val briefAsset = UploadedReferenceItem("brief", id = "new-id", name = "new-asset")
+        val brief = ConversationSwitch(brief = "new brief", briefAttachments = listOf(briefAsset))
+        val withBrief = waiting.switchedTo("new", brief)
+        assertEquals("new brief", withBrief.draftInput)
+        assertEquals(listOf(briefAsset), withBrief.attachments)
+        assertTrue(withBrief.canSend)
+        assertFalse(withBrief.copy(pendingSwitch = ConversationSwitch()).canSend)
+    }
+
+    private fun pausedPlan(reason: String): StudioActionView = DreaminaJson.instance.decodeFromString(
+        StudioActionView.serializer(),
+        """{"actionId":"p","updatedAt":52.1,"status":"partial","phase":"video",
+            "pauseReason":"请在「比较版本」中重新采用已有视频",
+            "shots":[{"index":1,"state":"failed","run":null,"preferredRunId":null,$reason,
+            "takes":[{"id":"existing","kind":"video","status":"completed"}]}]}""",
+    )
+
+    @Test
+    fun `a deleted preferred video directs users to existing versions`() {
+        val plan = pausedPlan(""""reselectTake":true""")
+        assertEquals("待选版本", formatShotStatusText(plan.shots.single()))
+        assertFalse(plan.canApprovePlan)
+        assertFalse(DirectorMessageReducer.needsActionPolling(plan))
+    }
+
+    @Test
+    fun `a deleted preferred video invalidates a quote even if the action timestamp is unchanged`() {
+        val plan = pausedPlan(""""reselectTake":true""")
+        val target = ShotTakesTarget("p", StudioPlanShot(index = 1, preferredRunId = "deleted"), plan.updatedAt)
+        val request = TrialAttempts().bind(target, "video", TakeQuoteResponse(10, plan.updatedAt))
+        val state = DirectorUiState(takesSheet = target, takesQuote = request, actionViews = mapOf("p" to plan))
+        assertNull(state.withLatestShot().takesQuote)
+    }
+
+    @Test
+    fun `a paused settlement remains visible and refreshes until the refund is confirmed`() {
+        val pending = pausedPlan(""""refundPending":true""")
+        val manual = pausedPlan(""""manualSettlement":"manual_reconciliation"""")
+        val refunded = pausedPlan(""""manualSettlement":"manual_refunded"""")
+        assertFalse(pending.canApprovePlan)
+        assertFalse(manual.canApprovePlan)
+        assertTrue(refunded.canApprovePlan)
+        assertEquals("等待退款", formatShotStatusText(pending.shots.single()))
+        assertEquals("等待核对", formatShotStatusText(manual.shots.single()))
+        assertTrue(DirectorMessageReducer.needsActionPolling(pending))
+        assertTrue(DirectorMessageReducer.needsActionPolling(manual))
+        assertFalse(DirectorMessageReducer.needsActionPolling(refunded))
+        assertFalse(DirectorMessageReducer.actionChargeSignature(manual) == DirectorMessageReducer.actionChargeSignature(refunded))
+    }
+
+    @Test
+    fun `resume refreshes a distinct set of visible plans without discarding the draft or editor`() {
+        val plan = pausedPlan(""""reselectTake":true""")
+        val shot = plan.shots.single()
+        val state = DirectorUiState(
+            pinnedPlanActionId = "p", editingShot = ShotEditorTarget("editor", shot, 43.0),
+            takesSheet = ShotTakesTarget("p", shot, plan.updatedAt),
+            draftInput = "未发送的创作要求", actionViews = mapOf("p" to plan),
+        )
+        assertTrue(state.visiblePlanIds().isEmpty())
+        val resumed = state.copy(foreground = true)
+        assertEquals(setOf("p", "editor"), resumed.visiblePlanIds())
+        assertTrue(resumed.copy(isLoadingConversation = true).visiblePlanIds().isEmpty())
+        assertEquals(setOf("p"), resumed.copy(busyActionIds = setOf("editor")).visiblePlanIds())
+        val corrected = shot.copy(reselectTake = false, preferredRunId = "existing")
+        val updated = plan.copy(shots = listOf(corrected), updatedAt = 52.2, pauseReason = null)
+        val refreshed = resumed.copy(actionViews = mapOf("p" to updated)).withLatestShot()
+        assertEquals("existing", refreshed.takesSheet?.shot?.preferredRunId)
+        assertEquals(state.draftInput, refreshed.draftInput)
+        assertEquals(state.editingShot, refreshed.editingShot)
+        assertTrue(updated.canApprovePlan)
+        val directorFollowing = updated.copy(awaitingRetryFollowup = true)
+        assertFalse(directorFollowing.canApprovePlan)
+        assertTrue(DirectorMessageReducer.needsActionPolling(directorFollowing))
+    }
 
     @Test
     fun `a retry reuses the nonce across quote changes and reopening only for the same trial`() {

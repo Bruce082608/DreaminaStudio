@@ -236,7 +236,7 @@ fun ShotTakesBottomSheet(
 
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
-        title = "试拍与构图版本",
+        title = if (shot.reselectTake) "比较版本" else "试拍与构图版本",
         subtitle = shot.title.ifBlank { "镜头试拍" },
     ) {
         Column(
@@ -245,6 +245,12 @@ fun ShotTakesBottomSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (shot.reselectTake) {
+                ActionInfoNote(
+                    text = "原视频版本不可用，采用已有视频无需再次付费。",
+                    tone = BadgeTone.Warm,
+                )
+            }
             if (editable) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -497,6 +503,7 @@ fun ShotTakesBottomSheet(
 
                             if (take.kind == "video" &&
                                 take.status == "completed" &&
+                                (!shot.reselectTake || !take.url.isNullOrBlank()) &&
                                 !isAdopted &&
                                 editable &&
                                 canTrial
