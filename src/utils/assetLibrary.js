@@ -127,6 +127,36 @@ export function resolveReferenceRoleNames(items, libraryAssetNames = null, maxLe
   return resolved;
 }
 
+// Explicit labels take precedence over positional aliases, as in resolve_reference_mentions.
+function mentionTargets(references) {
+  const targets = new Map();
+  for (const ref of references) {
+    if (ref.mediaKind === 'image' && ref.roleName?.trim()) targets.set(ref.roleName.trim(), ref.id);
+  }
+  const counts = { image: 0, video: 0, audio: 0 };
+  for (const { id, mediaKind } of references) {
+    const index = ++counts[mediaKind];
+    const aliases = mediaKind === 'image' ? ['图', '图片'] : [mediaKind === 'video' ? '视频' : '音频'];
+    for (const prefix of aliases) if (!targets.has(prefix + index)) targets.set(prefix + index, id);
+    targets.set(mediaKind + '_file_' + index, id);
+  }
+  return targets;
+}
+
+export function changedReferenceMention(prompt, before, after) {
+  if (!prompt.includes('@')) return '';
+  const original = mentionTargets(before);
+  const next = mentionTargets(after);
+  const names = [...original.keys()].sort((a, b) => b.length - a.length);
+  for (const { index } of prompt.matchAll(/@/g)) {
+    const start = index + 1;
+    const name = names.find(label => prompt.startsWith(label, start)
+      && !/[a-zA-Z0-9_]/.test(prompt.charAt(start + label.length)));
+    if (name && original.get(name) !== next.get(name)) return '@' + name;
+  }
+  return '';
+}
+
 export function formatAssetSize(bytes) {
   const value = Number(bytes) || 0;
   if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;

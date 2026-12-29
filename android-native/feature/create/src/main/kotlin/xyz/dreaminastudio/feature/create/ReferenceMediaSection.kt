@@ -528,8 +528,8 @@ private fun MultimodalTraySection(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                imageRefs.forEachIndexed { idx, item ->
-                    val tag = CreateDraftReducer.buildMentionTag("image", idx + 1)
+                imageRefs.forEach { item ->
+                    val tag = "@" + item.imageRole
                     MultimodalRefTile(
                         item = item,
                         mentionTag = tag,

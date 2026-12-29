@@ -6754,6 +6754,111 @@ test('an opened shot shows its details below the selected story beat', async ({ 
   await expect(box.getByRole('button', { name: '复制' })).toBeVisible();
 });
 
+test('removing a failed image keeps an existing @图2 bound to its original upload', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 350, height: 760 });
+  await page.route('**/api/agent/uploads', route => {
+    const body = route.request().postDataBuffer()!;
+    if (body.includes('first.png')) return route.fulfill({ status: 400, json: { detail: '首图上传失败' } });
+    return route.fulfill({ json: { id: body.includes('second.png') ? 'b' : 'c', mediaType: 'image' } });
+  });
+  await page.goto('/#/create');
+  await page.getByRole('tab', { name: '全能参考', exact: true }).click();
+  await page.locator('.single-composer input[type=file]').first().setInputFiles(
+    ['first.png', 'second.png', 'third.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })),
+  );
+  await expect(page.getByRole('textbox', { name: 'second.png的名称' })).toHaveAttribute('placeholder', '图2');
+  const prompt = page.getByRole('textbox', { name: '全能参考提示词' });
+  await prompt.fill('@图2 走进画面');
+  await page.locator('.single-submit-button').click();
+  await expect(page.getByRole('button', { name: '重试', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '移除first.png' }).click();
+  const submitted = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/agent/runs'));
+  await page.locator('.single-submit-button').click();
+  const payload = (await submitted).postDataJSON();
+  expect(payload.imageIds).toEqual(['b', 'c']);
+  expect(payload.imageIds[payload.imageRoles.indexOf('图2')]).toBe('b');
+  expect(payload.idea).toBe('@图2 走进画面');
+});
+
+test('a phone refuses to remove a mentioned upload without rewriting the prompt', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 350, height: 760 });
+  await page.route('**/api/agent/uploads', route => route.request().postDataBuffer()!.includes('second.png')
+    ? route.fulfill({ status: 400, json: { detail: '上传失败' } })
+    : route.fulfill({ json: { id: 'a', mediaType: 'image' } }));
+  await page.goto('/#/create');
+  await page.getByRole('tab', { name: '全能参考', exact: true }).click();
+  await page.locator('.single-composer input[type=file]').first().setInputFiles(
+    ['first.png', 'second.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })),
+  );
+  const prompt = page.getByRole('textbox', { name: '全能参考提示词' });
+  const text = '@图2走向 @主角，灯光来自 @图20';
+  await page.getByRole('textbox', { name: 'first.png的名称' }).fill('主角');
+  await prompt.fill(text);
+  await page.locator('.single-submit-button').click();
+  await expect(page.getByRole('button', { name: '重试', exact: true })).toBeVisible();
+  for (const [file, role] of [['second', '图2'], ['first', '主角']]) {
+    const remove = page.getByRole('button', { name: '移除' + file + '.png' });
+    await remove.click();
+    await expect(page.getByText('请先修改提示词中的 @' + role, { exact: false }).first()).toBeVisible();
+    await expect(remove).toBeVisible();
+    await expect(prompt).toHaveValue(text);
+  }
+  await prompt.fill('@图20 在 @视频2 中');
+  await page.getByRole('button', { name: '移除second.png' }).click();
+  await page.getByRole('button', { name: '移除first.png' }).click();
+  await expect(page.locator('.single-reference-item')).toHaveCount(0);
+  await expect(prompt).toHaveValue('@图20 在 @视频2 中');
+});
+
+test('mixed media keep role bindings across reordering, undo and page restoration', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 350, height: 760 });
+  await page.route('**/api/agent/uploads', route => {
+    const body = route.request().postDataBuffer()!;
+    const id = body.includes('background.mp4') ? 'v' : body.includes('actor.png') ? 'b' : 'a';
+    return route.fulfill({ json: { id, mediaType: id === 'v' ? 'video' : 'image', durationSeconds: id === 'v' ? 3 : null } });
+  });
+  await page.goto('/#/create');
+  const choose = (name: string) => page.getByRole('tab', { name, exact: true }).click();
+  const role = (file: string) => page.getByRole('textbox', { name: file + '.png的名称' });
+  const prompt = page.getByRole('textbox', { name: '全能参考提示词' });
+  const text = '@图2 走向 @同伴，运镜参考 @视频1';
+  await choose('全能参考');
+  await page.locator('.single-composer input[type=file]').first().setInputFiles(
+    ['other.png', 'actor.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })),
+  );
+  await role('other').fill('同伴');
+  await prompt.fill(text);
+  await choose('首尾帧');
+  await page.getByRole('button', { name: '将actor.png前移' }).click();
+  await choose('全能参考');
+  await expect(role('actor')).toHaveValue('图2');
+  await page.locator('.single-composer input[type=file][accept*="video"]').first()
+    .setInputFiles({ name: 'background.mp4', mimeType: 'video/mp4', buffer: Buffer.from('synthetic-mp4') });
+  const removeVideo = page.getByRole('button', { name: '移除background.mp4' });
+  await removeVideo.click();
+  await expect(page.getByText('请先修改提示词中的 @视频1', { exact: false }).first()).toBeVisible();
+  await page.locator('.single-composer-clear').click();
+  await page.getByRole('button', { name: '撤销清空' }).click();
+  await expect(prompt).toHaveValue(text);
+  await expect.poll(() => page.evaluate(() => {
+    const draft = JSON.parse(localStorage.getItem('dreamina-draft-v1:browser-user') || 'null')?.draft;
+    return draft?.references.map((item: { name: string }) => item.name);
+  })).toEqual(['actor.png', 'other.png', 'background.mp4']);
+  await page.reload();
+  await expect(prompt).toHaveValue(text);
+  await expect(role('actor')).toHaveValue('图2');
+  await expect(role('other')).toHaveValue('同伴');
+  await expect(removeVideo).toBeVisible();
+  const submitted = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/agent/runs'));
+  await page.locator('.single-submit-button').click();
+  expect((await submitted).postDataJSON()).toMatchObject({
+    imageIds: ['b', 'a'], imageRoles: ['图2', '同伴'], videoIds: ['v'], idea: text,
+  });
+});
+
 test('multimodal reference images can submit without typing names, defaulting to asset library name or 图N', async ({ page }) => {
   await app(page);
   const libraryAsset = {

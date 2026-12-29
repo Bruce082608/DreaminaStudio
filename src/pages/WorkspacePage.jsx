@@ -40,6 +40,7 @@ import DesktopReferencePicker from '../components/desktop/DesktopReferencePicker
 import AssetLibraryPanel from '../components/AssetLibraryPanel';
 import { loadAssetThumbUrl } from '../utils/assetBlobs';
 import {
+  changedReferenceMention,
   hasDuplicateExplicitRoleNames,
   isAssetDrag,
   readDraggedAsset,
@@ -972,8 +973,8 @@ function Workspace({
     // A deleted asset may no longer exist on the server, so drop it from the draft too.
     const affected = references.filter((item) => item.uploadId === asset.id && item.file === null);
     if (affected.length === 0) return;
-    affected.forEach(releaseReference);
-    setReferences((current) => current.filter((item) => !affected.includes(item)));
+    const ids = new Set(affected.map(item => item.id));
+    if (editReferences(items => items.filter(item => !ids.has(item.id)))) affected.forEach(releaseReference);
   }
 
   function handleComposerDragOver(event) {
@@ -1541,9 +1542,9 @@ function Workspace({
         dropped.push(item);
       }
     });
-    if (dropped.length > 0) {
+    if (dropped.length > 0 || (isMultimodal && idea.includes('@'))) {
       dropped.forEach(releaseReference);
-      setReferences(kept);
+      setReferences(keepMentionNames(kept));
     }
   }
 
@@ -1982,18 +1983,38 @@ function Workspace({
     )));
   }
 
+  // Only materialise implicit labels when changing a selection with mentions.
+  // Otherwise deleting an earlier failed upload can silently redirect @图2.
+  function keepMentionNames(items) {
+    if (!isMultimodal || !idea.includes('@')) return items;
+    const roles = new Map(imageRefs.map((item, index) => [item.id, resolvedImageRoles[index]]));
+    return items.map(item => roles.has(item.id) && !item.roleName.trim()
+      ? { ...item, roleName: roles.get(item.id) } : item);
+  }
+
+  function editReferences(change) {
+    if (isMultimodal || imageRefs.some(item => item.roleName)) {
+      const before = keepMentionNames(references);
+      const conflict = changedReferenceMention(idea, before, change(before));
+      if (conflict) {
+        setApiError('请先修改提示词中的 ' + conflict + '，避免引用到其他素材。');
+        return false;
+      }
+      setApiError(current => current.startsWith('请先修改提示词中的 @') ? '' : current);
+    }
+    setReferences(current => change(keepMentionNames(current)));
+    return true;
+  }
+
   function removeReference(referenceId) {
-    const removedError = references.find(item => item.id === referenceId)?.uploadError;
-    if (removedError) setApiError(current => current === removedError ? '' : current);
-    setReferences((current) => {
-      const itemToRemove = current.find((item) => item.id === referenceId);
-      if (itemToRemove) releaseReference(itemToRemove);
-      return current.filter((item) => item.id !== referenceId);
-    });
+    const removed = references.find(item => item.id === referenceId);
+    if (!removed || !editReferences(items => items.filter(item => item.id !== referenceId))) return;
+    releaseReference(removed);
+    if (removed.uploadError) setApiError(current => current === removed.uploadError ? '' : current);
   }
 
   function moveReference(referenceId, direction) {
-    setReferences((current) => {
+    editReferences((current) => {
       const index = current.findIndex((item) => item.id === referenceId);
       const target = index + direction;
       if (index < 0 || target < 0 || target >= current.length) return current;

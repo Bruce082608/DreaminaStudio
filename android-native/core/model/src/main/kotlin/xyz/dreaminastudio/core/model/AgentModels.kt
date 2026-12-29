@@ -377,6 +377,7 @@ data class UploadedReferenceItem(
     val uploadProgress: Float = 0f,
     val isUploading: Boolean = false,
     val error: String? = null,
+    val imageRole: String = "",
 )
 
 data class CreationDraft(
