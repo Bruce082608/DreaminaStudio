@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 try:
     from .performance import observe
 except ImportError:  # pragma: no cover
@@ -3064,6 +3064,7 @@ class StateStore:
     def accept_uploaded_reference(
         self, payload: Mapping[str, Any], *, staged_path: Path, count_limit: Optional[int], total_limit: int,
         library_bytes_limit: Optional[int] = None,
+        authorize: Optional[Callable[[sqlite3.Connection], object]] = None,
     ) -> Dict[str, Any]:
         """Atomically admit an upload; file move is compensated if commit fails.
 
@@ -3074,6 +3075,10 @@ class StateStore:
         moved = False
         try:
             with self.transaction() as connection:
+                # A browser session may change while buffering or decoding media.
+                # Check it before both idempotent reads and publication under this lock.
+                if authorize is not None:
+                    authorize(connection)
                 if payload.get("uploadKey"):
                     row = connection.execute(
                         "SELECT * FROM uploaded_references WHERE user_id = ? AND upload_scope = ? AND upload_key = ?",

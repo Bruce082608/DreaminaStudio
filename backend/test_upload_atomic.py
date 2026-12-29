@@ -283,6 +283,37 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(StateStore(self.store.database_path).get_uploaded_reference('legacy')['sizeBytes'], len(PNG))
         self.assertEqual(restored.database_info()['user_version'], 15)
 
+    def test_upload_session_rotation_before_admission_publishes_nothing_and_allows_a_fresh_retry(self):
+        client = TestClient(main.app)
+        self.addCleanup(client.close)
+        accept = self.store.accept_uploaded_reference
+        files = {"image": ("reference.png", PNG, "image/png")}
+
+        def rotate_then_accept(*args, **kwargs):
+            self.store.update_user_metadata(self.user.id, increments=["tokenVersion"])
+            return accept(*args, **kwargs)
+
+        for path in ("/agent/uploads", "/agent/assets"):
+            with self.subTest(path=path):
+                original = self.store.list_uploaded_references()
+                cache = dict(runtime_state.uploaded_references)
+                existing = set(app_config.UPLOADS_DIR.rglob("*.png"))
+                version = self.store.get_user(user_id=self.user.id).get("tokenVersion", 0)
+                headers = {"Authorization": f"Bearer {main.create_auth_token(self.user.email, version)}",
+                           "Idempotency-Key": "rotating-upload"}
+                with patch.object(self.store, "accept_uploaded_reference", side_effect=rotate_then_accept):
+                    response = client.post(path, headers=headers, files=files)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(self.store.list_uploaded_references(), original)
+                self.assertEqual(runtime_state.uploaded_references, cache)
+                self.assertEqual(set(app_config.UPLOADS_DIR.rglob("*.png")), existing)
+                self.assert_clean()
+                headers["Authorization"] = f"Bearer {main.create_auth_token(self.user.email, version + 1)}"
+                fresh = client.post(path, headers=headers, files=files)
+                self.assertEqual(fresh.status_code, 200, fresh.text)
+                retry = client.post(path, headers=headers, files=files)
+                self.assertEqual(retry.json()["id"], fresh.json()["id"])
+
     async def test_http_retries_and_asset_rename_keep_idempotency(self):
         client = TestClient(main.app)
         self.addCleanup(client.close)

@@ -30,6 +30,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             patch.object(app_config, "DATA_DIR", self.data_dir),
             patch.object(app_config, "DATABASE_URL", ""),
             patch.object(app_config, "PRICING_FILE", ""),
+            patch.object(app_config, "SETTINGS_FILE", self.data_dir / "agent_settings.json"),
             patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
             patch.object(
                 app_config,
@@ -110,6 +111,9 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         code = self.client.post("/admin/recharge-codes/batches", headers=root_headers, json=batch).json()["codes"][0]
         pricing = self.client.get("/admin/pricing", headers=root_headers).json()
         before_file = app_config.get_pricing_file_path().read_bytes()
+        before_control = self.client.get("/submission-control").json()
+        model = "seedance2.0fast"
+        listed = self.client.get("/models/availability").json()["enabled"][model]
         previous_check = deps._require_admin_2fa_if_enforced
 
         def revoke_after_check(user):
@@ -121,6 +125,16 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             ("POST", "/admin/users/target/credits", grant),
             ("PUT", "/admin/users/target/role", {"role": "admin"}),
             ("POST", "/admin/users/target/revoke-sessions", None),
+            ("PATCH", f"/admin/models/availability/{model}", {"enabled": not listed}),
+            ("PUT", "/admin/agent/config", {"jimengMode": "mock", "jimengModel": model, "jimengRegion": "cn"}),
+            ("PUT", "/admin/notification-config", {"qqBotEnabled": False}),
+            ("PUT", "/admin/submission-control", {
+                "paused": True, "registrationEnabled": False, "rechargeEnabled": False,
+            }),
+            ("POST", "/admin/notifications", {
+                "audience": "user", "recipientUserId": member.id, "title": "测试提醒",
+                "message": "请查看任务记录", "idempotencyKey": "stale-notification",
+            }),
             ("POST", "/admin/recharge-codes/batches", batch),
             ("POST", "/admin/recharge-codes/revoke", {"code": code}),
             ("PUT", "/admin/pricing", pricing),
@@ -138,10 +152,37 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         after = store.get_user(user_id=member.id)
         self.assertEqual((after["creditBalance"], after["role"], after.get("tokenVersion", 0)), (15, "user", 0))
         self.assertEqual(store.list_credit_transactions(), [])
+        self.assertEqual(self.client.get("/submission-control").json(), before_control)
+        self.assertEqual(self.client.get("/models/availability").json()["enabled"][model], listed)
+        self.assertFalse(app_config.SETTINGS_FILE.exists())
+        self.assertFalse(app_config.NOTIFICATION_SETTINGS_FILE.exists())
+        self.assertEqual(self.client.get("/notifications", headers=self.auth_headers(member.email)).json(), [])
         self.assertEqual(len(recharge_codes.list_recharge_code_batches()), 1)
         self.assertEqual(app_config.get_pricing_file_path().read_bytes(), before_file)
         response = self.client.post("/billing/redeem", headers=self.auth_headers(member.email), json={"code": code})
         self.assertEqual(response.status_code, 200, response.text)
+
+    def test_notification_config_waits_for_validation_before_final_permission_check(self):
+        actor = self.add_user(user_id="notice-admin", email="notice-admin@example.test", role="admin")
+        store = main.get_state_store()
+        path = "/admin/notification-config"
+        headers = self.auth_headers(actor.email)
+        saved = self.client.put(path, headers=headers, json={"qqBotEnabled": False})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        before = app_config.NOTIFICATION_SETTINGS_FILE.read_bytes()
+
+        async def rotate_during_validation(settings, *, force_refresh):
+            self.assertTrue(force_refresh)
+            store.update_user_metadata(actor.id, increments=["tokenVersion"])
+            return "mock-result"
+
+        with patch("backend.routes.admin_routes.get_qq_bot_access_token", side_effect=rotate_during_validation):
+            response = self.client.put(path, headers=headers, json={
+                "qqBotEnabled": True, "qqBotAppId": "local-fixture",
+                "qqBotClientSecret": "unused-fixture", "qqBotGroupOpenId": "local-only",
+            })
+        self.assertEqual(response.status_code, 401, response.text)
+        self.assertEqual(app_config.NOTIFICATION_SETTINGS_FILE.read_bytes(), before)
 
     def test_redeem_after_session_rotation_leaves_the_code_unused(self):
         actor = self.add_user(user_id="issuer", email="issuer@example.test", role="super_admin")
