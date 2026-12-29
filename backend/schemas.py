@@ -93,6 +93,10 @@ class Shot(BaseModel):
     externalQueueUpdatedAt: Optional[float] = None
     externalSubmissionUncertain: bool = False
     externalReconciliationState: Optional[str] = None
+    # Internal SQLite state. Never include credential bindings in public models.
+    providerCredentialId: Optional[str] = Field(default=None, exclude=True, repr=False)
+    providerPausedAt: Optional[float] = Field(default=None, exclude=True, repr=False)
+    providerPausedSeconds: float = Field(default=0.0, exclude=True, repr=False)
     # External providers: billed upstream usage, for margin reconciliation.
     providerTokens: Optional[int] = None
     providerCostYuan: Optional[float] = None

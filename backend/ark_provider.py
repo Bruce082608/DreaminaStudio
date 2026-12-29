@@ -31,7 +31,7 @@ try:
     from .dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from .provider_submission import check_poll_receipt, post_paid_task, task_receipt
+    from .provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
     from .provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
     from .provider_media import reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -41,7 +41,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from provider_submission import check_poll_receipt, post_paid_task, task_receipt
+    from provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
     from provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
     from provider_media import reference_prompt, signed_provider_media_url
 
@@ -393,12 +393,12 @@ def classify_task_failure(task: Dict[str, Any]) -> ExternalProviderError:
 
 
 async def _create_task(
-    body: Dict[str, Any], *, before_submit: Optional[Callable[[], Awaitable[Any]]] = None,
+    body: Dict[str, Any], *, before_submit: Optional[Callable[[], Awaitable[Any]]] = None, shot: Any = None,
 ) -> str:
     async with _client() as client:
         response = await post_paid_task(
             client, "/contents/generations/tasks", label="方舟", body=body,
-            headers=_auth_headers(), before_submit=before_submit,
+            headers=submission_headers(shot, "ark", _auth_headers()), before_submit=before_submit,
         )
     payload = _parse_json(response)
     status = response.status_code
@@ -408,9 +408,10 @@ async def _create_task(
     return task_receipt("方舟", status, payload.get("id"))
 
 
-async def get_ark_task(task_id: str) -> Tuple[int, Dict[str, Any]]:
+async def get_ark_task(task_id: str, *, shot: Any = None) -> Tuple[int, Dict[str, Any]]:
+    headers = poll_headers(shot, "ark", task_id, _auth_headers)
     async with _client() as client:
-        response = await client.get(f"/contents/generations/tasks/{quote(task_id, safe='')}", headers=_auth_headers())
+        response = await client.get(f"/contents/generations/tasks/{quote(task_id, safe='')}", headers=headers)
     return response.status_code, _parse_json(response)
 
 
@@ -469,7 +470,7 @@ async def wait_for_ark_task(
     last_status: Optional[str] = None
     while True:
         try:
-            status_code, task = await get_ark_task(task_id)
+            status_code, task = await get_ark_task(task_id, shot=shot)
         except httpx.HTTPError as exc:
             raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务", detail=str(exc)) from exc
         check_poll_receipt("方舟", task_id, status_code, task.get("id"), task.get("task_id"))
@@ -547,7 +548,7 @@ async def generate_ark_media(
                 user_id=run.userId,
                 remaining_seconds=timeout_seconds,
             )
-            task_id = await _create_task(body, before_submit=before_submit)
+            task_id = await _create_task(body, before_submit=before_submit, shot=shot)
             logger.info("Ark task %s created for run %s scene %s (%s %s).", task_id, run.id, scene.id, model, resolution)
             if on_submit:
                 await on_submit(task_id)

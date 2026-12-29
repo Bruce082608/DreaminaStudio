@@ -13,6 +13,7 @@ try:
     from . import zexi_settings
     from .jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderError, ExternalTaskPending
+    from .provider_submission import poll_headers, submission_headers
     from .provider_media import DOWNLOAD_TIMEOUT, is_mp4, reference_prompt, signed_provider_media_url
     from .zexi_catalog import ZEXI_MODELS
     from .zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
@@ -20,6 +21,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import zexi_settings
     from jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from provider_errors import ExternalProviderError, ExternalTaskPending
+    from provider_submission import poll_headers, submission_headers
     from provider_media import DOWNLOAD_TIMEOUT, is_mp4, reference_prompt, signed_provider_media_url
     from zexi_catalog import ZEXI_MODELS
     from zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
@@ -171,10 +173,10 @@ def _error(model: str, status: int, payload: dict, task_id: Optional[str] = None
     return ExternalProviderError(message, code=code, submit_id=task_id, reason=f"HTTP {status}")
 
 
-async def _create_task(model: str, body: dict) -> str:
+async def _create_task(model: str, body: dict, headers: dict) -> str:
     try:
         async with httpx.AsyncClient(timeout=API_TIMEOUT, follow_redirects=False) as client:
-            response = await client.post(VIDEOS, json=body, headers=_headers(model))
+            response = await client.post(VIDEOS, json=body, headers=headers)
     except (httpx.HTTPError, httpx.InvalidURL, UnicodeError):
         raise JimengCliSubmissionUncertain(UNCERTAIN) from None
     payload = _payload(response)
@@ -305,7 +307,8 @@ async def wait_for_zexi_task(
         raise ExternalProviderError("泽西任务编号无效", code="InvalidTaskId")
     deadline = time.monotonic() + max(float(timeout_seconds), 0.0)
     last_status = None
-    async with httpx.AsyncClient(headers=_headers(model), timeout=API_TIMEOUT, follow_redirects=False) as client:
+    headers = poll_headers(shot, "zexi", task_id, lambda: _headers(model))
+    async with httpx.AsyncClient(headers=headers, timeout=API_TIMEOUT, follow_redirects=False) as client:
         while True:
             try:
                 response = await client.get(f"{VIDEOS}/{task_id}")
@@ -373,10 +376,11 @@ async def generate_zexi_media(
         )
         # Journal the in-flight request before network I/O. A restart while
         # waiting for a receipt must never trigger a second billable POST.
+        headers = submission_headers(shot, "zexi", _headers(model))
         if before_submit:
             await before_submit()
         try:
-            task_id = await _create_task(model, body)
+            task_id = await _create_task(model, body, headers)
         except ExternalProviderError:
             shot.externalSubmissionUncertain = False
             raise

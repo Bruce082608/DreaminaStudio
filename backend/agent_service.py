@@ -64,6 +64,7 @@ try:
     )
     from .generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
     from .provider_errors import ExternalProviderError
+    from .provider_submission import ProviderCredentialsChanged, poll_headers
     from . import ark_provider, comfy_provider, minimax_provider, novel_provider, provider_health
     from . import zexi_provider, zexi_settings
     from .generation_errors import hide_run_faults
@@ -158,6 +159,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
     from provider_errors import ExternalProviderError
+    from provider_submission import ProviderCredentialsChanged, poll_headers
     import ark_provider
     import zexi_provider
     import zexi_settings
@@ -310,8 +312,19 @@ def persist_agent_run(run: AgentRun) -> bool:
     return True
 
 
-def persist_shot(shot: Shot, run_id: Optional[str] = None) -> None:
+def _shot_storage_payload(shot: Shot) -> dict[str, Any]:
     payload = jsonable_encoder(shot)
+    if shot.providerCredentialId:
+        payload.update(
+            providerCredentialId=shot.providerCredentialId,
+            providerPausedAt=shot.providerPausedAt,
+            providerPausedSeconds=shot.providerPausedSeconds,
+        )
+    return payload
+
+
+def persist_shot(shot: Shot, run_id: Optional[str] = None) -> None:
+    payload = _shot_storage_payload(shot)
     if run_id:
         payload["runId"] = run_id
     get_state_store().upsert_shot(payload, default_run_id=run_id)
@@ -323,7 +336,7 @@ def persist_runtime_state(run: AgentRun) -> None:
 
 def _runtime_snapshot(run):
     return agent_run_storage_payload(run), [
-        {**jsonable_encoder(shots_db[scene.id]), 'runId': run.id}
+        {**_shot_storage_payload(shots_db[scene.id]), 'runId': run.id}
         for scene in run.scenes if scene.id in shots_db
     ]
 
@@ -574,6 +587,14 @@ async def resume_persistent_tasks() -> None:
         if run.status == "queued" and shot and shot.externalTaskId:
             # Older restarts also marked paid upstream submissions as queued.
             run.status = "generating"
+        if run.status == "generating" and shot and shot.externalTaskId:
+            if shot.providerCredentialId:
+                try:
+                    await run_blocking("provider_credential", _check_provider_credential, run, shot)
+                except ProviderCredentialsChanged as exc:
+                    _pause_for_credentials(run, shot, exc)
+            elif run_provider(run) in {ARK_PROVIDER, MINIMAX_PROVIDER, ZEXI_PROVIDER}:
+                logger.warning("Legacy run %s predates provider credential binding. Its owner cannot be verified.", run.id)
         if (
             run.status in {"queued", "generating"}
             and run.scenes
@@ -605,7 +626,8 @@ async def resume_persistent_tasks() -> None:
             shot.status = "waiting"
             if shot.externalTaskId:
                 run.status = "generating"
-                run.stage = PROVIDER_ACTIVE_STAGES.get(provider, (None, "jimeng_waiting_external"))[1]
+                if not shot.providerPausedAt:
+                    run.stage = PROVIDER_ACTIVE_STAGES.get(provider, (None, "jimeng_waiting_external"))[1]
                 shot.progress = max(shot.progress, 5)
             else:
                 run.status = "queued"
@@ -1249,6 +1271,33 @@ def cancel_queued_generation_run(run: AgentRun) -> bool:
     return True
 
 
+def _check_provider_credential(run: AgentRun, shot: Shot) -> None:
+    """Preflight for restart/deadline decisions. Actual GETs recheck their exact headers."""
+    if shot.providerCredentialId and shot.externalTaskId:
+        lane = run_provider(run)
+        factory = {
+            ARK_PROVIDER: ark_provider._auth_headers,
+            MINIMAX_PROVIDER: minimax_provider._auth_headers,
+            ZEXI_PROVIDER: lambda: zexi_provider._headers(run.jimengModel),
+        }.get(lane)
+        if factory:
+            poll_headers(shot, lane, shot.externalTaskId, factory)
+
+
+def _pause_for_credentials(run: AgentRun, shot: Shot, exc: ProviderCredentialsChanged) -> None:
+    if not shot.providerPausedAt:
+        logger.warning("Pausing run %s until the original provider credential is restored.", run.id)
+        shot.providerPausedAt = time.time()
+    shot.status = "waiting"
+    shot.externalStatus = "credentials_changed"
+    shot.error = str(exc)
+    run.status = "generating"
+    run.stage = "provider_credentials_changed"
+    run.error = str(exc)
+    run.updatedAt = time.time()
+    sync_run_from_shots(run, persist=False)
+
+
 def generation_run_remaining_seconds(run: AgentRun, *, now: Optional[float] = None) -> float:
     # A run may wait in the studio queue indefinitely. The delivery deadline
     # starts once an account begins processing it, so upstream queue latency
@@ -1257,6 +1306,10 @@ def generation_run_remaining_seconds(run: AgentRun, *, now: Optional[float] = No
         return float(GENERATION_RUN_TIMEOUT_SECONDS)
     started_at = run.generationStartedAt or run.creditChargedAt or run.createdAt
     elapsed = (time.time() if now is None else now) - started_at
+    if run.scenes and (shot := shots_db.get(run.scenes[0].id)) and shot.providerCredentialId:
+        if shot.providerPausedAt:
+            return float(GENERATION_RUN_TIMEOUT_SECONDS)
+        elapsed -= shot.providerPausedSeconds
     return max(float(GENERATION_RUN_TIMEOUT_SECONDS) - elapsed, 0.0)
 
 
@@ -1582,11 +1635,16 @@ async def reconcile_late_official_results() -> int:
             except sqlite3.Error:
                 logger.exception("Refund for run %s still pending after SQLite failure.", run.id)
             continue
-        if (
-            run.status == "generating" and generation_run_remaining_seconds(run, now=now) <= 0
-            and generation_scheduler.cancel_run(run.id)
-        ):
-            await run_blocking("generation_expire", expire_generation_run, run)
+        if run.status == "generating" and generation_run_remaining_seconds(run, now=now) <= 0:
+            if run.id not in active and run.scenes and (shot := shots_db.get(run.scenes[0].id)) and shot.providerCredentialId:
+                try:
+                    await run_blocking("provider_credential", _check_provider_credential, run, shot)
+                except ProviderCredentialsChanged as exc:
+                    _pause_for_credentials(run, shot, exc)
+                    await persist_runtime_state_async(run)
+                    continue
+            if generation_scheduler.cancel_run(run.id):
+                await run_blocking("generation_expire", expire_generation_run, run)
     candidates = late_reconciliation_candidates()
     for ready_run in list(agent_runs.values()):
         if ready_run.status == "generating" and ready_run.stage == "result_ready":
@@ -1698,6 +1756,11 @@ async def reconcile_late_official_results() -> int:
                     timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
                     media_kind=run_media_kind(run),
                 )
+        except ProviderCredentialsChanged as exc:
+            if run.status == "reconciling" and run.error != str(exc):
+                run.error = str(exc)
+                await persist_runtime_state_async(run)
+            continue
         except JimengCliTaskPending:
             if run.status == "reconciling":
                 await persist_runtime_state_async(run)
@@ -2209,6 +2272,11 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
         if run.status in {"completed", "failed"}:
             await run_blocking('generation_lease_release', get_state_store().release_jimeng_account_leases_for_run, run.id)
         return
+    if shot.providerCredentialId and (shot.providerPausedAt or generation_run_remaining_seconds(run) <= 0):
+        await run_blocking("provider_credential", _check_provider_credential, run, shot)
+        if shot.providerPausedAt:
+            shot.providerPausedSeconds += max(0, time.time() - shot.providerPausedAt)
+            shot.providerPausedAt = None
     # Check the post-dispatch delivery deadline before trying to acquire an
     # account lease. A task that is still in the studio queue intentionally has
     # no deadline; once dispatched, an occupied account must not requeue it
@@ -2359,6 +2427,11 @@ async def handle_generation_failure(
                 account.id,
                 task.scene_id,
             )
+        return
+    if isinstance(exc, ProviderCredentialsChanged):
+        if not shot.providerPausedAt:
+            _pause_for_credentials(run, shot, exc)
+            await persist_runtime_state_async(run)
         return
     if isinstance(exc, JimengCliTaskPending):
         if generation_run_remaining_seconds(run) <= 0:

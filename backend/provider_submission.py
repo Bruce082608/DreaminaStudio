@@ -1,4 +1,5 @@
-"""Shared receipt handling for paid Ark and MiniMax requests."""
+"""Shared receipt and credential handling for paid HTTP requests."""
+import hashlib
 from typing import Any, Awaitable, Callable, Optional
 
 import httpx
@@ -9,6 +10,44 @@ try:
 except ImportError:  # pragma: no cover - flat container layout
     from jimeng_cli import JimengCliSubmissionUncertain
     from provider_errors import ExternalProviderError, ExternalTaskPending
+
+
+class ProviderCredentialsChanged(ExternalTaskPending):
+    """A paid order can only be polled with its original provider credential."""
+
+    cooldown_account = False
+    counts_as_account_failure = False
+    retry_delay_seconds = 60.0
+
+    def __init__(self, task_id: str):
+        super().__init__(
+            task_id, "生成通道凭证已更换或移除，查询已暂停。请管理员恢复提交时的原凭证，系统将自动续查。",
+            status="credentials_changed",
+        )
+
+
+def _credential_id(lane: str, headers: dict) -> str:
+    return hashlib.sha256(f"{lane}\0{headers['Authorization']}".encode()).hexdigest()
+
+
+def submission_headers(shot: Any, lane: str, headers: dict) -> dict:
+    if shot is not None:
+        shot.providerCredentialId = _credential_id(lane, headers)
+    return headers
+
+
+def poll_headers(shot: Any, lane: str, task_id: str, get_headers: Callable[[], dict]) -> dict:
+    """Check the exact request snapshot. Pre-upgrade orders have no binding."""
+    binding = getattr(shot, "providerCredentialId", None)
+    try:
+        headers = get_headers()
+    except ExternalProviderError as exc:
+        if binding and exc.code == "ApiKeyMissing":
+            raise ProviderCredentialsChanged(task_id) from None
+        raise
+    if binding and binding != _credential_id(lane, headers):
+        raise ProviderCredentialsChanged(task_id)
+    return headers
 
 
 async def post_paid_task(

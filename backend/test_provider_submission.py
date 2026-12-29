@@ -1,4 +1,7 @@
 """Paid HTTP providers must never repeat a POST when its response is lost."""
+import asyncio
+import inspect
+import time
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -22,6 +25,157 @@ def fake_client(handler):
 
 
 class ProviderSubmissionTest(AccountPoolTestCase):
+    async def test_scheduler_waits_for_original_credential_without_consuming_delivery_budget(self):
+        set_model_availability("minimax_h3", True)
+        self.scheduler.register_account(GenerationAccount(id="minimax", backend="minimax"))
+        held, restored = asyncio.Event(), asyncio.Event()
+        calls, delays = [], []
+        retry = self.scheduler._retry_later
+        original = "fake-account-A-0123456789"
+
+        async def controlled_wait(item, *, delay=None, keep_order=False):
+            delays.append(delay)
+            held.set()
+            await restored.wait()
+            await retry(item, delay=0.01, keep_order=keep_order)
+
+        def gateway(request):
+            calls.append(request.method)
+            if request.method == "POST":
+                app_config.MINIMAX_API_KEY = "fake-account-B-0123456789"
+                return httpx.Response(200, json={"task_id": "accepted"})
+            self.assertEqual(request.headers["Authorization"], f"Bearer {original}")
+            return httpx.Response(200, json={"task": {"id": "accepted", "status": "succeeded"}})
+
+        delivery = JimengCliResult(video_url="https://media.example.test/ok.mp4", files=[], submit_id="accepted")
+        with (
+            patch.object(self.scheduler, "_retry_later", controlled_wait),
+            patch.object(app_config, "MINIMAX_API_KEY", original),
+            patch.object(minimax_provider, "_client", lambda: fake_client(gateway)),
+            patch.object(minimax_provider, "_collect_success", AsyncMock(return_value=delivery)),
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver") as client:
+                response = await client.post(
+                    "/agent/runs", headers={"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"},
+                    json={"taskType": "text2video", "idea": "山峦", "duration": 5, "ratio": "16:9",
+                          "jimengModel": "minimax_h3", "resolution": "768p"},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+            await asyncio.wait_for(held.wait(), 3)
+            run = main.agent_runs[response.json()["id"]]
+            shot = main.shots_db[run.scenes[0].id]
+            self.assertEqual(delays, [60.0])
+            elapsed = 2 * agent_service.GENERATION_RUN_TIMEOUT_SECONDS
+            run.generationStartedAt -= elapsed
+            shot.providerPausedAt -= elapsed
+            await agent_service.reconcile_late_official_results()
+            self.assertEqual((calls, run.stage, run.creditRefundedAt), (["POST"], "provider_credentials_changed", None))
+            app_config.MINIMAX_API_KEY = original
+            restored.set()
+            await self.scheduler.wait_idle(timeout=3)
+            self.assertEqual(self.store.get_agent_run(run.id)["status"], "completed")
+            self.assertEqual(calls, ["POST", "GET"])
+            self.assertEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=run.id)], ["debit"])
+
+    async def test_legacy_receipt_warns_about_missing_binding_and_only_queries(self):
+        _, shot, run = await self.vip_task()
+        run.jimengModel = "ark_seedance2.0"
+        self.mark_submitted(shot, run, account_id="ark", submit_id="legacy")
+        self.scheduler.register_account(GenerationAccount(id="ark", backend="ark"))
+        calls = []
+
+        def gateway(request):
+            calls.append((request.method, request.url.path.split("/")[-1]))
+            return httpx.Response(200, json={"id": "legacy", "status": "succeeded"})
+
+        delivery = JimengCliResult(video_url="https://media.example.test/ok.mp4", files=[], submit_id="legacy")
+        with (
+            patch.object(app_config, "ARK_API_KEY", "fake-legacy-account-key"),
+            patch.object(ark_provider, "_client", lambda: fake_client(gateway)),
+            patch.object(ark_provider, "_collect_success", AsyncMock(return_value=delivery)),
+            self.assertLogs("dreamina_backend", level="WARNING") as logs,
+        ):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            await self.scheduler.wait_idle(timeout=3)
+        self.assertIn("predates provider credential binding", str(logs.output))
+        self.assertEqual(calls, [("GET", "legacy")])
+        self.assertFalse(self.store.list_shots(run_id=run.id)[0].get("providerCredentialId"))
+
+    async def test_rotating_credentials_pauses_accepted_orders_across_restart(self):
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver")
+        self.addAsyncCleanup(client.aclose)
+        original, other = "fake-account-A-0123456789", "fake-account-B-0123456789"
+        headers = {"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"}
+        for module, lane, model, resolution in LANES:
+            with self.subTest(lane=lane):
+                set_model_availability(model, True)
+                account = GenerationAccount(id=lane, backend=lane)
+                key_field = lane.upper() + "_API_KEY"
+                queued, calls = [], []
+
+                async def enqueue(tasks, before_enqueue=None, *, restoring=False):
+                    if before_enqueue:
+                        pending = before_enqueue()
+                        if inspect.isawaitable(pending):
+                            await pending
+                    queued.extend(tasks)
+
+                def gateway(request):
+                    calls.append((request.method, request.headers["Authorization"] == f"Bearer {original}"))
+                    if request.method == "POST":
+                        setattr(app_config, key_field, other)
+                        return httpx.Response(200, json={"task_id" if lane == "minimax" else "id": "receipt"})
+                    task = {"id": "receipt", "status": "succeeded"}
+                    return httpx.Response(200, json={"task": task} if lane == "minimax" else task)
+
+                delivery = JimengCliResult(video_url="https://media.example.test/ok.mp4", files=[], submit_id="receipt")
+                with (
+                    patch.object(self.scheduler, "submit_many", enqueue),
+                    patch.object(app_config, key_field, original),
+                    patch.object(module, "_client", lambda: fake_client(gateway)),
+                    patch.object(module, "_collect_success", AsyncMock(return_value=delivery)),
+                    self.assertLogs("dreamina_backend", level="INFO") as logs,
+                ):
+                    response = await client.post(
+                        "/agent/runs", headers=headers,
+                        json={"taskType": "text2video", "idea": "湖面", "duration": 5, "ratio": "16:9",
+                              "jimengModel": model, "resolution": resolution},
+                    )
+                    self.assertEqual(response.status_code, 200, response.text)
+                    run_id = response.json()["id"]
+                    task = queued.pop()
+                    for key in (other, ""):
+                        if not key:
+                            setattr(app_config, key_field, key)
+                        with self.assertRaises(ExternalTaskPending) as held:
+                            await agent_service.execute_generation_task(task, account)
+                        self.assertGreaterEqual(held.exception.retry_delay_seconds, 30)
+                        await agent_service.handle_generation_failure(task, account, held.exception, True)
+                        self.assertEqual(calls, [("POST", True)])
+                        run = self.store.get_agent_run(run_id)
+                        self.assertEqual(run["stage"], "provider_credentials_changed")
+                        self.assertIn("恢复", run["error"])
+                        self.assertFalse(run.get("creditRefundedAt"))
+                        shot = self.store.list_shots(run_id=run_id)[0]
+                        marker = shot["providerCredentialId"]
+                        self.assertTrue(marker)
+                        self.assertNotIn(original, str(shot))
+                        self.assertNotIn(marker, main.shots_db[task.scene_id].model_dump_json())
+                        self.assertNotIn(marker, (await client.get(f"/agent/runs/{run_id}", headers=headers)).text)
+                        later = time.time() + agent_service.GENERATION_RUN_TIMEOUT_SECONDS * 2
+                        self.assertGreater(agent_service.generation_run_remaining_seconds(main.agent_runs[run_id], now=later), 0)
+                        agent_service.restore_persistent_state()
+                        await agent_service.resume_persistent_tasks()
+                        task = queued.pop()
+                    setattr(app_config, key_field, original)
+                    await agent_service.execute_generation_task(task, account)
+                    self.assertEqual(calls, [("POST", True), ("GET", True)])
+                    self.assertEqual(self.store.get_agent_run(run_id)["status"], "completed")
+                    self.assertEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=run_id)], ["debit"])
+                for private in (original, other, marker):
+                    self.assertNotIn(private, str(logs.output))
+
     async def test_lost_receipt_via_api_and_scheduler_holds_one_debit_across_restart(self):
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver")
         self.addAsyncCleanup(client.aclose)

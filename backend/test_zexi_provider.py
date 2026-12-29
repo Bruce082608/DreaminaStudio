@@ -189,6 +189,19 @@ class ZexiProviderTest(unittest.IsolatedAsyncioTestCase):
         self.submit.assert_awaited_once_with("task_existing")
         self.pause.assert_not_called()
 
+    async def test_group_credential_rotation_does_not_send_old_receipt_to_new_account(self):
+        self.replies = [{"task_id": "task_existing"}, {"status": "queued"}]
+        with self.assertRaises(ExternalTaskPending):
+            await self.generate(timeout_seconds=0)
+        self.key.return_value = "other-synthetic-group-key"
+        with self.assertRaises(ExternalTaskPending):
+            await self.generate(timeout_seconds=0)
+        self.assertEqual([c.method for c in self.calls], ["POST", "GET"])
+        self.key.return_value = KEY
+        self.replies.extend([{"status": "completed"}, httpx.Response(200, content=MP4)])
+        await self.generate()
+        self.assertEqual([c.method for c in self.calls], ["POST", "GET", "GET", "GET"])
+
     async def test_ambiguous_submission_requires_manual_reconciliation(self):
         for reply in (httpx.ReadTimeout(KEY), httpx.Response(503), httpx.Response(200, text=KEY),
                       httpx.Response(307, headers={"Location": "https://elsewhere.example/"}), {"id": "../invalid"}):
