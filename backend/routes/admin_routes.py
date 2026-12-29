@@ -216,12 +216,15 @@ def get_admin_model_availability(_: UserRecord = Depends(require_admin)):
 
 @router.patch("/admin/models/availability/{model}", response_model=ModelAvailability)
 async def update_model_availability(
-    model: str, payload: ModelAvailabilityUpdate, _: UserRecord = Depends(require_admin),
+    model: str, payload: ModelAvailabilityUpdate, admin: UserRecord = Depends(require_admin),
 ):
     # Serialize listing changes with new submissions; already accepted work
     # keeps its original model and is allowed to finish.
     async with agent_submission_lock:
-        return set_model_availability(model, payload.enabled)
+        return set_model_availability(
+            model, payload.enabled,
+            authorize=lambda store, connection: revalidate_admin(store, admin, connection),
+        )
 
 
 @router.get("/admin/models/official")
@@ -656,7 +659,7 @@ def get_notification_config(_: UserRecord = Depends(require_admin)):
 @router.put("/admin/notification-config", response_model=NotificationSettingsPublic)
 async def update_notification_config(
     payload: NotificationSettingsUpdate,
-    _: UserRecord = Depends(require_admin),
+    admin: UserRecord = Depends(require_admin),
 ):
     current = load_notification_settings()
     settings = NotificationSettings(
@@ -672,7 +675,12 @@ async def update_notification_config(
             await get_qq_bot_access_token(settings, force_refresh=True)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    save_notification_settings(settings)
+    # Token validation may take time. Hold the write lock only for the final
+    # authorization check and atomic file replacement, never for the network.
+    store = get_state_store()
+    with store.transaction() as connection:
+        revalidate_admin(store, admin, connection)
+        save_notification_settings(settings)
     return notification_settings_public(settings)
 
 
@@ -693,7 +701,7 @@ def get_agent_config(_: UserRecord = Depends(require_admin)):
     return agent_settings_to_public(load_agent_settings())
 
 @router.put("/admin/agent/config", response_model=AgentSettingsPublic)
-def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(require_admin)):
+def update_agent_config(payload: AgentSettingsUpdate, admin: UserRecord = Depends(require_admin)):
     jimeng_mode = payload.jimengMode.strip().lower()
     if jimeng_mode not in {"cli", "mock"}:
         raise HTTPException(status_code=400, detail="即梦接入模式仅支持 cli 或 mock")
@@ -708,7 +716,10 @@ def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(re
         jimengRegion=jimeng_region,
         updatedAt=time.time(),
     )
-    save_agent_settings(settings)
+    store = get_state_store()
+    with store.transaction() as connection:
+        revalidate_admin(store, admin, connection)
+        save_agent_settings(settings)
     return agent_settings_to_public(settings)
 
 @router.get("/admin/agent/status")
