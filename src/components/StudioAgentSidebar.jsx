@@ -416,9 +416,9 @@ function directorDraftKey(userId, conversationId) {
   return ['dreamina_director_draft', userId, conversationId].join(':');
 }
 
-function readDirectorDraft(key) {
+function parseDirectorDraft(raw) {
   try {
-    const saved = JSON.parse(readStored(key) || 'null');
+    const saved = JSON.parse(raw || 'null');
     return saved && typeof saved.input === 'string' && Array.isArray(saved.attachments) ? saved : null;
   } catch {
     return null;
@@ -749,7 +749,14 @@ function ChatPane({
   initialInspiration,
 }) {
   const draftKey = directorDraftKey(userId, conversationId);
-  const [restoredDraft] = useState(() => readDirectorDraft(draftKey));
+  const [initialDraft] = useState(() => readStored(draftKey));
+  const [restoredDraft] = useState(() => parseDirectorDraft(initialDraft));
+  const lastStoredDraft = useRef(initialDraft);
+  // A user edit may take over from another tab. Async upload progress,
+  // activity refreshes and chat receipts must still match our last write.
+  function beginDraftEdit() {
+    lastStoredDraft.current = readStored(draftKey);
+  }
   const [input, setInput] = useState(restoredDraft?.input || '');
   const canFloatPlan = useMediaQuery('(min-width: 900px) and (hover: hover) and (pointer: fine)');
   const wideViewport = useMediaQuery('(min-width: 900px)');
@@ -826,6 +833,7 @@ function ChatPane({
   const choiceTimer = useRef(null);
   useEffect(() => () => window.clearTimeout(choiceTimer.current), []);
   useEffect(() => {
+    if (!pendingAssets?.length && readStored(draftKey) !== lastStoredDraft.current) return;
     // File objects cannot survive a reload. Keep a visible placeholder instead
     // of silently turning a partially uploaded draft into a sendable message.
     const saved = attachments.map(({ localId, id, name, mediaType, status }) => ({
@@ -834,14 +842,16 @@ function ChatPane({
         ? { status, id }
         : { status: 'error', id: '', error: '上传未完成，请移除后重新添加' }),
     }));
-    writeStored(draftKey, unconfirmed || input || inspiration || saved.length || draftVideoMode || draftModelChoice || draftExecutionMode
+    const value = unconfirmed || input || inspiration || saved.length || draftVideoMode || draftModelChoice || draftExecutionMode
       ? JSON.stringify({
         input, inspiration, attachments: saved, unconfirmed, reasoningEffort, videoMode: draftVideoMode,
         // Preserve confirmation on reload even when it matched the server at
         // the time of composing. Do not grant a new automatic-mode override.
         modelChoice: draftModelChoice, executionMode: executionMode === 'confirm' ? 'confirm' : draftExecutionMode,
-      }) : null);
-  }, [draftKey, input, inspiration, attachments, unconfirmed, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode, executionMode]);
+      }) : null;
+    writeStored(draftKey, value);
+    lastStoredDraft.current = value;
+  }, [draftKey, input, inspiration, attachments, pendingAssets, unconfirmed, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode, executionMode]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
@@ -1094,6 +1104,7 @@ function ChatPane({
   }
 
   function removeAttachment(localId) {
+    beginDraftEdit();
     setAttachError('');
     uploads.cancel(attachmentsRef.current.find((item) => item.localId === localId)?.uploadKey);
     setAttachments((current) => {
@@ -1149,6 +1160,7 @@ function ChatPane({
     });
     if (files.length > room) setAttachError(`每条消息最多附带 ${MAX_ATTACHMENTS} 个素材，多出的已忽略`);
     if (!accepted.length) return;
+    beginDraftEdit();
     attachmentsRef.current = [...attachmentsRef.current, ...accepted];
     setAttachments((current) => [...current, ...accepted]);
     accepted.filter(item => item.file).forEach(uploadAttachment);
@@ -1177,6 +1189,7 @@ function ChatPane({
     const { accepted, overflow } = libraryAttachments([asset], current);
     setAttachError(overflow ? `每条消息最多附带 ${MAX_ATTACHMENTS} 个素材` : '');
     if (!accepted.length) return;
+    beginDraftEdit();
     attachmentsRef.current = [...current, ...accepted];
     setAttachments((items) => [...items, ...accepted]);
   }
@@ -1284,6 +1297,7 @@ function ChatPane({
   const context = modelChoice === savedModelChoice ? composerContext(contextUsage, draftText) : null;
 
   function fillStarter(starter) {
+    beginDraftEdit();
     setInput((current) => current.trim() ? current.trimEnd() + '\n' + starter.text : starter.text);
     if (starter.mode) setDraftVideoMode(starter.mode);
     textareaRef.current?.focus();
@@ -1346,7 +1360,7 @@ function ChatPane({
   const composerInspiration = inspiration ? (
     <div className="agent-inspiration-brief">
       <details><summary>已带入灵感简报</summary><p>{inspirationText}</p></details>
-      <button type="button" className="agent-icon-button" aria-label="移除灵感简报" onClick={() => setInspiration(null)}>
+      <button type="button" className="agent-icon-button" aria-label="移除灵感简报" onClick={() => { beginDraftEdit(); setInspiration(null); }}>
         <Trash2 size={14} />
       </button>
     </div>
@@ -1363,7 +1377,7 @@ function ChatPane({
           : coarsePointer ? '写下想法，或添加参考素材…' : '写下想法，或拖入参考素材…'}
       rows={workspaceMode && !composerQuestion ? 1 : (composerQuestion ? 2 : 3)}
       value={input}
-      onChange={(event) => setInput(event.target.value)}
+      onChange={(event) => { beginDraftEdit(); setInput(event.target.value); }}
       onKeyDown={handleKeyDown}
       onPaste={handlePaste}
     />
@@ -1387,7 +1401,7 @@ function ChatPane({
     <div className="agent-composer-tools">
       <SingleDropdownControl compact type="director" label="执行模式" icon={ModeFullAccessIcon}
         value={executionMode} options={EXECUTION_MODE_OPTIONS} disabled={busy || directorWorking}
-        onChange={(choice) => setDraftExecutionMode(choice === savedExecutionMode ? null : choice)} />
+        onChange={(choice) => { beginDraftEdit(); setDraftExecutionMode(choice === savedExecutionMode ? null : choice); }} />
       <SingleDropdownControl compact type="director" label="导演模型" icon={DirectorNormalModelIcon}
         value={waitingForModelAccess ? 'uncensored' : modelChoice}
         disabled={busy || directorWorking}
@@ -1402,14 +1416,17 @@ function ChatPane({
         onChange={(choice) => {
           const blocked = choice === 'uncensored' && !modelAccess?.uncensoredEligible;
           setShowModelRequirement(blocked);
-          if (!blocked) setDraftModelChoice(!unconfirmed && choice === savedModelChoice ? null : choice);
+          if (!blocked) {
+            beginDraftEdit();
+            setDraftModelChoice(!unconfirmed && choice === savedModelChoice ? null : choice);
+          }
         }} />
       <SingleDropdownControl compact type="director" label="分镜生成方式" icon={DirectorPresetVideoIcon}
         value={videoMode} options={VIDEO_MODE_OPTIONS} disabled={busy || directorWorking}
-        onChange={(choice) => setDraftVideoMode(!unconfirmed && choice === savedVideoMode ? null : choice)} />
+        onChange={(choice) => { beginDraftEdit(); setDraftVideoMode(!unconfirmed && choice === savedVideoMode ? null : choice); }} />
       <SingleDropdownControl compact align="end" type="director" label="思考强度" icon={ThoughtMediumIcon}
         value={reasoningEffort} options={REASONING_OPTIONS} disabled={busy || directorWorking}
-        onChange={setReasoningEffort} />
+        onChange={(choice) => { beginDraftEdit(); setReasoningEffort(choice); }} />
     </div>
   );
 
@@ -1866,7 +1883,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
             if (selectionVersion.current > 1) return;
           }
         }
-        if (readDirectorDraft(directorDraftKey(auth.user.id, storedId))) {
+        if (parseDirectorDraft(readStored(directorDraftKey(auth.user.id, storedId)))) {
           setConversation({ id: storedId, messages: [] });
           setView('chat');
         } else {

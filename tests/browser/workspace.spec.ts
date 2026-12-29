@@ -5132,7 +5132,11 @@ async function mockAccount(page: Page, settings = accountSettings, ...otherPages
     if (path === '/auth/me/settings' && request.method() === 'PATCH') {
       const body = request.postDataJSON();
       calls.push({ path, body });
-      current = { ...current, ...body };
+      current = {
+        ...current, ...body,
+        ...('supportsNotificationPatch' in current && current.supportsNotificationPatch === true && body.notifications
+          ? { notifications: { ...current.notifications, ...body.notifications } } : {}),
+      };
       return reply(current);
     }
     if (path === '/auth/me/settings') return reply(current);
@@ -5445,6 +5449,86 @@ test('the director preset has its own optional visual style and saves independen
   expect(errors).toEqual([]);
 });
 
+test('profile retry keeps local edits without restoring a stale low balance threshold', async ({ page, context }) => {
+  const phone = await context.newPage();
+  const desktop = await app(page);
+  const narrow = await app(phone);
+  const calls = await mockAccount(page, accountSettings, phone);
+  let offline = true;
+  await phone.route('**/api/auth/me/usage', route => offline ? route.fulfill({ status: 503 }) : route.fallback());
+  await page.goto('/#/profile');
+  await phone.goto('/#/profile');
+  const left = page.locator('#profile-notifications');
+  const right = phone.locator('#profile-notifications');
+  const threshold = '积分不足提醒线';
+  const completed = { name: '任务完成' };
+  const save = { name: '保存', exact: true };
+  await expect(right.getByLabel(threshold)).toHaveValue('100');
+  await right.getByRole('switch', completed).click();
+  await left.getByLabel(threshold).fill('275');
+  await left.getByRole('button', save).click();
+  await expect(left.getByText('通知设置已保存')).toBeVisible();
+  await expect(phone.locator('.profile-retry')).toBeVisible();
+  offline = false;
+  const updated = phone.waitForResponse('**/api/auth/me/settings');
+  await phone.getByRole('button', { name: '重新读取' }).click();
+  await (await updated).finished();
+  await expect(phone.locator('.profile-retry')).toHaveCount(0);
+  await right.getByRole('button', save).click();
+  await expect(right.getByText('通知设置已保存')).toBeVisible();
+  expect(calls[1].body).not.toHaveProperty('lowBalanceThreshold');
+  await page.reload();
+  await expect(left.getByLabel(threshold)).toHaveValue('275');
+  await expect(left.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'false');
+  expect([...desktop.errors, ...narrow.errors]).toEqual([]);
+});
+
+test('profile saves only edited notification switches on servers with nested PATCH support', async ({ page, context }) => {
+  const phone = await context.newPage();
+  await phone.setViewportSize({ width: 360, height: 690 });
+  const desktop = await app(page);
+  const mobile = await app(phone);
+  const settings = { ...accountSettings, supportsNotificationPatch: true };
+  const calls = await mockAccount(page, settings, phone);
+  let failedBody: unknown;
+  await phone.route('**/api/auth/me/settings', route => {
+    if (route.request().method() !== 'PATCH' || failedBody) return route.fallback();
+    failedBody = route.request().postDataJSON();
+    return route.fulfill({ status: 503, json: { detail: '设置服务暂时不可用' } });
+  });
+  await page.goto('/#/profile');
+  await phone.goto('/#/profile');
+  const left = page.locator('#profile-notifications');
+  const right = phone.locator('#profile-notifications');
+  const completed = { name: '任务完成' };
+  const failed = { name: '任务失败' };
+  const save = { name: '保存', exact: true };
+  await expect(right.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'true');
+  for (const [panel, label] of [[left, completed], [right, failed]] as const) {
+    await panel.getByRole('switch', label).click();
+    await panel.getByRole('button', save).click();
+    if (panel === right) {
+      await expect(panel.getByText('设置服务暂时不可用')).toBeVisible();
+      await expect(panel.getByRole('switch', failed)).toHaveAttribute('aria-checked', 'false');
+      expect(failedBody).toEqual({ notifications: { taskFailed: false } });
+      await panel.getByRole('button', save).click();
+    }
+    await expect(panel.getByText('通知设置已保存')).toBeVisible();
+  }
+  await page.reload();
+  await expect(left.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'false');
+  await expect(left.getByRole('switch', failed)).toHaveAttribute('aria-checked', 'false');
+  await right.getByRole('switch', failed).click();
+  await right.getByRole('button', save).click();
+  await expect(right.getByText('通知设置已保存')).toBeVisible();
+  expect(calls.map(call => call.body)).toEqual([
+    { notifications: { taskCompleted: false } },
+    { notifications: { taskFailed: false } },
+    { notifications: { taskFailed: true } },
+  ]);
+  expect([...desktop.errors, ...mobile.errors]).toEqual([]);
+});
+
 test('profile notification toggles and threshold edits survive saves from two open devices', async ({ page, context }) => {
   const phone = await context.newPage();
   await phone.setViewportSize({ width: 360, height: 680 });
@@ -5683,6 +5767,80 @@ test('director does not clear an unacknowledged draft and references after early
   expect(errors).toEqual([]);
   await expect(input).toHaveValue(prompt);
   await expect(composer.getByRole('button', { name: '移除 draft.png' })).toBeVisible();
+});
+
+test('a late director upload cannot replace a newer draft from another tab', async ({ page, context }) => {
+  const second = await context.newPage();
+  const left = await app(page, { chat: true });
+  const right = await app(second, { chat: true });
+  let release!: () => void;
+  const late = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/agent/uploads', async route => {
+    await late;
+    await route.fallback();
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  await composer.locator('textarea').fill('临时想法');
+  const sent = page.waitForRequest('**/api/agent/uploads');
+  await composer.locator('input[type=file]').setInputFiles({ name: 'old.png', mimeType: 'image/png', buffer: png });
+  await sent;
+  const next = second.locator('.agent-composer');
+  const prompt = next.locator('textarea');
+  try {
+    await second.goto('/#/create');
+    await expect(prompt).toHaveValue('临时想法');
+    await next.getByRole('button', { name: '移除 old.png' }).click();
+    await prompt.fill('另一页已经移除参考图');
+  } finally {
+    release();
+  }
+  await expect(composer.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+  await second.reload();
+  await expect(prompt).toHaveValue('另一页已经移除参考图');
+  await expect(next.getByRole('button', { name: '移除 old.png' })).toHaveCount(0);
+  // The original tab can still take over with an intentional edit.
+  await composer.locator('textarea').fill('重新编辑原方案');
+  await page.reload();
+  await expect(composer.locator('textarea')).toHaveValue('重新编辑原方案');
+  await expect(composer.getByRole('button', { name: '移除 old.png' })).toBeVisible();
+  expect([...left.errors, ...right.errors]).toEqual([]);
+});
+
+test('a late director receipt cannot erase a newer draft and uploads from a second tab', async ({ page, context }) => {
+  const second = await context.newPage();
+  const left = await app(page, { chat: true });
+  const right = await app(second, { chat: true });
+  let release!: () => void;
+  const late = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/studio-agent/chat', async route => {
+    await late;
+    await route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: 'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n' });
+  });
+  await page.goto('/#/create');
+  const input = page.locator('.agent-composer textarea');
+  await input.fill('先发出的消息');
+  const sent = page.waitForRequest('**/api/studio-agent/chat');
+  await page.locator('.agent-composer').getByRole('button', { name: '发送', exact: true }).click();
+  await sent;
+  const next = second.locator('.agent-composer');
+  const prompt = next.locator('textarea');
+  try {
+    await second.goto('/#/create');
+    await expect(prompt).toHaveValue('先发出的消息');
+    await prompt.fill('第二页刚编辑的镜头');
+    await next.locator('input[type=file]').setInputFiles({ name: 'next.png', mimeType: 'image/png', buffer: png });
+    await expect(next.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+    await expect.poll(() => right.uploads.length).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(input).toHaveValue('');
+  await second.reload();
+  await expect(prompt).toHaveValue('第二页刚编辑的镜头');
+  await expect(next.getByRole('button', { name: '移除 next.png' })).toBeVisible();
+  expect([...left.errors, ...right.errors]).toEqual([]);
 });
 
 test('director isolates a late reply when switching conversations and reuses the unresolved turn', async ({ page }) => {
