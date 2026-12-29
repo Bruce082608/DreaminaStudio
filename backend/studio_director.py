@@ -98,36 +98,48 @@ async def schedule_director_runs() -> int:
     """Start a background run for each plan with new events; returns how many started."""
     started = 0
     available = assistant_available()
-    for action in studio_actions.plans_waiting_for_director():
-        action_id = action["id"]
-        conversation_id = action["conversationId"]
-        payload = action["payload"]
-        if not studio_actions.notifications_enabled(payload):
-            # Nobody can follow up: let the plan settle on its own.
-            await studio_actions.drop_events(action_id)
-            await studio_actions.dispatch_plan(action_id)
-            continue
-        if (
-            not available
-            or float(payload.get("directorRetryAt") or 0) > time.time()
-            or conversation_id in studio_agent.active_conversations
-            or conversation_id in director_tasks
-            or len(director_tasks) >= MAX_PARALLEL_DIRECTOR_RUNS
-        ):
-            # Keep the notices, but do not make generation wait for DeepSeek.
-            if await studio_actions.prepare_original_retries(action_id):
-                await studio_actions.dispatch_plan(action_id)
-            continue
-        # Claimed before the task starts so ordinary chat replies wait.
-        if not studio_actions.can_notify(action_id, payload):
-            continue
-        studio_agent.active_conversations.add(conversation_id)
-        studio_actions.director_busy.add(action_id)
-        task = asyncio.create_task(run_director(action_id, conversation_id))
-        director_tasks[conversation_id] = task
-        task.add_done_callback(lambda _task, key=conversation_id: director_tasks.pop(key, None))
-        started += 1
+    for action in await run_blocking("studio_director_index", studio_actions.plans_waiting_for_director):
+        try:
+            if await _schedule_plan(action, available):
+                started += 1
+        except Exception as exc:
+            # A damaged event or read failure is local to this plan. Never
+            # include payload fragments from parser exceptions in the log.
+            logger.warning("Director scheduling deferred for plan %s (%s)", action["id"], type(exc).__name__)
     return started
+
+
+async def _schedule_plan(action: dict, available: bool) -> bool:
+    action_id = action["id"]
+    if studio_actions.plan_is_busy(action_id):
+        return False
+    conversation_id = action["conversationId"]
+    payload = action["payload"]
+    if not studio_actions.notifications_enabled(payload):
+        # Nobody can follow up: let the plan settle on its own.
+        await studio_actions.drop_events(action_id)
+        await studio_actions.dispatch_plan(action_id)
+        return False
+    if (
+        not available
+        or float(payload.get("directorRetryAt") or 0) > time.time()
+        or conversation_id in studio_agent.active_conversations
+        or conversation_id in director_tasks
+        or len(director_tasks) >= MAX_PARALLEL_DIRECTOR_RUNS
+    ):
+        # Keep the notices, but do not make generation wait for DeepSeek.
+        if await studio_actions.prepare_original_retries(action_id):
+            await studio_actions.dispatch_plan(action_id)
+        return False
+    # Claimed before the task starts so ordinary chat replies wait.
+    if not studio_actions.can_notify(action_id, payload):
+        return False
+    studio_agent.active_conversations.add(conversation_id)
+    studio_actions.director_busy.add(action_id)
+    task = asyncio.create_task(run_director(action_id, conversation_id))
+    director_tasks[conversation_id] = task
+    task.add_done_callback(lambda _task, key=conversation_id: director_tasks.pop(key, None))
+    return True
 
 
 def _save_followup(action: dict, messages: list, user: UserRecord, require_auto: bool) -> bool:

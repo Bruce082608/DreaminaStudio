@@ -7,6 +7,7 @@ import hashlib
 import json
 import inspect
 import sqlite3
+import threading
 from pathlib import Path
 import time
 import unittest
@@ -338,6 +339,58 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.scheduler.tasks), 1)
         self.assertEqual(main.get_state_store().list_uploaded_references(user_id=self.alice.id), [])
 
+    async def test_periodic_scan_does_not_block_later_plans_behind_an_open_editor(self):
+        first = self.propose([shot()], conversation="busy")["actionId"]
+        second = self.propose([shot()], conversation="ready")["actionId"]
+        store = main.get_state_store()
+        with patch.object(studio_actions, "dispatch_plan"):
+            await studio_actions.approve(first, self.alice)
+            await studio_actions.approve(second, self.alice)
+        async with studio_actions.plan_lock(first):
+            await asyncio.wait_for(studio_actions.dispatch_running_plans(), 2)
+            self.assertIsNone(store.get_studio_action(first)["payload"]["shots"][0].get("runId"))
+            self.assertTrue(store.get_studio_action(second)["payload"]["shots"][0].get("runId"))
+        await studio_actions.dispatch_running_plans()
+        self.assertTrue(store.get_studio_action(first)["payload"]["shots"][0].get("runId"))
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
+    async def test_paused_plan_scan_avoids_repeated_lookups_on_the_event_loop(self):
+        store = main.get_state_store()
+        for number in range(6):
+            plan = self.propose([shot()], conversation=f"paused-{number}")
+            store.update_studio_action(plan["actionId"], status="partial")
+        connect = store._connect
+        threads, queries = [], []
+
+        def observe():
+            threads.append(threading.get_ident())
+            connection = connect()
+            connection.set_trace_callback(lambda sql: queries.append(sql.split()[0].upper()))
+            return connection
+
+        with patch.object(store, "_connect", side_effect=observe):
+            await studio_actions.dispatch_running_plans()
+        self.assertTrue(threads)
+        self.assertNotIn(threading.get_ident(), threads)
+        self.assertLessEqual(len(threads), 7)
+        self.assertLessEqual(queries.count("SELECT"), 19)
+        self.assertFalse({"UPDATE", "DELETE", "INSERT"}.intersection(queries))
+        self.assertEqual(len(self.scheduler.tasks), 0)
+
+    async def test_broken_plan_payload_does_not_hide_a_different_approved_plan(self):
+        store = main.get_state_store()
+        broken = self.propose([shot()], conversation="broken")["actionId"]
+        healthy = self.propose([shot()], conversation="healthy")["actionId"]
+        with patch.object(studio_actions, "dispatch_plan"):
+            await studio_actions.approve(healthy, self.alice)
+        with store.transaction() as connection:
+            connection.execute("UPDATE studio_agent_actions SET status='partial',payload='{' WHERE id=?", (broken,))
+        with self.assertLogs("dreamina_backend", level="ERROR") as messages:
+            await studio_actions.dispatch_running_plans()
+        self.assertTrue(any(broken in line for line in messages.output))
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertTrue(store.get_studio_action(healthy)["payload"]["shots"][0].get("runId"))
+
     async def test_temporary_owner_read_failure_cannot_close_an_approved_plan(self):
         plan = self.propose([shot(), shot(title="结尾")])
         store = main.get_state_store()
@@ -356,6 +409,33 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.scheduler.tasks), 2)
         self.assertEqual(after["payload"]["shots"][0]["runId"], first_run)
         self.assertEqual(self.balance(self.alice), 500 - plan["totalCredits"])
+
+    async def test_locked_settlement_cannot_block_other_events_or_lose_per_shot_dispatch(self):
+        topic = "studio-plan-terminal"
+        bus = studio_actions.event_bus
+        delivered = asyncio.Queue()
+
+        async def dispatch(action_id, *, per_shot):
+            async with studio_actions.plan_lock(action_id):
+                delivered.put_nowait((action_id, per_shot))
+
+        with (
+            patch.object(studio_actions, "DISPATCH_INTERVAL_SECONDS", 0.1),
+            patch.object(studio_actions, "dispatch_plan", side_effect=dispatch),
+        ):
+            worker = asyncio.create_task(studio_actions.plan_dispatch_worker())
+            try:
+                await asyncio.sleep(0)
+                async with studio_actions.plan_lock("busy"):
+                    for key in ("busy", "busy", "ready"):
+                        self.assertTrue(bus.publish(topic, {"actionId": key}))
+                    self.assertEqual(await asyncio.wait_for(delivered.get(), 2), ("ready", True))
+                self.assertEqual(await asyncio.wait_for(delivered.get(), 2), ("busy", True))
+                self.assertTrue(delivered.empty())
+            finally:
+                worker.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker
 
     async def test_dispatch_worker_still_receives_events_after_a_sweep_read_failure(self):
         topic = "studio-plan-terminal"

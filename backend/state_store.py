@@ -2055,11 +2055,15 @@ class StateStore:
                 _check_conversation_available(connection, reject_retired_for, conversation_id)
             return self._decode_studio_conversation(row, include_messages=True) if row else None
 
-    def get_studio_conversation_metadata(self, conversation_id: str) -> Optional[Dict[str, Any]]:
-        with self.connection() as connection:
-            row = connection.execute('''SELECT id,user_id,title,pinned_at,message_count,reasoning_effort,video_mode,model_choice,execution_mode,created_at,updated_at
-                FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
-            return self._decode_studio_conversation(row, include_messages=False) if row else None
+    def get_studio_conversation_metadata(
+        self, conversation_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if connection is None:
+            with self.connection() as owned:
+                return self.get_studio_conversation_metadata(conversation_id, connection=owned)
+        row = connection.execute('''SELECT id,user_id,title,pinned_at,message_count,reasoning_effort,video_mode,model_choice,execution_mode,created_at,updated_at
+            FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
+        return self._decode_studio_conversation(row, include_messages=False) if row else None
 
     def list_studio_conversations(
         self, *, user_id: str, limit: Optional[int] = 30, offset: int = 0, unpinned_only: bool = False,
@@ -2570,6 +2574,15 @@ class StateStore:
             )
             return True
 
+    def list_dispatch_plan_ids(self) -> List[str]:
+        """Do not copy or parse any plans until the dispatcher holds their lock."""
+        with self.connection() as connection:
+            return [row["id"] for row in connection.execute("""
+                SELECT id FROM studio_agent_actions
+                WHERE kind='generation_plan' AND status IN ('running','partial')
+                ORDER BY created_at ASC
+            """)]
+
     def list_studio_actions(
         self,
         *,
@@ -2579,6 +2592,7 @@ class StateStore:
         conversation_id: Optional[str] = None,
         limit: Optional[int] = 200,
         newest_first: bool = False,
+        with_events: bool = False,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         parameters: List[Any] = []
@@ -2594,6 +2608,9 @@ class StateStore:
         if statuses:
             clauses.append(f"status IN ({','.join('?' for _ in statuses)})")
             parameters.extend(statuses)
+        if with_events:
+            # Corrupt payloads are reported separately by the per-plan dispatcher.
+            clauses.append("CASE WHEN json_valid(payload) THEN json_array_length(payload,'$.events')>0 END")
         sql = "SELECT * FROM studio_agent_actions"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)

@@ -170,6 +170,12 @@ def plan_lock(action_id: str) -> asyncio.Lock:
     return _plan_locks.setdefault(action_id, asyncio.Lock())
 
 
+def plan_is_busy(action_id: str) -> bool:
+    """Periodic sweeps can revisit a busy plan without blocking unrelated work."""
+    lock = _plan_locks.get(action_id)
+    return lock is not None and lock.locked()
+
+
 def autopilot_enabled(payload: Dict[str, Any]) -> bool:
     return bool((payload.get("autopilot") or {}).get("enabled"))
 
@@ -629,20 +635,20 @@ def price_shot(
 # Creating actions (called by the assistant's tools)
 # ------------------------------------------------------------------
 
-def _conversation_uses_uncensored(conversation_id: Optional[str]) -> bool:
+def _conversation_uses_uncensored(conversation_id: Optional[str], *, connection=None) -> bool:
     if not conversation_id:
         return False
-    meta = get_state_store().get_studio_conversation_metadata(conversation_id)
+    meta = get_state_store().get_studio_conversation_metadata(conversation_id, connection=connection)
     return bool(meta and meta.get("modelChoice") == "uncensored")
 
 
-def _plan_disables_review(payload: Dict[str, Any], conversation_id: Optional[str] = None) -> bool:
+def _plan_disables_review(payload: Dict[str, Any], conversation_id: Optional[str] = None, *, connection=None) -> bool:
     if payload.get("reviewDisabled"):
         return True
     review = payload.get("review") or {}
     if review.get("enabled") is False and review.get("reason") == "uncensored":
         return True
-    return _conversation_uses_uncensored(conversation_id)
+    return _conversation_uses_uncensored(conversation_id, connection=connection)
 
 
 def propose_plan(
@@ -1787,6 +1793,8 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
 
 
 def _schedule_quality_reviews(action_id: str, payload: Dict[str, Any], user: UserRecord) -> None:
+    if not any(shot.get("reviewPending") for shot in _phase_shots(payload)):
+        return
     action = get_state_store().get_studio_action(action_id)
     conversation_id = action.get("conversationId") if action else None
     if _plan_disables_review(payload, conversation_id):
@@ -1942,28 +1950,39 @@ async def _prepare_video_phase(payload: Dict[str, Any], user: UserRecord) -> Non
     payload["totalCredits"] = sum(shot["credits"] for shot in _phase_shots(payload))
 
 
+def _read_dispatch_context(store, action_id: str):
+    """Read one current plan under its lock. Never keep a connection across an await."""
+    with store.connection() as connection:
+        action = store.get_studio_action(action_id, connection=connection)
+        if not action or action["kind"] != KIND_PLAN or action["status"] not in {STATUS_RUNNING, STATUS_PARTIAL}:
+            return None
+        user = UserRecord(**store.get_user(user_id=action["userId"], connection=connection))
+        disabled = _plan_disables_review(action["payload"], action.get("conversationId"), connection=connection)
+        return action, user, disabled
+
+
 async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
     """Submit waiting shots while the user has room, note finished runs, settle the status."""
     async with plan_lock(action_id):
         store = get_state_store()
-        action = store.get_studio_action(action_id)
-        if not action or action["kind"] != KIND_PLAN or action["status"] not in {STATUS_RUNNING, STATUS_PARTIAL}:
-            return
         if action_id in _stopping_plans:
             return
         try:
-            user = UserRecord(**store.get_user(user_id=action["userId"]))
+            context = await run_blocking("studio_dispatch_read", _read_dispatch_context, store, action_id)
         except RecordNotFoundError:
             store.update_studio_action(action_id, status=STATUS_FAILED, expected_statuses=[STATUS_RUNNING])
             return
         except sqlite3.Error as exc:
             # A failed lookup says nothing about the owner or their approval.
-            logger.warning("Studio plan %s owner lookup deferred (%s)", action_id, type(exc).__name__)
+            logger.warning("Studio plan %s lookup deferred (%s)", action_id, type(exc).__name__)
             return
+        if context is None or action_id in _stopping_plans:
+            return
+        action, user, disabled = context
         payload = action["payload"]
         shots = _phase_shots(payload)
         previous_payload = copy.deepcopy(payload)
-        if _plan_disables_review(payload, action.get("conversationId")):
+        if disabled:
             payload["reviewDisabled"] = True
             payload["review"] = {"enabled": False, "retakes": 0, "reason": "uncensored"}
         if per_shot:
@@ -2145,21 +2164,39 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
 
 
 async def dispatch_running_plans() -> None:
-    for action in get_state_store().list_studio_actions(kind=KIND_PLAN, statuses=[STATUS_RUNNING, STATUS_PARTIAL], limit=None):
+    for action_id in await run_blocking("studio_dispatch_index", get_state_store().list_dispatch_plan_ids):
+        if plan_is_busy(action_id):
+            continue
         try:
-            await dispatch_plan(action["id"])
+            await dispatch_plan(action_id)
         except Exception:
-            logger.exception("Studio plan %s dispatch failed", action["id"])
+            logger.exception("Studio plan %s dispatch failed", action_id)
 
 
 async def plan_dispatch_worker() -> None:
     """Keep running plans moving: submit the next shots as earlier ones finish."""
     notifications = event_bus.subscribe("studio-plan-terminal")
+    deferred: set[str] = set()
+
+    async def settle(action_id: str) -> None:
+        if plan_is_busy(action_id):
+            # Re-read all shots together when the lock becomes available.
+            # Keep only one hint per busy plan, even during a burst of finishes.
+            deferred.add(action_id)
+            return
+        deferred.discard(action_id)
+        try:
+            await dispatch_plan(action_id, per_shot=True)
+        except Exception:
+            logger.exception("Studio plan %s failed after run settlement", action_id)
+
     next_sweep = time.monotonic() + DISPATCH_INTERVAL_SECONDS
     try:
         while True:
             remaining = max(0, next_sweep - time.monotonic())
             if not remaining:
+                for action_id in tuple(deferred):
+                    await settle(action_id)
                 try:
                     await dispatch_running_plans()
                 except Exception:
@@ -2173,10 +2210,7 @@ async def plan_dispatch_worker() -> None:
             except asyncio.TimeoutError:
                 continue
             else:
-                try:
-                    await dispatch_plan(event["actionId"], per_shot=True)
-                except Exception:
-                    logger.exception("Studio plan %s failed after run settlement", event["actionId"])
+                await settle(event["actionId"])
     finally:
         event_bus.unsubscribe("studio-plan-terminal", notifications)
 
@@ -2480,11 +2514,16 @@ async def set_autopilot(
 
 
 def plans_waiting_for_director() -> List[Dict[str, Any]]:
-    return [
-        action
-        for action in get_state_store().list_studio_actions(kind=KIND_PLAN, statuses=[STATUS_RUNNING, STATUS_PARTIAL], limit=None)
-        if director_events(action["payload"])
-    ]
+    pending = []
+    for action in get_state_store().list_studio_actions(
+        kind=KIND_PLAN, statuses=[STATUS_RUNNING, STATUS_PARTIAL], limit=None, with_events=True,
+    ):
+        try:
+            if director_events(action["payload"]):
+                pending.append(action)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("Skipping invalid events for plan %s (%s)", action["id"], type(exc).__name__)
+    return pending
 
 
 def stage_limit_tunings(
@@ -2554,7 +2593,9 @@ async def drop_events(action_id: str, *, stop_following: bool = False) -> None:
     async with plan_lock(action_id):
         store = get_state_store()
         action = store.get_studio_action(action_id)
-        if not action:
+        # The index may predate another browser enabling follow-up. The
+        # current plan under its lock owns the events, not the old snapshot.
+        if not action or notifications_enabled(action["payload"]):
             return
         payload = action["payload"]
         payload["events"] = []

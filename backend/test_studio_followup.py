@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+import threading
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -741,6 +742,72 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
         studio_agent.active_conversations.discard(self.conversation_id)
         self.assertTrue(self.action(plan["actionId"])["payload"]["events"])
+
+    async def test_other_conversations_delivery_does_not_wait_for_a_busy_plan(self):
+        action_id = self.plan(count=1)["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        busy = self.action(action_id)
+        busy.update(id="busy", conversationId="busy-conversation")
+        studio_agent.active_conversations.add("busy-conversation")
+        with patch.object(studio_actions, "plans_waiting_for_director", return_value=[busy, self.action(action_id)]):
+            async with studio_actions.plan_lock("busy"):
+                started = await asyncio.wait_for(
+                    self.run_director(ScriptedFunctionModel(["影片已交付。"])), 2,
+                )
+        self.assertEqual(started, 1)
+        self.assertEqual(self.action(action_id)["status"], "completed")
+
+    async def test_director_scan_keeps_newly_enabled_events_and_never_holds_up_chat(self):
+        action_id = self.plan(count=1)["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        old = self.action(action_id)
+        old["payload"]["autopilot"]["enabled"] = False
+        threads = []
+
+        def stale_index():
+            threads.append(threading.get_ident())
+            return [old]
+
+        with patch.object(studio_actions, "plans_waiting_for_director", side_effect=stale_index):
+            self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
+        self.assertEqual(self.action(action_id)["payload"]["events"], old["payload"]["events"])
+        self.assertTrue(threads)
+        self.assertNotIn(threading.get_ident(), threads)
+        self.assertEqual(await self.run_director(ScriptedFunctionModel(["影片已交付。"])), 1)
+
+    async def test_bad_retry_timestamp_cannot_block_other_deliveries(self):
+        action_id = self.plan(count=1)["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        broken = self.action(action_id)
+        broken.update(id="other-plan", conversationId="other-conversation")
+        broken["payload"]["directorRetryAt"] = "invalid"
+        with patch.object(studio_actions, "plans_waiting_for_director", return_value=[broken, self.action(action_id)]):
+            self.assertEqual(await self.run_director(ScriptedFunctionModel(["影片已交付。"])), 1)
+        self.assertEqual(self.action(action_id)["status"], "completed")
+
+    async def test_one_broken_plan_cannot_block_another_conversations_delivery(self):
+        broken = studio_actions.propose_plan(self.alice, "unrelated", "草稿", "", [shot()])["actionId"]
+        plan = self.plan(count=1)
+        action_id = plan["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        store = main.get_state_store()
+        for invalid in ("{", '{"events":[{}],"perShotRetries":true}'):
+            with self.subTest(payload=invalid):
+                with store.transaction() as connection:
+                    connection.execute("UPDATE studio_agent_actions SET status='partial',payload=? WHERE id=?",
+                                       (invalid, broken))
+                pending = studio_actions.plans_waiting_for_director()
+                self.assertEqual([action["id"] for action in pending], [action_id])
+        self.assertEqual(await self.run_director(ScriptedFunctionModel(["影片已交付。"])), 1)
+        self.assertEqual(self.action(action_id)["status"], "completed")
 
     async def test_transient_owner_lookup_keeps_exactly_one_delivery_queued(self):
         plan = self.plan(count=1)

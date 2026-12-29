@@ -1,0 +1,108 @@
+"""Time the periodic dispatcher on synthetic paused plans from the current checkout.
+
+No requests or paid generation. The 5 ms heartbeat measures gaps between
+coroutine resumptions, including scheduler jitter and the requested delay.
+"""
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import statistics
+import sys
+import tempfile
+import time
+from unittest.mock import patch
+
+
+async def measure(count, rounds, root):
+    from backend import app_config, studio_actions, video_service
+    from backend.schemas import UserRecord
+
+    store = app_config.get_state_store()
+    if not store.database_path.is_relative_to(root):
+        raise RuntimeError("isolated database was not initialized")
+    owner = UserRecord(id="owner", email="qa@example.invalid", name="QA", passwordHash="unused", createdAt=1)
+    store.upsert_user(owner.model_dump())
+    shot = studio_actions.PlanShotInput(title="清晨", task_type="text2video", prompt="空旷的海岸，太阳从海平面升起",
+                                        model="seedance2.0fast", duration=5, ratio="16:9")
+    action = studio_actions.propose_plan(owner, "fixture", "海边", "第一场", [shot], autopilot=False)
+    payload = store.get_studio_action(action["actionId"])["payload"]
+    payload.update(pauseReason="余额不足")
+    payload["shots"][0].update(status="waiting")
+    encoded = json.dumps(payload, ensure_ascii=False)
+    with store.transaction() as connection:
+        connection.executemany(
+            """INSERT INTO studio_agent_actions(id,user_id,conversation_id,kind,status,payload,created_at,updated_at)
+               VALUES (?, 'owner', ?, 'generation_plan', 'partial', ?, ?, ?)""",
+            ((f"plan-{index}", f"conversation-{index}", encoded, index, index) for index in range(count)),
+        )
+    original = store._connect
+    stats = {"connections": 0, "queries": 0, "writes": 0}
+
+    def trace(sql):
+        command = sql.lstrip().split(None, 1)[0].upper()
+        if command in {"WITH", "SELECT"}:
+            stats["queries"] += 1
+        elif command in {"DELETE", "INSERT", "UPDATE"}:
+            stats["writes"] += 1
+
+    def observed():
+        stats["connections"] += 1
+        connection = original()
+        connection.set_trace_callback(trace)
+        return connection
+
+    times, gaps, resolutions = [], [], []
+    with patch.object(video_service, "create_run", side_effect=AssertionError("unexpected admission")) as submit:
+        await studio_actions.dispatch_running_plans()
+        for _ in range(rounds):
+            start = time.perf_counter()
+            clock, running = [start], True
+
+            async def heartbeat():
+                while running:
+                    await asyncio.sleep(0.005)
+                    clock.append(time.perf_counter())
+
+            task = asyncio.create_task(heartbeat())
+            await asyncio.sleep(0)
+            await studio_actions.dispatch_running_plans()
+            elapsed = time.perf_counter() - start
+            running = False
+            await task
+            times.append(elapsed * 1000)
+            gaps.append(max(b - a for a, b in zip(clock, clock[1:])) * 1000)
+            resolutions.append(len(clock) - 1)
+        with patch.object(store, "_connect", observed):
+            await studio_actions.dispatch_running_plans()
+        submit.assert_not_called()
+    assert stats["writes"] == 0
+    with store.connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM studio_agent_actions WHERE status='partial'"
+        ).fetchone()[0] == count
+    return dict(plans=count, rounds=rounds, ms=round(statistics.median(times), 2),
+                maxHeartbeatGapMs=round(statistics.median(gaps), 2),
+                heartbeats=statistics.median(resolutions), **stats)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plans", type=int, default=250)
+    parser.add_argument("--rounds", type=int, default=3)
+    args = parser.parse_args()
+    if min(args.plans, args.rounds) < 1 or not Path("backend/studio_actions.py").is_file():
+        parser.error("run from a checkout with positive counts")
+    sys.path.insert(0, str(Path.cwd()))
+    with tempfile.TemporaryDirectory(prefix="studio-sweep-") as folder:
+        root = Path(folder).resolve()
+        for key in tuple(os.environ):
+            if key.startswith(("DREAMINA_", "OPENAI_", "JIMENG_", "DEEPSEEK_", "MINIMAX_", "ARK_", "ZEXI_")):
+                del os.environ[key]
+        os.environ.update(ENV="development", DREAMINA_DATA_DIR=str(root))
+        print(json.dumps(asyncio.run(measure(args.plans, args.rounds, root))))
+
+
+if __name__ == "__main__":
+    main()
