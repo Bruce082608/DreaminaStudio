@@ -228,6 +228,7 @@ async def exercise(folder, bundle):
             assert payload["delivered"] and not payload.get("events")
             selected, = payload["shots"]
             assert selected["runId"] == retake["id"] and selected["qualityRetakes"] == 1
+            assert selected["preferredRunId"] == observed["adopted"] == edited["id"]
             assert selected["quality"]["status"] == "passed"
             records = [run, directed, edited, retake]
             for index, record in enumerate(records, start=1):

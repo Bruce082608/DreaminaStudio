@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { unzipSync, strFromU8 } from 'fflate';
+import { buildHistoryItems } from './historyGroups.js';
 import { createDownloadBlob, downloadHistoryItem, getHistoryDownloadFiles, getRunDownloadFiles, shareFile, toShareFile } from './historyDownloads.js';
 
 const video = (id, fields = {}) => ({ id, idea: id, status: 'completed', finalVideoUrl: `/out/${id}.mp4`, ...fields });
@@ -232,6 +233,78 @@ test('download refreshes signed URLs with auth and saves media without sending a
   assert.equal(await savedBlob.text(), 'fresh video bytes');
   assert.equal(anchor.download, 'a.mp4');
   assert.equal(clicked && removed, true);
+});
+
+function selectedGroup(selected = 'old') {
+  const runs = [
+    video('old', { idempotencyKey: 'studio-plan:film:0', createdAt: 1 }),
+    video('new', { idempotencyKey: 'studio-plan:film:0:r1', createdAt: 2 }),
+    video('unselected', { idempotencyKey: 'studio-plan:film:1', createdAt: 3 }),
+  ];
+  return { runs, plans: [{ actionId: 'film', conversationId: 'c', title: '短片', shots: [
+    { index: 0, title: '收尾', videoPosition: 2, preferredRunId: selected },
+    { index: 1, title: '开场', videoPosition: 1, preferredRunId: 'trial', preferredTake: video('trial') },
+  ] }] };
+}
+
+test('director archive uses the approved versions in playback order without rewriting attempt history', () => {
+  const { runs, plans } = selectedGroup();
+  const [item] = buildHistoryItems(runs, plans);
+  assert.equal(item.plans[0].shots[0].run.id, 'new');
+  assert.equal(item.plans[0].shots[0].olderRuns[0].id, 'old');
+  const files = getHistoryDownloadFiles(item);
+  assert.deepEqual(files.map(f => f.runId), ['trial', 'old']);
+  assert.deepEqual(files.map(f => f.filename), ['镜头01_开场.mp4', '镜头02_收尾.mp4']);
+});
+
+test('an unavailable or unrelated selection never silently exports a different take', () => {
+  const { runs, plans } = selectedGroup('unselected');
+  plans[0].shots[1].reselectTake = true;
+  assert.deepEqual(getHistoryDownloadFiles(buildHistoryItems(runs, plans)[0]), []);
+});
+
+test('an adopted trial may be the only take for a new shot, including legacy image-to-video results', () => {
+  const { runs, plans } = selectedGroup();
+  plans[0].shots[1].preferredTake.taskType = 'image2video';
+  const [item] = buildHistoryItems(runs.slice(0, 2), plans);
+  assert.deepEqual(getHistoryDownloadFiles(item).map(f => f.runId), ['trial', 'old']);
+  assert.deepEqual(item.runs.map(run => run.id), ['new', 'old']);
+});
+
+test('a deleted selection blocks a partial archive with instructions and no media fetches', async (context) => {
+  const current = selectedGroup();
+  current.plans[0].shots[0] = { index: 0, title: '收尾', videoPosition: 2, reselectTake: true };
+  const calls = [];
+  mockFetch(context, async url => {
+    calls.push(url);
+    return Response.json(current);
+  });
+  const item = { kind: 'director', id: 'conversation:c', summaryOnly: true, plans: [] };
+  await assert.rejects(downloadHistoryItem(item, { authToken: 'test' }), /收尾.*重新选择/);
+  assert.equal(calls.length, 1);
+});
+
+test('expanded director folder re-reads the picked take and signs the ZIP in one snapshot', async (context) => {
+  const cached = selectedGroup('new');
+  const [item] = buildHistoryItems(cached.runs, cached.plans);
+  const calls = [];
+  mockFetch(context, async url => {
+    calls.push(url);
+    if (url.includes('/agent/history/group?')) return Response.json({ ...selectedGroup(), title: '手动命名' });
+    if (url.includes('/agent/runs/')) return Response.json(cached.runs.find(run => url.endsWith(run.id)));
+    return new Response('bytes:' + url, { headers: { 'content-type': 'video/mp4' } });
+  });
+  const chunks = [];
+  const originalWindow = globalThis.window;
+  globalThis.window = { showSaveFilePicker: async () => ({
+    createWritable: async () => ({ write(part) { chunks.push(part); }, close() {} }),
+  }) };
+  context.after(() => { globalThis.window = originalWindow; });
+  await downloadHistoryItem(item, { authToken: 'test' });
+  const files = unzipSync(new Uint8Array(await new Blob(chunks).arrayBuffer()));
+  assert.deepEqual(Object.values(files).map(data => strFromU8(data)), ['bytes:/out/trial.mp4', 'bytes:/out/old.mp4']);
+  assert.equal(calls.filter(url => url.includes('/agent/history/group?')).length, 1);
+  assert.equal(calls.filter(url => url.includes('/agent/runs/')).length, 0);
 });
 
 test('summary folder download fetches all signed shots without per-run requests', async (context) => {

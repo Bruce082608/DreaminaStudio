@@ -2610,6 +2610,54 @@ test('a folder shows one retry card and supports deleting selected cards and the
   expect(state.errors).toEqual([]);
 });
 
+test('a director ZIP refreshes adopted takes and never saves a partial selection', async ({ page }) => {
+  const { errors } = await app(page);
+  await page.addInitScript(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }));
+  const title = '海岸短片';
+  const video = (id: string, attempt: string, createdAt: number) => ({
+    id, idea: id, idempotencyKey: 'studio-plan:coast:' + attempt, createdAt,
+    taskType: 'text2video', mediaType: 'video', status: 'completed', scenes: [],
+    finalVideoUrl: '/api/outputs/archive-' + id + '.webm',
+  });
+  const runs = [video('green', '0:r1', 3), video('blue', '0', 1), video('dawn', '1', 2)];
+  let choice = 'green';
+  const downloaded: string[] = [];
+  page.on('download', download => downloaded.push(download.suggestedFilename()));
+  await page.route('**/api/agent/history?*', route => route.fulfill({ json: {
+    counts: { all: 1, director: 1, single: 0, failed: 0 }, total: 1, nextCursor: null,
+    items: [{ id: 'conversation:coast', kind: 'director', title, summaryOnly: true, downloadCount: 2,
+      shotCount: 2, counts: { completed: 2, active: 0, failed: 0 }, time: 3, covers: [], runs: [], plans: [] }],
+  } }));
+  await page.route('**/api/agent/history/group?*', route => route.fulfill({ json: {
+    title, total: runs.length, runs,
+    plans: [{ actionId: 'coast', conversationId: 'coast', title, shots: [
+      { index: 0, title: '灯塔', videoPosition: 2, ...(choice ? { preferredRunId: choice } : { reselectTake: true }) },
+      { index: 1, title: '日出', videoPosition: 1, preferredRunId: 'dawn' },
+    ] }],
+  } }));
+  await page.route('**/api/outputs/archive-*.webm', route => route.fulfill({
+    contentType: 'video/webm', body: route.request().url().split('archive-').pop(),
+  }));
+  await page.goto('/#/create');
+  await page.getByRole('button', { name: /打开「海岸短片」/ }).click();
+  const folder = page.locator('.history-folder-view');
+  const archive = folder.getByRole('button', { name: /下载全部视频/ });
+  await expect(archive).toBeEnabled();
+  choice = '';
+  await archive.click();
+  await expect(folder.getByRole('alert')).toContainText(/灯塔.*重新选择/);
+  expect(downloaded).toEqual([]);
+  choice = 'blue';
+  const ready = page.waitForEvent('download');
+  await archive.click();
+  const result = await ready;
+  const media = unzipSync(await readFile(await result.path()));
+  expect(downloaded).toEqual(['海岸短片.zip']);
+  expect(Object.keys(media)).toEqual(['镜头01_日出.webm', '镜头02_灯塔.webm']);
+  expect(Object.values(media).map(bytes => Buffer.from(bytes).toString())).toEqual(['dawn.webm', 'blue.webm']);
+  expect(errors).toEqual([]);
+});
+
 test('a director folder deletes a shot card with its retries and keeps other shots', async ({ page }) => {
   const { errors, requests } = await app(page);
   const key = 'conversation:director-test';

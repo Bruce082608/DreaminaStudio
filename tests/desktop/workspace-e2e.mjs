@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
+import { unzipSync } from 'fflate';
 
 const [origin, serverUrl, routeId, mailbox, receipt] = process.argv.slice(2);
 for (const value of [origin, serverUrl]) assert.equal(new URL(value).hostname, '127.0.0.1');
@@ -73,7 +74,8 @@ const installBridge = ctx => ctx.addInitScript(({ serverUrl, routeId }) => {
   window.__DREAMINA_DESKTOP__ = true;
   window.__DREAMINA_DESKTOP_INFO__ = info;
   window.chrome = { webview: { postMessage: raw => {
-    const { id } = JSON.parse(raw);
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'file:saveMedia') window.__qaArchive = params;
     queueMicrotask(() => window.__dreaminaDesktopReceive({ id, result: info }));
   } } };
 }, { serverUrl, routeId });
@@ -260,11 +262,40 @@ try {
     return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3));
   });
   assert.ok(rgb[1] > 90 && rgb[0] < 25 && rgb[2] < 25, JSON.stringify(rgb));
+  await peer.getByRole('button', { name: '关闭预览' }).click();
+  await page.reload();
+  await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: '任务记录' }).click();
+  const group = page.locator('.history-folder-card').filter({ hasText: 'AI 导演' }).first();
+  await group.getByRole('button', { name: '打开', exact: true }).click();
+  const archive = page.locator('.history-folder-view').getByRole('button', { name: /下载全部视频/ });
+  await expect(archive).toBeVisible();
+  // Select the first (blue) version from another browser while the first
+  // browser's history has the green version. Do not issue a fifth generation.
+  const completedShot = peer.locator('.studio-plan:visible').filter({ hasText: '浮标灯' }).first()
+    .locator('.agent-plan-shot').first();
+  const expander = completedShot.locator('.plan-shot-toggle');
+  if (await expander.getAttribute('aria-expanded') !== 'true') await expander.click();
+  await completedShot.getByRole('button', { name: /比较版本/ }).click();
+  const selecting = peer.waitForResponse(response => new URL(response.url()).pathname === actionPath + '/shots/0/takes/select');
+  await completedShot.getByRole('button', { name: '采用此版本' }).click();
+  const selected = await selecting;
+  assert.equal(selected.status(), 200, await selected.text());
+  assert.equal((await selected.json()).shots[0].preferredRunId, edited);
+  await archive.click();
+  await expect.poll(() => page.evaluate(() => window.__qaArchive?.mimeType)).toBe('application/zip');
+  const savedZip = await page.evaluate(() => window.__qaArchive);
+  assert.equal(savedZip.authToken, '');
+  const files = unzipSync(Buffer.from(savedZip.base64Data, 'base64'));
+  const blue = await context.request.get(new URL((await readStatus(edited)).finalVideoUrl, origin).href, { maxRedirects: 0 });
+  assert.equal(blue.status(), 200);
+  assert.equal(Object.keys(files).length, 1);
+  assert.equal(Buffer.compare(Object.values(files)[0], await blue.body()), 0, 'ZIP should contain the adopted blue take');
   assert.deepEqual(errors, []);
   writeFileSync(receipt, JSON.stringify({ id, posts: posts.length, playback: playback.status(), history: saved.status(),
     directed, chatRequests: turns.length, refs: turns[0].messages[0].metadata.referenceIds.length,
     edited, staleApproval: stale.status(), newApproval: approved.status(), action: proposal.actionId,
-    retake, rgb, quality: final.shots[0].quality.status, retakes: final.shots[0].qualityRetakes }));
+    retake, rgb, quality: final.shots[0].quality.status, retakes: final.shots[0].qualityRetakes,
+    archive: Object.keys(files), adopted: edited }));
 } catch (error) {
   console.error('Page state', await page.locator('body').innerText().then(s => s.slice(0, 850)), 'errors', errors);
   if (peer) console.error('Peer state', await peer.locator('body').innerText().then(s => s.slice(-850)));

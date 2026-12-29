@@ -5,7 +5,8 @@ import { buildFolderItem, buildHistoryItems } from './historyGroups.js';
 import { isNativeAndroid, isNativeDesktop, isRealDesktopHost, saveNativeMedia, shareNativeMedia, showNativeToast } from './nativeBridge.js';
 
 function mediaKind(run) {
-  return run.mediaType || (/image/.test(run.taskType || '') ? 'image' : 'video');
+  const task = run.taskType || '';
+  return run.mediaType || (task.includes('image') && !task.includes('video') ? 'image' : 'video');
 }
 
 function safeName(value, fallback) {
@@ -41,7 +42,22 @@ export function getRunDownloadFiles(run, title = run.idea || '生成结果') {
   }));
 }
 
-export function getHistoryDownloadFiles(item) {
+function archiveShots(plan) {
+  // Keep the attempt cards in submission order. A selected trial might not
+  // have a regular attempt card at all, as it lives in a different folder.
+  const shots = new Map(plan.shots.map(shot => [shot.index, shot]));
+  for (const selection of plan.selections || []) {
+    const shot = shots.get(selection.index);
+    if (!shot && !selection.preferredTake && !selection.reselectTake) continue;
+    shots.set(selection.index, {
+      ...shot, ...selection,
+      title: selection.title || shot?.title || `镜头 ${selection.index + 1}`,
+    });
+  }
+  return [...shots.values()].sort((a, b) => (a.videoPosition ?? a.index + 1) - (b.videoPosition ?? b.index + 1));
+}
+
+export function getHistoryDownloadFiles(item, { requireSelected = false } = {}) {
   if (item.kind === 'run') return getRunDownloadFiles(item.run);
   if (item.kind === 'folder') {
     // Number the files so two records with the same prompt never collide in the ZIP.
@@ -49,14 +65,18 @@ export function getHistoryDownloadFiles(item) {
       getRunDownloadFiles(run, `${String(index + 1).padStart(2, '0')}_${run.idea || '生成结果'}`)
     ));
   }
-  return item.plans.flatMap((plan, planIndex) => plan.shots.flatMap((shot) => {
-    // One delivered result per shot; retain a previous success if a later retry failed.
-    const run = [shot.run, ...(shot.olderRuns || [])].find(
-      (candidate) => mediaKind(candidate) === 'video' && getRunDownloadFiles(candidate).length,
+  return item.plans.flatMap((plan, planIndex) => archiveShots(plan).flatMap((shot) => {
+    // Only fall back to an earlier success when no particular version was chosen.
+    const run = !shot.reselectTake && [shot.run, ...(shot.olderRuns || []), shot.preferredTake].find(
+      (candidate) => candidate && (!shot.preferredRunId || candidate.id === shot.preferredRunId)
+        && mediaKind(candidate) === 'video' && getRunDownloadFiles(candidate).length,
     );
+    if (requireSelected && !run && (shot.reselectTake || shot.preferredRunId)) {
+      throw new Error(`「${shot.title}」已采用的视频不可用，请在 AI 导演中重新选择版本后再下载。`);
+    }
     if (!run) return [];
     const prefix = item.plans.length > 1 ? `方案${String(planIndex + 1).padStart(2, '0')}_` : '';
-    return getRunDownloadFiles(run, `${prefix}镜头${String(shot.index + 1).padStart(2, '0')}_${shot.title}`);
+    return getRunDownloadFiles(run, `${prefix}镜头${String(shot.videoPosition ?? shot.index + 1).padStart(2, '0')}_${shot.title}`);
   }));
 }
 
@@ -74,29 +94,19 @@ async function refreshItem(item, authToken, signal) {
     }
     return { ...item, ...buildFolderItem(item.id, { ...item, runs }), summaryOnly: false };
   }
-  if (item.kind === 'director' && item.summaryOnly) {
+  if (item.kind === 'director') {
+    // Another tab may have changed the selected versions since this folder
+    // opened. Fetch the choices and renewed URLs in the same group request.
     const group = await apiRequest('/agent/history/group?' + new URLSearchParams({ key: item.id }), { authToken, signal });
-    item = buildHistoryItems(group.runs, group.plans)[0];
-    if (!item) throw new Error('历史记录已删除');
-    // The group response already hydrates every shot and signs its media URLs.
-    return item;
+    const fresh = buildHistoryItems(group.runs, group.plans).find(entry => entry.kind === 'director' && entry.id === item.id);
+    if (!fresh) throw new Error('历史记录已删除或发生变化，请刷新后重试。');
+    return { ...fresh, title: group.title || fresh.title };
   }
-  const runs = new Map();
-  for (const id of new Set(getHistoryDownloadFiles(item).map((file) => file.runId))) {
-    // History can stay open longer than a signed output URL is valid.
-    runs.set(id, await apiRequest(`/agent/runs/${encodeURIComponent(id)}`, {
-      authToken, signal, requestPolicy: apiRequestPolicies.agentRunStatus,
-    }));
-  }
-  const refreshed = (run) => runs.get(run.id) || run;
-  return item.kind === 'run'
-    ? { ...item, run: refreshed(item.run) }
-    : { ...item, plans: item.plans.map((plan) => ({
-      ...plan,
-      shots: plan.shots.map((shot) => ({
-        ...shot, run: refreshed(shot.run), olderRuns: (shot.olderRuns || []).map(refreshed),
-      })),
-    })) };
+  // History can stay open longer than a signed output URL is valid.
+  const run = await apiRequest(`/agent/runs/${encodeURIComponent(item.run.id)}`, {
+    authToken, signal, requestPolicy: apiRequestPolicies.agentRunStatus,
+  });
+  return { ...item, run };
 }
 
 async function fetchMedia(url, signal) {
@@ -279,7 +289,7 @@ export async function downloadHistoryItem(item, options = {}) {
   try {
     const fresh = await refreshItem(item, options.authToken, options.signal);
     if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
-    const available = getHistoryDownloadFiles(fresh);
+    const available = getHistoryDownloadFiles(fresh, { requireSelected: true });
     const files = singleFile ? available.slice(options.fileIndex, options.fileIndex + 1) : available;
     if (!files.length) throw new Error('暂无可下载的文件，请等待生成完成。');
     const archive = archiveRequested || fresh.kind !== 'run' || files.length > 1;

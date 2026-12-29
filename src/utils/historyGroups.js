@@ -91,6 +91,7 @@ function finishGroup(group) {
       actionId: plan.actionId,
       title: plan.title,
       createdAt: plan.createdAt,
+      selections: plan.selections,
       shots: [...plan.shots.values()].sort((left, right) => left.index - right.index).map(finishShot),
     }))
     .sort((left, right) => left.createdAt - right.createdAt);
@@ -140,6 +141,7 @@ export function buildHistoryItems(runs, plans = []) {
         actionId: key.actionId,
         title: plan?.title || FALLBACK_PLAN_TITLE,
         createdAt: Number(plan?.createdAt || createdAt(run)),
+        selections: plan?.shots || [],
         shots: new Map(),
       });
     }
