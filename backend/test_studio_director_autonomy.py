@@ -113,6 +113,14 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
     async def asyncTearDown(self):
         self.stop_actions()
 
+    def _request_removal(self, text):
+        main.get_state_store().set_studio_conversation_options(
+            conversation_id=self.conv_id, user_id=self.alice.id,
+            reasoning_effort="high", execution_mode="auto",
+        )
+        self.auto_ctx.deps.current_brief = text
+        return self.auto_ctx
+
     def _make_shot(self, title="开场镜头", prompt="清晨阳光洒在木质咖啡馆吧台上，蒸汽缓缓升起，固定中景镜头"):
         return studio_actions.PlanShotInput(
             title=title,
@@ -628,13 +636,17 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         # Auto cancel a queued run.
         queued_run = self._create_stored_video_run("agent-queued-auto", self.alice, status="queued")
         with patch.object(agent_service, "cancel_queued_generation_run", return_value=True):
-            cancelled = await studio_agent.propose_cancel_runs(self.auto_ctx, [queued_run.id])
+            cancelled = await studio_agent.propose_cancel_runs(
+                self._request_removal(f"取消任务 {queued_run.id}"), [queued_run.id],
+            )
         self.assertTrue(cancelled["autoExecuted"])
         self.assertEqual(cancelled["status"], studio_actions.STATUS_COMPLETED)
 
         # Auto delete a finished run.
         done_run = self._create_stored_video_run("agent-done-auto", self.alice, status="completed")
-        deleted = await studio_agent.propose_delete_runs(self.auto_ctx, [done_run.id])
+        deleted = await studio_agent.propose_delete_runs(
+            self._request_removal(f"删除任务 {done_run.id}"), [done_run.id],
+        )
         self.assertTrue(deleted["autoExecuted"])
         self.assertEqual(deleted["status"], studio_actions.STATUS_COMPLETED)
 
@@ -673,7 +685,9 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         moved = await studio_agent.move_runs_to_folder(self.auto_ctx, [created["id"]], "folder:unfiled")
         self.assertEqual(moved["moved"], 1)
         self.assertTrue((await studio_agent.delete_output_folder(self.confirm_ctx, folder_key)).get("requiresConfirmation"))
-        deleted_folder = await studio_agent.delete_output_folder(self.auto_ctx, folder_key)
+        deleted_folder = await studio_agent.delete_output_folder(
+            self._request_removal("删除文件夹「赛博朋克专集」"), folder_key,
+        )
         self.assertIn("moved", deleted_folder)
 
         # Cross-user isolation: Bob cannot rename Alice's folder.
@@ -715,7 +729,9 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
 
         # Confirm mode refuses delete; auto mode deletes cleanly.
         self.assertTrue((await studio_agent.delete_library_asset(self.confirm_ctx, asset1["id"])).get("requiresConfirmation"))
-        deleted = await studio_agent.delete_library_asset(self.auto_ctx, asset1["id"])
+        deleted = await studio_agent.delete_library_asset(
+            self._request_removal(f"删除素材 ID {asset1['id']}"), asset1["id"],
+        )
         self.assertTrue(deleted["deleted"])
 
     async def test_follow_up_upscale_and_plan_retry_controls(self):

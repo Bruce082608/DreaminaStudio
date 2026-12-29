@@ -375,7 +375,7 @@ def delete_library_asset(
     asset_id: str,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    upload_service.delete_user_library_asset(current_user.id, asset_id)
+    upload_service.delete_user_library_asset(current_user, asset_id)
     return None
 
 

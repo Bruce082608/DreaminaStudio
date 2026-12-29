@@ -71,6 +71,7 @@ try:
         studio_media_review,
         studio_plan_preferences,
         studio_references,
+        studio_removal,
         upload_service,
         video_service,
     )
@@ -113,6 +114,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_media_review
     import studio_plan_preferences
     import studio_references
+    import studio_removal
     import upload_service
     import video_service
     from billing_service import get_user_transactions, load_generation_pricing
@@ -200,7 +202,7 @@ AUTO_EXECUTION_INSTRUCTIONS = """
 - 只要需求明确、无需关键澄清，不要反问琐碎细节，也不要停下来要求用户点「确认并生成」——直接设计分镜并调用工具启动执行：
   1. 调用 propose_production_plan 时系统会自动批准并立刻提交生成；两阶段方案（先补参考图再生成视频）在参考图全部成功后会自动衔接进入视频生成，无需二次确认。
   2. 新的单条图片/视频任务或要指定输出文件夹时可调用 create_single_run。用户明确要求修改草稿时可调用 revise_plan_shot。禁止用这些工具处理失败重试。
-  3. 样片转正片、视频超分（create_run_follow_up）、镜头试拍与采用（generate_shot_take / select_shot_take）、取消/删除任务（propose_cancel_runs / propose_delete_runs）、资产库管理（保存生成图或参考图到资产库、改名分类、删除）、输出文件夹与历史整理（创建/重命名/移动/删除文件夹、检索历史）、找灵感搜索与视频拆解（search_inspiration / create_inspiration_report / get_inspiration_reports）、调整个人创作/导演预设与通知偏好（get_my_preferences / update_my_preferences / manage_my_notifications）、控制自动跟进与重试（set_plan_autopilot / set_run_auto_retry）、重命名或置顶当前对话（update_current_conversation）均可直接执行。
+  3. 样片转正片、视频超分（create_run_follow_up）、镜头试拍与采用（generate_shot_take / select_shot_take）、取消/删除任务（propose_cancel_runs / propose_delete_runs）、资产库管理（保存生成图或参考图到资产库、改名分类、删除）、输出文件夹与历史整理（创建/重命名/移动/删除文件夹、检索历史）、找灵感搜索与视频拆解（search_inspiration / create_inspiration_report / get_inspiration_reports）、调整个人创作/导演预设与通知偏好（get_my_preferences / update_my_preferences / manage_my_notifications）、控制自动跟进与重试（set_plan_autopilot / set_run_auto_retry）、重命名或置顶当前对话（update_current_conversation）均可执行。删除与取消需要明确指令和匹配的目标。若工具返回 requiresConfirmation=true，请用户核对卡片并点击确认。
 - 严格依据工具返回值向用户汇报：
   - 若工具返回 autoExecuted=true 或 status=running/queued/completed，明确告知用户已自动启动生成或已完成操作，并汇报扣费积分与任务/方案编号。
   - 若工具返回 autoExecuted=false（例如积分余额不足或通道维护），准确转述 autoExecuteError 原因，并告知用户当前方案卡片已保留，待条件满足后可继续。
@@ -995,50 +997,34 @@ async def retry_shot(
     )
 
 
+async def _request_run_change(ctx: RunContext[StudioAgentDeps], run_ids: List[str], kind: str) -> Dict[str, Any]:
+    permission = studio_removal.run_instruction(
+        ctx.deps.current_brief, run_ids, cancel=kind == studio_actions.KIND_CANCEL,
+    )
+    if permission == "deny":
+        return {"error": "指令与所选任务不符，未取消或删除任何任务。"}
+    result = studio_actions.propose_run_change(ctx.deps.user, ctx.deps.conversation_id, kind, run_ids)
+    if not result.get("actionId") or "error" in result:
+        return result
+    if ctx.deps.execution_mode != "auto" or permission == "confirm" or result.get("rejected"):
+        return {**result, "autoExecuted": False, "requiresConfirmation": True}
+    try:
+        executed = await studio_actions.approve(result["actionId"], ctx.deps.user, automatic=True)
+        return {**executed, "autoExecuted": True}
+    except HTTPException as exc:
+        return {**result, "autoExecuted": False, "autoExecuteError": str(exc.detail)}
+
+
 @studio_agent.tool
 async def propose_cancel_runs(ctx: RunContext[StudioAgentDeps], run_ids: List[str]) -> Dict[str, Any]:
-    """取消排队中的任务（取消后按规则退还积分）。全托管模式下立即执行，确认模式下生成确认卡片。
-
-    Args:
-        run_ids: 要取消的任务 id，来自 list_my_runs。
-    """
-    intent = ctx.deps.intent
-    if intent and (intent.question or not re.search(r"取消|停止生成", intent.text)
-                   or re.search(r"(?:别|不要|不用|禁止).{0,5}取消", intent.text)):
-        return {"error": "用户未要求取消任务。"}
-    result = studio_actions.propose_run_change(
-        ctx.deps.user, ctx.deps.conversation_id, studio_actions.KIND_CANCEL, run_ids
-    )
-    if ctx.deps.execution_mode == "auto" and result.get("actionId") and "error" not in result:
-        try:
-            executed = await studio_actions.approve(result["actionId"], ctx.deps.user, automatic=True)
-            if "rejected" in result:
-                executed = {**executed, "rejected": result["rejected"]}
-            return {**executed, "autoExecuted": True}
-        except HTTPException as exc:
-            return {**result, "autoExecuted": False, "autoExecuteError": str(exc.detail)}
-    return result
+    """取消排队任务。用户未写明全部任务编号时，必须等用户点击确认卡片。停止自动重试请使用专用工具。"""
+    return await _request_run_change(ctx, run_ids, studio_actions.KIND_CANCEL)
 
 
 @studio_agent.tool
 async def propose_delete_runs(ctx: RunContext[StudioAgentDeps], run_ids: List[str]) -> Dict[str, Any]:
-    """删除已结束的历史记录及其生成结果（无法恢复）。全托管模式下立即执行，确认模式下生成确认卡片。
-
-    Args:
-        run_ids: 要删除的任务 id，来自 list_my_runs。
-    """
-    result = studio_actions.propose_run_change(
-        ctx.deps.user, ctx.deps.conversation_id, studio_actions.KIND_DELETE, run_ids
-    )
-    if ctx.deps.execution_mode == "auto" and result.get("actionId") and "error" not in result:
-        try:
-            executed = await studio_actions.approve(result["actionId"], ctx.deps.user, automatic=True)
-            if "rejected" in result:
-                executed = {**executed, "rejected": result["rejected"]}
-            return {**executed, "autoExecuted": True}
-        except HTTPException as exc:
-            return {**result, "autoExecuted": False, "autoExecuteError": str(exc.detail)}
-    return result
+    """删除已结束的任务及其生成结果（无法恢复）。用户未写明全部任务编号时必须等用户点击确认卡片。"""
+    return await _request_run_change(ctx, run_ids, studio_actions.KIND_DELETE)
 
 
 @studio_agent.tool
@@ -1483,7 +1469,7 @@ async def delete_library_asset(
     ctx: RunContext[StudioAgentDeps],
     asset_id: str,
 ) -> Dict[str, Any]:
-    """从当前用户资产库中删除一条素材。全托管模式下直接删除，确认模式下拒绝执行。
+    """全托管下仅按用户的“删除素材「完整名称」”或“删除素材 ID 编号”指令删除一条素材。
 
     Args:
         asset_id: 资产 id，来自 list_library_assets。
@@ -1495,7 +1481,11 @@ async def delete_library_asset(
         }
     try:
         return await run_blocking(
-            "director_library_delete", upload_service.delete_user_library_asset, ctx.deps.user.id, asset_id,
+            "director_library_delete", upload_service.delete_user_library_asset, ctx.deps.user, asset_id,
+            authorize=lambda connection: studio_removal.require_named_target(
+                connection, user_id=ctx.deps.user.id, conversation_id=ctx.deps.conversation_id,
+                text=ctx.deps.current_brief, kind="asset", key=asset_id,
+            ),
         )
     except HTTPException as exc:
         return _error_result(exc)
@@ -1568,7 +1558,7 @@ async def delete_output_folder(
     ctx: RunContext[StudioAgentDeps],
     folder_key: str,
 ) -> Dict[str, Any]:
-    """删除自定义输出文件夹（文件夹里的作品记录不会丢失，会自动移回「未归档」）。全托管模式下直接执行。
+    """全托管下仅按用户的“删除文件夹「完整名称」”或“删除文件夹 ID 编号”指令执行。作品移回未归档。
 
     Args:
         folder_key: 要删除的文件夹 key（不能删除 folder:unfiled）。
@@ -1581,6 +1571,10 @@ async def delete_output_folder(
     try:
         return await run_blocking(
             "director_folder_delete", history_service.delete_folder, ctx.deps.user, folder_key,
+            authorize=lambda connection: studio_removal.require_named_target(
+                connection, user_id=ctx.deps.user.id, conversation_id=ctx.deps.conversation_id,
+                text=ctx.deps.current_brief, kind="folder", key=folder_key,
+            ),
         )
     except HTTPException as exc:
         return _error_result(exc)

@@ -17,6 +17,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 try:
     from . import agent_service, app_config, media_thumbs
+    from .deps import revalidate_session
     from .runtime_state import agent_runs, uploaded_references
     from .schemas import AgentRun, UploadedReference, UserRecord, normalize_library_category
     from .security_utils import detect_image_type
@@ -25,6 +26,7 @@ except ImportError:  # pragma: no cover
     import agent_service
     import app_config
     import media_thumbs
+    from deps import revalidate_session
     from runtime_state import agent_runs, uploaded_references
     from schemas import AgentRun, UploadedReference, UserRecord, normalize_library_category
     from security_utils import detect_image_type
@@ -533,11 +535,15 @@ def update_user_library_asset(
     return _library_item_summary(record)
 
 
-def delete_user_library_asset(user_id: str, asset_id: str) -> Dict[str, Any]:
+def delete_user_library_asset(user: UserRecord, asset_id: str, *, authorize=None) -> Dict[str, Any]:
     # The library flag and the decision to keep a task's reference must be
     # committed together, including when the request comes from the agent.
     store = app_config.get_state_store()
+    user_id = user.id
     with _library_write(store) as (connection, pending):
+        revalidate_session(store, user, connection)
+        if authorize:
+            authorize(connection)
         try:
             record = store.get_uploaded_reference(asset_id, connection=connection)
         except RecordNotFoundError as exc:

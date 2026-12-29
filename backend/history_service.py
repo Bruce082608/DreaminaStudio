@@ -579,11 +579,15 @@ async def delete_group_runs(user, group_key, run_ids):
     return {'deleted': len(run_ids), 'runIds': sorted(attempt_ids)}
 
 
-def delete_folder(user, group_key):
+def delete_folder(user, group_key, *, authorize=None):
     """Remove an output folder; its records are kept and move to 未归档."""
     if not _is_folder_key(group_key) or group_key == UNFILED_FOLDER_KEY:
         raise HTTPException(status_code=400, detail='该文件夹不能删除')
-    with get_state_store().transaction() as connection:
+    store = get_state_store()
+    with store.transaction() as connection:
+        video_service.current_submission_user(store, user, connection)
+        if authorize:
+            authorize(connection)
         if connection.execute('SELECT 1 FROM history_folders WHERE user_id=? AND group_key=?',
                               (user.id, group_key)).fetchone() is None:
             raise HTTPException(status_code=404, detail='文件夹不存在或已删除')
