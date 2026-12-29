@@ -36,6 +36,7 @@ from fastapi import HTTPException  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 from openai import AsyncOpenAI  # noqa: E402
 from pydantic_ai import Agent, RunContext  # noqa: E402
+from pydantic_ai.capabilities.hooks import Hooks  # noqa: E402
 from pydantic_ai.messages import (  # noqa: E402
     BinaryContent,
     ModelMessage,
@@ -178,6 +179,7 @@ class StudioAgentDeps:
     user: UserRecord
     conversation_id: str = ""
     automatic_followup: bool = False
+    followup_retry_action: Optional[str] = None
     director_defaults: Optional[Dict[str, Any]] = None
     clarification_pending: bool = False
     video_mode: DirectorVideoMode = "preset"
@@ -345,9 +347,31 @@ def current_instructions() -> str:
     return custom.instructions if custom else DEFAULT_INSTRUCTIONS
 
 
+def _prepare_director_tools(ctx: RunContext[StudioAgentDeps], tools):
+    if not ctx.deps.automatic_followup:
+        return tools
+    # A progress notice is not a new user command, even in full-auto mode.
+    allowed = {"list_conversation_plans", "get_my_balance"}
+    if ctx.deps.followup_retry_action:
+        allowed.add("retry_shot")
+    return [tool for tool in tools if tool.name in allowed]
+
+
+async def _authorize_director_tool(ctx: RunContext[StudioAgentDeps], *, call, tool_def, args, handler):
+    # A reply may span many model requests after its HTTP authentication.
+    try:
+        await run_blocking(
+            "director_tool_session", video_service.current_submission_user, app_config.get_state_store(), ctx.deps.user,
+        )
+    except HTTPException:
+        return {"error": "账号状态或权限已变更，请重新登录后再操作。"}
+    return await handler(args)
+
+
 studio_agent: Agent[StudioAgentDeps, str] = Agent(
     deps_type=StudioAgentDeps,
     name="dreamina_studio_director",
+    capabilities=[Hooks(prepare_tools=_prepare_director_tools, tool_execute=_authorize_director_tool)],
     defer_model_check=True,
 )
 
@@ -930,6 +954,8 @@ async def retry_shot(
         resolution: 兼容旧版调用，服务端使用原分辨率。
         duration: 兼容旧版调用，服务端使用原时长。
     """
+    if ctx.deps.automatic_followup and action_id != ctx.deps.followup_retry_action:
+        return {"error": "后台跟进只能重试本次通知中的方案。"}
     return await studio_actions.retry_shot(
         ctx.deps.user,
         ctx.deps.conversation_id,

@@ -300,6 +300,26 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         self.assertIn("get_my_balance", dumped)
         self.assertIn("你目前有 120 积分。", dumped)
 
+    def test_revoked_session_cannot_perform_a_delayed_director_tool_call(self):
+        store = main.get_state_store()
+        user = self.alice
+
+        class RevokeDuringReply(ScriptedModel):
+            async def stream(self, messages, info):
+                if not self.seen_messages:
+                    store.update_user_metadata(user.id, increments=["tokenVersion"])
+                async for event in super().stream(messages, info):
+                    yield event
+
+        model = RevokeDuringReply([("create_output_folder", {"name": "迟到的命令"}), "请重新登录。"])
+        body = {**chat_body("conv-revoked-1", [user_message("新建文件夹")]), "executionMode": "auto"}
+        response = self.post_chat(user, body, model)
+        self.assertEqual(response.status_code, 200)
+        outputs = [item["output"] for item in stream_events(response.text) if item["type"] == "tool-output-available"]
+        self.assertIn("重新登录", outputs[0].get("error", ""))
+        with store.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM history_folders WHERE user_id=?", (user.id,)).fetchone()[0], 0)
+
     def test_second_turn_uses_server_history_and_ignores_client_history(self):
         self.post_chat(
             self.alice,

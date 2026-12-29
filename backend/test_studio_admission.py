@@ -135,6 +135,21 @@ class StudioAdmissionTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase
                 self.assertEqual(response.status_code, 401, response.text)
                 self.assert_no_debit()
 
+    async def test_role_downgrade_during_trial_cannot_keep_the_admin_submission_bypass(self):
+        self.user = main.UserRecord(**self.store.update_user_role(self.user.id, "admin"))
+        plan = self.propose()
+        submit = self.scheduler.submit_many
+
+        async def downgrade_before_debit(*args, **kwargs):
+            self.store.update_user_role(self.user.id, "user")
+            return await submit(*args, **kwargs)
+
+        with patch.object(self.scheduler, "submit_many", side_effect=downgrade_before_debit):
+            with self.assertRaises(HTTPException) as changed:
+                await self.take(plan)
+        self.assertEqual(changed.exception.status_code, 403)
+        self.assert_no_debit()
+
     async def test_stale_director_approval_cannot_inherit_the_new_session(self):
         plan = self.propose()
         self.store.update_user_metadata(self.user.id, increments=["tokenVersion"])

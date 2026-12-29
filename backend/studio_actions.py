@@ -969,8 +969,12 @@ async def approve(
     elif action["kind"] in {KIND_CANCEL, KIND_DELETE}:
         if action["status"] != STATUS_PENDING:
             raise HTTPException(status_code=409, detail=_closed_message(action["status"]))
-        if not store.update_studio_action(action_id, status=STATUS_RUNNING, expected_statuses=[STATUS_PENDING]):
-            raise HTTPException(status_code=409, detail="这个操作的状态刚刚变化了，请刷新后再试")
+        with store.transaction() as connection:
+            video_service.current_submission_user(store, user, connection)
+            if not store.update_studio_action(
+                action_id, status=STATUS_RUNNING, expected_statuses=[STATUS_PENDING], connection=connection,
+            ):
+                raise HTTPException(status_code=409, detail="这个操作的状态刚刚变化了，请刷新后再试")
         _execute_run_change(action, user)
     else:  # pragma: no cover - unknown kinds are never created
         raise HTTPException(status_code=400, detail="未知操作")

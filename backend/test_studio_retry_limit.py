@@ -298,6 +298,21 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         await self.run_director(ScriptedFunctionModel(["已交付。"]))
         self.assertEqual(self.action(action_id)["status"], "completed")
 
+    async def test_delivery_turn_cannot_delete_a_folder_with_the_conversations_auto_permissions(self):
+        folder = history_service.create_folder(self.alice, "素材备份")["key"]
+        action_id = await self.start_plan()
+        self.finish_run(self.action(action_id)["payload"]["shots"][0]["runId"])
+        await studio_actions.dispatch_running_plans()
+        delivery = ScriptedFunctionModel([
+            ("delete_output_folder", {"folder_key": folder}), "已交付。",
+        ])
+        await self.run_director(delivery)
+        self.assertTrue(self.store.history_folder_exists(self.alice.id, folder))
+        self.assertNotIn("delete_output_folder", delivery.tool_names[0])
+        self.assertNotIn("create_run_follow_up", delivery.tool_names[0])
+        self.assertNotIn("set_run_auto_retry", delivery.tool_names[0])
+        self.assertEqual(self.action(action_id)["status"], "completed")
+
     async def test_manual_refund_never_starts_another_automatic_generation(self):
         action_id = await self.start_plan()
         run_id = self.fail_refunded(action_id, error="原任务未交付，管理员已退款")

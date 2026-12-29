@@ -291,8 +291,10 @@ def _restore_run_from_store(store: Any, run_payload: Dict[str, Any], scoped_key:
 RunCommit = Callable[[sqlite3.Connection, AgentRun], None]
 
 
-def current_submission_user(store: Any, user: UserRecord, connection: sqlite3.Connection) -> UserRecord:
-    """Recheck the submitting session inside the write transaction."""
+def current_submission_user(
+    store: Any, user: UserRecord, connection: Optional[sqlite3.Connection] = None,
+) -> UserRecord:
+    """Recheck delayed work against the current session and effective permissions."""
     try:
         current = UserRecord(**store.get_user(user_id=user.id, connection=connection))
     except RecordNotFoundError as exc:
@@ -301,6 +303,8 @@ def current_submission_user(store: Any, user: UserRecord, connection: sqlite3.Co
         raise HTTPException(status_code=401, detail="User is not active")
     if current.tokenVersion != user.tokenVersion:
         raise HTTPException(status_code=401, detail="Session has been revoked")
+    if current.role != user.role:
+        raise HTTPException(status_code=403, detail="账号权限已变更，请重新登录后再操作")
     return current
 
 
