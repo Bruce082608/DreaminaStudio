@@ -64,6 +64,12 @@ _CURRENT_PLAN = """ FROM studio_agent_actions
                     ORDER BY created_at DESC, id DESC LIMIT 1"""
 
 
+def matches_stop_target(text: str, target: str) -> bool:
+    """A named stop cannot be widened to a whole conversation by the model."""
+    named = set(_TASK.findall(text))
+    return not named or named == {target.strip()}
+
+
 def capture_task_target(store, user_id, conversation_id, text):
     """Freeze the plan or workspace video *before* history, tools or deletion can change the choice."""
     ids = set(_TASK.findall(text))

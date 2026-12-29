@@ -109,6 +109,10 @@ _NAMED_AUTO_ON = re.compile(
     r"(?:agent|act)-[A-Za-z0-9_-]+\s*的?自动(?:重试|跟进|重提|重新提交)[。！!]*"
 )
 _AUTO_OFF = re.compile(r"(?:停|关闭|取消|不要|别|禁止).{0,16}(?:重试|跟进|重提)")
+_KEEP_RETRY_SETTING = re.compile(
+    r"(?:不要|不用|无需|不必|不许|不能|不准|不想|别|禁止|不是要|没让你)"
+    r"\s*(?:现在|再|直接|帮我|替我)?\s*(?:停|暂停|关闭|关掉|取消)"
+)
 _TAKE = re.compile(r"试拍|预览图|备选版本")
 _REQUEST_TAKE = re.compile(_COMMAND + r"(?:试拍|(?:生成|做|拍).{0,12}(?:预览图|备选版本))" + _NOT_REPORT)
 _REQUEST_RETRY = re.compile(_COMMAND + r"(?:重试|再试|重新提交|重提)(?!次数|上限|历史|记录)" + _NOT_REPORT)
@@ -226,7 +230,7 @@ class DirectorIntent:
         return not self.question and not self.stopped and bool(_CONVERT[kind].search(self.text))
 
     def permits_retry_switch(self, enabled: bool) -> bool:
-        if self.question:
+        if self.question or _KEEP_RETRY_SETTING.search(self.text):
             return False
         if enabled:
             return not self.stopped and bool(_AUTO_ON.search(self.text) or _NAMED_AUTO_ON.fullmatch(self.text))

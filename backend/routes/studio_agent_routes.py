@@ -106,6 +106,12 @@ STOP_RETRIES_COMMAND = re.compile(
     re.IGNORECASE,
 )
 STOP_RETRIES_REPLY = "已停止当前对话中 {count} 个方案的自动重试。已提交的任务会继续处理。"
+_STOP_ONE_TARGET = r"(?:任务|视频|方案)\s*((?:act|agent)-[a-zA-Z0-9_-]+)"
+_STOP_ONE_VERB = r"(?:请(?:帮我)?|帮我)?\s*(?:停止|关闭|暂停|取消|停掉)"
+STOP_ONE_RETRY_COMMAND = re.compile(
+    rf"(?:{_STOP_ONE_VERB}\s*{_STOP_ONE_TARGET}\s*的?|{_STOP_ONE_TARGET}[\s，,：:]*{_STOP_ONE_VERB})"
+    r"\s*自动\s*(?:跟进|重试|重新提交)[\s。！!.]*"
+)
 
 message_limiter = BoundedFailureLimiter(
     window_seconds=3600,
@@ -235,8 +241,13 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
     if len(user_text) > MAX_USER_MESSAGE_CHARS:
         raise HTTPException(status_code=400, detail=f"单条消息不能超过 {MAX_USER_MESSAGE_CHARS} 字")
     reference_ids = latest_attachment_ids(run_input.messages)
-    if not reference_ids and STOP_RETRIES_COMMAND.fullmatch(user_text):
-        return await stop_retries_from_chat(adapter, conversation_id, current_user, user_text)
+    if not reference_ids:
+        if named := STOP_ONE_RETRY_COMMAND.fullmatch(user_text):
+            return await stop_retries_from_chat(
+                adapter, conversation_id, current_user, user_text, target=named[1] or named[2],
+            )
+        if STOP_RETRIES_COMMAND.fullmatch(user_text):
+            return await stop_retries_from_chat(adapter, conversation_id, current_user, user_text)
 
     ensure_enabled()
     store = get_state_store()
@@ -405,15 +416,33 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
 
 
 async def stop_retries_from_chat(
-    adapter: StudioChatAdapter, conversation_id: str, user: UserRecord, user_text: str,
+    adapter: StudioChatAdapter, conversation_id: str, user: UserRecord, user_text: str, *, target: str = "",
 ) -> Response:
     store = get_state_store()
-    conversation = store.get_studio_conversation_metadata(conversation_id)
+    conversation = await run_blocking("director_stop_context", store.get_studio_conversation_metadata, conversation_id)
     if conversation and conversation["userId"] != user.id:
         raise HTTPException(status_code=404, detail="对话不存在")
-    count = await studio_actions.stop_conversation_retries(conversation_id, user) if conversation else 0
-    reply = STOP_RETRIES_REPLY.format(count=count) if count else "当前对话没有需要停止的自动重试。"
-    if count:
+    count = 0
+    if target.startswith("act-"):
+        action = await run_blocking("director_stop_action", studio_actions.get_owned_action, target, user)
+        if not conversation or action["conversationId"] != conversation_id:
+            raise HTTPException(404, "当前对话中没有这个方案")
+        await studio_actions.set_autopilot(target, user, False)
+        reply = f"已停止方案 {target} 的自动跟进。已提交的任务会继续处理。"
+    elif target:
+        # Only standalone videos qualify. Never turn an in-plan shot ID into
+        # permission to stop an entire plan or another conversation.
+        try:
+            await run_blocking("director_stop_video", studio_agent.run_retries.set_enabled, target, user, False)
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                raise HTTPException(404, "生成任务不存在") from exc
+            raise
+        reply = f"已停止任务 {target} 的自动重试。已提交的任务会继续处理。"
+    else:
+        count = await studio_actions.stop_conversation_retries(conversation_id, user) if conversation else 0
+        reply = STOP_RETRIES_REPLY.format(count=count) if count else "当前对话没有需要停止的自动重试。"
+    if conversation and (target or count):
         messages = [
             ModelRequest(parts=[UserPromptPart(content=user_text)]),
             ModelResponse(parts=[TextPart(content=reply)]),
