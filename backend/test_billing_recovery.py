@@ -467,6 +467,137 @@ class BillingRecoveryTest(AccountPoolTestCase):
         submit.assert_not_awaited()
         self.assert_delivery(rid, delivery)
 
+    async def unavailable_checkpoint(self):
+        result = JimengCliResult("", [], "accepted-once")
+        original = self.store.upsert_agent_run
+
+        async def write_file(**kwargs):
+            folder = kwargs["output_dir"]
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / "clip.mp4"
+            path.write_bytes(b"received")
+            result.video_url, result.files = str(path), [str(path)]
+
+        def fail_terminal(run, **kwargs):
+            if run["status"] == "completed":
+                raise sqlite3.OperationalError("final commit interrupted")
+            return original(run, **kwargs)
+
+        with patch.object(self.store, "upsert_agent_run", fail_terminal):
+            rid = await self.deliver("lost-checkpoint", result, interrupt=write_file)
+        self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+        path = agent_service.output_url_to_local_path(self.store.list_shots(run_id=rid)[0]["videoUrl"])
+        path.rename(path.with_suffix(".unavailable"))
+        return rid
+
+    async def test_intact_cli_checkpoint_completes_without_any_provider_call(self):
+        rid = await self.unavailable_checkpoint()
+        shot = self.store.list_shots(run_id=rid)[0]
+        path = app_config.OUTPUTS_DIR / rid / shot["id"] / "clip.mp4"
+        path.with_suffix(".unavailable").rename(path)
+        with (
+            patch.object(agent_service, "generate_media", AsyncMock()) as submit,
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll,
+        ):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            submit.assert_not_awaited()
+            poll.assert_not_awaited()
+        self.assert_delivery(rid, JimengCliResult(shot["videoUrl"], [], "accepted-once"))
+
+    async def test_missing_checkpoint_queries_only_the_accepted_task_on_the_original_account(self):
+        rid = await self.unavailable_checkpoint()
+        owner = self.store.list_shots(run_id=rid)[0]["accountId"]
+        original, other = (self.acct_a, self.acct_b) if owner == self.acct_a.id else (self.acct_b, self.acct_a)
+        delivery = JimengCliResult("https://media.example/restored.mp4", [], "accepted-once")
+        replies = [
+            JimengCliGenerationFailed(submit_id="accepted-once", reason="post-tns check did not pass", result={}),
+            JimengCliResult("https://media.example/wrong.mp4", [], "other"),
+            delivery,
+        ]
+        with (
+            patch.object(agent_service, "generate_media", AsyncMock()) as submit,
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[other]) as accounts,
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock(side_effect=replies)) as poll,
+        ):
+            agent_service.restore_persistent_state()
+            agent_service.recover_late_downloaded_runs()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+            poll.assert_not_awaited()
+            accounts.return_value = [other, original]
+            for _ in replies[:-1]:
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                self.assertEqual(self.store.get_agent_run(rid)["status"], "generating")
+                self.assertEqual(self.store.list_shots(run_id=rid)[0]["externalTaskId"], "accepted-once")
+                self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 1)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        submit.assert_not_awaited()
+        self.assertEqual([call.kwargs["submit_id"] for call in poll.await_args_list], ["accepted-once"] * 3)
+        self.assert_delivery(rid, delivery)
+        self.assertEqual(self.store.get_agent_run(rid)["scenes"][0]["videoUrl"], delivery.video_url)
+
+    async def test_missing_checkpoint_waits_for_enabled_owner_and_stops_polling_after_retention(self):
+        rid = await self.unavailable_checkpoint()
+        run = main.agent_runs[rid]
+        shot = main.shots_db[run.scenes[0].id]
+        self.store.update_jimeng_account(shot.accountId, {"enabled": False})
+        with (
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a, self.acct_b]),
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock(side_effect=JimengCliTaskPending("accepted-once"))) as poll,
+        ):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            self.store.update_jimeng_account(shot.accountId, {"enabled": True})
+            run.generationStartedAt = 1
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            poll.assert_not_awaited()
+        self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+        self.assertIn("本地文件缺失", self.store.get_agent_run(rid)["error"])
+        self.assertEqual(shot.externalTaskId, "accepted-once")
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 1)
+
+    async def test_restart_preserves_disagreement_between_checkpoint_and_shot_owner(self):
+        rid = await self.unavailable_checkpoint()
+        saved = self.store.get_agent_run(rid)
+        scene = saved["scenes"][0]
+        conflict = self.acct_b.id if scene["accountId"] == self.acct_a.id else self.acct_a.id
+        scene["accountId"] = conflict
+        self.store.upsert_agent_run(saved)
+        with (
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a, self.acct_b]),
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock(side_effect=JimengCliTaskPending("accepted-once"))) as poll,
+        ):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            poll.assert_not_awaited()
+        self.assertEqual(self.store.get_agent_run(rid)["scenes"][0]["accountId"], conflict)
+        self.assertNotEqual(self.store.list_shots(run_id=rid)[0]["accountId"], conflict)
+
+    async def test_retrieval_never_reissues_completed_refunded_or_unbound_orders(self):
+        rid = await self.unavailable_checkpoint()
+        run = main.agent_runs[rid]
+        shot = main.shots_db[run.scenes[0].id]
+        for values, receipt in (
+            (dict(status="completed", stage="completed", finalVideoUrl=shot.videoUrl), "accepted-once"),
+            (dict(creditRefund=run.creditCost, creditRefundedAt=main.time.time()), "accepted-once"),
+            ({}, None),
+        ):
+            with (
+                self.subTest(values=values, receipt=receipt),
+                patch.object(agent_service, "generate_media", AsyncMock()) as submit,
+                patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll,
+                patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a, self.acct_b]),
+            ):
+                main.agent_runs[rid] = run.model_copy(deep=True, update=values)
+                main.shots_db[shot.id] = shot.model_copy(deep=True, update={"externalTaskId": receipt})
+                await agent_service.reconcile_late_official_results()
+                submit.assert_not_awaited()
+                poll.assert_not_awaited()
+
     async def test_failure_publishing_an_already_committed_result_cannot_trigger_a_refund(self):
         publish = agent_service.publish_run_event
         failures = []
