@@ -99,7 +99,7 @@ async def schedule_director_runs() -> int:
         action_id = action["id"]
         conversation_id = action["conversationId"]
         payload = action["payload"]
-        if not studio_actions.autopilot_enabled(payload):
+        if not studio_actions.notifications_enabled(payload):
             # Nobody can follow up: let the plan settle on its own.
             await studio_actions.drop_events(action_id)
             await studio_actions.dispatch_plan(action_id)
@@ -116,7 +116,7 @@ async def schedule_director_runs() -> int:
                 await studio_actions.dispatch_plan(action_id)
             continue
         # Claimed before the task starts so ordinary chat replies wait.
-        if not studio_actions.can_follow_up(action_id, payload):
+        if not studio_actions.can_notify(action_id, payload):
             continue
         studio_agent.active_conversations.add(conversation_id)
         studio_actions.director_busy.add(action_id)
@@ -151,7 +151,7 @@ async def run_director(action_id: str, conversation_id: str) -> None:
         if (
             not action
             or action["status"] not in {studio_actions.STATUS_RUNNING, studio_actions.STATUS_PARTIAL}
-            or not studio_actions.can_follow_up(action_id, action["payload"])
+            or not studio_actions.can_notify(action_id, action["payload"])
         ):
             return
         events = studio_actions.director_events(action["payload"])
@@ -214,7 +214,7 @@ async def run_director(action_id: str, conversation_id: str) -> None:
         async with studio_actions.plan_lock(action_id):
             current = store.get_studio_action(action_id)
             if (not current or current["status"] not in {studio_actions.STATUS_RUNNING, studio_actions.STATUS_PARTIAL}
-                    or not studio_actions.can_follow_up(action_id, current["payload"])):
+                    or not studio_actions.can_notify(action_id, current["payload"])):
                 return
             handled = {event["id"] for event in events}
             if not handled.issubset({event["id"] for event in current["payload"].get("events", [])}):
@@ -229,7 +229,7 @@ async def run_director(action_id: str, conversation_id: str) -> None:
                     "director_round_quote", studio_actions.stage_limit_tunings,
                     current, events, user, _choices(result.output),
                 )
-                if not studio_actions.can_follow_up(action_id, current["payload"]):
+                if not studio_actions.can_notify(action_id, current["payload"]):
                     return
                 messages[-1] = replace(messages[-1], parts=[TextPart(content=report)])
             studio_actions.acknowledge_events(current, handled)

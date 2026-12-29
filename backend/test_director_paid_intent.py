@@ -5,12 +5,13 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from pydantic_ai.models.function import DeltaToolCall
 
 from backend import agent_service, app_config, follow_up_service, main, run_retries, studio_actions, video_service
+from backend import studio_media_review
 from backend import test_studio_actions as fixture
 from backend import test_studio_director_autonomy as autonomy
 from backend.test_studio_agent import ScriptedModel, chat_body, stream_events, user_message
@@ -443,6 +444,91 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         asyncio.run(studio_actions.dispatch_running_plans())
         self.assertEqual(self.balance(self.alice), 500)
         self.assert_charges(1)
+
+    def assert_first_batch_only(self, text, tool):
+        result, = self.send(text, tool)
+        self.assertTrue(result["autoExecuted"])
+        aid = result["actionId"]
+        self.assert_charges(1)
+        rid = self.scheduler.tasks[0].run_id
+        main.agent_runs[rid].error = "post-tns check did not pass"
+        self.finish_run(rid, "failed")
+        agent_service.maybe_refund_failed_run(main.agent_runs[rid])
+        asyncio.run(studio_actions.dispatch_running_plans())
+        self.assert_charges(1)
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assertFalse(result["autoFollow"])
+        self.assertIn("自动重试已关闭", result["retryNotice"])
+        if tool[0] == "create_single_run":
+            # The chat run card displays taskLabel instead of the plan notice.
+            self.assertIn("自动重试已关闭", result["taskLabel"])
+        self.restart()
+        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel(['{"1":"motion"}'])))
+        response = self.client.get(f"/studio-agent/actions/{aid}", headers=self.auth(self.alice))
+        self.assertEqual(response.status_code, 200)
+        view = response.json()
+        self.assertEqual(view["status"], "partial")
+        self.assertFalse(view["autoFollow"])
+        self.assertFalse(view["awaitingRetryFollowup"])
+        self.assertIn("预算", view["pauseReason"])
+        self.assertFalse(self.scheduler.tasks)
+        self.assertEqual(self.balance(self.alice), 500)
+        approved = self.client.post(f"/studio-agent/actions/{aid}/approve", headers=self.auth(self.alice),
+                                    json={"expectedUpdatedAt": view["updatedAt"], "expectedCredits": 10})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), 490)
+
+    def test_budgeted_single_keeps_initial_charge_but_not_automatic_replacement_after_refund(self):
+        self.assert_first_batch_only("请生成一个5秒视频，总预算上限10积分", single())
+
+    def test_explicit_once_does_not_start_another_plan_round(self):
+        with patch.object(studio_actions, "MAX_AUTO_RETRIES", 0):
+            self.assert_first_batch_only("请生成一个5秒视频，最多一次", plan())
+
+    def test_budgeted_multi_shot_plan_still_dispatches_and_delivers_all_original_shots(self):
+        result, = self.send("请生成两镜咖啡短片，预算20积分", plan(2))
+        self.assert_charges(2)
+        for task in self.scheduler.tasks:
+            self.finish_run(task.run_id)
+        asyncio.run(studio_actions.dispatch_running_plans())
+        director = ScriptedFunctionModel(["作品已交付。"])
+        self.assertEqual(asyncio.run(FollowUpTestBase.run_director(self, director)), 1)
+        self.assertNotIn("retry_shot", director.tool_names[0])
+        finished = self.action(result["actionId"])
+        self.assertEqual(finished["status"], "completed")
+        self.assertTrue(finished["payload"]["delivered"])
+        self.assertFalse(result["autoFollow"])
+        self.assert_charges(2)
+
+    def test_budgeted_quality_rejection_and_unrestricted_review_consent(self):
+        async def reject(aid, original):
+            self.finish_run(original)
+            await studio_actions.dispatch_plan(aid)
+            for _ in range(200):
+                action = self.action(aid)
+                if action["status"] == "partial" or action["payload"]["shots"][0]["runId"] not in {None, original}:
+                    return
+                await asyncio.sleep(.01)
+            self.fail("quality decision remained pending")
+
+        for text, expected in [("请生成一个5秒视频，总预算10积分", 1), ("请生成另一个5秒视频", 2)]:
+            with self.subTest(text=text):
+                before = len(self.scheduler.tasks)
+                draft, = self.send(text, plan(), mode="confirm")
+                aid = draft["actionId"]
+                approved = self.client.post(f"/studio-agent/actions/{aid}/approve", headers=self.auth(self.alice),
+                                            json={"expectedUpdatedAt": draft["updatedAt"], "expectedCredits": 10,
+                                                  "reviewRetries": 1})
+                self.assertEqual(approved.status_code, 200, approved.text)
+                verdict = studio_media_review.Verdict(status="rejected", reason="明显构图问题")
+                with patch.object(studio_media_review, "inspect_run", new=AsyncMock(return_value=verdict)) as review:
+                    asyncio.run(reject(aid, approved.json()["shots"][0]["run"]["id"]))
+                    review.assert_awaited_once()
+                self.assert_charges(before + expected)
+                if expected == 1:
+                    self.assertEqual(self.action(aid)["status"], "partial")
+                    self.assertEqual(self.balance(self.alice), 490)
 
     def test_a_single_shot_or_total_limit_does_not_enable_the_whole_plan(self):
         draft, = self.send("请生成两镜咖啡短片", plan(2))

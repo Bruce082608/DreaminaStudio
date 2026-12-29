@@ -939,6 +939,7 @@ async def propose_production_plan(
         auto_execute=auto_mode,
         director_turn=ctx.deps.turn,
         max_credits=intent.budget if intent and auto_mode else None,
+        delivery_only=bool(intent and intent.limits_retries),
         reference_images=reference_images or (), style=defaults.get("style", ""),
         frame_image_model=defaults.get("frameImageModel", studio_actions.DEFAULT_FRAME_IMAGE_MODEL),
     )
@@ -1176,12 +1177,18 @@ async def create_single_run(
         studio_actions.check_image_mentions(payload)
         if folder_key.strip():
             payload = payload.model_copy(update={"folderKey": folder_key.strip()})
+        delivery_only = bool(ctx.deps.intent and ctx.deps.intent.limits_retries)
         run, action_id = await studio_actions.submit_director_single(
             payload, ctx.deps.user, ctx.deps.conversation_id, director_turn=ctx.deps.turn,
             max_credits=ctx.deps.intent.budget if ctx.deps.intent else None,
+            delivery_only=delivery_only,
         )
-        return {**run_summary(run), "folderKey": run.folderKey, "autoExecuted": True,
-                "actionId": action_id, "autoFollow": True}
+        summary = run_summary(run)
+        if delivery_only:
+            summary["taskLabel"] += "（自动重试已关闭）"
+            summary["retryNotice"] = studio_actions.LIMITED_RETRY_NOTICE
+        return {**summary, "folderKey": run.folderKey, "autoExecuted": True,
+                "actionId": action_id, "autoFollow": not delivery_only}
     except HTTPException as exc:
         return _error_result(exc)
 

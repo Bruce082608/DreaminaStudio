@@ -171,6 +171,21 @@ def autopilot_enabled(payload: Dict[str, Any]) -> bool:
     return bool((payload.get("autopilot") or {}).get("enabled"))
 
 
+LIMITED_RETRY_NOTICE = "本次有预算或次数限制，自动重试已关闭。再次生成需要手动确认。"
+
+
+def _delivery_only(payload: Dict[str, Any]) -> bool:
+    return bool((payload.get("autopilot") or {}).get("deliveryOnly"))
+
+
+def notifications_enabled(payload: Dict[str, Any]) -> bool:
+    return autopilot_enabled(payload) or _delivery_only(payload)
+
+
+def can_notify(action_id: str, payload: Dict[str, Any]) -> bool:
+    return action_id not in _stopping_plans and notifications_enabled(payload)
+
+
 def can_follow_up(action_id: str, payload: Dict[str, Any]) -> bool:
     return action_id not in _stopping_plans and autopilot_enabled(payload)
 
@@ -259,6 +274,8 @@ def director_events(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Per-shot dispatch handles intermediate failures itself. Report the
     exhausted shots promptly, including when another shot is still running."""
     events = payload.get("events") or []
+    if _delivery_only(payload):
+        return [event for event in events if event["type"] == EVENT_ALL_SUCCEEDED]
     if not payload.get("perShotRetries"):
         return [] if batch_has_pending_results(payload) else list(events)
     return [event for event in events
@@ -639,6 +656,7 @@ def propose_plan(
     frame_image_model: str = DEFAULT_FRAME_IMAGE_MODEL,
     director_turn: Optional[DirectorTurn] = None,
     max_credits: Optional[int] = None,
+    delivery_only: bool = False,
 ) -> Dict[str, Any]:
     """Validate and price a plan; store it as pending. Errors come back per shot."""
     if not shots:
@@ -780,7 +798,7 @@ def propose_plan(
             "summary": summary.strip()[:2000],
             "shots": stored_shots,
             "totalCredits": sum(shot["credits"] for shot in first_batch),
-            "autopilot": {"enabled": bool(autopilot)},
+            "autopilot": {"enabled": False, "deliveryOnly": True} if delivery_only else {"enabled": bool(autopilot)},
             **({"autoExecute": True} if auto_execute else {}),
             "events": [],
             **({"reviewDisabled": True, "review": {"enabled": False, "retakes": 0, "reason": "uncensored"}} if review_disabled else {}),
@@ -793,6 +811,7 @@ def propose_plan(
 async def submit_director_single(
     request: AgentCreatePayload, user: UserRecord, conversation_id: str,
     *, director_turn: Optional[DirectorTurn] = None, max_credits: Optional[int] = None,
+    delivery_only: bool = False,
 ) -> Tuple[AgentRun, str]:
     """Give a direct full-auto task the same durable follow-up as one plan
     shot, without superseding drafts or moving the user's selected folder."""
@@ -810,7 +829,8 @@ async def submit_director_single(
     }
     payload = {
         "title": title, "shots": [shot], "totalCredits": credits, "events": [],
-        "autopilot": {"enabled": True}, "autoExecute": True, "perShotRetries": True,
+        "autopilot": {"enabled": False, "deliveryOnly": True} if delivery_only else {"enabled": True},
+        "autoExecute": True, "perShotRetries": True,
     }
     # The charge, turn, action and run must become visible together. A crash
     # before admission must not leave an uncharged 'waiting' shot to dispatch.
@@ -1809,7 +1829,7 @@ def _settle_status(payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
     if all(shot.get("outcome") == "succeeded" for shot in shots):
         if payload.get("phase") == PHASE_REFERENCES:
             return STATUS_RUNNING
-        if follow_up and not payload.get("delivered"):
+        if notifications_enabled(payload) and not payload.get("delivered"):
             if not any(event["type"] == EVENT_ALL_SUCCEEDED for event in payload.get("events", [])):
                 payload["deliveryQueued"] = True
                 payload.setdefault("events", []).append({"id": secrets.token_hex(6), "type": EVENT_ALL_SUCCEEDED})
@@ -1817,12 +1837,17 @@ def _settle_status(payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
         return STATUS_COMPLETED
     if any(shot.get("outcome") == "review_rejected" for shot in shots):
         payload["pauseReason"] = "有镜头未通过画面审阅，可查看原因、采用已有版本或重新生成"
+        if _delivery_only(payload):
+            payload["pauseReason"] += "。" + LIMITED_RETRY_NOTICE
         return STATUS_PARTIAL
     if reason := _manual_pause_reason(shots):
         payload["pauseReason"] = reason
         return STATUS_PARTIAL
     label = "参考图" if payload.get("phase") == PHASE_REFERENCES else "镜头"
     unfinished = [str(index) for index, shot in enumerate(shots, 1) if shot.get("outcome") != "succeeded"]
+    if _delivery_only(payload):
+        payload["pauseReason"] = f"{label} {'、'.join(unfinished)} 未完成。" + LIMITED_RETRY_NOTICE
+        return STATUS_PARTIAL
     exhausted = [
         str(index) for index, shot in enumerate(shots, 1)
         if shot.get("outcome") == "failed" and _round_retries(shot) >= MAX_AUTO_RETRIES
@@ -2468,7 +2493,7 @@ async def record_director_failure(action_id: str) -> int:
         if not action:
             return 0
         payload = action["payload"]
-        if not can_follow_up(action_id, payload):
+        if not can_notify(action_id, payload):
             return 0
         if action["status"] == STATUS_RUNNING:
             _stage_event_retries(payload)
@@ -2857,6 +2882,7 @@ def action_view(action: Dict[str, Any], user: UserRecord, *, include_takes: bool
             pauseReason=payload.get("pauseReason"),
             replacedBy=payload.get("replacedBy"),
             autoFollow=autopilot_enabled(payload),
+            **({"retryNotice": LIMITED_RETRY_NOTICE} if _delivery_only(payload) else {}),
             autoExecute=bool(payload.get("autoExecute")),
             maxAutoRetries=MAX_AUTO_RETRIES,
             directorBusy=action["id"] in director_busy,
