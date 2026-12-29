@@ -45,7 +45,7 @@ def stats(samples):
 async def exercise(folder, args):
     isolate(folder)
     import httpx
-    from backend import agent_service as service, app_config, main
+    from backend import agent_service as service, app_config, main, runtime_state
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
     from backend.jimeng_cli import JimengCliResult
 
@@ -123,6 +123,12 @@ async def exercise(folder, args):
             await asyncio.sleep(.01)
             lags.append(max(0, time.perf_counter() - start - .01))
 
+    def cached():
+        return {
+            "runs": len(runtime_state.agent_runs), "shots": len(runtime_state.shots_db),
+            "keys": len(runtime_state.agent_run_idempotency),
+        }
+
     async def submit(order):
         uid, n = order
         async with requests:
@@ -161,6 +167,7 @@ async def exercise(folder, args):
             assert len(invoked) == len(orders) - len(cancellations)
             # Reload all runtime records and retry every POST after a lost response.
             service.restore_persistent_state()
+            before_replay = cached()
             recovered = await asyncio.gather(*(submit(order) for order in orders))
             assert list(accepted.values()) == recovered and scheduler.snapshot()["pending"] == 0
             replayed = time.perf_counter()
@@ -174,6 +181,8 @@ async def exercise(folder, args):
         "posts": len(samples), "orders": len(orders), "backlog": before["queued"], "active": before["active"],
         "cancelled": len(cancellations), "providerCalls": len(invoked), "post": stats(samples[:len(burst)]),
         "postAfterReload": stats(samples[len(burst):]), "eventLoopDelay": stats(lags),
+        "terminalCacheLimit": runtime_state.MAX_CACHED_TERMINAL_RUNS,
+        "cacheAtReload": before_replay, "cacheAfterReplay": cached(),
         "admitMs": round(1000 * (admitted - start), 1), "cancelMs": round(1000 * (released - admitted), 1),
         "drainMs": round(1000 * (done - released), 1), "reloadAndReplayMs": round(1000 * (replayed - done), 1),
     }
