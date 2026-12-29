@@ -91,6 +91,17 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(self.scheduler.snapshot()["pending"], 2)
         self.assertCountEqual([t["balanceAfter"] for t in self.store.list_credit_transactions()], [70, 0])
 
+    async def test_cancellation_keeps_the_private_provider_binding(self):
+        self.scheduler.availability_predicate = lambda _: False
+        run_id = (await self.post("stopped")).json()["id"]
+        shot = main.shots_db[main.agent_runs[run_id].scenes[0].id]
+        shot.providerCredentialId = "opaque-storage-only"
+        agent_service.persist_runtime_state(main.agent_runs[run_id])
+        response = await self.client.post(f"/agent/runs/{run_id}/cancel")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("opaque-storage-only", response.text)
+        self.assertEqual(self.store.get_shot(shot.id).get("providerCredentialId"), "opaque-storage-only")
+
     async def test_failed_cancel_rolls_back_queue_and_money_then_can_retry(self):
         self.scheduler.availability_predicate = lambda _: False
         accepted = await self.post("cancel-fault")

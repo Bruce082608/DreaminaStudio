@@ -330,7 +330,7 @@ async def charge_and_enqueue_run(
                     amount=-estimated_credit_cost,
                     transaction=jsonable_encoder(transaction),
                     run=agent_run_storage_payload(run),
-                    shots=[{**jsonable_encoder(shot), "runId": run.id}],
+                    shots=[{**agent_service.shot_storage_payload(shot), "runId": run.id}],
                     connection=connection,
                 )
                 persisted_run = result.get("run")

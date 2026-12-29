@@ -6,11 +6,12 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from backend import agent_service, app_config, ark_provider, main, minimax_provider, run_retries
+from backend import agent_service, app_config, ark_provider, main, minimax_provider, run_retries, runtime_state
 from backend.generation_scheduler import GenerationAccount
 from backend.jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain
 from backend.model_availability import set_model_availability
 from backend.provider_errors import ExternalProviderError, ExternalTaskPending
+from backend.provider_submission import submission_headers
 from backend.test_account_pool_resilience import AccountPoolTestCase
 
 
@@ -25,6 +26,45 @@ def fake_client(handler):
 
 
 class ProviderSubmissionTest(AccountPoolTestCase):
+    async def test_binding_survives_progress_late_recovery_and_eviction(self):
+        _, shot, run = await self.vip_task()
+        run.jimengModel = "ark_seedance2.0"
+        original = "fake-account-A-0123456789"
+        submission_headers(shot, "ark", {"Authorization": f"Bearer {original}"})
+        marker = shot.providerCredentialId
+        self.mark_submitted(shot, run, account_id="ark", submit_id="paid")
+        agent_service.persist_shot(shot, run.id)
+        shot.progress = 45
+        await agent_service.sync_run_from_shots_async(run)
+        self.assertEqual(self.store.get_shot(shot.id)["providerCredentialId"], marker)
+        agent_service.expire_generation_run(run)
+        self.assertEqual(self.store.get_shot(shot.id)["providerCredentialId"], marker)
+        agent_service.restore_persistent_state()
+        delivery = JimengCliResult(video_url="https://media.example.test/ok.mp4", files=[], submit_id="paid")
+        calls = []
+
+        def gateway(request):
+            calls.append((request.method, request.headers["Authorization"] == f"Bearer {original}"))
+            return httpx.Response(200, json={"id": "paid", "status": "succeeded"})
+
+        with (
+            patch.object(app_config, "ARK_API_KEY", "fake-account-B-0123456789"),
+            patch.object(ark_provider, "_client", lambda: fake_client(gateway)),
+            patch.object(ark_provider, "_collect_success", AsyncMock(return_value=delivery)),
+        ):
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            self.assertEqual(calls, [])
+            self.assertEqual(self.store.get_shot(shot.id)["providerCredentialId"], marker)
+            app_config.ARK_API_KEY = original
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertEqual(calls, [("GET", True)])
+        self.assertEqual(runtime_state.evict_terminal_run_cache(max_terminal_runs=0), 1)
+        self.assertNotIn(shot.id, main.shots_db)
+        self.assertEqual(agent_service.load_agent_run_from_store(run.id).status, "completed")
+        self.assertEqual(main.shots_db[shot.id].providerCredentialId, marker)
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=run.id)), 2)
+
     async def test_scheduler_waits_for_original_credential_without_consuming_delivery_budget(self):
         set_model_availability("minimax_h3", True)
         self.scheduler.register_account(GenerationAccount(id="minimax", backend="minimax"))

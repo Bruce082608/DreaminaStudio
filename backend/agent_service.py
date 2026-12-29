@@ -312,7 +312,7 @@ def persist_agent_run(run: AgentRun) -> bool:
     return True
 
 
-def _shot_storage_payload(shot: Shot) -> dict[str, Any]:
+def shot_storage_payload(shot: Shot) -> dict[str, Any]:
     payload = jsonable_encoder(shot)
     if shot.providerCredentialId:
         payload.update(
@@ -324,7 +324,7 @@ def _shot_storage_payload(shot: Shot) -> dict[str, Any]:
 
 
 def persist_shot(shot: Shot, run_id: Optional[str] = None) -> None:
-    payload = _shot_storage_payload(shot)
+    payload = shot_storage_payload(shot)
     if run_id:
         payload["runId"] = run_id
     get_state_store().upsert_shot(payload, default_run_id=run_id)
@@ -336,7 +336,7 @@ def persist_runtime_state(run: AgentRun) -> None:
 
 def _runtime_snapshot(run):
     return agent_run_storage_payload(run), [
-        {**_shot_storage_payload(shots_db[scene.id]), 'runId': run.id}
+        {**shot_storage_payload(shots_db[scene.id]), 'runId': run.id}
         for scene in run.scenes if scene.id in shots_db
     ]
 
@@ -1254,7 +1254,7 @@ def cancel_queued_generation_run(run: AgentRun) -> bool:
                 shot.externalQueuePosition = None
                 shot.externalQueueTotal = None
                 shot.externalEstimatedWaitSeconds = None
-                store.upsert_shot(jsonable_encoder(shot), default_run_id=saved.id, connection=connection)
+                store.upsert_shot(shot_storage_payload(shot), default_run_id=saved.id, connection=connection)
             updated = {shot.id: shot for shot in shots}
             sync_run_from_shots(saved, persist=False, shot_lookup=updated)
             payload = agent_run_storage_payload(saved)
