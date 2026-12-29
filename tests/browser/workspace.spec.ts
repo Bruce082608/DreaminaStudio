@@ -652,24 +652,27 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(760 - 8);
 });
 
-async function desktopSessionFixture(page: Page) {
+async function desktopSessionFixture(page: Page, legacy = false) {
   const { errors } = await app(page, { signedOut: true });
   const received: string[] = [];
   const routeHeaders = new Set<string>();
   let active = 'A';
-  await page.exposeFunction('changedServer', (id: string) => { active = id; });
-  await page.addInitScript(() => {
+  const switches: string[] = [];
+  await page.exposeFunction('changedServer', (id: string) => { active = id; switches.push(id); });
+  await page.addInitScript((legacy) => {
     const host = window as unknown as Record<string, unknown>;
     const presets = ['A', 'B'].map((id, index) => ({
       id, label: '测试服务' + id, serverUrl: 'http://127.0.0.1:' + (34781 + index), apiPrefix: '/api',
     }));
     const config = () => {
       const chosen = presets.find(p => p.id === localStorage.getItem('qa-server')) || presets[0];
+      // The current legacy server A is direct, while its preset routes via /api.
+      if (legacy) return { ...chosen, apiPrefix: chosen.id === 'A' ? '' : '/api', presets, platform: 'macos', autoCheckUpdates: false };
       return { ...chosen, presets, routeId: 'route-' + chosen.id, platform: 'windows', autoCheckUpdates: false };
     };
     host.__DREAMINA_DESKTOP__ = true;
     // WebView2 injects startup information again on reload. The RPC is current.
-    host.__DREAMINA_DESKTOP_INFO__ = { ...config(), ...presets[0], routeId: 'route-A' };
+    host.__DREAMINA_DESKTOP_INFO__ = { ...config(), ...presets[0], routeId: legacy ? undefined : 'route-A' };
     host.chrome = { webview: {
       async postMessage(raw: string) {
         const msg = JSON.parse(raw);
@@ -687,7 +690,7 @@ async function desktopSessionFixture(page: Page) {
         queueMicrotask(() => receive({ id: msg.id, result: config() }));
       },
     } };
-  });
+  }, legacy);
   await page.route('**/api/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -709,15 +712,57 @@ async function desktopSessionFixture(page: Page) {
     await page.locator('.dt-auth-submit').click();
     await expect(prompt).toBeEnabled();
   }
-  async function changeServer(id: string) {
+  async function selectServer(id: string) {
     await page.getByRole('button', { name: '设置', exact: true }).click();
     await page.getByRole('button', { name: /服务器连接/ }).click();
     await page.getByRole('button', { name: new RegExp('测试服务' + id) }).click();
-    await page.getByRole('button', { name: '保存并切换' }).click();
-    await expect(page.locator('.dt-auth-submit')).toBeVisible();
-    expect(active).toBe(id);
+    await page.getByRole('button', { name: /保存并切换|确认使用/ }).click();
   }
-  return { prompt, login, changeServer, received, routeHeaders, errors };
+  async function changeServer(id: string) {
+    await selectServer(id);
+    await expect(page.locator('.dt-auth-submit')).toBeVisible();
+    await expect.poll(() => active).toBe(id);
+  }
+  return { prompt, login, changeServer, selectServer, switches, received, routeHeaders, errors };
+}
+
+test('legacy desktop allows initial setup, then requires exit before changing a used server', async ({ page }) => {
+  const { login, changeServer, selectServer, switches, errors } = await desktopSessionFixture(page, true);
+  await page.goto('/#/login');
+  await Promise.all([page.waitForEvent('load'), changeServer('B')]);
+  await login();
+  await selectServer('A');
+  await expect.soft(page.getByRole('alert')).toContainText('完全退出客户端');
+  expect(switches).toEqual(['B']);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '退出登录' }).click();
+  await expect(page.locator('.dt-auth-submit')).toBeVisible();
+  await page.reload();
+  await selectServer('A');
+  await expect(page.getByRole('alert')).toContainText('完全退出客户端');
+  expect(switches).toEqual(['B']);
+  expect(errors).toEqual([]);
+});
+
+for (const disabled of ['before login', 'on reload']) {
+  test('legacy desktop blocks a prefix change after failed login with session storage disabled ' + disabled, async ({ page }) => {
+    const { selectServer, switches, errors } = await desktopSessionFixture(page, true);
+    const disableStorage = () => page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', { value: undefined }));
+    if (disabled === 'before login') await disableStorage();
+    await page.route('**/api/auth/login', route => route.fulfill({ status: 401, json: { detail: '测试登录失败' } }));
+    await page.goto('/#/login');
+    await page.locator('.dt-auth input[type="email"]').fill(user.email);
+    await page.locator('.dt-auth input[type="password"]').fill('test-pass-1');
+    await page.locator('.dt-auth-submit').click();
+    await expect(page.getByText('测试登录失败')).toBeVisible();
+    if (disabled === 'on reload') await disableStorage();
+    await page.reload();
+    await selectServer('A');
+    await expect.soft(page.getByRole('alert')).toContainText('完全退出客户端');
+    expect(switches).toEqual([]);
+    expect(errors).toEqual([]);
+  });
 }
 
 test('desktop switches the proxy without sending the old login or sharing a draft with a matching user id', async ({ page }) => {
