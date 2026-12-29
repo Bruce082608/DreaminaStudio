@@ -47,12 +47,14 @@ try:
     )
     from .jimeng_cli import (
         CliCommunicationError,
+        CliProcessCancelled,
         JimengCliResult,
         JimengCliSubmissionUncertain,
         JimengCliTaskUpdate,
         build_process_env,
         communicate_cli_process,
         media_extensions,
+        _json_objects as generation_objects,
     )
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from .schemas import NovelImagePart, NovelNodeReceipt
@@ -69,12 +71,14 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from jimeng_cli import (
         CliCommunicationError,
+        CliProcessCancelled,
         JimengCliResult,
         JimengCliSubmissionUncertain,
         JimengCliTaskUpdate,
         build_process_env,
         communicate_cli_process,
         media_extensions,
+        _json_objects as generation_objects,
     )
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from schemas import NovelImagePart, NovelNodeReceipt
@@ -332,6 +336,8 @@ class NovelEnvelope:
     stdout: str
     stderr: str
     interrupted: bool = False
+    cancelled: bool = False
+    conflicting: bool = False
 
     @property
     def status(self) -> str:
@@ -407,17 +413,18 @@ async def run_novel(
         stdout, stderr = await communicate_cli_process(
             process, max(float(timeout_seconds), 1.0), capture_receipt=paid,
         )
-    except CliCommunicationError as exc:
-        if paid and exc.detail:
-            payload = parse_envelope(exc.detail)
-            if payload:
-                # Only the receipt can be used. The process did not confirm a
-                # final status, even if part of the output claims success.
-                return NovelEnvelope(-1, payload, "", "", interrupted=True)
-        command_name = " ".join(arguments[:2] if arguments[:1] == ["node"] else arguments[:1])
+    except (CliCommunicationError, CliProcessCancelled) as exc:
+        if paid and (exc.stdout or exc.stderr):
+            return _paid_envelope(-1, exc.stdout, exc.stderr, interrupted=True,
+                                  cancelled=isinstance(exc, CliProcessCancelled))
+        if isinstance(exc, CliProcessCancelled):
+            raise
+        command_name = " ".join(arguments[:2] if tuple(arguments[:1]) == ("node",) else arguments[:1])
         raise NovelCommandTimeout(f"jimeng-novel {command_name} 超时或响应中断") from exc
     stdout_text = stdout.decode("utf-8", errors="replace")
     stderr_text = stderr.decode("utf-8", errors="replace")
+    if paid:
+        return _paid_envelope(process.returncode or 0, stdout_text, stderr_text)
     return NovelEnvelope(process.returncode or 0, parse_envelope(stdout_text), stdout_text, stderr_text)
 
 
@@ -801,6 +808,8 @@ def _conflicting_node(envelope: NovelEnvelope, project_id: str, key: str) -> boo
 
 def _node_receipt(envelope: NovelEnvelope, task_ref: str) -> Optional[NovelNodeReceipt]:
     """Read the per-generation IDs where present, including partial acknowledgments."""
+    if envelope.conflicting:
+        return NovelNodeReceipt(taskRef=task_ref, ambiguous=True)
     fields = {}
     parts = (envelope.payload or {}, envelope.data, *envelope.items)
     errors = [part["error"] for part in parts if isinstance(part.get("error"), dict)]
@@ -815,6 +824,35 @@ def _node_receipt(envelope: NovelEnvelope, task_ref: str) -> Optional[NovelNodeR
             if not value or fields.setdefault(name, value) != value:
                 return NovelNodeReceipt(taskRef=task_ref, ambiguous=True)
     return NovelNodeReceipt(taskRef=task_ref, **fields) if fields else None
+
+
+def _paid_envelope(
+    returncode: int, stdout: str, stderr: str, *, interrupted: bool = False, cancelled: bool = False,
+) -> NovelEnvelope:
+    """Keep the paid receipt separate from diagnostics, even during cancellation."""
+    reply = NovelEnvelope(returncode, None, "" if interrupted else stdout, "" if interrupted else stderr,
+                          interrupted=interrupted, cancelled=cancelled)
+    try:
+        outputs = generation_objects(stdout)
+        diagnostics = generation_objects(stderr)
+    except ValueError:
+        reply.conflicting = True
+        return reply
+    # Only stdout can authorize a terminal state. An isolated stderr receipt
+    # can still identify a pending command, but never prove success or failure.
+    for index, part in enumerate([*outputs, *diagnostics]):
+        if not isinstance(part, dict):
+            continue
+        identity = _node_receipt(NovelEnvelope(returncode, part, "", ""), "")
+        if not identity and (index >= len(outputs) or "status" not in part):
+            continue
+        if reply.payload is not None and reply.payload != part:
+            reply.conflicting = True
+            break
+        if reply.payload is None and index >= len(outputs):
+            reply.interrupted = True
+        reply.payload = part
+    return reply
 
 
 async def _node_result(
@@ -1045,14 +1083,17 @@ async def _submit_node(
         # itself knows, so query it instead of submitting again.
         raise ExternalTaskPending(task_ref, "即梦提交结果待确认，将继续查询原任务", detail=str(exc)) from exc
     item = _item_for_key(envelope, key)
-    if _conflicting_node(envelope, project_id, key):
-        raise ExternalTaskPending(task_ref, "即梦提交回执存在冲突，将继续查询原任务")
-    receipt = _node_receipt(envelope, task_ref)
+    mismatch = _conflicting_node(envelope, project_id, key)
+    receipt = NovelNodeReceipt(taskRef=task_ref, ambiguous=True) if mismatch else _node_receipt(envelope, task_ref)
     if receipt and shot is not None:
         shot.novelNodeReceipt = receipt
         if on_update:
             # Persist the paid command's IDs before the first result query.
             await on_update(JimengCliTaskUpdate(submit_id=task_ref, status="querying"))
+    if envelope.cancelled:
+        raise asyncio.CancelledError()
+    if mismatch:
+        raise ExternalTaskPending(task_ref, "即梦提交回执存在冲突，将继续查询原任务")
     if envelope.interrupted:
         raise ExternalTaskPending(task_ref, "即梦提交响应中断，将继续查询原任务")
     if receipt and (
@@ -1504,6 +1545,8 @@ async def _wait_for_upscale(
         receipt = _upscale_receipt(data.get("threadId"), data.get("runId"))
         identity = _node_receipt(envelope, task_ref)
         if identity and (identity.ambiguous or not receipt):
+            if envelope.cancelled:
+                raise asyncio.CancelledError()
             if task_ref:
                 raise ExternalTaskPending(task_ref, "视频超分回执不完整或存在冲突，将保留原任务")
             raise JimengCliSubmissionUncertain("视频超分回执不完整或存在冲突，请人工核对")
@@ -1511,6 +1554,8 @@ async def _wait_for_upscale(
             task_ref = receipt
             if on_submit:
                 await on_submit(task_ref)
+        if envelope.cancelled:
+            raise asyncio.CancelledError()
         if envelope.interrupted:
             if task_ref:
                 raise ExternalTaskPending(task_ref, "视频超分响应中断，将继续查询原任务")

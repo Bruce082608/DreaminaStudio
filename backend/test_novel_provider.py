@@ -78,6 +78,11 @@ def save(state):
 
 def out(status, data=None, error=None, code=0):
     print(json.dumps({"status": status, "data": data, "error": error, "context": {}}, ensure_ascii=False))
+    if args[:2] == ["node", "run"] and Path(__file__).with_name("interrupt").is_file():
+        sys.stdout.flush()
+        print('{"debug":"private-cli-diagnostic"}', file=sys.stderr, flush=True)
+        Path(__file__).with_name("acknowledged").touch()
+        time.sleep(10)
     sys.exit(code)
 
 
@@ -649,6 +654,63 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.get_agent_run(order.id)["status"], "completed")
         self.assertEqual(self.commands().count("node run"), 2)
         self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
+
+    async def check_interrupted_node_restart(self, interruption):
+        order, task = await self.queued_image("海上浮标")
+        store = app_config.get_state_store()
+        (self.data_dir / "interrupt").touch()
+        communicate = novel_provider.communicate_cli_process
+
+        async def after_receipt(process, timeout, *, capture_receipt):
+            if not capture_receipt:
+                return await communicate(process, timeout)
+            # A real local CLI has flushed both pipes but has not exited.
+            for _ in range(400):
+                if (self.data_dir / "acknowledged").exists():
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                process.kill()
+                await process.communicate()
+                self.fail("No receipt from the local CLI")
+            if interruption == "pipe":
+                process.stderr.set_exception(BrokenPipeError())
+            if interruption == "cancel":
+                asyncio.get_running_loop().call_soon(asyncio.current_task().cancel)
+            return await communicate(process, 0.1, capture_receipt=True)
+
+        expected = asyncio.CancelledError if interruption == "cancel" else ExternalTaskPending
+        with patch.object(novel_provider, "communicate_cli_process", after_receipt), self.assertRaises(expected):
+            await agent_service.execute_generation_task(task, self.lane_account)
+        saved = store.get_shot(task.scene_id)
+        self.assertNotIn("private-cli-diagnostic", str(saved))
+        receipt = saved["novelNodeReceipt"]
+        self.assertEqual((receipt["threadId"], receipt["runId"]), ("t1", "r1"))
+        agent_service.restore_persistent_state()
+        recovery = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", recovery):
+            await agent_service.resume_persistent_tasks()
+        resumed, = recovery.tasks
+        _, key = novel_provider.decode_task_ref(receipt["taskRef"])
+        for status in ("succeeded", "failed"):
+            other = {"key": key, "status": status, "threadId": "t2", "runId": "r2"}
+            reply = novel_provider.NovelEnvelope(0, {"status": "success", "data": {"items": [other]}}, "", "")
+            with patch.object(novel_provider, "_query_node", return_value=reply), self.assertRaises(ExternalTaskPending):
+                await agent_service.execute_generation_task(resumed, self.lane_account)
+        self.assertFalse(store.get_agent_run(order.id).get("finalVideoUrl"))
+        self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
+        await agent_service.execute_generation_task(resumed, self.lane_account)
+        self.assertEqual(store.get_agent_run(order.id)["status"], "completed")
+        self.assertEqual(self.commands().count("node run"), 1)
+
+    async def test_two_json_streams_preserve_generation_across_restart(self):
+        await self.check_interrupted_node_restart("timeout")
+
+    async def test_broken_diagnostic_pipe_preserves_generation_across_restart(self):
+        await self.check_interrupted_node_restart("pipe")
+
+    async def test_cancel_between_cli_receipt_and_exit_preserves_generation_across_restart(self):
+        await self.check_interrupted_node_restart("cancel")
 
     async def test_generation_receipt_is_private_and_durable_before_first_poll(self):
         order, task = await self.queued_image("湖面")

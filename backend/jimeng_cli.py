@@ -613,9 +613,11 @@ def _generation_reply(stdout: str, stderr: str) -> Any:
     return replies[-1]
 
 
-async def _preserve_failed_command_receipt(output: str, on_submit: Optional[Callable[[str], Any]]) -> None:
+async def _preserve_failed_command_receipt(
+    output: str, on_submit: Optional[Callable[[str], Any]], *, stderr: str = "",
+) -> None:
     """A nonzero process exit cannot invalidate an already issued receipt."""
-    receipt = find_submit_id(_json_objects(output), submission=True)
+    receipt = find_submit_id(_json_objects(output) + _json_objects(stderr), submission=True)
     if receipt:
         if on_submit:
             callback = on_submit(receipt)
@@ -1062,6 +1064,36 @@ def cli_working_directory() -> Path:
 class CliCommunicationError(JimengCliError):
     """Process started, but a deadline or pipe failure interrupted its response."""
 
+    def __init__(self, message: str, stdout: str, stderr: str) -> None:
+        super().__init__(message)
+        self.stdout, self.stderr = stdout, stderr
+
+
+class CliProcessCancelled(asyncio.CancelledError):
+    """Let a paid command save a receipt already written before cancellation."""
+
+    def __init__(self, stdout: str, stderr: str) -> None:
+        super().__init__()
+        self.stdout, self.stderr = stdout, stderr
+
+
+async def _read_pipe(stream: asyncio.StreamReader, buffer: bytearray) -> None:
+    while chunk := await stream.read(64 * 1024):
+        buffer.extend(chunk)
+
+
+async def _interrupted_submission(
+    exc: CliCommunicationError | CliProcessCancelled, on_submit: Optional[Callable[[str], Any]],
+) -> None:
+    try:
+        await _preserve_failed_command_receipt(exc.stdout, on_submit, stderr=exc.stderr)
+    except (JimengCliTaskPending, JimengCliSubmissionUncertain):
+        if not isinstance(exc, CliProcessCancelled):
+            raise
+    if isinstance(exc, CliProcessCancelled):
+        raise exc
+    raise JimengCliSubmissionUncertain(f"{exc}，提交结果待人工核对") from exc
+
 
 async def communicate_cli_process(
     process: asyncio.subprocess.Process, timeout_seconds: float, *, capture_receipt: bool = False,
@@ -1069,9 +1101,25 @@ async def communicate_cli_process(
     # A second communicate() cannot recover bytes already read by the first one.
     # Keep the original readers alive through termination so an accepted task's
     # receipt survives a CLI that never closes its pipes.
-    read = asyncio.create_task(process.communicate())
+    stdout, stderr = bytearray(), bytearray()
+    if (capture_receipt and isinstance(getattr(process, "stdout", None), asyncio.StreamReader)
+            and isinstance(getattr(process, "stderr", None), asyncio.StreamReader)):
+        # read(-1) / communicate() discard already received bytes when the
+        # opposite pipe breaks, or when a descendant inherits an open handle.
+        readers = [asyncio.create_task(_read_pipe(process.stdout, stdout)),
+                   asyncio.create_task(_read_pipe(process.stderr, stderr)),
+                   asyncio.create_task(process.wait())]
+    else:
+        async def read_all() -> None:
+            out, err = await process.communicate()
+            stdout.extend(out)
+            stderr.extend(err)
+
+        readers = [asyncio.create_task(read_all())]
+    read = asyncio.gather(*readers)
     try:
-        return await asyncio.wait_for(asyncio.shield(read), timeout=timeout_seconds)
+        await asyncio.wait_for(asyncio.shield(read), timeout=timeout_seconds)
+        return bytes(stdout), bytes(stderr)
     except (asyncio.CancelledError, asyncio.TimeoutError, OSError) as exc:
         if process.returncode is None:
             try:
@@ -1080,18 +1128,19 @@ async def communicate_cli_process(
                 pass  # exited between the deadline and the signal
             except OSError:
                 logger.warning("Could not terminate an interrupted CLI process.", exc_info=True)
-        detail = None
         try:
             # A descendant may keep a pipe open even after the CLI has exited.
-            stdout, stderr = await asyncio.wait_for(read, timeout=2)
-            if capture_receipt:
-                detail = (stdout + b"\n" + stderr).decode("utf-8", errors="replace").strip() or None
-        except (asyncio.TimeoutError, OSError):
+            await asyncio.wait_for(asyncio.gather(read, *readers, return_exceptions=True), timeout=2)
+        except asyncio.TimeoutError:
             pass
+        out = stdout.decode("utf-8", errors="replace") if capture_receipt else ""
+        err = stderr.decode("utf-8", errors="replace") if capture_receipt else ""
         if isinstance(exc, asyncio.CancelledError):
+            if out or err:
+                raise CliProcessCancelled(out, err) from exc
             raise
         message = "即梦 CLI 命令超时" if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) else "即梦 CLI 响应中断"
-        raise CliCommunicationError(message, detail=detail) from exc
+        raise CliCommunicationError(message, out, err) from exc
 
 
 async def run_cli_json(
@@ -1409,11 +1458,11 @@ async def generate_media_with_dreamina(
                 env_overrides=env_overrides,
                 generation_response=True,
             )
+        except (CliCommunicationError, CliProcessCancelled) as exc:
+            await _interrupted_submission(exc, on_submit)
         except JimengCliError as exc:
             await _preserve_failed_command_receipt(exc.detail or "", on_submit)
-            if isinstance(exc, CliCommunicationError) or (
-                type(exc) is JimengCliError and _submission_response_lost(str(exc))
-            ):
+            if type(exc) is JimengCliError and _submission_response_lost(str(exc)):
                 raise JimengCliSubmissionUncertain(
                     "即梦提交响应不确定；为避免重复扣费，已停止自动重试", detail=str(exc),
                 ) from exc
@@ -2016,9 +2065,8 @@ async def _generate_video_legacy(
 
             try:
                 stdout, stderr = await communicate_cli_process(process, timeout_seconds, capture_receipt=True)
-            except CliCommunicationError as exc:
-                await _preserve_failed_command_receipt(exc.detail or "", on_submit)
-                raise JimengCliSubmissionUncertain(f"{exc}，提交结果待人工核对") from exc
+            except (CliCommunicationError, CliProcessCancelled) as exc:
+                await _interrupted_submission(exc, on_submit)
 
             stdout_text = stdout.decode("utf-8", errors="replace")
             stderr_text = stderr.decode("utf-8", errors="replace")
