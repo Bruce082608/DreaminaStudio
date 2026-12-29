@@ -1171,38 +1171,68 @@ def _take_request(payload: Dict[str, Any], shot: Dict[str, Any], kind: str) -> A
     ))
 
 
-def quote_take(action_id: str, index: int, kind: str, user: UserRecord) -> Dict[str, int]:
-    payload = _editable_plan(action_id, user)["payload"]
-    return {"credits": price_shot(_take_request(payload, _find_shot(payload, index), kind), user)}
+def quote_take(action_id: str, index: int, kind: str, user: UserRecord) -> Dict[str, Any]:
+    action = _editable_plan(action_id, user)
+    payload = action["payload"]
+    return {
+        "credits": price_shot(_take_request(payload, _find_shot(payload, index), kind), user),
+        "updatedAt": action["updatedAt"],
+    }
 
 
 async def generate_take(
     action_id: str, index: int, kind: str, expected_credits: int, nonce: str, user: UserRecord,
+    *, expected_updated_at: Optional[float] = None,
 ) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
         payload = action["payload"]
         shot = _find_shot(payload, index)
         takes = shot.setdefault("takes", [])
+        # Recording an accepted trial advances the revision. A client that lost
+        # the response can still retrieve it with its original nonce.
         if any(take["nonce"] == nonce for take in takes):
             return action_view(action, user)
+        _check_plan_revision(action, expected_updated_at)
         if len(takes) >= MAX_SHOT_HISTORY:
             raise HTTPException(status_code=409, detail="这个镜头的试拍版本已达上限")
         if any((run := _owned_run(take["runId"], user)) and run.status in ACTIVE_RUN_STATUSES for take in takes):
             raise HTTPException(status_code=409, detail="这个镜头已有试拍正在处理")
         request = _take_request(payload, shot, kind)
-        run = await video_service.create_run(
-            request, user, idempotency_key=f"studio-take:{action_id}:{index}:{nonce}",
-            max_credit_cost=expected_credits,
-        )
-        takes.append({"nonce": nonce, "kind": kind, "runId": run.id, "prompt": request.idea})
-        get_state_store().update_studio_action(action_id, payload=payload)
+        key = f"studio-take:{action_id}:{index}:{nonce}"
+
+        def check_admission() -> None:
+            # Dismissal and supersession can run while we wait for the scheduler.
+            _check_plan_revision(_editable_plan(action_id, user), action["updatedAt"])
+
+        def record_trial(run_id: str, prompt: str) -> None:
+            latest = get_owned_action(action_id, user)["payload"]
+            _find_shot(latest, index).setdefault("takes", []).append({
+                "nonce": nonce, "kind": kind, "runId": run_id, "prompt": prompt,
+            })
+            get_state_store().update_studio_action(action_id, payload=latest)
+
+        try:
+            run = await video_service.create_run(
+                request, user, idempotency_key=key, max_credit_cost=expected_credits, before_charge=check_admission,
+            )
+        except (asyncio.CancelledError, Exception):
+            # Scheduler admission is shielded from cancellation. A disconnected
+            # caller can therefore leave a committed charge and a running trial.
+            accepted = get_state_store().find_agent_run_by_idempotency(user.id, key)
+            if accepted:
+                record_trial(accepted["id"], accepted["idea"])
+            raise
+        record_trial(run.id, run.idea)
         return action_view(get_owned_action(action_id, user), user)
 
 
-async def select_take(action_id: str, index: int, run_id: str, user: UserRecord) -> Dict[str, Any]:
+async def select_take(
+    action_id: str, index: int, run_id: str, user: UserRecord, *, expected_updated_at: Optional[float] = None,
+) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
+        _check_plan_revision(action, expected_updated_at)
         payload = action["payload"]
         shot = _find_shot(payload, index)
         run = _owned_run(run_id, user)
@@ -1229,7 +1259,10 @@ async def select_take(action_id: str, index: int, run_id: str, user: UserRecord)
         ):
             status = STATUS_COMPLETED
             payload["pauseReason"] = None
-        get_state_store().update_studio_action(action_id, status=status, payload=payload)
+        if not get_state_store().update_studio_action(
+            action_id, status=status, payload=payload, expected_updated_at=action["updatedAt"],
+        ):
+            raise HTTPException(409, "方案已更新，请核对最新分镜后再采用版本")
         return action_view(get_owned_action(action_id, user), user)
 
 

@@ -252,7 +252,7 @@ function ShotEditor({ shot, busy, stale, onClose, onSave }) {
   );
 }
 
-function ShotTakes({ shot, token, busy, editable, onQuote, onGenerate, onSelect }) {
+function ShotTakes({ shot, updatedAt, token, busy, editable, onQuote, onGenerate, onSelect }) {
   const [opened, setOpened] = useState(false);
   const [quote, setQuote] = useState(null);
   const takes = shot.takes || [];
@@ -260,10 +260,11 @@ function ShotTakes({ shot, token, busy, editable, onQuote, onGenerate, onSelect 
   const canTrial = !shot.references?.some((reference) => reference.pending);
   const latestFrame = takes.findLast((take) => take.kind === 'frame' && take.url);
   async function requestQuote(kind) {
+    setQuote(null);
     const result = await onQuote(kind);
-    if (result) setQuote({ ...result, kind, nonce: createSubmissionIdempotencyKey(), prompt: shot.prompt });
+    if (result) setQuote({ ...result, kind, nonce: createSubmissionIdempotencyKey(), prompt: shot.prompt, updatedAt });
   }
-  const visibleQuote = quote?.prompt === shot.prompt ? quote : null;
+  const visibleQuote = editable && quote?.prompt === shot.prompt && quote?.updatedAt === updatedAt ? quote : null;
   return (
     <div className="agent-shot-takes">
       {latestFrame && !opened ? <RunMedia runId={latestFrame.id} token={token} src={latestFrame.url}
@@ -283,7 +284,7 @@ function ShotTakes({ shot, token, busy, editable, onQuote, onGenerate, onSelect 
           <button type="button" disabled={busy} onClick={() => setQuote(null)}>取消</button>
           <button type="button" disabled={busy || waiting} onClick={async () => {
             const { kind, credits, nonce } = visibleQuote;
-            if (await onGenerate({ kind, expectedCredits: credits, nonce })) {
+            if (await onGenerate({ kind, expectedCredits: credits, nonce, expectedUpdatedAt: visibleQuote.updatedAt })) {
               setQuote(null);
               setOpened(true);
             }
@@ -428,7 +429,7 @@ function PlanShot({
           ) : null}
           {shot.prompt && !editing && <ShotPrompt key={shot.prompt} prompt={shot.prompt} />}
           {shot.mediaType === 'video' && (editable || shot.takes?.length) ? (
-            <ShotTakes shot={shot} token={token} busy={busy || Boolean(editor)} editable={editable}
+            <ShotTakes shot={shot} updatedAt={updatedAt} token={token} busy={busy || Boolean(editor)} editable={editable}
               onQuote={onQuoteTake} onGenerate={onGenerateTake} onSelect={onSelectTake} />
           ) : null}
         </div>}
@@ -624,7 +625,7 @@ function PlanCard({
           onEdit={(payload) => decide('shots/' + shot.index + '/edit', { ...payload, expectedUpdatedAt: editor?.updatedAt })}
           onQuoteTake={(kind) => quoteTake(shot.index, kind)}
           onGenerateTake={(payload) => decide('shots/' + shot.index + '/takes', payload)}
-          onSelectTake={(runId) => decide('shots/' + shot.index + '/takes/select', { runId })}
+          onSelectTake={(runId) => decide('shots/' + shot.index + '/takes/select', { runId, expectedUpdatedAt: view.updatedAt })}
         />
       ))}
     </ol>
@@ -926,8 +927,14 @@ export default function StudioAgentActionCard({
     setBusy(true);
     setError('');
     try {
-      return await apiRequest('/studio-agent/actions/' + encodeURIComponent(actionId)
+      const quote = await apiRequest('/studio-agent/actions/' + encodeURIComponent(actionId)
         + '/shots/' + index + '/takes/quote?kind=' + kind, { authToken: token });
+      if (quote.updatedAt != null && quote.updatedAt !== view.updatedAt) {
+        if (mountedRef.current) setError('方案已更新，请核对最新分镜后重新获取试拍报价。');
+        await refresh();
+        return null;
+      }
+      return quote;
     } catch (requestError) {
       if (mountedRef.current) setError(requestError.message);
       return null;

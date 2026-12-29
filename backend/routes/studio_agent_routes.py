@@ -572,6 +572,7 @@ async def edit_shot(
 class TakeRequest(BaseModel):
     kind: Literal["video", "frame"]
     expectedCredits: int = Field(ge=0)
+    expectedUpdatedAt: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     nonce: str = Field(pattern=r"^[a-zA-Z0-9-]{8,48}$")
 
 
@@ -592,11 +593,13 @@ async def generate_take(
     check_action_rate(current_user)
     return await studio_actions.generate_take(
         action_id, index, payload.kind, payload.expectedCredits, payload.nonce, current_user,
+        expected_updated_at=payload.expectedUpdatedAt,
     )
 
 
 class TakeSelection(BaseModel):
     runId: str = Field(min_length=1, max_length=100)
+    expectedUpdatedAt: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
 
 
 @router.post("/actions/{action_id}/shots/{index}/takes/select")
@@ -605,7 +608,9 @@ async def select_take(
 ) -> Dict[str, Any]:
     ensure_enabled()
     check_action_rate(current_user)
-    return await studio_actions.select_take(action_id, index, payload.runId, current_user)
+    return await studio_actions.select_take(
+        action_id, index, payload.runId, current_user, expected_updated_at=payload.expectedUpdatedAt,
+    )
 
 
 class AutopilotUpdate(BaseModel):

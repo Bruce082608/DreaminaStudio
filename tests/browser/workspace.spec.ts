@@ -4768,25 +4768,32 @@ test('director quotes a single video take and lets the user adopt the result', a
     ] }] },
   }));
   await page.route('**/api/studio-agent/actions/takes', (route) => route.fulfill({ json: view }));
-  await page.route('**/api/studio-agent/actions/takes/shots/0/takes/quote?kind=frame', (route) => route.fulfill({ json: { credits: 3 } }));
-  await page.route('**/api/studio-agent/actions/takes/shots/0/takes/quote?kind=video', (route) => route.fulfill({ json: { credits: 10 } }));
+  await page.route('**/api/studio-agent/actions/takes/shots/0/takes/quote?kind=frame', (route) => {
+    // Another tab edited the duration without changing the price or prompt.
+    view = { ...view, updatedAt: 2, shots: [{ ...shot, duration: 4 }] };
+    return route.fulfill({ json: { credits: 3, updatedAt: 2 } });
+  });
+  await page.route('**/api/studio-agent/actions/takes/shots/0/takes/quote?kind=video', (route) => route.fulfill({ json: { credits: 10, updatedAt: 2 } }));
   const take = { id: 'take-1', kind: 'video', status: 'completed', url: '/take-video.webm' };
   await page.route('**/take-video.webm', (route) => route.fulfill({ contentType: 'video/webm', body: previewClip }));
   await page.route('**/api/studio-agent/actions/takes/shots/0/takes', (route) => {
-    expect(route.request().postDataJSON()).toMatchObject({ kind: 'video', expectedCredits: 10 });
-    view = { ...view, updatedAt: 2, shots: [{ ...shot, takes: [take] }] };
+    expect(route.request().postDataJSON()).toMatchObject({ kind: 'video', expectedCredits: 10, expectedUpdatedAt: 2 });
+    view = { ...view, updatedAt: 3, shots: [{ ...view.shots[0], takes: [take] }] };
     return route.fulfill({ json: view });
   });
   await page.route('**/api/studio-agent/actions/takes/shots/0/takes/select', (route) => {
-    expect(route.request().postDataJSON()).toEqual({ runId: 'take-1' });
-    view = { ...view, status: 'completed', updatedAt: 3, remainingCredits: 0,
-      shots: [{ ...shot, takes: [take], state: 'succeeded', preferredRunId: take.id }] };
+    expect(route.request().postDataJSON()).toEqual({ runId: 'take-1', expectedUpdatedAt: 3 });
+    view = { ...view, status: 'completed', updatedAt: 4, remainingCredits: 0,
+      shots: [{ ...view.shots[0], takes: [take], state: 'succeeded', preferredRunId: take.id }] };
     return route.fulfill({ json: view });
   });
   await page.goto('/#/create');
   await page.getByRole('button', { name: /镜头详情.*收尾/ }).click();
   await page.getByRole('button', { name: '出构图', exact: true }).click();
   const quote = page.getByRole('group', { name: '试生成报价' });
+  await expect(page.getByRole('alert').filter({ hasText: '方案已更新' })).toBeVisible();
+  await expect(quote).toHaveCount(0);
+  await page.getByRole('button', { name: '出构图', exact: true }).click();
   await expect(quote.getByText('构图预览 3 积分')).toBeVisible();
   await quote.getByRole('button', { name: '取消', exact: true }).click();
   await page.getByRole('button', { name: '试生成视频', exact: true }).click();
