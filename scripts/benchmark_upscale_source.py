@@ -1,4 +1,4 @@
-"""Measure the additional local I/O of verified upscales using a synthetic file.
+"""Measure the additional local I/O of verified delivery and upscales using a synthetic file.
 
 Run from the repository root. No media decoder, CLI or network services run.
 This is a warm filesystem benchmark, not a provider latency measurement.
@@ -17,10 +17,14 @@ import tracemalloc
 
 async def measure(root: Path, mib: int, samples: int) -> dict:
     from backend import agent_service, app_config, upload_service
-    from backend.schemas import Shot
+    from backend.schemas import AgentRun, Shot
 
     assert app_config.DATA_DIR.resolve() == root
-    source = root / "synthetic.mp4"
+    run = AgentRun(id="benchmark", userId="local", userEmail="test@example.test", idea="synthetic",
+                   duration=5, style="", ratio="16:9", createdAt=1, updatedAt=1)
+    shot = Shot(id="local-benchmark", prompt="synthetic")
+    source = app_config.OUTPUTS_DIR / run.id / shot.id / "synthetic.mp4"
+    source.parent.mkdir(parents=True, exist_ok=True)
     chunk = bytes(range(256)) * 4096
     with source.open("wb") as stream:
         for _ in range(mib):
@@ -28,7 +32,11 @@ async def measure(root: Path, mib: int, samples: int) -> dict:
     saved = None
     fingerprint = []
     snapshot = []
-    shot = Shot(id="local-benchmark", prompt="synthetic")
+    urls = [agent_service.local_path_to_output_url(source)]
+    shot.videoUrl = urls[0]
+    shot.mediaUrls = urls
+    paths_only = []
+    checked = []
     for index in range(samples + 2):
         traced = index == samples + 1
         if traced:
@@ -44,12 +52,21 @@ async def measure(root: Path, mib: int, samples: int) -> dict:
             saved = staged
         end = time.perf_counter()
         assert not staged.exists()
+        paths_start = time.perf_counter()
+        assert await asyncio.to_thread(agent_service._checkpoint_paths_valid, run, shot, source.parent, "video", urls)
+        accepted_at = time.perf_counter()
+        shot.receivedMediaDigests = await asyncio.to_thread(agent_service._local_media_digests, urls)
+        assert shot.receivedMediaDigests == [digest]
+        assert await asyncio.to_thread(agent_service._checkpoint_files_available, run, shot, source.parent, "video", urls)
+        verified_at = time.perf_counter()
         if traced:
             peak = tracemalloc.get_traced_memory()[1]
             tracemalloc.stop()
         elif index:
             fingerprint.append((hashed - start) * 1000)
             snapshot.append((end - hashed) * 1000)
+            paths_only.append((accepted_at - paths_start) * 1000)
+            checked.append((verified_at - accepted_at) * 1000)
     leftovers = list(upload_service.staging_directory().iterdir())
     assert not leftovers
     return {
@@ -57,6 +74,8 @@ async def measure(root: Path, mib: int, samples: int) -> dict:
         "samples": samples,
         "fingerprintMedianMs": round(statistics.median(fingerprint), 3),
         "snapshotWithCleanupMedianMs": round(statistics.median(snapshot), 3),
+        "pathCheckOnlyMedianMs": round(statistics.median(paths_only), 3),
+        "recordAndVerifyDeliveryMedianMs": round(statistics.median(checked), 3),
         "temporaryMiB": mib,
         "peakPythonKiB": round(peak / 1024, 1),
         "remainingFiles": len(leftovers),
