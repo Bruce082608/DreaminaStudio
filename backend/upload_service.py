@@ -145,13 +145,20 @@ def video_file_identity(path: Path) -> tuple:
 def fingerprint_video(path: Path, destination: Optional[BinaryIO] = None) -> tuple[str, tuple]:
     """Read in bounded chunks, optionally making a private input for a paid CLI call."""
     identity = video_file_identity(path)
+    remaining = identity[3]  # st_size
+    # Reuse a single buffer, sized down for small thumbnails and short outputs.
+    buffer = memoryview(bytearray(min(CHUNK_BYTES, max(1, remaining))))
     digest = hashlib.sha256()
     with path.open("rb") as source:
-        while chunk := source.read(CHUNK_BYTES):
+        while count := source.readinto(buffer):
+            remaining -= count
+            if remaining < 0:
+                raise OSError("Video grew while reading")
+            chunk = buffer[:count]
             digest.update(chunk)
-            if destination is not None:
-                destination.write(chunk)
-    if video_file_identity(path) != identity:
+            if destination is not None and destination.write(chunk) != count:
+                raise OSError("Incomplete video snapshot")
+    if remaining or video_file_identity(path) != identity:
         raise OSError("Video changed while reading")
     return digest.hexdigest(), identity
 

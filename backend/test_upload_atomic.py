@@ -52,6 +52,34 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
     def assert_clean(self):
         self.assertEqual(list(upload_service.staging_directory().glob('upload-*.part')), [])
 
+    def test_video_snapshot_copies_exact_bytes_across_chunk_boundaries(self):
+        chunk = upload_service.CHUNK_BYTES
+        path = self.root / "input.mp4"
+        for size in (0, 7, chunk - 1, chunk, chunk + 1, 2 * chunk + 37):
+            with self.subTest(size=size):
+                data = (bytes(range(256)) * (size // 256 + 1))[:size]
+                path.write_bytes(data)
+                output = io.BytesIO()
+                digest, identity = upload_service.fingerprint_video(path, output)
+                self.assertEqual(output.getvalue(), data)
+                self.assertEqual(identity, upload_service.video_file_identity(path))
+                self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+
+    def test_video_snapshot_refuses_short_io_even_when_file_metadata_is_unchanged(self):
+        path = self.root / "input.mp4"
+        path.write_bytes(b"full-input")
+        for data in (b"short", b"full-input-extra"):
+            with self.subTest(data=data), patch.object(Path, "open", return_value=io.BytesIO(data)):
+                with self.assertRaises(OSError):
+                    upload_service.fingerprint_video(path)
+
+        class ShortWrite(io.BytesIO):
+            def write(self, data):
+                return super().write(data[:-1])
+
+        with self.assertRaises(OSError):
+            upload_service.fingerprint_video(path, ShortWrite())
+
     def test_iso_media_brands_are_scoped_to_ftyp(self):
         for brands, mime in [
             (b'heicmif1heic', 'image/heic'), (b'mif1heixmiaf', 'image/heic'),
