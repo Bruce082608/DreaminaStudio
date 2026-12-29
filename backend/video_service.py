@@ -128,10 +128,10 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
 logger = logging.getLogger("dreamina_backend")
 
 try:
-    from .generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
+    from .generation_errors import MAINTENANCE_MESSAGE, viewer_error
     from .model_availability import assert_model_available
 except ImportError:  # pragma: no cover
-    from generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
+    from generation_errors import MAINTENANCE_MESSAGE, viewer_error
     from model_availability import assert_model_available
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
@@ -248,8 +248,8 @@ def run_for_viewer(run: AgentRun, user: UserRecord) -> AgentRun:
     if is_admin_role(user.role) or not (run.error or any(scene.error for scene in run.scenes)):
         return run
     return run.model_copy(update={
-        "error": hide_account_fault(run.error),
-        "scenes": [scene.model_copy(update={"error": hide_account_fault(scene.error)}) for scene in run.scenes],
+        "error": viewer_error(run.error),
+        "scenes": [scene.model_copy(update={"error": viewer_error(scene.error)}) for scene in run.scenes],
     })
 
 

@@ -924,7 +924,9 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True, shot_lookup=None
                 for url in (shot.mediaUrls or [])
                 if (signed_url := sign_output_url(url))
             ]
-            scene.error = shot.error
+            # A historical shot may have no error field while the stored run
+            # or scene still contains the original upstream refusal.
+            scene.error = shot.error or (scene.error if scene.status == "failed" else None)
             scene.attempts = shot.attempts
             scene.accountId = shot.accountId
             scene.officialQueue = (
@@ -970,12 +972,10 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True, shot_lookup=None
                 run.status = "failed"
                 run.stage = "failed"
                 run.finalVideoUrl = None
-                failure_reason = next(
-                    (scene.error for scene in failed_scenes if scene.error),
-                    "即梦官方未返回详细失败原因",
-                )
+                failure_reason = next((scene.error for scene in failed_scenes if scene.error), None)
                 failure_label = "图片" if run_media_kind(run) == "image" else "视频"
-                run.error = f"{failure_label}生成失败：{failure_reason}"
+                if failure_reason or not run.error:
+                    run.error = f"{failure_label}生成失败：{failure_reason or '即梦官方未返回详细失败原因'}"
             elif run.status == "completed":
                 # Synchronization runs on every read; keep terminal state idempotent.
                 run.stage = "completed"

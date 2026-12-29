@@ -122,6 +122,32 @@ class HistoryPerformanceTest(unittest.TestCase):
             history_service.get_group(self.other, 'conversation:conversation-a')
         self.assertEqual(caught.exception.status_code, 404)
 
+    def test_folder_and_director_keep_each_rejection_after_success_and_over_50_attempts(self):
+        self.plan()
+        def record(index, key, *, root=None, user=None):
+            run = self.run_record(index, key=key, status='failed', retry_root=root, user=user)
+            run.error = ('视频生成失败：生成结果未通过即梦内容审核，请调整提示词或参考素材\n'
+                         + '第' + str(index) + '张参考图涉及游戏IP，未通过本次版权审核。\n'
+                         + '{"fail_reason":"生成结果未通过即梦内容审核，请调整提示词或参考素材","internal":"private"}')
+            self.store.upsert_agent_run(run.model_dump())
+        record(1, 'studio-plan:action-a:0')
+        self.run_record(2, key='studio-plan:action-a:0:r1')
+        group = history_service.get_group(self.user, 'conversation:conversation-a')
+        self.assertEqual(group['runs'][1]['error'], '即梦反馈：第1张参考图涉及游戏IP，未通过本次版权审核。')
+        for i in range(3, 56):
+            record(i, 'studio-single:example:0' + (f':r{i - 3}' if i > 3 else ''))
+        self.run_record(56, key='studio-single:example:0:r53')
+        record(57, None, root='example', user=self.other)
+        record(58, None)
+        self.run_record(59, retry_root='58')
+        latest, single = history_service.get_group(self.user, 'folder:unfiled')['runs']
+        self.assertEqual(len(latest['previousFailures']), 1)
+        previous = single['previousFailures']
+        self.assertEqual([p['attempt'] for p in previous], list(range(53, 0, -1)))
+        self.assertIn('第3张', previous[-1]['error'])
+        self.assertIn('第55张', previous[0]['error'])
+        self.assertNotIn('private', str(previous))
+
     def test_previous_success_remains_downloadable_after_later_failure(self):
         self.plan()
         self.run_record(1, key='studio-plan:action-a:0')

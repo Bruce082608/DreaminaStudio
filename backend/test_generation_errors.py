@@ -2,11 +2,46 @@ import json
 import unittest
 from pathlib import Path
 
-from backend.generation_errors import CATALOG, extract_reason, failure_kind, public_generation_error
+from backend.generation_errors import CATALOG, extract_reason, failure_kind, public_generation_error, viewer_error
 from backend import jimeng_cli, studio_actions
 
 
 class GenerationErrorTest(unittest.TestCase):
+    def test_novel_item_feedback_survives_wrapping_history_and_notices(self):
+        detail = '第2张参考图中的"蓝发角色"涉及游戏IP，未通过本次版权审核。'
+        summary = '生成结果未通过即梦内容审核，请调整提示词或参考素材'
+        envelope = {'fail_reason': summary, 'upstream': {'context': {'invocation_id': 'private'},
+                    'data': {'items': [{'status': 'failed', 'error_message': detail, 'runId': 'private'}]}}}
+        raw = '视频生成失败：' + summary + '\n' + detail + '\n' + json.dumps(envelope, ensure_ascii=False)
+        expected = '即梦反馈：' + detail
+        for value in (raw, envelope, json.dumps(envelope), summary + '\n' + detail, expected):
+            self.assertEqual(public_generation_error(value), expected)
+        self.assertEqual(failure_kind(raw), 'moderation')
+        self.assertEqual(studio_actions.readable_error(raw), expected)
+        self.assertEqual(viewer_error(raw + '\n已自动退回 90 积分。'), expected + '已自动退回 90 积分。')
+        action = {'id': 'act', 'payload': {'shots': [{'title': '窗边', 'index': 0, 'runId': 'last'}]}}
+        event = {'type': 'shot_failed', 'shot': 0, 'runId': 'older', 'error': raw}
+        notice = studio_actions.describe_events(action, [event])
+        self.assertIn(expected, notice)
+        self.assertNotIn('private', notice)
+
+    def test_jimeng_feedback_filters_internal_diagnostics_and_never_invents_a_reason(self):
+        summary = '输入内容未通过即梦内容审核，请调整提示词或参考素材'
+        for message in ('', '核对 https://private/path', '诊断 /app/data/private', 'logid=private',
+                        '授权 Authorization: Bearer private', '账号 token=private'):
+            text = public_generation_error({'fail_reason': summary, 'upstream': {'data': {'items': [
+                {'error_message': message, 'key': 'private'},
+            ]}}})
+            self.assertNotIn('private', text)
+            self.assertIn('未提供更具体', text)
+        self.assertEqual(public_generation_error({'fail_reason': summary, 'upstream': {
+            'data': {'items': [{'error_message': '即梦生成账号积分不足'}]}}}), '服务器功能维护中，请稍等。')
+        self.assertEqual(public_generation_error({'fail_reason': summary, 'upstream': {
+            'data': {'items': [{'error_message': '输入内容可能涉及第三方享有权利的内容。'}]}}}),
+            '即梦反馈：输入内容可能涉及第三方享有权利的内容。')
+        self.assertEqual(public_generation_error(summary + '\n第2张参考图片不合规。 logid=private'),
+                         '即梦反馈：第2张参考图片不合规。')
+
     def test_shared_official_samples(self):
         samples = json.loads(Path(__file__).with_name('generation_error_samples.json').read_text(encoding='utf-8'))
         for sample in samples:

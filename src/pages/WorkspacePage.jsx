@@ -1103,7 +1103,7 @@ function Workspace({
   const autoRetryError = retryRequestError?.runId === activeRunId ? retryRequestError.message : autoRetry?.error;
   const activeFailureReason = activeProject?.scenes?.find(
     (scene) => scene.status === 'failed' && scene.error,
-  )?.error;
+  )?.error || activeProject?.error;
   const activeTaskType = activeProject ? inferProjectTaskType(activeProject) : taskType;
   const activeTaskOption = getTaskTypeOption(activeTaskType);
   const activeMediaKind = activeProject?.mediaType || taskMediaKind(activeTaskType);
@@ -2646,7 +2646,7 @@ function Workspace({
                 取消生成
               </button>
             ) : null}
-            {runStatus === 'failed' && activeFailureReason ? (
+            {runStatus === 'failed' && activeProject ? (
               <div className="scene-failure-notice" role="alert">
                 <AlertTriangle size={15} />
                 <div>

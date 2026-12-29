@@ -6,6 +6,7 @@ import useLiveProgress from '../hooks/useLiveProgress';
 import { getTaskTypeOption, modelDisplayName } from '../config/creation';
 import { activeRunStatuses, runStageLabel, runStatusLabels } from '../utils/appConstants';
 import { formatProjectDuration } from '../utils/queueFormat';
+import { formatGenerationError } from '../utils/generationErrors';
 import { ComposerImageIcon, ComposerVideoIcon, StudioCreateIcon } from './StudioIcons';
 
 const RECENT_LIMIT = 6;
@@ -73,6 +74,9 @@ function TaskCard({ run, onOpen }) {
             <span>{inFlight || failed ? stage : runStatusLabels[run.status] || stage}</span>
             <em>{relativeTime(run.createdAt)}</em>
           </span>
+          {failed && <span className="mobile-task-failure">{formatGenerationError(
+            run.scenes?.find(scene => scene.error)?.error || run.error,
+          )}</span>}
         </span>
         <ChevronRight className="mobile-task-chevron" size={18} aria-hidden="true" />
       </button>

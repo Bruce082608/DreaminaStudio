@@ -2412,7 +2412,8 @@ test('a director folder deletes a shot card with its retries and keeps other sho
   const key = 'conversation:director-test';
   const title = '导演小剧场';
   const base = { status: 'completed', createdAt: 2, taskType: 'text2video', mediaType: 'video', duration: 5, scenes: [] };
-  const older = { ...base, id: 'director-attempt-1', idempotencyKey: 'studio-plan:plan-test:0', idea: '旧尝试', status: 'failed', createdAt: 1 };
+  const older = { ...base, id: 'director-attempt-1', idempotencyKey: 'studio-plan:plan-test:0', idea: '旧尝试',
+    status: 'failed', createdAt: 1, error: '即梦反馈：第2张参考图涉及游戏IP，未通过本次版权审核。' };
   const latest = { ...base, id: 'director-attempt-2', idempotencyKey: 'studio-plan:plan-test:0:r1', idea: '要删除的镜头' };
   const remaining = { ...base, id: 'director-keep', idempotencyKey: 'studio-plan:plan-test:1', idea: '保留的镜头' };
   const plan = { actionId: 'plan-test', conversationId: 'director-test', title, shots: [{ index: 0 }, { index: 1 }] };
@@ -2437,6 +2438,10 @@ test('a director folder deletes a shot card with its retries and keeps other sho
   await page.getByRole('button', { name: /打开「导演小剧场」/ }).click();
   const folder = page.locator('.history-folder-view');
   await expect(folder.getByText('之前 1 次尝试')).toBeVisible();
+  await folder.getByText('之前 1 次尝试').click();
+  await expect(folder.getByText('第 1 次', { exact: true })).toBeVisible();
+  await expect(folder.getByText(older.error)).toBeVisible();
+  await folder.getByText('之前 1 次尝试').click();
   const remove = folder.getByRole('button', { name: '删除要删除的镜头', exact: true });
   const confirm = folder.getByRole('button', { name: '确认删除要删除的镜头', exact: true });
   await remove.click();
@@ -3959,7 +3964,7 @@ test('director shows the full-auto charge and prompt adjustment risk on hover an
 test('the director keeps polling a paused plan until the retry-limit follow-up reaches the card', async ({ page }) => {
   await app(page, { chat: true });
   const shot = { index: 0, mediaType: 'video', title: '茶馆', prompt: '杯口的蒸汽', state: 'failed',
-    attempt: 31, credits: 10, run: { id: 'failed-31', status: 'failed' } };
+    attempt: 31, credits: 10, run: { id: 'failed-31', status: 'failed', error: '即梦反馈：第1张参考图中茶杯的图案涉及版权。' } };
   const plan = { kind: 'generation_plan', actionId: 'limit-plan', title: '午后茶馆', status: 'partial',
     updatedAt: 1, autoFollow: true, autoExecute: true, awaitingRetryFollowup: true, shots: [shot] };
   let submitted = false;
@@ -3969,6 +3974,7 @@ test('the director keeps polling a paused plan until the retry-limit follow-up r
   await page.route('**/api/studio-agent/actions/limit-plan', route => route.fulfill({
     json: submitted ? { ...plan, updatedAt: 2, status: 'running', awaitingRetryFollowup: false,
       shots: [{ ...shot, attempt: 32, state: 'generating', tuningNote: '保持相邻帧的纹理与光影过渡连贯。',
+        history: [{ attempt: 31, outcome: 'failed', error: shot.run.error }],
         run: { id: 'new-run', status: 'generating' } }] } : plan,
   }));
   await page.goto('/#/create');
@@ -3976,10 +3982,15 @@ test('the director keeps polling a paused plan until the retry-limit follow-up r
   await expect(card.getByText(/原样重试已达 30 次上限/)).toBeVisible();
   await expect(card.getByRole('button', { name: '继续生成' })).toHaveCount(0);
   await expect(card.getByRole('button', { name: '停止自动重试' })).toBeVisible();
+  await card.getByRole('button', { name: /镜头详情.*茶馆/ }).click();
+  await expect(card.locator('.plan-shot-failure')).toContainText(shot.run.error);
+  await card.getByRole('button', { name: /收起详情.*茶馆/ }).click();
   submitted = true;
   await expect(card.getByRole('button', { name: /镜头详情.*茶馆.*生成中/ })).toBeVisible({ timeout: 10000 });
   await card.getByRole('button', { name: /镜头详情.*茶馆/ }).click();
   await expect(card.getByText(/微调内容.*光影/)).toBeVisible({ timeout: 10000 });
+  await expect(card.locator('.plan-shot-failure')).toContainText('第 31 次失败原因');
+  await expect(card.locator('.plan-shot-failure')).toContainText(shot.run.error);
 });
 
 test('the director composer defaults to 全托管 execution mode and sends executionMode changes', async ({ page }) => {
@@ -5216,7 +5227,7 @@ test.describe('motion', () => {
   });
 });
 
-async function openStoryPlan(page: Page, phone = false) {
+async function openStoryPlan(page: Page, phone = false, attempts: object[] = []) {
   const { errors } = await app(page, { chat: true });
   await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 2048, height: 990 });
   await page.addInitScript(() => {
@@ -5242,6 +5253,7 @@ async function openStoryPlan(page: Page, phone = false) {
       references, composition, prompt: '画风：温暖柔和的手绘质感\n' + composition + ' 茶几上有一只玻璃杯。',
       draft: { directorStyle: '温暖柔和的手绘质感' }, state: 'succeeded', status: 'submitted',
       run: { id: 'run-scene-' + index, status: 'completed', hasResult: true },
+      ...(index === 1 && attempts.length ? { history: attempts, attempt: attempts.length + 1 } : {}),
     })),
     referenceShots: references.slice(0, 2).map((ref, index) => ({
       index, title: ref.role, mediaType: 'image', prompt: '人物定妆图', generatedReferenceId: ref.id,
@@ -5280,6 +5292,38 @@ async function openStoryPlan(page: Page, phone = false) {
   await expect(card).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   return { card, errors };
+}
+
+for (const phone of [false, true]) {
+  test(`director shows each Jimeng rejection after a successful retry on ${phone ? 'phone' : 'desktop'}`, async ({ page }) => {
+    const messages = [
+      '第2张参考图中的蓝发角色涉及游戏IP，未通过本次版权审核。',
+      '输入内容可能涉及第三方享有权利的内容。',
+      '第1、2张参考图中的角色涉及游戏IP，未通过本次版权审核。',
+    ];
+    const attempts = Array.from({ length: 28 }, (_, i) => ({
+      attempt: i + 1, outcome: 'failed', prompt: '原始提示词' + i, reason: '原样重试',
+      error: i === 0 ? JSON.stringify({ fail_reason: '生成结果未通过即梦内容审核，请调整提示词或参考素材',
+        upstream: { data: { items: [{ error_message: messages[0], key: 'private-key' }] } } }) : '即梦反馈：' + messages[i % 3],
+    }));
+    const { card, errors } = await openStoryPlan(page, phone, attempts);
+    await card.getByRole('button', { name: /镜头详情.*拉锯/ }).click();
+    const history = card.locator('.agent-plan-history');
+    await history.getByText(/查看 28 次失败原因/).click();
+    const rows = history.locator('li');
+    await expect(rows).toHaveCount(28);
+    await expect(rows.first()).toContainText('第 28 次 · 失败');
+    for (const i of [0, 1, 2, 27]) {
+      await expect(rows.nth(i).locator('small')).toHaveText('即梦反馈：' + messages[(27 - i) % 3]);
+    }
+    await expect(history).not.toContainText('private-key');
+    await history.scrollIntoViewIfNeeded();
+    expect(await history.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await history.screenshot({ path: 'test-results/rejection-' + (phone ? 'phone' : 'desktop') + '.png' });
+    await rows.last().getByText('查看本次提示词与重试说明').click();
+    await expect(rows.last().getByText('原始提示词0')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
 }
 
 test('storyboard overview keeps the story visible and moves production details behind controls', async ({ page }) => {

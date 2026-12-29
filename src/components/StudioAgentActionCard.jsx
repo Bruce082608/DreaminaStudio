@@ -87,25 +87,36 @@ function shotStatusText(shot) {
   if (shot.run) {
     const label = RUN_STATUS_LABELS[shot.run.status] || shot.run.status;
     if (shot.run.status === 'generating' && typeof shot.run.progress === 'number') return `${label} ${shot.run.progress}%`;
-    if (shot.run.status === 'failed') return formatGenerationError(shot.run.error);
     return label;
   }
-  if (shot.status === 'failed') return shot.error ? formatGenerationError(shot.error) : '未提交';
+  if (shot.status === 'failed') return '未提交';
   return shot.attempt > 1 ? '等待重新生成' : '待生成';
 }
 
-function ShotHistory({ history }) {
+function ShotHistory({ history, attempt }) {
   if (!history?.length) return null;
+  const failures = history.filter(item => item.outcome === 'failed').length;
+  const trimmed = attempt > history.length + 1;
   return (
     <details className="agent-plan-history">
-      <summary>之前的 {history.length} 次尝试</summary>
+      <summary>
+        {failures === history.length
+          ? `查看${trimmed ? '最近' : ''} ${failures} 次失败原因`
+          : `${trimmed ? '最近' : '之前的'} ${history.length} 次尝试${failures ? ` · ${failures} 次失败` : ''}`}
+      </summary>
+      {trimmed && <p>更早的尝试可在任务记录中查看。</p>}
       <ol>
-        {history.map((item) => (
+        {[...history].reverse().map((item) => (
           <li key={item.attempt}>
             <strong>第 {item.attempt} 次 · {OUTCOME_LABELS[item.outcome] || '未完成'}</strong>
-            {item.error ? <small>{formatGenerationError(item.error)}</small> : null}
-            {item.reason ? <small>调整原因：{item.reason}</small> : null}
-            <p>{item.prompt}</p>
+            {item.error || item.outcome === 'failed' ? <small>{formatGenerationError(item.error)}</small> : null}
+            {item.prompt || item.reason ? (
+              <details>
+                <summary>查看本次提示词与重试说明</summary>
+                {item.reason && <p>{item.reason}</p>}
+                {item.prompt && <p>{item.prompt}</p>}
+              </details>
+            ) : null}
           </li>
         ))}
       </ol>
@@ -310,6 +321,9 @@ function PlanShot({
   const referenceCount = images?.length ? `参考图 ${images.length} 张${pending ? `（${pending} 张待生成）` : ''}` : '';
   const runLabel = runState === 'failed' ? (shot.retryPrepared ? '重试中' : '未完成') : shotStatusText(shot);
   const ready = shot.run?.status === 'completed' || Boolean(shot.preferredRunId);
+  const previous = shot.history?.at(-1);
+  const lastFailure = !ready && previous?.outcome === 'failed' ? previous : null;
+  const failed = runState === 'failed' && shot.state !== 'review_rejected';
   const title = shot.title || `镜头 ${number}`;
 
   function toggle(event) {
@@ -369,6 +383,13 @@ function PlanShot({
                 onClick={() => onOpenShot(shot)}><ExternalLink size={13} />在创作台打开</button>}
             </span>
           </div>
+          {failed || lastFailure ? (
+            <div className="plan-shot-failure">
+              <strong>{failed ? '失败原因' : `第 ${lastFailure.attempt} 次失败原因`}</strong>
+              <span>{formatGenerationError(failed ? shot.run?.error || shot.error : lastFailure.error)}</span>
+            </div>
+          ) : null}
+          <ShotHistory history={shot.history} attempt={shot.attempt} />
           {editing ? <ShotEditor shot={shot} busy={busy} stale={!editable || editor.updatedAt !== updatedAt}
             onClose={() => setEditor(null)} onSave={onEdit} /> : null}
           {shot.quality ? <p className="agent-shot-note" role="status">
@@ -406,7 +427,6 @@ function PlanShot({
             </div>
           ) : null}
           {shot.prompt && !editing && <ShotPrompt key={shot.prompt} prompt={shot.prompt} />}
-          <ShotHistory history={shot.history} />
           {shot.mediaType === 'video' && (editable || shot.takes?.length) ? (
             <ShotTakes shot={shot} token={token} busy={busy || Boolean(editor)} editable={editable}
               onQuote={onQuoteTake} onGenerate={onGenerateTake} onSelect={onSelectTake} />

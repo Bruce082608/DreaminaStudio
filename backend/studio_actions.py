@@ -61,7 +61,7 @@ try:
     from .schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from .state_store import PLAN_RUN_KEY
     from .settings_service import assert_task_submission_allowed, default_generation_model
-    from .generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error
+    from .generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from .performance import finish_before_cancel, run_blocking
     from .upload_service import disk_operation, register_generated_image
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
@@ -88,7 +88,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from state_store import PLAN_RUN_KEY
     from settings_service import assert_task_submission_allowed, default_generation_model
-    from generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error
+    from generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from performance import finish_before_cancel, run_blocking
     from upload_service import disk_operation, register_generated_image
 
@@ -2187,15 +2187,8 @@ async def record_director_failure(action_id: str) -> int:
         return failures
 
 
-_FAIL_REASON = re.compile(r'"fail_reason"\s*:\s*"([^"]+)"', re.IGNORECASE)
-
-
 def readable_error(error: Optional[str]) -> str:
-    message = (error or "").strip() or "生成失败，没有返回原因"
-    match = _FAIL_REASON.search(message)
-    if match:
-        message = f"{match.group(1)}（{message[:120]}）"
-    return message[:400]
+    return public_generation_error(error)
 
 
 def classify_failure(error: Optional[str]) -> Tuple[str, str]:
@@ -2388,7 +2381,7 @@ def _run_brief(run: Optional[AgentRun]) -> Optional[Dict[str, Any]]:
         "progress": generation_timing.display_progress(run),
         "mediaType": run.mediaType,
         "hasResult": bool(run.finalVideoUrl),
-        "error": hide_account_fault(run.error),
+        "error": viewer_error(run.error),
     }
 
 
@@ -2399,7 +2392,7 @@ def _take_view(run: AgentRun, kind: str) -> Dict[str, Any]:
     return {
         "id": run.id, "kind": kind, "status": run.status,
         "url": next((url for candidate in candidates if (url := sign_output_url(candidate))), None),
-        "error": hide_account_fault(run.error),
+        "error": viewer_error(run.error),
     }
 
 
@@ -2466,7 +2459,7 @@ def _shot_view(
         "takes": _takes_view(shot, user) if include_takes else [],
         "status": shot["status"],
         "state": _shot_state(shot),
-        "error": shot.get("error"),
+        "error": viewer_error(shot.get("error")),
         "run": _run_brief(_owned_run(shot["runId"], user)) if shot.get("runId") else None,
         "attempt": int(shot.get("attempt") or 0) + 1,
         "autoRetriesLeft": _auto_retries_left(shot),

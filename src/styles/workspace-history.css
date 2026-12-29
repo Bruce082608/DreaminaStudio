@@ -901,13 +901,25 @@
 }
 
 .workspace-shell .history-older-attempts summary {
-  color: var(--studio-faint);
+  color: var(--studio-brand-ink);
+  line-height: 1.55;
+  padding-block: .25rem;
   cursor: pointer;
+}
+
+.workspace-shell .history-failure {
+  color: var(--studio-danger-ink);
+  font-size: var(--studio-text-xs);
+  line-height: 1.55;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .workspace-shell .history-older-attempts ul {
   display: grid;
   gap: 0.5rem;
+  max-height: min(50dvh, 28rem);
+  overflow-y: auto;
   margin: 0.45rem 0 0;
   padding: 0;
   list-style: none;
@@ -915,6 +927,7 @@
 
 .workspace-shell .history-older-attempts li {
   display: grid;
+  min-width: 0;
   gap: 0.25rem;
   padding: 0.5rem 0.55rem;
   border-radius: var(--studio-radius-control);

@@ -87,7 +87,7 @@ try:
         task_ratios,
         task_resolutions,
     )
-    from .generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
+    from .generation_errors import MAINTENANCE_MESSAGE, viewer_error
     from .generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from .runtime_state import uploaded_references
     from .schemas import AccountSettingsUpdate, AgentRun, DirectorModelChoice, UserRecord
@@ -128,7 +128,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         task_ratios,
         task_resolutions,
     )
-    from generation_errors import MAINTENANCE_MESSAGE, hide_account_fault
+    from generation_errors import MAINTENANCE_MESSAGE, viewer_error
     from generation_providers import MODEL_NOTES, PROVIDER_LABELS, model_visible_to_user, provider_configured
     from runtime_state import uploaded_references
     from schemas import AccountSettingsUpdate, AgentRun, DirectorModelChoice, UserRecord
@@ -424,7 +424,7 @@ def run_summary(run: AgentRun) -> Dict[str, Any]:
         "creditCost": run.creditCost or run.estimatedCreditCost,
         "createdAt": _iso_time(run.createdAt),
         "hasResult": bool(run.finalVideoUrl),
-        "error": hide_account_fault(run.error),
+        "error": viewer_error(run.error),
     }
 
 
@@ -646,7 +646,7 @@ async def get_run_status(ctx: RunContext[StudioAgentDeps], run_id: str) -> Dict[
             "title": scene.title,
             "status": scene.status,
             "progress": scene.progress,
-            "error": hide_account_fault(scene.error),
+            "error": viewer_error(scene.error),
         }
         for scene in run.scenes
     ]
