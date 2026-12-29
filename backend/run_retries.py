@@ -171,7 +171,7 @@ def set_enabled(
         # A stop that arrives before the first enable must still advance the revision.
         if (enabled and not already_enabled) or (not enabled and (state or run.status == "failed")):
             store.set_agent_run_retry(
-                root_id, run.id, enabled, run.creditCost or run.estimatedCreditCost or None, connection=connection,
+                root_id, run.id, enabled, run.creditCost, connection=connection,
             )
     updated = get_run(run_id, user)
     event = agent_service.agent_run_storage_payload(run)
@@ -231,8 +231,11 @@ async def dispatch_ready_retries() -> None:
                 await _finish(run, "当前账户不可用，自动重试已暂停")
                 continue
             original = await run_blocking("auto_retry_payload", _original_payload, run)
+            # Legacy switches can retain the initial price after a cheaper
+            # attempt was confirmed, or NULL when the original was free.
+            ceiling = min(run.creditCost, max_credit_cost or 0)
             await video_service.create_run(
-                original, user, max_credit_cost=max_credit_cost, auto_retry_from=run,
+                original, user, max_credit_cost=ceiling, auto_retry_from=run,
             )
         except video_service.AutoRetryChangedError:
             continue

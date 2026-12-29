@@ -423,7 +423,10 @@ async def charge_and_enqueue_run(
                         or prior.error != auto_retry_from.error
                         or [s.error for s in prior.scenes] != [s.error for s in auto_retry_from.scenes]
                         or not retry_refund_verified(store, connection, prior)
-                        or not store.advance_agent_run_retry(prior.id, run.id, connection=connection)
+                        or estimated_credit_cost > prior.creditCost
+                        or not store.advance_agent_run_retry(
+                            prior.id, run.id, cost=estimated_credit_cost, connection=connection,
+                        )
                     ):
                         raise AutoRetryChangedError
                 if on_commit:

@@ -1748,17 +1748,22 @@ class StateStore:
         connection.execute(
             """INSERT INTO agent_run_auto_retries(root_run_id, run_id, enabled, max_credit_cost)
                VALUES (?, ?, ?, ?)
-               ON CONFLICT(root_run_id) DO UPDATE SET enabled = excluded.enabled, error = NULL, retry_after = 0""",
+               ON CONFLICT(root_run_id) DO UPDATE SET enabled = excluded.enabled, error = NULL, retry_after = 0,
+                 max_credit_cost = CASE WHEN excluded.enabled THEN excluded.max_credit_cost
+                                        ELSE agent_run_auto_retries.max_credit_cost END""",
             (root_id, run_id, enabled, max_credit_cost),
         )
         connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (run_id,))
 
-    def advance_agent_run_retry(self, previous_id: str, next_id: str, *, connection: sqlite3.Connection) -> bool:
+    def advance_agent_run_retry(
+        self, previous_id: str, next_id: str, *, cost: int, connection: sqlite3.Connection,
+    ) -> bool:
         cursor = connection.execute(
             """UPDATE agent_run_auto_retries SET run_id = ?, attempts = attempts + 1, retry_after = 0
                WHERE run_id = ? AND enabled = 1
+                 AND retry_after <= ? AND COALESCE(max_credit_cost, 0) >= ?
                  AND EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND status = 'failed')""",
-            (next_id, previous_id, previous_id),
+            (next_id, previous_id, time.time(), cost, previous_id),
         )
         if cursor.rowcount:
             connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (previous_id,))

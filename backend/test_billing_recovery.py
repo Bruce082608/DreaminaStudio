@@ -360,6 +360,94 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertFalse(self.store.get_agent_run_retry(run.id)["enabled"])
         self.assertEqual((self.balance(), len(self.store.list_agent_runs())), (930, 2))
 
+    async def test_resuming_a_cheaper_workspace_attempt_cannot_charge_the_original_higher_price(self):
+        failures = [
+            JimengCliGenerationFailed(submit_id=receipt, reason="测试生成失败", result={})
+            for receipt in ("initial", "discounted")
+        ]
+        with patch.object(agent_service, "generate_media", AsyncMock(side_effect=failures)) as generate:
+            response = await self.post("workspace-price-change")
+            self.assertEqual(response.status_code, 200, response.text)
+            await self.scheduler.wait_idle(timeout=5)
+            root = main.agent_runs[response.json()["id"]]
+            self.assertEqual((root.creditCost, self.balance()), (70, 1000))
+            original_path = f"/agent/runs/{root.id}"
+            first = await self.client.patch(original_path + "/auto-retry", json={"enabled": True})
+            self.assertEqual(first.status_code, 200, first.text)
+            with patch.object(video_service, "calculate_generation_credit_cost", return_value=10):
+                await run_retries.dispatch_ready_retries()
+                await self.scheduler.wait_idle(timeout=5)
+            self.assertEqual(generate.await_count, 2)
+        child = main.agent_runs[self.store.get_agent_run_retry(root.id)["run_id"]]
+        self.assertEqual((child.creditCost, child.creditRefund, self.balance()), (10, 10, 1000))
+        self.scheduler.availability_predicate = lambda _: False
+        # Another device stops. The Android confirmation uses the current attempt's cost.
+        self.assertEqual((await self.client.patch(original_path + "/auto-retry", json={"enabled": False})).status_code, 200)
+        latest = (await self.client.get(original_path + "?follow_retry=true")).json()
+        self.assertEqual((latest["id"], latest["creditCost"], self.balance()), (child.id, 10, 1000))
+        enable = {"enabled": True, "expectedRevision": latest["autoRetry"]["revision"]}
+        resumed = await self.client.patch(f"/agent/runs/{child.id}/auto-retry", json=enable)
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        await asyncio.to_thread(agent_service.restore_persistent_state)
+        with patch.object(video_service, "calculate_generation_credit_cost", return_value=40):
+            await run_retries.dispatch_ready_retries()
+        self.assertEqual((len(self.store.list_agent_runs()), self.balance()), (2, 1000))
+        state = self.store.get_agent_run_retry(root.id)
+        self.assertFalse(state["enabled"])
+        self.assertIn("上涨", state["error"])
+        self.assertEqual(state["max_credit_cost"], 10)
+
+    async def test_zero_price_retries_cannot_turn_into_paid_submissions_after_a_restart(self):
+        with patch.object(video_service, "calculate_generation_credit_cost", return_value=0):
+            run = await self.failed_workspace_order()
+        self.assertEqual((run.creditCost, self.balance()), (0, 1000))
+        response = await self.client.patch(f"/agent/runs/{run.id}/auto-retry", json={"enabled": True})
+        self.assertEqual(response.status_code, 200, response.text)
+        await asyncio.to_thread(agent_service.restore_persistent_state)
+        await run_retries.dispatch_ready_retries()
+        self.assertEqual((len(self.store.list_agent_runs()), self.balance()), (1, 1000))
+        self.assertFalse(self.store.get_agent_run_retry(run.id)["enabled"])
+
+    async def test_legacy_missing_or_high_limits_cannot_override_the_most_recent_price(self):
+        for cap in (None, 70):
+            with self.subTest(stored=cap):
+                with patch.object(video_service, "calculate_generation_credit_cost", return_value=10):
+                    run = await self.failed_workspace_order()
+                run_retries.set_enabled(run.id, self.user, True)
+                with self.store.transaction() as connection:
+                    connection.execute("UPDATE agent_run_auto_retries SET max_credit_cost=? WHERE run_id=?", (cap, run.id))
+                with patch.object(video_service, "calculate_generation_credit_cost", return_value=40):
+                    await run_retries.dispatch_ready_retries()
+                self.assertEqual(self.balance(), 1000)
+                self.assertFalse(self.store.get_agent_run_retry(run.id)["enabled"])
+                self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+
+    async def test_workspace_admission_rechecks_the_persisted_price_and_wait_period_before_debit(self):
+        for change in ("cap", "defer"):
+            with self.subTest(change=change):
+                run = await self.failed_workspace_order()
+                run_retries.set_enabled(run.id, self.user, True)
+                original = video_service.run_blocking
+                entered = []
+
+                async def change_before_commit(name, *args, **kwargs):
+                    if name == "generation_commit":
+                        entered.append(run.id)
+                        if change == "cap":
+                            with self.store.transaction() as connection:
+                                connection.execute("UPDATE agent_run_auto_retries SET max_credit_cost=10 WHERE run_id=?", (run.id,))
+                        else:
+                            self.store.defer_agent_run_retry(run.id, 4_102_444_800)
+                    return await original(name, *args, **kwargs)
+
+                with patch.object(video_service, "run_blocking", change_before_commit):
+                    await run_retries.dispatch_ready_retries()
+                await run_retries.dispatch_ready_retries()
+                self.assertEqual(entered, [run.id])
+                self.assertEqual(self.balance(), 1000)
+                self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+                self.assertEqual(bool(self.store.get_agent_run_retry(run.id)["enabled"]), change == "defer")
+
     async def test_duplicate_workspace_enable_must_not_remove_a_busy_gateway_backoff(self):
         run = await self.failed_workspace_order()
         path = f"/agent/runs/{run.id}/auto-retry"
