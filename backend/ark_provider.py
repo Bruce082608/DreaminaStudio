@@ -428,7 +428,7 @@ async def _collect_success(
     content = task.get("content") if isinstance(task.get("content"), dict) else {}
     video_url = str(content.get("video_url") or "").strip()
     if not video_url:
-        raise ExternalProviderError("方舟任务成功但未返回视频地址", code="MissingVideoUrl", submit_id=task_id, result=task)
+        raise ExternalTaskPending(task_id, "方舟已完成生成，等待原任务提供下载地址", status="succeeded")
     destination = Path(output_dir) / f"ark-{re.sub(r'[^A-Za-z0-9_-]', '', task_id)[:80]}.mp4"
     try:
         await _download(video_url, destination)
