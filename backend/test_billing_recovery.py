@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from backend import agent_service, app_config, main, run_retries, runtime_state, video_service
-from backend.jimeng_cli import JimengCliResult, JimengCliTaskPending, JimengCliTaskUpdate
+from backend.jimeng_cli import JimengCliGenerationFailed, JimengCliResult, JimengCliTaskPending, JimengCliTaskUpdate
 from backend.test_account_pool_resilience import AccountPoolTestCase
 
 
@@ -529,6 +529,69 @@ class BillingRecoveryTest(AccountPoolTestCase):
         agent_service.apply_dreamina_result_to_shot(shot, result, root)
         self.assertEqual(shot.videoUrl, "/api/outputs/order/scene/clip%20one.mp4")
         self.assertEqual(shot.mediaUrls, [shot.videoUrl])
+
+    async def test_an_accepted_task_requires_its_id_even_on_success(self):
+        invalid = JimengCliResult("https://media.example/wrong.mp4", [])
+        delivery = JimengCliResult("https://media.example/own?token=signed", [], "accepted-once")
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock(return_value=delivery)) as poll:
+            rid = await self.deliver("missing-success", invalid)
+        self.assertEqual(poll.await_count, 1)
+        self.assertEqual(poll.await_args.kwargs["submit_id"], "accepted-once")
+        self.assert_delivery(rid, delivery)
+
+    async def test_remote_media_rejects_wrong_kind_and_preserves_signed_synchronous_delivery(self):
+        root = app_config.OUTPUTS_DIR / "order" / "scene"
+        for kind, invalid in (("video", "cover%2EJPG?sig=x"), ("image", "other.mp4?sig=y")):
+            with self.subTest(kind=kind):
+                shot = main.Shot(id="scene", prompt="test", status="generating")
+                bad = JimengCliResult(f"https://media.example/{invalid}", [], media_type=kind)
+                with self.assertRaises(agent_service.JimengCliSubmissionUncertain):
+                    agent_service.apply_dreamina_result_to_shot(shot, bad, root, kind)
+                good = JimengCliResult("https://media.example/file?sig=.jpg", [], media_type=kind)
+                agent_service.apply_dreamina_result_to_shot(shot, good, root, kind)
+                self.assertEqual(shot.videoUrl, good.video_url)
+                self.assertIsNone(shot.externalTaskId)
+
+    async def test_unrelated_rejection_cannot_trigger_a_second_paid_command(self):
+        async def interrupt(**kwargs):
+            raise JimengCliGenerationFailed(submit_id="other", reason="post-tns check did not pass", result={})
+        await self.check_wrong_callback(interrupt)
+
+    async def test_unidentified_cli_failure_cannot_refund_an_accepted_task(self):
+        async def interrupt(**kwargs):
+            raise JimengCliGenerationFailed(submit_id=None, reason="failed", result={})
+        await self.check_wrong_callback(interrupt)
+
+    async def test_unrelated_provider_failure_cannot_refund_an_accepted_task(self):
+        async def interrupt(**kwargs):
+            raise agent_service.ExternalProviderError("failed", submit_id="other")
+        await self.check_wrong_callback(interrupt)
+
+    async def test_late_unrelated_failure_must_not_close_or_replace_our_receipt(self):
+        _, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, submit_id="accepted-once")
+        agent_service.expire_generation_run(run)
+        valid = JimengCliResult("https://media.example/own.mp4", [], "accepted-once")
+        replies = [
+            JimengCliGenerationFailed(submit_id="other", reason="failed", result={}),
+            agent_service.ExternalProviderError("failed", submit_id="other"),
+            JimengCliResult("https://media.example/wrong.mp4", []),
+            valid,
+        ]
+        with (
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a]),
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock(side_effect=replies)) as poll,
+        ):
+            for _ in replies[:-1]:
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                self.assertEqual(self.store.get_agent_run(run.id)["status"], "reconciling")
+                self.assertEqual(self.store.get_shot(shot.id)["externalTaskId"], "accepted-once")
+                self.assertIsNone(shot.videoUrl)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertEqual([call.kwargs["submit_id"] for call in poll.await_args_list], ["accepted-once"] * len(replies))
+        self.assertEqual(shot.videoUrl, valid.video_url)
+        self.assertEqual(self.balance(), 1000)
+        self.assertCountEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=run.id)], ["debit", "refund"])
 
     async def test_a_success_for_an_unrelated_receipt_cannot_replace_the_accepted_task(self):
         foreign = JimengCliResult("https://media.example/not-ours.mp4", [], "another-task")

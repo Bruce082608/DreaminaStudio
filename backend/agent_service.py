@@ -8,7 +8,7 @@ import sqlite3
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Union
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
@@ -1587,6 +1587,14 @@ def _check_receipt(shot: Shot, submit_id: Optional[str]) -> None:
         raise JimengCliTaskPending(shot.externalTaskId, detail="返回的任务编号不匹配，继续核对原任务")
 
 
+def _unrelated_task_failure(shot: Shot, exc: Union[JimengCliGenerationFailed, ExternalProviderError]) -> bool:
+    # ExternalProviderError also represents local preflight and ownership
+    # failures without a receipt. CLI generation refusals are task-specific.
+    if isinstance(exc, ExternalProviderError) and exc.submit_id is None:
+        return False
+    return bool(shot.externalTaskId and exc.submit_id != shot.externalTaskId)
+
+
 def _received_media_urls(
     result: JimengCliResult, scene_dir: Path, media_kind: str, *, require_local: bool = False,
 ) -> List[str]:
@@ -1629,6 +1637,11 @@ def _received_media_urls(
                     add_download(path)
                 continue
             parts = urlsplit(url)
+            # CDNs can use opaque, signed URLs. Reject only a known opposite
+            # media extension in the path, never a suffix in the query string.
+            other_kind = "video" if media_kind == "image" else "image"
+            if Path(unquote(parts.path)).suffix.lower() in media_extensions(other_kind):
+                continue
             if parts.scheme in ("http", "https") and parts.hostname and url not in remote:
                 remote.append(url)
         except (OSError, ValueError, RuntimeError):
@@ -1642,8 +1655,7 @@ def apply_dreamina_result_to_shot(
     scene_output_dir: Path,
     media_kind: str = "video",
 ) -> None:
-    if result.submit_id:
-        _check_receipt(shot, result.submit_id)
+    _check_receipt(shot, result.submit_id)
     if media_kind == "image" and shot.novelImageParts:
         # Split images remain in the dedicated batch folder to avoid treating
         # a partial download as a finished generation after a restart.
@@ -2028,6 +2040,9 @@ async def reconcile_late_official_results() -> int:
         except (JimengCliGenerationFailed, ExternalProviderError) as exc:
             if run.status != "reconciling":
                 continue
+            if _unrelated_task_failure(shot, exc):
+                logger.warning("Ignoring a failure for a different or missing receipt on scene %s.", shot.id)
+                continue
             if isinstance(exc, ExternalProviderError) and exc.retryable:
                 logger.warning("Late reconciliation query failed for scene %s; will retry: %s", shot.id, exc)
                 await persist_runtime_state_async(run)
@@ -2232,6 +2247,17 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     shot = shots_db.get(task.scene_id)
     if not run or not shot:
         raise RuntimeError(f"Generation task state is missing: {task.run_id}/{task.scene_id}")
+    try:
+        await _generate_scene(task, account, run, shot)
+    except (JimengCliGenerationFailed, ExternalProviderError) as exc:
+        # Validate before the scheduler can authorize a new paid submission
+        # or refund the accepted one based on another task's rejection.
+        if _unrelated_task_failure(shot, exc):
+            raise JimengCliTaskPending(shot.externalTaskId, detail="失败回执的任务编号缺失或不匹配") from exc
+        raise
+
+
+async def _generate_scene(task: GenerationTask, account: GenerationAccount, run: AgentRun, shot: Shot) -> None:
     if shot.status in {"completed", "failed"}:
         return
     if shot.externalSubmissionUncertain and not shot.externalTaskId:
