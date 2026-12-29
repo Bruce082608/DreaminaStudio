@@ -359,7 +359,14 @@ function Workspace({
   const retryChangeRef = useRef('');
   const [retryChangingRunId, setRetryChangingRunId] = useState('');
   const [retryRequestError, setRetryRequestError] = useState(null);
-  const activeDownloads = useRef(new Set());
+  const activeDownloads = useRef(new Map());
+  useEffect(() => {
+    const downloads = activeDownloads.current;
+    return () => {
+      for (const download of downloads.values()) download.abort();
+      downloads.clear();
+    };
+  }, [auth?.user?.id]);
   const [resultDownloads, setResultDownloads] = useState(() => new Set());
   const [resultDownloadStatus, setResultDownloadStatus] = useState(null);
   const [resultImagePreview, setResultImagePreview] = useState(null);
@@ -1860,18 +1867,22 @@ function Workspace({
     const key = resultDownloadKey(fileIndex);
     const downloads = activeDownloads.current;
     if (downloads.has(key)) return;
-    downloads.add(key);
+    const controller = new AbortController();
+    downloads.set(key, controller);
     setResultDownloads((current) => new Set(current).add(key));
     setResultDownloadStatus(null);
     try {
       const result = await downloadHistoryItem(
         { kind: 'run', run: activeProject },
-        { authToken: auth?.token, userId: auth?.user?.id, fileIndex, preferShare: isPhoneRef.current && shareSupported },
+        { authToken: auth?.token, userId: auth?.user?.id, signal: controller.signal,
+          fileIndex, preferShare: isPhoneRef.current && shareSupported },
       );
+      if (controller.signal.aborted) return;
       if (result?.outcome === 'needs-tap') setPendingShare({ runId: activeProject.id, file: result.file });
       const message = downloadLocationMessage(result);
       if (message) setResultDownloadStatus({ runId: activeProject.id, message, filePath: result?.filePath || '' });
     } catch (error) {
+      if (controller.signal.aborted) return;
       setResultDownloadStatus({
         runId: activeProject.id,
         error: true,

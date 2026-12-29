@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
 
@@ -40,11 +41,27 @@ namespace DreaminaStudio.Desktop
                             using (var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
                             {
                                 response.EnsureSuccessStatusCode();
+                                var headers = response.Content.Headers;
+                                string mime = headers.ContentType == null ? "" : headers.ContentType.MediaType;
+                                if (mime.StartsWith("text/", StringComparison.OrdinalIgnoreCase)
+                                    || mime.Equals("application/json", StringComparison.OrdinalIgnoreCase)
+                                    || mime.EndsWith("+json", StringComparison.OrdinalIgnoreCase))
+                                    throw new InvalidDataException("下载地址未返回媒体文件，请刷新历史记录后重试。");
                                 await response.Content.CopyToAsync(stream).ConfigureAwait(false);
+                                // We never request a slice. Some servers do send 206
+                                // for a full file, so verify both the range and bytes.
+                                if (response.StatusCode == HttpStatusCode.PartialContent)
+                                {
+                                    var range = headers.ContentRange;
+                                    if (range == null || !range.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase)
+                                        || range.From != 0 || range.To != stream.Length - 1 || range.Length != stream.Length)
+                                        throw new InvalidDataException("媒体文件不完整，请刷新历史记录后重试。");
+                                }
                             }
                         }
                     }
                     else throw new InvalidOperationException("没有可保存的媒体文件。");
+                    if (stream.Length == 0) throw new InvalidDataException("媒体文件为空，请稍后重试。");
                 }
                 string stem = Path.GetFileNameWithoutExtension(filename);
                 string extension = Path.GetExtension(filename);

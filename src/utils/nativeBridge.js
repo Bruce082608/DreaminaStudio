@@ -100,7 +100,7 @@ function blobToBase64(blob) {
   });
 }
 
-export async function saveNativeMedia({ url = '', blob = null, filename, mimeType = '', authToken = '' }) {
+export async function saveNativeMedia({ url = '', blob = null, filename, mimeType = '', authToken = '', signal }) {
   if (isNativeDesktop() && isRealDesktopHost()) {
     const payload = { filename, mimeType: mimeType || blob?.type || '' };
     if (url && !blob) {
@@ -111,6 +111,7 @@ export async function saveNativeMedia({ url = '', blob = null, filename, mimeTyp
     } else {
       throw new Error('没有可保存的媒体文件。');
     }
+    if (signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
     return desktopSaveMedia(payload);
   }
   return null;

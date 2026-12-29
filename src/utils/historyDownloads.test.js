@@ -24,6 +24,46 @@ test('failed streaming write is surfaced rather than producing a partial success
   await assert.rejects(createDownloadBlob(getRunDownloadFiles(video('a')),{archive:true,sink:{async write(){throw new Error('disk full');}}}),/disk full/);
 });
 
+test('a partial response cannot pass as a complete download or ZIP entry', async (context) => {
+  const files = getRunDownloadFiles(video('a'));
+  let range = 'bytes 0-3/4';
+  mockFetch(context, async () => new Response('clip', {
+    status: 206, headers: { 'content-type': 'video/mp4', ...(range && { 'content-range': range }) },
+  }));
+  assert.equal(await (await createDownloadBlob(files)).text(), 'clip');
+  for (range of ['bytes 0-3/24', 'bytes 4-7/8', 'bytes 0-9/10', '']) {
+    await assert.rejects(createDownloadBlob(files), /文件不完整/);
+    await assert.rejects(createDownloadBlob(files, { archive: true }), /文件不完整/);
+  }
+});
+
+test('a cancelled desktop ZIP cannot be sent to the native bridge after encoding', async (context) => {
+  const controller = new AbortController();
+  const previous = { window: globalThis.window, FileReader: globalThis.FileReader };
+  context.after(() => Object.assign(globalThis, previous));
+  const calls = [];
+  globalThis.window = {
+    __DREAMINA_DESKTOP__: true, location: { origin: 'http://127.0.0.1:41938' }, setTimeout, clearTimeout,
+    chrome: { webview: { postMessage(raw) {
+      const { id, method } = JSON.parse(raw);
+      calls.push(method);
+      window.__dreaminaDesktopReceive({ id, result: { saved: true } });
+    } } },
+  };
+  globalThis.FileReader = class {
+    readAsDataURL(blob) {
+      assert.equal(blob.type, 'application/zip');
+      controller.abort();
+      this.result = 'data:application/zip;base64,UEs=';
+      this.onloadend();
+    }
+  };
+  mockFetch(context, async () => new Response('clip', { headers: { 'content-type': 'video/mp4' } }));
+  const item = folder([shot(0, video('a')), shot(1, video('b'))]);
+  await assert.rejects(downloadHistoryItem(item, { signal: controller.signal }), { name: 'AbortError' });
+  assert.deepEqual(calls, []);
+});
+
 function mockFetch(context, implementation) {
   const original = globalThis.fetch;
   context.after(() => { globalThis.fetch = original; });
