@@ -473,7 +473,7 @@ def load_agent_run_from_store(run_id: str) -> Optional[AgentRun]:
         return None
     agent_runs[run.id] = run
     if run.idempotencyKey:
-        agent_run_idempotency[f"{run.userId}:{run.idempotencyKey}"] = run.id
+        agent_run_idempotency[run.userId, run.idempotencyKey] = run.id
     for shot_payload in get_state_store().list_shots(run_id=run.id):
         shot = Shot(**shot_payload)
         shots_db[shot.id] = shot
@@ -505,7 +505,7 @@ def restore_persistent_state() -> None:
             continue
         agent_runs[run.id] = run
         if run.idempotencyKey:
-            agent_run_idempotency[f"{run.userId}:{run.idempotencyKey}"] = run.id
+            agent_run_idempotency[run.userId, run.idempotencyKey] = run.id
     for payload in persisted_shots:
         shot = Shot(**payload)
         shots_db[shot.id] = shot

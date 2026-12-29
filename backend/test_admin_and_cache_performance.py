@@ -263,7 +263,7 @@ class AdminAndCachePerformanceTest(unittest.TestCase):
         for run in [active_run, protected_run, *terminal_runs]:
             runtime_state.agent_runs[run.id] = run
             runtime_state.shots_db[run.scenes[0].id] = Shot(id=run.scenes[0].id, prompt="p", status=run.status)
-            runtime_state.agent_run_idempotency[f"{run.userId}:{run.idempotencyKey}"] = run.id
+            runtime_state.agent_run_idempotency[run.userId, run.idempotencyKey] = run.id
 
         with (
             patch.object(runtime_state, "MAX_CACHED_TERMINAL_RUNS", 3),
@@ -277,14 +277,14 @@ class AdminAndCachePerformanceTest(unittest.TestCase):
         for evicted_run in terminal_runs[:5]:
             self.assertNotIn(evicted_run.id, runtime_state.agent_runs)
             self.assertNotIn(evicted_run.scenes[0].id, runtime_state.shots_db)
-            self.assertNotIn(f"{evicted_run.userId}:{evicted_run.idempotencyKey}", runtime_state.agent_run_idempotency)
+            self.assertNotIn((evicted_run.userId, evicted_run.idempotencyKey), runtime_state.agent_run_idempotency)
         for kept_run in terminal_runs[5:]:
             self.assertIn(kept_run.id, runtime_state.agent_runs)
 
         # Deleting a cached terminal run must also remove its idempotency entry.
         target = terminal_runs[-1]
         video_service.delete_run(target.id, self.member)
-        self.assertNotIn(f"{target.userId}:{target.idempotencyKey}", runtime_state.agent_run_idempotency)
+        self.assertNotIn((target.userId, target.idempotencyKey), runtime_state.agent_run_idempotency)
 
 
 if __name__ == "__main__":

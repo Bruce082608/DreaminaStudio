@@ -36,6 +36,68 @@ class BillingRecoveryTest(AccountPoolTestCase):
     def balance(self):
         return self.store.get_user(user_id=self.user.id)["creditBalance"]
 
+    async def test_late_replays_after_single_or_batch_deletion_never_recharge(self):
+        self.scheduler.availability_predicate = lambda _: False
+        for batch, key in ((False, "lost-ack"), (True, "custom:key/%2F:+")):
+            with self.subTest(batch=batch):
+                run_id = (await self.post(key)).json()["id"]
+                self.assertEqual((await self.client.post(f"/agent/runs/{run_id}/cancel")).status_code, 200)
+                if batch:
+                    removed = await self.client.post(
+                        "/agent/history/delete", json={"groupKey": "folder:unfiled", "runIds": [run_id]},
+                    )
+                else:
+                    removed = await self.client.delete(f"/agent/runs/{run_id}")
+                self.assertIn(removed.status_code, (200, 204), removed.text)
+                agent_service.restore_persistent_state()
+                ledger = self.store.list_credit_transactions()
+                responses = await asyncio.gather(*(self.post(key) for _ in range(4)))
+                self.assertEqual([r.status_code for r in responses], [409] * 4)
+                self.assertTrue(all(r.headers.get("X-Dreamina-Retired-Key") == "1" for r in responses))
+                self.assertIn("已删除", responses[0].json()["detail"])
+                # A lost response can arrive after the quote or balance changed.
+                # The client needs the explicit retired-key signal, never an
+                # ordinary price conflict asking for new spending authority.
+                requote = await self.post(key, maxCreditCost=1)
+                self.assertEqual(requote.status_code, 409)
+                self.assertEqual(requote.headers.get("X-Dreamina-Retired-Key"), "1")
+                # A second process can both accept and delete the original
+                # after this process read a cache/SQLite miss.
+                with patch.object(video_service, "existing_submission", AsyncMock(return_value=None)):
+                    raced = await self.post(key)
+                self.assertEqual(raced.status_code, 409)
+                self.assertEqual(raced.headers.get("X-Dreamina-Retired-Key"), "1")
+                self.assertEqual(self.balance(), 1000)
+                self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+                self.assertEqual(self.store.list_credit_transactions(), ledger)
+                self.assertFalse(self.store.list_agent_runs())
+
+        self.assertEqual((await self.post("new-attempt")).status_code, 200)
+        self.assertEqual(self.balance(), 930)
+        changed_price = await self.post("another-attempt", maxCreditCost=1)
+        self.assertEqual(changed_price.status_code, 409)
+        self.assertNotIn("X-Dreamina-Retired-Key", changed_price.headers)
+
+    async def test_same_source_keys_and_delimiter_collisions_are_isolated_per_user(self):
+        self.scheduler.availability_predicate = lambda _: False
+        other = self.user.model_copy(update={"id": self.user.id + ":extra", "email": "other@example.test"})
+        main.save_users({other.email: other})
+        run_id = (await self.post("extra:same")).json()["id"]
+        # These two pairs previously shared the in-memory key "pool-user:extra:same".
+        self.client.headers["Authorization"] = f"Bearer {main.create_auth_token(other.email)}"
+        other_id = (await self.post("same")).json()["id"]
+        self.assertNotEqual(other_id, run_id)
+        self.assertEqual(self.store.get_agent_run(other_id)["userId"], other.id)
+        self.assertEqual((await self.client.post(f"/agent/runs/{other_id}/cancel")).status_code, 200)
+        self.assertIn((await self.client.delete(f"/agent/runs/{other_id}")).status_code, (200, 204))
+        self.client.headers["Authorization"] = f"Bearer {main.create_auth_token(self.user.email)}"
+        self.assertEqual((await self.post("extra:same")).json()["id"], run_id)
+        self.assertEqual((await self.post("same")).status_code, 200)
+        self.assertEqual(self.balance(), 860)
+        self.client.headers["Authorization"] = f"Bearer {main.create_auth_token(other.email)}"
+        self.assertEqual((await self.post("same")).status_code, 409)
+        self.assertEqual(self.store.get_user(user_id=other.id)["creditBalance"], 1000)
+
     async def failed_workspace_order(self, *, refunded=True):
         self.scheduler.availability_predicate = lambda _: False
         _, shot, run = await self.vip_task()
