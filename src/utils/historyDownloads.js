@@ -278,6 +278,7 @@ export async function downloadHistoryItem(item, options = {}) {
   let sink = null;
   try {
     const fresh = await refreshItem(item, options.authToken, options.signal);
+    if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
     const available = getHistoryDownloadFiles(fresh);
     const files = singleFile ? available.slice(options.fileIndex, options.fileIndex + 1) : available;
     if (!files.length) throw new Error('暂无可下载的文件，请等待生成完成。');
@@ -311,6 +312,7 @@ export async function downloadHistoryItem(item, options = {}) {
         blob,
         filename,
         mimeType: 'application/zip',
+        signal: options.signal,
       });
       if (saved?.cancelled) return { outcome: 'cancelled' };
       const label = saved?.locationLabel || (nativeDesktop ? '本地下载目录' : '系统下载目录');

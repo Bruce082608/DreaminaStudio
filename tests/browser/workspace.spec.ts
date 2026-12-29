@@ -3218,7 +3218,7 @@ test('the new Jimeng model menu and preview-only follow-ups display the applicab
   expect(errors).toEqual([]);
 });
 
-test('clicking a generated image opens its original without triggering download', async ({ page }) => {
+async function openImageResults(page: Page) {
   await app(page);
   const downloads: string[] = [];
   page.on('download', (download) => downloads.push(download.suggestedFilename()));
@@ -3244,6 +3244,12 @@ test('clicking a generated image opens its original without triggering download'
   await page.goto('/#/create');
   await page.getByRole('button', { name: /打开「未归档」/ }).click();
   await page.getByRole('button', { name: '查看双图预览' }).click();
+  await expect(page.locator('.single-image-download').nth(1)).toBeEnabled();
+  return { images, downloads };
+}
+
+test('clicking a generated image opens its original without triggering download', async ({ page }) => {
+  const { images, downloads } = await openImageResults(page);
   const tile = page.locator('.single-image-result').nth(1);
   const trigger = tile.getByRole('button', { name: '查看大图：生成结果 2' });
   await tile.getByRole('img', { name: '生成结果 2' }).click();
@@ -3261,6 +3267,39 @@ test('clicking a generated image opens its original without triggering download'
   expect((await saving).suggestedFilename()).toBe('双图预览_02.png');
   await expect(dialog).toHaveCount(0);
 });
+
+for (const phase of ['signature', 'image']) {
+  test('a late preview ' + phase + ' response cannot start a download in the next account', async ({ page }) => {
+    const { images, downloads } = await openImageResults(page);
+    const other = { token: 'other-token', user: { ...user, id: 'other-user', email: 'other@example.test' } };
+    await page.route('**/api/auth/login', route => route.fulfill({ json: other }));
+    await page.route('**/api/agent/history?*', route => route.fulfill({ json: {
+      items: [], nextCursor: null, total: 0, counts: { all: 0, single: 0, director: 0, failed: 0 },
+    } }));
+    const path = phase === 'signature' ? '/api/agent/runs/image-preview' : images[1];
+    let resume = () => {};
+    const pending = new Promise<void>(resolve => { resume = resolve; });
+    const events: string[] = [];
+    page.on('requestfailed', request => { if (request.url().endsWith(path)) events.push('cancelled'); });
+    page.on('download', () => events.push('downloaded'));
+    await page.route('**' + path, async route => {
+      await pending;
+      await route.fallback();
+    });
+    const started = page.waitForRequest('**' + path);
+    await page.locator('.single-image-download').nth(1).click();
+    await started;
+    await page.locator('.workspace-account-trigger').click();
+    await page.getByRole('menuitem', { name: '退出登录' }).click();
+    await page.getByLabel('邮箱', { exact: true }).fill(other.user.email);
+    await page.getByPlaceholder('请输入密码').fill('browser-test-password');
+    await page.getByRole('button', { name: '登录并开始创作' }).click();
+    await expect(page.getByRole('textbox', { name: '文生视频提示词' })).toBeEnabled();
+    resume();
+    await expect.poll(() => events).toEqual(['cancelled']);
+    expect(downloads).toEqual([]);
+  });
+}
 
 test('preview download survives token refresh, spins for the transfer and can retry after failure', async ({ page }) => {
   await app(page);
