@@ -208,6 +208,14 @@ sys.exit(2)
 '''
 
 
+def fail_final_commit(upsert):
+    def interrupted(record, **kwargs):
+        if record["status"] == "completed":
+            raise sqlite3.OperationalError("terminal write interrupted")
+        return upsert(record, **kwargs)
+    return interrupted
+
+
 class NovelLaneTestBase(IsolatedDataMixin):
     def start_lane(self):
         self.start_isolated_data()
@@ -498,17 +506,65 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.commands().count("node run"), 1)
         self.assertEqual(self.commands().count("node create"), 1)
 
-    async def queued_image(self, idea):
+    async def queued_image(self, idea, *, count=1):
         user = self.add_user("novel-owner", "owner@example.test", balance=30)
         set_model_availability("5.5", True)
         scheduler = AcceptingScheduler()
         request = main.AgentCreatePayload(
-            taskType="text2image", jimengModel="5.5", resolution="2k", generateNum=1,
+            taskType="text2image", jimengModel="5.5", resolution="2k", generateNum=count,
             idea=idea,
         )
         with patch.object(agent_service, "generation_scheduler", scheduler):
             order = await video_service.create_run(request, user, "lost-novel-response")
         return order, scheduler.tasks[0]
+
+    async def interrupted_images(self, count):
+        order, task = await self.queued_image("海上浮标", count=count)
+        store = app_config.get_state_store()
+        with patch.object(store, "upsert_agent_run", side_effect=fail_final_commit(store.upsert_agent_run)):
+            await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertEqual(store.get_agent_run(order.id)["stage"], "result_ready")
+        shot = store.get_shot(task.scene_id)
+        self.assertEqual(len(shot["mediaUrls"]), count)
+        paths = [agent_service.output_url_to_local_path(url) for url in shot["mediaUrls"]]
+        paths[0].rename(paths[0].with_suffix(".offline"))
+        recovery = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", recovery):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(store.get_agent_run(order.id)["status"], "generating")
+            self.assertFalse(recovery.tasks)
+        return order, task, paths
+
+    async def test_missing_novel_download_queries_the_original_node_without_running_it_again(self):
+        order, task, paths = await self.interrupted_images(1)
+        store = app_config.get_state_store()
+        node = store.get_shot(task.scene_id)["externalTaskId"]
+        with patch.object(novel_provider, "is_lane_account_available", return_value=False):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(store.get_shot(task.scene_id)["externalTaskId"], node)
+        run = store.get_agent_run(order.id)
+        self.assertEqual(run["status"], "completed")
+        current = agent_service.output_url_to_local_path(run["finalVideoUrl"])
+        self.assertEqual(current.read_bytes(), paths[0].with_suffix(".offline").read_bytes())
+        self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
+
+    async def test_incomplete_novel_batch_preserves_each_paid_node_until_its_files_are_back(self):
+        order, task, paths = await self.interrupted_images(2)
+        store = app_config.get_state_store()
+        original = store.get_shot(task.scene_id)
+        commands = self.commands()
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertEqual(self.commands(), commands)
+        self.assertEqual(store.get_shot(task.scene_id)["novelImageParts"], original["novelImageParts"])
+        paths[0].with_suffix(".offline").rename(paths[0])
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertEqual(store.get_agent_run(order.id)["status"], "completed")
+        self.assertEqual(store.get_shot(task.scene_id)["mediaUrls"], original["mediaUrls"])
+        self.assertEqual(self.commands().count("node run"), 2)
+        self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
 
     async def test_generation_receipt_is_private_and_durable_before_first_poll(self):
         order, task = await self.queued_image("湖面")
@@ -1607,6 +1663,28 @@ class FollowUpServiceTest(FollowUpFixture, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(recovery.tasks)
         self.assertEqual(self.balance(self.user), 4990)
         self.assertEqual(len(store.list_credit_transactions()), 1)
+
+    async def test_missing_upscale_file_is_neither_published_nor_purchased_again(self):
+        source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")
+        order = await follow_up_service.create_follow_up_run(source.id, "upscale", self.user, resolution="1080p")
+        task = self.scheduler.tasks[0]
+        store = app_config.get_state_store()
+        with patch.object(store, "upsert_agent_run", side_effect=fail_final_commit(store.upsert_agent_run)):
+            await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertEqual(store.get_agent_run(order.id)["stage"], "result_ready")
+        clip = agent_service.output_url_to_local_path(store.get_shot(task.scene_id)["videoUrl"])
+        clip.rename(clip.with_suffix(".offline"))
+        commands = self.commands()
+        agent_service.restore_persistent_state()
+        await agent_service.resume_persistent_tasks()
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertEqual(store.get_agent_run(order.id)["stage"], "result_ready")
+        self.assertIn("本地文件缺失", store.get_agent_run(order.id)["error"])
+        self.assertEqual(self.commands(), commands)
+        self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
+        clip.with_suffix(".offline").rename(clip)
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertEqual(store.get_agent_run(order.id)["status"], "completed")
 
     async def test_lane_execution_delivers_the_upscaled_file_to_the_history(self):
         source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")

@@ -1239,7 +1239,7 @@ def _publish_completion(run: AgentRun, final) -> None:
 
 
 _HTTP_RESULT_PROVIDERS = frozenset({ARK_PROVIDER, MINIMAX_PROVIDER, ZEXI_PROVIDER})
-_CHECKPOINT_PROVIDERS = _HTTP_RESULT_PROVIDERS | {JIMENG_PROVIDER}
+_CHECKPOINT_PROVIDERS = _HTTP_RESULT_PROVIDERS | {JIMENG_PROVIDER, NOVEL_PROVIDER}
 
 
 async def _query_http_result(
@@ -1286,6 +1286,23 @@ async def _report_checkpoint_problem(run: AgentRun, message: str) -> None:
         run.error, run.updatedAt = message, update.updatedAt
 
 
+def _checkpoint_files_available(shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:
+    if kind == "image" and shot.novelImageParts:
+        # Each paid node has its own file under a sibling batch directory.
+        # Reuse the original checks for receipt, order, containment and size.
+        batch = novel_provider.image_batch_directory(folder)
+        files = [str(batch / part.file) for part in shot.novelImageParts]
+        saved = JimengCliResult("", files, shot.externalTaskId, kind)
+        candidate = shot.model_copy(deep=True)
+        try:
+            apply_dreamina_result_to_shot(candidate, saved, folder, kind)
+        except JimengCliError:
+            return False
+        return candidate.mediaUrls == urls
+    saved = JimengCliResult(shot.videoUrl, [], shot.externalTaskId, kind, urls)
+    return len(_received_media_urls(saved, folder, kind)) == len(urls)
+
+
 async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool) -> bool:
     """A checkpoint can outlive its local files. Re-fetch only the original receipt."""
     if not _is_download_checkpoint(run, shot):
@@ -1298,9 +1315,7 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
     folder = app_config.OUTPUTS_DIR / run.id / shot.id
     kind = run_media_kind(run)
     urls = list(dict.fromkeys([shot.videoUrl, *shot.mediaUrls]))
-    saved = JimengCliResult(shot.videoUrl, [], shot.externalTaskId, kind, urls)
-    available = await run_blocking("generation_media_check", _received_media_urls, saved, folder, kind)
-    if len(available) == len(urls):
+    if await run_blocking("generation_media_check", _checkpoint_files_available, shot, folder, kind, urls):
         return True
     if not run.error:
         await _report_checkpoint_problem(run, "已收到生成回执，但本地文件缺失。请核对原账号和存储，系统不会重新提交生成。")
@@ -1319,6 +1334,20 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
             # Query a copy. A new upstream usage report must not alter an
             # already accepted order or any newer runtime state.
             result = await _query_http_result(provider, run, shot.model_copy(deep=True), folder)
+        elif provider == NOVEL_PROVIDER:
+            # Upscaling has no query command. A batch only retains the complete
+            # generation identity for its last node, not for every paid part.
+            if (shot.novelImageParts or receipt.startswith(novel_provider.UPSCALE_REF_PREFIX)
+                    or not shot.novelNodeReceipt or shot.novelNodeReceipt.ambiguous
+                    or shot.novelNodeReceipt.taskRef != receipt):
+                return False
+            account = novel_lane_account(novel_provider.pool_account_id(owner))
+            if account.id != owner or not await run_blocking("generation_account", is_generation_account_available, account):
+                return False
+            result = await novel_provider.resume_novel_task(
+                account=account, task_ref=receipt, media_kind=kind, output_dir=folder,
+                shot=shot.model_copy(deep=True), timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+            )
         else:
             account = late_reconciliation_account(shot)
             if not account or account.backend == "legacy":
