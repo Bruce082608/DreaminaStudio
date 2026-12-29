@@ -33,7 +33,10 @@ class DirectorChatStreamClient(
     fun streamChat(request: DirectorChatRequest): Flow<VercelAiStreamChunk> =
         streamChat(request, RequestOwner(currentLogin))
 
-    private fun streamChat(request: DirectorChatRequest, owner: RequestOwner): Flow<VercelAiStreamChunk> = flow {
+    internal fun currentOwner() = RequestOwner(currentLogin)
+
+    internal fun streamChat(request: DirectorChatRequest, owner: RequestOwner): Flow<VercelAiStreamChunk> = flow {
+        owner.checkCurrent()
         val bodyJson = DreaminaJson.instance.encodeToString(DirectorChatRequest.serializer(), request)
         val httpRequest = Request.Builder()
             .tag(RequestOwner::class.java, owner)
@@ -44,7 +47,10 @@ class DirectorChatStreamClient(
             .build()
 
         val call = streamClient.newCall(httpRequest)
-        val cancelHook = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+        // The reader's own completion handler cannot fire until a blocking read
+        // returns. A child job closes the call as soon as its parent is cancelled.
+        val cancellation = Job(currentCoroutineContext()[Job])
+        cancellation.invokeOnCompletion { cause ->
             if (cause != null) {
                 call.cancel()
             }
@@ -85,6 +91,7 @@ class DirectorChatStreamClient(
                         throw throwable
                     } ?: break
 
+                    owner.checkCurrent()
                     if (line.isEmpty()) {
                         if (dataLines.isNotEmpty()) {
                             val payload = dataLines.joinToString("\n")
@@ -124,7 +131,7 @@ class DirectorChatStreamClient(
             }
             throw ApiException(ApiErrorParser.parseThrowable(throwable), throwable)
         } finally {
-            cancelHook?.dispose()
+            cancellation.complete()
         }
     }.flowOn(Dispatchers.IO)
 

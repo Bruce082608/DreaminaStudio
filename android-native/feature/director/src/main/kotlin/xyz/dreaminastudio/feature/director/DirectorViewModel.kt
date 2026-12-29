@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import xyz.dreaminastudio.core.model.ActionApprovalPayload
+import xyz.dreaminastudio.core.model.AgentUploadResponse
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorContextUsage
 import xyz.dreaminastudio.core.model.DirectorConversationDetail
@@ -91,6 +92,21 @@ internal class TrialAttempts {
     }
 }
 
+internal fun UploadedReferenceItem.withDirectorUpload(response: AgentUploadResponse): UploadedReferenceItem {
+    if (response.id.isBlank()) {
+        return copy(id = null, isUploading = false, error = "未收到有效的素材编号，请重试上传")
+    }
+    return copy(
+        id = response.id.trim(),
+        name = response.name.ifBlank { name },
+        mediaType = response.mediaType.ifBlank { mediaType },
+        durationSeconds = response.durationSeconds,
+        isUploading = false,
+        uploadProgress = 1f,
+        error = null,
+    )
+}
+
 data class ConversationSwitch(
     val detail: DirectorConversationDetail? = null,
     val brief: String? = null,
@@ -152,6 +168,21 @@ data class DirectorUiState(
         bannerMessage = if (destination.brief != null) "已载入制作简报，确认后即可发送" else bannerMessage,
     )
 
+    // Leave the submitted text and uploads available until a real terminal
+    // event. A late acknowledgement must not erase a newer draft or upload.
+    internal fun acknowledgeTurn(
+        conversation: String,
+        submittedText: String?,
+        submittedRefs: List<UploadedReferenceItem>,
+    ): DirectorUiState {
+        if (conversationId != conversation || !isStreaming) return this
+        return copy(
+            isStreaming = false,
+            draftInput = if (draftInput == submittedText) "" else draftInput,
+            attachments = attachments.filterNot { it in submittedRefs },
+        )
+    }
+
     internal fun visiblePlanIds(): Set<String> {
         if (!foreground || isLoadingConversation) return emptySet()
         return setOfNotNull(pinnedPlanActionId, editingShot?.actionId, takesSheet?.actionId)
@@ -196,7 +227,7 @@ data class DirectorUiState(
                 !hasUploadingAttachments &&
                 !isLoadingConversation &&
                 pendingSwitch == null &&
-                attachments.none { it.error != null } &&
+                attachments.none { it.error != null || it.id.isNullOrBlank() } &&
                 draftInput.length <= DirectorViewModel.MAX_MESSAGE_CHARS &&
                 (hasText || hasReadyAttachment)
         }
@@ -449,7 +480,7 @@ class DirectorViewModel(
             _uiState.update { it.copy(bannerMessage = "素材仍在上传中，请稍候") }
             return
         }
-        if (snapshot.attachments.any { it.error != null }) {
+        if (snapshot.attachments.any { it.error != null || it.id.isNullOrBlank() }) {
             _uiState.update { it.copy(errorMessage = "请先重试或移除上传失败的素材，再发送消息") }
             return
         }
@@ -466,6 +497,11 @@ class DirectorViewModel(
         }
         val userMessageId = UUID.randomUUID().toString()
         val assistantMessageId = "assistant-${UUID.randomUUID()}"
+        val submittedText = when {
+            overrideText == null -> snapshot.draftInput
+            snapshot.draftInput.isBlank() -> text
+            else -> null // A quick action must not replace an unrelated draft.
+        }
 
         val userMessage = DirectorUiMessage(
             id = userMessageId,
@@ -487,8 +523,7 @@ class DirectorViewModel(
             state.copy(
                 conversationId = conversationId,
                 messages = state.messages + userMessage + assistantPlaceholder,
-                draftInput = if (overrideText == null) "" else state.draftInput,
-                attachments = emptyList(),
+                draftInput = submittedText ?: state.draftInput,
                 activeClarification = null,
                 errorMessage = null,
                 isStreaming = true,
@@ -507,7 +542,9 @@ class DirectorViewModel(
                 videoMode = snapshot.videoMode,
                 modelChoice = snapshot.modelChoice,
                 assistantMessageId = assistantMessageId,
+                submissionScope = storedConversationKey,
             ).collect { event ->
+                if (_uiState.value.conversationId != conversationId || !_uiState.value.isStreaming) return@collect
                 when (event) {
                     is DirectorChatStreamEvent.MessageUpdated -> {
                         applyStreamingAssistantMessage(assistantMessageId, event.message, stillStreaming = true)
@@ -520,7 +557,7 @@ class DirectorViewModel(
 
                     is DirectorChatStreamEvent.Completed -> {
                         applyStreamingAssistantMessage(assistantMessageId, event.message, stillStreaming = false)
-                        _uiState.update { it.copy(isStreaming = false) }
+                        _uiState.update { it.acknowledgeTurn(conversationId, submittedText, readyRefs) }
                         reloadConversationQuietly(conversationId)
                         refreshConversations()
                         checkActivityOnce(conversationId)
@@ -530,9 +567,9 @@ class DirectorViewModel(
                         val partial = event.partialMessage
                         _uiState.update { state ->
                             val updatedMessages = if (partial != null && partial.parts.isNotEmpty()) {
-                                state.messages.map { if (it.id == assistantMessageId) partial else it }
+                                state.messages.map { if (it.id == assistantMessageId) partial.copy(id = assistantMessageId) else it }
                             } else {
-                                state.messages.filterNot { it.id == assistantMessageId }
+                                state.messages.filterNot { it.id == assistantMessageId || it.id == userMessageId }
                             }
                             state.copy(
                                 messages = updatedMessages,
@@ -553,10 +590,11 @@ class DirectorViewModel(
         stillStreaming: Boolean,
     ) {
         _uiState.update { state ->
-            val targetId = updated.id.ifBlank { placeholderId }
-            val normalized = updated.copy(id = targetId)
+            // A replay may refer to an assistant ID already present in history.
+            // Only this local placeholder belongs to the active stream.
+            val normalized = updated.copy(id = placeholderId)
             val replaced = state.messages.map { msg ->
-                if (msg.id == placeholderId || msg.id == targetId) normalized else msg
+                if (msg.id == placeholderId) normalized else msg
             }
             val extracted = DirectorMessageReducer.extractActionViews(replaced)
             val mergedActions = state.actionViews.toMutableMap()
@@ -604,6 +642,7 @@ class DirectorViewModel(
             state.copy(
                 messages = updatedMessages,
                 isStreaming = false,
+                bannerMessage = if (state.isStreaming) "已停止接收回复，任务可能已执行，请先核对历史记录。" else state.bannerMessage,
                 activeClarification = DirectorMessageReducer.findLatestClarification(updatedMessages),
             )
         }
@@ -616,8 +655,8 @@ class DirectorViewModel(
         val reply = listOf("「${question.question}」我选择：$option", extra)
             .filter { it.isNotEmpty() }
             .joinToString("\n\n")
-        _uiState.update { it.copy(draftInput = "") }
-        sendMessage(overrideText = reply)
+        _uiState.update { it.copy(draftInput = reply) }
+        sendMessage()
     }
 
     fun requestNewConversation() = requestSwitch(ConversationSwitch())
@@ -964,18 +1003,7 @@ class DirectorViewModel(
                     }
 
                     is UploadState.Success -> {
-                        val res = uploadState.response
-                        updateAttachment(localKey) { item ->
-                            item.copy(
-                                id = res.id,
-                                name = res.name.ifBlank { item.name },
-                                mediaType = res.mediaType.ifBlank { item.mediaType },
-                                durationSeconds = res.durationSeconds,
-                                isUploading = false,
-                                uploadProgress = 1f,
-                                error = null,
-                            )
-                        }
+                        updateAttachment(localKey) { it.withDirectorUpload(uploadState.response) }
                     }
 
                     is UploadState.Error -> {
