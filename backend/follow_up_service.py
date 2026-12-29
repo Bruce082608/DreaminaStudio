@@ -21,7 +21,7 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException
 
 try:
-    from . import agent_service, novel_provider, video_service
+    from . import agent_service, novel_provider, upload_service, video_service
     from .app_config import get_state_store
     from .billing import calculate_novel_video_credit_cost, calculate_video_upscale_credit_cost
     from .billing_service import load_generation_pricing, retry_refund_verified
@@ -46,6 +46,7 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback
     import agent_service
     import novel_provider
+    import upload_service
     import video_service
     from app_config import get_state_store
     from billing import calculate_novel_video_credit_cost, calculate_video_upscale_credit_cost
@@ -144,8 +145,19 @@ def quote_follow_up(
     }
 
 
+def _fingerprint_source(source: AgentRun, shot: Shot) -> tuple[str, tuple]:
+    path = agent_service.follow_up_video_path(source.id, shot)
+    if not path:
+        raise HTTPException(status_code=409, detail="原视频文件不存在或已被清理，无法超分")
+    try:
+        return upload_service.fingerprint_video(path)
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail="读取原视频失败，本次未扣费，请刷新后重试") from exc
+
+
 def _check_source_at_commit(
     store: StateStore, connection: sqlite3.Connection, child: AgentRun, source: AgentRun, shot: Shot,
+    file_identity: Optional[tuple],
 ) -> None:
     """The debit, source dependency and single sale of a final node commit together."""
     changed = "原视频或生成账号已变化，本次未扣费，请刷新后重试"
@@ -182,8 +194,12 @@ def _check_source_at_commit(
         raise HTTPException(status_code=409, detail="该样片已经提交过转正片，请在历史记录中查看")
 
     if upscale:
-        if not agent_service.follow_up_video_path(source.id, shot):
-            raise HTTPException(status_code=409, detail="原视频文件不存在或已被清理，无法超分")
+        path = agent_service.follow_up_video_path(source.id, shot)
+        try:
+            if not path or upload_service.video_file_identity(path) != file_identity:
+                raise HTTPException(status_code=409, detail=changed)
+        except OSError as exc:
+            raise HTTPException(status_code=409, detail=changed) from exc
         return
 
     account_id = novel_provider.pool_account_id(shot.accountId)
@@ -228,15 +244,24 @@ async def create_follow_up_run(
             raise HTTPException(status_code=409, detail="提交标识已用于其他任务，请核对历史记录")
         return result
 
+    store = get_state_store()
+    # An accepted order is still recoverable after its source expires or is deleted.
+    if scoped_idempotency_key:
+        existing_run = await video_service.existing_submission(store, scoped_idempotency_key)
+        if existing_run:
+            return agent_service.agent_run_with_queue_info(matched_run(existing_run))
+    source, source_shot = await run_blocking('follow_up_source', _source_run_and_shot, source_run_id, user)
+    media_digest = file_identity = None
+    if kind == "upscale":
+        # Expensive reads stay outside both the submission lock and the SQLite write.
+        media_digest, file_identity = await run_blocking('upscale_fingerprint', _fingerprint_source, source, source_shot)
+
     async with agent_submission_lock:
-        store = get_state_store()
-        # An accepted order is still recoverable after its source expires or is deleted.
         if scoped_idempotency_key:
             existing_run = await video_service.existing_submission(store, scoped_idempotency_key)
             if existing_run:
                 return agent_service.agent_run_with_queue_info(matched_run(existing_run))
 
-        source, source_shot = await run_blocking('follow_up_source', _source_run_and_shot, source_run_id, user)
         quote = await run_blocking(
             'follow_up_quote', lambda: quote_follow_up(source, kind, resolution=resolution, mode=mode),
         )
@@ -299,6 +324,7 @@ async def create_follow_up_run(
             prompt=scene.prompt,
             duration=seconds,
             engine=NOVEL_PROVIDER,
+            sourceMediaDigest=media_digest,
             status="waiting",
             progress=0,
             mediaType="video",
@@ -327,6 +353,8 @@ async def create_follow_up_run(
             bypass_concurrency=is_admin_role(user.role),
             scoped_idempotency_key=scoped_idempotency_key,
             normalized_idempotency_key=normalized_idempotency_key,
-            on_commit=lambda connection, child: _check_source_at_commit(store, connection, child, source, source_shot),
+            on_commit=lambda connection, child: _check_source_at_commit(
+                store, connection, child, source, source_shot, file_identity,
+            ),
         )
         return matched_run(accepted)

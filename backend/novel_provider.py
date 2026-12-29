@@ -1347,6 +1347,7 @@ async def upscale_novel_video(
     shot: Any,
     account: Any,
     source_path: Path,
+    output_stem: Optional[str] = None,
     target: str,
     mode: str = "fast",
     fps: Optional[int] = None,
@@ -1373,7 +1374,8 @@ async def upscale_novel_video(
         if _upscale_receipt(thread_id, run_id) != task_ref:
             raise ExternalTaskPending(task_ref, "已保存的超分任务编号不完整，已暂停重新提交")
     with tempfile.TemporaryDirectory(prefix="upscale-", dir=output_dir) as temporary:
-        destination = Path(temporary).resolve() / f"{source.stem}.{target}.mp4"
+        stem = Path(output_stem).name if output_stem else source.stem
+        destination = Path(temporary).resolve() / f"{stem}.{target}.mp4"
         arguments = build_upscale_arguments(source, destination, target=target, mode=mode, fps=fps)
         if not task_ref and before_submit:
             await before_submit()

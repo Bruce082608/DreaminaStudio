@@ -100,6 +100,7 @@ class Shot(BaseModel):
     # A paid sample conversion is tied to the canvas accepted at checkout.
     sourceTaskRef: Optional[str] = Field(default=None, exclude=True, repr=False)
     sourceAccountId: Optional[str] = Field(default=None, exclude=True, repr=False)
+    sourceMediaDigest: Optional[str] = Field(default=None, exclude=True, repr=False)
     # External providers: billed upstream usage, for margin reconciliation.
     providerTokens: Optional[int] = None
     providerCostYuan: Optional[float] = None

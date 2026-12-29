@@ -357,12 +357,19 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
         active, writer = upload_service.create_staging_file()
         old = upload_service.staging_directory() / 'upload-old.part'
         recent = upload_service.staging_directory() / 'upload-recent.part'
+        abandoned = upload_service.staging_directory() / 'upload-upscale-fixture.part.mp4'
+        unrelated = upload_service.staging_directory() / 'upload-unrelated.part.txt'
         old.write_bytes(b'x')
         recent.write_bytes(b'x')
         yesterday = time.time() - 90000
+        for path in (abandoned, unrelated):
+            path.write_bytes(b'x')
+            os.utime(path, (yesterday, yesterday))
         os.utime(active, (yesterday, yesterday))
         os.utime(old, (yesterday, yesterday))
-        self.assertEqual(upload_service.cleanup_staging_files(), 1)
+        self.assertEqual(upload_service.cleanup_staging_files(), 2)
+        self.assertFalse(abandoned.exists())
+        self.assertTrue(unrelated.exists())
         self.assertTrue(active.exists())
         self.assertTrue(recent.exists())
         writer.close()

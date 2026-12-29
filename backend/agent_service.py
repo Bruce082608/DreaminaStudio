@@ -6,6 +6,7 @@ import re
 import secrets
 import sqlite3
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
 from urllib.parse import quote, unquote, urlsplit
@@ -324,6 +325,8 @@ def shot_storage_payload(shot: Shot) -> dict[str, Any]:
         )
     if shot.sourceTaskRef:
         payload.update(sourceTaskRef=shot.sourceTaskRef, sourceAccountId=shot.sourceAccountId)
+    if shot.sourceMediaDigest:
+        payload["sourceMediaDigest"] = shot.sourceMediaDigest
     return payload
 
 
@@ -756,6 +759,53 @@ def follow_up_video_path(source_id: Optional[str], shot: Optional[Shot]) -> Opti
     except (ValueError, OSError, RuntimeError):
         pass
     return None
+
+
+@asynccontextmanager
+async def _verified_upscale_source(shot: Shot, source: Optional[Path]):
+    """Keep every poll in this dispatch on the same verified bytes.
+
+    The CLI may submit a new paid operation if the content changes. Keep
+    staging outside outputs, where recovery looks for delivered videos.
+    """
+    try:
+        from . import upload_service
+    except ImportError:  # pragma: no cover - flat layout fallback
+        import upload_service
+
+    if shot.externalTaskId and not shot.sourceMediaDigest:
+        raise novel_provider.ExternalTaskPending(shot.externalTaskId, "旧超分任务缺少原片校验记录，已暂停重新提交")
+    staged = []
+
+    def prepare():
+        if not source:
+            raise OSError("Missing source video")
+        path, output = upload_service.create_staging_file(video_extension=source.suffix.lower())
+        staged.append(path)
+        with output:
+            digest, _ = upload_service.fingerprint_video(source, output)
+        if shot.sourceMediaDigest and digest != shot.sourceMediaDigest:
+            raise OSError("Changed source video")
+        staged[0] = upload_service.pin_upscale_path(path, shot.id, digest)
+        return digest
+
+    try:
+        try:
+            # Legacy unsent orders acquire this binding before the first CLI call.
+            shot.sourceMediaDigest = await run_blocking("upscale_snapshot", prepare)
+        except OSError as exc:
+            if shot.externalTaskId:
+                raise novel_provider.ExternalTaskPending(
+                    shot.externalTaskId, "暂时无法核对超分原片，已保留任务编号并暂停重新提交",
+                ) from exc
+            raise ExternalProviderError("超分原片已变化或无法读取，本次未提交", code="SourceChanged") from exc
+        yield staged[0]
+    finally:
+        if staged:
+            try:
+                await run_blocking("upscale_cleanup", upload_service.release_staging_file, staged[0])
+            except OSError:
+                logger.warning("Could not remove staged video for scene %s", shot.id, exc_info=True)
 
 
 def normalize_default_video_model(model: str) -> str:
@@ -2231,20 +2281,20 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
         elif task_type == "video_upscale":
             source_shot = follow_up_source_shot(run)
             source_path = follow_up_video_path(run.sourceRunId, source_shot)
-            if not source_path:
-                raise ExternalProviderError("要超分的原视频不存在或已被清理", code="SourceMissing")
-            result = await novel_provider.upscale_novel_video(
-                shot=shot,
-                account=account,
-                source_path=source_path,
-                target=run.resolution,
-                mode=getattr(run, "upscaleMode", "") or "fast",
-                output_dir=scene_output_dir,
-                on_submit=record_external_task,
-                before_submit=record_submission_started,
-                on_update=record_external_update,
-                timeout_seconds=command_timeout_seconds,
-            )
+            async with _verified_upscale_source(shot, source_path) as staged_source:
+                result = await novel_provider.upscale_novel_video(
+                    shot=shot,
+                    account=account,
+                    source_path=staged_source,
+                    output_stem=source_path.stem,
+                    target=run.resolution,
+                    mode=getattr(run, "upscaleMode", "") or "fast",
+                    output_dir=scene_output_dir,
+                    on_submit=record_external_task,
+                    before_submit=record_submission_started,
+                    on_update=record_external_update,
+                    timeout_seconds=command_timeout_seconds,
+                )
         else:
             image_labels = []
             if task_type == "multimodal2video" and image_paths:

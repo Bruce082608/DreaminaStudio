@@ -10,7 +10,7 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, BinaryIO, Dict, List, Optional
 from fastapi import HTTPException
 from fastapi.routing import APIRoute
 from starlette.formparsers import MultiPartException, MultiPartParser
@@ -103,10 +103,12 @@ def restore_multipart_directory() -> None:
         _configured = False
 
 
-def create_staging_file():
+def create_staging_file(*, video_extension: str = ""):
+    if video_extension and video_extension not in agent_service.media_extensions("video"):
+        raise ValueError("Invalid video extension")
     directory = staging_directory()
     with _active_lock:
-        fd, name = tempfile.mkstemp(prefix="upload-", suffix=".part", dir=directory)
+        fd, name = tempfile.mkstemp(prefix="upload-", suffix=".part" + video_extension, dir=directory)
         path = Path(name)
         _active_paths.add(path)
     return path, os.fdopen(fd, "wb")
@@ -118,6 +120,38 @@ def release_staging_file(path: Path) -> None:
     finally:
         with _active_lock:
             _active_paths.discard(path)
+
+
+def pin_upscale_path(path: Path, shot_id: str, digest: str) -> Path:
+    """Keep the same CLI input path on a retry, even after an interrupted poll."""
+    key = hashlib.sha256(f"{shot_id}:{digest}".encode()).hexdigest()
+    stable = path.with_name(f"upload-upscale-{key}.part{path.suffix}")
+    with _active_lock:
+        if path not in _active_paths or stable in _active_paths:
+            raise OSError("Upscale input is already in use")
+        path.replace(stable)
+        _active_paths.remove(path)
+        _active_paths.add(stable)
+    return stable
+
+
+def video_file_identity(path: Path) -> tuple:
+    stat = path.stat()
+    return path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def fingerprint_video(path: Path, destination: Optional[BinaryIO] = None) -> tuple[str, tuple]:
+    """Read in bounded chunks, optionally making a private input for a paid CLI call."""
+    identity = video_file_identity(path)
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(CHUNK_BYTES):
+            digest.update(chunk)
+            if destination is not None:
+                destination.write(chunk)
+    if video_file_identity(path) != identity:
+        raise OSError("Video changed while reading")
+    return digest.hexdigest(), identity
 
 
 def register_generated_image(run: AgentRun, reference_id: str, title: str) -> UploadedReference:
@@ -198,7 +232,11 @@ def cleanup_staging_files(now: float | None = None) -> int:
     cutoff = (time.time() if now is None else now) - 86400
     removed = 0
     with _active_lock:
-        for path in staging_directory().glob("upload-*.part"):
+        for path in staging_directory().glob("upload-*.part*"):
+            if path.suffix != ".part" and not (
+                path.with_suffix("").suffix == ".part" and path.suffix in agent_service.media_extensions("video")
+            ):
+                continue
             if path in _active_paths:
                 continue
             try:

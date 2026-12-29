@@ -1,12 +1,15 @@
 """Real HTTP admission and deletion with synthetic clips and an isolated SQLite store."""
 import asyncio
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 
-from backend import agent_service, app_config, follow_up_service, main, novel_provider, video_service
+from backend import agent_service, app_config, follow_up_service, main, novel_provider, upload_service, video_service
 from backend.test_novel_provider import FollowUpFixture
+from backend.test_studio_actions import AcceptingScheduler
 
 
 class FollowUpIntegrityTest(FollowUpFixture, unittest.IsolatedAsyncioTestCase):
@@ -271,3 +274,109 @@ class FollowUpIntegrityTest(FollowUpFixture, unittest.IsolatedAsyncioTestCase):
                 await agent_service.execute_generation_task(task, self.lane_account)
         cli.assert_not_called()
         self.assertNotIn("sourceTaskRef", main.shots_db[child.scenes[0].id].model_dump())
+
+    async def test_replaced_video_before_dispatch_is_not_sent_and_is_refunded(self):
+        source, shot = self.finished_run()
+        accepted = await self.submit(source, "upscale")
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        task = self.scheduler.tasks[0]
+        alternative = agent_service.output_url_to_local_path(shot.videoUrl).with_name("alternate.mp4")
+        alternative.write_bytes(b"other")
+        shot.videoUrl = shot.videoUrl.replace("result.mp4", alternative.name)
+        agent_service.persist_runtime_state(source)
+        with patch.object(novel_provider, "run_novel", side_effect=AssertionError("changed source")) as cli:
+            with self.assertRaises(agent_service.ExternalProviderError) as failure:
+                await agent_service.execute_generation_task(task, self.lane_account)
+            await agent_service.handle_generation_failure(task, self.lane_account, failure.exception, False)
+        cli.assert_not_called()
+        self.assertEqual(self.store.get_agent_run(task.run_id)["status"], "failed")
+        self.assertEqual(self.balance(self.user), 5000)
+        self.assertEqual(list(upload_service.staging_directory().iterdir()), [])
+
+    async def test_upscale_snapshot_survives_live_replacement_and_cleans_up_after_timeout(self):
+        source, source_shot = self.finished_run()
+        path = agent_service.output_url_to_local_path(source_shot.videoUrl)
+        self.assertEqual((await self.submit(source, "upscale")).status_code, 200)
+        task = self.scheduler.tasks[0]
+        calls = []
+
+        async def poll(command, **kwargs):
+            staged = Path(command[1])
+            calls.append(staged.read_bytes())
+            if len(calls) == 1:
+                path.write_bytes(b"other")
+                self.assertEqual(upload_service.cleanup_staging_files(now=time.time() + 90000), 0)
+                return novel_provider.NovelEnvelope(0, {
+                    "status": "running", "data": {"threadId": "t1", "runId": "r1"},
+                }, "", "")
+            raise novel_provider.NovelCommandTimeout("lost reply")
+
+        with patch.object(novel_provider, "run_novel", side_effect=poll), patch.object(novel_provider, "POLL_WAIT_SECONDS", 2):
+            with self.assertRaises(novel_provider.ExternalTaskPending) as pending:
+                await agent_service.execute_generation_task(task, self.lane_account)
+            await agent_service.handle_generation_failure(task, self.lane_account, pending.exception, True)
+        self.assertEqual(calls, [b"video", b"video"])
+        self.assertEqual(list(upload_service.staging_directory().iterdir()), [])
+        self.assertNotIn("sourceMediaDigest", main.shots_db[task.scene_id].model_dump())
+        self.assertTrue(self.store.get_shot(task.scene_id)["sourceMediaDigest"])
+
+        # The old path still exists, with the same byte count. A fresh CLI
+        # invocation with the new contents could create another paid task.
+        agent_service.restore_persistent_state()
+        recovery = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", recovery):
+            await agent_service.resume_persistent_tasks()
+        self.assertEqual(len(recovery.tasks), 1)
+        with patch.object(novel_provider, "run_novel", side_effect=AssertionError("new charge")) as cli:
+            with self.assertRaises(novel_provider.ExternalTaskPending) as resumed:
+                await agent_service.execute_generation_task(recovery.tasks[0], self.lane_account)
+        cli.assert_not_called()
+        self.assertEqual(resumed.exception.submit_id, "novel-upscale:t1:r1")
+        self.assertEqual(self.balance(self.user), 4990)
+        self.assertEqual(len(self.store.list_credit_transactions()), 1)
+        self.assertEqual(list(upload_service.staging_directory().iterdir()), [])
+
+    async def test_upscale_disk_fault_before_receipt_does_not_leave_a_partial_file(self):
+        source, _ = self.finished_run()
+        self.assertEqual((await self.submit(source, "upscale")).status_code, 200)
+        task = self.scheduler.tasks[0]
+        with (
+            patch.object(upload_service, "create_staging_file", side_effect=OSError("no disk")),
+            patch.object(novel_provider, "run_novel", side_effect=AssertionError("before staging")) as cli,
+        ):
+            with self.assertRaises(agent_service.ExternalProviderError):
+                await agent_service.execute_generation_task(task, self.lane_account)
+        cli.assert_not_called()
+        self.assertFalse(self.store.get_shot(task.scene_id)["externalSubmissionUncertain"])
+        self.assertEqual(list(upload_service.staging_directory().iterdir()), [])
+
+    async def test_same_upscale_after_restart_retains_input_path_content_and_receipt(self):
+        source, _ = self.finished_run()
+        self.assertEqual((await self.submit(source, "upscale")).status_code, 200)
+        task = self.scheduler.tasks[0]
+        run_cli = novel_provider.run_novel
+        requests = []
+
+        async def disconnect(command, **kwargs):
+            requests.append(command[1])
+            if len(requests) == 2:
+                raise novel_provider.NovelCommandTimeout("mock disconnect")
+            return await run_cli(command, **kwargs)
+
+        with patch.object(novel_provider, "run_novel", disconnect), patch.object(novel_provider, "POLL_WAIT_SECONDS", 2):
+            with self.assertRaises(novel_provider.ExternalTaskPending) as pending:
+                await agent_service.execute_generation_task(task, self.lane_account)
+            await agent_service.handle_generation_failure(task, self.lane_account, pending.exception, True)
+            self.assertEqual(pending.exception.submit_id, "novel-upscale:ut1:ur1")
+            self.assertFalse(Path(requests[0]).exists())
+            agent_service.restore_persistent_state()
+            recovery = AcceptingScheduler()
+            with patch.object(agent_service, "generation_scheduler", recovery):
+                await agent_service.resume_persistent_tasks()
+            self.assertEqual(len(recovery.tasks), 1)
+            await agent_service.execute_generation_task(recovery.tasks[0], self.lane_account)
+        self.assertEqual(requests, [requests[0]] * 3)
+        self.assertFalse(Path(requests[0]).exists())
+        self.assertEqual(self.store.get_agent_run(task.run_id)["status"], "completed")
+        self.assertEqual(self.store.get_shot(task.scene_id)["externalTaskId"], "novel-upscale:ut1:ur1")
+        self.assertEqual(self.balance(self.user), 4990)
