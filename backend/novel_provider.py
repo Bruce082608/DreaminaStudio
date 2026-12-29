@@ -1189,7 +1189,7 @@ async def _generate_novel_node(
     )
 
 
-def _image_batch_directory(output_dir: Path) -> Path:
+def image_batch_directory(output_dir: Path) -> Path:
     # Startup recovery scans the scene directory for finished runs. Keep the
     # batch files separate so a partial batch cannot be mistaken for delivery.
     return output_dir.with_name(f"{output_dir.name}-image-batch")
@@ -1264,7 +1264,7 @@ async def generate_novel_media(
             on_update=on_update, timeout_seconds=timeout_seconds,
         )
 
-    batch_dir = _image_batch_directory(output_dir)
+    batch_dir = image_batch_directory(output_dir)
     deadline = time.monotonic() + timeout_seconds
     for number in range(len(shot.novelImageParts) + 1, generate_num + 1):
         if not shot.externalTaskId:
@@ -1297,7 +1297,7 @@ async def resume_novel_task(
     if task_ref.startswith(UPSCALE_REF_PREFIX):
         raise ExternalProviderError("视频超分任务无法在后台回收", code="UpscaleNotRecoverable", submit_id=task_ref)
     number = image_part_number(task_ref)
-    batch_dir = _image_batch_directory(output_dir) if number is not None else None
+    batch_dir = image_batch_directory(output_dir) if number is not None else None
     result = await wait_for_node(
         account_context(account), task_ref, media_kind=media_kind,
         output_dir=batch_dir / str(number) if batch_dir is not None else output_dir,

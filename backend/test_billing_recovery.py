@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from backend import agent_service, main, run_retries, runtime_state, video_service
-from backend.jimeng_cli import JimengCliResult
+from backend import agent_service, app_config, main, run_retries, runtime_state, video_service
+from backend.jimeng_cli import JimengCliResult, JimengCliTaskPending, JimengCliTaskUpdate
 from backend.test_account_pool_resilience import AccountPoolTestCase
 
 
@@ -380,10 +380,12 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(self.balance(), 1000 - saved["creditCost"])
         self.assertEqual(len(self.store.list_credit_transactions(run_id=run_id)), 1)
 
-    async def deliver(self, key, result):
+    async def deliver(self, key, result, *, interrupt=None):
         async def submit(**kwargs):
             await kwargs["before_submit"]()
             await kwargs["on_submit"]("accepted-once")
+            if interrupt:
+                await interrupt(**kwargs)
             return result
 
         with patch.object(agent_service, "generate_media", AsyncMock(side_effect=submit)) as create:
@@ -488,6 +490,131 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(poll.await_count, 1)
         self.assertEqual(poll.await_args.kwargs["submit_id"], "accepted-once")
         self.assert_delivery(rid, delivery)
+
+    async def test_another_scene_file_never_becomes_the_current_paid_result(self):
+        other = app_config.OUTPUTS_DIR / "other-run" / "other-scene" / "private.mp4"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"other scene")
+        invalid = JimengCliResult(agent_service.local_path_to_output_url(other), [str(other)], "accepted-once")
+        delivery = JimengCliResult("https://media.example/own.mp4", [], "accepted-once")
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock(return_value=delivery)) as poll:
+            rid = await self.deliver("foreign-result", invalid)
+        self.assertEqual(poll.await_count, 1)
+        self.assertEqual(other.read_bytes(), b"other scene")
+        self.assert_delivery(rid, delivery)
+
+    async def test_invalid_local_paths_are_never_promoted_to_remote_media(self):
+        root = app_config.OUTPUTS_DIR / "order" / "scene"
+        root.mkdir(parents=True)
+        empty, missing = root / "empty.mp4", root / "missing.mp4"
+        empty.touch()
+        (root / "wrong-kind.png").write_bytes(b"image data")
+        for path in (empty, missing, root / "wrong-kind.png"):
+            with self.subTest(path=path.name):
+                shot = main.Shot(id="scene", prompt="test", status="generating", externalTaskId="original")
+                result = JimengCliResult(str(path), [str(path)], "original")
+                with self.assertRaises(agent_service.JimengCliTaskPending):
+                    agent_service.apply_dreamina_result_to_shot(shot, result, root)
+                self.assertEqual(shot.status, "generating")
+                self.assertIsNone(shot.videoUrl)
+                self.assertEqual(shot.externalTaskId, "original")
+
+    async def test_current_scene_file_uses_canonical_playback_url_even_if_adapter_sends_a_path(self):
+        root = app_config.OUTPUTS_DIR / "order" / "scene"
+        root.mkdir(parents=True)
+        clip = root / "clip one.mp4"
+        clip.write_bytes(b"received clip")
+        shot = main.Shot(id="scene", prompt="test", status="generating", externalTaskId="original")
+        result = JimengCliResult(str(clip), [str(clip)], "original")
+        agent_service.apply_dreamina_result_to_shot(shot, result, root)
+        self.assertEqual(shot.videoUrl, "/api/outputs/order/scene/clip%20one.mp4")
+        self.assertEqual(shot.mediaUrls, [shot.videoUrl])
+
+    async def test_a_success_for_an_unrelated_receipt_cannot_replace_the_accepted_task(self):
+        foreign = JimengCliResult("https://media.example/not-ours.mp4", [], "another-task")
+        delivery = JimengCliResult("https://media.example/own.mp4", [], "accepted-once")
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock(return_value=delivery)) as poll:
+            rid = await self.deliver("different-receipt", foreign)
+        self.assertEqual(poll.await_count, 1)
+        self.assertEqual(poll.await_args.kwargs["submit_id"], delivery.submit_id)
+        self.assert_delivery(rid, delivery)
+
+    async def test_batch_requires_all_recorded_images_in_their_own_directory_and_order(self):
+        root = app_config.OUTPUTS_DIR / "order" / "scene"
+        batch = root.with_name("scene-image-batch")
+        parts = []
+        files = []
+        for number in (1, 2):
+            path = batch / str(number) / "image.png"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"test image")
+            files.append(str(path))
+            parts.append({"file": f"{number}/image.png", "submitId": f"batch-{number}"})
+        shot = main.Shot(id="scene", prompt="test", status="generating", novelImageParts=parts)
+        for invalid in (files[:1], files[::-1], [files[0], files[0]]):
+            result = JimengCliResult(invalid[0], invalid, "batch-2", "image")
+            with self.assertRaises(agent_service.JimengCliTaskPending):
+                agent_service.apply_dreamina_result_to_shot(shot, result, root, "image")
+            self.assertEqual(shot.status, "generating")
+        valid = JimengCliResult(files[0], files, "batch-2", "image")
+        agent_service.apply_dreamina_result_to_shot(shot, valid, root, "image")
+        self.assertEqual(shot.mediaUrls, [f"/api/outputs/order/scene-image-batch/{i}/image.png" for i in (1, 2)])
+
+    async def test_remote_fallback_cannot_replace_recorded_local_batch_images(self):
+        root = app_config.OUTPUTS_DIR / "order" / "scene"
+        batch = root.with_name("scene-image-batch")
+        parts = [{"file": f"{i}/image.png", "submitId": f"batch-{i}"} for i in (1, 2)]
+        shot = main.Shot(id="scene", prompt="test", status="generating", novelImageParts=parts)
+        result = JimengCliResult(
+            "", [str(batch / p["file"]) for p in parts], "batch-2", "image",
+            ["https://other.example/1.png", "https://other.example/2.png"],
+        )
+        with self.assertRaises(JimengCliTaskPending):
+            agent_service.apply_dreamina_result_to_shot(shot, result, root, "image")
+        self.assertEqual(shot.status, "generating")
+
+    async def check_wrong_callback(self, interrupt):
+        foreign = JimengCliResult("https://other.example/clip.mp4", [], "another-task")
+        delivery = JimengCliResult("https://own.example/clip.mp4", [], "accepted-once")
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock(return_value=delivery)) as poll:
+            rid = await self.deliver("foreign-event", foreign, interrupt=interrupt)
+        self.assertEqual(poll.await_count, 1)
+        self.assertEqual(poll.await_args.kwargs["submit_id"], "accepted-once")
+        self.assert_delivery(rid, delivery)
+
+    async def test_progress_must_not_overwrite_the_original_receipt(self):
+        async def interrupt(**kwargs):
+            await kwargs["on_update"](JimengCliTaskUpdate("another-task", "running"))
+        await self.check_wrong_callback(interrupt)
+
+    async def test_duplicate_submit_callback_must_not_overwrite_the_original_receipt(self):
+        async def interrupt(**kwargs):
+            await kwargs["on_submit"]("another-task")
+        await self.check_wrong_callback(interrupt)
+
+    async def test_pending_exception_must_not_overwrite_the_original_receipt(self):
+        async def interrupt(**kwargs):
+            raise JimengCliTaskPending("another-task")
+        await self.check_wrong_callback(interrupt)
+
+    async def test_late_progress_cannot_switch_a_refunded_task_to_another_receipt(self):
+        _, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, submit_id="accepted-once")
+        agent_service.expire_generation_run(run)
+
+        async def wrong_progress(**kwargs):
+            await kwargs["on_update"](JimengCliTaskUpdate("another-task", "running"))
+            return JimengCliResult("https://other.example/clip.mp4", [], "another-task")
+
+        with (
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a]),
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock(side_effect=wrong_progress)),
+        ):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertEqual(self.store.list_shots(run_id=run.id)[0]["externalTaskId"], "accepted-once")
+        self.assertIsNone(shot.videoUrl)
+        self.assertEqual(self.balance(), 1000)
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=run.id)), 2)
 
     async def test_refunded_receipts_survive_restart_beyond_terminal_cache(self):
         pending = set()

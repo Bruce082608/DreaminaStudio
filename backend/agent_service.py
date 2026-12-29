@@ -1581,26 +1581,82 @@ def estimate_official_queue_wait_seconds(
     return max(0, int(round(current_position / tasks_per_second)))
 
 
+def _check_receipt(shot: Shot, submit_id: Optional[str]) -> None:
+    """A provider event cannot authorize changing an already accepted task."""
+    if shot.externalTaskId and submit_id != shot.externalTaskId:
+        raise JimengCliTaskPending(shot.externalTaskId, detail="返回的任务编号不匹配，继续核对原任务")
+
+
+def _received_media_urls(
+    result: JimengCliResult, scene_dir: Path, media_kind: str, *, require_local: bool = False,
+) -> List[str]:
+    """Accept only this scene's nonempty downloads or an explicit remote media URL."""
+    output_root = app_config.OUTPUTS_DIR
+    expected = output_root.resolve() / scene_dir.absolute().relative_to(output_root.absolute())
+    allowed = media_extensions(media_kind)
+    local: List[str] = []
+    remote: List[str] = []
+
+    def add_download(path: Path) -> None:
+        try:
+            if not path.is_absolute() and not path.is_relative_to(scene_dir):
+                path = scene_dir / path
+            # Check the lexical location before touching a provider-supplied
+            # filename, then the resolved path to catch links into another job.
+            if not (path.absolute().is_relative_to(scene_dir.absolute()) or path.absolute().is_relative_to(expected)):
+                return
+            resolved = path.resolve(strict=True)
+            if (not resolved.is_relative_to(expected) or resolved.suffix.lower() not in allowed
+                    or not resolved.is_file() or not resolved.stat().st_size):
+                return
+            url = local_path_to_output_url(resolved)
+            if url and url not in local:
+                local.append(url)
+        except (OSError, ValueError, RuntimeError):
+            return
+
+    for name in result.files:
+        add_download(Path(name))
+    if local or require_local:
+        return local
+    for value in [*(result.media_urls or []), result.video_url]:
+        url = (value or "").strip()
+        if not url:
+            continue
+        try:
+            if url.startswith(("/api/outputs/", "/outputs/")):
+                if path := output_url_to_local_path(url):
+                    add_download(path)
+                continue
+            parts = urlsplit(url)
+            if parts.scheme in ("http", "https") and parts.hostname and url not in remote:
+                remote.append(url)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return local or remote
+
+
 def apply_dreamina_result_to_shot(
     shot: Shot,
     result: JimengCliResult,
     scene_output_dir: Path,
     media_kind: str = "video",
 ) -> None:
-    allowed_extensions = media_extensions(media_kind)
-    local_media_urls: List[str] = []
-    for file_value in result.files:
-        candidate = Path(file_value).expanduser()
-        if not candidate.is_absolute():
-            candidate = scene_output_dir / candidate
-        if candidate.is_file() and candidate.suffix.lower() in allowed_extensions:
-            local_url = local_path_to_output_url(candidate)
-            if local_url and local_url not in local_media_urls:
-                local_media_urls.append(local_url)
-    remote_media_urls = [url.strip() for url in (result.media_urls or []) if url and url.strip()]
-    if not remote_media_urls and result.video_url and result.video_url.strip():
-        remote_media_urls = [result.video_url.strip()]
-    media_urls = local_media_urls or remote_media_urls
+    if result.submit_id:
+        _check_receipt(shot, result.submit_id)
+    if media_kind == "image" and shot.novelImageParts:
+        # Split images remain in the dedicated batch folder to avoid treating
+        # a partial download as a finished generation after a restart.
+        batch = novel_provider.image_batch_directory(scene_output_dir)
+        files = [str(batch / part.file) for part in shot.novelImageParts]
+        receipt = shot.novelImageParts[-1].submitId
+        if result.submit_id != receipt or list(result.files) != files:
+            raise JimengCliTaskPending(receipt, detail="批量图片与原任务回执不符，继续核对原任务")
+        media_urls = _received_media_urls(result, batch, media_kind, require_local=True)
+        if len(media_urls) != len(files):
+            raise JimengCliTaskPending(receipt, detail="批量图片尚未全部取得，继续核对原任务")
+    else:
+        media_urls = _received_media_urls(result, scene_output_dir, media_kind)
     if not media_urls:
         receipt = result.submit_id or shot.externalTaskId
         if receipt:
@@ -1897,8 +1953,8 @@ async def reconcile_late_official_results() -> int:
         async def record_late_update(update: JimengCliTaskUpdate) -> None:
             if run.status != "reconciling" or shot.externalReconciliationState != "pending":
                 return
+            _check_receipt(shot, update.submit_id)
             updated_at = time.time()
-            shot.externalTaskId = update.submit_id
             shot.externalStatus = update.status
             if update.queue_info:
                 shot.externalQueueAhead = update.queue_info.tasks_ahead
@@ -2235,6 +2291,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             raise JimengCliTaskPending(shot.externalTaskId, detail="保存外部任务编号失败，将继续查询原任务") from exc
 
     async def record_external_update(update: JimengCliTaskUpdate) -> None:
+        _check_receipt(shot, update.submit_id)
         queue_updated_at = time.time()
         shot.externalTaskId = update.submit_id
         shot.externalStatus = update.status
@@ -2273,6 +2330,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
         await persist_accepted_progress()
 
     async def record_external_task(submit_id: str) -> None:
+        _check_receipt(shot, submit_id)
         shot.externalTaskId = submit_id
         shot.externalStatus = "querying"
         shot.externalSubmissionUncertain = False
@@ -2683,6 +2741,9 @@ async def handle_generation_failure(
         if generation_run_remaining_seconds(run) <= 0:
             await run_blocking('generation_expire', expire_generation_run, run)
             return
+        if shot.externalTaskId and exc.submit_id != shot.externalTaskId:
+            # Ignore the unrelated task's status and queue as well as its id.
+            exc = JimengCliTaskPending(shot.externalTaskId, detail="返回的任务编号不匹配，继续核对原任务")
         shot.status = "waiting"
         shot.progress = max(shot.progress, 5)
         shot.attempts = task.attempt
