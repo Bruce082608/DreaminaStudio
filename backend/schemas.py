@@ -69,6 +69,14 @@ class NovelImagePart(BaseModel):
     deductedCredits: Optional[int] = None
 
 
+class NovelNodeReceipt(BaseModel):
+    # A canvas key can outlive an individual paid generation on that node.
+    taskRef: str
+    threadId: Optional[str] = None
+    runId: Optional[str] = None
+    ambiguous: bool = False
+
+
 class Shot(BaseModel):
     id: str
     characterIds: List[str] = Field(default_factory=list)
@@ -111,6 +119,7 @@ class Shot(BaseModel):
     providerCredits: Optional[int] = None
     # Only the free node-creation step grants permission for the first paid run.
     novelPreparedNode: Optional[str] = Field(default=None, exclude=True, repr=False)
+    novelNodeReceipt: Optional[NovelNodeReceipt] = Field(default=None, exclude=True, repr=False)
     novelImageParts: List[NovelImagePart] = Field(default_factory=list)
 
 class UserRecord(BaseModel):

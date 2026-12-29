@@ -510,6 +510,192 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
             order = await video_service.create_run(request, user, "lost-novel-response")
         return order, scheduler.tasks[0]
 
+    async def test_generation_receipt_is_private_and_durable_before_first_poll(self):
+        order, task = await self.queued_image("湖面")
+        store = app_config.get_state_store()
+        with patch.object(novel_provider, "wait_for_node", side_effect=asyncio.CancelledError()):
+            with self.assertRaises(asyncio.CancelledError):
+                await agent_service.execute_generation_task(task, self.lane_account)
+        saved = store.get_shot(task.scene_id)
+        receipt = saved["novelNodeReceipt"]
+        self.assertEqual(receipt["taskRef"], saved["externalTaskId"])
+        self.assertEqual((receipt["threadId"], receipt["runId"]), ("t1", "r1"))
+        self.assertNotIn("novelNodeReceipt", main.shots_db[task.scene_id].model_dump())
+        self.assertNotIn("novelNodeReceipt", json.dumps(store.get_agent_run(order.id)))
+        agent_service.restore_persistent_state()
+        recovery = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", recovery):
+            await agent_service.resume_persistent_tasks()
+        self.assertEqual(len(recovery.tasks), 1)
+        stale = novel_provider.NovelEnvelope(1, {
+            "status": "error", "data": {"threadId": "t2", "runId": "r1"},
+            "error": {"code": "GENERATION_TOOL_FAILED", "message": "stale"},
+        }, "", "")
+        with patch.object(novel_provider, "_query_node", return_value=stale):
+            with self.assertRaises(ExternalTaskPending):
+                await agent_service.execute_generation_task(recovery.tasks[0], self.lane_account)
+        self.assertEqual(store.get_shot(task.scene_id)["novelNodeReceipt"], receipt)
+        await agent_service.execute_generation_task(recovery.tasks[0], self.lane_account)
+        self.assertEqual(main.agent_runs[order.id].status, "completed")
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(len(store.list_credit_transactions()), 1)
+
+    async def test_partial_acknowledgment_enriched_by_poll_rejects_conflicting_item_error(self):
+        cli = novel_provider.run_novel
+        run, scene, shot = self.job()
+
+        async def partial(args, **kwargs):
+            reply = await cli(args, **kwargs)
+            if args[:2] == ["node", "run"]:
+                reply.items[0].pop("runId")
+            elif args[:2] == ["node", "result"] and "--out" in args:
+                item = reply.items[0]
+                if item["status"] == "running":
+                    item.update(threadId="t1", runId="r1")
+                else:
+                    item.update(status="failed", error={"code": "GENERATION_TOOL_FAILED", "runId": "r2"})
+            return reply
+
+        with patch.object(novel_provider, "run_novel", side_effect=partial):
+            with self.assertRaises(ExternalTaskPending):
+                await self.generate(run, scene, shot)
+        self.assertEqual(shot.novelNodeReceipt.runId, "r1")
+        self.assertEqual(shot.novelNodeReceipt.threadId, "t1")
+        self.assertFalse(list(self.output_dir.rglob("*.mp4")))
+        self.assertEqual(self.commands().count("node run"), 1)
+
+    async def test_ambiguous_paid_receipt_cannot_be_cleared_by_unidentified_success(self):
+        cli = novel_provider.run_novel
+        run, scene, shot = self.job()
+
+        async def conflict(args, **kwargs):
+            reply = await cli(args, **kwargs)
+            if args[:2] == ["node", "run"]:
+                reply.data["runId"] = "other-run"
+            return reply
+
+        with patch.object(novel_provider, "run_novel", side_effect=conflict):
+            with self.assertRaises(ExternalTaskPending):
+                await self.generate(run, scene, shot)
+        self.assertTrue(shot.novelNodeReceipt.ambiguous)
+        with self.assertRaises(ExternalTaskPending):
+            await self.generate(run, scene, shot)
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertFalse(list(self.output_dir.rglob("*.mp4")))
+
+    async def test_partial_node_receipts_reject_conflicts_in_each_available_id(self):
+        cli = novel_provider.run_novel
+        for field in ("threadId", "runId"):
+            with self.subTest(field=field):
+                run, scene, shot = self.job()
+                run.id += "-" + field
+
+                async def partial(args, **kwargs):
+                    reply = await cli(args, **kwargs)
+                    if args[:2] == ["node", "run"]:
+                        reply.items[0].pop("threadId" if field == "runId" else "runId")
+                    if args[:2] == ["node", "result"] and "--out" in args:
+                        reply.data[field] = "other"
+                    return reply
+
+                with patch.object(novel_provider, "run_novel", side_effect=partial):
+                    with self.assertRaises(ExternalTaskPending):
+                        await self.generate(run, scene, shot)
+                await self.generate(run, scene, shot)
+        self.assertEqual(self.commands().count("node run"), 2)
+
+    async def test_lost_submit_reply_binds_first_active_node_before_later_failure(self):
+        order, task = await self.queued_image("[submit-response-timeout] 天空")
+        with self.assertRaises(ExternalTaskPending) as lost:
+            await agent_service.execute_generation_task(task, self.lane_account)
+        await agent_service.handle_generation_failure(task, self.lane_account, lost.exception, True)
+        store = app_config.get_state_store()
+
+        async def switched(context, project_id, key, **kwargs):
+            item = {"key": key, "status": "running", "threadId": "t1", "runId": "original"}
+            if kwargs.get("output_dir"):
+                item.update(status="failed", runId="foreign")
+            return novel_provider.NovelEnvelope(0, {"status": "success", "data": {"items": [item]}}, "", "")
+
+        with patch.object(novel_provider, "_query_node", side_effect=switched):
+            with self.assertRaises(ExternalTaskPending):
+                await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertEqual(store.get_shot(task.scene_id)["novelNodeReceipt"]["runId"], "original")
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(len(store.list_credit_transactions(run_id=order.id)), 1)
+
+    async def test_stopped_node_recovery_discards_inflight_download_and_preserves_refund(self):
+        order, task = await self.queued_image("江面")
+        store = app_config.get_state_store()
+        with patch.object(novel_provider, "wait_for_node", side_effect=asyncio.CancelledError()):
+            with self.assertRaises(asyncio.CancelledError):
+                await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertTrue(agent_service.expire_generation_run(main.agent_runs[order.id]))
+        self.assertEqual(store.get_agent_run(order.id)["status"], "reconciling")
+        ledger = store.list_credit_transactions(run_id=order.id)
+        self.assertEqual(len(ledger), 2)
+
+        async def finish_after_stop(context, project_id, key, *, output_dir, **kwargs):
+            agent_service.stop_reconciling_run(order.id)
+            target = output_dir / "late.png"
+            target.write_bytes(b"late")
+            item = {"key": key, "status": "succeeded", "threadId": "t1", "runId": "r1", "localPath": str(target)}
+            return novel_provider.NovelEnvelope(0, {"status": "success", "data": {"items": [item]}}, "", "")
+
+        with patch.object(novel_provider, "_query_node", side_effect=finish_after_stop):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        agent_service.restore_persistent_state()
+        self.assertEqual(agent_service.recover_late_downloaded_runs(), 0)
+        self.assertEqual(store.get_agent_run(order.id)["status"], "failed")
+        self.assertEqual(store.get_shot(task.scene_id)["externalReconciliationState"], "expired")
+        self.assertEqual(store.list_credit_transactions(run_id=order.id), ledger)
+        self.assertFalse(list((app_config.OUTPUTS_DIR / order.id).rglob("*.png")))
+
+    async def test_accepted_receipt_write_failure_retries_only_the_poll(self):
+        order, task = await self.queued_image("烽火")
+        write = agent_service._write_runtime_snapshot
+
+        def fail_receipt(payload, shots):
+            if shots[0].get("novelNodeReceipt"):
+                raise sqlite3.OperationalError("receipt unavailable")
+            return write(payload, shots)
+
+        with patch.object(agent_service, "_write_runtime_snapshot", side_effect=fail_receipt):
+            with self.assertRaises(JimengCliTaskPending) as pending:
+                await agent_service.execute_generation_task(task, self.lane_account)
+        await agent_service.handle_generation_failure(task, self.lane_account, pending.exception, True)
+        agent_service.restore_persistent_state()
+        store = app_config.get_state_store()
+        self.assertEqual(store.get_shot(task.scene_id)["novelNodeReceipt"]["runId"], "r1")
+        await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(len(store.list_credit_transactions(run_id=order.id)), 1)
+        self.assertEqual(store.get_agent_run(order.id)["status"], "completed")
+
+    async def test_image_batch_has_a_new_receipt_for_each_node(self):
+        cli = novel_provider.run_novel
+        receipts = {}
+
+        async def unique(args, **kwargs):
+            reply = await cli(args, **kwargs)
+            if args[:2] == ["node", "run"]:
+                key = reply.items[0]["key"]
+                receipts[key] = f"run-{len(receipts)}"
+                reply.items[0]["runId"] = receipts[key]
+            if args[:2] == ["node", "result"] and "--out" in args:
+                item = reply.items[0]
+                item["runId"] = receipts[item["key"]]
+            return reply
+
+        run, scene, shot = self.job(model="5.5", resolution="1.5k")
+        run.generateNum = 3
+        with patch.object(novel_provider, "run_novel", side_effect=unique):
+            result = await self.generate(run, scene, shot, task_type="text2image")
+        self.assertEqual(len(result.files), 3)
+        self.assertEqual(shot.novelNodeReceipt.runId, "run-2")
+        self.assertEqual(shot.novelNodeReceipt.taskRef, result.submit_id)
+        self.assertEqual(self.commands().count("node run"), 3)
+
     async def test_claim_storage_failure_and_explicit_refusal_only_allow_one_accepted_generation(self):
         order, task = await self.queued_image("[refused-once] 海边")
         store = app_config.get_state_store()
@@ -1250,6 +1436,41 @@ class FollowUpServiceTest(FollowUpFixture, unittest.IsolatedAsyncioTestCase):
         set_model_availability("novel_kling4.5_final", True)
         run = await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
         self.assertEqual((run.jimengModel, run.resolution, run.creditCost), ("novel_kling4.5_final", "1080p", 295))
+
+    async def test_finalization_ignores_another_generation_on_the_same_node(self):
+        source, sample = self.finished_run()
+        self.set_node(novel_provider.decode_task_ref(sample.externalTaskId)[1], status="succeeded")
+        order = await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
+        task = self.scheduler.tasks[0]
+        store = app_config.get_state_store()
+        query = novel_provider._query_node
+
+        async def foreign(context, project_id, key, **kwargs):
+            if not kwargs.get("output_dir"):
+                return await query(context, project_id, key, **kwargs)
+            item = {"key": key, "threadId": "t1", "runId": "r2", "status": status}
+            if status == "succeeded":
+                path = kwargs["output_dir"] / "foreign.mp4"
+                path.write_bytes(b"foreign")
+                item["localPath"] = str(path)
+            return novel_provider.NovelEnvelope(0, {"status": "success", "data": {"items": [item]}}, "", "")
+
+        for status in ("failed", "succeeded"):
+            with patch.object(novel_provider, "_query_node", side_effect=foreign):
+                with self.assertRaises(ExternalTaskPending) as pending:
+                    await agent_service.execute_generation_task(task, self.lane_account)
+            await agent_service.handle_generation_failure(task, self.lane_account, pending.exception, True)
+            self.assertEqual(self.balance(self.user), 4580)
+            self.assertEqual(len(store.list_credit_transactions()), 1)
+            self.assertFalse(list((app_config.OUTPUTS_DIR / order.id).rglob("*.mp4")))
+            self.assertEqual(self.commands().count("node run"), 1)
+            self.assertEqual(store.get_shot(task.scene_id)["novelNodeReceipt"]["runId"], "r1")
+            agent_service.restore_persistent_state()
+        # CLI 1.0.6 can omit both IDs from subsequent responses.
+        await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertEqual(store.get_agent_run(order.id)["status"], "completed")
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(self.balance(self.user), 4580)
 
     async def test_finalize_is_limited_to_recent_samples_of_the_owner(self):
         normal, _ = self.finished_run("agent-normal", model="novel_seedance2.5", resolution="720p")

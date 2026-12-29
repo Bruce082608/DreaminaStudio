@@ -317,6 +317,8 @@ def shot_storage_payload(shot: Shot) -> dict[str, Any]:
     payload = jsonable_encoder(shot)
     if shot.novelPreparedNode:
         payload["novelPreparedNode"] = shot.novelPreparedNode
+    if shot.novelNodeReceipt:
+        payload["novelNodeReceipt"] = shot.novelNodeReceipt.model_dump(exclude_none=True)
     if shot.providerCredentialId:
         payload.update(
             providerCredentialId=shot.providerCredentialId,
@@ -2550,6 +2552,7 @@ async def handle_generation_failure(
             # it. Only the free canvas node exists.
             shot.externalTaskId = None
             shot.novelPreparedNode = None
+            shot.novelNodeReceipt = None
         submitted = bool(shot.externalTaskId)
         shot.status = "waiting"
         shot.attempts = task.attempt
@@ -2648,6 +2651,7 @@ async def handle_generation_failure(
         if getattr(exc, "clear_external_task", False):
             shot.externalTaskId = None
             shot.novelPreparedNode = None
+            shot.novelNodeReceipt = None
             shot.externalStatus = "retrying"
             shot.externalQueueUpdatedAt = time.time()
         shot.status = "waiting"

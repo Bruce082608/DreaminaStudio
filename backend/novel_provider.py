@@ -53,7 +53,7 @@ try:
         media_extensions,
     )
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from .schemas import NovelImagePart
+    from .schemas import NovelImagePart, NovelNodeReceipt
     from .state_store import RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -73,7 +73,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         media_extensions,
     )
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from schemas import NovelImagePart
+    from schemas import NovelImagePart, NovelNodeReceipt
     from state_store import RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
@@ -791,14 +791,50 @@ def _conflicting_node(envelope: NovelEnvelope, project_id: str, key: str) -> boo
     )
 
 
-def _node_result(
-    envelope: NovelEnvelope, task_ref: str, *, submitted: bool, reconciling: bool = False,
+def _node_receipt(envelope: NovelEnvelope, task_ref: str) -> Optional[NovelNodeReceipt]:
+    """Read the per-generation IDs where present, including partial acknowledgments."""
+    fields = {}
+    parts = (envelope.payload or {}, envelope.data, *envelope.items)
+    errors = [part["error"] for part in parts if isinstance(part.get("error"), dict)]
+    for part in (*parts, *errors):
+        for name in ("threadId", "runId"):
+            raw = part.get(name)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+                return NovelNodeReceipt(taskRef=task_ref, ambiguous=True)
+            value = str(raw).strip()
+            if not value or fields.setdefault(name, value) != value:
+                return NovelNodeReceipt(taskRef=task_ref, ambiguous=True)
+    return NovelNodeReceipt(taskRef=task_ref, **fields) if fields else None
+
+
+async def _node_result(
+    envelope: NovelEnvelope, task_ref: str, *, submitted: bool, shot: Any,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]], reconciling: bool = False,
 ) -> Dict[str, Any]:
     """Bind both errors and downloaded media to the single requested canvas node."""
+    if reconciling and getattr(shot, "externalReconciliationState", None) in {"failed", "expired"}:
+        # The administrator stopped recovery while the CLI was writing its
+        # private download. Leave it there for TemporaryDirectory to remove.
+        raise ExternalTaskPending(task_ref, "后台回收已停止，已丢弃迟到的结果")
     project_id, key = decode_task_ref(task_ref) or ("", "")
     item = _item_for_key(envelope, key)
     if _conflicting_node(envelope, project_id, key) or (envelope.items and not item):
         raise ExternalTaskPending(task_ref, "即梦查询返回了其他画布或节点，将继续查询原任务")
+    # CLI 1.0.6 may omit both IDs when polling. Check every ID it does
+    # return before trusting an error, promoting a file or updating progress.
+    saved = getattr(shot, "novelNodeReceipt", None)
+    observed = _node_receipt(envelope, task_ref)
+    if (
+        (saved and (saved.ambiguous or saved.taskRef != task_ref))
+        or (observed and observed.ambiguous)
+        or (saved and observed and (
+            (saved.threadId and observed.threadId and saved.threadId != observed.threadId)
+            or (saved.runId and observed.runId and saved.runId != observed.runId)
+        ))
+    ):
+        raise ExternalTaskPending(task_ref, "即梦节点的生成编号与原回执不符，将继续查询原任务")
     code = envelope.error.get("code")
     if submitted and not reconciling and code in {"TARGET_NOT_FOUND", "INVALID_ARGUMENT", "SUBMIT_REJECTED"}:
         raise ExternalTaskPending(task_ref, "暂时无法查询原画布节点，将保留已有任务编号")
@@ -809,6 +845,20 @@ def _node_result(
         or (envelope.status != "success" and str(item.get("status")).lower() in SUCCESS_STATUSES)
     ):
         raise ExternalTaskPending(task_ref, "即梦未返回原节点的生成状态，将继续查询原任务")
+    # An interrupted submission might first expose its IDs during polling.
+    # Never adopt a previous generation's terminal IDs on a reused .final node.
+    if (
+        observed and shot is not None and not envelope.error and not envelope.returncode
+        and envelope.status != "error" and str(item.get("status") or "").lower() in RUNNING_STATUSES
+    ):
+        if saved:
+            observed.threadId = observed.threadId or saved.threadId
+            observed.runId = observed.runId or saved.runId
+        if observed != saved:
+            shot.novelPreparedNode = None
+            shot.novelNodeReceipt = observed
+            if on_update:
+                await on_update(JimengCliTaskUpdate(submit_id=task_ref, status="querying"))
     return item
 
 
@@ -904,7 +954,9 @@ async def wait_for_node(
                 envelope = await _query_node(
                     context, project_id, key, wait_seconds=wait_seconds, output_dir=directory,
                 )
-                item = _node_result(envelope, task_ref, submitted=True, reconciling=reconciling)
+                item = await _node_result(
+                    envelope, task_ref, submitted=True, reconciling=reconciling, shot=shot, on_update=on_update,
+                )
                 raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=True)
                 status = str(item.get("status") or "").lower()
                 if status in SUCCESS_STATUSES:
@@ -969,7 +1021,10 @@ async def _estimate_node(context: NovelAccountContext, project_id: str, key: str
     return int(value) if isinstance(value, (int, float)) else None
 
 
-async def _submit_node(context: NovelAccountContext, task_ref: str) -> None:
+async def _submit_node(
+    context: NovelAccountContext, task_ref: str, *, shot: Any = None,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
+) -> None:
     """``node run`` for a saved node that has no generation yet."""
     project_id, key = decode_task_ref(task_ref) or ("", "")
     try:
@@ -982,11 +1037,23 @@ async def _submit_node(context: NovelAccountContext, task_ref: str) -> None:
         # itself knows, so query it instead of submitting again.
         raise ExternalTaskPending(task_ref, "即梦提交结果待确认，将继续查询原任务", detail=str(exc)) from exc
     item = _item_for_key(envelope, key)
-    if _conflicting_node(envelope, project_id, key) or (
+    if _conflicting_node(envelope, project_id, key):
+        raise ExternalTaskPending(task_ref, "即梦提交回执存在冲突，将继续查询原任务")
+    receipt = _node_receipt(envelope, task_ref)
+    if receipt and shot is not None:
+        shot.novelNodeReceipt = receipt
+        if on_update:
+            # Persist the paid command's IDs before the first result query.
+            await on_update(JimengCliTaskUpdate(submit_id=task_ref, status="querying"))
+    if receipt and (
+        receipt.ambiguous or envelope.returncode or envelope.status == "error" or envelope.error or _item_error(item)[0]
+        or str(item.get("status") or "").lower() in FAILED_STATUSES
+    ):
+        raise ExternalTaskPending(task_ref, "即梦提交回执存在冲突，将继续查询原任务")
+    if (
         (envelope.error or envelope.returncode)
         and any(
-            part.get("runId") or part.get("threadId")
-            or str(part.get("status") or "").lower() in {"submitted", "running", "queued", "processing"}
+            str(part.get("status") or "").lower() in {"submitted", "running", "queued", "processing"}
             for part in (envelope.data, item)
         )
     ):
@@ -1041,7 +1108,7 @@ async def _run_and_wait(
             ) from exc
         raise ExternalTaskPending(task_ref, "即梦任务状态查询超时，将继续查询原任务", detail=str(exc)) from exc
     probe_code = str((probe.error or {}).get("code") or "")
-    item = _node_result(probe, task_ref, submitted=not fresh)
+    item = await _node_result(probe, task_ref, submitted=not fresh, shot=shot, on_update=on_update)
     if fresh and probe_code == "TARGET_NOT_FOUND":
         error = ExternalProviderError(
             "即梦画布节点不存在，稍后自动重新创建", reason=probe.raw_detail()[:300],
@@ -1061,7 +1128,7 @@ async def _run_and_wait(
         if before_node_run:
             await before_node_run(task_ref)
         shot.novelPreparedNode = None
-        await _submit_node(context, task_ref)
+        await _submit_node(context, task_ref, shot=shot, on_update=on_update)
     elif prepared:
         # Never grant a later 'ready' reply authority over a node that has
         # already reported an active or finished generation.
@@ -1111,6 +1178,7 @@ async def _generate_novel_node(
             _check_saved_references(envelope, arguments)
             fresh = True
         task_ref = encode_task_ref(project_id, key)
+        shot.novelNodeReceipt = None
         shot.novelPreparedNode = task_ref if fresh else None
         logger.info("jimeng-novel node %s saved on account %s.", key, context.account_id)
         if on_submit:
@@ -1312,6 +1380,7 @@ async def finalize_novel_draft(
                     item_code, item_message, account_id=context.account_id, result=envelope.payload,
                 )
         task_ref = encode_task_ref(project_id, final_key)
+        shot.novelNodeReceipt = None
         shot.novelPreparedNode = task_ref if not reused_final_node or existing_failed else None
         if on_submit:
             await on_submit(task_ref)
