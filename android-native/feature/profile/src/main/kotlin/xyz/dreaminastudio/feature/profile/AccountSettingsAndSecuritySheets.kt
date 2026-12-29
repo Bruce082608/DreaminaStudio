@@ -84,11 +84,28 @@ private val SUPPORTED_DEFAULT_TASK_TYPES = listOf(
     "image2image",
 )
 
+internal fun profileSettingsUpdate(
+    settings: AccountSettings?,
+    creationEdited: Boolean,
+    creation: CreationDefaults,
+    notifications: NotificationPreferences,
+    thresholdText: String,
+): AccountSettingsUpdate? {
+    val initial = settings ?: return null
+    return initial.profileUpdate(
+        creationDefaults = creation.takeIf { creationEdited },
+        notifications = notifications,
+        lowBalanceThreshold = thresholdText.toIntOrNull() ?: initial.lowBalanceThreshold,
+    ).takeUnless { it == AccountSettingsUpdate() }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CreationDefaultsSheet(
     settings: AccountSettings?,
     contractState: CreationContractState,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
     isSaving: Boolean,
     bannerMessage: String?,
     errorMessage: String?,
@@ -99,6 +116,8 @@ fun CreationDefaultsSheet(
     val contract = contractState.contract
     val initial = settings ?: AccountSettings()
 
+    // Contract changes may clamp displayed options without a user edit.
+    var creationEdited by remember(settings) { mutableStateOf(false) }
     var taskType by remember(settings) {
         mutableStateOf(
             initial.creationDefaults.taskType.takeIf { it in SUPPORTED_DEFAULT_TASK_TYPES }
@@ -164,8 +183,17 @@ fun CreationDefaultsSheet(
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
         title = "创作预设与通知",
-        subtitle = "预设同步至云端，适用于新任务和 AI 导演。",
+        subtitle = "设置会同步到其他设备。",
     ) {
+        if (settings == null) {
+            DreaminaSecondaryButton(
+                text = if (isRefreshing) "正在读取设置…" else "未能读取设置，点击重试",
+                loading = isRefreshing,
+                onClick = onRefresh,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            return@DreaminaBottomSheet
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -190,7 +218,10 @@ fun CreationDefaultsSheet(
                         DreaminaSelectablePill(
                             selected = taskType == candidate,
                             label = CreationEngine.taskLabel(candidate),
-                            onClick = { taskType = candidate },
+                            onClick = {
+                                if (taskType != candidate) creationEdited = true
+                                taskType = candidate
+                            },
                         )
                     }
                 }
@@ -212,7 +243,10 @@ fun CreationDefaultsSheet(
                             DreaminaSelectablePill(
                                 selected = ratio == option,
                                 label = option,
-                                onClick = { ratio = option },
+                                onClick = {
+                                    if (ratio != option) creationEdited = true
+                                    ratio = option
+                                },
                                 leadingContent = {
                                     DreaminaRatioIcon(ratio = option, size = 14.dp)
                                 },
@@ -238,7 +272,10 @@ fun CreationDefaultsSheet(
                             DreaminaSelectablePill(
                                 selected = resolution == res,
                                 label = res.uppercase(),
-                                onClick = { resolution = res },
+                                onClick = {
+                                    if (resolution != res) creationEdited = true
+                                    resolution = res
+                                },
                             )
                         }
                     }
@@ -272,7 +309,10 @@ fun CreationDefaultsSheet(
                         ) {
                             Surface(
                                 onClick = {
-                                    if (duration > durationRange.first) duration -= 1
+                                    if (duration > durationRange.first) {
+                                        creationEdited = true
+                                        duration -= 1
+                                    }
                                 },
                                 enabled = duration > durationRange.first,
                                 modifier = Modifier.size(44.dp),
@@ -296,7 +336,10 @@ fun CreationDefaultsSheet(
                             )
                             Surface(
                                 onClick = {
-                                    if (duration < durationRange.last) duration += 1
+                                    if (duration < durationRange.last) {
+                                        creationEdited = true
+                                        duration += 1
+                                    }
                                 },
                                 enabled = duration < durationRange.last,
                                 modifier = Modifier.size(44.dp),
@@ -358,40 +401,28 @@ fun CreationDefaultsSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
 
+            val original = initial.creationDefaults
+            val update = profileSettingsUpdate(
+                settings = settings,
+                creationEdited = creationEdited,
+                creation = original.copy(
+                    taskType = taskType,
+                    model = original.model?.takeIf {
+                        taskType == original.taskType || it in CreationEngine.getTaskModels(contract, taskType)
+                    },
+                    ratio = ratio,
+                    resolution = resolution,
+                    duration = durationRange?.let { duration.coerceIn(it) } ?: original.duration,
+                ),
+                notifications = NotificationPreferences(taskCompleted, taskFailed, lowBalance),
+                thresholdText = thresholdText,
+            )
             DreaminaPrimaryButton(
                 text = if (isSaving) "保存中…" else "保存设置",
-                onClick = {
-                    val threshold = thresholdText.toIntOrNull()?.coerceAtLeast(0) ?: initial.lowBalanceThreshold
-                    val clampedDuration = if (durationRange != null) {
-                        duration.coerceIn(durationRange.first, durationRange.last)
-                    } else {
-                        initial.creationDefaults.duration
-                    }
-                    onSave(
-                        AccountSettingsUpdate(
-                            creationDefaults = CreationDefaults(
-                                taskType = taskType,
-                                model = initial.creationDefaults.model?.takeIf {
-                                    it in CreationEngine.getTaskModels(contract, taskType)
-                                },
-                                ratio = ratio,
-                                resolution = resolution,
-                                duration = clampedDuration,
-                                folderKey = initial.creationDefaults.folderKey,
-                            ),
-                            directorDefaults = initial.directorDefaults,
-                            notifications = NotificationPreferences(
-                                taskCompleted = taskCompleted,
-                                taskFailed = taskFailed,
-                                lowBalance = lowBalance,
-                            ),
-                            lowBalanceThreshold = threshold,
-                        ),
-                    )
-                },
+                onClick = { update?.let(onSave) },
                 modifier = Modifier.fillMaxWidth(),
                 loading = isSaving,
-                enabled = !isSaving,
+                enabled = !isSaving && update != null,
             )
         }
     }
