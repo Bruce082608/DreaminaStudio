@@ -14,6 +14,7 @@ from backend.model_availability import set_model_availability
 from backend.provider_errors import ExternalProviderError, ExternalTaskPending
 from backend.provider_submission import submission_headers
 from backend.test_account_pool_resilience import AccountPoolTestCase
+from backend.test_ark_provider import MP4_BYTES
 
 
 LANES = (
@@ -62,7 +63,7 @@ class ProviderSubmissionTest(AccountPoolTestCase):
                     folder = kwargs.get("output_dir") or args[-1]
                     folder.mkdir(parents=True, exist_ok=True)
                     target = folder / "paid.mp4"
-                    target.write_bytes(b"generated")
+                    target.write_bytes(MP4_BYTES)
                     if lane == "zexi":
                         return target
                     return JimengCliResult(str(target), [str(target)], order)
@@ -92,10 +93,15 @@ class ProviderSubmissionTest(AccountPoolTestCase):
                     self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
                     shot, = self.store.list_shots(run_id=rid)
                     clip = agent_service.output_url_to_local_path(shot["videoUrl"])
-                    clip.rename(clip.with_suffix(".offline"))
-                    agent_service.restore_persistent_state()
-                    await agent_service.resume_persistent_tasks()
-                    self.assertEqual(self.store.get_agent_run(rid)["status"], "generating")
+                    for damage in (b"x", b"<!DOCTYPE html><title>Service unavailable</title>", None):
+                        if damage is None:
+                            clip.rename(clip.with_suffix(".offline"))
+                        else:
+                            clip.write_bytes(damage)
+                        agent_service.restore_persistent_state()
+                        await agent_service.resume_persistent_tasks()
+                        self.assertEqual(self.store.get_agent_run(rid)["status"], "generating")
+                        self.assertEqual(calls, ["POST", "GET"])
                     key = "simulated-owner-B"
                     with patch.object(agent_service, "generation_run_remaining_seconds", return_value=0):
                         self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
@@ -106,7 +112,7 @@ class ProviderSubmissionTest(AccountPoolTestCase):
                     self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
                     self.assertEqual(calls, ["POST", "GET", "GET"])
                     self.assertFalse(queued)
-                    self.assertEqual(clip.read_bytes(), b"generated")
+                    self.assertEqual(clip.read_bytes(), MP4_BYTES)
                     self.assertEqual(self.store.get_agent_run(rid)["status"], "completed")
                     self.assertEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=rid)], ["debit"])
 

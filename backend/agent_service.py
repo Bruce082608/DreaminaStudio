@@ -66,6 +66,7 @@ try:
     from .generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
     from .provider_errors import ExternalProviderError
     from .provider_submission import ProviderCredentialsChanged, poll_headers
+    from .provider_media import is_mp4
     from . import ark_provider, comfy_provider, minimax_provider, novel_provider, provider_health
     from . import zexi_provider, zexi_settings
     from .generation_errors import hide_run_faults
@@ -169,6 +170,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from generation_errors import hide_run_faults
     import minimax_provider
     import novel_provider
+    from provider_media import is_mp4
     from jimeng_cli import (
         JimengAccountLeaseBusy,
         JimengAccountUnavailable,
@@ -1309,7 +1311,8 @@ def _checkpoint_files_available(run: AgentRun, shot: Shot, folder: Path, kind: s
             return False
         return candidate.mediaUrls == urls
     saved = JimengCliResult(shot.videoUrl, [], shot.externalTaskId, kind, urls)
-    return len(_received_media_urls(saved, folder, kind)) == len(urls)
+    verify_mp4 = kind == "video" and run_provider(run) in _HTTP_RESULT_PROVIDERS
+    return len(_received_media_urls(saved, folder, kind, verify_mp4=verify_mp4)) == len(urls)
 
 
 def _checkpoint_identity_matches(run: AgentRun, shot: Shot) -> bool:
@@ -1410,7 +1413,8 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
                 or run.creditRefundedAt or run.creditRefund or shots_db.get(shot.id) is not shot
                 or shot.accountId != owner or shot.externalTaskId != receipt):
             return False
-        if len(_received_media_urls(result, folder, kind)) < len(urls):
+        verify_mp4 = kind == "video" and provider in _HTTP_RESULT_PROVIDERS
+        if len(_received_media_urls(result, folder, kind, verify_mp4=verify_mp4)) < len(urls):
             return False
         apply_dreamina_result_to_shot(shot, result, folder, kind)
     except (JimengCliError, OSError, sqlite3.Error) as exc:
@@ -1809,7 +1813,7 @@ def _unrelated_task_failure(shot: Shot, exc: Union[JimengCliGenerationFailed, Ex
 
 
 def _received_media_urls(
-    result: JimengCliResult, scene_dir: Path, media_kind: str, *, require_local: bool = False,
+    result: JimengCliResult, scene_dir: Path, media_kind: str, *, require_local: bool = False, verify_mp4: bool = False,
 ) -> List[str]:
     """Accept only this scene's nonempty downloads or an explicit remote media URL."""
     output_root = app_config.OUTPUTS_DIR
@@ -1829,6 +1833,8 @@ def _received_media_urls(
             resolved = path.resolve(strict=True)
             if (not resolved.is_relative_to(expected) or resolved.suffix.lower() not in allowed
                     or not resolved.is_file() or not resolved.stat().st_size):
+                return
+            if verify_mp4 and not is_mp4(resolved):
                 return
             url = local_path_to_output_url(resolved)
             if url and url not in local:
