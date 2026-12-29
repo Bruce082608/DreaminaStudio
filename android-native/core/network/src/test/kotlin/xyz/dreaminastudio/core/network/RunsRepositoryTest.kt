@@ -67,6 +67,59 @@ class RunsRepositoryTest {
     }
 
     @Test
+    fun failedRetryRevisionSurvivesDetailAndOfflineCache() = runBlocking {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val repo = repository { request ->
+            if (request.url.encodedPath == "/agent/runs") """[{"id":"failed","userId":"alice","status":"failed"}]"""
+            else {
+                check(request.url.queryParameter("follow_retry") == "true")
+                val revision = if (reads.incrementAndGet() == 1) 7 else 6
+                """{"id":"failed","userId":"alice","status":"failed","autoRetry":{"canStart":true,"revision":$revision}}"""
+            }
+        }
+        try {
+            repo.start("alice")
+            withTimeout(2_000) { repo.runs.first { it.singleOrNull()?.id == "failed" } }
+            val run = repo.getRunDetail("failed", followRetry = true).getOrThrow()
+            repo.getRunDetail("failed", followRetry = true).getOrThrow()
+            assertEquals(run, repo.runs.value.single())
+            val cached = cache.getRunsForUser("alice").single()
+            assertEquals(run, cached)
+            val saved = DreaminaJson.instance.encodeToString(AgentRun.serializer(), cached)
+            assertTrue(saved, saved.contains(""""revision":7"""))
+        } finally {
+            repo.stop()
+        }
+    }
+
+    @Test
+    fun enablingRetrySendsTheDisplayedRevisionAndStoppingNeedsNoVersion() = runBlocking {
+        val bodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val repo = repository { request ->
+            if (request.url.encodedPath == "/agent/runs") "[]"
+            else {
+                check(request.url.encodedPath == "/agent/runs/failed/auto-retry")
+                check(request.method == "PATCH")
+                bodies.add(okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                """{"id":"failed","userId":"alice","status":"failed","autoRetry":{"canStart":true,"revision":7}}"""
+            }
+        }
+        try {
+            repo.start("alice")
+            repo.setAutoRetry("failed", enabled = true, expectedRevision = 0).getOrThrow()
+            repo.setAutoRetry("failed", enabled = false, expectedRevision = 1).getOrThrow()
+            repo.setAutoRetry("failed", enabled = true, expectedRevision = 7).getOrThrow()
+            assertEquals(listOf(
+                """{"enabled":true,"expectedRevision":0}""",
+                """{"enabled":false}""",
+                """{"enabled":true,"expectedRevision":7}""",
+            ), bodies)
+        } finally {
+            repo.stop()
+        }
+    }
+
+    @Test
     fun reconnectResyncsCompletedAndDeletedHistoryEvenWhenNoCardIsInFlight() = runBlocking {
         val opens = java.util.concurrent.atomic.AtomicInteger()
         val reads = java.util.concurrent.atomic.AtomicInteger()

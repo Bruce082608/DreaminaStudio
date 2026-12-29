@@ -48,11 +48,11 @@ def exercise_client(directory, origin):
 async def exercise(directory):
     isolate(directory)
     import uvicorn
-    from backend import agent_service, app_config, main, studio_actions, studio_agent
+    from backend import agent_service, app_config, main, run_retries, studio_actions, studio_agent
     from backend.event_bus import user_topic
     from backend.runtime_state import event_bus
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
-    from backend.jimeng_cli import JimengCliResult
+    from backend.jimeng_cli import JimengCliGenerationFailed, JimengCliResult
     from backend.routes import auth_routes
     from backend.test_director_paid_intent import plan
     from backend.test_studio_agent import ScriptedModel
@@ -90,13 +90,16 @@ async def exercise(directory):
         "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(clip),
     ], check=True, timeout=10)
 
+    expected_calls = ["multimodal2video", "text2video", "multimodal2video", "multimodal2video"]
+
     async def generate(**kw):
         calls.append(kw["task_type"])
-        assert calls in (["multimodal2video"], ["multimodal2video", "text2video"])
+        assert calls == expected_calls[:len(calls)]
         assert (kw["model"], kw["resolution"], kw["ratio"], kw["duration"]) == ("seedance2.0fast", "720p", "16:9", 5)
-        if len(calls) == 1:
+        if len(calls) != 2:
             assert "咖啡杯@image_file_1、窗台@image_file_2" in kw["prompt"], kw["prompt"]
-            assert kw["prompt"].endswith("海边咖啡馆窗台上的杯子"), kw["prompt"]
+            idea = "海边咖啡馆窗台上的杯子" if len(calls) == 1 else "咖啡杯在窗台边缓慢转动"
+            assert kw["prompt"].endswith(idea), kw["prompt"]
             assert [Path(p).read_bytes() for p in kw["image_paths"]] == [TINY_PNG, BLUE_PNG]
         else:
             assert not kw.get("image_paths")
@@ -104,6 +107,8 @@ async def exercise(directory):
         receipt = "android-receipt-" + str(len(calls))
         await kw["before_submit"]()
         await kw["on_submit"](receipt)
+        if len(calls) == 3:
+            raise JimengCliGenerationFailed(submit_id=receipt, reason="测试生成失败", result={})
         destination = kw["output_dir"] / "clip.mp4"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(clip.read_bytes())
@@ -119,6 +124,7 @@ async def exercise(directory):
     agent_service.generation_scheduler = scheduler
 
     cursors = []
+    switches = []
 
     def publish_backlog():
         owner = (directory / "owner").read_text(encoding="ascii")
@@ -136,6 +142,15 @@ async def exercise(directory):
         async def observed(message):
             if message["type"] == "http.response.start":
                 requests.append((scope["method"], scope["path"].split("/")[1:3], message["status"]))
+                if scope["method"] == "PATCH" and scope["path"].endswith("/auto-retry"):
+                    switches.append(message["status"])
+                    if len(switches) in {3, 4}:
+                        # The fixture has no background poller. Force admission immediately
+                        # after the stale and fresh requests so a late debit is observable.
+                        await run_retries.dispatch_ready_retries()
+                        await scheduler.wait_idle(timeout=5)
+                        await run_retries.dispatch_ready_retries()
+                        assert len(calls) == len(switches)
             await send(message)
             if scope.get("path") != "/notifications/stream":
                 return
@@ -162,17 +177,19 @@ async def exercise(directory):
             await asyncio.to_thread(exercise_client, directory, origin)
             await studio_actions.dispatch_running_plans()
             checked = (directory / "checked").read_text().splitlines()
-            assert len(checked) == len(store.list_agent_runs()) == 2
-            assert len(turns) == 1 and len(codes) == 2 and calls == ["multimodal2video", "text2video"]
+            assert len(checked) == len(store.list_agent_runs()) == 4
+            assert len(turns) == 1 and len(codes) == 2 and calls == expected_calls
+            assert switches == [200, 200, 409, 200]
             assert len(store.list_uploaded_references()) == 2
             for index, run_id in enumerate(checked, 1):
                 record = store.get_agent_run(run_id)
-                assert record["status"] == "completed"
+                assert record["status"] == ("failed" if index == 3 else "completed")
                 assert store.get_shot(record["scenes"][0]["id"])["externalTaskId"] == f"android-receipt-{index}"
                 ledger = store.list_credit_transactions(run_id=run_id)
-                assert [(e["type"], e["amount"]) for e in ledger] == [("debit", -10)]
-                assert store.get_user(user_id=record["userId"])["creditBalance"] == 980
-            assert len([r for r in requests if r[:2] == ("POST", ["agent", "runs"]) and r[2] == 200]) == 2
+                expected = [("debit", -10)] + ([("refund", 10)] if index == 3 else [])
+                assert sorted((e["type"], e["amount"]) for e in ledger) == expected
+                assert store.get_user(user_id=record["userId"])["creditBalance"] == 970
+            assert requests.count(("POST", ["agent", "runs"], 200)) == 3
             assert ("GET", ["agent", "events"], 200) in requests
             assert cursors == [b"after=2000000000", b"after=2000000256"], cursors
             assert requests.count(("POST", ["studio-agent", "chat"], 200)) == 2
@@ -180,9 +197,9 @@ async def exercise(directory):
             with store.transaction(immediate=False) as db:
                 assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             print("Kotlin/FastAPI passed", len(requests), "HTTP responses, 2 users, 2 references, "
-                  "380 ordered notices across 2 connections, 2 order replies, 2 chat replies, 1 director turn, "
-                  "409 stale approval and 409 replayed retry enable, "
-                  "2 provider calls, 2 debits, balance 980, SQLite ok")
+                  "380 ordered notices across 2 connections, 3 order replies, 2 chat replies, 1 director turn, "
+                  "409 stale approval and 409 replayed director and workspace retry enables, "
+                  "4 provider calls, 4 debits, 1 refund, balance 970, SQLite ok")
         except Exception:
             print("Offline HTTP responses (without query strings)", requests)
             raise

@@ -246,7 +246,49 @@ class LocalFastApiTest {
             assertEquals(directed, film.runs.single().id)
             assertEquals("第1镜", film.plans.single().shots.single().title)
             assertEquals(980, auth.refreshSession().getOrThrow().creditBalance)
-            fixture.resolve("checked").writeText(ready.id + "\n" + directed)
+            // A failed workspace order is refunded before retry. Two independent tabs
+            // race to enable and stop it. Repeating the old enable must not be billable.
+            val failed = repo.createRun(draft.copy(idea = "咖啡杯在窗台边缓慢转动")).getOrThrow()
+            val detailRetry = withTimeout(12_000) {
+                var latest = repo.getRunDetail(failed.id, followRetry = true).getOrThrow()
+                while (latest.autoRetry?.canStart != true) {
+                    delay(120)
+                    latest = repo.getRunDetail(failed.id, followRetry = true).getOrThrow()
+                }
+                latest
+            }
+            assertEquals(10, detailRetry.creditRefund)
+            val firstRevision = requireNotNull(detailRetry.autoRetry?.revision)
+            assertEquals(0L, firstRevision)
+            assertTrue(repo.setAutoRetry(failed.id, true, firstRevision).getOrThrow().autoRetry?.enabled == true)
+            val otherWindow = repository()
+            try {
+                otherWindow.start(again.id, origin)
+                val stopped = otherWindow.setAutoRetry(failed.id, false, null).getOrThrow()
+                assertFalse(requireNotNull(stopped.autoRetry).enabled)
+            } finally {
+                otherWindow.stop()
+            }
+            val stale = repo.setAutoRetry(failed.id, true, firstRevision).exceptionOrNull()
+            assertEquals(409, (stale as? ApiException)?.error?.statusCode)
+            val revision = requireNotNull(repo.getRunDetail(failed.id, followRetry = true).getOrThrow().autoRetry?.revision)
+            assertTrue(revision > firstRevision)
+            assertEquals(980, auth.refreshSession().getOrThrow().creditBalance)
+            repo.setAutoRetry(failed.id, true, revision).getOrThrow()
+            val retried = withTimeout(12_000) {
+                var latest = repo.getRunDetail(failed.id, followRetry = true).getOrThrow()
+                while (latest.status != "completed") {
+                    delay(120)
+                    latest = repo.getRunDetail(failed.id, followRetry = true).getOrThrow()
+                }
+                latest
+            }
+            assertEquals(failed.id, retried.autoRetryRootId)
+            assertNotEquals(failed.id, retried.id)
+            assertEquals(1, retried.autoRetry?.attempts)
+            assertEquals(draft.imageIds, retried.imageIds)
+            assertEquals(970, auth.refreshSession().getOrThrow().creditBalance)
+            fixture.resolve("checked").writeText(listOf(ready.id, directed, failed.id, retried.id).joinToString("\n"))
         } finally {
             repo.stop()
             client.dispatcher.cancelAll()

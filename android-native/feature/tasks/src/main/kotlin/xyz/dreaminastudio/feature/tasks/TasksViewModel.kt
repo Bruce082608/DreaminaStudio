@@ -57,14 +57,46 @@ data class FullscreenViewerState(
     val run: AgentRun,
     val initialIndex: Int = 0,
     val isLoadingDetail: Boolean = false,
+    val hasCurrentDetail: Boolean = false,
+    val retryRequest: Any? = null,
+    val retryError: String? = null,
 ) {
     // History summaries omit reference IDs and roles, even when a preview is available.
     val remixSource: AgentRun? get() = run.takeUnless { it.summaryOnly }
 
-    fun withDetail(detail: AgentRun?): FullscreenViewerState = copy(
-        run = detail?.takeIf { it.id == run.id && !it.summaryOnly && (run.summaryOnly || it.updatedAt >= run.updatedAt) } ?: run,
-        isLoadingDetail = false,
-    )
+    val canEnableRetry: Boolean get() = hasCurrentDetail && !isLoadingDetail && retryRequest == null &&
+        run.status == "failed" && run.autoRetry?.let { !it.enabled && it.canStart && it.revision != null } == true
+    val canStopRetry: Boolean get() = !isLoadingDetail && retryRequest == null && run.autoRetry?.enabled == true
+
+    fun withDetail(detail: AgentRun?): FullscreenViewerState {
+        val next = detail?.takeIf {
+            if (it.summaryOnly || (run.userId.isNotBlank() && it.userId != run.userId)) return@takeIf false
+            if (it.id != run.id) {
+                // follow_retry can advance to a newer child, never to another order or an older attempt.
+                return@takeIf it.autoRetryRootId == (run.autoRetryRootId ?: run.id) && it.createdAt >= run.createdAt
+            }
+            if (run.summaryOnly) return@takeIf true
+            val oldRevision = run.autoRetry?.revision
+            val revision = it.autoRetry?.revision
+            it.updatedAt >= run.updatedAt && (oldRevision == null || revision == null || revision >= oldRevision)
+        }
+        return copy(run = next ?: run, isLoadingDetail = false, hasCurrentDetail = next != null, retryRequest = null)
+    }
+
+    fun withLiveRun(update: AgentRun): FullscreenViewerState {
+        if (update.id != run.id || update.updatedAt < run.updatedAt || (update.summaryOnly && !run.summaryOnly)) return this
+        if (run.userId.isNotBlank() && update.userId != run.userId) return this
+        val oldRevision = run.autoRetry?.revision
+        val revision = update.autoRetry?.revision
+        if (oldRevision != null && revision != null && revision < oldRevision) return this
+        // SSE and list responses omit the switch even on a still-failed task.
+        if (update.updatedAt == run.updatedAt && update.status == run.status &&
+            run.autoRetry != null && update.autoRetry == null) return this
+        val next = if (CreationEngine.isInFlightRun(update) && update.autoRetry == null && run.autoRetry?.enabled == true) {
+            update.copy(autoRetry = run.autoRetry)
+        } else update
+        return copy(run = next, hasCurrentDetail = hasCurrentDetail && next == run)
+    }
 }
 
 data class FollowUpSheetState(
@@ -356,14 +388,7 @@ class TasksViewModel(
                     val activeViewer = state.viewerState
                     val updatedViewer = if (activeViewer != null) {
                         val updatedRun = runs.firstOrNull { it.id == activeViewer.run.id }
-                        if (updatedRun != null &&
-                            updatedRun.updatedAt >= activeViewer.run.updatedAt &&
-                            (!updatedRun.summaryOnly || activeViewer.run.summaryOnly)
-                        ) {
-                            activeViewer.copy(run = updatedRun)
-                        } else {
-                            activeViewer
-                        }
+                        updatedRun?.let(activeViewer::withLiveRun) ?: activeViewer
                     } else {
                         null
                     }
@@ -630,20 +655,22 @@ class TasksViewModel(
         }
     }
 
-    fun toggleAutoRetry(runId: String, enabled: Boolean) {
+    fun toggleAutoRetry(displayed: AgentRun, enabled: Boolean) {
+        val viewer = _uiState.value.viewerState ?: return
+        if (viewer.run != displayed || !(if (enabled) viewer.canEnableRetry else viewer.canStopRetry)) return
+        val request = Any()
+        _uiState.update { it.copy(viewerState = viewer.copy(retryRequest = request, retryError = null)) }
         viewModelScope.launch {
-            runsRepository.setAutoRetry(runId = runId, enabled = enabled).fold(
-                onSuccess = {
-                    _uiState.update {
-                        it.copy(bannerMessage = if (enabled) "已开启自动重试" else "已关闭自动重试")
-                    }
-                },
-                onFailure = { error ->
-                    _uiState.update {
-                        it.copy(errorMessage = extractErrorMessage(error, "更新自动重试失败"))
-                    }
-                },
-            )
+            val result = runsRepository.setAutoRetry(displayed.id, enabled, displayed.autoRetry?.revision)
+            val error = result.exceptionOrNull()?.let { extractErrorMessage(it, "更新自动重试失败") }
+            // A lost response or a concurrent stop requires a read, never an automatic second PATCH.
+            val detail = result.getOrNull() ?: runsRepository.getRunDetail(displayed.id, followRetry = true).getOrNull()
+            _uiState.update { state ->
+                val active = state.viewerState
+                if (active == null || active.retryRequest !== request) state else state.copy(
+                    viewerState = active.withDetail(detail).copy(retryError = error),
+                )
+            }
         }
     }
 
@@ -713,14 +740,14 @@ class TasksViewModel(
 
     fun retryViewerDetail() {
         val viewer = _uiState.value.viewerState ?: return
-        if (viewer.isLoadingDetail || viewer.remixSource != null) return
-        _uiState.update { it.copy(viewerState = viewer.copy(isLoadingDetail = true)) }
+        if (viewer.isLoadingDetail || viewer.retryRequest != null) return
+        _uiState.update { it.copy(viewerState = viewer.copy(isLoadingDetail = true, retryError = null)) }
         loadViewerDetail(viewer.run.id)
     }
 
     private fun loadViewerDetail(runId: String) {
         viewerDetailJob = viewModelScope.launch {
-            val detail = runsRepository.getRunDetail(runId).getOrNull()
+            val detail = runsRepository.getRunDetail(runId, followRetry = true).getOrNull()
             _uiState.update { state ->
                 val current = state.viewerState
                 if (current?.run?.id == runId) state.copy(viewerState = current.withDetail(detail)) else state

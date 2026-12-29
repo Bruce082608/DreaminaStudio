@@ -13,11 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,7 +22,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,7 +38,7 @@ fun InFlightTaskCard(
     contract: CreationContract,
     nowEpochMs: Long,
     onCancel: () -> Unit,
-    onToggleAutoRetry: (Boolean) -> Unit,
+    onManageRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
@@ -104,20 +100,10 @@ fun InFlightTaskCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val retry = run.autoRetry
-                if (retry != null && (retry.canStart || retry.enabled)) {
-                    Row(
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            .toggleable(value = retry.enabled, role = Role.Checkbox, onValueChange = onToggleAutoRetry),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Checkbox(checked = retry.enabled, onCheckedChange = null)
-                        Text(
-                            text = if (retry.enabled && retry.attempts > 0) "自动重试 (${retry.attempts})" else "自动重试",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (retry.enabled) colors.brandInk else colors.muted,
-                        )
+                if (run.autoRetryRootId != null || run.autoRetry?.enabled == true ||
+                    run.idempotencyKey?.startsWith("studio-plan:") == true) {
+                    TextButton(onClick = onManageRetry, modifier = Modifier.weight(1f)) {
+                        Text("管理自动重试", style = MaterialTheme.typography.labelMedium)
                     }
                 } else {
                     Text(

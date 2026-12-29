@@ -96,6 +96,7 @@ fun FullscreenMediaViewer(
     onShareMedia: (context: Context, url: String, filename: String, mimeType: String) -> Unit,
     onRemix: (AgentRun) -> Unit,
     onRetryDetail: () -> Unit,
+    onToggleRetry: (AgentRun, Boolean) -> Unit,
     onOpenFollowUp: (AgentRun, FollowUpKind) -> Unit,
     onMoveToFolder: (runId: String, folderKey: String) -> Unit,
     onCreateFolder: (name: String) -> Unit,
@@ -123,7 +124,8 @@ fun FullscreenMediaViewer(
     var showParamsSheet by remember { mutableStateOf(false) }
     var showMoveSheet by remember { mutableStateOf(false) }
     var showCreateFolderSheet by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember(run.id) { mutableStateOf(false) }
+    var confirmRetry by remember(run.id, run.autoRetry?.revision) { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(
         initialPage = viewerState.initialIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0)),
@@ -340,6 +342,13 @@ fun FullscreenMediaViewer(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val retry = run.autoRetry
+                    val retryMessage = viewerState.retryError ?: retry?.error
+                    if (!retryMessage.isNullOrBlank()) {
+                        FeedbackPill(text = retryMessage, isError = true)
+                    } else if (retry?.enabled == true) {
+                        FeedbackPill(text = "自动重试中 · 已重试 ${retry.attempts} 次", isError = false)
+                    }
                     // Export feedback pill
                     when (exportState) {
                         is MediaExportState.Success -> {
@@ -403,6 +412,24 @@ fun FullscreenMediaViewer(
                                 )
                             }
 
+                            when {
+                                viewerState.retryRequest != null -> DockActionButton(
+                                    label = "更新中", icon = Icons.Rounded.Refresh, isLoading = true, onClick = {},
+                                )
+                                viewerState.canStopRetry -> DockActionButton(
+                                    label = "停止自动重试", icon = Icons.Rounded.Refresh,
+                                    onClick = { onToggleRetry(run, false) },
+                                )
+                                viewerState.canEnableRetry -> DockActionButton(
+                                    label = "开启自动重试", icon = Icons.Rounded.Refresh,
+                                    onClick = { confirmRetry = true },
+                                )
+                                !viewerState.hasCurrentDetail && viewerState.remixSource != null &&
+                                    (run.status == "failed" || run.autoRetryRootId != null) -> DockActionButton(
+                                        label = "刷新重试状态", icon = Icons.Rounded.Refresh,
+                                        isLoading = viewerState.isLoadingDetail, onClick = onRetryDetail,
+                                    )
+                            }
                             val source = viewerState.remixSource
                             if (source == null) {
                                 DockActionButton(
@@ -470,6 +497,28 @@ fun FullscreenMediaViewer(
         CreateFolderSheet(
             onConfirm = { name -> onCreateFolder(name) },
             onDismiss = { showCreateFolderSheet = false },
+        )
+    }
+
+    if (confirmRetry && viewerState.canEnableRetry) {
+        val cost = run.creditCost.takeIf { it > 0 } ?: run.estimatedCreditCost
+        AlertDialog(
+            onDismissRequest = { confirmRetry = false },
+            containerColor = colors.surfaceOpaque,
+            title = { Text("开启自动重试？") },
+            text = {
+                val pricing = if (cost > 0) "每次提交最多扣 $cost 积分。" else "每次提交可能扣除积分。"
+                Text("将沿用本次任务的参数和素材，失败后继续尝试。$pricing 可在任务详情停止后续提交。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRetry = false
+                    onToggleRetry(run, true)
+                }) { Text("确认开启") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRetry = false }) { Text("取消") }
+            },
         )
     }
 

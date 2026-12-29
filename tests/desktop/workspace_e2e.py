@@ -51,9 +51,10 @@ def isolate(folder):
 async def exercise(folder, bundle):
     isolate(folder)
     import uvicorn
-    from backend import agent_service, app_config, main, studio_actions, studio_agent, studio_director, studio_media_review
+    from backend import (agent_service, app_config, main, run_retries, studio_actions, studio_agent,
+                         studio_director, studio_media_review)
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
-    from backend.jimeng_cli import JimengCliResult
+    from backend.jimeng_cli import JimengCliGenerationFailed, JimengCliResult
     from backend.routes import auth_routes
     from backend.test_director_paid_intent import plan
     from backend.test_studio_agent import ScriptedModel
@@ -69,6 +70,8 @@ async def exercise(folder, bundle):
     inspections = []
     delivered = []
     workers = []
+    switches = []
+    release_child = asyncio.Event()
     for name, data in [("cup.png", TINY_PNG), ("room.png", BLUE_PNG)]:
         (folder / name).write_bytes(data)
 
@@ -154,7 +157,7 @@ async def exercise(folder, bundle):
 
     async def generate(**kw):
         calls.append((kw["task_type"], kw["prompt"], kw["model"], kw["duration"], kw["ratio"]))
-        assert len(calls) <= 4
+        assert len(calls) <= 6
         if len(calls) == 2:
             assert kw["task_type"] == "multimodal2video" and kw["duration"] == 5
             assert kw["ratio"] == "16:9" and kw["model"] == "seedance2.0fast" and kw["resolution"] == "720p"
@@ -162,13 +165,21 @@ async def exercise(folder, bundle):
         if len(calls) == 3:
             workers.extend([asyncio.create_task(studio_actions.plan_dispatch_worker()),
                             asyncio.create_task(studio_director.director_worker())])
-        if len(calls) >= 3:
+        if len(calls) in (3, 4):
             assert kw["task_type"] == "text2video" and not kw.get("image_paths")
             assert kw["prompt"] == "黄昏，海面上亮起五盏浮标灯"
             assert kw["model"] == "seedance2.0fast" and kw["duration"] == 5 and kw["ratio"] == "16:9"
+        if len(calls) >= 5:
+            assert kw["prompt"] == "傍晚的山间公路，镜头缓慢向前。" and not kw.get("image_paths")
+            assert calls[4] == calls[-1]
         submit_id = f"offline-receipt-{len(calls)}"
         await kw["before_submit"]()
         await kw["on_submit"](submit_id)
+        if len(calls) == 5:
+            raise JimengCliGenerationFailed(submit_id=submit_id, reason="测试生成失败", result={})
+        if len(calls) == 6:
+            # Keep the accepted child active until the UI has stopped future retries.
+            await asyncio.wait_for(release_child.wait(), timeout=30)
         destination = kw["output_dir"] / "clip.mp4"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes((retake_clip if len(calls) == 4 else clip).read_bytes())
@@ -182,10 +193,30 @@ async def exercise(folder, bundle):
         retry_predicate=agent_service.is_retryable_generation_error,
     )
     agent_service.generation_scheduler = scheduler
+
+    async def test_app(scope, receive, send):
+        if scope["method"] != "PATCH" or not scope["path"].endswith("/auto-retry"):
+            return await main.app(scope, receive, send)
+
+        async def observed(message):
+            if message["type"] == "http.response.start":
+                switches.append(message["status"])
+                # Finish the stale admission check before an independent client
+                # can receive its response and send the next PATCH.
+                if len(switches) in (3, 4):
+                    await run_retries.dispatch_ready_retries()
+                    if len(switches) == 3:
+                        assert len(store.list_agent_runs()) == 5
+                elif len(switches) == 5:
+                    release_child.set()
+            await send(message)
+
+        await main.app(scope, receive, observed)
+
     exe = compile_host(folder, bundle)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(main.app, lifespan="off", timeout_graceful_shutdown=2,
+        server = uvicorn.Server(uvicorn.Config(test_app, lifespan="off", timeout_graceful_shutdown=2,
                                                 access_log=False, log_level="warning"))
         backend = asyncio.create_task(server.serve(sockets=[listener]))
         try:
@@ -211,7 +242,8 @@ async def exercise(folder, bundle):
             run = store.get_agent_run(observed["id"])
             assert run["status"] == "completed" and run["scenes"][0]["accountId"] == "offline"
             await studio_actions.dispatch_plan(observed["action"])
-            assert len(calls) == 4 and len(turns) == 5 and len(inspections) == 2
+            assert len(calls) == 6 and len(turns) == 5 and len(inspections) == 2
+            assert switches == [200, 200, 409, 200, 200]
             assert set(delivered) == {observed["directed"], observed["retake"]}
             assert calls[0] == (run["taskType"], run["idea"], run["jimengModel"], run["duration"], run["ratio"])
             directed = store.get_agent_run(observed["directed"])
@@ -223,24 +255,34 @@ async def exercise(folder, bundle):
             retake = store.get_agent_run(observed["retake"])
             assert retake["status"] == "completed" and retake["idea"] == edited["idea"]
             assert agent_service.output_url_to_local_path(retake["finalVideoUrl"]).read_bytes() == retake_clip.read_bytes()
-            assert edited["userId"] == retake["userId"] == run["userId"] and len(store.list_agent_runs()) == 4
+            assert edited["userId"] == retake["userId"] == run["userId"] and len(store.list_agent_runs()) == 6
             payload = store.get_studio_action(observed["action"])["payload"]
             assert payload["delivered"] and not payload.get("events")
             selected, = payload["shots"]
             assert selected["runId"] == retake["id"] and selected["qualityRetakes"] == 1
             assert selected["preferredRunId"] == observed["adopted"] == edited["id"]
             assert selected["quality"]["status"] == "passed"
-            records = [run, directed, edited, retake]
+            failed = store.get_agent_run(observed["failed"])
+            child = store.get_agent_run(observed["child"])
+            assert failed["status"] == "failed" and child["status"] == "completed"
+            assert child["autoRetryRootId"] == failed["id"]
+            switch = store.get_agent_run_retry(failed["id"])
+            assert switch["run_id"] == child["id"] and not switch["enabled"] and switch["attempts"] == 1
+            assert agent_service.output_url_to_local_path(child["finalVideoUrl"]).read_bytes() == clip.read_bytes()
+            records = [run, directed, edited, retake, failed, child]
             for index, record in enumerate(records, start=1):
                 assert store.get_shot(record["scenes"][0]["id"])["externalTaskId"] == f"offline-receipt-{index}"
                 ledger = store.list_credit_transactions(run_id=record["id"])
-                assert [(entry["type"], entry["amount"]) for entry in ledger] == [("debit", -record["creditCost"])]
+                expected = [("debit", -record["creditCost"])]
+                if record is failed:
+                    expected.append(("refund", record["creditCost"]))
+                assert sorted((entry["type"], entry["amount"]) for entry in ledger) == expected
                 assert record["creditCost"] > 0
             assert len(store.list_uploaded_references()) == 2
             with store.connection() as connection:
                 assert connection.execute("SELECT count(*) FROM studio_director_receipts").fetchone()[0] == 2
                 assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-            cost = sum(record["creditCost"] for record in records)
+            cost = sum(record["creditCost"] for record in records if record is not failed)
             balance = store.get_user(user_id=run["userId"])["creditBalance"]
             assert balance == 1000 - cost
             print("Desktop smoke passed", observed, "provider calls", len(calls), "cost", cost, "balance", balance)

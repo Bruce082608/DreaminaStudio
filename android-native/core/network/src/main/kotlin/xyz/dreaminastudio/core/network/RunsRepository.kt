@@ -195,8 +195,9 @@ class RunsRepository(
         removeRun(owner, runId)
     }
 
-    suspend fun setAutoRetry(runId: String, enabled: Boolean): Result<AgentRun> = withSession { owner ->
-        api.setAgentRunAutoRetry(runId, AgentRunAutoRetryUpdate(enabled)).also { mergeRun(owner, it) }
+    suspend fun setAutoRetry(runId: String, enabled: Boolean, expectedRevision: Long?): Result<AgentRun> = withSession { owner ->
+        val update = AgentRunAutoRetryUpdate(enabled, expectedRevision.takeIf { enabled })
+        api.setAgentRunAutoRetry(runId, update).also { mergeRun(owner, it) }
     }
 
     suspend fun getRunDetail(runId: String, followRetry: Boolean = false): Result<AgentRun> = withSession { owner ->
@@ -320,6 +321,9 @@ class RunsRepository(
     private fun shouldAcceptUpdate(existing: AgentRun, incoming: AgentRun): Boolean {
         if (incoming.updatedAt > existing.updatedAt) return true
         if (incoming.updatedAt < existing.updatedAt) return false
+        val currentRevision = existing.autoRetry?.revision
+        val nextRevision = incoming.autoRetry?.revision
+        if (currentRevision != null && nextRevision != null && nextRevision < currentRevision) return false
         val existingInFlight = CreationEngine.isInFlightRun(existing)
         val incomingInFlight = CreationEngine.isInFlightRun(incoming)
         return existingInFlight || !incomingInFlight

@@ -260,6 +260,8 @@ function staleRunSnapshot(existing, run) {
   if (!existing || existing.id !== run.id) return false;
   const previous = Number(existing.updatedAt);
   const incoming = Number(run.updatedAt);
+  if (incoming === previous && Number.isSafeInteger(existing.autoRetry?.revision)
+    && Number.isSafeInteger(run.autoRetry?.revision) && run.autoRetry.revision < existing.autoRetry.revision) return true;
   return previous > incoming || (
     previous === incoming && ['completed', 'cancelled'].includes(existing.status)
     && activeRunStatuses.has(run.status)
@@ -1409,7 +1411,9 @@ function Workspace({
 
   function syncAgentRun(latestRun) {
     // Multiple SSE records can arrive in one network chunk before React renders.
-    latestRunVersionRef.current = { id: latestRun.id, updatedAt: latestRun.updatedAt, status: latestRun.status };
+    latestRunVersionRef.current = {
+      id: latestRun.id, updatedAt: latestRun.updatedAt, status: latestRun.status, autoRetry: latestRun.autoRetry,
+    };
     if (activeRunIdRef.current !== latestRun.id) {
       activeRunIdRef.current = latestRun.id;
       setActiveRunId(latestRun.id);
@@ -1508,7 +1512,16 @@ function Workspace({
         pollAgentRunRef.current?.(run.id);
         return;
       }
-      if (!syncAgentRun(run)) {
+      const previous = latestRunVersionRef.current?.id === run.id ? latestRunVersionRef.current : activeProject;
+      const progressOnly = activeRunStatuses.has(run.status) && !run.autoRetry && run.autoRetryRootId;
+      if (progressOnly && (!previous?.autoRetry || previous.id !== run.id || previous.updatedAt === run.updatedAt)) {
+        // A reconnect or an older server can signal a switch with a tied timestamp.
+        pollAgentRunRef.current?.(run.id);
+        return;
+      }
+      // A normal progress event omits the switch. Keep the stop control and
+      // use the scheduled detail refresh instead of a GET per progress tick.
+      if (!syncAgentRun(progressOnly ? { ...run, autoRetry: previous.autoRetry } : run)) {
         const nextDelay = sseHealthyRef.current ? AGENT_POLL_FALLBACK_INTERVAL : AGENT_POLL_INTERVAL;
         timers.current = [setTimeout(() => pollAgentRunRef.current?.(run.id), nextDelay)];
       }
@@ -2257,7 +2270,7 @@ function Workspace({
     }
   }
 
-  async function setRunAutoRetry(runId, enabled) {
+  async function setRunAutoRetry(runId, enabled, revision) {
     if (!runId || retryChangeRef.current) return false;
     if (activeRunIdRef.current === runId) clearTaskTimers();
     retryChangeRef.current = runId;
@@ -2267,7 +2280,7 @@ function Workspace({
       const updated = await apiRequest(`/agent/runs/${encodeURIComponent(runId)}/auto-retry`, {
         method: 'PATCH',
         authToken: auth?.token,
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify(enabled && Number.isSafeInteger(revision) ? { enabled, expectedRevision: revision } : { enabled }),
         requestPolicy: { requestLabel: '更新自动重试', timeoutMs: 12000 },
       });
       if (activeRunIdRef.current === runId && !submissionInFlightRef.current) {
@@ -2728,7 +2741,7 @@ function Workspace({
                 aria-busy={retryChangingRunId === activeRunId}
                 className="single-result-action"
                 disabled={Boolean(retryChangingRunId)}
-                onClick={() => setRunAutoRetry(activeRunId, true)}
+                onClick={() => setRunAutoRetry(activeRunId, true, autoRetry?.revision)}
                 type="button"
               >
                 {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} /> : <RotateCcw size={16} />}

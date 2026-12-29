@@ -1,5 +1,7 @@
 package xyz.dreaminastudio.core.model
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -140,11 +142,15 @@ data class AgentRunAutoRetry(
     val canStart: Boolean = false,
     val attempts: Int = 0,
     val error: String? = null,
+    val revision: Long? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AgentRunAutoRetryUpdate(
     val enabled: Boolean,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val expectedRevision: Long? = null,
 )
 
 @Serializable

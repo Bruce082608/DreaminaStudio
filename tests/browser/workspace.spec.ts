@@ -1907,6 +1907,24 @@ test('the result shows one queue note with useful numbers and hides it while gen
   await expect(facts.getByText('分辨率')).toBeVisible();
 });
 
+async function installLiveRunStream(page: Page) {
+  // Keep the browser stream open. A new connection would trigger its own refresh.
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.endsWith('/api/agent/events')) return original(input, init);
+      const body = new ReadableStream({
+        start(controller) {
+          const send = (event: Event) => controller.enqueue(new TextEncoder().encode((event as CustomEvent).detail));
+          window.addEventListener('qa-run-events', send, { signal: init?.signal ?? undefined });
+        },
+      });
+      return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+    };
+  });
+}
+
 for (const delivery of ['late progress', 'completion and late progress together', 'completion and tied queue status'] as const) {
   test('active task survives ' + delivery, async ({ page }) => {
     const state = await app(page);
@@ -1919,21 +1937,7 @@ for (const delivery of ['late progress', 'completion and late progress together'
     const finished = { ...active, status: 'completed', stage: 'completed', progress: 100, updatedAt: 6,
       finalVideoUrl: '/race-result.webm' };
     await page.clock.install();
-    // Keep the browser stream open. A new connection would trigger its own refresh.
-    await page.addInitScript(() => {
-      const original = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        const url = input instanceof Request ? input.url : String(input);
-        if (!url.endsWith('/api/agent/events')) return original(input, init);
-        const body = new ReadableStream({
-          start(controller) {
-            const send = (event: Event) => controller.enqueue(new TextEncoder().encode((event as CustomEvent).detail));
-            window.addEventListener('qa-run-events', send, { signal: init?.signal ?? undefined });
-          },
-        });
-        return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
-      };
-    });
+    await installLiveRunStream(page);
     let polls = 0;
     let submitted = 0;
     await page.route('**/api/agent/runs', (route) => {
@@ -1975,6 +1979,52 @@ for (const delivery of ['late progress', 'completion and late progress together'
   });
 }
 
+test('live progress keeps the active retry stoppable and reflects a remote stop', async ({ page }) => {
+  const state = await app(page);
+  await installLiveRunStream(page);
+  const source = {
+    id: 'live-source', idea: '雪后的竹林', creationMode: 'single', taskType: 'text2video', mediaType: 'video',
+    status: 'failed', stage: 'failed', duration: 5, progress: 15, createdAt: 1, updatedAt: 1, scenes: [],
+  };
+  const active = {
+    ...source, id: 'live-retry', autoRetryRootId: source.id,
+    status: 'generating', stage: 'jimeng_generating', progress: 30, updatedAt: 3,
+  };
+  let stopped = false;
+  let polls = 0;
+  await page.route('**/api/agent/runs', route => (
+    route.request().method() === 'POST' ? route.fulfill({ json: source }) : route.fallback()
+  ));
+  await page.route(/\/api\/agent\/runs\/live-(source|retry)\?follow_retry=true/, route => {
+    polls++;
+    return route.fulfill({ json: {
+      ...active, ...(stopped ? { progress: 80, updatedAt: 8 } : {}),
+      autoRetry: { enabled: !stopped, stopped, canStart: false, attempts: 1 },
+    } });
+  });
+  await page.goto('/#/create');
+  await page.getByRole('textbox', { name: '文生视频提示词' }).fill(source.idea);
+  await page.getByRole('button', { name: '生成', exact: true }).click();
+  const card = page.locator('.single-result-panel');
+  const stop = card.getByRole('button', { name: '取消自动提交' });
+  await expect(stop).toBeVisible();
+  const event = () => page.evaluate(run => {
+    const detail = 'event: agent_run\ndata: ' + JSON.stringify(run) + '\n\n';
+    window.dispatchEvent(new CustomEvent('qa-run-events', { detail }));
+  }, { ...active, progress: 80, updatedAt: 8 });
+  await event();
+  await expect(card.locator('.single-result-progress')).toContainText('80%');
+  await expect(stop).toBeVisible();
+  expect(polls).toBe(1);
+  // The backend publishes the same run timestamp when only the switch changes.
+  stopped = true;
+  await event();
+  await expect(card.getByText('已取消自动提交')).toBeVisible();
+  await expect(stop).toHaveCount(0);
+  expect(polls).toBe(2);
+  expect(state.errors).toEqual([]);
+});
+
 test('workspace follows the latest video retry and lets the user stop it', async ({ page }) => {
   await app(page);
   const failed = {
@@ -1982,10 +2032,11 @@ test('workspace follows the latest video retry and lets the user stop it', async
     mediaType: 'video', jimengModel: 'seedance2.0fast', resolution: '720p', ratio: '16:9', duration: 5,
     status: 'failed', stage: 'failed', progress: 20, createdAt: 1, updatedAt: 1,
     scenes: [{ status: 'failed', error: '测试生成失败' }], finalVideoUrl: null as string | null,
-    autoRetry: { enabled: false, canStart: true, attempts: 0 },
+    autoRetry: { enabled: false, canStart: true, attempts: 0, revision: 0 as number | undefined },
   };
   let latest = failed;
-  const toggles: { enabled: boolean }[] = [];
+  const toggles: { enabled: boolean; expectedRevision?: number }[] = [];
+  let conflictRead = false;
   await page.route('**/api/agent/runs', (route) => (
     route.request().method() === 'POST' ? route.fulfill({ json: failed }) : route.fallback()
   ));
@@ -1993,7 +2044,13 @@ test('workspace follows the latest video retry and lets the user stop it', async
     if (route.request().method() === 'PATCH') {
       const body = route.request().postDataJSON();
       toggles.push(body);
+      if (toggles.length === 3) {
+        latest = { ...latest, autoRetry: { ...latest.autoRetry, revision: 8 } };
+        return route.fulfill({ status: 409, json: { detail: '其他窗口刚刚停止了自动重试，请重新确认' } });
+      }
       latest = { ...latest, autoRetry: { ...latest.autoRetry, enabled: body.enabled } };
+    } else if (toggles.length === 3) {
+      conflictRead = true;
     }
     await route.fulfill({ json: latest });
   });
@@ -2013,27 +2070,34 @@ test('workspace follows the latest video retry and lets the user stop it', async
   await expect(card.getByText('等待重新提交')).toBeVisible();
   latest = {
     ...latest, id: 'retry-first', status: 'queued', stage: 'queued', scenes: [], updatedAt: 2,
-    autoRetry: { enabled: true, canStart: false, attempts: 1 },
+    autoRetry: { enabled: true, canStart: false, attempts: 1, revision: undefined },
   };
   await expect(card.getByText('已重试 1 次')).toBeVisible({ timeout: 20000 });
   await stop.click();
   await expect(stop).toHaveCount(0);
   await expect(card.getByRole('button', { name: '取消生成' })).toBeVisible();
 
-  latest = { ...failed, id: latest.id, updatedAt: 3, autoRetry: { ...failed.autoRetry, attempts: 1 } };
+  latest = { ...failed, id: latest.id, updatedAt: 3, autoRetry: { ...failed.autoRetry, attempts: 1, revision: 7 } };
   await expect(start).toBeVisible({ timeout: 20000 });
+  await start.click();
+  await expect(page.getByText(/其他窗口刚刚停止了自动重试/).first()).toBeVisible();
+  await expect.poll(() => conflictRead).toBe(true);
+  await expect(start).toBeEnabled();
+  await expect(prompt).toHaveValue('这是编辑器里的新草稿');
+  expect(toggles).toEqual([{ enabled: true, expectedRevision: 0 }, { enabled: false }, { enabled: true, expectedRevision: 7 }]);
   await start.click();
   await expect(stop).toBeVisible();
   latest = {
     ...latest, id: 'retry-second', status: 'completed', stage: 'completed', progress: 100,
     scenes: [], updatedAt: 4, finalVideoUrl: '/retry-result.webm',
-    autoRetry: { enabled: false, canStart: false, attempts: 2 },
+    autoRetry: { enabled: false, canStart: false, attempts: 2, revision: undefined },
   };
   await expect(card.locator('video')).toHaveAttribute('src', /retry-result\.webm/, { timeout: 20000 });
   await expect(stop).toHaveCount(0);
   await expect(card.getByText('已重试 2 次')).toBeVisible();
   await expect(prompt).toHaveValue('这是编辑器里的新草稿');
-  expect(toggles).toEqual([{ enabled: true }, { enabled: false }, { enabled: true }]);
+  expect(toggles).toHaveLength(4);
+  expect(toggles[3]).toEqual({ enabled: true, expectedRevision: 8 });
 });
 
 test('refresh and route changes restore prompt parameters and unsubmitted binary files',async({page})=>{

@@ -98,6 +98,7 @@ try {
   await skip.click({ timeout: 1800 }).catch(() => {});
   const idea = '灰蓝海面的缓慢推镜，三盏浮标灯次第亮起。';
   await prompt.fill(idea);
+  await expect(page.locator('.single-submit-cost')).toHaveText('10 积分');
   await page.getByRole('button', { name: '生成', exact: true }).click();
   await expect(page.locator('.single-api-message')).toContainText(/网络|重试/, { timeout: 12000 });
   assert.equal(posts.length, 3);
@@ -105,6 +106,7 @@ try {
   page = await openPage();
   await page.goto(origin + '/#/create');
   await expect(page.locator('.single-composer textarea').first()).toHaveValue(idea);
+  await expect(page.locator('.single-submit-cost')).toHaveText('10 积分');
   await page.locator('.single-submit-button').click();
   await expect.poll(() => posts.length, { timeout: 12000 }).toBe(4);
   for (const post of posts) assert.deepEqual(post, posts[0]);
@@ -301,8 +303,16 @@ try {
   const expander = completedShot.locator('.plan-shot-toggle');
   if (await expander.getAttribute('aria-expanded') !== 'true') await expander.click();
   await completedShot.getByRole('button', { name: /比较版本/ }).click();
+  const versions = completedShot.locator('.agent-take-grid video');
+  // Wait for the two players' intrinsic sizes before clicking the button
+  // underneath. The second player can resize the grid after it is mounted.
+  await expect(versions).toHaveCount(2);
+  await expect.poll(() => versions.evaluateAll(players =>
+    players.every(player => player.readyState >= 1 && player.videoWidth > 0))).toBe(true);
+  const adopt = completedShot.getByRole('button', { name: '采用此版本' });
+  await expect(adopt).toBeEnabled();
   const selecting = peer.waitForResponse(response => new URL(response.url()).pathname === actionPath + '/shots/0/takes/select');
-  await completedShot.getByRole('button', { name: '采用此版本' }).click();
+  await adopt.click();
   const selected = await selecting;
   assert.equal(selected.status(), 200, await selected.text());
   assert.equal((await selected.json()).shots[0].preferredRunId, edited);
@@ -315,8 +325,58 @@ try {
   assert.equal(blue.status(), 200);
   assert.equal(Object.keys(files).length, 1);
   assert.equal(Buffer.compare(Object.values(files)[0], await blue.body()), 0, 'ZIP should contain the adopted blue take');
+  await page.close();
+  page = await openPage();
+  await page.goto(origin + '/#/create');
+  const editor = page.locator('.single-composer textarea').first();
+  await editor.fill('傍晚的山间公路，镜头缓慢向前。');
+  await expect(page.locator('.single-submit-cost')).toHaveText('10 积分');
+  await page.locator('.single-submit-button').click();
+  await expect.poll(() => posts.length).toBe(5);
+  const failed = posts[4].id;
+  assert.notEqual(posts[4].key, posts[0].key);
+  const resultCard = page.locator('.single-result-panel');
+  const startRetry = resultCard.getByRole('button', { name: '自动重试', exact: true });
+  const stopRetry = resultCard.getByRole('button', { name: '取消自动提交' });
+  await expect(startRetry).toBeVisible({ timeout: 15000 });
+  await editor.fill('保留新草稿，不能传给旧任务。');
+  const switchPath = runId => '/api/agent/runs/' + runId + '/auto-retry';
+  async function toggleRetry(button, runId, body) {
+    const changed = page.waitForResponse(r => new URL(r.url()).pathname === switchPath(runId));
+    await button.click();
+    const response = await changed;
+    assert.equal(response.status(), 200, await response.text());
+    assert.deepEqual(response.request().postDataJSON(), body);
+    return response.json();
+  }
+  const firstToggle = { enabled: true, expectedRevision: 0 };
+  await toggleRetry(startRetry, failed, firstToggle);
+  const paused = await toggleRetry(stopRetry, failed, { enabled: false });
+  assert.ok(paused.autoRetry.revision > 0);
+  const replayedSwitch = await peer.evaluate(async ({ path, routeId, firstToggle }) => {
+    const session = JSON.parse(localStorage.getItem('dreamina_studio_session_auth'));
+    const response = await fetch(path, {
+      method: 'PATCH', body: JSON.stringify(firstToggle),
+      headers: { Authorization: 'Bearer ' + session.token, 'X-Dreamina-Route': routeId, 'Content-Type': 'application/json' },
+    });
+    return response.status;
+  }, { path: switchPath(failed), routeId, firstToggle });
+  assert.equal(replayedSwitch, 409);
+  await toggleRetry(startRetry, failed, { enabled: true, expectedRevision: paused.autoRetry.revision });
+  const followRetry = () => readJson(page, '/api/agent/runs/' + failed + '?follow_retry=true');
+  await expect.poll(async () => (await followRetry()).status, { timeout: 10000 }).toBe('generating');
+  const child = (await followRetry()).id;
+  assert.notEqual(child, failed);
+  await expect(resultCard.getByText('已重试 1 次')).toBeVisible({ timeout: 18000 });
+  const ended = await toggleRetry(stopRetry, child, { enabled: false });
+  assert.equal(ended.autoRetry.enabled, false);
+  await expect(resultCard.locator('video')).toBeVisible({ timeout: 15000 });
+  await expect(stopRetry).toHaveCount(0);
+  await expect(editor).toHaveValue('保留新草稿，不能传给旧任务。');
+  assert.equal((await followRetry()).status, 'completed');
   assert.deepEqual(errors, []);
-  writeFileSync(receipt, JSON.stringify({ id, posts: posts.length, playback: playback.status(), history: saved.status(),
+  writeFileSync(receipt, JSON.stringify({ id, posts: posts.length, failed, child, replayedSwitch,
+    playback: playback.status(), history: saved.status(),
     directed, chatRequests: turns.length, refs: turns[0].messages[0].metadata.referenceIds.length,
     edited, staleApproval: stale.status(), staleEnable: lateEnable, newApproval: approved.status(), action: proposal.actionId,
     retake, rgb, quality: final.shots[0].quality.status, retakes: final.shots[0].qualityRetakes,
