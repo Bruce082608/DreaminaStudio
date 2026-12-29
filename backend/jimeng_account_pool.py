@@ -7,9 +7,11 @@ import re
 import secrets
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -43,6 +45,7 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+AccountAuthorization = Callable[[StateStore, sqlite3.Connection], object]
 
 
 class JimengAccountPoolError(RuntimeError):
@@ -141,6 +144,7 @@ class JimengAccountPoolService:
         message: str,
         *,
         actor: Optional[str] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> None:
         self.store.append_jimeng_account_event(
             {
@@ -150,7 +154,8 @@ class JimengAccountPoolService:
                 "actor": actor,
                 "message": message,
                 "createdAt": time.time(),
-            }
+            },
+            connection=connection,
         )
 
     def _configured_paths(
@@ -273,13 +278,15 @@ class JimengAccountPoolService:
         display_name: str,
         region: str,
         actor: str,
+        authorize: Optional[AccountAuthorization] = None,
     ) -> dict[str, Any]:
         account_id = f"jimeng-{secrets.token_hex(4)}"
         home_dir, pool_file = self._paths_for(account_id)
-        home_dir.mkdir(parents=True, exist_ok=True)
-        pool_file.parent.mkdir(parents=True, exist_ok=True)
-        record = self.store.create_jimeng_account(
-            {
+        store = self.store
+        with store.transaction() as connection:
+            if authorize:
+                authorize(store, connection)
+            record = store.create_jimeng_account({
                 "id": account_id,
                 "displayName": display_name,
                 "enabled": True,
@@ -292,20 +299,27 @@ class JimengAccountPoolService:
                 "tokenPoolFile": str(pool_file),
                 "homeDir": str(home_dir),
                 "source": "admin",
-            }
-        )
+            }, connection=connection)
+            self._append_event(account_id, "created", "管理员创建了账号栏位", actor=actor, connection=connection)
+            home_dir.mkdir(parents=True, exist_ok=True)
+            pool_file.parent.mkdir(parents=True, exist_ok=True)
         self.runtime_account(record)
-        self._append_event(account_id, "created", "管理员创建了账号栏位", actor=actor)
         return record
 
-    def set_enabled(self, account_id: str, *, enabled: bool, actor: str) -> dict[str, Any]:
-        record = self.store.update_jimeng_account(account_id, {"enabled": bool(enabled)})
-        self._append_event(
-            account_id,
-            "enabled" if enabled else "disabled",
-            "账号已启用并允许接收新任务" if enabled else "账号已停用，不再接收新任务",
-            actor=actor,
-        )
+    def set_enabled(
+        self, account_id: str, *, enabled: bool, actor: str, authorize: Optional[AccountAuthorization] = None,
+    ) -> dict[str, Any]:
+        store = self.store
+        with store.transaction() as connection:
+            if authorize:
+                authorize(store, connection)
+            record = store.update_jimeng_account(account_id, {"enabled": bool(enabled)}, connection=connection)
+            self._append_event(
+                account_id,
+                "enabled" if enabled else "disabled",
+                "账号已启用并允许接收新任务" if enabled else "账号已停用，暂停接收新任务和后台回收",
+                actor=actor, connection=connection,
+            )
         return record
 
     def check_deletable(self, account_id: str) -> dict[str, Any]:
@@ -328,7 +342,23 @@ class JimengAccountPoolService:
             raise JimengAccountInUse("该账号还有正在执行的任务，请等任务结束后再删除")
         return record
 
-    def delete_account(self, account_id: str, *, actor: str) -> None:
+    def account_change_running(self, account_id: str) -> bool:
+        lock = self._account_locks.get(account_id)
+        return bool(lock and lock.locked())
+
+    @asynccontextmanager
+    async def deletion_guard(self, account_id: str):
+        # Login setup can already be awaiting the CLI before any of the
+        # background login tasks exists. Serialize that gap with removal.
+        lock = self._account_locks.setdefault(account_id, asyncio.Lock())
+        if lock.locked():
+            raise JimengAccountInUse("该账号正在登录或变更，请稍后再试")
+        async with lock:
+            yield
+
+    def delete_account(
+        self, account_id: str, *, actor: str, authorize: Optional[AccountAuthorization] = None,
+    ) -> None:
         """Delete a disabled, idle account together with its saved logins.
 
         The account's directory holds the official CLI, jimeng-novel and
@@ -336,7 +366,11 @@ class JimengAccountPoolService:
         accounts directory.
         """
         record = self.check_deletable(account_id)
-        self.store.delete_jimeng_account(account_id)
+        if not self.store.delete_jimeng_account(
+            account_id, expected_updated_at=record["updatedAt"],
+            novel_account_id=novel_provider.lane_account_id(account_id), authorize=authorize,
+        ):
+            raise JimengAccountInUse("账号状态已变化，或仍有执行、交付或待核对的订单，请刷新后检查")
         self._runtime_accounts.pop(account_id, None)
         for state in (
             self._login_tasks,
@@ -414,8 +448,8 @@ class JimengAccountPoolService:
         try:
             record = self.store.get_jimeng_account(account_id)
         except RecordNotFoundError:
-            return True
-        if not record["enabled"]:
+            return False
+        if not record["enabled"] or self.account_change_running(account_id):
             return False
         if allow_mock:
             return True

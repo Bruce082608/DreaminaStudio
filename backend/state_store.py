@@ -3940,10 +3940,40 @@ class StateStore:
             )
             return payload
 
-    def delete_jimeng_account(self, account_id: str) -> bool:
-        """Remove an account record; its events and leases go with it."""
+    def delete_jimeng_account(
+        self, account_id: str, *, expected_updated_at: float, novel_account_id: str,
+        authorize: Optional[Callable[[StateStore, sqlite3.Connection], object]] = None,
+    ) -> bool:
+        """Only remove the same disabled, unencumbered slot checked by the pool."""
         with self.transaction() as connection:
-            connection.execute("DELETE FROM jimeng_account_leases WHERE account_id = ?", (account_id,))
+            if authorize:
+                authorize(self, connection)
+            record = self.get_jimeng_account(account_id, connection=connection)
+            if record["enabled"] or record["updatedAt"] != expected_updated_at or record.get("source") == "environment":
+                return False
+            # A live lease could have appeared between preflight and this
+            # write. Cascading a delete must never take a claim away from a worker.
+            if connection.execute(
+                "SELECT 1 FROM jimeng_account_leases WHERE account_id = ? AND expires_at > ? LIMIT 1",
+                (account_id, time.time()),
+            ).fetchone():
+                return False
+            # Manual review rows are terminal for the scheduler and can fall
+            # out of its cache. A completed shot can also await final delivery.
+            if connection.execute(
+                """
+                SELECT 1 FROM agent_runs r JOIN shots s ON s.run_id = r.id
+                WHERE s.account_id IN (?, ?) AND (
+                    r.stage = 'manual_reconciliation'
+                    OR (r.status IN ('queued', 'generating', 'reconciling') AND
+                        (json_extract(s.payload, '$.externalTaskId') IS NOT NULL
+                         OR json_extract(s.payload, '$.externalSubmissionUncertain') = 1))
+                    OR (r.status = 'failed' AND json_extract(s.payload, '$.externalReconciliationState') = 'pending')
+                ) LIMIT 1
+                """,
+                (account_id, novel_account_id),
+            ).fetchone():
+                return False
             cursor = connection.execute("DELETE FROM jimeng_accounts WHERE id = ?", (account_id,))
             return cursor.rowcount > 0
 

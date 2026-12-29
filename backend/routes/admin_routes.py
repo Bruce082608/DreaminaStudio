@@ -8,6 +8,7 @@ through their owning modules at call time.
 import functools
 import hashlib
 import logging
+import sqlite3
 import time
 from typing import List, Optional
 
@@ -772,11 +773,14 @@ def create_jimeng_account(
             display_name=payload.displayName,
             region=payload.region,
             actor=current_user.email,
+            authorize=lambda store, connection: revalidate_admin(store, current_user, connection, super_admin=True),
         )
         agent_service.generation_scheduler.register_account(jimeng_account_pool.runtime_account(record))
         agent_service.generation_scheduler.register_account(agent_service.novel_lane_account(record["id"]))
     except IdempotencyConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(status_code=503, detail="创建账号失败，请刷新后确认账号列表") from exc
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
 
 
@@ -909,9 +913,12 @@ def update_jimeng_account_enabled(
             account_id,
             enabled=payload.enabled,
             actor=current_user.email,
+            authorize=lambda store, connection: revalidate_admin(store, current_user, connection, super_admin=True),
         )
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="保存账号状态失败，请刷新后重试") from exc
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
 
 
@@ -922,11 +929,16 @@ async def delete_jimeng_account(
 ):
     """Delete a disabled account that no task depends on, with its saved logins."""
     try:
-        await agent_service.delete_jimeng_account(account_id, actor=current_user.email)
+        await agent_service.delete_jimeng_account(
+            account_id, actor=current_user.email,
+            authorize=lambda store, connection: revalidate_admin(store, current_user, connection, super_admin=True),
+        )
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="账号不存在或已被删除") from exc
     except JimengAccountInUse as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="删除账号失败，请刷新后确认账号列表") from exc
     except JimengAccountPoolError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())

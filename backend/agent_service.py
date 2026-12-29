@@ -22,7 +22,7 @@ try:
     from . import app_config, runtime_state
     from . import generation_timing
     from .runtime_state import run_state_lock
-    from .performance import run_blocking
+    from .performance import finish_before_cancel, run_blocking
     from .app_config import (
         GENERATION_ESTIMATED_TASK_SECONDS,
         LATE_RECONCILIATION_BATCH_SIZE,
@@ -118,7 +118,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import app_config, runtime_state
     import generation_timing
     from runtime_state import run_state_lock
-    from performance import run_blocking
+    from performance import finish_before_cancel, run_blocking
     from app_config import (
         GENERATION_ESTIMATED_TASK_SECONDS,
         LATE_RECONCILIATION_BATCH_SIZE,
@@ -2230,14 +2230,16 @@ async def _account_for_recovery(shot: Shot, provider: str) -> Optional[Generatio
             # Distinguish a deleted slot from a temporary pause or expired login.
             await run_blocking("generation_account", get_state_store().get_jimeng_account, pool_id)
             return None
-        if shot.accountId == owner and not jimeng_account_pool.novel_login_running(pool_id):
+        if (shot.accountId == owner and not jimeng_account_pool.account_change_running(pool_id)
+                and not jimeng_account_pool.novel_login_running(pool_id)):
             return account
         return None
     record = await run_blocking("generation_account", get_state_store().get_jimeng_account, owner)
     if shot.accountId != owner or not record["enabled"] or record.get("officialLoginState") != "logged_in":
         return None
     account = late_reconciliation_account(shot)
-    if (account and account.backend != "legacy" and not jimeng_account_pool.official_login_running(owner)
+    if (account and account.backend != "legacy" and not jimeng_account_pool.account_change_running(owner)
+            and not jimeng_account_pool.official_login_running(owner)
             and not jimeng_account_pool.login_running(owner)):
         return account
     return None
@@ -3292,7 +3294,8 @@ def is_generation_account_available(account: GenerationAccount) -> bool:
     if lane == NOVEL_PROVIDER:
         pool_id = novel_provider.pool_account_id(account.id)
         return (
-            not jimeng_account_pool.novel_login_running(pool_id)
+            not jimeng_account_pool.account_change_running(pool_id)
+            and not jimeng_account_pool.novel_login_running(pool_id)
             and novel_provider.is_lane_account_available(pool_id)
         )
     return jimeng_account_pool.is_available(
@@ -3349,6 +3352,11 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
 def jimeng_account_unfinished_shots(account_id: str) -> List[Shot]:
     """Submitted shots that still need this account to be queried or recovered."""
     owned_ids = {account_id, novel_provider.lane_account_id(account_id)}
+    undelivered = {
+        scene.id for run in list(agent_runs.values())
+        if run.status == "generating" and run.stage == "result_ready"
+        for scene in run.scenes
+    }
     return [
         shot
         for shot in list(shots_db.values())
@@ -3356,12 +3364,16 @@ def jimeng_account_unfinished_shots(account_id: str) -> List[Shot]:
         and shot.accountId in owned_ids
         and (
             shot.status not in {"completed", "failed"}
+            or shot.id in undelivered
             or (shot.externalReconciliationState or "").strip().lower() == "pending"
         )
     ]
 
 
-async def delete_jimeng_account(account_id: str, *, actor: str) -> None:
+async def delete_jimeng_account(
+    account_id: str, *, actor: str,
+    authorize: Optional[Callable[[Any, sqlite3.Connection], object]] = None,
+) -> None:
     """Delete a disabled pool account that no task depends on any more.
 
     Raises RecordNotFoundError, JimengAccountInUse (work or logins still
@@ -3382,10 +3394,18 @@ async def delete_jimeng_account(account_id: str, *, actor: str) -> None:
             f"该账号上还有 {len(unfinished)} 个已提交的任务未完成或正在回收结果，"
             "只能用这个账号查询，请等它们结束后再删除"
         )
-    await run_blocking('jimeng_account_delete', jimeng_account_pool.delete_account, account_id, actor=actor)
-    for lane_id in lane_ids:
-        generation_scheduler.unregister_account(lane_id)
-    novel_provider.resume_account(account_id)
+    async def remove_and_unregister():
+        await run_blocking(
+            'jimeng_account_delete', jimeng_account_pool.delete_account, account_id, actor=actor, authorize=authorize,
+        )
+        for lane_id in lane_ids:
+            generation_scheduler.unregister_account(lane_id)
+        novel_provider.resume_account(account_id)
+
+    async with jimeng_account_pool.deletion_guard(account_id):
+        # A disconnected browser must not strand either scheduler lane
+        # after the database and local login have been removed.
+        await finish_before_cancel(remove_and_unregister())
 
 
 def generation_task_slot_holder(task: GenerationTask) -> Optional[str]:

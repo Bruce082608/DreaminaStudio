@@ -1005,6 +1005,42 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assert_delivery(rid, delivery)
         self.assertEqual(self.store.get_agent_run(rid)["scenes"][0]["videoUrl"], delivery.video_url)
 
+    async def test_admin_cannot_delete_the_owner_of_an_undelivered_download(self):
+        rid = await self.unavailable_checkpoint()
+        shot, = self.store.list_shots(run_id=rid)
+        owner = shot["accountId"]
+        admin = self.user.model_copy(update={"id": "review-admin", "email": "admin@example.test", "role": "super_admin"})
+        main.save_users({admin.email: admin})
+        headers = {"Authorization": f"Bearer {main.create_auth_token(admin.email)}"}
+        route = f"/admin/jimeng/accounts/{owner}"
+        pool = agent_service.jimeng_account_pool
+        with (
+            patch.object(pool, "delete_account") as remove,
+            patch.object(pool, "runtime_accounts", return_value=[self.acct_a, self.acct_b]),
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll,
+        ):
+            disabled = await self.client.put(route + "/enabled", headers=headers, json={"enabled": False})
+            self.assertEqual(disabled.status_code, 200, disabled.text)
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            blocked = await self.client.delete(route, headers=headers)
+            self.assertEqual(blocked.status_code, 409, blocked.text)
+            remove.assert_not_called()
+            self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            poll.assert_not_awaited()
+            path = app_config.OUTPUTS_DIR / rid / shot["id"] / "clip.mp4"
+            path.with_suffix(".unavailable").rename(path)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            self.assertEqual(self.store.get_agent_run(rid)["status"], "completed")
+            allowed = await self.client.delete(route, headers=headers)
+            self.assertEqual(allowed.status_code, 200, allowed.text)
+            remove.assert_called_once()
+            self.assertEqual(remove.call_args.args, (owner,))
+            self.assertEqual(remove.call_args.kwargs["actor"], admin.email)
+            self.assertTrue(callable(remove.call_args.kwargs["authorize"]))
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 1)
+
     async def test_missing_checkpoint_waits_for_enabled_owner_and_stops_polling_after_retention(self):
         rid = await self.unavailable_checkpoint()
         run = main.agent_runs[rid]

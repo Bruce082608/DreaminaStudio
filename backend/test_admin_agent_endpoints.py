@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -167,7 +167,8 @@ class AdminAgentEndpointsTest(unittest.TestCase):
                 headers=self.headers_for(self.super_admin.email),
             )
         self.assertEqual(response.status_code, 200, response.text)
-        delete.assert_awaited_once_with("pool-account-1", actor=self.super_admin.email)
+        delete.assert_awaited_once_with("pool-account-1", actor=self.super_admin.email, authorize=ANY)
+        self.assertTrue(callable(delete.await_args.kwargs["authorize"]))
         self.assertIn("accounts", response.json())
 
         for forbidden_email in (self.member.email, self.admin.email):
