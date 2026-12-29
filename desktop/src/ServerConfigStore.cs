@@ -123,13 +123,16 @@ namespace DreaminaStudio.Desktop
             string normalizedPrefix = NormalizeApiPrefix(rawPrefix, normalizedUrl);
             lock (SyncLock)
             {
-                if (_config.ServerUrl != normalizedUrl || _config.ApiPrefix != normalizedPrefix)
-                    _config.RouteId = Guid.NewGuid().ToString("N");
-                _config.ServerUrl = normalizedUrl;
-                _config.ApiPrefix = normalizedPrefix;
-                SaveInternal(_config);
+                if (_config.ServerUrl == normalizedUrl && _config.ApiPrefix == normalizedPrefix)
+                    return GetSnapshot();
+                DesktopConfig replacement = GetSnapshot();
+                replacement.RouteId = Guid.NewGuid().ToString("N");
+                replacement.ServerUrl = normalizedUrl;
+                replacement.ApiPrefix = normalizedPrefix;
+                SaveInternal(replacement, true);
+                _config = replacement;
+                return GetSnapshot();
             }
-            return GetSnapshot();
         }
 
         public void SetDownloadDir(string dir)
@@ -356,8 +359,9 @@ namespace DreaminaStudio.Desktop
             }
         }
 
-        private void SaveInternal(DesktopConfig cfg)
+        private void SaveInternal(DesktopConfig cfg, bool required = false)
         {
+            string pending = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 var map = new Dictionary<string, object>
@@ -376,11 +380,16 @@ namespace DreaminaStudio.Desktop
                     { "autoCheckUpdates", cfg.AutoCheckUpdates },
                 };
                 var ser = new JavaScriptSerializer();
-                File.WriteAllText(_configPath, ser.Serialize(map));
+                File.WriteAllText(pending, ser.Serialize(map));
+                if (File.Exists(_configPath)) File.Replace(pending, _configPath, null);
+                else File.Move(pending, _configPath);
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore disk write failures on restricted paths.
+                try { File.Delete(pending); } catch { }
+                // Window preferences remain best effort. A failed server
+                // selection must leave the active route and saved URL intact.
+                if (required) throw new InvalidOperationException("保存服务器配置失败，仍连接原服务器。", ex);
             }
         }
     }

@@ -476,6 +476,13 @@ namespace DreaminaStudio.Desktop
             {
                 await WriteSimpleResponseAsync(clientStream, 409, "Conflict", "application/json; charset=utf-8",
                     Encoding.UTF8.GetBytes("{\"detail\":\"服务器已切换，请重新确认操作\"}")).ConfigureAwait(false);
+                // Closing a Windows socket with unread POST bytes can reset it
+                // before Chromium sees the 409. Never forward this body.
+                long remaining = req.ContentLength - req.PrefetchedBody.Length;
+                if (remaining > 0 && remaining <= 1024 * 1024)
+                {
+                    await Task.WhenAny(DiscardBodyAsync(clientStream, remaining), Task.Delay(500)).ConfigureAwait(false);
+                }
                 return;
             }
             string baseServer = (cfg.ServerUrl ?? "https://dreamer3.com").TrimEnd('/');
@@ -685,6 +692,22 @@ namespace DreaminaStudio.Desktop
                 case ".wav": return "audio/wav";
                 default: return "application/octet-stream";
             }
+        }
+
+        private static async Task DiscardBodyAsync(NetworkStream input, long remaining)
+        {
+            byte[] buffer = new byte[8192];
+            try
+            {
+                while (remaining > 0)
+                {
+                    int read = await input.ReadAsync(buffer, 0, (int)Math.Min(buffer.Length, remaining)).ConfigureAwait(false);
+                    if (read <= 0) return;
+                    remaining -= read;
+                }
+            }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
         }
 
         public void Dispose()

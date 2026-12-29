@@ -818,61 +818,9 @@ namespace DreaminaStudio.Desktop
         {
             string filename = SanitizeFileName(GetStr(p, "filename"));
             if (string.IsNullOrEmpty(filename)) filename = "dreamina_output";
-            string url = GetStr(p, "url");
-            string base64Data = GetStr(p, "base64Data");
-            string authToken = GetStr(p, "authToken");
-
             string targetDir = _configStore.GetDefaultDownloadDir();
-            Directory.CreateDirectory(targetDir);
-            string targetPath = EnsureUniquePath(Path.Combine(targetDir, filename));
-
-            if (!string.IsNullOrEmpty(base64Data))
-            {
-                byte[] bytes = Convert.FromBase64String(base64Data);
-                File.WriteAllBytes(targetPath, bytes);
-            }
-            else if (!string.IsNullOrEmpty(url))
-            {
-                string resolvedUrl = url;
-                if (resolvedUrl.StartsWith("/"))
-                {
-                    resolvedUrl = _proxyServer.BaseUrl + resolvedUrl;
-                }
-                using (var req = new HttpRequestMessage(HttpMethod.Get, resolvedUrl))
-                {
-                    if (_proxyServer.IsLocalMediaUrl(req.RequestUri))
-                    {
-                        string routeId = GetStr(p, "routeId");
-                        if (!string.IsNullOrEmpty(routeId)) req.Headers.Add("X-Dreamina-Route", routeId);
-                        if (!string.IsNullOrEmpty(authToken))
-                            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + authToken);
-                    }
-                    using (var resp = await _downloadClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead))
-                    {
-                        resp.EnsureSuccessStatusCode();
-                        string tmp = targetPath + ".part";
-                        try
-                        {
-                            using (Stream src = await resp.Content.ReadAsStreamAsync())
-                            using (FileStream dst = File.Create(tmp))
-                            {
-                                await src.CopyToAsync(dst);
-                            }
-                            if (File.Exists(targetPath)) File.Delete(targetPath);
-                            File.Move(tmp, targetPath);
-                        }
-                        catch
-                        {
-                            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                            throw;
-                        }
-                    }
-                }
-            }
-            else
-            {
-                throw new InvalidOperationException("没有可保存的媒体文件。");
-            }
+            string targetPath = await MediaDownload.SaveAsync(_downloadClient, _proxyServer, targetDir, filename,
+                GetStr(p, "url"), GetStr(p, "base64Data"), GetStr(p, "authToken"), GetStr(p, "routeId"));
 
             string dirName = Path.GetFileName(targetDir.TrimEnd('\\', '/'));
             if (string.IsNullOrEmpty(dirName)) dirName = targetDir;
@@ -1120,20 +1068,6 @@ namespace DreaminaStudio.Desktop
                 s = s.Replace(bad, '_');
             }
             return s.Trim('.', ' ');
-        }
-
-        private static string EnsureUniquePath(string fullPath)
-        {
-            if (!File.Exists(fullPath)) return fullPath;
-            string dir = Path.GetDirectoryName(fullPath);
-            string stem = Path.GetFileNameWithoutExtension(fullPath);
-            string ext = Path.GetExtension(fullPath);
-            for (int i = 1; i < 9999; i++)
-            {
-                string candidate = Path.Combine(dir, stem + "_" + i + ext);
-                if (!File.Exists(candidate)) return candidate;
-            }
-            return fullPath;
         }
 
         private static Point ClampToVisibleScreen(Point pt, Size size)
