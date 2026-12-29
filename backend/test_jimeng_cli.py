@@ -1873,6 +1873,46 @@ class DreaminaImageResultTest(unittest.IsolatedAsyncioTestCase):
 class DreaminaQueryResilienceTest(unittest.IsolatedAsyncioTestCase):
     """Transient query failures stay on the owning account instead of requeueing."""
 
+    async def test_query_cannot_switch_task_or_deliver_an_unconfirmed_url(self):
+        for reply in (
+            {"submit_id": "other", "gen_status": "success"},
+            {"submit_id": "other", "gen_status": "fail", "fail_reason": "upload phase, no file upload"},
+            {"submit_id": "submit-owned", "gen_status": "unexpected"},
+            {"gen_status": "success"},
+            {"gen_status": "processing"},
+            {},
+        ):
+            with self.subTest(reply=reply), tempfile.TemporaryDirectory() as temp_dir:
+                runner = AsyncMock(return_value={**reply, "video_url": "https://media.example/wrong.mp4"})
+                updates = []
+                with (
+                    patch.object(jimeng_cli, "run_cli_json", runner),
+                    patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+                    self.assertRaises(jimeng_cli.JimengCliTaskPending) as caught,
+                ):
+                    await jimeng_cli.resume_dreamina_video(
+                        submit_id="submit-owned", output_dir=Path(temp_dir), public_root=Path(temp_dir),
+                        command_override=["dreamina"], on_update=updates.append,
+                    )
+                self.assertEqual(caught.exception.submit_id, "submit-owned")
+                self.assertEqual([update.submit_id for update in updates], ["submit-owned"])
+                self.assertEqual(runner.await_count, 1)
+
+    async def test_initial_reply_without_task_or_confirmed_status_is_uncertain(self):
+        for reply in ({"gen_status": "processing"}, {"gen_status": "unexpected"}, {}):
+            with self.subTest(reply=reply), tempfile.TemporaryDirectory() as temp_dir:
+                runner = AsyncMock(return_value={**reply, "video_url": "https://media.example/input.mp4"})
+                with (
+                    patch.object(jimeng_cli, "run_cli_json", runner),
+                    self.assertRaises(jimeng_cli.JimengCliSubmissionUncertain),
+                ):
+                    await jimeng_cli.generate_video_with_dreamina(
+                        prompt="测试", duration=4, ratio="16:9", model="seedance2.0mini",
+                        public_root=Path(temp_dir), public_url_prefix="/api/outputs", timeout_seconds=30,
+                        output_dir=Path(temp_dir), reference_paths=[], command_override=["dreamina"],
+                    )
+                self.assertEqual(runner.await_count, 1)
+
     async def wait(self, temp_dir, run_cli, sleep):
         with patch.object(jimeng_cli, "run_cli_json", run_cli), patch.object(jimeng_cli.asyncio, "sleep", sleep):
             return await jimeng_cli.wait_for_dreamina_result(

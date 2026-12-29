@@ -1438,22 +1438,33 @@ async def wait_for_dreamina_result(
     media_kind: str = "video",
 ) -> JimengCliResult:
     result = initial_result
+    submit_id = find_submit_id(initial_result)
     deadline = asyncio.get_running_loop().time() + max(timeout_seconds, 1)
-    pending_statuses = {None, "pending", "processing", "querying", "running", "queued", "queueing"}
+    pending_statuses = {None, "pending", "processing", "querying", "running", "queued", "queueing", "in_progress"}
     success_statuses = {"success", "done", "completed"}
+    failed_statuses = {"fail", "failed", "error"}
     queried_result = False
     latest_update: Optional[JimengCliTaskUpdate] = None
     while True:
+        # Validate identity before notifying the caller or acting on a refusal.
+        # A mismatched failure could otherwise trigger a second paid submission.
+        if queried_result and find_submit_id(result) != submit_id:
+            raise JimengCliTaskPending(submit_id, detail="查询返回的任务编号缺失或不匹配")
         # Some versions return API rejections as JSON with exit code zero.
         if isinstance(result, dict) and result.get("ret") not in (None, 0, "0"):
             raise JimengCliGenerationFailed(
-                submit_id=find_submit_id(result),
+                submit_id=submit_id,
                 reason=find_generation_failure_reason(result) or "",
                 result=result,
             )
-        latest_update = await notify_task_update(result, on_update) or latest_update
-        submit_id = find_submit_id(result)
         status = find_generation_status(result)
+        # URLs may also belong to inputs and previews on unfinished tasks.
+        if status not in success_statuses | failed_statuses:
+            if not submit_id:
+                raise JimengCliSubmissionUncertain("即梦未返回任务编号或明确结果，已停止自动重试")
+            if status not in pending_statuses:
+                raise JimengCliTaskPending(submit_id, detail="查询返回了无法识别的任务状态")
+        latest_update = await notify_task_update(result, on_update) or latest_update
         media_urls = result_to_media_urls(
             result,
             output_dir,
@@ -1467,17 +1478,12 @@ async def wait_for_dreamina_result(
 
         # A failed task must never be reported as querying again; terminal
         # failure states always exit the polling loop immediately.
-        if status in {"fail", "failed", "error"}:
+        if status in failed_statuses:
             break
         if status in success_statuses and (
             local_media_ready or not submit_id or (queried_result and bool(primary_url))
         ):
             break
-        if status not in pending_statuses | success_statuses:
-            break
-        if not submit_id:
-            break
-
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
             raise JimengCliTaskPending(
@@ -1537,7 +1543,7 @@ async def wait_for_dreamina_result(
                 remaining = deadline - asyncio.get_running_loop().time()
         queried_result = True
 
-    if status in {"fail", "failed", "error"}:
+    if status in failed_statuses:
         raise JimengCliGenerationFailed(
             submit_id=submit_id,
             reason=find_generation_failure_reason(result) or "",
