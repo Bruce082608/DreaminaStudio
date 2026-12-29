@@ -1182,6 +1182,82 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(raised.exception.submit_id, "novel-upscale:ut1:ur1")
                 self.assertEqual(list(self.output_dir.rglob("*.mp4")), [])
 
+    async def test_paid_cli_interrupted_after_receipt_preserves_ids_without_delivering(self):
+        original_wait = asyncio.wait_for
+
+        async def deadline(aw, timeout):
+            return await original_wait(aw, timeout=min(timeout, 0.05))
+
+        source = self.data_dir / "source.mp4"
+        source.write_bytes(b"video")
+        ref = "novel:900001:ds/original"
+        context = novel_provider.account_context(self.lane_account)
+        for kind in ("node", "upscale", "conflict", "upscale-pipe", "node-pipe"):
+            with self.subTest(kind=kind):
+                _, _, shot = self.job()
+                drained = asyncio.Event()
+                process = SimpleNamespace(returncode=None, kill=drained.set)
+                update = AsyncMock()
+                accept = AsyncMock()
+
+                async def communicate():
+                    if kind.endswith("-pipe"):
+                        raise BrokenPipeError()
+                    await drained.wait()
+                    response = {"status": "success", "data": {"threadId": "t1", "runId": "r1"}}
+                    if kind == "node":
+                        response["data"]["key"] = "ds/original"
+                    if kind == "conflict":
+                        response["error"] = {"runId": "other", "submitted": False}
+                    return json.dumps(response).encode(), b""
+
+                process.communicate = AsyncMock(side_effect=communicate)
+                expected = JimengCliSubmissionUncertain if kind in ("conflict", "upscale-pipe") else ExternalTaskPending
+                with (
+                    patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=process)) as launch,
+                    patch.object(asyncio, "wait_for", deadline),
+                    self.assertRaises(expected) as raised,
+                ):
+                    if kind.startswith("node"):
+                        await novel_provider._submit_node(context, ref, shot=shot, on_update=update)
+                    else:
+                        await novel_provider.upscale_novel_video(
+                            shot=shot, account=self.lane_account, source_path=source, target="1080p",
+                            output_dir=self.output_dir, on_submit=accept, timeout_seconds=1,
+                        )
+                self.assertEqual(launch.await_count, 1)
+                self.assertEqual(process.communicate.await_count, 1)
+                self.assertTrue(drained.is_set())
+                if kind == "node":
+                    update.assert_awaited_once()
+                    self.assertEqual(raised.exception.submit_id, ref)
+                    self.assertEqual((shot.novelNodeReceipt.threadId, shot.novelNodeReceipt.runId), ("t1", "r1"))
+                if kind == "upscale":
+                    accept.assert_awaited_once_with("novel-upscale:t1:r1")
+                    self.assertEqual(raised.exception.submit_id, "novel-upscale:t1:r1")
+                else:
+                    accept.assert_not_awaited()
+                self.assertEqual(list(self.output_dir.rglob("*.mp4")), [])
+
+    async def test_upscale_rejects_conflicting_generation_ids_before_on_submit(self):
+        _, _, shot = self.job()
+        source = self.data_dir / "source.mp4"
+        source.write_bytes(b"video")
+        accept = AsyncMock()
+        reply = novel_provider.NovelEnvelope(1, {
+            "status": "error", "data": {"threadId": "t1", "runId": "r1"},
+            "error": {"runId": "r2", "code": "SUBMIT_REJECTED", "submitted": False},
+        }, "", "")
+        with (
+            patch.object(novel_provider, "run_novel", return_value=reply),
+            self.assertRaises(JimengCliSubmissionUncertain),
+        ):
+            await novel_provider.upscale_novel_video(
+                shot=shot, account=self.lane_account, source_path=source, target="1080p",
+                output_dir=self.output_dir, on_submit=accept, timeout_seconds=1,
+            )
+        accept.assert_not_awaited()
+
     async def test_upscale_receipt_survives_a_conflicting_error(self):
         _, _, shot = self.job()
         source = self.data_dir / "source.mp4"

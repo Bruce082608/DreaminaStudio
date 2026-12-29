@@ -46,10 +46,12 @@ try:
         task_media_kind,
     )
     from .jimeng_cli import (
+        CliCommunicationError,
         JimengCliResult,
         JimengCliSubmissionUncertain,
         JimengCliTaskUpdate,
         build_process_env,
+        communicate_cli_process,
         media_extensions,
     )
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
@@ -66,10 +68,12 @@ except ImportError:  # pragma: no cover - flat layout fallback
         task_media_kind,
     )
     from jimeng_cli import (
+        CliCommunicationError,
         JimengCliResult,
         JimengCliSubmissionUncertain,
         JimengCliTaskUpdate,
         build_process_env,
+        communicate_cli_process,
         media_extensions,
     )
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
@@ -327,6 +331,7 @@ class NovelEnvelope:
     payload: Optional[Dict[str, Any]]
     stdout: str
     stderr: str
+    interrupted: bool = False
 
     @property
     def status(self) -> str:
@@ -397,17 +402,20 @@ async def run_novel(
         stderr=asyncio.subprocess.PIPE,
         creationflags=creation_flags,
     )
+    paid = tuple(arguments[:2]) == ("node", "run") or tuple(arguments[:1]) == ("upscale",)
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=max(float(timeout_seconds), 1.0))
-    except asyncio.CancelledError:
-        if process.returncode is None:
-            process.kill()
-            await process.communicate()
-        raise
-    except asyncio.TimeoutError as exc:
-        process.kill()
-        await process.communicate()
-        raise NovelCommandTimeout(f"jimeng-novel {' '.join(arguments[:2])} 超时") from exc
+        stdout, stderr = await communicate_cli_process(
+            process, max(float(timeout_seconds), 1.0), capture_receipt=paid,
+        )
+    except CliCommunicationError as exc:
+        if paid and exc.detail:
+            payload = parse_envelope(exc.detail)
+            if payload:
+                # Only the receipt can be used. The process did not confirm a
+                # final status, even if part of the output claims success.
+                return NovelEnvelope(-1, payload, "", "", interrupted=True)
+        command_name = " ".join(arguments[:2] if arguments[:1] == ["node"] else arguments[:1])
+        raise NovelCommandTimeout(f"jimeng-novel {command_name} 超时或响应中断") from exc
     stdout_text = stdout.decode("utf-8", errors="replace")
     stderr_text = stderr.decode("utf-8", errors="replace")
     return NovelEnvelope(process.returncode or 0, parse_envelope(stdout_text), stdout_text, stderr_text)
@@ -1045,6 +1053,8 @@ async def _submit_node(
         if on_update:
             # Persist the paid command's IDs before the first result query.
             await on_update(JimengCliTaskUpdate(submit_id=task_ref, status="querying"))
+    if envelope.interrupted:
+        raise ExternalTaskPending(task_ref, "即梦提交响应中断，将继续查询原任务")
     if receipt and (
         receipt.ambiguous or envelope.returncode or envelope.status == "error" or envelope.error or _item_error(item)[0]
         or str(item.get("status") or "").lower() in FAILED_STATUSES
@@ -1492,10 +1502,19 @@ async def _wait_for_upscale(
             raise JimengCliSubmissionUncertain("视频超分提交超时，未收到任务编号，请人工核对") from exc
         data = envelope.data
         receipt = _upscale_receipt(data.get("threadId"), data.get("runId"))
+        identity = _node_receipt(envelope, task_ref)
+        if identity and (identity.ambiguous or not receipt):
+            if task_ref:
+                raise ExternalTaskPending(task_ref, "视频超分回执不完整或存在冲突，将保留原任务")
+            raise JimengCliSubmissionUncertain("视频超分回执不完整或存在冲突，请人工核对")
         if not task_ref and receipt:
             task_ref = receipt
             if on_submit:
                 await on_submit(task_ref)
+        if envelope.interrupted:
+            if task_ref:
+                raise ExternalTaskPending(task_ref, "视频超分响应中断，将继续查询原任务")
+            raise JimengCliSubmissionUncertain("视频超分响应中断，未收到任务编号，请人工核对")
         if not task_ref:
             if envelope.error.get("submitted") is False:
                 raise_for_error(envelope, account_id=context.account_id)
