@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -433,6 +434,102 @@ CLI output
             )
         self.assertEqual(launch.await_count, 1)
         self.assertEqual(process.returncode, -9)
+
+    async def test_cli_deadline_keeps_receipt_buffered_before_process_exit(self):
+        original_wait = asyncio.wait_for
+
+        async def short_deadline(aw, timeout):
+            return await original_wait(aw, timeout=min(timeout, 0.05))
+
+        for backend in ("legacy", "dreamina"):
+            for already_exited in (False, True):
+                with self.subTest(backend=backend, already_exited=already_exited):
+                    process = FakeCliProcess(returncode=None)
+                    drained = asyncio.Event()
+
+                    async def communicate():
+                        # The CLI wrote the receipt and stalled before closing both pipes.
+                        await drained.wait()
+                        return b'{"submit_id":"original-id"}\n', b""
+
+                    def kill():
+                        process.returncode = 0 if already_exited else -9
+                        drained.set()
+                        if already_exited:
+                            raise ProcessLookupError()
+
+                    process.communicate = AsyncMock(side_effect=communicate)
+                    process.kill = kill
+                    receipts = []
+                    with (
+                        tempfile.TemporaryDirectory() as folder,
+                        patch.object(jimeng_cli, "resolve_dreamina_command", return_value=[]),
+                        patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)) as launch,
+                        patch.object(jimeng_cli.asyncio, "wait_for", short_deadline),
+                        self.assertRaises(jimeng_cli.JimengCliTaskPending) as pending,
+                    ):
+                        await jimeng_cli.generate_video(
+                            prompt="test", duration=5, ratio="16:9", model="seedance2.0fast",
+                            region="cn", output_dir=Path(folder), cli_backend=backend,
+                            command_override=["fake"], on_submit=receipts.append,
+                        )
+                    self.assertEqual(launch.await_count, 1)
+                    self.assertEqual(process.communicate.await_count, 1)
+                    self.assertEqual(receipts, ["original-id"])
+                    self.assertEqual(pending.exception.submit_id, "original-id")
+
+    async def test_cli_pipe_error_after_spawn_does_not_make_submission_safe_to_retry(self):
+        for backend in ("legacy", "dreamina"):
+            for failure in (TimeoutError(), asyncio.TimeoutError(), BrokenPipeError()):
+                with self.subTest(backend=backend, failure=type(failure)):
+                    process = FakeCliProcess(returncode=None)
+                    process.communicate = AsyncMock(side_effect=failure)
+                    with (
+                        tempfile.TemporaryDirectory() as folder,
+                        patch.object(jimeng_cli, "resolve_dreamina_command", return_value=[]),
+                        patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)) as launch,
+                        self.assertRaises(jimeng_cli.JimengCliSubmissionUncertain),
+                    ):
+                        await jimeng_cli.generate_video(
+                            prompt="test", duration=5, ratio="16:9", model="seedance2.0fast",
+                            region="cn", output_dir=Path(folder), cli_backend=backend, command_override=["fake"],
+                        )
+                    self.assertEqual(launch.await_count, 1)
+                    self.assertEqual(process.returncode, -9)
+
+    async def test_cli_descendant_cannot_hold_the_drain_open_after_deadline(self):
+        process = FakeCliProcess(returncode=None)
+        process.communicate = AsyncMock(side_effect=asyncio.Event().wait)
+        original_wait = asyncio.wait_for
+
+        async def short_deadlines(aw, timeout):
+            return await original_wait(aw, timeout=min(timeout, 0.025))
+
+        with (
+            patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)),
+            patch.object(jimeng_cli.asyncio, "wait_for", short_deadlines),
+            self.assertRaises(jimeng_cli.JimengCliError),
+        ):
+            await original_wait(jimeng_cli.run_cli_json(["fake"], timeout_seconds=1), timeout=1)
+        self.assertEqual(process.returncode, -9)
+        self.assertEqual(process.communicate.await_count, 1)
+
+    async def test_interrupted_login_does_not_expose_drained_output(self):
+        process = FakeCliProcess(returncode=None)
+        drained = asyncio.Event()
+
+        async def communicate():
+            await drained.wait()
+            return b"fake-sensitive-login-data", b""
+
+        process.communicate = communicate
+        process.kill = drained.set
+        with (
+            patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)),
+            self.assertRaises(jimeng_cli.JimengCliError) as error,
+        ):
+            await jimeng_cli.run_cli_json(["fake", "login"], timeout_seconds=0.025)
+        self.assertIsNone(error.exception.detail)
 
     async def test_legacy_model_cache_miss_refreshes_same_pool_and_retries_once(self):
         cache_miss = FakeCliProcess(
