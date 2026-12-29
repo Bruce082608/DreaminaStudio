@@ -2,6 +2,7 @@ package xyz.dreaminastudio.core.network
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -107,6 +108,35 @@ class NotificationStreamClientTest {
         assertEquals(listOf(NotificationStreamEvent.AccountChanged()), events)
         assertTrue("SSE reader remained blocked after cancellation", idle.await(2, TimeUnit.SECONDS))
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun silentProxyCannotPinLiveStreamsAfterMissedHeartbeats() = runBlocking {
+        val readLimits = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val client = buildTestClient().newBuilder().addInterceptor { chain ->
+            readLimits.add(chain.readTimeoutMillis())
+            chain.proceed(chain.request())
+        }.build()
+        val deleted = "event: agent_run_deleted\ndata: {\"id\":\"deleted\"}\n\n"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(deleted))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("event: account\ndata: {}\n\n"))
+        withTimeout(3_000) {
+            AgentEventStreamClient(client).events().first()
+            NotificationStreamClient(client).events().first()
+        }
+        assertEquals(listOf(45_000, 45_000), readLimits.toList())
+    }
+
+    @Test
+    fun notificationStreamDropsAStalledSocketAndReadsTheNewBalance() = runBlocking {
+        fun response(balance: Int) = MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody("event: session\ndata: {\"creditBalance\":$balance,\"role\":\"user\"}\n\n")
+        server.enqueue(response(10).setBodyDelay(1_500, TimeUnit.MILLISECONDS))
+        server.enqueue(response(42))
+        val client = buildTestClient().newBuilder().readTimeout(400, TimeUnit.MILLISECONDS).build()
+        val event = withTimeout(5_000) { NotificationStreamClient(client).events().first() }
+        assertEquals(NotificationStreamEvent.AccountChanged(42, "user"), event)
+        assertEquals(2, server.requestCount)
     }
 
     @Test

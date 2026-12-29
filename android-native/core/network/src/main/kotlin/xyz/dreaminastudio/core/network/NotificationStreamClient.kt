@@ -19,7 +19,6 @@ import okhttp3.sse.EventSources
 import xyz.dreaminastudio.core.model.NotificationRecord
 import xyz.dreaminastudio.core.model.PublicUser
 import java.math.BigDecimal
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 sealed interface NotificationStreamEvent {
@@ -34,7 +33,7 @@ sealed interface NotificationStreamEvent {
 private data class SessionSnapshot(val creditBalance: Int, val role: String)
 
 /**
- * Connects to `/notifications/stream?after=<cursor>` via OkHttp SSE with zero read timeout,
+ * Connects to `/notifications/stream?after=<cursor>` via OkHttp SSE with a heartbeat timeout,
  * tracking the latest `createdAt` cursor across reconnects with exponential backoff (2s -> 15s).
  */
 class NotificationStreamClient(
@@ -42,14 +41,7 @@ class NotificationStreamClient(
     private val onUnauthorized: suspend () -> Unit = {},
     private val currentLogin: () -> Any = { Unit },
 ) {
-    private val streamClient: OkHttpClient = if (sseOkHttpClient.readTimeoutMillis == 0) {
-        sseOkHttpClient
-    } else {
-        sseOkHttpClient.newBuilder()
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
-    }
+    private val streamClient = sseOkHttpClient.withHeartbeatTimeout()
 
     private val eventSourceFactory: EventSource.Factory = EventSources.createFactory(streamClient)
 

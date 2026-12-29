@@ -21,23 +21,29 @@ import xyz.dreaminastudio.core.model.AgentRun
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
+// Task and notification SSE send a heartbeat every 15 seconds. Keep a shorter
+// caller-supplied limit, but do not pin a silent socket forever after sleep.
+internal fun OkHttpClient.withHeartbeatTimeout(): OkHttpClient {
+    val timeoutMs = readTimeoutMillis.takeIf { it in 1..45_000 } ?: 45_000
+    return newBuilder().readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true).build()
+}
+
 sealed interface AgentStreamEvent {
+    data object Reconnected : AgentStreamEvent
     data class RunUpdated(val run: AgentRun) : AgentStreamEvent
     data class RunDeleted(val runId: String) : AgentStreamEvent
 }
 
 /**
- * Connects to `/agent/events` via OkHttp SSE with zero read timeout and exponential backoff (2s -> 15s).
+ * Connects to `/agent/events` via OkHttp SSE with a heartbeat timeout and exponential backoff (2s -> 15s).
  */
 class AgentEventStreamClient(
     baseOkHttpClient: OkHttpClient,
     private val onUnauthorized: suspend () -> Unit = {},
     private val currentLogin: () -> Any = { Unit },
 ) {
-    private val sseClient: OkHttpClient = baseOkHttpClient.newBuilder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val sseClient = baseOkHttpClient.withHeartbeatTimeout()
 
     private val eventSourceFactory: EventSource.Factory = EventSources.createFactory(sseClient)
 
@@ -45,12 +51,14 @@ class AgentEventStreamClient(
 
     private fun events(owner: RequestOwner): Flow<AgentStreamEvent> = channelFlow {
         var backoffMs = INITIAL_BACKOFF_MS
+        var reconnecting = false
         while (currentCoroutineContext().isActive && owner.isCurrent()) {
-            val outcome = awaitSingleConnection(owner) { event ->
+            val outcome = awaitSingleConnection(owner, reconnecting) { event ->
                 // OkHttp invokes this on its SSE reader thread. Apply backpressure there
                 // instead of discarding an update or deletion while the cache is busy.
                 if (owner.isCurrent()) trySendBlocking(event)
             }
+            reconnecting = true
             if (outcome.unauthorized && owner.isCurrent()) onUnauthorized()
             if (!currentCoroutineContext().isActive || !owner.isCurrent()) break
             backoffMs = if (outcome.opened) {
@@ -65,6 +73,7 @@ class AgentEventStreamClient(
 
     private suspend fun awaitSingleConnection(
         owner: RequestOwner,
+        reconnecting: Boolean,
         onEvent: (AgentStreamEvent) -> Unit,
     ): ConnectionOutcome = suspendCancellableCoroutine { continuation ->
         var opened = false
@@ -78,6 +87,7 @@ class AgentEventStreamClient(
         val listener = object : EventSourceListener() {
             override fun onOpen(eventSource: EventSource, response: Response) {
                 opened = true
+                if (reconnecting) onEvent(AgentStreamEvent.Reconnected)
             }
 
             override fun onEvent(

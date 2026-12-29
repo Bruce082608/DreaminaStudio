@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import retrofit2.HttpException
 import xyz.dreaminastudio.core.model.AgentCreatePayload
@@ -73,9 +75,11 @@ class RunsRepository(
                 val cached = localCache.getRunsForUser(owner.cacheKey).filter { it.userId == userId }
                 if (cached.isNotEmpty() && _runs.value.isEmpty()) publish(owner, cached)
             }
+            val reconnects = Channel<Unit>(Channel.CONFLATED)
             launch {
                 eventStreamClient.events().collect { event ->
                     when (event) {
+                        AgentStreamEvent.Reconnected -> reconnects.trySend(Unit)
                         is AgentStreamEvent.RunUpdated -> if (event.run.userId == owner.userId) {
                             mergeRun(owner, event.run)
                         }
@@ -86,10 +90,23 @@ class RunsRepository(
             launch {
                 var result = refreshRuns()
                 var retries = INITIAL_SYNC_RETRIES
+                var recovering = false
                 while (isActive) {
-                    delay(pollIntervalMs)
-                    if (session !== owner || _isRefreshing.value) continue
-                    if (_runs.value.none { CreationEngine.isInFlightRun(it) }) {
+                    // The SSE snapshot omits finished and deleted tasks. Refresh once
+                    // on recovery, coalescing repeated reconnects from a flaky proxy.
+                    recovering = if (recovering) {
+                        delay(pollIntervalMs)
+                        reconnects.tryReceive().isSuccess
+                    } else {
+                        withTimeoutOrNull(pollIntervalMs) { reconnects.receive() } != null
+                    }
+                    if (session !== owner) break
+                    if (recovering) {
+                        owner.synced = false
+                        retries = INITIAL_SYNC_RETRIES
+                    } else if (_isRefreshing.value) {
+                        continue
+                    } else if (_runs.value.none { CreationEngine.isInFlightRun(it) }) {
                         val status = (result.exceptionOrNull() as? ApiException)?.error?.statusCode
                         if (owner.synced || retries <= 0 || status == null || (status != 0 && status < 500)) continue
                         retries--

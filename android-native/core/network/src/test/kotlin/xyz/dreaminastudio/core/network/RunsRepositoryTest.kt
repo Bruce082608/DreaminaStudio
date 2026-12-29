@@ -42,6 +42,7 @@ class RunsRepositoryTest {
     private fun repository(
         pollIntervalMs: Long = RunsRepository.RECONCILE_POLL_INTERVAL_MS,
         pendingDirectory: () -> java.io.File = { workspace.root.resolve("pending") },
+        stream: (() -> String)? = null,
         configure: Response.Builder.(Request) -> Unit = {},
         respond: (Request) -> String,
     ): RunsRepository {
@@ -49,6 +50,10 @@ class RunsRepositoryTest {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val events = request.url.encodedPath == "/agent/events"
+            if (events && stream != null) {
+                return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("mock").body(stream().toResponseBody("text/event-stream".toMediaType())).build()
+            }
             val body = if (events) "" else respond(request)
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(if (events) 503 else 200).message("mock")
@@ -59,6 +64,29 @@ class RunsRepositoryTest {
             .client(client).addConverterFactory(DreaminaJson.instance.asConverterFactory(json))
             .build().create(DreaminaApi::class.java)
         return RunsRepository(api, cache, AgentEventStreamClient(client), pendingDirectory, pollIntervalMs)
+    }
+
+    @Test
+    fun reconnectResyncsCompletedAndDeletedHistoryEvenWhenNoCardIsInFlight() = runBlocking {
+        val opens = java.util.concurrent.atomic.AtomicInteger()
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val repo = repository(pollIntervalMs = 60_000, stream = {
+            opens.incrementAndGet()
+            ": heartbeat\n\n" // The server snapshot contains only in-flight tasks.
+        }) {
+            val id = if (reads.incrementAndGet() == 1) "deleted-elsewhere" else "finished-elsewhere"
+            """[{"id":"$id","userId":"alice","status":"completed"}]"""
+        }
+        try {
+            repo.start("alice")
+            withTimeout(2_000) { repo.runs.first { it.singleOrNull()?.id == "deleted-elsewhere" } }
+            withTimeout(4_000) { repo.runs.first { it.singleOrNull()?.id == "finished-elsewhere" } }
+            assertEquals(listOf("finished-elsewhere"), cache.getRunsForUser("alice").map { it.id })
+            assertEquals(2, reads.get())
+            assertEquals(2, opens.get())
+        } finally {
+            repo.stop()
+        }
     }
 
     @Test
