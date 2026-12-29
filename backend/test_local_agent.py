@@ -184,6 +184,26 @@ class LocalAgentTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn(call, done)
         self.assertEqual(call.result().status_code, 409)
 
+    async def test_session_rotation_during_poll_does_not_signal_a_permanent_takeover(self):
+        paired = await self.idle_bridge()
+        call = await self.queue_command(paired)
+        store = main.get_state_store()
+        read = store.local_agent_owner
+
+        def rotate_after_read(bridge_id):
+            result = read(bridge_id)
+            if not result.get("tokenVersion"):
+                store.update_user_metadata(self.alice.id, increments=["tokenVersion"])
+            return result
+
+        with patch.object(store, "local_agent_owner", side_effect=rotate_after_read):
+            poll = await self.poll(paired["token"])
+        # The desktop process exits on 409. A web login change must keep
+        # the device paired while rejecting just the stale command.
+        self.assertEqual(poll.status_code, 200, poll.text)
+        self.assertEqual(poll.json(), {"commands": []})
+        self.assertEqual((await call).status_code, 401)
+
     async def test_expired_web_authority_cannot_pair_or_release_a_command(self):
         paired = await self.idle_bridge()
         with patch.object(auth, "AUTH_TOKEN_TTL_SECONDS", 30):

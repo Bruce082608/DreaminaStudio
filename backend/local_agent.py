@@ -265,16 +265,19 @@ def drop_connection(bridge_id: str) -> None:
 async def _current_owner(connection: Connection) -> UserRecord:
     """Recheck both ends only when a command or answer is about to cross."""
     store = get_state_store()
-    revision = store.session_revision(connection.user_id)
-    row = await run_blocking("local_agent_owner", store.local_agent_owner, connection.bridge_id)
-    if (not row or row["id"] != connection.user_id
-            or _connections.get(connection.bridge_id) is not connection):
-        raise HTTPException(status_code=401, detail="连接已被移除")
-    if revision is not store.session_revision(connection.user_id):
-        raise HTTPException(status_code=409, detail="账号状态已变更，请重新核对")
-    user = UserRecord(**row)
-    ensure_enabled(user)
-    return user
+    for _ in range(2):
+        revision = store.session_revision(connection.user_id)
+        row = await run_blocking("local_agent_owner", store.local_agent_owner, connection.bridge_id)
+        if (not row or row["id"] != connection.user_id
+                or _connections.get(connection.bridge_id) is not connection):
+            raise HTTPException(status_code=401, detail="连接已被移除")
+        if revision is store.session_revision(connection.user_id):
+            user = UserRecord(**row)
+            ensure_enabled(user)
+            return user
+    # A 409 tells the bridge that it was superseded and must exit. A busy
+    # permission check is transient, so let the bridge reconnect instead.
+    raise HTTPException(status_code=503, detail="账号状态正在变更，请稍后再试")
 
 
 async def poll(
