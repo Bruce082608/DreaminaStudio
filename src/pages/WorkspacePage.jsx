@@ -2020,10 +2020,14 @@ function Workspace({
         file: item.file, kind: item.mediaKind, key: item.uploadKey,
         onStatus: (uploadStatus) => patch({ uploadStatus, uploadError: '' }),
       });
-      const durationPatch = uploaded.durationSeconds ? { durationSeconds: uploaded.durationSeconds } : {};
-      patch({ uploadId: uploaded.id, uploadStatus: 'ready', uploadError: '', ...durationPatch });
+      const update = {
+        uploadId: uploaded.id, uploadStatus: 'ready', uploadError: '',
+        ...(uploaded.durationSeconds ? { durationSeconds: uploaded.durationSeconds } : {}),
+        ...(item.uploadId ? { submissionUploadId: item.submissionUploadId || item.uploadId } : {}),
+      };
+      patch(update);
       if (item.uploadError) setApiError(current => current === item.uploadError ? '' : current);
-      return { ...item, uploadId: uploaded.id, uploadStatus: 'ready', ...durationPatch };
+      return { ...item, ...update };
     } catch (error) {
       patch({ uploadStatus: 'error', uploadError: error.message });
       throw error;
@@ -2120,11 +2124,19 @@ function Workspace({
         payload.width = Number(customWidth);
         payload.height = Number(customHeight);
       }
-      // A folder is a filing preference, not a generation parameter. It may be
-      // unavailable on reload while an earlier charge awaits acknowledgement.
-      attempt = await pendingSubmission(API_BASE_URL, auth.user.id, ['create', payload], submissionAttemptRef.current);
+      // Restoring a local file after a 404 can issue a new server ID. Keep its
+      // original identity for retries, but always send the current IDs below.
+      const identity = item => item.submissionUploadId || item.uploadId;
+      const intent = {
+        ...payload,
+        imageIds: uploadedImages.map(identity),
+        videoIds: uploadedVideos.map(identity),
+        audioIds: uploadedAudios.map(identity),
+      };
+      attempt = await pendingSubmission(API_BASE_URL, auth.user.id, ['create', intent], submissionAttemptRef.current);
       controller.signal.throwIfAborted();
       submissionAttemptRef.current = attempt;
+      // A folder is a filing preference and may be unavailable after reload.
       if (outputFolders.selectedKey !== UNFILED_FOLDER_KEY) payload.folderKey = outputFolders.selectedKey;
       submission.setPhase('submitting');
       const agentRun = await apiRequest('/agent/runs', {
@@ -2138,7 +2150,7 @@ function Workspace({
         body: JSON.stringify({ ...payload, maxCreditCost: estimatedCreditCost ?? 0 }),
       });
 
-      attempt.acknowledge(agentRun);
+      await attempt.acknowledge(agentRun);
       outcome = 'accepted';
       setRevisedQuote(null);
       setActiveRunId(agentRun.id);

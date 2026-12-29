@@ -1,6 +1,10 @@
-function createSubmissionIdempotencyKey() {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  return `agent-${new Date().getTime()}-${String(Math.random()).slice(2)}`;
+function createSubmissionIdempotencyKey(prefix = 'agent') {
+  try {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  } catch {
+    // Restricted WebViews can expose randomUUID but deny access.
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function formatQueueNumber(value) {

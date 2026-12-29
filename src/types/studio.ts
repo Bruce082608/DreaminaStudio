@@ -4,7 +4,7 @@ export type RunStatus = 'queued' | 'generating' | 'reconciling' | 'completed' | 
 export type UploadStatus = 'queued' | 'uploading' | 'ready' | 'error';
 export interface DraftReference {
   id: string; name: string; roleName: string; libraryName?: string; mediaKind: MediaKind;
-  file: File | null; url: string; uploadId: string; uploadKey?: string;
+  file: File | null; url: string; uploadId: string; uploadKey?: string; submissionUploadId?: string;
   uploadStatus?: UploadStatus; uploadError?: string;
   durationSeconds?: number;
 }
