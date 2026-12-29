@@ -1230,6 +1230,24 @@ async def create_run_follow_up(
                 "requiresConfirmation": True,
                 "error": "本次只报价，尚未授权转正片或超分。请告知用户所需积分并等待确认。",
             }
+        if ctx.deps.intent:
+            if __package__:
+                from .studio_follow_up_scope import conversion_confirmation
+            else:  # pragma: no cover - flat backend layout
+                from studio_follow_up_scope import conversion_confirmation
+            requested_at = next((
+                part.timestamp.timestamp()
+                for message in reversed(getattr(ctx, "messages", [])) if isinstance(message, ModelRequest)
+                for part in reversed(message.parts) if isinstance(part, UserPromptPart)
+                and part.content not in (LAST_STEP_NOTE, EARLIER_TURNS_OMITTED)
+            ), None)
+            confirmation = await run_blocking(
+                "director_followup_scope", conversion_confirmation, app_config.get_state_store(),
+                user_id=ctx.deps.user.id, conversation_id=ctx.deps.conversation_id, source=source,
+                text=ctx.deps.intent.text, kind=kind, quote=quote, requested_at=requested_at,
+            )
+            if confirmation:
+                return {**quote, "requiresConfirmation": True, "submitted": False, "error": confirmation}
         run = await follow_up_service.create_follow_up_run(
             run_id, kind, ctx.deps.user, resolution=resolution, mode=mode,
         )
