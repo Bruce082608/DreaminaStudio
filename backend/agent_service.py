@@ -2271,6 +2271,21 @@ async def reconcile_late_official_results() -> int:
             if run.status != "reconciling" or shot.externalReconciliationState != "pending":
                 return
             _check_receipt(shot, update.submit_id)
+            if provider == JIMENG_PROVIDER:
+                # Every CLI resume starts with a synthetic "querying" update.
+                # Keep the last upstream position until a real change arrives.
+                queue = update.queue_info
+                if update.status == "querying" and queue is None:
+                    return
+                if shot.externalStatus == update.status and (
+                    queue is None or (
+                        shot.externalQueueAhead == queue.tasks_ahead
+                        and shot.externalQueuePosition == queue.position
+                        and shot.externalQueueTotal == queue.total
+                        and shot.externalEstimatedWaitSeconds == queue.estimated_wait_seconds
+                    )
+                ):
+                    return
             updated_at = time.time()
             shot.externalStatus = update.status
             if update.queue_info:
@@ -2319,7 +2334,9 @@ async def reconcile_late_official_results() -> int:
                 await persist_runtime_state_async(run)
             continue
         except JimengCliTaskPending:
-            if run.status == "reconciling":
+            # CLI polling can only change the shot through record_late_update,
+            # which persists it. Other adapters may also learn private IDs.
+            if run.status == "reconciling" and provider != JIMENG_PROVIDER:
                 await persist_runtime_state_async(run)
             continue
         except (JimengCliGenerationFailed, ExternalProviderError) as exc:

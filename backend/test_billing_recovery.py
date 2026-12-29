@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from backend import agent_service, app_config, main, run_retries, runtime_state, video_service
-from backend.jimeng_cli import JimengCliGenerationFailed, JimengCliResult, JimengCliTaskPending, JimengCliTaskUpdate
+from backend.jimeng_cli import JimengCliGenerationFailed, JimengCliQueueInfo, JimengCliResult, JimengCliTaskPending, JimengCliTaskUpdate
 from backend.test_account_pool_resilience import AccountPoolTestCase
 
 
@@ -1022,6 +1022,35 @@ class BillingRecoveryTest(AccountPoolTestCase):
             self.assertEqual({run.id for run, _ in candidates}, pending)
             self.assertEqual(self.balance(), 1000)
             self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+
+    async def test_unchanged_late_cli_queries_do_not_overwrite_real_progress_or_repeat_transactions(self):
+        _, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, submit_id="pending-queue")
+        agent_service.expire_generation_run(run)
+        replies = [3, 3, None, 1]
+
+        async def query(*, on_update, submit_id, **kwargs):
+            # resume_dreamina_video starts with a synthetic querying envelope.
+            await on_update(JimengCliTaskUpdate(submit_id, "querying"))
+            position = replies.pop(0)
+            if position is not None:
+                progress = JimengCliTaskUpdate(submit_id, "queued", JimengCliQueueInfo(position=position))
+                await on_update(progress)
+                await on_update(progress)
+            raise JimengCliTaskPending(submit_id)
+
+        with (
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a]),
+            patch.object(agent_service, "resume_dreamina_video", side_effect=query),
+            patch.object(self.store, "upsert_agent_run", wraps=self.store.upsert_agent_run) as persist,
+        ):
+            observed = []
+            for _ in range(4):
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                saved = self.store.get_shot(shot.id)
+                observed.append((saved["externalStatus"], saved["externalQueuePosition"], persist.call_count))
+        self.assertEqual(observed, [("queued", 3, 1), ("queued", 3, 1), ("queued", 3, 1), ("queued", 1, 2)])
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=run.id)), 2)
 
     async def test_slow_accepted_receipts_cannot_starve_later_orders_across_poll_batches(self):
         calls = []
