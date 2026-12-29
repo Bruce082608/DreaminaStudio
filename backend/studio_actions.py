@@ -48,7 +48,7 @@ try:
     from .auth import sign_output_url
     from .generation_providers import model_visible_to_user, provider_configured
     from .model_availability import generation_is_available, load_model_availability
-    from .billing_service import calculate_generation_credit_cost
+    from .billing_service import calculate_generation_credit_cost, retry_refund_verified
     from .dreamina_capabilities import (
         MULTIFRAME_DEFAULT_SEGMENT_DURATION,
         TASK_TYPE_LABELS,
@@ -75,7 +75,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from auth import sign_output_url
     from generation_providers import model_visible_to_user, provider_configured
     from model_availability import generation_is_available, load_model_availability
-    from billing_service import calculate_generation_credit_cost
+    from billing_service import calculate_generation_credit_cost, retry_refund_verified
     from dreamina_capabilities import (
         MULTIFRAME_DEFAULT_SEGMENT_DURATION,
         TASK_TYPE_LABELS,
@@ -932,12 +932,21 @@ async def approve(
             payload = action["payload"]
             if payload.get("phase") != phase:
                 raise HTTPException(status_code=409, detail="方案阶段已更新，请查看当前卡片后再确认")
+            # A quote from before manual settlement can have the same price.
+            # Only a current card that already disclosed the refund can authorize a new charge.
+            confirmed_refunds = {
+                _selected_run_id(shot) for shot in _phase_shots(payload)
+                if not automatic and expected_updated_at is not None and shot.get("manualSettlement") == "manual_refunded"
+            }
             _discard_prepared_retries(action, only_exhausted=autopilot_enabled(payload))
             _withdraw_obsolete_retries(action, user)
             # The last worker sweep can predate a late provider result.
             _note_finished_runs(payload, user)
             if any(shot.get("manualSettlement") == "manual_reconciliation" for shot in _phase_shots(payload)):
                 raise HTTPException(409, MANUAL_SETTLEMENTS["manual_reconciliation"])
+            if any(shot.get("manualSettlement") == "manual_refunded" and _selected_run_id(shot) not in confirmed_refunds
+                   for shot in _phase_shots(payload)):
+                raise HTTPException(409, "原任务已人工退款，请刷新方案并确认本次重新生成的积分")
             if any(shot.get("refundPending") for shot in _phase_shots(payload)):
                 raise HTTPException(409, REFUND_PENDING)
             if any(shot.get("reselectTake") for shot in _phase_shots(payload)):
@@ -971,7 +980,7 @@ async def approve(
             for shot in to_submit:
                 shot.pop("approvalRequired", None)
                 if shot.get("runId"):
-                    if shot.get("outcome") == "failed" and not shot.get("manualSettlement"):
+                    if shot.get("outcome") == "failed":
                         shot["manualRetryPending"] = True
                     _start_new_attempt(shot, reason="用户点击「继续生成」")
                     shot.pop("qualityRetakes", None)
@@ -1440,6 +1449,7 @@ def _start_new_attempt(shot: Dict[str, Any], *, reason: str) -> None:
         "error": shot.get("error"),
         "reason": shot.get("retryReason"),
         "quality": shot.get("quality"),
+        **({"manualSettlement": shot["manualSettlement"]} if shot.get("manualSettlement") else {}),
     })
     _restore_approved_prompt(shot)
     del history[:-MAX_SHOT_HISTORY]
@@ -1559,30 +1569,37 @@ def _retry_source(shot: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _refund_pending(run: AgentRun) -> bool:
-    return bool(run.status == "failed" and run.stage not in MANUAL_SETTLEMENTS
-                and run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt)
+def _refund_pending(run: AgentRun, connection=None) -> bool:
+    return (run.status == "failed" and run.stage != "manual_reconciliation"
+            and not retry_refund_verified(get_state_store(), connection, run))
+
+
+def _retry_source_valid(shot: Dict[str, Any], prior: AgentRun, connection=None) -> bool:
+    confirmed_refund = bool(shot.get("manualRetryPending") and shot["history"][-1].get("manualSettlement") == "manual_refunded")
+    return (prior.status == "failed" and prior.stage != "manual_reconciliation"
+            and (prior.stage == "manual_refunded") == confirmed_refund and not _refund_pending(prior, connection))
 
 
 def _withdraw_obsolete_retries(action: Dict[str, Any], user: UserRecord) -> None:
     for shot in _phase_shots(action["payload"]):
         if prior_id := _retry_source(shot):
             prior = _owned_run(prior_id, user)
-            if not prior or prior.status != "failed" or prior.stage in MANUAL_SETTLEMENTS or _refund_pending(prior):
+            if not prior or not _retry_source_valid(shot, prior):
                 # This also recovers a newer retry if its debit already committed.
                 _discard_prepared_retries(action, shot_index=shot["index"], include_manual=True)
 
 
-def _check_retry_source(run_id: str, connection, retry: AgentRun) -> None:
-    """Recheck the original under the debit transaction's write lock."""
-    try:
-        prior = get_state_store().get_agent_run(run_id, connection=connection)
-    except RecordNotFoundError as exc:
-        raise _OriginalRunChanged from exc
-    if (prior["userId"] != retry.userId or prior["status"] != "failed"
-            or prior.get("stage") in MANUAL_SETTLEMENTS
-            or (prior.get("creditChargedAt") and prior.get("creditCost", 0) > 0 and not prior.get("creditRefundedAt"))):
-        raise _OriginalRunChanged
+def _check_retry_commit(action_id: str, shot: Dict[str, Any], connection, retry: AgentRun) -> None:
+    """Roll back the debit if the original changed or a stop arrived while waiting for SQLite."""
+    if run_id := _retry_source(shot):
+        try:
+            prior = AgentRun(**get_state_store().get_agent_run(run_id, connection=connection))
+        except RecordNotFoundError as exc:
+            raise _OriginalRunChanged from exc
+        if prior.userId != retry.userId or not _retry_source_valid(shot, prior, connection):
+            raise _OriginalRunChanged
+    if _has_prepared_retry(shot):
+        _check_retry_admission(action_id, shot["index"])
 
 
 def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
@@ -1893,13 +1910,14 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                            else AgentCreatePayload(**shot["request"]))
                 _check_approved_request(shot, request, tuning=shot.get("tuningPending"))
                 prior_id = _retry_source(shot)
+                automatic_retry = _has_prepared_retry(shot)
                 run = await video_service.create_run(
                     request,
                     user,
                     idempotency_key=_idempotency_key(action_id, shot),
                     max_credit_cost=shot.get("approvedCredits", shot["credits"]),
-                    before_charge=partial(_check_retry_admission, action_id, shot["index"]) if _has_prepared_retry(shot) else None,
-                    on_commit=partial(_check_retry_source, prior_id) if prior_id else None,
+                    before_charge=partial(_check_retry_admission, action_id, shot["index"]) if automatic_retry else None,
+                    on_commit=partial(_check_retry_commit, action_id, shot) if prior_id or automatic_retry else None,
                 )
             except _OriginalRunChanged:
                 _discard_prepared_retries(action, shot_index=shot["index"], include_manual=True)
