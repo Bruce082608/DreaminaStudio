@@ -46,7 +46,7 @@ def stats(samples):
 async def exercise(folder, args):
     isolate(folder)
     import httpx
-    from backend import agent_service as service, app_config, main, runtime_state
+    from backend import agent_service as service, app_config, main, performance, runtime_state
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
     from backend.jimeng_cli import JimengCliResult
     from backend.provider_media import is_mp4
@@ -61,6 +61,13 @@ async def exercise(folder, args):
         return frames + (8 + len(marker)).to_bytes(4, "big") + b"free" + marker
 
     logging.getLogger().setLevel(logging.WARNING)
+
+    def operations():
+        # Read the same counters exported by /metrics, without timing each call twice.
+        # Worker durations overlap each other and include nested SQLite timings.
+        with performance._lock:
+            return {key: (count, seconds) for key, (count, seconds, _) in performance._timings.items()}
+
     store = app_config.get_state_store()
     assert store.database_path.is_relative_to(folder)
     accounts = [GenerationAccount(id=f"test-{i}", env={"SYNTHETIC_SLOT": str(i)}) for i in range(args.slots)]
@@ -170,10 +177,12 @@ async def exercise(folder, args):
             responses = await asyncio.gather(*(client.post(f"/agent/runs/{rid}/cancel", headers=auth[uid])
                                                for rid, uid in cancellations.items()))
             assert all(r.status_code == 200 and r.json()["status"] == "cancelled" for r in responses)
+            drain_start = operations() if args.operations else {}
             released = time.perf_counter()
             gate.set()
             await scheduler.wait_idle(timeout=120)
             done = time.perf_counter()
+            drain_end = operations() if args.operations else {}
             assert scheduler.snapshot()["pending"] == 0
             assert len(invoked) == len(orders) - len(cancellations)
             # Reload all runtime records and retry every POST after a lost response.
@@ -197,6 +206,13 @@ async def exercise(folder, args):
         "admitMs": round(1000 * (admitted - start), 1), "cancelMs": round(1000 * (released - admitted), 1),
         "drainMs": round(1000 * (done - released), 1), "reloadAndReplayMs": round(1000 * (replayed - done), 1),
     }
+    if args.operations:
+        result["drainOperations"] = {
+            name: {"count": count - drain_start.get(name, (0, 0))[0],
+                   "sumMs": round(1000 * (seconds - drain_start.get(name, (0, 0))[1]), 2)}
+            for name, (count, seconds) in sorted(drain_end.items())
+            if count > drain_start.get(name, (0, 0))[0]
+        }
     if args.trace:
         result.update(sql=dict(sql), peakPythonKiB=round(tracemalloc.get_traced_memory()[1] / 1024, 1))
         tracemalloc.stop()
@@ -238,6 +254,7 @@ if __name__ == "__main__":
     parser.add_argument("--replays", type=int, default=3)
     parser.add_argument("--concurrency", type=int, default=12)
     parser.add_argument("--trace", action="store_true", help="Count SQL and trace Python allocations, affects latency")
+    parser.add_argument("--operations", action="store_true", help="Show overlapping operation totals during drain")
     options = parser.parse_args()
     if not (1 < options.users <= 100 and 0 < options.slots < 3 * options.users
             and 0 <= options.replays <= 10 and 0 < options.concurrency <= 100):
