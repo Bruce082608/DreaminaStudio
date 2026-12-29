@@ -59,7 +59,7 @@ class RetiredRunKeyError(IdempotencyConflictError):
     """The original order was deleted. Replaying it must never charge again."""
 
 
-def _run_key_digest(user_id: str, key: str) -> bytes:
+def _owner_key_digest(user_id: str, key: str) -> bytes:
     # Only this digest survives deletion. Encode the pair unambiguously even
     # when the caller's key and the imported user identifier share delimiters.
     identity = json.dumps([user_id, key], separators=(",", ":")).encode("utf-8")
@@ -68,9 +68,17 @@ def _run_key_digest(user_id: str, key: str) -> bytes:
 
 def _check_retired_key(connection: sqlite3.Connection, user_id: str, key: str) -> None:
     if connection.execute(
-        "SELECT 1 FROM retired_run_keys WHERE digest = ?", (_run_key_digest(user_id, key),),
+        "SELECT 1 FROM retired_run_keys WHERE digest = ?", (_owner_key_digest(user_id, key),),
     ).fetchone():
         raise RetiredRunKeyError("Deleted generation order")
+
+
+def _check_conversation_available(connection: sqlite3.Connection, user_id: str, conversation_id: str) -> None:
+    if connection.execute(
+        "SELECT 1 FROM retired_studio_conversations WHERE digest = ?",
+        (_owner_key_digest(user_id, conversation_id),),
+    ).fetchone():
+        raise DirectorConflict("该对话已删除，请新建对话后再发送。")
 
 
 class InsufficientBalanceError(StateStoreError):
@@ -596,6 +604,7 @@ class StateStore:
         self._migrate_upload_metadata()
         self._migrate_history_index()
         with self.transaction() as connection:
+            self._backfill_retired_conversations(connection)
             self._backfill_user_activity(connection)
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_inspiration_reports)")}
             if "stage" not in columns:
@@ -1770,7 +1779,7 @@ class StateStore:
         if original and original["idempotency_key"]:
             connection.execute(
                 "INSERT OR IGNORE INTO retired_run_keys(digest) VALUES (?)",
-                (_run_key_digest(original["user_id"], original["idempotency_key"]),),
+                (_owner_key_digest(original["user_id"], original["idempotency_key"]),),
             )
         # One upstream .final node per sample. Removing its history card
         # cannot make it a new paid conversion. Forget this with the sample.
@@ -1979,10 +1988,32 @@ class StateStore:
             payload["messages"] = row["messages"]
         return payload
 
+    @staticmethod
+    def _backfill_retired_conversations(connection: sqlite3.Connection) -> None:
+        # One transactional migration. Only a scrubbed action without a live
+        # chat proves deletion on older databases, never a missing chat alone.
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='retired_studio_conversations'"
+        ).fetchone():
+            return
+        connection.execute("CREATE TABLE retired_studio_conversations (digest BLOB PRIMARY KEY) WITHOUT ROWID")
+        rows = connection.execute(
+            """SELECT DISTINCT user_id, conversation_id FROM studio_agent_actions a
+               WHERE conversation_id <> ''
+                 AND NOT EXISTS (SELECT 1 FROM studio_agent_conversations c
+                                 WHERE c.id = a.conversation_id AND c.user_id = a.user_id)
+                 AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.historyScrubbed') END = 1"""
+        )
+        connection.executemany(
+            "INSERT OR IGNORE INTO retired_studio_conversations VALUES (?)",
+            ((_owner_key_digest(row["user_id"], row["conversation_id"]),) for row in rows),
+        )
+
     def create_studio_conversation(self, *, conversation_id: str, user_id: str, title: str) -> Dict[str, Any]:
         """Insert the conversation if it is new; returns whatever row owns the id."""
         now = time.time()
         with self.transaction() as connection:
+            _check_conversation_available(connection, user_id, conversation_id)
             connection.execute(
                 """
                 INSERT INTO studio_agent_conversations (id, user_id, title, created_at, updated_at)
@@ -1997,12 +2028,16 @@ class StateStore:
             ).fetchone()
             return self._decode_studio_conversation(row, include_messages=True)
 
-    def get_studio_conversation(self, conversation_id: str) -> Optional[Dict[str, Any]]:
+    def get_studio_conversation(
+        self, conversation_id: str, *, reject_retired_for: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
             row = connection.execute(
                 "SELECT * FROM studio_agent_conversations WHERE id = ?",
                 (conversation_id,),
             ).fetchone()
+            if row is None and reject_retired_for:
+                _check_conversation_available(connection, reject_retired_for, conversation_id)
             return self._decode_studio_conversation(row, include_messages=True) if row else None
 
     def get_studio_conversation_metadata(self, conversation_id: str) -> Optional[Dict[str, Any]]:
@@ -2192,6 +2227,18 @@ class StateStore:
                 "DELETE FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
                 (conversation_id, user_id),
             )
+            if not cursor.rowcount:
+                return False
+            # The last retained action can disappear when the final video is
+            # removed. Its cascading receipt must not be our replay barrier.
+            connection.execute(
+                "INSERT OR IGNORE INTO retired_studio_conversations VALUES (?)",
+                (_owner_key_digest(user_id, conversation_id),),
+            )
+            connection.execute(
+                "DELETE FROM studio_director_receipts WHERE user_id = ? AND conversation_id = ?",
+                (user_id, conversation_id),
+            )
             action_rows = connection.execute(
                 "SELECT id, status, payload FROM studio_agent_actions WHERE conversation_id = ? AND user_id = ?",
                 (conversation_id, user_id),
@@ -2214,7 +2261,7 @@ class StateStore:
                     "UPDATE studio_agent_actions SET payload = ?, updated_at = ? WHERE id = ?",
                     (scrubbed_json, time.time(), action_id),
                 )
-            return cursor.rowcount > 0
+            return True
 
     # Studio agent actions: proposals that wait for the user's approval.
 

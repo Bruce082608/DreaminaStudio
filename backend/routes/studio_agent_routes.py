@@ -239,20 +239,23 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         return await stop_retries_from_chat(adapter, conversation_id, current_user, user_text)
 
     ensure_enabled()
+    store = get_state_store()
     follow_up_scope = None
     if "超分" in user_text or "转正片" in user_text:
         follow_up_scope = await run_blocking(
             "director_conversion_snapshot", studio_agent.studio_follow_up_scope.capture_scope,
-            get_state_store(), current_user.id, conversation_id, user_text,
+            store, current_user.id, conversation_id, user_text,
         )
     attachments = await run_blocking("director_attachments", attachment_lines, reference_ids, current_user) if reference_ids else []
     if not user_text and not attachments:
         raise HTTPException(status_code=400, detail="请输入消息内容")
     adapter.prompt_text = compose_user_prompt(user_text, attachments)
 
-    store = get_state_store()
-    conversation = store.get_studio_conversation(conversation_id)
     try:
+        conversation = await run_blocking(
+            "director_conversation_load", store.get_studio_conversation,
+            conversation_id, reject_retired_for=current_user.id,
+        )
         turn = studio_agent.DirectorTurn.from_chat(
             run_input.messages[-1].id, user_text, reference_ids, transport_id=options.messageId or "",
         )
@@ -295,11 +298,14 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
     try:
         model = await resources.enter_async_context(studio_agent.select_model(current_user, model_choice))
         if conversation is None:
-            conversation = store.create_studio_conversation(
-                conversation_id=conversation_id,
-                user_id=current_user.id,
-                title=DEFAULT_CONVERSATION_TITLE,
-            )
+            try:
+                conversation = store.create_studio_conversation(
+                    conversation_id=conversation_id,
+                    user_id=current_user.id,
+                    title=DEFAULT_CONVERSATION_TITLE,
+                )
+            except studio_agent.DirectorConflict as exc:
+                raise HTTPException(409, str(exc)) from exc
             if conversation["userId"] != current_user.id:
                 raise HTTPException(status_code=404, detail="对话不存在")
             try:
@@ -310,10 +316,12 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         director_defaults = account_service.load_settings(stored_user).directorDefaults.model_dump(exclude_defaults=True)
         history = await run_blocking('director_history_load', load_history, conversation)
         await run_blocking('director_compact', studio_agent.compact_history, history + adapter.messages, model_choice)
-        await run_blocking('director_options_save', store.set_studio_conversation_options,
+        saved = await run_blocking('director_options_save', store.set_studio_conversation_options,
             conversation_id=conversation_id, user_id=current_user.id,
             reasoning_effort=reasoning_effort, video_mode=video_mode, model_choice=model_choice,
             execution_mode=requested_execution_mode)
+        if not saved:
+            raise HTTPException(409, "该对话已删除，请新建对话后再发送。")
     except BaseException:
         active_conversations.discard(conversation_id)
         await resources.aclose()

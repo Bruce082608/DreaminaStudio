@@ -330,7 +330,7 @@ INSTRUCTIONS = """
 - 找灵感与拆解：search_inspiration、create_inspiration_report、get_inspiration_reports。
 - 个人偏好与通知：get_my_preferences、update_my_preferences（创作预设、AI 导演预设、通知偏好、低余额提醒阈值）、manage_my_notifications。
 - 取消排队中的任务用 propose_cancel_runs，删除已结束的历史记录用 propose_delete_runs。
-  在「确认」模式下这两个工具只会生成确认卡片，用户点确认后才会执行；在「全托管」模式下会直接执行。删除无法恢复，执行前确保符合用户意图。
+  「确认」模式会生成确认卡片。「全托管」模式也只有用户明确写出操作和完整任务编号且目标完全一致时才会直接执行。其余情况等待用户在卡片上确认。删除无法恢复，请以工具实际返回的状态为准。
 - 你不能充值、修改密码/两步验证/登录凭证或操作管理员后台；遇到这类需求，告诉用户去对应页面操作。
 
 ## 规则
