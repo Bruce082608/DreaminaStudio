@@ -54,7 +54,7 @@ try:
     from ..security_utils import verify_download_signature
     from ..billing import FIRST_REGISTER_BONUS_CREDITS
     from ..billing_service import create_credit_transaction, revoke_user_sessions
-    from ..deps import get_current_user
+    from ..deps import get_current_user, session_events
     from ..email_service import EmailDeliveryError
     from ..roles import is_admin_role
     from ..schemas import (
@@ -126,7 +126,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from billing import FIRST_REGISTER_BONUS_CREDITS
     from billing_service import create_credit_transaction, revoke_user_sessions
-    from deps import get_current_user
+    from deps import get_current_user, session_events
     from email_service import EmailDeliveryError
     from roles import is_admin_role
     from schemas import (
@@ -882,8 +882,7 @@ async def stream_notifications(
 ):
     """Server-sent notifications.
 
-    Uses the in-process event bus for live delivery and only touches the
-    database once, for the initial catch-up from the client's cursor.
+    The in-process event bus pushes updates without polling the inbox.
     """
     user_id = current_user.id
 
@@ -945,7 +944,7 @@ async def stream_notifications(
             event_bus.unsubscribe(topic, queue)
 
     return StreamingResponse(
-        event_stream(),
+        session_events(request, current_user, event_stream()),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

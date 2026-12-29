@@ -5,12 +5,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+from fastapi import Request
 from fastapi.testclient import TestClient
 
-from backend import agent_service, app_config, main
+from backend import agent_service, app_config, auth, deps, local_agent, main
 from backend.event_bus import EventBus, user_topic
+from backend.routes import agent_routes, auth_routes, local_agent_routes
 from backend.runtime_state import event_bus
 
 
@@ -184,6 +186,97 @@ class RealtimeStreamTest(unittest.TestCase):
             )
         finally:
             event_bus.unsubscribe(user_topic(self.user.id), queue)
+
+    def stream_request(self):
+        request = Request({"type": "http", "method": "GET", "headers": []})
+        request.is_disconnected = AsyncMock(return_value=False)
+        account = app_config.get_state_store().get_user(user_id=self.user.id)
+        token = main.create_auth_token(self.user.email, account.get("tokenVersion", 0))
+        user = deps.get_current_user("Bearer " + token, request)
+        return request, user
+
+    def test_revocation_stops_queued_private_events_and_releases_subscribers(self):
+        async def scenario():
+            for route, opening, local in [
+                (agent_routes.stream_agent_events, 1, False),
+                (auth_routes.stream_notifications, 4, False),
+                (local_agent_routes.events, 2, True),
+            ]:
+                with self.subTest(route=route.__name__):
+                    request, user = self.stream_request()
+                    topic = local_agent.topic(user.id) if local else user_topic(user.id)
+                    response = await route(request, user) if local else await route(request, current_user=user)
+                    stream = response.body_iterator
+                    try:
+                        for _ in range(opening):
+                            await asyncio.wait_for(anext(stream), 2)
+                        self.assertEqual(event_bus.subscriber_count(topic), 1)
+                        if local:
+                            event = {"type": "update", "bridgeId": "local", "event": {"text": "private"}}
+                        elif opening == 1:
+                            event = {"type": "agent_run_deleted", "runId": "private", "userId": user.id}
+                        else:
+                            event = {"type": "account_changed"}
+                        event_bus.publish(topic, event)
+                        store = app_config.get_state_store()
+                        await asyncio.to_thread(store.update_user_metadata, user.id, increments=["tokenVersion"])
+                        with self.assertRaises(StopAsyncIteration):
+                            await asyncio.wait_for(anext(stream), 2)
+                        self.assertEqual(event_bus.subscriber_count(topic), 0)
+                    finally:
+                        await stream.aclose()
+        asyncio.run(scenario())
+
+    def test_already_open_stream_observes_token_expiry_without_an_extra_event_query(self):
+        async def scenario():
+            request, user = self.stream_request()
+            store = app_config.get_state_store()
+            stream = (await agent_routes.stream_agent_events(request, user)).body_iterator
+            try:
+                await anext(stream)
+                event = {"type": "agent_run_deleted", "runId": "private", "userId": user.id}
+                with patch.object(store, "get_user", wraps=store.get_user) as queries:
+                    for _ in range(20):
+                        event_bus.publish(user_topic(user.id), event)
+                        self.assertIn("private", await asyncio.wait_for(anext(stream), 2))
+                    self.assertEqual(queries.call_count, 0)
+                event_bus.publish(user_topic(user.id), event)
+                with patch.object(time, "time", return_value=time.time() + auth.AUTH_TOKEN_TTL_SECONDS + 5):
+                    with self.assertRaises(StopAsyncIteration):
+                        await asyncio.wait_for(anext(stream), 2)
+            finally:
+                await stream.aclose()
+        asyncio.run(scenario())
+
+    def test_session_changes_between_authentication_and_first_snapshot_are_seen(self):
+        async def scenario():
+            request, user = self.stream_request()
+            stream = (await agent_routes.stream_agent_events(request, user)).body_iterator
+            store = app_config.get_state_store()
+            store.update_user_role(user.id, "admin")
+            try:
+                with self.assertRaises(StopAsyncIteration):
+                    await anext(stream)
+            finally:
+                await stream.aclose()
+        asyncio.run(scenario())
+
+    def test_stream_invalidation_follows_commit_and_ignores_balance_changes(self):
+        store = app_config.get_state_store()
+        marker = store.session_revision(self.user.id)
+        with self.assertRaisesRegex(RuntimeError, "aborted"):
+            with store.transaction() as connection:
+                store.update_user_metadata(self.user.id, increments=["tokenVersion"], connection=connection)
+                self.assertIs(store.session_revision(self.user.id), marker)
+                raise RuntimeError("aborted")
+        self.assertIs(store.session_revision(self.user.id), marker)
+        store.upsert_user({**store.get_user(user_id=self.user.id), "creditBalance": 100})
+        self.assertIs(store.session_revision(self.user.id), marker)
+        with store.transaction() as connection:
+            store.update_user_metadata(self.user.id, increments=["tokenVersion"], connection=connection)
+            self.assertIs(store.session_revision(self.user.id), marker)
+        self.assertIsNot(store.session_revision(self.user.id), marker)
+        self.assertFalse(store._session_writes)
 
     def test_notification_stream_delivers_catch_up_then_pushed_event(self):
         from backend.routes import auth_routes

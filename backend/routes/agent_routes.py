@@ -31,7 +31,7 @@ try:
         MAX_AUDIO_UPLOAD_BYTES,
         MAX_UPLOAD_TOTAL_BYTES_PER_USER,
     )
-    from ..deps import get_current_user
+    from ..deps import get_current_user, session_events
     from ..schemas import (
         AgentCreatePayload,
         AgentRun,
@@ -67,7 +67,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         MAX_AUDIO_UPLOAD_BYTES,
         MAX_UPLOAD_TOTAL_BYTES_PER_USER,
     )
-    from deps import get_current_user
+    from deps import get_current_user, session_events
     from schemas import (
         AgentCreatePayload,
         AgentRun,
@@ -643,7 +643,7 @@ async def stream_agent_events(
             event_bus.unsubscribe(topic, queue)
 
     return StreamingResponse(
-        event_stream(),
+        session_events(request, current_user, event_stream()),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

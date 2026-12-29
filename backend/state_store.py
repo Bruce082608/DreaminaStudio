@@ -114,6 +114,11 @@ class StateStore:
     def __init__(self, database_path: Path | str, *, busy_timeout_ms: int = 5000) -> None:
         self.database_path = Path(database_path).expanduser().resolve()
         self.busy_timeout_ms = max(1, int(busy_timeout_ms))
+        # The single-worker event bus can outlive an HTTP authentication
+        # check. Bound memory independently of user count. A hash collision
+        # only causes a redundant authorization lookup for a different user.
+        self._session_revisions = [object() for _ in range(1024)]
+        self._session_writes: Dict[sqlite3.Connection, set[int]] = {}
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize_schema()
 
@@ -147,6 +152,7 @@ class StateStore:
             finally:
                 observe('sqlite_write_lock' if immediate else 'sqlite_read_begin', time.perf_counter() - started)
             started = time.perf_counter()
+            changed_sessions = self._session_writes[connection] = set()
             try:
                 yield connection
             except BaseException:
@@ -154,8 +160,22 @@ class StateStore:
                 raise
             else:
                 connection.commit()
+                for index in changed_sessions:
+                    self._session_revisions[index] = object()
             finally:
+                self._session_writes.pop(connection, None)
                 observe('sqlite_write_transaction' if immediate else 'sqlite_read_transaction', time.perf_counter() - started)
+
+    def session_revision(self, user_id: str) -> object:
+        return self._session_revisions[hash(user_id) % len(self._session_revisions)]
+
+    def _mark_session_write(self, connection: sqlite3.Connection, user_id: str) -> None:
+        index = hash(user_id) % len(self._session_revisions)
+        pending = self._session_writes.get(connection)
+        if pending is None:
+            self._session_revisions[index] = object()
+        else:
+            pending.add(index)
 
     @contextmanager
     def _write_scope(
@@ -795,11 +815,15 @@ class StateStore:
 
         with self._write_scope(connection) as active_connection:
             existing_email = active_connection.execute(
-                "SELECT id FROM users WHERE email = ? COLLATE NOCASE",
+                """SELECT id, role, status, COALESCE(json_extract(payload, '$.tokenVersion'), 0) AS tv
+                   FROM users WHERE email = ? COLLATE NOCASE""",
                 (email,),
             ).fetchone()
             if existing_email is not None and existing_email["id"] != user_id:
                 raise IdempotencyConflictError(f"Email {email} already belongs to another user")
+            if (not existing_email or existing_email["role"] != role or existing_email["status"] != status
+                    or existing_email["tv"] != normalized.get("tokenVersion", 0)):
+                self._mark_session_write(active_connection, user_id)
             active_connection.execute(
                 """
                 INSERT INTO users (
@@ -938,6 +962,8 @@ class StateStore:
             user.update(changes)
             for field in set(increments):
                 user[field] = int(user.get(field) or 0) + 1
+            if "tokenVersion" in increments:
+                self._mark_session_write(active_connection, user_id)
             user["updatedAt"] = time.time()
             active_connection.execute(
                 "UPDATE users SET payload = ?, updated_at = ? WHERE id = ?",
@@ -1037,6 +1063,7 @@ class StateStore:
             user = self._get_user_from_connection(active_connection, user_id=user_id)
             updated_at = time.time()
             user["role"] = normalized_role
+            self._mark_session_write(active_connection, user_id)
             user["updatedAt"] = updated_at
             active_connection.execute(
                 "UPDATE users SET role = ?, payload = ?, updated_at = ? WHERE id = ?",
@@ -1058,6 +1085,7 @@ class StateStore:
             for row in stray_rows:
                 stray_user = self._decode_user(row)
                 stray_user["role"] = "admin"
+                self._mark_session_write(connection, stray_user["id"])
                 stray_user["updatedAt"] = now
                 connection.execute(
                     "UPDATE users SET role = 'admin', payload = ?, updated_at = ? WHERE id = ?",
@@ -1069,6 +1097,7 @@ class StateStore:
                 return None
             if target.get("role") != "super_admin":
                 target["role"] = "super_admin"
+                self._mark_session_write(connection, target["id"])
                 target["updatedAt"] = now
                 connection.execute(
                     "UPDATE users SET role = 'super_admin', payload = ?, updated_at = ? WHERE id = ?",

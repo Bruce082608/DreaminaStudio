@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 try:
     from .. import local_agent
     from ..auth import request_client_ip
-    from ..deps import get_current_user
+    from ..deps import get_current_user, session_events
     from ..runtime_state import event_bus
     from ..performance import run_blocking
     from ..schemas import UserRecord
@@ -18,7 +18,7 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback
     import local_agent
     from auth import request_client_ip
-    from deps import get_current_user
+    from deps import get_current_user, session_events
     from runtime_state import event_bus
     from performance import run_blocking
     from schemas import UserRecord
@@ -109,7 +109,7 @@ async def events(request: Request, user: UserRecord = Depends(agent_user)) -> St
             event_bus.unsubscribe(topic, queue)
 
     return StreamingResponse(
-        stream(),
+        session_events(request, user, stream(), authorize=local_agent.ensure_enabled),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
     )

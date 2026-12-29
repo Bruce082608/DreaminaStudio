@@ -261,7 +261,7 @@ def parse_auth_token_payload(token: str) -> dict:
             token_version = int(payload.get("tv", 0))
         except (TypeError, ValueError):
             token_version = 0
-        return {"email": str(payload["email"]).lower(), "tv": token_version}
+        return {"email": str(payload["email"]).lower(), "tv": token_version, "exp": expires_at}
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         raise HTTPException(status_code=401, detail="Invalid or expired session") from None
 
