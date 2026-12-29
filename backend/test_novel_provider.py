@@ -40,7 +40,7 @@ from backend.dreamina_capabilities import (
 from backend.generation_providers import MODEL_NOTES
 from backend.generation_scheduler import GenerationTask
 from backend.jimeng_account_pool import JimengAccountPoolError, JimengAccountPoolService
-from backend.jimeng_cli import JimengCliSubmissionUncertain
+from backend.jimeng_cli import JimengAccountUnavailable, JimengCliSubmissionUncertain, JimengCliTaskPending
 from backend.model_availability import set_model_availability
 from backend.provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
 from backend.test_studio_actions import AcceptingScheduler
@@ -1208,6 +1208,39 @@ class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 503)
         self.assertEqual(self.balance(self.user), 5000)
         self.assertEqual(self.scheduler.tasks, [])
+
+    async def test_submitted_upscale_never_moves_to_another_account_even_without_owner_metadata(self):
+        source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")
+        order = await follow_up_service.create_follow_up_run(source.id, "upscale", self.user, resolution="1080p")
+        task = self.scheduler.tasks[0]
+        run = main.agent_runs[order.id]
+        shot = main.shots_db[task.scene_id]
+        run.status = "generating"
+        run.generationStartedAt = time.time()
+        shot.externalTaskId = "novel-upscale:t1:r1"
+        for owner in (None, "old-invalid-account", "novel:other"):
+            with self.subTest(owner=owner):
+                shot.accountId = owner
+                agent_service.persist_runtime_state(run)
+                self.assertFalse(agent_service.can_account_run_generation_task(task, self.lane_account))
+                with patch.object(novel_provider, "upscale_novel_video", side_effect=AssertionError("wrong account")):
+                    with self.assertRaises(JimengCliTaskPending) as raised:
+                        await agent_service.execute_generation_task(task, self.lane_account)
+                await agent_service.handle_generation_failure(task, self.lane_account, raised.exception, True)
+                self.assertEqual(shot.accountId, owner)
+                self.assertEqual(shot.externalTaskId, "novel-upscale:t1:r1")
+                self.assertEqual(app_config.get_state_store().get_shot(task.scene_id)["accountId"], owner)
+                self.assertEqual(self.balance(self.user), 4990)
+
+    async def test_finalize_rechecks_canvas_owner_after_dispatch(self):
+        source, sample = self.finished_run()
+        await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
+        task = self.scheduler.tasks[0]
+        self.assertTrue(agent_service.can_account_run_generation_task(task, self.lane_account))
+        sample.accountId = "novel:other"
+        with patch.object(novel_provider, "finalize_novel_draft", side_effect=AssertionError("wrong canvas")):
+            with self.assertRaises(JimengAccountUnavailable):
+                await agent_service.execute_generation_task(task, self.lane_account)
 
     async def test_upscale_interruption_before_receipt_survives_restart_without_recharging(self):
         source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")

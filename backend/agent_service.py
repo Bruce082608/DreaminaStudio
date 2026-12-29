@@ -1833,12 +1833,11 @@ async def late_result_reconciliation_worker() -> None:
 def bind_shot_account(shot: Shot, account: GenerationAccount, provider: str) -> None:
     """Record the executing account without ever moving a submitted Jimeng task.
 
-    The official CLI can only query a submit id on the account that created
-    it, so once a Jimeng shot has an upstream task its account is fixed; late
-    reconciliation relies on the same field.
+    Both official submissions and novel canvas nodes belong to one account.
+    Late reconciliation relies on this binding even after a failed dispatch.
     """
     if (
-        provider == JIMENG_PROVIDER
+        provider in {JIMENG_PROVIDER, NOVEL_PROVIDER}
         and shot.externalTaskId
         and shot.accountId != account.id
     ):
@@ -2123,6 +2122,11 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     elif provider == NOVEL_PROVIDER:
         if task_type == "video_finalize":
             source_shot = follow_up_source_shot(run)
+            if not shot.externalTaskId:
+                if not source_shot or not (source_shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
+                    raise ExternalProviderError("找不到该样片对应的生成账号，无法转为正片", code="InvalidDraftOwner")
+                if source_shot.accountId != account.id:
+                    raise JimengAccountUnavailable("样片账号已变化，需在原画布上生成正片")
             result = await novel_provider.finalize_novel_draft(
                 shot=shot,
                 account=account,
@@ -2288,11 +2292,12 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
         await run_blocking('generation_expire', expire_generation_run, run)
         return
 
-    if (task.provider or JIMENG_PROVIDER) != JIMENG_PROVIDER:
+    provider = task.provider or JIMENG_PROVIDER
+    if provider in {JIMENG_PROVIDER, NOVEL_PROVIDER} and shot.externalTaskId and shot.accountId != account.id:
+        raise JimengCliTaskPending(shot.externalTaskId, detail="仅可使用原生成账号查询任务")
+    if provider != JIMENG_PROVIDER:
         await _execute_generation_task(task, account)
         return
-    if shot.externalTaskId and shot.accountId != account.id:
-        raise JimengCliTaskPending(shot.externalTaskId, detail="仅可使用原生成账号查询任务")
     try:
         await run_blocking('generation_account', get_state_store().get_jimeng_account, account.id)
     except RecordNotFoundError:
@@ -2567,8 +2572,10 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
         shot = shots_db.get(task.scene_id)
         run = agent_runs.get(task.run_id)
         required_account = None
-        if shot and shot.externalTaskId and (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
-            required_account = shot.accountId
+        if shot and shot.externalTaskId:
+            # An old or missing owner is not permission to poll on an
+            # arbitrary account. Expiry never calls the provider.
+            return shot.accountId == account.id or bool(run and generation_run_remaining_seconds(run) <= 0)
         elif run and run_task_type(run) == "video_finalize":
             source_shot = follow_up_source_shot(run)
             required_account = source_shot.accountId if source_shot else None
