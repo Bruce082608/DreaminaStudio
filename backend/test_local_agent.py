@@ -275,6 +275,38 @@ class LocalAgentTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(other["bridgeId"], paired["bridgeId"])
         self.assertIn("token", other)
 
+    async def test_legacy_running_bridge_cannot_silently_replace_its_account(self):
+        paired = await self.idle_bridge()
+        call = await self.queue_command(paired)
+        token = paired["token"]
+        invite = (await self.web("POST", "/pairings", self.bob)).json()
+        # 1.1.1 does not send a process identity with pairs or replies.
+        switched = await self.bridge("/pair", token, code=invite["code"], version="1.1.1")
+        self.assertEqual(switched.status_code, 409)
+        self.assertEqual((await self.web("GET", "/bridges", self.bob)).json()["bridges"], [])
+        command = (await self.poll(token)).json()["commands"][0]
+        await self.bridge("/send", token, replies=[{"id": command["id"], "result": "alice"}])
+        self.assertEqual((await call).json(), {"result": "alice"})
+        # Once the process stops polling, the second account may pair separately.
+        local_agent._connections[paired["bridgeId"]].seen_at -= local_agent.ONLINE_SECONDS + 1
+        retry = await self.bridge("/pair", token, code=invite["code"], version="1.1.1")
+        self.assertEqual(retry.status_code, 200)
+        self.assertNotEqual(retry.json()["bridgeId"], paired["bridgeId"])
+
+    async def test_live_browser_pairing_requires_the_same_persisted_device_after_restart(self):
+        paired = await self.idle_bridge()
+        local_agent.reset()  # The relay forgot the live process, not the persisted device.
+        args = {"activeBridgeId": paired["bridgeId"], "version": "1.1.3"}
+        invite = (await self.web("POST", "/pairings", self.bob)).json()
+        switched = await self.bridge("/pair", paired["token"], code=invite["code"], **args)
+        self.assertEqual(switched.status_code, 409)
+        self.assertEqual((await self.web("GET", "/bridges", self.bob)).json()["bridges"], [])
+        same = (await self.web("POST", "/pairings")).json()
+        missing = await self.bridge("/pair", code=same["code"], **args)
+        self.assertEqual(missing.status_code, 409)
+        added = await self.bridge("/pair", paired["token"], code=same["code"], **args)
+        self.assertEqual(added.json(), {"bridgeId": paired["bridgeId"], "account": self.alice.email})
+
     async def test_command_reaches_only_the_owners_computer_and_returns_its_answer(self):
         paired, waiting = await self.connected()
         command = {"payload": '{"method":"sessions"}', "signature": "s" * 43}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -254,6 +254,85 @@ test('the site link answers commands, survives an outage and stops when removed'
   assert.equal(received.find(({ id }) => id === '0').result.sessions.length, 1);
   assert.deepEqual([...new Set(instances)], ['instance-test']);
   assert.match(received.find(({ id }) => id === '1').error, /没有获得本机授权/);
+});
+
+async function runPairCommand(home, site, key) {
+  const bridge = fileURLToPath(new URL('../../public/downloads/dreamina-agent-bridge.mjs', import.meta.url));
+  const child = spawn(process.execPath, [
+    bridge, '--agent', 'test-only', '--code', 'ABCDEFGHIJKL.' + key, '--server', site,
+  ], { cwd: home, windowsHide: true, timeout: 8000,
+    env: { ...process.env, DREAMINA_AGENT_HOME: home, HOME: home, USERPROFILE: home } });
+  child.stdout.resume();
+  child.stderr.resume();
+  const [status] = await once(child, 'close');
+  return status;
+}
+
+async function pairWithRunningBridge(t, { newSite = false, revoked = false, sameDevice = false } = {}) {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'bridge-pair-'));
+  const requests = [];
+  // Simulate a previous relay that does not understand activeBridgeId.
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    const denied = revoked && req.headers.authorization;
+    res.writeHead(denied ? 401 : 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(denied ? {} : sameDevice
+      ? { account: 'alice@example.test', bridgeId: 'pc-a' }
+      : { account: 'bob@example.test', bridgeId: 'pc-b', token: 'device-b' }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); rmSync(home, { recursive: true, force: true }); });
+  const site = 'http://127.0.0.1:' + server.address().port;
+  const config = path.join(home, 'config.json');
+  const original = { server: site, bridgeId: 'pc-a', token: 'device-a', keys: [createBrowserKey()], fullAccessBridge: 'pc-a' };
+  writeFileSync(config, JSON.stringify(original));
+  writeFileSync(path.join(home, 'bridge.pid'), String(process.pid));
+  const key = createBrowserKey();
+  const status = await runPairCommand(home, newSite ? site + '/other' : site, key);
+  const saved = JSON.parse(readFileSync(config, 'utf8'));
+  assert.equal(requests.length, newSite ? 0 : 1);
+  if (sameDevice) {
+    assert.equal(status, 0);
+    assert.deepEqual(saved, { ...original, keys: [...original.keys, key] });
+    assert.equal(requests[0].activeBridgeId, original.bridgeId);
+  } else {
+    assert.equal(status, 1);
+    assert.deepEqual(saved, original);
+  }
+}
+
+test('a second browser can join the running computer', (t) => pairWithRunningBridge(t, { sameDevice: true }));
+test('an older relay cannot switch the running computer to another account', (t) => pairWithRunningBridge(t));
+test('changing sites requires stopping the active bridge', (t) => pairWithRunningBridge(t, { newSite: true }));
+test('a revoked active bridge cannot silently register a new device', (t) => pairWithRunningBridge(t, { revoked: true }));
+
+test('a stopped bridge can pair elsewhere without inheriting access for the same device id', async (t) => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'bridge-restart-'));
+  const headers = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    headers.push(req.headers.authorization);
+    const pair = req.url.endsWith('/pair');
+    // Stop the synthetic bridge on its first connection check.
+    res.writeHead(pair ? 200 : 401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(pair ? { bridgeId: 'pc-a', token: 'new-device', account: 'bob@example.test' } : {}));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); rmSync(home, { recursive: true, force: true }); });
+  const site = 'http://127.0.0.1:' + server.address().port;
+  const config = path.join(home, 'config.json');
+  writeFileSync(config, JSON.stringify({
+    server: site + '/old', bridgeId: 'pc-a', token: 'previous', keys: [createBrowserKey()], fullAccessBridge: 'pc-a',
+    agents: { 'test-only': { command: process.execPath, args: [FAKE_AGENT] } },
+  }));
+  const key = createBrowserKey();
+  await runPairCommand(home, site, key);
+  assert.deepEqual(headers, [undefined, 'Bearer new-device']);
+  const saved = JSON.parse(readFileSync(config, 'utf8'));
+  assert.deepEqual(saved.keys, [key]);
+  assert.equal(saved.fullAccessBridge, undefined);
 });
 
 test('command line and version helpers', () => {
