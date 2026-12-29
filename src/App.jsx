@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   ADMIN_ROUTE,
@@ -129,7 +129,13 @@ function getInitialPage() {
 
 export default function App() {
   const [page, setPage] = useState(getInitialPage);
-  const [auth, setAuth] = useState(() => readStoredAuth());
+  const [auth, setAuthState] = useState(() => readStoredAuth());
+  const currentAuth = useRef({ auth, persisted: Boolean(auth) });
+  const setAuth = useCallback((next) => {
+    // Login also works in private contexts that block localStorage.
+    currentAuth.current = { auth: next, persisted: Boolean(next && readStoredAuth()?.token === next.token) };
+    setAuthState(next);
+  }, []);
   const [guideUserId, setGuideUserId] = useState(readGuideUser);
   const taskNotification = useState(null);
   const [, selectNotificationTask] = taskNotification;
@@ -172,17 +178,31 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  const handleSessionRefresh = useCallback((nextAuth) => {
+  const handleSessionRefresh = useCallback((nextAuth, requestToken) => {
+    // A response can race a logout, token rotation or another tab's account switch.
+    const { auth: current, persisted } = currentAuth.current;
+    if (!current || current.token !== requestToken) return;
+    if (nextAuth && nextAuth.user?.id !== current.user.id) return;
+    const stored = readStoredAuth();
+    if ((stored || persisted) && stored?.token !== requestToken) return;
+    if (!nextAuth) {
+      clearStoredAuth();
+      selectNotificationTask(null);
+      clearMediaCache();
+      goTo(LOGIN_ROUTE);
+    } else {
+      writeStoredAuth(nextAuth);
+      if (getPageFromHash() === 'admin' && !isAdminRole(nextAuth.user.role)) goTo(CREATE_ROUTE);
+    }
     setAuth(nextAuth);
-    if (!nextAuth) { selectNotificationTask(null); clearMediaCache(); goTo(LOGIN_ROUTE); }
-    else if (getPageFromHash() === 'admin' && !isAdminRole(nextAuth.user.role)) goTo(CREATE_ROUTE);
-  }, [selectNotificationTask]);
+  }, [selectNotificationTask, setAuth]);
   const sessionRefresh = useSessionRefresh(auth?.token, auth?.user?.id, handleSessionRefresh);
   useEffect(() => { clearMediaCache(); }, [auth?.user?.id]);
 
   useEffect(() => subscribeStoredAuth((next) => {
-    if (!auth?.user?.id) return;
-    if (auth.user.id !== next?.user?.id) {
+    const { auth: current, persisted } = currentAuth.current;
+    if (!current || (!persisted && !next)) return;
+    if (current.user.id !== next?.user?.id) {
       // Another tab signed out or changed accounts. Stop the old workspace
       // before it can write back the previous session's data.
       cancelDraftWrites();
@@ -192,7 +212,7 @@ export default function App() {
       goTo(next ? CREATE_ROUTE : LOGIN_ROUTE);
     }
     setAuth(next);
-  }), [auth?.user?.id, selectNotificationTask]);
+  }), [selectNotificationTask, setAuth]);
 
   useEffect(() => {
     void hideNativeSplash();
@@ -230,15 +250,14 @@ export default function App() {
 
   function handleAuthSuccess(nextAuth, isNewUser) {
     if (isNewUser) updateGuideUser(nextAuth.user.id);
-    setAuth(nextAuth);
     writeStoredAuth(nextAuth);
+    setAuth(nextAuth);
     if (page === 'credits') return;
     goTo(isAdminRole(nextAuth.user.role) ? ADMIN_ROUTE : CREATE_ROUTE);
   }
 
   function handleAuthUpdated(nextAuth) {
-    setAuth(nextAuth);
-    writeStoredAuth(nextAuth);
+    handleSessionRefresh(nextAuth, auth?.token);
   }
 
   function handleLogout() {

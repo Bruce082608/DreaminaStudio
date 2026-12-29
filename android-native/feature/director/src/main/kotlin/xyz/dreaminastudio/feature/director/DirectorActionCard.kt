@@ -692,6 +692,7 @@ fun ProductionPlanCard(
                                 ActionApprovalPayload(
                                     phase = view.phase,
                                     expectedCredits = remainingCredits,
+                                    expectedUpdatedAt = view.updatedAt,
                                     reviewRetries = if (referencePhase) null else if (!reviewDisabled && view.autoFollow) reviewRetries else 0,
                                 ),
                             )

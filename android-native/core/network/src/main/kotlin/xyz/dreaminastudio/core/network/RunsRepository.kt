@@ -12,7 +12,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import xyz.dreaminastudio.core.model.AgentCreatePayload
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.AgentRunAutoRetryUpdate
@@ -32,10 +31,11 @@ import xyz.dreaminastudio.core.model.OutputFolder
 import xyz.dreaminastudio.core.model.OutputFoldersResponse
 import xyz.dreaminastudio.core.model.RenameGroupResponse
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class RunsRepository(
     private val api: DreaminaApi,
-    private val localCache: LocalRunCache,
+    private val localCache: RunCache,
     private val eventStreamClient: AgentEventStreamClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -47,238 +47,178 @@ class RunsRepository(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
-    private var activeUserId: String? = null
+    // A fresh identity on each login also rejects replies from a previous login of the same user.
+    private class Session(val userId: String, val cacheKey: String) {
+        var refresh: Any? = null
+        val followUpKeys = ConcurrentHashMap<Pair<String, FollowUpCreatePayload>, String>()
+    }
+
+    @Volatile private var session: Session? = null
     private var sessionJob: Job? = null
 
-    fun start(userId: String) {
+    @Synchronized
+    fun start(userId: String, apiBaseUrl: String = "") {
         if (userId.isBlank()) return
-        if (activeUserId == userId && sessionJob?.isActive == true) {
-            return
-        }
+        val cacheKey = if (apiBaseUrl.isEmpty()) userId else "$apiBaseUrl#$userId"
+        if (session?.cacheKey == cacheKey && sessionJob?.isActive == true) return
         stop()
-        activeUserId = userId
-
+        val owner = Session(userId, cacheKey)
+        session = owner
         sessionJob = scope.launch {
-            // Instant offline hydration from SQLite WAL cache.
-            val cached = localCache.getRunsForUser(userId)
-            if (cached.isNotEmpty()) {
-                stateMutex.withLock {
-                    if (_runs.value.isEmpty()) {
-                        _runs.value = cached
-                    }
-                }
+            stateMutex.withLock {
+                val cached = localCache.getRunsForUser(owner.cacheKey).filter { it.userId == userId }
+                if (cached.isNotEmpty() && _runs.value.isEmpty()) publish(owner, cached)
             }
-
-            // Initial remote fetch.
             launch { refreshRuns() }
-
-            // Live SSE stream.
             launch {
                 eventStreamClient.events().collect { event ->
                     when (event) {
-                        is AgentStreamEvent.RunUpdated -> mergeRun(event.run, persist = true)
-                        is AgentStreamEvent.RunDeleted -> removeRun(event.runId)
+                        is AgentStreamEvent.RunUpdated -> if (event.run.userId == owner.userId) {
+                            mergeRun(owner, event.run)
+                        }
+                        is AgentStreamEvent.RunDeleted -> removeRun(owner, event.runId)
                     }
                 }
             }
-
-            // 20-second reconciliation polling fallback while any run is in-flight.
             launch {
                 while (isActive) {
                     delay(RECONCILE_POLL_INTERVAL_MS)
-                    val hasActiveRuns = _runs.value.any { CreationEngine.isInFlightRun(it) }
-                    if (hasActiveRuns) {
-                        refreshRuns()
-                    }
+                    if (_runs.value.any { CreationEngine.isInFlightRun(it) }) refreshRuns()
                 }
             }
         }
     }
 
+    @Synchronized
     fun stop() {
+        session = null
         sessionJob?.cancel()
         sessionJob = null
-        activeUserId = null
         _runs.value = emptyList()
         _isRefreshing.value = false
     }
 
-    suspend fun refreshRuns(limit: Int = DEFAULT_RUNS_LIMIT): Result<List<AgentRun>> =
-        withContext(Dispatchers.IO) {
+    // Disk I/O stays off the main thread and outside the short start/stop/publish monitor.
+    @Synchronized
+    private fun publish(owner: Session, runs: List<AgentRun>) {
+        if (session === owner) _runs.value = runs
+    }
+
+    private suspend fun <T> withSession(call: suspend (Session) -> T): Result<T> {
+        val owner = session
+        return safeApiCall {
+            check(owner != null && session === owner) { "登录会话已变更，请刷新重试" }
+            val result = call(owner)
+            check(session === owner) { "登录会话已变更，请刷新重试" }
+            result
+        }
+    }
+
+    suspend fun refreshRuns(limit: Int = DEFAULT_RUNS_LIMIT): Result<List<AgentRun>> = withSession { owner ->
+        val request = Any()
+        val before = synchronized(this) {
+            check(session === owner) { "登录会话已变更，请刷新重试" }
+            owner.refresh = request
             _isRefreshing.value = true
-            try {
-                val remote = api.getAgentRuns(limit = limit, active = false)
-                val userId = activeUserId
-                stateMutex.withLock {
-                    if (userId != null) {
-                        localCache.replaceRunsForUser(userId, remote)
-                    } else {
-                        localCache.upsertRuns(remote)
-                    }
-                    _runs.value = remote.sortedByDescending { it.createdAt }
+            _runs.value.associateBy { it.id }
+        }
+        try {
+            val remote = api.getAgentRuns(limit = limit, active = false)
+            check(remote.all { it.userId == owner.userId }) { "任务账号不匹配，请刷新重试" }
+            stateMutex.withLock {
+                if (synchronized(this) { session !== owner || owner.refresh !== request }) {
+                    return@withLock _runs.value
                 }
-                Result.success(_runs.value)
-            } catch (throwable: Throwable) {
-                Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-            } finally {
-                _isRefreshing.value = false
+                // Preserve creations, deletions and newer detail/SSE events received during this GET.
+                val current = _runs.value.associateBy { it.id }
+                val next = remote.associateBy { it.id }.toMutableMap()
+                for (id in before.keys - current.keys) next.remove(id)
+                for ((id, local) in current) {
+                    val incoming = next[id]
+                    val preserve = if (incoming == null) before[id] != local
+                        else !shouldAcceptUpdate(local, incoming)
+                    if (preserve) next[id] = local
+                }
+                val sorted = next.values.sortedByDescending { it.createdAt }
+                localCache.replaceRunsForUser(owner.cacheKey, sorted)
+                publish(owner, sorted)
+                sorted
+            }
+        } finally {
+            synchronized(this) {
+                if (session === owner && owner.refresh === request) _isRefreshing.value = false
             }
         }
+    }
 
     suspend fun createRun(
         payload: AgentCreatePayload,
         idempotencyKey: String? = UUID.randomUUID().toString(),
-    ): Result<AgentRun> = withContext(Dispatchers.IO) {
-        try {
-            val created = api.createAgentRun(payload, idempotencyKey = idempotencyKey)
-            onRunCreated(created)
-            Result.success(created)
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    ): Result<AgentRun> = withSession { owner ->
+        api.createAgentRun(payload, idempotencyKey = idempotencyKey).also { mergeRun(owner, it) }
     }
 
-    suspend fun onRunCreated(run: AgentRun) {
-        mergeRun(run, persist = true)
+    suspend fun cancelRun(runId: String): Result<AgentRun> = withSession { owner ->
+        api.cancelAgentRun(runId).also { mergeRun(owner, it) }
     }
 
-    suspend fun cancelRun(runId: String): Result<AgentRun> = withContext(Dispatchers.IO) {
-        try {
-            val updated = api.cancelAgentRun(runId)
-            mergeRun(updated, persist = true)
-            Result.success(updated)
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    suspend fun deleteRun(runId: String): Result<Unit> = withSession { owner ->
+        api.deleteAgentRun(runId).toUnitResult().getOrThrow()
+        removeRun(owner, runId)
     }
 
-    suspend fun deleteRun(runId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val response = api.deleteAgentRun(runId)
-            if (!response.isSuccessful) {
-                val parsed = ApiErrorParser.parse(
-                    statusCode = response.code(),
-                    errorBody = response.errorBody()?.string(),
-                )
-                return@withContext Result.failure(ApiException(parsed))
-            }
-            removeRun(runId)
-            Result.success(Unit)
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    suspend fun setAutoRetry(runId: String, enabled: Boolean): Result<AgentRun> = withSession { owner ->
+        api.setAgentRunAutoRetry(runId, AgentRunAutoRetryUpdate(enabled)).also { mergeRun(owner, it) }
     }
 
-    suspend fun setAutoRetry(runId: String, enabled: Boolean): Result<AgentRun> =
-        withContext(Dispatchers.IO) {
-            try {
-                val updated = api.setAgentRunAutoRetry(
-                    runId = runId,
-                    payload = AgentRunAutoRetryUpdate(enabled = enabled),
-                )
-                mergeRun(updated, persist = true)
-                Result.success(updated)
-            } catch (throwable: Throwable) {
-                Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-            }
-        }
-
-    suspend fun getRunDetail(runId: String, followRetry: Boolean = false): Result<AgentRun> =
-        withContext(Dispatchers.IO) {
-            try {
-                val run = api.getAgentRun(runId = runId, followRetry = followRetry)
-                mergeRun(run, persist = true)
-                Result.success(run)
-            } catch (throwable: Throwable) {
-                Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-            }
-        }
+    suspend fun getRunDetail(runId: String, followRetry: Boolean = false): Result<AgentRun> = withSession { owner ->
+        api.getAgentRun(runId, followRetry).also { mergeRun(owner, it) }
+    }
 
     suspend fun listHistory(
         limit: Int = 12,
         cursor: String? = null,
         category: String = "all",
         query: String = "",
-    ): Result<HistoryPageResponse> = withContext(Dispatchers.IO) {
-        try {
-            Result.success(api.getHistory(limit = limit, cursor = cursor, category = category, q = query))
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    ): Result<HistoryPageResponse> = withSession {
+        api.getHistory(limit = limit, cursor = cursor, category = category, q = query)
     }
 
     suspend fun getHistoryGroup(
         key: String,
         limit: Int = 48,
         offset: Int = 0,
-    ): Result<HistoryGroupDetailResponse> = withContext(Dispatchers.IO) {
-        try {
-            Result.success(api.getHistoryGroup(key = key, limit = limit, offset = offset))
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    ): Result<HistoryGroupDetailResponse> = withSession {
+        api.getHistoryGroup(key = key, limit = limit, offset = offset)
     }
 
-    suspend fun listFolders(): Result<OutputFoldersResponse> = withContext(Dispatchers.IO) {
-        try {
-            Result.success(api.getOutputFolders())
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    suspend fun listFolders(): Result<OutputFoldersResponse> = withSession { api.getOutputFolders() }
+
+    suspend fun createFolder(name: String): Result<OutputFolder> = withSession {
+        api.createOutputFolder(HistoryFolderCreatePayload(name = name))
     }
 
-    suspend fun createFolder(name: String): Result<OutputFolder> = withContext(Dispatchers.IO) {
-        try {
-            Result.success(api.createOutputFolder(HistoryFolderCreatePayload(name = name)))
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    suspend fun deleteFolder(key: String): Result<DeleteFolderResponse> = withSession {
+        api.deleteOutputFolder(key = key)
     }
 
-    suspend fun deleteFolder(key: String): Result<DeleteFolderResponse> = withContext(Dispatchers.IO) {
-        try {
-            Result.success(api.deleteOutputFolder(key = key))
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    suspend fun renameGroup(key: String, name: String): Result<RenameGroupResponse> = withSession {
+        api.renameHistoryGroup(HistoryGroupRenamePayload(key = key, name = name))
     }
 
-    suspend fun renameGroup(key: String, name: String): Result<RenameGroupResponse> =
-        withContext(Dispatchers.IO) {
-            try {
-                Result.success(api.renameHistoryGroup(HistoryGroupRenamePayload(key = key, name = name)))
-            } catch (throwable: Throwable) {
-                Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-            }
-        }
-
-    suspend fun moveRuns(runIds: List<String>, folderKey: String): Result<MoveRunsResponse> =
-        withContext(Dispatchers.IO) {
-            try {
-                val res = api.moveHistoryRuns(HistoryMovePayload(runIds = runIds, folderKey = folderKey))
-                refreshRuns()
-                Result.success(res)
-            } catch (throwable: Throwable) {
-                Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-            }
-        }
+    suspend fun moveRuns(runIds: List<String>, folderKey: String): Result<MoveRunsResponse> = withSession { owner ->
+        val result = api.moveHistoryRuns(HistoryMovePayload(runIds = runIds, folderKey = folderKey))
+        if (session === owner) refreshRuns()
+        result
+    }
 
     suspend fun deleteHistoryRuns(
         groupKey: String,
         runIds: List<String>,
-    ): Result<DeleteHistoryRunsResponse> = withContext(Dispatchers.IO) {
-        try {
-            val res = api.deleteHistoryRuns(HistoryDeletePayload(runIds = runIds, groupKey = groupKey))
-            for (deletedId in res.runIds) {
-                removeRun(deletedId)
-            }
-            for (selectedId in runIds) {
-                removeRun(selectedId)
-            }
-            Result.success(res)
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    ): Result<DeleteHistoryRunsResponse> = withSession { owner ->
+        val result = api.deleteHistoryRuns(HistoryDeletePayload(runIds = runIds, groupKey = groupKey))
+        for (id in (result.runIds + runIds).distinct()) removeRun(owner, id)
+        result
     }
 
     suspend fun quoteFollowUp(
@@ -286,66 +226,44 @@ class RunsRepository(
         kind: String,
         resolution: String = "",
         mode: String = "",
-    ): Result<FollowUpQuoteResponse> = withContext(Dispatchers.IO) {
-        try {
-            Result.success(
-                api.quoteFollowUp(
-                    runId = runId,
-                    kind = kind,
-                    resolution = resolution,
-                    mode = mode,
-                ),
-            )
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    ): Result<FollowUpQuoteResponse> = withSession {
+        api.quoteFollowUp(runId, kind, resolution, mode)
     }
 
     suspend fun createFollowUp(
         runId: String,
         payload: FollowUpCreatePayload,
-        idempotencyKey: String? = UUID.randomUUID().toString(),
-    ): Result<AgentRun> = withContext(Dispatchers.IO) {
-        try {
-            val created = api.createFollowUp(
-                runId = runId,
-                payload = payload,
-                idempotencyKey = idempotencyKey,
-            )
-            onRunCreated(created)
-            Result.success(created)
-        } catch (throwable: Throwable) {
-            Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
-        }
+    ): Result<AgentRun> = withSession { owner ->
+        // A timeout may have happened after the debit. Keep the key across quote changes
+        // and sheet reopenings until the server acknowledges this particular operation.
+        val operation = runId to payload.copy(maxCreditCost = 0)
+        val key = owner.followUpKeys.computeIfAbsent(operation) { UUID.randomUUID().toString() }
+        val created = api.createFollowUp(runId, payload, idempotencyKey = key)
+        mergeRun(owner, created)
+        owner.followUpKeys.remove(operation, key)
+        created
     }
 
-    private suspend fun mergeRun(incoming: AgentRun, persist: Boolean) {
-        if (incoming.id.isBlank()) return
+    private suspend fun mergeRun(owner: Session, incoming: AgentRun) {
+        check(incoming.id.isNotBlank() && incoming.userId == owner.userId) { "任务账号或编号不匹配，请刷新重试" }
         stateMutex.withLock {
-            val currentList = _runs.value
-            val existing = currentList.firstOrNull { it.id == incoming.id }
-            if (existing != null && !shouldAcceptUpdate(existing, incoming)) {
-                return
-            }
-            if (persist) {
-                localCache.upsertRun(incoming)
-            }
-            val updatedList = if (existing == null) {
-                (listOf(incoming) + currentList).sortedByDescending { it.createdAt }
-            } else {
-                currentList
-                    .map { if (it.id == incoming.id) incoming else it }
-                    .sortedByDescending { it.createdAt }
-            }
-            _runs.value = updatedList
+            if (session !== owner) return
+            val current = _runs.value
+            val existing = current.firstOrNull { it.id == incoming.id }
+            if (existing != null && !shouldAcceptUpdate(existing, incoming)) return
+            localCache.upsertRun(owner.cacheKey, incoming)
+            val updated = if (existing == null) listOf(incoming) + current
+                else current.map { if (it.id == incoming.id) incoming else it }
+            publish(owner, updated.sortedByDescending { it.createdAt })
         }
     }
 
-    private suspend fun removeRun(runId: String) {
+    private suspend fun removeRun(owner: Session, runId: String) {
         if (runId.isBlank()) return
         stateMutex.withLock {
-            localCache.deleteRun(runId)
-            _runs.value = _runs.value.filterNot { it.id == runId }
+            if (session !== owner) return
+            localCache.deleteRun(owner.cacheKey, runId)
+            publish(owner, _runs.value.filterNot { it.id == runId })
         }
     }
 

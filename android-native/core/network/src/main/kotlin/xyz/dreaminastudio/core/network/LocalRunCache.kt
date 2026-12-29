@@ -6,13 +6,20 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import xyz.dreaminastudio.core.model.AgentRun
 
+interface RunCache {
+    fun getRunsForUser(userId: String, limit: Int = 100): List<AgentRun>
+    fun upsertRun(userId: String, run: AgentRun)
+    fun replaceRunsForUser(userId: String, runs: List<AgentRun>)
+    fun deleteRun(userId: String, runId: String): Int
+}
+
 /**
  * WAL-mode SQLite cache storing serialized [AgentRun] JSON rows for instant offline startup.
  */
 class LocalRunCache(
     context: Context,
     databaseName: String = DATABASE_NAME,
-) : SQLiteOpenHelper(context.applicationContext, databaseName, null, DATABASE_VERSION) {
+) : SQLiteOpenHelper(context.applicationContext, databaseName, null, DATABASE_VERSION), RunCache {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -44,7 +51,7 @@ class LocalRunCache(
     }
 
     @Synchronized
-    fun getRunsForUser(userId: String, limit: Int = 100): List<AgentRun> {
+    override fun getRunsForUser(userId: String, limit: Int): List<AgentRun> {
         if (userId.isBlank()) return emptyList()
         val db = readableDatabase
         val results = mutableListOf<AgentRun>()
@@ -92,12 +99,12 @@ class LocalRunCache(
     }
 
     @Synchronized
-    fun upsertRun(run: AgentRun) {
+    override fun upsertRun(userId: String, run: AgentRun) {
         if (run.id.isBlank()) return
         val db = writableDatabase
         db.beginTransactionNonExclusive()
         try {
-            insertOrReplace(db, run)
+            insertOrReplace(db, run, overrideUserId = userId)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -122,7 +129,7 @@ class LocalRunCache(
     }
 
     @Synchronized
-    fun replaceRunsForUser(userId: String, runs: List<AgentRun>) {
+    override fun replaceRunsForUser(userId: String, runs: List<AgentRun>) {
         if (userId.isBlank()) return
         val db = writableDatabase
         db.beginTransactionNonExclusive()
@@ -140,12 +147,12 @@ class LocalRunCache(
     }
 
     @Synchronized
-    fun deleteRun(runId: String): Int {
+    override fun deleteRun(userId: String, runId: String): Int {
         if (runId.isBlank()) return 0
         val db = writableDatabase
         db.beginTransactionNonExclusive()
         try {
-            val count = db.delete(TABLE_AGENT_RUNS, "$COL_ID = ?", arrayOf(runId))
+            val count = db.delete(TABLE_AGENT_RUNS, "$COL_USER_ID = ? AND $COL_ID = ?", arrayOf(userId, runId))
             db.setTransactionSuccessful()
             return count
         } finally {

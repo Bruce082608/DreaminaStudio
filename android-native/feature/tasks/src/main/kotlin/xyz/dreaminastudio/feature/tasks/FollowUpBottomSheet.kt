@@ -115,6 +115,7 @@ fun FollowUpBottomSheet(
                     sheetState.availableModes.forEach { mode ->
                         val label = CreationEngine.videoUpscaleModeLabels[mode] ?: mode
                         DreaminaSelectablePill(
+                            enabled = !sheetState.isSubmitting,
                             selected = sheetState.selectedMode == mode,
                             label = label,
                             onClick = {
@@ -146,6 +147,7 @@ fun FollowUpBottomSheet(
                 ) {
                     sheetState.availableResolutions.forEach { res ->
                         DreaminaSelectablePill(
+                            enabled = !sheetState.isSubmitting,
                             selected = sheetState.selectedResolution == res,
                             label = res.uppercase(Locale.US),
                             leadingContent = {

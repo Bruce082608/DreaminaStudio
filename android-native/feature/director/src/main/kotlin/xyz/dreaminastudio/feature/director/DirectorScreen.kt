@@ -539,15 +539,14 @@ fun DirectorScreen(
             editable = editable,
             busy = target.actionId in uiState.busyActionIds,
             takesQuote = uiState.takesQuote,
-            takesQuoteKind = uiState.takesQuoteKind,
             isLoadingQuote = uiState.isLoadingTakesQuote,
             error = uiState.takesError,
             serverConfig = serverConfig,
             okHttpClient = okHttpClient,
-            onQuote = { kind -> viewModel.quoteTake(target.actionId, target.shot.index, kind) },
+            onQuote = { kind -> viewModel.quoteTake(target, kind) },
             onDismissQuote = viewModel::dismissTakesQuote,
-            onGenerate = { payload -> viewModel.generateTake(target.actionId, target.shot.index, payload) },
-            onSelect = { runId -> viewModel.selectTake(target.actionId, target.shot.index, runId) },
+            onGenerate = { payload -> viewModel.generateTake(target, payload) },
+            onSelect = { runId -> viewModel.selectTake(target, runId) },
             onDismiss = viewModel::closeShotTakes,
         )
     }
@@ -902,8 +901,8 @@ private fun DirectorMessageItem(
     onApproveAction: (String, xyz.dreaminastudio.core.model.ActionApprovalPayload) -> Unit,
     onDismissAction: (String) -> Unit,
     onToggleAutopilot: (String, Boolean) -> Unit,
-    onEditShot: (String, StudioPlanShot) -> Unit,
-    onOpenTakes: (String, StudioPlanShot) -> Unit,
+    onEditShot: (String, StudioPlanShot, Double) -> Unit,
+    onOpenTakes: (String, StudioPlanShot, Double) -> Unit,
     onPreviewImage: (String) -> Unit,
 ) {
     if (message.role == "user") {
@@ -974,8 +973,8 @@ private fun DirectorMessageItem(
                                 onApprove = { payload -> onApproveAction(liveView.actionId, payload) },
                                 onDismiss = { onDismissAction(liveView.actionId) },
                                 onToggleAutopilot = { enabled -> onToggleAutopilot(liveView.actionId, enabled) },
-                                onEditShot = { shot -> onEditShot(liveView.actionId, shot) },
-                                onOpenTakes = { shot -> onOpenTakes(liveView.actionId, shot) },
+                                onEditShot = { shot -> onEditShot(liveView.actionId, shot, liveView.updatedAt) },
+                                onOpenTakes = { shot -> onOpenTakes(liveView.actionId, shot, liveView.updatedAt) },
                                 onOpenRun = onOpenRun,
                                 onOpenShotInCreate = onOpenShotInCreate,
                             )

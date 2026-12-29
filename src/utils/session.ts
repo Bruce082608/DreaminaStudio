@@ -22,8 +22,20 @@ export function subscribeStoredAuth(onChange: (auth: StoredAuth | null) => void)
     if (event.key !== null && event.key !== AUTH_STORAGE_KEY) return;
     onChange(readStoredAuth());
   };
+  const onRestore = (event: PageTransitionEvent) => {
+    if (event.persisted) onChange(readStoredAuth());
+  };
+  const onVisibility = () => {
+    if (document.visibilityState === 'visible') onChange(readStoredAuth());
+  };
   window.addEventListener('storage', handle);
-  return () => window.removeEventListener('storage', handle);
+  window.addEventListener('pageshow', onRestore);
+  document.addEventListener('visibilitychange', onVisibility);
+  return () => {
+    window.removeEventListener('storage', handle);
+    window.removeEventListener('pageshow', onRestore);
+    document.removeEventListener('visibilitychange', onVisibility);
+  };
 }
 
 function readStorageValue(storage: Storage, key: string): string | null {

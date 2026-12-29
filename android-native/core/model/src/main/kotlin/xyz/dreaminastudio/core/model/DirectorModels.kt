@@ -515,10 +515,12 @@ data class ActionApprovalPayload(
     val phase: String? = null,
     val expectedCredits: Int? = null,
     val reviewRetries: Int? = null,
+    val expectedUpdatedAt: Double? = null,
 )
 
 @Serializable
 data class ShotEditPayload(
+    val expectedUpdatedAt: Double? = null,
     val title: String? = null,
     val prompt: String? = null,
     val composition: String? = null,
@@ -528,7 +530,8 @@ data class ShotEditPayload(
 
 @Serializable
 data class TakeQuoteResponse(
-    val credits: Int = 0,
+    val credits: Int,
+    val updatedAt: Double? = null,
 )
 
 @Serializable
@@ -536,11 +539,13 @@ data class TakeGeneratePayload(
     val kind: String,
     val expectedCredits: Int,
     val nonce: String,
+    val expectedUpdatedAt: Double,
 )
 
 @Serializable
 data class TakeSelectPayload(
     val runId: String,
+    val expectedUpdatedAt: Double,
 )
 
 @Serializable

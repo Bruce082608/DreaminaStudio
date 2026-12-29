@@ -4458,6 +4458,70 @@ test('the site theme persists across routes and styles dialogs mounted outside t
   expect(errors).toEqual([]);
 });
 
+test('resuming a suspended tab reconciles a missed sign-out before a late refresh', async ({ page }) => {
+  await app(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/auth/refresh', async route => {
+    await gate;
+    await route.fulfill({ json: auth });
+  });
+  const pending = page.waitForRequest('**/api/auth/refresh');
+  await page.goto('/#/create');
+  await pending;
+  try {
+    await expect(page.locator('.single-composer textarea').first()).toBeVisible();
+    await page.evaluate(() => {
+      // A background page may have missed the storage event while suspended.
+      localStorage.removeItem('dreamina_studio_session_auth');
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await expect(page).toHaveURL(/#\/login$/);
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('button', { name: /登录/ }).first()).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('dreamina_studio_session_auth'))).toBeNull();
+});
+
+for (const next of ['another account', 'signed out'] as const) {
+  test(`a late profile update cannot restore the previous session after switching to ${next}`, async ({ page, context }) => {
+    const { errors } = await app(page);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/auth/me', async route => {
+      await gate;
+      await route.fulfill({ json: { token: 'late-token', user: { ...user, name: 'Old account' } } });
+    });
+    await page.goto('/#/profile');
+    const basic = page.locator('#profile-basic');
+    await basic.getByLabel('昵称').fill('Old account');
+    const request = page.waitForRequest('**/api/auth/me');
+    await basic.getByRole('button', { name: '保存', exact: true }).click();
+    await request;
+    const peer = await context.newPage();
+    await peer.route('**/auth-peer.html', route => route.fulfill({ contentType: 'text/html', body: '<title>Peer</title>' }));
+    await peer.goto('/auth-peer.html');
+    const expected = next === 'another account' ? { token: 'other-token', user: { ...user, id: 'other-user' } } : null;
+    try {
+      await peer.evaluate(value => {
+        if (value) localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(value));
+        else localStorage.removeItem('dreamina_studio_session_auth');
+      }, expected);
+      await expect(page).toHaveURL(expected ? /#\/create$/ : /#\/login$/);
+      const response = page.waitForResponse('**/api/auth/me');
+      release();
+      await (await response).finished();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect(await peer.evaluate(() => JSON.parse(localStorage.getItem('dreamina_studio_session_auth') || 'null'))).toEqual(expected);
+      expect(errors).toEqual([]);
+    } finally {
+      release();
+      await peer.close();
+    }
+  });
+}
+
 test('the profile page shows usage and saves each setting group on its own', async ({ page }) => {
   const state = await app(page);
   await page.addInitScript(() => Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: undefined }));

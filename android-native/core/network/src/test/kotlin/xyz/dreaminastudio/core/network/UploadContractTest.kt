@@ -4,26 +4,67 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 
 class UploadContractTest {
-    private val client = OkHttpClient.Builder().addInterceptor(AuthInterceptor(object : TokenStore {
+    private val tokens = object : TokenStore {
         override fun getToken() = "local-test"
         override fun saveToken(token: String) = Unit
         override fun clearToken() = Unit
-    })).build()
+    }
+
+    private fun client(server: MockWebServer) = OkHttpClient.Builder()
+        .addNetworkInterceptor(AuthInterceptor(tokens) { server.url("/api/").toString() })
+        .build()
+
+    @Test
+    fun explicitHeaderAndRedirectCannotBypassApiPrefix() {
+        MockWebServer().use { studio ->
+            val client = client(studio)
+            studio.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/art/cover.jpg"))
+            studio.enqueue(MockResponse().setBody("image"))
+            client.newCall(Request.Builder().url(studio.url("/api/image")).build()).execute().close()
+            assertEquals("Bearer local-test", studio.takeRequest().getHeader("Authorization"))
+            assertNull(studio.takeRequest().getHeader("Authorization"))
+            studio.enqueue(MockResponse().setBody("image"))
+            val request = Request.Builder().url(studio.url("/other-api/image"))
+                .header("Authorization", "Bearer prefilled-test").build()
+            client.newCall(request).execute().close()
+            assertNull(studio.takeRequest().getHeader("Authorization"))
+        }
+    }
+
+    @Test
+    fun externalMediaDoesNotReceiveTheStudioToken() {
+        MockWebServer().use { studio ->
+            val client = client(studio)
+            MockWebServer().use { external ->
+                external.enqueue(MockResponse().setBody("thumbnail"))
+                val request = Request.Builder().url(external.url("/api/poster.jpg")).build()
+                client.newCall(request).execute().close()
+                assertNull(external.takeRequest().getHeader("Authorization"))
+            }
+            for (path in listOf("/api-legacy/poster.jpg", "/poster.jpg")) {
+                studio.enqueue(MockResponse().setBody("thumbnail"))
+                client.newCall(Request.Builder().url(studio.url(path)).build()).execute().close()
+                assertNull(studio.takeRequest().getHeader("Authorization"))
+            }
+        }
+    }
 
     @Test
     fun authenticatedMultipartUploads() = runBlocking {
         MockWebServer().use { server ->
-            val api = Retrofit.Builder().baseUrl(server.url("/api/")).client(client)
+            val api = Retrofit.Builder().baseUrl(server.url("/api/")).client(client(server))
                 .addConverterFactory(DreaminaJson.instance.asConverterFactory("application/json".toMediaType()))
                 .build().create(DreaminaApi::class.java)
             for (kind in listOf("image", "video", "audio", "library")) {

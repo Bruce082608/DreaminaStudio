@@ -14,6 +14,20 @@ import xyz.dreaminastudio.core.model.ServerConfig
 
 class TasksFilterEngineTest {
 
+    @Test
+    fun `follow ups cap each charge at the visible quote`() {
+        val state = FollowUpSheetState(
+            run = AgentRun(id = "source"),
+            kind = FollowUpKind.UPSCALE,
+            selectedResolution = "1080p",
+            selectedMode = "fast",
+        )
+        assertEquals(0, state.payload().maxCreditCost)
+        val quoted = state.copy(quoteCredits = 21)
+        assertEquals(state.payload().copy(maxCreditCost = 21), quoted.payload())
+        assertEquals(21, quoted.copy(kind = FollowUpKind.FINALIZE).payload().maxCreditCost)
+    }
+
     private val contract = CreationContract(
         imageModelOptions = listOf(
             ImageModelOption(value = "5.0", label = "Seedream 5.0", resolutions = listOf("2k", "4k")),

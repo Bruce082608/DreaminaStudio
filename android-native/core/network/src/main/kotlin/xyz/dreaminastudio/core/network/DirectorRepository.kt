@@ -104,18 +104,9 @@ class DirectorRepository(
 
     suspend fun approveAction(
         actionId: String,
-        phase: String? = null,
-        expectedCredits: Int? = null,
-        reviewRetries: Int? = null,
+        payload: ActionApprovalPayload,
     ): Result<StudioActionView> = apiCall {
-        api.approveDirectorAction(
-            actionId = actionId,
-            payload = ActionApprovalPayload(
-                phase = phase,
-                expectedCredits = expectedCredits,
-                reviewRetries = reviewRetries,
-            ),
-        )
+        api.approveDirectorAction(actionId = actionId, payload = payload)
     }
 
     suspend fun editShot(
@@ -146,11 +137,12 @@ class DirectorRepository(
         actionId: String,
         index: Int,
         runId: String,
+        expectedUpdatedAt: Double,
     ): Result<StudioActionView> = apiCall {
         api.selectDirectorTake(
             actionId = actionId,
             index = index,
-            payload = TakeSelectPayload(runId = runId),
+            payload = TakeSelectPayload(runId = runId, expectedUpdatedAt = expectedUpdatedAt),
         )
     }
 

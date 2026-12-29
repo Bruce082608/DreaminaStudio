@@ -53,12 +53,33 @@ import java.util.UUID
 data class ShotEditorTarget(
     val actionId: String,
     val shot: StudioPlanShot,
+    val updatedAt: Double,
 )
 
 data class ShotTakesTarget(
     val actionId: String,
     val shot: StudioPlanShot,
+    val updatedAt: Double,
+    val sheetId: String = UUID.randomUUID().toString(),
 )
+
+private const val STALE_TRIAL = "方案已更新，请核对最新分镜后重新获取试拍报价。"
+
+internal class TrialAttempts {
+    private data class Key(val actionId: String, val index: Int, val updatedAt: Double, val kind: String)
+    private val attempts = mutableMapOf<Key, String>()
+
+    fun bind(target: ShotTakesTarget, kind: String, quote: TakeQuoteResponse): TakeGeneratePayload? {
+        if (quote.updatedAt != null && quote.updatedAt != target.updatedAt) return null
+        val key = Key(target.actionId, target.shot.index, target.updatedAt, kind)
+        val nonce = attempts.getOrPut(key) { UUID.randomUUID().toString() }
+        return TakeGeneratePayload(kind, quote.credits, nonce, target.updatedAt)
+    }
+
+    fun acknowledge(payload: TakeGeneratePayload) {
+        attempts.values.remove(payload.nonce)
+    }
+}
 
 data class DirectorUiState(
     val conversationId: String = "",
@@ -85,8 +106,7 @@ data class DirectorUiState(
     val isSavingShot: Boolean = false,
     val shotEditorError: String? = null,
     val takesSheet: ShotTakesTarget? = null,
-    val takesQuote: TakeQuoteResponse? = null,
-    val takesQuoteKind: String? = null,
+    val takesQuote: TakeGeneratePayload? = null,
     val isLoadingTakesQuote: Boolean = false,
     val takesError: String? = null,
     val isStoppingRetries: Boolean = false,
@@ -94,6 +114,23 @@ data class DirectorUiState(
     val errorMessage: String? = null,
     val bannerMessage: String? = null,
 ) {
+    fun withLatestShot(): DirectorUiState {
+        val target = takesSheet ?: return this
+        val latest = actionViews[target.actionId] ?: return this
+        val shot = (latest.referenceShots + latest.shots + latest.videoShots)
+            .firstOrNull { it.index == target.shot.index && it.mediaType == target.shot.mediaType }
+        val stale = latest.updatedAt != target.updatedAt || shot == null ||
+            latest.status in setOf("dismissed", "superseded", "failed")
+        val updated = shot?.let { target.copy(shot = it, updatedAt = latest.updatedAt) }
+        if (!stale) return copy(takesSheet = updated)
+        return copy(
+            takesSheet = updated,
+            takesQuote = null,
+            isLoadingTakesQuote = false,
+            takesError = if (takesQuote != null || isLoadingTakesQuote) STALE_TRIAL else takesError,
+        )
+    }
+
     val hasUploadingAttachments: Boolean
         get() = attachments.any { it.isUploading }
 
@@ -208,6 +245,8 @@ class DirectorViewModel(
     private val authRepository: AuthRepository,
     private val serverConfigStore: ServerConfigStore,
 ) : ViewModel() {
+    private val trialAttempts = TrialAttempts()
+    private var quoteJob: Job? = null
 
     private val prefs: SharedPreferences = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -479,7 +518,7 @@ class DirectorViewModel(
                 actionViews = mergedActions,
                 pinnedPlanActionId = latestPlanId,
                 activeClarification = clarification,
-            )
+            ).withLatestShot()
         }
     }
 
@@ -549,7 +588,7 @@ class DirectorViewModel(
                 editingShot = null,
                 takesSheet = null,
                 takesQuote = null,
-                takesQuoteKind = null,
+                isLoadingTakesQuote = false,
                 errorMessage = null,
             )
         }
@@ -576,7 +615,7 @@ class DirectorViewModel(
                     editingShot = null,
                     takesSheet = null,
                     takesQuote = null,
-                    takesQuoteKind = null,
+                    isLoadingTakesQuote = false,
                 )
             }
             directorRepository.getConversation(id, limit = 50).fold(
@@ -647,7 +686,7 @@ class DirectorViewModel(
                 actionViews = mergedActions,
                 pinnedPlanActionId = latestPlanId,
                 activeClarification = DirectorMessageReducer.findLatestClarification(uiMessages),
-            )
+            ).withLatestShot()
         }
 
         val actionIdsToRefresh = buildSet {
@@ -1005,16 +1044,7 @@ class DirectorViewModel(
         _uiState.update { state ->
             val merged = DirectorMessageReducer.mergeActionView(state.actionViews[latest.actionId], latest)
             val nextViews = state.actionViews + (latest.actionId to merged)
-            val nextTakesSheet = state.takesSheet?.takeIf { it.actionId == latest.actionId }?.let { target ->
-                val updatedShot = (merged.referenceShots + merged.shots + merged.videoShots)
-                    .firstOrNull { it.index == target.shot.index }
-                if (updatedShot != null) target.copy(shot = updatedShot) else target
-            } ?: state.takesSheet
-
-            state.copy(
-                actionViews = nextViews,
-                takesSheet = nextTakesSheet,
-            )
+            state.copy(actionViews = nextViews).withLatestShot()
         }
 
         if (prevSignature != null && prevSignature != nextSignature) {
@@ -1023,13 +1053,12 @@ class DirectorViewModel(
     }
 
     fun approveAction(actionId: String, payload: ActionApprovalPayload) {
+        if (actionId in _uiState.value.busyActionIds) return
         viewModelScope.launch {
             setActionBusy(actionId, busy = true, clearError = true)
             directorRepository.approveAction(
                 actionId = actionId,
-                phase = payload.phase,
-                expectedCredits = payload.expectedCredits,
-                reviewRetries = payload.reviewRetries,
+                payload = payload,
             ).fold(
                 onSuccess = { updated ->
                     applyUpdatedActionView(updated)
@@ -1081,10 +1110,10 @@ class DirectorViewModel(
         }
     }
 
-    fun openShotEditor(actionId: String, shot: StudioPlanShot) {
+    fun openShotEditor(actionId: String, shot: StudioPlanShot, updatedAt: Double) {
         _uiState.update {
             it.copy(
-                editingShot = ShotEditorTarget(actionId = actionId, shot = shot),
+                editingShot = ShotEditorTarget(actionId = actionId, shot = shot, updatedAt = updatedAt),
                 shotEditorError = null,
             )
         }
@@ -1101,10 +1130,12 @@ class DirectorViewModel(
     }
 
     fun saveShotEdit(actionId: String, index: Int, payload: ShotEditPayload) {
+        val editor = _uiState.value.editingShot ?: return
+        if (editor.actionId != actionId || editor.shot.index != index || _uiState.value.isSavingShot) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingShot = true, shotEditorError = null) }
             setActionBusy(actionId, busy = true, clearError = true)
-            directorRepository.editShot(actionId = actionId, index = index, payload = payload).fold(
+            directorRepository.editShot(actionId, index, payload.copy(expectedUpdatedAt = editor.updatedAt)).fold(
                 onSuccess = { updated ->
                     applyUpdatedActionView(updated)
                     setActionBusy(actionId, busy = false)
@@ -1120,6 +1151,7 @@ class DirectorViewModel(
                 onFailure = { throwable ->
                     val message = ApiErrorParser.parseThrowable(throwable).message
                     setActionBusy(actionId, busy = false, error = message)
+                    refreshAction(actionId)
                     _uiState.update {
                         it.copy(
                             isSavingShot = false,
@@ -1131,111 +1163,111 @@ class DirectorViewModel(
         }
     }
 
-    fun openShotTakes(actionId: String, shot: StudioPlanShot) {
-        val latestShot = _uiState.value.actionViews[actionId]?.let { view ->
-            (view.referenceShots + view.shots + view.videoShots).firstOrNull { it.index == shot.index }
-        } ?: shot
+    fun openShotTakes(actionId: String, shot: StudioPlanShot, updatedAt: Double) {
+        quoteJob?.cancel()
         _uiState.update {
             it.copy(
-                takesSheet = ShotTakesTarget(actionId = actionId, shot = latestShot),
+                takesSheet = ShotTakesTarget(actionId, shot, updatedAt),
                 takesQuote = null,
-                takesQuoteKind = null,
+                isLoadingTakesQuote = false,
                 takesError = null,
-            )
+            ).withLatestShot()
         }
     }
 
     fun closeShotTakes() {
+        quoteJob?.cancel()
         _uiState.update {
-            it.copy(
-                takesSheet = null,
-                takesQuote = null,
-                takesQuoteKind = null,
-                isLoadingTakesQuote = false,
-                takesError = null,
-            )
+            it.copy(takesSheet = null, takesQuote = null, isLoadingTakesQuote = false, takesError = null)
         }
     }
 
     fun dismissTakesQuote() {
-        _uiState.update {
-            it.copy(takesQuote = null, takesQuoteKind = null)
-        }
+        quoteJob?.cancel()
+        _uiState.update { it.copy(takesQuote = null, isLoadingTakesQuote = false) }
     }
 
-    fun quoteTake(actionId: String, index: Int, kind: String) {
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isLoadingTakesQuote = true,
-                    takesQuote = null,
-                    takesQuoteKind = kind,
-                    takesError = null,
-                )
-            }
-            directorRepository.quoteTake(actionId = actionId, index = index, kind = kind).fold(
+    private fun canUseTrial(target: ShotTakesTarget): Boolean {
+        val state = _uiState.value
+        return state.takesSheet == target && target.actionId !in state.busyActionIds &&
+            state.actionViews[target.actionId]?.status !in setOf("dismissed", "superseded", "failed")
+    }
+
+    fun quoteTake(target: ShotTakesTarget, kind: String) {
+        if (!canUseTrial(target)) return
+        quoteJob?.cancel()
+        _uiState.update { it.copy(isLoadingTakesQuote = true, takesQuote = null, takesError = null) }
+        quoteJob = viewModelScope.launch {
+            val result = directorRepository.quoteTake(target.actionId, target.shot.index, kind)
+            val current = _uiState.value.takesSheet
+            if (current?.sheetId != target.sheetId || current.updatedAt != target.updatedAt) return@launch
+            result.fold(
                 onSuccess = { quote ->
+                    val payload = trialAttempts.bind(target, kind, quote)
                     _uiState.update {
                         it.copy(
                             isLoadingTakesQuote = false,
-                            takesQuote = quote,
-                            takesQuoteKind = kind,
+                            takesQuote = payload,
+                            takesError = if (payload == null) STALE_TRIAL else null,
                         )
                     }
+                    if (payload == null) refreshAction(target.actionId)
                 },
-                onFailure = { throwable ->
+                onFailure = { error ->
                     _uiState.update {
-                        it.copy(
-                            isLoadingTakesQuote = false,
-                            takesQuoteKind = null,
-                            takesError = ApiErrorParser.parseThrowable(throwable).message,
-                        )
+                        it.copy(isLoadingTakesQuote = false, takesError = ApiErrorParser.parseThrowable(error).message)
                     }
                 },
             )
         }
     }
 
-    fun generateTake(actionId: String, index: Int, payload: TakeGeneratePayload) {
+    fun generateTake(target: ShotTakesTarget, payload: TakeGeneratePayload) {
+        if (payload != _uiState.value.takesQuote || payload.expectedUpdatedAt != target.updatedAt) return
+        val message = if (payload.kind == "frame") "已提交构图预览" else "已提交视频试拍"
+        performTrial(target, message) {
+            directorRepository.generateTake(target.actionId, target.shot.index, payload)
+                .onSuccess { trialAttempts.acknowledge(payload) }
+        }
+    }
+
+    fun selectTake(target: ShotTakesTarget, runId: String) {
+        performTrial(target, "已采用此版本") {
+            directorRepository.selectTake(target.actionId, target.shot.index, runId, target.updatedAt)
+        }
+    }
+
+    private fun performTrial(
+        target: ShotTakesTarget,
+        success: String,
+        submit: suspend () -> Result<StudioActionView>,
+    ) {
+        if (!canUseTrial(target)) return
+        val actionId = target.actionId
+        quoteJob?.cancel()
+        setActionBusy(actionId, busy = true, clearError = true)
+        _uiState.update { it.copy(takesError = null, isLoadingTakesQuote = false) }
         viewModelScope.launch {
-            setActionBusy(actionId, busy = true, clearError = true)
-            _uiState.update { it.copy(takesError = null) }
-            directorRepository.generateTake(actionId = actionId, index = index, payload = payload).fold(
+            submit().fold(
                 onSuccess = { updated ->
+                    _uiState.update {
+                        if (it.takesSheet?.sheetId != target.sheetId) it
+                        else it.copy(takesQuote = null, takesError = null, bannerMessage = success)
+                    }
                     applyUpdatedActionView(updated)
                     setActionBusy(actionId, busy = false)
-                    _uiState.update {
-                        it.copy(
-                            takesQuote = null,
-                            takesQuoteKind = null,
-                            bannerMessage = if (payload.kind == "frame") "已提交构图预览" else "已提交视频试拍",
-                        )
-                    }
                     authRepository.refreshSession()
                 },
                 onFailure = { throwable ->
-                    val msg = ApiErrorParser.parseThrowable(throwable).message
-                    setActionBusy(actionId, busy = false, error = msg)
-                    _uiState.update { it.copy(takesError = msg) }
-                },
-            )
-        }
-    }
-
-    fun selectTake(actionId: String, index: Int, runId: String) {
-        viewModelScope.launch {
-            setActionBusy(actionId, busy = true, clearError = true)
-            _uiState.update { it.copy(takesError = null) }
-            directorRepository.selectTake(actionId = actionId, index = index, runId = runId).fold(
-                onSuccess = { updated ->
-                    applyUpdatedActionView(updated)
-                    setActionBusy(actionId, busy = false)
-                    _uiState.update { it.copy(bannerMessage = "已采用此版本") }
-                },
-                onFailure = { throwable ->
-                    val msg = ApiErrorParser.parseThrowable(throwable).message
-                    setActionBusy(actionId, busy = false, error = msg)
-                    _uiState.update { it.copy(takesError = msg) }
+                    val error = ApiErrorParser.parseThrowable(throwable)
+                    setActionBusy(actionId, busy = false, error = error.message)
+                    _uiState.update {
+                        if (it.takesSheet?.sheetId != target.sheetId) it else it.copy(
+                            takesQuote = if (error.statusCode == 409) null else it.takesQuote,
+                            takesError = error.message,
+                        )
+                    }
+                    refreshAction(actionId)
                 },
             )
         }

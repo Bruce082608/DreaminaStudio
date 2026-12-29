@@ -206,7 +206,7 @@ object CreateDraftReducer {
             audioRefs = trimmedAudios,
         )
 
-        return state.copy(
+        val reconciled = state.copy(
             draft = reconciledDraft,
             imageRefs = finalImages,
             videoRefs = trimmedVideos,
@@ -216,6 +216,15 @@ object CreateDraftReducer {
             estimatedCredits = estimatedCredits,
             creditYuanText = creditYuanText,
             validationError = validationError,
+        )
+        // Only the exact submitted draft may display and confirm a revised server quote.
+        val quote = state.revisedQuote ?: return reconciled
+        if (buildPayload(reconciled).copy(maxCreditCost = quote.maxCreditCost) != quote) {
+            return reconciled.copy(revisedQuote = null)
+        }
+        return reconciled.copy(
+            estimatedCredits = quote.maxCreditCost,
+            creditYuanText = formatCreditYuanText(quote.maxCreditCost, pricing),
         )
     }
 
@@ -365,6 +374,7 @@ object CreateDraftReducer {
         val resolvedFolderKey = if (draft.folderKey == state.unfiledKey) "" else draft.folderKey
 
         return AgentCreatePayload(
+            maxCreditCost = state.estimatedCredits ?: 0,
             creationMode = "single",
             taskType = taskType,
             idea = if (taskType == AgentTaskType.IMAGE_UPSCALE.raw || usePerSegmentPrompts) {

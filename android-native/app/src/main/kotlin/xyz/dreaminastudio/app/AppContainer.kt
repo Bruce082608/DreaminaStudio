@@ -51,7 +51,8 @@ class AppContainer(context: Context) {
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .addInterceptor(DynamicBaseUrlInterceptor(serverConfigStore))
-        .addInterceptor(AuthInterceptor(tokenStore))
+        // Check the destination again on every redirect, including same-host redirects.
+        .addNetworkInterceptor(AuthInterceptor(tokenStore) { serverConfigStore.currentConfig.apiBaseUrl })
         .apply {
             if (BuildConfig.DEBUG) {
                 addInterceptor(
@@ -173,7 +174,7 @@ class AppContainer(context: Context) {
             authRepository.session.collect { session ->
                 when (session) {
                     is SessionState.Authenticated -> {
-                        runsRepository.start(session.user.id)
+                        runsRepository.start(session.user.id, serverConfigStore.currentConfig.apiBaseUrl)
                         notificationsRepository.start(session.user.id)
                     }
                     SessionState.Unauthenticated -> {

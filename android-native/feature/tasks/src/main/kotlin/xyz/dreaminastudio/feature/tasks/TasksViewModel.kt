@@ -71,7 +71,14 @@ data class FollowUpSheetState(
     val quoteError: String? = null,
     val isSubmitting: Boolean = false,
     val submitError: String? = null,
-)
+) {
+    fun payload() = FollowUpCreatePayload(
+        kind = kind.raw,
+        resolution = selectedResolution,
+        mode = selectedMode,
+        maxCreditCost = quoteCredits ?: 0,
+    )
+}
 
 data class TasksUiState(
     val browseMode: GalleryBrowseMode = GalleryBrowseMode.ARTWORKS,
@@ -779,6 +786,7 @@ class TasksViewModel(
     }
 
     fun openFollowUpSheet(run: AgentRun, kind: FollowUpKind) {
+        if (_uiState.value.followUpSheetState?.isSubmitting == true) return
         val contractState = _uiState.value.contractState
         val contract = contractState.contract
         val pricing = contractState.pricing
@@ -835,7 +843,7 @@ class TasksViewModel(
 
     fun updateUpscaleOption(resolution: String, mode: String) {
         val current = _uiState.value.followUpSheetState ?: return
-        if (current.kind != FollowUpKind.UPSCALE) return
+        if (current.kind != FollowUpKind.UPSCALE || current.isSubmitting) return
 
         val contractState = _uiState.value.contractState
         val contract = contractState.contract
@@ -878,24 +886,18 @@ class TasksViewModel(
     fun submitFollowUp() {
         val sheet = _uiState.value.followUpSheetState ?: return
         if (sheet.isSubmitting) return
-
-        _uiState.update {
-            it.copy(
-                followUpSheetState = sheet.copy(isSubmitting = true, submitError = null),
-            )
-        }
+        if (sheet.kind == FollowUpKind.UPSCALE && sheet.selectedResolution.isBlank()) return
+        quoteJob?.cancel()
+        val pending = sheet.copy(isQuoting = false, isSubmitting = true, submitError = null)
+        _uiState.update { it.copy(followUpSheetState = pending) }
         viewModelScope.launch {
-            val payload = FollowUpCreatePayload(
-                kind = sheet.kind.raw,
-                resolution = sheet.selectedResolution,
-                mode = sheet.selectedMode,
-            )
             runsRepository.createFollowUp(
                 runId = sheet.run.id,
-                payload = payload,
+                payload = sheet.payload(),
             ).fold(
                 onSuccess = {
                     _uiState.update { state ->
+                        if (state.followUpSheetState !== pending) return@update state
                         state.copy(
                             followUpSheetState = null,
                             viewerState = null,
@@ -907,10 +909,13 @@ class TasksViewModel(
                 onFailure = { error ->
                     val message = extractErrorMessage(error, "提交${sheet.kind.title}失败")
                     _uiState.update { state ->
-                        val active = state.followUpSheetState ?: return@update state
+                        if (state.followUpSheetState !== pending) return@update state
+                        val revised = (error as? ApiException)?.error?.requiredCredits
                         state.copy(
-                            followUpSheetState = active.copy(
+                            followUpSheetState = pending.copy(
                                 isSubmitting = false,
+                                quoteCredits = revised ?: pending.quoteCredits,
+                                quoteError = if (revised == null) pending.quoteError else null,
                                 submitError = message,
                             ),
                         )
@@ -921,6 +926,7 @@ class TasksViewModel(
     }
 
     fun closeFollowUpSheet() {
+        if (_uiState.value.followUpSheetState?.isSubmitting == true) return
         quoteJob?.cancel()
         _uiState.update { it.copy(followUpSheetState = null) }
     }
@@ -952,10 +958,7 @@ class TasksViewModel(
                 onSuccess = { quote ->
                     _uiState.update { state ->
                         val active = state.followUpSheetState ?: return@update state
-                        if (active.run.id == sheet.run.id &&
-                            active.selectedMode == sheet.selectedMode &&
-                            active.selectedResolution == sheet.selectedResolution
-                        ) {
+                        if (active == sheet) {
                             state.copy(
                                 followUpSheetState = active.copy(
                                     quoteCredits = quote.credits,
@@ -971,7 +974,7 @@ class TasksViewModel(
                 onFailure = { error ->
                     _uiState.update { state ->
                         val active = state.followUpSheetState ?: return@update state
-                        if (active.run.id == sheet.run.id) {
+                        if (active == sheet) {
                             state.copy(
                                 followUpSheetState = active.copy(
                                     isQuoting = false,
