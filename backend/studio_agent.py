@@ -1869,20 +1869,19 @@ async def update_my_preferences(
     if creation_defaults is None and director_defaults is None and notifications is None and low_balance_threshold is None:
         return {"error": "请至少提供一项要更新的偏好设置"}
     try:
-        store = app_config.get_state_store()
-        stored_user = await run_blocking("director_prefs_user", store.get_user, user_id=ctx.deps.user.id)
-        current = account_service.load_settings(stored_user).model_dump()
         patch: Dict[str, Any] = {}
         if creation_defaults is not None:
-            patch["creationDefaults"] = {**current["creationDefaults"], **creation_defaults}
+            patch["creationDefaults"] = creation_defaults
         if director_defaults is not None:
-            patch["directorDefaults"] = {**current["directorDefaults"], **director_defaults}
+            patch["directorDefaults"] = director_defaults
         if notifications is not None:
-            patch["notifications"] = {**current["notifications"], **notifications}
+            patch["notifications"] = notifications
         if low_balance_threshold is not None:
             patch["lowBalanceThreshold"] = low_balance_threshold
         update = AccountSettingsUpdate.model_validate(patch)
-        saved = await run_blocking("director_prefs_save", account_service.save_settings, ctx.deps.user.id, update)
+        saved = await run_blocking(
+            "director_prefs_save", account_service.save_settings, ctx.deps.user, update, merge_defaults=True,
+        )
         ctx.deps.director_defaults = saved.directorDefaults.model_dump(exclude_defaults=True)
         return {"settings": saved.model_dump()}
     except HTTPException as exc:
@@ -1911,15 +1910,15 @@ async def manage_my_notifications(
     try:
         if mark_all_read:
             updated = await run_blocking(
-                "director_notif_read_all", store.mark_all_notifications_read, recipient_user_id=ctx.deps.user.id,
+                "director_notif_read_all", account_service.mark_all_notifications_read, ctx.deps.user,
             )
             return {"markedAllRead": True, "updated": updated}
         if mark_read_id.strip():
             item = await run_blocking(
                 "director_notif_read_one",
-                store.mark_notification_read,
+                account_service.mark_notification_read,
+                ctx.deps.user,
                 mark_read_id.strip(),
-                recipient_user_id=ctx.deps.user.id,
             )
             return {
                 "notification": {
@@ -1950,6 +1949,8 @@ async def manage_my_notifications(
             ],
             "count": len(items),
         }
+    except HTTPException as exc:
+        return _error_result(exc)
     except RecordNotFoundError:
         return {"error": "通知不存在"}
 

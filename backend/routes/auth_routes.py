@@ -596,12 +596,17 @@ def get_me(current_user: UserRecord = Depends(get_current_user)):
     return user_to_public(current_user)
 
 
-@router.get("/auth/me/settings", response_model=AccountSettings)
+class AccountSettingsResponse(AccountSettings):
+    """Older servers reset omitted notification switches to their defaults."""
+    supportsNotificationPatch: bool = True
+
+
+@router.get("/auth/me/settings", response_model=AccountSettingsResponse)
 def get_my_settings(current_user: UserRecord = Depends(get_current_user)):
     return account_service.load_settings(get_state_store().get_user(user_id=current_user.id))
 
 
-@router.patch("/auth/me/settings", response_model=AccountSettings)
+@router.patch("/auth/me/settings", response_model=AccountSettingsResponse)
 def update_my_settings(
     payload: AccountSettingsUpdate,
     current_user: UserRecord = Depends(get_current_user),
@@ -875,11 +880,7 @@ def get_my_notifications(
 
 @router.post("/notifications/read-all")
 def read_all_notifications(current_user: UserRecord = Depends(get_current_user)):
-    store = get_state_store()
-    with store.transaction() as connection:
-        revalidate_session(store, current_user, connection)
-        count = store.mark_all_notifications_read(recipient_user_id=current_user.id, connection=connection)
-    return {"updated": count}
+    return {"updated": account_service.mark_all_notifications_read(current_user)}
 
 
 @router.get("/notifications/banner", response_model=Optional[SiteBannerRecord])
@@ -907,12 +908,7 @@ def read_notification(
     current_user: UserRecord = Depends(get_current_user),
 ):
     try:
-        store = get_state_store()
-        with store.transaction() as connection:
-            revalidate_session(store, current_user, connection)
-            notification = store.mark_notification_read(
-                notification_id, recipient_user_id=current_user.id, connection=connection,
-            )
+        notification = account_service.mark_notification_read(current_user, notification_id)
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="通知不存在") from exc
     return NotificationRecord(**notification)

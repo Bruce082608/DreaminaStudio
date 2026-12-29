@@ -82,15 +82,40 @@ def load_settings(user: Mapping[str, Any]) -> AccountSettings:
     return AccountSettings(**sections, lowBalanceThreshold=threshold)
 
 
-def save_settings(user: UserRecord, update: AccountSettingsUpdate) -> AccountSettings:
+def save_settings(
+    user: UserRecord, update: AccountSettingsUpdate, *, merge_defaults: bool = False,
+) -> AccountSettings:
     store = app_config.get_state_store()
     with store.transaction() as connection:
         revalidate_session(store, user, connection)
         data = load_settings(store.get_user(user_id=user.id, connection=connection)).model_dump()
-        data.update(update.model_dump(exclude_none=True))
+        # Merge only explicit fields against the latest committed values.
+        # The HTTP forms replace complete creation/director presets. Director
+        # tools edit individual fields, including explicit nulls that clear a choice.
+        for key, value in update.model_dump(exclude_unset=True).items():
+            if value is None:
+                continue
+            if isinstance(value, dict) and (key == "notifications" or merge_defaults):
+                data[key].update(value)
+            else:
+                data[key] = value
         settings = AccountSettings.model_validate(data)
         store.update_user_metadata(user.id, changes={"settings": settings.model_dump()}, connection=connection)
     return settings
+
+
+def mark_notification_read(user: UserRecord, notification_id: str) -> Dict[str, Any]:
+    store = app_config.get_state_store()
+    with store.transaction() as connection:
+        revalidate_session(store, user, connection)
+        return store.mark_notification_read(notification_id, recipient_user_id=user.id, connection=connection)
+
+
+def mark_all_notifications_read(user: UserRecord) -> int:
+    store = app_config.get_state_store()
+    with store.transaction() as connection:
+        revalidate_session(store, user, connection)
+        return store.mark_all_notifications_read(recipient_user_id=user.id, connection=connection)
 
 
 def notifications_enabled(user: Mapping[str, Any], category: str) -> bool:

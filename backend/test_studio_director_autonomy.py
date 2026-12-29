@@ -771,6 +771,47 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         re_enabled = await studio_agent.set_plan_autopilot(self.auto_ctx, enabled=True, action_id=plan["actionId"])
         self.assertTrue(re_enabled["autoFollow"])
 
+    async def test_director_preferences_merge_the_latest_fields_at_commit(self):
+        original = studio_agent.run_blocking
+
+        async def interleave(name, function, *args, **kwargs):
+            if name == "director_prefs_save":
+                other = studio_agent.AccountSettingsUpdate(
+                    directorDefaults={"style": "newer", "ratio": "16:9", "duration": 12},
+                    notifications={"lowBalance": False},
+                )
+                account_service.save_settings(self.alice, other)
+            return await original(name, function, *args, **kwargs)
+
+        with patch.object(studio_agent, "run_blocking", interleave):
+            saved = await studio_agent.update_my_preferences(
+                self.auto_ctx, director_defaults={"style": "chosen", "ratio": None},
+                notifications={"taskCompleted": False},
+            )
+        defaults = saved["settings"]["directorDefaults"]
+        self.assertEqual((defaults["style"], defaults["duration"], defaults["ratio"]), ("chosen", 12, None))
+        self.assertFalse(saved["settings"]["notifications"]["lowBalance"])
+        self.assertFalse(saved["settings"]["notifications"]["taskCompleted"])
+        self.assertEqual(self.auto_ctx.deps.director_defaults["duration"], 12)
+
+    async def test_revoked_director_cannot_mark_notifications_or_save_preferences(self):
+        store = main.get_state_store()
+        store.create_notification({
+            "id": "still-unread", "eventKey": "test:session", "recipientUserId": self.alice.id,
+            "type": "announcement", "severity": "info", "title": "公告", "message": "更新",
+            "createdAt": time.time(),
+        })
+        store.update_user_metadata(self.alice.id, increments=["tokenVersion"])
+        for request in ({"mark_read_id": "still-unread"}, {"mark_all_read": True}):
+            with self.subTest(request=request):
+                result = await studio_agent.manage_my_notifications(self.auto_ctx, **request)
+                self.assertIn("登录", result.get("error", ""))
+        unread = store.list_notifications(recipient_user_id=self.alice.id, unread_only=True, limit=5)
+        self.assertEqual([item["id"] for item in unread], ["still-unread"])
+        preferences = await studio_agent.update_my_preferences(self.auto_ctx, low_balance_threshold=42)
+        self.assertIn("登录", preferences.get("error", ""))
+        self.assertNotEqual(account_service.load_settings(store.get_user(user_id=self.alice.id)).lowBalanceThreshold, 42)
+
     async def test_preferences_notifications_inspiration_and_conversation_tools(self):
         # Partial update of preferences merges rather than wiping existing fields.
         r1 = await studio_agent.update_my_preferences(
