@@ -1025,6 +1025,7 @@ async def retry_shot(
         return await studio_actions.retry_shot(
             ctx.deps.user, ctx.deps.conversation_id, action_id, shot_number,
             director_turn=ctx.deps.turn, max_credits=intent.budget if intent else None,
+            single_attempt=bool(intent and intent.limits_retries),
         )
     except HTTPException as exc:
         return _error_result(exc)
