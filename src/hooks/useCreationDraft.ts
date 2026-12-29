@@ -12,6 +12,16 @@ function reducer(state: CreationDraft, action: Action): CreationDraft {
   return Object.is(state[action.key], value) ? state : { ...state, [action.key]: value };
 }
 
+function changedInputs(before: CreationDraft, after: CreationDraft) {
+  const fields = Object.keys(after) as (keyof CreationDraft)[];
+  return fields.some(key => key !== 'references' && before[key] !== after[key])
+    || before.references.length !== after.references.length
+    || before.references.some((ref, index) => {
+      const next = after.references[index];
+      return ref.id !== next.id || ref.roleName !== next.roleName;
+    });
+}
+
 export default function useCreationDraft(userId: string, token: string, objectUrls: React.RefObject<Set<string>>) {
   const [draft, dispatch] = useReducer(reducer, undefined, defaultDraft);
   const [generation] = useState(draftGeneration);
@@ -21,6 +31,8 @@ export default function useCreationDraft(userId: string, token: string, objectUr
   const [saveStatus, setSaveStatus] = useState('正在恢复草稿…');
   const [restoreWarning, setRestoreWarning] = useState('');
   const latest = useRef(draft);
+  const editedAt = useRef(0);
+  const queued = useRef<CreationDraft | null>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
   const saveVersion = useRef(0);
   const currentToken = useRef(token);
@@ -53,6 +65,8 @@ export default function useCreationDraft(userId: string, token: string, objectUr
       }
       if (!cancelled) {
         restoredUrls.forEach((url) => ownedUrls.add(url));
+        latest.current = queued.current = saved.draft;
+        editedAt.current = saved.editedAt ?? saved.updatedAt;
         dispatch({ type: 'restore', draft: saved.draft });
         setRestored(true);
         setSaveStatus(missing ? '已恢复文字与参数，部分本地素材需重新选择' : '');
@@ -88,29 +102,35 @@ export default function useCreationDraft(userId: string, token: string, objectUr
     return () => { cancelled = true; controller.abort(); restoredUrls.forEach((url) => { URL.revokeObjectURL(url); ownedUrls.delete(url); }); };
   }, [userId, objectUrls, setters]);
   const queueSave = useCallback((value: CreationDraft, notify = true) => {
-    if (generation !== draftGeneration()) return;
+    if (generation !== draftGeneration() || queued.current === value) return;
+    queued.current = value;
     const version = ++saveVersion.current;
     const time = Date.now();
-    try { persistTextFallback(userId, value, time); } catch { /* Report if durable save also fails. */ }
+    const edit = editedAt.current;
+    try { persistTextFallback(userId, value, time, edit); } catch { /* Report if durable save also fails. */ }
     saveChain.current = saveChain.current.catch(() => {}).then(() => {
-      if (generation === draftGeneration()) return saveDraft(userId, value, time);
+      if (generation === draftGeneration()) return saveDraft(userId, value, time, edit);
     });
     saveChain.current.then(() => { if (notify && version === saveVersion.current) setSaveStatus(''); })
-      .catch(() => { if (notify && version === saveVersion.current) setSaveStatus('本机存储不足或不可用，素材可能无法恢复，请保留页面'); });
+      .catch(() => {
+        if (queued.current === value) queued.current = null;
+        if (notify && version === saveVersion.current) setSaveStatus('本机存储不足或不可用，素材可能无法恢复，请保留页面');
+      });
   }, [generation, userId]);
   useEffect(() => {
-    latest.current = draft;
     if (!ready) return undefined;
+    if (!editedAt.current || changedInputs(latest.current, draft)) editedAt.current = Date.now();
+    latest.current = draft;
     const timer = setTimeout(() => queueSave(draft), 350);
     return () => clearTimeout(timer);
   }, [draft, ready, queueSave]);
   useEffect(() => {
     if (!ready) return undefined;
-    const flush = () => queueSave(latest.current, false);
+    const flush = () => queueSave(latest.current);
     window.addEventListener('pagehide', flush);
     const visibility = () => { if (document.hidden) flush(); };
     document.addEventListener('visibilitychange', visibility);
-    return () => { flush(); window.removeEventListener('pagehide', flush); document.removeEventListener('visibilitychange', visibility); };
+    return () => { queueSave(latest.current, false); window.removeEventListener('pagehide', flush); document.removeEventListener('visibilitychange', visibility); };
   }, [ready, queueSave]);
   return { ...draft, ...setters, draftReady: ready, draftRestored: restored, draftSnapshot: draft,
     replaceDraft: (next: CreationDraft) => dispatch({ type: 'restore', draft: next }),
