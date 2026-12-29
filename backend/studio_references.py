@@ -21,12 +21,12 @@ _NO_IMAGES = re.compile(
 )
 _NUMBER = r"(?:[0-9]+|[一二三四五六七八九十])"
 _IMAGE = rf"(?:第\s*{_NUMBER}\s*张(?:图片?|照片)?|图片?\s*{_NUMBER})"
-_START = r"(?:^|[，。！？,!?；;：:\n])\s*(?:这次|本次|请)?"
+_START = r"(?:^|[，。！？,!?；;：:\n])\s*(?:这次|本次|请|再|然后)?"
 _END = r"(?=$|[，。！？,!?；;\n]|(?:直接)?(?:生成|做|制作|拍|画|出图|出片))"
 _ONLY_IMAGE = re.compile(_START + rf"(?:只|仅)(?:用|使用|保留|参考)\s*({_IMAGE})" + _END)
-_REMOVE = re.compile(_START + rf"(?:去掉|删除|移除|删掉|不要用)\s*({_IMAGE})" + _END)
+_REMOVE = re.compile(_START + rf"(?:去掉|删除|移除|删掉|不要用)\s*({_IMAGE})后?" + _END)
 _PAIR = rf"{_IMAGE}\s*[和与跟、]\s*{_IMAGE}(?:的?顺序)?"
-_SWAP = re.compile(_START + rf"(?:(?:把|将)?{_PAIR}(?:交换|互换|对调)(?:顺序)?|(?:交换|互换|对调){_PAIR})" + _END)
+_SWAP = re.compile(_START + rf"(?:(?:把|将)?{_PAIR}(?:交换|互换|对调)(?:顺序)?|(?:交换|互换|对调){_PAIR})(?:后|{_END})")
 _REPLACE = re.compile(_START + rf"(?:把|将)?(?:({_IMAGE})|原图|旧图|之前的图)(?:替换为|替?换成)(?:这张|本次的?)?(?:新图|图片?|照片)")
 _SHOT_IMAGE = re.compile(
     rf"第\s*({_NUMBER})\s*个?镜头?\s*(只|仅)?(?:用|使用|参考)\s*({_IMAGE})" + _END
@@ -181,17 +181,30 @@ def _number(label: str) -> int:
     return "一二三四五六七八九十".index(token) + 1
 
 
-def _change(text: str):
-    return _SWAP.search(text) or _REMOVE.search(text) or _REPLACE.search(text)
+def _change(text: str) -> tuple[re.Match, ...]:
+    edits = [match for pattern in (_SWAP, _REMOVE, _REPLACE, _ONLY_IMAGE) for match in pattern.finditer(text)]
+    # A single direct selection applies to the current uploads in select_images.
+    if len(edits) == 1 and edits[0].re is _ONLY_IMAGE:
+        return ()
+    return tuple(sorted(edits, key=lambda item: item.start()))
 
 
-def _changed_images(change: re.Match, previous: ImageSelection, attached: tuple[str, ...]) -> ImageSelection:
+def _changed_images(edits: tuple[re.Match, ...], previous: ImageSelection, attached: tuple[str, ...]) -> ImageSelection:
     """Resolve positions against the previous list even if the client sent its new order."""
     if previous.invalid:
         return previous
     original = previous.required or attached
     ordered = list(original)
     invalid = ImageSelection(invalid=True)
+    # Never buy a partial interpretation. Positions after a swap use the new
+    # order. Repeated removals could instead refer to the original numbering.
+    change = edits[0]
+    if len(re.findall(_IMAGE, change.string)) != sum(len(re.findall(_IMAGE, edit[0])) for edit in edits):
+        return invalid
+    if len(edits) > 1 and tuple(edit.re for edit in edits) not in (
+        (_SWAP, _REMOVE), (_SWAP, _ONLY_IMAGE), (_REMOVE, _ONLY_IMAGE),
+    ):
+        return invalid
     if change.re is _REPLACE and not change[1]:
         if not attached:
             return invalid
@@ -212,6 +225,20 @@ def _changed_images(change: re.Match, previous: ImageSelection, attached: tuple[
             ordered[positions[0]] = new[0]
             if attached == tuple(new):
                 attached = ()  # Only the replacement was uploaded.
+        if len(edits) == 2:
+            follow = edits[1]
+            index = _number(follow[1]) - 1
+            if change.re is _REMOVE:
+                # “不要用第一张图，请只用第二张图” identifies the same
+                # remaining image twice using the original positions.
+                if not 0 <= index < len(original) or ordered != [original[index]]:
+                    return invalid
+            elif not 0 <= index < len(ordered):
+                return invalid
+            elif follow.re is _REMOVE:
+                ordered.pop(index)
+            else:
+                ordered = [ordered[index]]
         if attached and attached not in (original, tuple(ordered)):
             return invalid
     excluded = tuple(key for key in (*previous.excluded, *original) if key not in ordered)
