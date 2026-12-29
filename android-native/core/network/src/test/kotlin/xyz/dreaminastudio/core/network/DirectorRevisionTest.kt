@@ -5,6 +5,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import xyz.dreaminastudio.core.model.ActionApprovalPayload
+import xyz.dreaminastudio.core.model.AutopilotUpdatePayload
 import xyz.dreaminastudio.core.model.ShotEditPayload
 import xyz.dreaminastudio.core.model.TakeGeneratePayload
 import xyz.dreaminastudio.core.model.TakeQuoteResponse
@@ -29,6 +30,11 @@ class DirectorRevisionTest {
             """{"kind":"video","expectedCredits":11,"nonce":"abcde12345","expectedUpdatedAt":170.125}""",
         )
         checkRevision<TakeSelectPayload>("""{"runId":"child","expectedUpdatedAt":170.125}""")
+    }
+
+    @Test
+    fun enablingRetriesUsesTheDisplayedRevision() {
+        checkRevision<AutopilotUpdatePayload>("""{"enabled":true,"expectedUpdatedAt":170.125}""")
     }
 
     @Test

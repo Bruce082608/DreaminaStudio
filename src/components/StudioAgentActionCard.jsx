@@ -446,6 +446,9 @@ function PlanShot({
 
 function FollowUpNote({ view, busy, onToggleFollow }) {
   const maxRetries = view.maxAutoRetries ?? 30;
+  const enableNotice = view.autoExecute
+    ? '开启后重试总次数不限，可能额外扣积分。'
+    : '开启后会自动重新提交，可能再次扣费。';
   const item = view.phase === 'references' ? '参考图' : '镜头';
   const nextStep = view.phase === 'references'
     ? (view.autoExecute ? '出图后将自动挂到分镜并衔接视频生成' : '出图后将素材挂到分镜')
@@ -460,6 +463,7 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
           onChange={(event) => onToggleFollow(event.target.checked)}
         />
         <span>
+          {!view.autoFollow && view.retryNotice ? view.retryNotice + ' ' : null}
           失败的{item}立即按原提示词重提，{view.autoExecute ? '每轮' : '每项'}最多 {maxRetries} 次。生成失败退回积分。{nextStep}。
           {view.autoExecute ? '每轮到限后保留原图，只微调提示词。重试不限次，可能额外扣积分。' : null}
         </span>
@@ -472,7 +476,7 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
       <BotMessageSquare size={13} />
       <span>
         {view.awaitingDelivery ? '作品已生成，可直接打开结果。AI 导演的交付消息稍后送达。'
-          : !view.autoFollow ? '自动重试已关闭。已提交的任务会继续处理。'
+          : !view.autoFollow ? (view.retryNotice || '自动重试已关闭。已提交的任务会继续处理。') + enableNotice
           : view.awaitingRetryFollowup ? `本轮原样重试已达 ${maxRetries} 次上限，AI 导演正在跟进。`
           : view.status === 'partial' ? '自动跟进已暂停。'
             : view.directorBusy ? 'AI 导演正在根据生成结果处理…'
@@ -971,7 +975,7 @@ export default function StudioAgentActionCard({
         token={token}
         canOpenShot={canOpenShot}
         onOpenShot={onOpenShot}
-        onToggleFollow={(enabled) => decide('autopilot', { enabled })}
+        onToggleFollow={(enabled) => decide('autopilot', enabled ? { enabled, expectedUpdatedAt: view.updatedAt } : { enabled })}
         decide={decide}
         quoteTake={quoteTake}
       />

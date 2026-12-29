@@ -15,7 +15,7 @@ import time
 from unittest.mock import patch
 
 
-async def measure(count, rounds, root, probe=False):
+async def measure(count, rounds, root, probe=False, stop=False):
     from fastapi import HTTPException
     from backend import app_config, studio_actions, video_service
     from backend.schemas import UserRecord
@@ -37,7 +37,8 @@ async def measure(count, rounds, root, probe=False):
         connection.executemany(
             """INSERT INTO studio_agent_actions(id,user_id,conversation_id,kind,status,payload,created_at,updated_at)
                VALUES (?, 'owner', ?, 'generation_plan', 'partial', ?, ?, ?)""",
-            ((f"plan-{index}", f"conversation-{index}", encoded, index, index) for index in range(count)),
+            ((f"plan-{index}", "stopped" if stop else f"conversation-{index}", encoded, index, index)
+             for index in range(count)),
         )
     if probe:
         # Simulate a just-approved plan that still needs its first queue slot.
@@ -69,9 +70,15 @@ async def measure(count, rounds, root, probe=False):
         connection.set_trace_callback(trace)
         return connection
 
+    async def run():
+        if stop:
+            assert await studio_actions.stop_conversation_retries("stopped", owner) == 0
+        else:
+            await studio_actions.dispatch_running_plans()
+
     times, gaps, resolutions = [], [], []
     with patch.object(video_service, "create_run", side_effect=backpressure) as submit:
-        await studio_actions.dispatch_running_plans()
+        await run()
         for _ in range(rounds):
             started = time.perf_counter()
             clock, running = [started], True
@@ -87,7 +94,7 @@ async def measure(count, rounds, root, probe=False):
 
             task = asyncio.create_task(heartbeat())
             await asyncio.sleep(0)
-            await studio_actions.dispatch_running_plans()
+            await run()
             elapsed = time.perf_counter() - started
             running = False
             await task
@@ -95,17 +102,21 @@ async def measure(count, rounds, root, probe=False):
             gaps.append(max((b - a for a, b in zip(clock, clock[1:])), default=elapsed) * 1000)
             resolutions.append(len(clock) - 1)
         with patch.object(store, "_connect", observed):
-            await studio_actions.dispatch_running_plans()
+            await run()
         if probe:
             assert submit.await_count == len(probe_times) == rounds + 2
         else:
             submit.assert_not_called()
-    assert stats["writes"] == 0
+    assert stop or stats["writes"] == 0
     with store.connection() as connection:
         assert connection.execute(
             "SELECT COUNT(*) FROM studio_agent_actions WHERE status='partial'"
         ).fetchone()[0] == count
+        invalidated = connection.execute(
+            "SELECT COUNT(*) FROM studio_agent_actions WHERE status='partial' AND updated_at>created_at"
+        ).fetchone()[0]
     return dict(plans=count, rounds=rounds, ms=round(statistics.median(times), 2),
+                invalidated=invalidated,
                 approvedToQueueMs=round(statistics.median(probe_times[1:-1]), 2) if probe else None,
                 maxHeartbeatGapMs=round(statistics.median(gaps), 2),
                 heartbeats=statistics.median(resolutions), **stats)
@@ -115,7 +126,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plans", type=int, default=250)
     parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--probe", action="store_true", help="time a newer approved plan reaching a fake full queue")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--probe", action="store_true", help="time a newer approved plan reaching a fake full queue")
+    modes.add_argument("--stop", action="store_true", help="time stopping an already disabled conversation")
     args = parser.parse_args()
     if min(args.plans, args.rounds) < 1 or not Path("backend/studio_actions.py").is_file():
         parser.error("run from a checkout with positive counts")
@@ -126,7 +139,7 @@ def main():
             if key.startswith(("DREAMINA_", "OPENAI_", "JIMENG_", "DEEPSEEK_", "MINIMAX_", "ARK_", "ZEXI_")):
                 del os.environ[key]
         os.environ.update(ENV="development", DREAMINA_DATA_DIR=str(root))
-        print(json.dumps(asyncio.run(measure(args.plans, args.rounds, root, args.probe))))
+        print(json.dumps(asyncio.run(measure(args.plans, args.rounds, root, args.probe, args.stop))))
 
 
 if __name__ == "__main__":

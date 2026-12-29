@@ -499,6 +499,8 @@ data class StudioActionView(
     val remainingCredits: Int? = null,
     val creditBalance: Int? = null,
     val autoFollow: Boolean = false,
+    val autoExecute: Boolean = false,
+    val retryNotice: String? = null,
     val maxAutoRetries: Int = 30,
     val pauseReason: String? = null,
     val awaitingRetryFollowup: Boolean = false,
@@ -562,6 +564,7 @@ data class TakeSelectPayload(
 @Serializable
 data class AutopilotUpdatePayload(
     val enabled: Boolean,
+    val expectedUpdatedAt: Double? = null,
 )
 
 @Serializable

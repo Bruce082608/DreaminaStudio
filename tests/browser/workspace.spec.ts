@@ -6406,6 +6406,54 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   await expect(page.locator('.agent-chat .agent-pinned-toggle')).toBeVisible();
 });
 
+test('director retry switch keeps the displayed revision and discloses a previous spending limit', async ({ page }) => {
+  await app(page, { chat: true });
+  const action = '/api/studio-agent/actions/retry-switch';
+  const limited = '本次有预算或次数限制，自动重试已关闭。再次生成需要手动确认。';
+  const view = { kind: 'generation_plan', actionId: 'retry-switch', title: '雨夜咖啡馆', status: 'running',
+    autoFollow: false, autoExecute: true, updatedAt: 170.125, remainingCredits: 0,
+    shots: [{ index: 0, title: '镜头一', mediaType: 'video', duration: 5, credits: 10, prompt: '咖啡杯', state: 'generating' }] };
+  const sent: Record<string, unknown>[] = [];
+  const snapshot = () => ({ ...view, ...(!view.autoFollow ? { retryNotice: limited } : {}) });
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: snapshot(), messages: [] },
+  }));
+  await page.route('**' + action, (route) => route.fulfill({ json: snapshot() }));
+  await page.route('**' + action + '/autopilot', (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    if (sent.length === 1) {
+      view.updatedAt = 180.25;
+      view.title = '其他设备已关闭重试';
+      return route.fulfill({ status: 409, json: { detail: '方案已更新，请核对最新分镜和积分后再操作' } });
+    }
+    view.updatedAt += 1;
+    view.autoFollow = body.enabled;
+    return route.fulfill({ json: snapshot() });
+  });
+  await page.goto('/#/create');
+  const row = page.locator('.agent-follow-state:visible').first();
+  const start = row.getByRole('button', { name: '开启自动重试' });
+  await expect(start).toBeVisible();
+  const warning = await row.innerText();
+  await start.click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ enabled: true, expectedUpdatedAt: 170.125 });
+  expect(warning).toContain('本次有预算或次数限制');
+  expect(warning).toContain('可能额外扣积分');
+  await expect(page.getByText('其他设备已关闭重试', { exact: true }).first()).toBeVisible();
+  await expect(start).toBeEnabled();
+  expect(sent).toHaveLength(1);
+  await start.click();
+  const stop = row.getByRole('button', { name: '停止自动重试' });
+  await expect(stop).toBeVisible();
+  expect(sent[1]).toMatchObject({ enabled: true, expectedUpdatedAt: 180.25 });
+  await stop.click();
+  await expect(start).toBeVisible();
+  expect(sent[2]).toMatchObject({ enabled: false });
+  expect(sent).toHaveLength(3);
+});
+
 test('a revised plan makes the floating card flash and read 已更新 until it is opened', async ({ page }) => {
   await app(page, { chat: true });
   let revised = false;

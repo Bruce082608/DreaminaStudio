@@ -36,7 +36,7 @@ import sqlite3
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, nullcontext
 from functools import partial
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
@@ -2480,34 +2480,96 @@ async def stop_plan_shot_retry(action_id: str, shot_index: int, user: UserRecord
             del _stopping_shots[target]
 
 
+class _UnreadableStopPlan(Exception):
+    """One invalid plan must not roll back valid stops in the same conversation."""
+
+
+def _stop_plan(store, action_id: str, user: Optional[UserRecord], *, connection=None) -> Optional[int]:
+    """Caller holds the plan lock. Defer live settlement to the event loop."""
+    try:
+        action = store.get_studio_action(action_id, connection=connection)
+        if (not action or action["kind"] != KIND_PLAN or action["status"] not in FOLLOWABLE_STATUSES
+                or (user is not None and action["userId"] != user.id)):
+            return 0
+        payload = action["payload"]
+        prepared = any(_has_prepared_retry(shot) for shot in _phase_shots(payload))
+        active = autopilot_enabled(payload) or payload.get("events") or prepared
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+        raise _UnreadableStopPlan(action_id) from exc
+    if not active:
+        # A stop supersedes an enable still in transit. Keep the existing limit
+        # and don't count a previously disabled plan as newly stopped.
+        if user is not None:
+            store.update_studio_action(action_id, expected_updated_at=action["updatedAt"], connection=connection)
+        return 0
+    status = action["status"]
+    if connection is not None and (prepared or status == STATUS_RUNNING):
+        return None
+    payload["autopilot"] = {"enabled": False}
+    payload["events"] = []
+    payload.pop("directorFailures", None)
+    payload.pop("directorRetryAt", None)
+    if prepared:
+        _discard_prepared_retries(action)
+    if user is not None and status == STATUS_RUNNING:
+        _note_finished_runs(payload, user)
+        status = _settle_status(payload, None)
+    return int(store.update_studio_action(
+        action_id, status=status, payload=payload, expected_statuses=[action["status"]], connection=connection,
+    ))
+
+
+def _stop_idle_batch(store, ids: Sequence[str], user: UserRecord):
+    changed, deferred = 0, []
+    with store.transaction() as connection:
+        for action_id in ids:
+            try:
+                result = _stop_plan(store, action_id, user, connection=connection)
+            except _UnreadableStopPlan:
+                # The individual path reports unreadable plans after processing
+                # the rest, without rolling back valid stops in this batch.
+                result = None
+            if result is None:
+                deferred.append(action_id)
+            else:
+                changed += result
+    return changed, deferred
+
+
 async def _disable_autopilot(action_ids: Sequence[str], user: Optional[UserRecord] = None) -> int:
     """Persist the stop and withdraw any retries that have not been accepted."""
     _stopping_plans.update(action_ids)
     try:
         store = get_state_store()
-        changed = 0
-        for action_id in action_ids:
+        changed = unreadable = 0
+        pending = []
+        if user is not None and len(action_ids) > 1:
+            # Only take free locks as a group. Never hold a transaction while
+            # waiting on an editor, a running shot or an admission callback.
+            for start in range(0, len(action_ids), 128):
+                async with AsyncExitStack() as locks:
+                    batch = []
+                    for action_id in action_ids[start:start + 128]:
+                        if plan_is_busy(action_id):
+                            pending.append(action_id)
+                            continue
+                        await locks.enter_async_context(plan_lock(action_id))
+                        batch.append(action_id)
+                    if batch:
+                        stopped, deferred = await run_blocking("studio_stop_batch", _stop_idle_batch, store, batch, user)
+                        changed += stopped
+                        pending.extend(deferred)
+        else:
+            pending.extend(action_ids)
+        for action_id in pending:
             async with plan_lock(action_id):
-                action = store.get_studio_action(action_id)
-                if not action or action["status"] not in FOLLOWABLE_STATUSES:
-                    continue
-                payload = action["payload"]
-                if not (autopilot_enabled(payload) or payload.get("events") or any(
-                    _has_prepared_retry(shot) for shot in _phase_shots(payload)
-                )):
-                    continue
-                payload["autopilot"] = {"enabled": False}
-                payload["events"] = []
-                payload.pop("directorFailures", None)
-                payload.pop("directorRetryAt", None)
-                _discard_prepared_retries(action)
-                status = action["status"]
-                if user is not None and status == STATUS_RUNNING:
-                    _note_finished_runs(payload, user)
-                    status = _settle_status(payload, None)
-                changed += store.update_studio_action(
-                    action_id, status=status, payload=payload, expected_statuses=[action["status"]],
-                )
+                try:
+                    changed += _stop_plan(store, action_id, user) or 0
+                except _UnreadableStopPlan:
+                    logger.warning("Could not read studio plan %s while stopping retries", action_id)
+                    unreadable += 1
+        if unreadable:
+            raise HTTPException(409, f"已停止 {changed} 个方案的自动重试，另有 {unreadable} 个方案无法读取，请联系管理员核对")
         return changed
     finally:
         for action_id in action_ids:
@@ -2517,11 +2579,8 @@ async def _disable_autopilot(action_ids: Sequence[str], user: Optional[UserRecor
 
 
 async def stop_conversation_retries(conversation_id: str, user: UserRecord) -> int:
-    actions = get_state_store().list_studio_actions(
-        user_id=user.id, kind=KIND_PLAN, conversation_id=conversation_id,
-        statuses=[STATUS_RUNNING, STATUS_PARTIAL], limit=None,
-    )
-    return await finish_before_cancel(_disable_autopilot([action["id"] for action in actions], user))
+    ids = get_state_store().list_dispatch_plan_ids(user_id=user.id, conversation_id=conversation_id)
+    return await finish_before_cancel(_disable_autopilot(ids, user))
 
 
 async def dismiss_conversation_proposals(conversation_id: str, user: UserRecord) -> int:
@@ -2549,7 +2608,8 @@ def conversation_has_running_plan(conversation_id: str, user: UserRecord) -> boo
 
 
 async def set_autopilot(
-    action_id: str, user: UserRecord, enabled: bool, *, director_turn: Optional[DirectorTurn] = None,
+    action_id: str, user: UserRecord, enabled: bool, *, expected_updated_at: Optional[float] = None,
+    director_turn: Optional[DirectorTurn] = None,
 ) -> Dict[str, Any]:
     """The user's switch for automatic follow-up on a plan."""
     action = get_owned_action(action_id, user)
@@ -2559,7 +2619,10 @@ async def set_autopilot(
         await finish_before_cancel(_disable_autopilot([action_id], user))
         return action_view(get_owned_action(action_id, user), user)
     async with plan_lock(action_id):
-        action = get_owned_action(action_id, user)
+        action = _editable_plan(action_id, user)
+        _check_plan_revision(action, expected_updated_at)
+        if action_id in _stopping_plans:
+            raise HTTPException(409, "正在停止自动重试，请稍后刷新方案再操作")
         if action["status"] not in FOLLOWABLE_STATUSES:
             raise HTTPException(status_code=409, detail=_closed_message(action["status"]))
         payload = action["payload"]

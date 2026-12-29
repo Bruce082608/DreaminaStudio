@@ -407,6 +407,105 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.stop_followup()
 
+    async def test_conversation_stop_batches_dormant_revisions_without_touching_other_work(self):
+        store = main.get_state_store()
+        history = []
+        for number in range(12):
+            # Each plan has left the proposal stage before the next is created.
+            action_id = self.plan(count=1, autopilot=number % 3 == 0)["actionId"]
+            store.update_studio_action(action_id, status="partial")
+            history.append(self.action(action_id))
+        unrelated = studio_actions.propose_plan(self.alice, "conv-other-1", "别的", "", [shot()])
+        store.update_studio_action(unrelated["actionId"], status="partial")
+        other = self.action(unrelated["actionId"])
+        loop_thread = threading.get_ident()
+        threads, writes = [], []
+        connect = store._connect
+
+        def observe():
+            threads.append(threading.get_ident())
+            connection = connect()
+            connection.set_trace_callback(lambda sql: writes.append(threading.get_ident())
+                                          if sql.startswith("UPDATE") else None)
+            return connection
+
+        with patch.object(store, "_connect", side_effect=observe):
+            count = await studio_actions.stop_conversation_retries(self.conversation_id, self.alice)
+        self.assertEqual(count, 4)
+        self.assertEqual(self.action(other["id"]), other)
+        for before in history:
+            after = self.action(before["id"])
+            self.assertGreater(after["updatedAt"], before["updatedAt"])
+            self.assertFalse(studio_actions.autopilot_enabled(after["payload"]))
+            self.assertEqual(after["payload"]["shots"], before["payload"]["shots"])
+        self.assertLessEqual(len(threads), 3)
+        self.assertTrue(writes)
+        self.assertNotIn(loop_thread, writes)
+        self.assertEqual(self.scheduler.tasks, [])
+
+    async def test_corrupt_old_payload_cannot_prevent_stopping_a_live_plan(self):
+        store = main.get_state_store()
+        broken = self.plan(count=1, autopilot=False)["actionId"]
+        store.update_studio_action(broken, status="partial")
+        incomplete = self.plan(count=1, autopilot=False)["actionId"]
+        store.update_studio_action(incomplete, status="partial", payload={"autopilot": {"enabled": True}})
+        healthy = self.plan(count=1)["actionId"]
+        await studio_actions.approve(healthy, self.alice)
+        with store.transaction() as connection:
+            connection.execute("UPDATE studio_agent_actions SET payload='{' WHERE id=?", (broken,))
+        with self.assertLogs("dreamina_backend", level="WARNING") as logs:
+            with self.assertRaises(HTTPException) as failed:
+                await studio_actions.stop_conversation_retries(self.conversation_id, self.alice)
+        self.assertEqual(failed.exception.status_code, 409)
+        self.assertIn("读取", failed.exception.detail)
+        self.assertIn("2 个方案", failed.exception.detail)
+        self.assertTrue(any(broken in log for log in logs.output))
+        self.assertTrue(any(incomplete in log for log in logs.output))
+        self.assertFalse(studio_actions.autopilot_enabled(self.action(healthy)["payload"]))
+        self.assertNotIn(broken, studio_actions._stopping_plans)
+        self.assertNotIn(healthy, studio_actions._stopping_plans)
+
+    async def test_disconnect_during_stop_keeps_the_guard_until_the_last_live_plan_is_disabled(self):
+        store = main.get_state_store()
+        history = self.plan(count=1, autopilot=False)["actionId"]
+        store.update_studio_action(history, status="partial")
+        healthy = self.plan(count=1)["actionId"]
+        await studio_actions.approve(healthy, self.alice)
+        before = self.action(healthy)
+        entered, resume = threading.Event(), threading.Event()
+        batch = studio_actions._stop_idle_batch
+
+        def hold(*args):
+            entered.set()
+            if not resume.wait(5):
+                raise TimeoutError("test failed to release stop")
+            return batch(*args)
+
+        with patch.object(studio_actions, "_stop_idle_batch", side_effect=hold):
+            stopping = asyncio.create_task(studio_actions.stop_conversation_retries(self.conversation_id, self.alice))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                for _ in range(2):
+                    stopping.cancel()
+                    await asyncio.sleep(0)
+                    self.assertFalse(stopping.done())
+                self.assertIn(healthy, studio_actions._stopping_plans)
+                self.assertTrue(studio_actions.plan_is_busy(history))
+                self.assertTrue(studio_actions.plan_is_busy(healthy))
+            finally:
+                resume.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await stopping
+        self.assertNotIn(healthy, studio_actions._stopping_plans)
+        self.assertFalse(studio_actions.plan_is_busy(healthy))
+        self.assertFalse(studio_actions.autopilot_enabled(self.action(healthy)["payload"]))
+        with self.assertRaises(HTTPException) as late:
+            await studio_actions.set_autopilot(healthy, self.alice, True, expected_updated_at=before["updatedAt"])
+        self.assertEqual(late.exception.status_code, 409)
+        self.fail_run(before["payload"]["shots"][0]["runId"])
+        await studio_actions.dispatch_plan(healthy, per_shot=True)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, 500))
+
     async def test_moderation_failure_retries_the_exact_approved_request_and_delivers(self):
         main.get_state_store().set_studio_conversation_options(
             conversation_id=self.conversation_id, user_id=self.alice.id, reasoning_effort="max",
@@ -1221,6 +1320,73 @@ class FollowUpApiTest(FollowUpTestBase, unittest.TestCase):
 
     def auth(self):
         return {"Authorization": f"Bearer {main.create_auth_token(self.alice.email)}"}
+
+    def test_late_enable_cannot_undo_a_newer_stop_and_charge_after_a_refund(self):
+        action_id = self.plan(count=1, autopilot=False)["actionId"]
+        path = f"/studio-agent/actions/{action_id}"
+        first = self.client.post(path + "/approve", headers=self.auth())
+        self.assertEqual(first.status_code, 200, first.text)
+        initial = first.json()
+        run_id = initial["shots"][0]["run"]["id"]
+        enable = {"enabled": True, "expectedUpdatedAt": initial["updatedAt"]}
+        accepted = self.client.post(path + "/autopilot", headers=self.auth(), json=enable)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertTrue(accepted.json()["autoFollow"])
+        second = TestClient(main.app)
+        self.addCleanup(second.close)
+        # A stop must still work from an older tab. A retransmit of the
+        # earlier enable must never regain permission to spend credits.
+        stopped = second.post(path + "/autopilot", headers=self.auth(), json={**enable, "enabled": False})
+        self.assertEqual(stopped.status_code, 200, stopped.text)
+        self.assertFalse(stopped.json()["autoFollow"])
+        late = self.client.post(path + "/autopilot", headers=self.auth(), json=enable)
+        self.fail_run(run_id)
+        agent_service.maybe_refund_failed_run(main.agent_runs[run_id])
+        asyncio.run(studio_actions.dispatch_plan(action_id, per_shot=True))
+        agent_service.restore_persistent_state()
+        asyncio.run(studio_actions.dispatch_running_plans())
+        current = second.get(path, headers=self.auth()).json()
+        entries = main.get_state_store().list_credit_transactions(user_id=self.alice.id)
+        self.assertEqual(
+            (late.status_code, current["autoFollow"], current["status"], len(self.scheduler.tasks),
+             self.balance(self.alice), len(entries)),
+            (409, False, "partial", 1, 500, 2),
+        )
+
+    def test_unversioned_enable_cannot_remove_a_limit_but_a_current_switch_still_works(self):
+        plan = studio_actions.propose_plan(
+            self.alice, self.conversation_id, "限定一次", "", [shot()], autopilot=False, delivery_only=True,
+        )
+        path = f"/studio-agent/actions/{plan['actionId']}"
+        view = self.client.get(path, headers=self.auth()).json()
+        self.assertIn("手动确认", view["retryNotice"])
+        denied = self.client.post(path + "/autopilot", headers=self.auth(), json={"enabled": True})
+        self.assertEqual(denied.status_code, 409, denied.text)
+        current = self.client.get(path, headers=self.auth()).json()
+        self.assertEqual(current, view)
+        accepted = self.client.post(path + "/autopilot", headers=self.auth(), json={
+            "enabled": True, "expectedUpdatedAt": view["updatedAt"],
+        })
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertTrue(accepted.json()["autoFollow"])
+        self.assertNotIn("retryNotice", accepted.json())
+        self.assertEqual(self.scheduler.tasks, [])
+
+    def test_a_stop_while_an_enable_is_still_in_transit_invalidates_its_old_revision(self):
+        action_id = self.plan(count=1, autopilot=False)["actionId"]
+        path = f"/studio-agent/actions/{action_id}"
+        start = self.client.post(path + "/approve", headers=self.auth()).json()
+        stopped = self.client.post(path + "/autopilot", json={"enabled": False}, headers=self.auth())
+        self.assertEqual(stopped.status_code, 200, stopped.text)
+        self.assertGreater(stopped.json()["updatedAt"], start["updatedAt"])
+        stop_all = f"/studio-agent/conversations/{self.conversation_id}/stop-retries"
+        self.assertEqual(self.client.post(stop_all, headers=self.auth()).json()["stoppedPlans"], 0)
+        for card in (start, stopped.json()):
+            late = self.client.post(path + "/autopilot", headers=self.auth(), json={
+                "enabled": True, "expectedUpdatedAt": card["updatedAt"],
+            })
+            self.assertEqual(late.status_code, 409, late.text)
+        self.assertFalse(self.client.get(path, headers=self.auth()).json()["autoFollow"])
 
     def test_individual_stop_is_persisted_in_run_details_and_history(self):
         plan = self.plan()

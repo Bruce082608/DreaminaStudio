@@ -153,10 +153,11 @@ class DirectorRepository(
     suspend fun updateAutopilot(
         actionId: String,
         enabled: Boolean,
+        expectedUpdatedAt: Double,
     ): Result<StudioActionView> = apiCall {
         api.updateDirectorAutopilot(
             actionId = actionId,
-            payload = AutopilotUpdatePayload(enabled = enabled),
+            payload = AutopilotUpdatePayload(enabled = enabled, expectedUpdatedAt = expectedUpdatedAt.takeIf { enabled }),
         )
     }
 

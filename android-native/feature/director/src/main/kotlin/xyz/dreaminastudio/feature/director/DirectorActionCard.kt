@@ -1490,6 +1490,31 @@ private fun ShotReferenceTile(
     }
 }
 
+internal fun StudioActionView.retryPolicyNote(): String {
+    val item = if (phase == "references") "参考图" else "镜头"
+    val nextStep = when {
+        phase != "references" -> "持续跟进至交付"
+        autoExecute -> "出图后自动进入视频生成"
+        else -> "出图后将素材挂到分镜"
+    }
+    val notice = retryNotice?.takeIf { !autoFollow && it.isNotBlank() }
+    val risk = if (autoExecute) "重试总次数不限，可能额外扣积分。" else "可能再次扣费。"
+    if (status == "pending") {
+        val frequency = if (autoExecute) "每轮" else "每项"
+        return notice.orEmpty() + "失败的${item}按原提示词重提，${frequency}最多 $maxAutoRetries 次。生成失败退回积分。$nextStep。" +
+            if (autoExecute) risk else ""
+    }
+    return when {
+        awaitingDelivery -> "作品已生成，可直接打开结果。AI 导演的交付消息稍后送达。"
+        !autoFollow -> (notice ?: "自动重试已关闭。已提交的任务会继续处理。") + "开启后$risk"
+        awaitingRetryFollowup -> "本轮重试已达到上限，AI 导演正在跟进。"
+        status == "partial" -> "自动跟进已暂停。" + if (autoExecute) "继续生成后$risk" else ""
+        directorBusy -> "AI 导演正在根据生成结果处理…"
+        autoExecute -> "失败的${item}会单独重试，每轮 $maxAutoRetries 次后只微调提示词。$risk"
+        else -> "失败的${item}会单独按原提示词重提，$nextStep。"
+    }
+}
+
 @Composable
 private fun FollowUpNoteSection(
     view: StudioActionView,
@@ -1497,8 +1522,6 @@ private fun FollowUpNoteSection(
     onToggleAutopilot: (Boolean) -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val item = if (view.phase == "references") "参考图" else "镜头"
-    val nextStep = if (view.phase == "references") "出图后将素材挂到分镜" else "持续跟进至交付"
 
     if (view.status == "pending") {
         Spacer(modifier = Modifier.height(12.dp))
@@ -1521,7 +1544,7 @@ private fun FollowUpNoteSection(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "失败的${item}立即按原提示词重提，每项最多 ${view.maxAutoRetries} 次。生成失败退回积分。$nextStep。",
+                        text = view.retryPolicyNote(),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.muted,
                     )
@@ -1560,13 +1583,7 @@ private fun FollowUpNoteSection(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = when {
-                        !view.autoFollow -> "自动重试已关闭。已提交的任务会继续处理。"
-                        view.awaitingRetryFollowup -> "本轮重试已达到上限，AI 导演正在跟进。"
-                        view.status == "partial" -> "自动跟进已暂停：${view.pauseReason ?: "请查看失败原因后继续生成。"}"
-                        view.directorBusy -> "AI 导演正在根据生成结果处理…"
-                        else -> "失败的${item}会单独按原提示词重提，$nextStep。"
-                    },
+                    text = view.retryPolicyNote(),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.ink,
                     modifier = Modifier.weight(1f),

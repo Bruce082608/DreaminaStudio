@@ -2577,14 +2577,24 @@ class StateStore:
             )
             return True
 
-    def list_dispatch_plan_ids(self) -> List[str]:
+    def list_dispatch_plan_ids(
+        self, *, user_id: Optional[str] = None, conversation_id: Optional[str] = None,
+    ) -> List[str]:
         """Do not copy or parse any plans until the dispatcher holds their lock."""
+        filters = ""
+        args = []
+        if user_id is not None:
+            filters += " AND user_id=?"
+            args.append(user_id)
+        if conversation_id is not None:
+            filters += " AND conversation_id=?"
+            args.append(conversation_id)
         with self.connection() as connection:
-            return [row["id"] for row in connection.execute("""
+            return [row["id"] for row in connection.execute(f"""
                 SELECT id FROM studio_agent_actions
-                WHERE kind='generation_plan' AND status IN ('running','partial')
+                WHERE kind='generation_plan' AND status IN ('running','partial'){filters}
                 ORDER BY CASE WHEN status='running' THEN 0 ELSE 1 END, created_at ASC
-            """)]
+            """, args)]
 
     def list_studio_actions(
         self,

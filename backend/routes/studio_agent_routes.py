@@ -725,6 +725,10 @@ async def select_take(
 
 class AutopilotUpdate(BaseModel):
     enabled: bool
+    expectedUpdatedAt: Optional[float] = Field(
+        None, ge=0, allow_inf_nan=False,
+        description="开启自动重试必须传入用户看到的方案 updatedAt。关闭时无需传入。",
+    )
 
 
 @router.post("/actions/{action_id}/autopilot")
@@ -736,7 +740,11 @@ async def update_action_autopilot(
     if payload.enabled:
         ensure_enabled()
         check_action_rate(current_user)
-    return await studio_actions.set_autopilot(action_id, current_user, payload.enabled)
+        if payload.expectedUpdatedAt is None:
+            raise HTTPException(status_code=409, detail="缺少方案版本，请刷新或更新客户端，核对方案后再开启自动重试")
+    return await studio_actions.set_autopilot(
+        action_id, current_user, payload.enabled, expected_updated_at=payload.expectedUpdatedAt,
+    )
 
 
 @router.post("/actions/{action_id}/dismiss")

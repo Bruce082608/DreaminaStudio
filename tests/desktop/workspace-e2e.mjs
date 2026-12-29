@@ -216,13 +216,38 @@ try {
   await card.getByRole('button', { name: '生成设置', exact: true }).click();
   const follow = card.locator('.agent-follow-toggle input');
   let revision = revised.updatedAt;
-  if (!await follow.isChecked()) {
-    const enabling = peer.waitForResponse(r => new URL(r.url()).pathname === actionPath + '/autopilot');
-    await follow.check();
-    const enabled = await enabling;
-    assert.equal(enabled.status(), 200, await enabled.text());
-    revision = (await enabled.json()).updatedAt;
+  const followPath = actionPath + '/autopilot';
+  async function setFollow(enabled) {
+    const change = peer.waitForResponse(r => new URL(r.url()).pathname === followPath);
+    await follow.click();
+    const response = await change;
+    assert.equal(response.status(), 200, await response.text());
+    const body = response.request().postDataJSON();
+    assert.equal(body.enabled, enabled);
+    if (enabled) assert.equal(body.expectedUpdatedAt, revision);
+    const current = await response.json();
+    assert.equal(current.autoFollow, enabled);
+    assert.ok(current.updatedAt > revision);
+    revision = current.updatedAt;
+    await expect(follow).toBeChecked({ checked: enabled });
+    return body;
   }
+  if (await follow.isChecked()) await setFollow(false);
+  const priorEnable = await setFollow(true);
+  await setFollow(false);
+  const lateEnable = await page.evaluate(async ({ path, routeId, priorEnable }) => {
+    const session = JSON.parse(localStorage.getItem('dreamina_studio_session_auth'));
+    const response = await fetch(path, {
+      method: 'POST', body: JSON.stringify(priorEnable),
+      headers: { Authorization: 'Bearer ' + session.token, 'X-Dreamina-Route': routeId, 'Content-Type': 'application/json' },
+    });
+    return response.status;
+  }, { path: followPath, routeId, priorEnable });
+  assert.equal(lateEnable, 409);
+  const stopped = await readJson(page, actionPath);
+  assert.equal(stopped.autoFollow, false);
+  assert.equal(stopped.updatedAt, revision);
+  await setFollow(true);
   await card.getByLabel('画面审阅自动重拍次数').selectOption('1');
   await expect(card).toContainText('审阅重拍最多另需 10 积分');
   const accepted = peer.waitForResponse(isApproval);
@@ -293,7 +318,7 @@ try {
   assert.deepEqual(errors, []);
   writeFileSync(receipt, JSON.stringify({ id, posts: posts.length, playback: playback.status(), history: saved.status(),
     directed, chatRequests: turns.length, refs: turns[0].messages[0].metadata.referenceIds.length,
-    edited, staleApproval: stale.status(), newApproval: approved.status(), action: proposal.actionId,
+    edited, staleApproval: stale.status(), staleEnable: lateEnable, newApproval: approved.status(), action: proposal.actionId,
     retake, rgb, quality: final.shots[0].quality.status, retakes: final.shots[0].qualityRetakes,
     archive: Object.keys(files), adopted: edited }));
 } catch (error) {

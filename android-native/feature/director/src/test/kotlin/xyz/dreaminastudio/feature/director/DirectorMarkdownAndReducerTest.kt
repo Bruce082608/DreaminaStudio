@@ -25,6 +25,26 @@ import xyz.dreaminastudio.core.network.DreaminaJson
 
 class DirectorMarkdownAndReducerTest {
     @Test
+    fun showTheOriginalLimitAndCostBeforeReenablingRecurringRetries() {
+        val view = DreaminaJson.instance.decodeFromString(
+            StudioActionView.serializer(),
+            """{"status":"running","autoFollow":false,"autoExecute":true,"retryNotice":"仅限一次。"}""",
+        )
+        for (status in listOf("pending", "running", "partial")) {
+            val note = view.copy(status = status).retryPolicyNote()
+            assertTrue(note.contains("仅限一次"))
+            assertTrue(note.contains("重试总次数不限"))
+            assertTrue(note.contains("可能额外扣积分"))
+        }
+        val enabled = view.copy(autoFollow = true)
+        assertFalse(enabled.retryPolicyNote().contains("仅限一次"))
+        assertTrue(enabled.retryPolicyNote().contains("可能额外扣积分"))
+        val confirmed = enabled.copy(status = "pending", autoExecute = false, maxAutoRetries = 4)
+        assertTrue(confirmed.retryPolicyNote().contains("每项最多 4 次"))
+        assertFalse(confirmed.retryPolicyNote().contains("不限"))
+    }
+
+    @Test
     fun `paid execution requires an explicit choice for this conversation and never comes from history`() {
         val remote = DreaminaJson.instance.decodeFromString(
             DirectorConversationDetail.serializer(),

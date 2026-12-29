@@ -1210,10 +1210,17 @@ class DirectorViewModel(
         }
     }
 
-    fun toggleAutopilot(actionId: String, enabled: Boolean) {
+    fun toggleAutopilot(actionId: String, enabled: Boolean, expectedUpdatedAt: Double) {
+        val state = _uiState.value
+        if (!state.containsAction(actionId) || actionId in state.busyActionIds) return
+        val current = state.actionViews[actionId]
+        if (enabled && current != null && current.updatedAt != expectedUpdatedAt) {
+            refreshAction(actionId)
+            return
+        }
         viewModelScope.launch {
             setActionBusy(actionId, busy = true, clearError = true)
-            directorRepository.updateAutopilot(actionId, enabled).fold(
+            directorRepository.updateAutopilot(actionId, enabled, expectedUpdatedAt).fold(
                 onSuccess = { updated ->
                     if (!_uiState.value.containsAction(actionId)) return@fold
                     applyUpdatedActionView(updated)
@@ -1222,6 +1229,7 @@ class DirectorViewModel(
                 },
                 onFailure = { throwable ->
                     setActionBusy(actionId, busy = false, error = ApiErrorParser.parseThrowable(throwable).message)
+                    refreshAction(actionId)
                 },
             )
         }

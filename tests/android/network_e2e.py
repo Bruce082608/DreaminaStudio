@@ -176,11 +176,12 @@ async def exercise(directory):
             assert ("GET", ["agent", "events"], 200) in requests
             assert cursors == [b"after=2000000000", b"after=2000000256"], cursors
             assert requests.count(("POST", ["studio-agent", "chat"], 200)) == 2
-            assert ("POST", ["studio-agent", "actions"], 409) in requests
+            assert requests.count(("POST", ["studio-agent", "actions"], 409)) == 2
             with store.transaction(immediate=False) as db:
                 assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             print("Kotlin/FastAPI passed", len(requests), "HTTP responses, 2 users, 2 references, "
-                  "380 ordered notices across 2 connections, 2 order replies, 2 chat replies, 1 director turn, 409 stale approval, "
+                  "380 ordered notices across 2 connections, 2 order replies, 2 chat replies, 1 director turn, "
+                  "409 stale approval and 409 replayed retry enable, "
                   "2 provider calls, 2 debits, balance 980, SQLite ok")
         except Exception:
             print("Offline HTTP responses (without query strings)", requests)
