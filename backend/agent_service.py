@@ -610,6 +610,12 @@ async def resume_persistent_tasks() -> None:
         if run.status == "queued" and shot and shot.externalTaskId:
             # Older restarts also marked paid upstream submissions as queued.
             run.status = "generating"
+        if (
+            shot and run.status in {"queued", "generating"} and run_provider(run) == COMFYUI_PROVIDER
+            and (run.generationStartedAt or shot.externalTaskId or run.status == "generating")
+            and await run_blocking("worker_resume", _settle_local_result, run, shot)
+        ):
+            continue
         if run.status == "generating" and shot and shot.externalTaskId:
             if shot.providerCredentialId:
                 try:
@@ -1455,6 +1461,29 @@ def can_reconcile_image_batch(run: AgentRun, shot: Shot) -> bool:
     return number is None or number == run.generateNum == len(shot.novelImageParts) + 1
 
 
+def _settle_local_result(run: AgentRun, shot: Shot, expire_reason: Optional[str] = None) -> bool:
+    """A stored local video is deliverable even if the PC is now offline."""
+    try:
+        result = comfy_provider.recover_local_result(run, shot, expire_reason=expire_reason)
+    except ExternalProviderError as exc:
+        shot.status = shot.externalStatus = shot.externalReconciliationState = "failed"
+        shot.error = str(exc)
+        shot.progress = 0
+        shot.videoUrl = None
+        shot.mediaUrls = []
+        sync_run_from_shots(run)
+        maybe_refund_failed_run(run)
+        return True
+    if not result:
+        return False
+    apply_dreamina_result_to_shot(shot, result, app_config.OUTPUTS_DIR / run.id / shot.id)
+    run.finalVideoUrl = shot.videoUrl
+    run.status = "completed"
+    run.error = None
+    sync_run_from_shots(run)
+    return True
+
+
 def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool:
     if run.status in {"completed", "failed", "reconciling"}:
         return False
@@ -1469,6 +1498,8 @@ def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool
     ]
     if not incomplete_shots:
         return False
+    if run_provider(run) == COMFYUI_PROVIDER and _settle_local_result(run, incomplete_shots[0], reason):
+        return True
     can_reconcile = bool(incomplete_shots) and all(
         shot.externalTaskId and not shot.externalSubmissionUncertain and can_reconcile_image_batch(run, shot)
         for shot in incomplete_shots
@@ -1666,6 +1697,8 @@ def stop_reconciling_run(
                 ):
                     raise HTTPException(status_code=409, detail="任务已有生成结果，请刷新后核对")
                 _mark_reconciling_failure(run, reason or "管理员已手动终止结果回收", shot_lookup=updated)
+                if run_provider(run) == COMFYUI_PROVIDER:
+                    store.cancel_worker_jobs(connection, run.id, run.error)
                 payload = agent_run_storage_payload(run)
                 store.upsert_agent_run(payload, connection=connection)
                 for shot in updated.values():
@@ -1901,7 +1934,10 @@ async def reconcile_late_official_results() -> int:
                     timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
                 )
             elif provider == COMFYUI_PROVIDER:
-                result = await comfy_provider.collect_finished_job(shot.externalTaskId or "")
+                # Legacy local orders entered this phase after refunding.
+                # The durable record remains available for review, not delivery.
+                await run_blocking("worker_retire", comfy_provider.close_legacy_job, run.id)
+                raise ExternalProviderError("本地任务已结束回收，未交付视频", code="LocalJobRetired")
             elif provider == NOVEL_PROVIDER:
                 result = await novel_provider.resume_novel_task(
                     account=novel_lane_account(novel_provider.pool_account_id(shot.accountId)),
@@ -2747,7 +2783,13 @@ def is_generation_account_available(account: GenerationAccount) -> bool:
     if lane == ARK_PROVIDER:
         return ark_provider.is_ark_lane_available()
     if lane == COMFYUI_PROVIDER:
-        return comfy_provider.worker_online()
+        # The local database can still settle an existing receipt while the
+        # PC is disconnected. Keep the offline lane closed to fresh orders
+        # without checking the same heartbeat for every queued scene.
+        return comfy_provider.worker_online() or any(
+            shot.externalTaskId and shot.status == "waiting" and shot.engine == COMFYUI_PROVIDER
+            for shot in tuple(shots_db.values())
+        )
     if lane == NOVEL_PROVIDER:
         pool_id = novel_provider.pool_account_id(account.id)
         return (
@@ -2764,6 +2806,9 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
     account_lane = account_provider(account)
     if (task.provider or JIMENG_PROVIDER) != account_lane:
         return False
+    if account_lane == COMFYUI_PROVIDER:
+        shot = shots_db.get(task.scene_id)
+        return bool(shot and shot.externalTaskId) or comfy_provider.worker_online()
     if account_lane == ZEXI_PROVIDER:
         run = agent_runs.get(task.run_id)
         shot = shots_db.get(task.scene_id)
@@ -2850,7 +2895,7 @@ def generation_task_slot_holder(task: GenerationTask) -> Optional[str]:
     Such a task can only be queried on that account and counts against its
     limit while it waits to be resumed.
     """
-    if (task.provider or JIMENG_PROVIDER) not in {JIMENG_PROVIDER, NOVEL_PROVIDER}:
+    if (task.provider or JIMENG_PROVIDER) not in {JIMENG_PROVIDER, NOVEL_PROVIDER, COMFYUI_PROVIDER}:
         return None
     shot = shots_db.get(task.scene_id)
     if shot is None or not shot.externalTaskId or not shot.accountId:

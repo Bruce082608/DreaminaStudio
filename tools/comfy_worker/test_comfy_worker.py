@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import httpx
 
@@ -70,6 +71,82 @@ class TemplateTest(unittest.TestCase):
         self.assertIn("OutOfMemoryError", comfy_worker.history_error(failed))
         with self.assertRaises(RuntimeError):
             comfy_worker.find_video_output({"outputs": {}})
+
+
+class ResultUploadTest(unittest.TestCase):
+    def test_only_the_result_file_retries_once_after_a_transient_response(self):
+        for statuses in ((503, 200), ("disconnect", 200), ("disconnect", 409), (409,), (403,), (500, 502)):
+            with self.subTest(statuses=statuses):
+                uploads = []
+
+                def handle(request):
+                    self.assertEqual(request.url.path, "/api/worker/jobs/wjob-42/result")
+                    self.assertEqual(request.url.params["worker_id"], "test-pc")
+                    self.assertIn(b'filename="wjob-42.mp4"', request.content)
+                    self.assertIn(MP4, request.content)
+                    uploads.append(True)
+                    response = statuses[len(uploads) - 1]
+                    if response == "disconnect":
+                        raise httpx.ReadError("response lost", request=request)
+                    return httpx.Response(response)
+
+                server = comfy_worker.ServerClient(
+                    "https://studio.test/api", "test", "test-pc", transport=httpx.MockTransport(handle),
+                )
+                if statuses[-1] in (200, 409):
+                    self.assertEqual(server.upload_result("wjob-42", MP4), statuses[-1] == 200)
+                else:
+                    with self.assertRaises(httpx.HTTPStatusError):
+                        server.upload_result("wjob-42", MP4)
+                self.assertEqual(len(uploads), len(statuses))
+
+    def test_once_lost_upload_ack_does_not_render_again_or_send_a_failure(self):
+        calls = []
+        job = {
+            "id": "wjob-42", "template": "wan22_t2v",
+            "params": {"prompt": "雨夜", "width": 480, "height": 832, "length": 81, "seed": 7},
+        }
+
+        def handle(request):
+            calls.append(request.url.path)
+            if request.url.path.endswith("/claim"):
+                return httpx.Response(200, json=job)
+            if request.url.path.endswith("/result"):
+                if calls.count(request.url.path) == 1:
+                    raise httpx.ReadTimeout("first upload committed, reply lost", request=request)
+                return httpx.Response(409)
+            return httpx.Response(200, json={"ok": True})
+
+        server = comfy_worker.ServerClient("https://studio.test", "test", "test-pc", transport=httpx.MockTransport(handle))
+        comfy = Mock()
+        comfy.system_stats.return_value = {"reachable": True}
+        comfy.queue_prompt.return_value = "prompt-42"
+        comfy.history.return_value = {"status": {"completed": True}, "outputs": {
+            "42": {"images": [{"filename": "result.mp4", "subfolder": "dreamina", "type": "output"}]},
+        }}
+        comfy.view.return_value = MP4
+        with tempfile.TemporaryDirectory() as tmp:
+            config = {
+                "templatesDir": str(TEMPLATES), "pauseFile": str(Path(tmp) / "PAUSE"),
+                "serverUrl": "https://studio.test", "workerToken": "test",
+                "workerId": "test-pc", "comfyUrl": "http://127.0.0.1:8188",
+            }
+            with (
+                patch.object(sys, "argv", ["comfy_worker.py", "--once"]),
+                patch.object(comfy_worker, "load_config", return_value=config),
+                patch.object(comfy_worker, "ServerClient", return_value=server),
+                patch.object(comfy_worker, "ComfyClient", return_value=comfy),
+                patch.object(comfy_worker, "heartbeat_loop"),
+                patch.object(comfy_worker.logging, "basicConfig"),
+                patch.object(comfy_worker.logging, "getLogger", return_value=Mock()),
+            ):
+                comfy_worker.main()
+        self.assertEqual(calls.count("/worker/jobs/claim"), 1)
+        self.assertEqual(calls.count("/worker/jobs/wjob-42/result"), 2)
+        self.assertNotIn("/worker/jobs/wjob-42/fail", calls)
+        comfy.queue_prompt.assert_called_once()
+        comfy.view.assert_called_once()
+        comfy.delete_history.assert_called_once_with("prompt-42")
 
 
 class RunJobTest(unittest.TestCase):
