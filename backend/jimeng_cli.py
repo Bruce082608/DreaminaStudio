@@ -527,12 +527,14 @@ def _verified_downloads(result: Any, download_dir: Path, media_kind: str) -> lis
     return files
 
 
-_MEDIA_URL_KEY_EXCLUDES = ("cover", "thumb", "avatar", "icon", "preview")
+_MEDIA_URL_KEY_EXCLUDES = ("cover", "thumb", "avatar", "icon", "preview", "input", "reference")
 
 
 def _collect_url_entries(value: Any, entries: list[tuple[str, str]]) -> None:
     if isinstance(value, dict):
         for key, nested in value.items():
+            if any(marker in str(key).lower() for marker in _MEDIA_URL_KEY_EXCLUDES):
+                continue
             if (
                 isinstance(nested, str)
                 and "url" in str(key).lower()
@@ -569,22 +571,40 @@ def find_media_urls(value: Any, media_kind: str = "video") -> list[str]:
     return ordered
 
 
-def find_submit_id(value: Any) -> Optional[str]:
-    if isinstance(value, dict):
-        for key in ("submit_id", "submitId", "task_id", "taskId"):
-            candidate = value.get(key)
-            if candidate:
-                return str(candidate)
-        for nested in value.values():
-            found = find_submit_id(nested)
-            if found:
-                return found
-    elif isinstance(value, list):
-        for nested in value:
-            found = find_submit_id(nested)
-            if found:
-                return found
-    return None
+def find_submit_id(value: Any, *, submission: bool = False) -> Optional[str]:
+    """Status, media and failure details must belong to a single receipt."""
+    receipts = set()
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            for key in ("submit_id", "submitId", "task_id", "taskId"):
+                candidate = node.get(key)
+                if candidate is not None and candidate != "":
+                    receipts.add(str(candidate).strip() if type(candidate) in (str, int) else "")
+            stack.extend(node.values())
+    if len(receipts) > 1 or "" in receipts:
+        if submission:
+            raise JimengCliSubmissionUncertain("即梦提交响应包含冲突或无效的任务编号，已停止自动重试")
+        return None
+    return next(iter(receipts), None)
+
+
+async def _preserve_failed_command_receipt(output: str, on_submit: Optional[Callable[[str], Any]]) -> None:
+    """A nonzero process exit cannot invalidate an already issued receipt."""
+    try:
+        result = parse_json_value(output)
+    except JimengCliError:
+        return
+    receipt = find_submit_id(result, submission=True)
+    if receipt:
+        if on_submit:
+            callback = on_submit(receipt)
+            if inspect.isawaitable(callback):
+                await callback
+        raise JimengCliTaskPending(receipt, detail="命令异常退出，已取得任务编号，将继续查询原任务")
 
 
 def find_generation_status(value: Any) -> Optional[str]:
@@ -1343,6 +1363,7 @@ async def generate_media_with_dreamina(
                 env_overrides=env_overrides,
             )
         except JimengCliError as exc:
+            await _preserve_failed_command_receipt(exc.detail or "", on_submit)
             if type(exc) is JimengCliError and _submission_response_lost(str(exc)):
                 raise JimengCliSubmissionUncertain(
                     "即梦提交响应不确定；为避免重复扣费，已停止自动重试", detail=str(exc),
@@ -1352,15 +1373,16 @@ async def generate_media_with_dreamina(
         if reference_cache:
             reference_cache.cleanup()
 
-    concurrency_detail = find_concurrency_limit_detail(result)
-    if concurrency_detail:
-        raise JimengCliConcurrencyLimited(concurrency_detail)
-
-    submit_id = find_submit_id(result)
+    submit_id = find_submit_id(result, submission=True)
     if submit_id and on_submit:
         callback_result = on_submit(submit_id)
         if inspect.isawaitable(callback_result):
             await callback_result
+    concurrency_detail = find_concurrency_limit_detail(result)
+    if concurrency_detail:
+        if submit_id:
+            raise JimengCliTaskPending(submit_id, detail="并发受限但已取得任务编号，将继续查询原任务")
+        raise JimengCliConcurrencyLimited(concurrency_detail)
     return await wait_for_dreamina_result(
         command=command,
         initial_result=result,
@@ -1447,7 +1469,7 @@ async def wait_for_dreamina_result(
     media_kind: str = "video",
 ) -> JimengCliResult:
     result = initial_result
-    submit_id = find_submit_id(initial_result)
+    submit_id = find_submit_id(initial_result, submission=True)
     deadline = asyncio.get_running_loop().time() + max(timeout_seconds, 1)
     pending_statuses = {None, "pending", "processing", "querying", "running", "queued", "queueing", "in_progress"}
     success_statuses = {"success", "done", "completed"}
@@ -1462,6 +1484,8 @@ async def wait_for_dreamina_result(
             raise JimengCliTaskPending(submit_id, detail="查询返回的任务编号缺失或不匹配")
         # Some versions return API rejections as JSON with exit code zero.
         if isinstance(result, dict) and result.get("ret") not in (None, 0, "0"):
+            if submit_id:
+                raise JimengCliTaskPending(submit_id, detail="接口返回错误，将继续查询原任务")
             raise JimengCliGenerationFailed(
                 submit_id=submit_id,
                 reason=find_generation_failure_reason(result) or "",
@@ -1949,6 +1973,7 @@ async def _generate_video_legacy(
             if process.returncode == 0:
                 break
 
+            await _preserve_failed_command_receipt(stdout_text, on_submit)
             detail = cli_error_detail(stdout_text, stderr_text)
             if is_compliance_confirmation_required(detail):
                 raise JimengCliComplianceConfirmationRequired(detail)
@@ -1979,16 +2004,29 @@ async def _generate_video_legacy(
             result = parse_json_output(stdout_text)
         except JimengCliError as exc:
             raise JimengCliSubmissionUncertain("即梦提交响应无法解析，已停止自动重试", detail=str(exc)) from exc
-        submit_id = find_submit_id(result)
+        submit_id = find_submit_id(result, submission=True)
         if submit_id and on_submit:
             callback_result = on_submit(submit_id)
             if inspect.isawaitable(callback_result):
                 await callback_result
         concurrency_detail = find_concurrency_limit_detail(result)
         if concurrency_detail:
+            if submit_id:
+                raise JimengCliTaskPending(submit_id, detail="并发受限但已取得任务编号，将继续查询原任务")
             raise JimengCliConcurrencyLimited(concurrency_detail)
+        status = find_generation_status(result)
+        if result.get("ret") not in (None, 0, "0") and submit_id:
+            raise JimengCliTaskPending(submit_id, detail="接口返回错误，将继续查询原任务")
+        if status in {"fail", "failed", "error"} or result.get("ret") not in (None, 0, "0"):
+            raise JimengCliGenerationFailed(
+                submit_id=submit_id, reason=find_generation_failure_reason(result) or "", result=result,
+            )
+        if status not in {None, "success", "done", "completed"}:
+            if submit_id:
+                raise JimengCliTaskPending(submit_id, status=status)
+            raise JimengCliSubmissionUncertain("即梦未返回任务编号或明确结果，已停止自动重试")
         files = collect_files(result)
-        video_url = find_first_url(result)
+        video_url = next(iter(find_media_urls(result, "video")), None)
         if not video_url and public_root:
             for file_name in files:
                 file_path = Path(file_name)
@@ -2000,7 +2038,9 @@ async def _generate_video_legacy(
                         break
 
         if not video_url:
-            raise JimengCliError("即梦 CLI 已结束，但结果中没有视频地址")
+            if submit_id:
+                raise JimengCliTaskPending(submit_id, detail="即梦尚未返回成片，将继续查询原任务")
+            raise JimengCliSubmissionUncertain("即梦未返回任务编号或成片，已停止自动重试")
         return JimengCliResult(
             video_url=video_url,
             files=files,

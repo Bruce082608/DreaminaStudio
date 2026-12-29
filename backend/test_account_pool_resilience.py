@@ -111,6 +111,32 @@ class AccountPoolTestCase(unittest.IsolatedAsyncioTestCase):
 class AccountPoolResilienceTest(AccountPoolTestCase):
     # --- restarts ---------------------------------------------------------
 
+    async def test_late_reconciliation_rejects_mixed_cli_receipts_and_urls(self):
+        _, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, submit_id="receipt-A")
+        agent_service.expire_generation_run(run)
+        foreign = {"submit_id": "receipt-B", "gen_status": "success", "video_url": "https://media.example/other.mp4"}
+        original = {"submit_id": "receipt-A"}
+        account = GenerationAccount(id=self.acct_a.id, command=("fake-dreamina",))
+        for reply in (
+            {**original, "data": foreign},
+            {"results": [{**original, "gen_status": "success"}, foreign]},
+            {**foreign, **original, "task_id": "receipt-B"},
+            {**original, "data": {"submitId": "receipt-B", "gen_status": "fail", "fail_reason": "other"}},
+            {**original, "ret": 403, "message": "denied"},
+        ):
+            with (
+                self.subTest(reply=reply),
+                patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[account]),
+                patch.object(jimeng_cli, "run_cli_json", AsyncMock(return_value=reply)),
+                patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+            ):
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                saved = self.store.get_shot(shot.id)
+                self.assertEqual(saved["externalTaskId"], "receipt-A")
+                self.assertFalse(saved["mediaUrls"])
+                self.assertEqual(self.store.get_agent_run(run.id)["status"], "reconciling")
+
     async def test_wrong_task_download_is_not_delivered_after_later_poll_or_restart(self):
         _, shot, run = await self.vip_task()
         self.mark_submitted(shot, run)
