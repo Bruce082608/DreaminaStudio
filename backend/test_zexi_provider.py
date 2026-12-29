@@ -189,6 +189,19 @@ class ZexiProviderTest(unittest.IsolatedAsyncioTestCase):
         self.submit.assert_awaited_once_with("task_existing")
         self.pause.assert_not_called()
 
+    async def test_group_credential_rotation_does_not_send_old_receipt_to_new_account(self):
+        self.replies = [{"task_id": "task_existing"}, {"status": "queued"}]
+        with self.assertRaises(ExternalTaskPending):
+            await self.generate(timeout_seconds=0)
+        self.key.return_value = "other-synthetic-group-key"
+        with self.assertRaises(ExternalTaskPending):
+            await self.generate(timeout_seconds=0)
+        self.assertEqual([c.method for c in self.calls], ["POST", "GET"])
+        self.key.return_value = KEY
+        self.replies.extend([{"status": "completed"}, httpx.Response(200, content=MP4)])
+        await self.generate()
+        self.assertEqual([c.method for c in self.calls], ["POST", "GET", "GET", "GET"])
+
     async def test_ambiguous_submission_requires_manual_reconciliation(self):
         for reply in (httpx.ReadTimeout(KEY), httpx.Response(503), httpx.Response(200, text=KEY),
                       httpx.Response(307, headers={"Location": "https://elsewhere.example/"}), {"id": "../invalid"}):
@@ -220,7 +233,7 @@ class ZexiProviderTest(unittest.IsolatedAsyncioTestCase):
     async def test_terminal_errors_keep_task_id(self):
         self.shot.externalTaskId = "task_1"
         for reply, code in (({"status": "cancelled"}, "TaskCancelled"), ({"status": "expired"}, "TaskExpired"),
-                            (httpx.Response(404), "TaskNotFound"), ({"status": "failed", "error": KEY}, "GenerationFailed")):
+                            ({"status": "failed", "error": KEY}, "GenerationFailed")):
             self.replies = [reply]
             with self.assertRaises(ExternalProviderError) as caught:
                 await self.generate()
@@ -228,6 +241,27 @@ class ZexiProviderTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(caught.exception.submit_id, "task_1")
             self.assertFalse(caught.exception.retryable)
         self.assertTrue(all(call.method == "GET" for call in self.calls))
+
+    async def test_http_poll_error_or_mixed_ids_never_finalize_a_paid_task(self):
+        self.shot.externalTaskId = "task_1"
+        for reply in (
+            httpx.Response(404), httpx.Response(403, json={"error": {"code": "AccessDenied"}}),
+            {"task_id": "task_1", "id": "task_2", "status": "failed"},
+            {"task_id": "task_1", "data": {"task_id": "task_2", "status": "failed"}},
+            {"status": "completed", "video_url": "/v1/videos/task_2/content"},
+        ):
+            self.replies = [reply, httpx.Response(200, content=MP4)]
+            with self.subTest(reply=reply):
+                with self.assertRaises(ExternalTaskPending) as pending:
+                    await self.generate()
+                self.assertEqual(pending.exception.submit_id, "task_1")
+        self.assertEqual([r.url.path for r in self.calls], ["/v1/videos/task_1"] * 5)
+
+    async def test_conflicting_submit_receipts_require_review(self):
+        self.replies = [{"task_id": "task_1", "id": "task_2"}, {"status": "failed"}]
+        with self.assertRaises(JimengCliSubmissionUncertain):
+            await self.generate()
+        self.submit.assert_not_called()
 
     async def test_no_foreign_authorization_or_redirect_and_clean_recovery(self):
         self.shot.externalTaskId = "task_1"

@@ -36,6 +36,113 @@ class BillingRecoveryTest(AccountPoolTestCase):
     def balance(self):
         return self.store.get_user(user_id=self.user.id)["creditBalance"]
 
+    async def test_recovery_keeps_charged_orders_above_reduced_capacity(self):
+        orders = [await self.vip_task() for _ in range(3)]
+        self.mark_submitted(orders[0][1], orders[0][2])
+        self.scheduler.availability_predicate = lambda _: False
+        self.scheduler.max_pending = 1
+        agent_service.restore_persistent_state()
+        await agent_service.resume_persistent_tasks()
+        self.assertEqual(self.scheduler.snapshot()["pending"], 3)
+        self.assertEqual(self.scheduler.snapshot()["availableCapacity"], 0)
+        self.assertEqual(self.store.get_agent_run(orders[0][2].id)["status"], "generating")
+        refused = await self.post("new-intent")
+        self.assertEqual(refused.status_code, 503, refused.text)
+        self.assertEqual(self.balance(), 790)
+        self.assertEqual(len(self.store.list_credit_transactions()), 3)
+        for task, _, _ in orders:
+            self.assertEqual(self.scheduler.queue_details(task.run_id)["runQueued"], 1)
+
+    async def test_repeated_resume_does_not_duplicate_scheduled_tasks(self):
+        self.scheduler.availability_predicate = lambda _: False
+        task, _, _ = await self.vip_task()
+        agent_service.restore_persistent_state()
+        for _ in range(2):
+            await agent_service.resume_persistent_tasks()
+        self.assertEqual(self.scheduler.snapshot()["pending"], 1)
+        self.assertEqual(self.scheduler.queue_details(task.run_id)["runQueued"], 1)
+
+    async def test_simultaneous_replays_survive_repricing_then_cancel_once(self):
+        self.scheduler.availability_predicate = lambda _: False
+        replies = await asyncio.gather(*(self.post("one-intent", maxCreditCost=70) for _ in range(8)))
+        self.assertEqual([r.status_code for r in replies], [200] * 8)
+        self.assertEqual(len({r.json()["id"] for r in replies}), 1)
+        run_id = replies[0].json()["id"]
+        self.assertEqual(self.scheduler.snapshot()["pending"], 1)
+        self.assertEqual(self.balance(), 930)
+        with patch.object(video_service, "calculate_generation_credit_cost", return_value=90):
+            replay = await self.post("one-intent", maxCreditCost=70)
+            self.assertEqual((replay.status_code, replay.json()["id"]), (200, run_id))
+            changed = await self.post("different", maxCreditCost=70)
+            self.assertEqual((changed.status_code, changed.headers["X-Required-Credits"]), (409, "90"))
+        cancels = await asyncio.gather(*(self.client.post(f"/agent/runs/{run_id}/cancel") for _ in range(8)))
+        self.assertEqual([r.status_code for r in cancels], [200] * 8)
+        self.assertEqual({r.json()["status"] for r in cancels}, {"cancelled"})
+        self.assertEqual(self.balance(), 1000)
+        self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+        self.assertCountEqual([t["type"] for t in self.store.list_credit_transactions()], ["debit", "refund"])
+
+    async def test_concurrent_distinct_requests_cannot_overdraw_the_account(self):
+        self.scheduler.availability_predicate = lambda _: False
+        main.save_users({self.user.email: self.user.model_copy(update={"creditBalance": 140})})
+        replies = await asyncio.gather(*(self.post(f"intent-{n}") for n in range(8)))
+        self.assertCountEqual([r.status_code for r in replies], [200] * 2 + [402] * 6)
+        self.assertEqual(self.balance(), 0)
+        self.assertEqual(self.scheduler.snapshot()["pending"], 2)
+        self.assertCountEqual([t["balanceAfter"] for t in self.store.list_credit_transactions()], [70, 0])
+
+    async def test_cancellation_keeps_the_private_provider_binding(self):
+        self.scheduler.availability_predicate = lambda _: False
+        run_id = (await self.post("stopped")).json()["id"]
+        shot = main.shots_db[main.agent_runs[run_id].scenes[0].id]
+        shot.providerCredentialId = "opaque-storage-only"
+        agent_service.persist_runtime_state(main.agent_runs[run_id])
+        response = await self.client.post(f"/agent/runs/{run_id}/cancel")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("opaque-storage-only", response.text)
+        self.assertEqual(self.store.get_shot(shot.id).get("providerCredentialId"), "opaque-storage-only")
+
+    async def test_failed_cancel_rolls_back_queue_and_money_then_can_retry(self):
+        self.scheduler.availability_predicate = lambda _: False
+        accepted = await self.post("cancel-fault")
+        run_id = accepted.json()["id"]
+        path = f"/agent/runs/{run_id}/cancel"
+        for method in ("append_credit_transaction", "upsert_shot", "upsert_agent_run"):
+            with self.subTest(method=method):
+                with patch.object(self.store, method, side_effect=sqlite3.OperationalError("locked")):
+                    failed = await self.client.post(path)
+                self.assertGreaterEqual(failed.status_code, 500)
+                self.assertEqual(self.balance(), 930)
+                self.assertEqual(self.store.get_agent_run(run_id)["status"], "queued")
+                self.assertEqual(self.scheduler.snapshot()["pending"], 1)
+                self.assertEqual(main.agent_runs[run_id].status, "queued")
+                self.assertEqual(len(self.store.list_credit_transactions(run_id=run_id)), 1)
+                self.assertEqual(self.store.list_shots(run_id=run_id)[0]["status"], "waiting")
+        retry = await self.client.post(path)
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(self.balance(), 1000)
+        self.assertEqual(self.store.get_agent_run(run_id)["status"], "cancelled")
+        self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=run_id)), 2)
+
+    async def test_cancel_during_dispatch_check_is_never_executed(self):
+        task, _, run = await self.vip_task()
+        launches = []
+
+        async def execute(item, account):
+            launches.append(item.run_id)
+
+        def check(item, account):
+            self.scheduler.cancel_run(run.id)
+            return True
+
+        self.scheduler.executor = execute
+        self.scheduler.task_availability_predicate = check
+        await self.scheduler.submit_many([task])
+        await self.scheduler.wait_idle(timeout=2)
+        await asyncio.sleep(0)
+        self.assertEqual(launches, [])
+
     async def test_receipt_write_failure_retries_query_without_refund_or_second_post(self):
         original = agent_service._write_runtime_snapshot
         interrupted = []
@@ -69,6 +176,24 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(interrupted, [(self.store.list_shots(run_id=run_id)[0]["accountId"], "accepted-once")])
         self.assertEqual(self.balance(), 1000 - saved["creditCost"])
         self.assertEqual(len(self.store.list_credit_transactions(run_id=run_id)), 1)
+
+    async def test_refunded_receipts_survive_restart_beyond_terminal_cache(self):
+        pending = set()
+        for n in range(3):
+            task, shot, run = await self.vip_task()
+            self.mark_submitted(shot, run, submit_id=f"receipt-{n}")
+            agent_service.expire_generation_run(run)
+            # Simulate an interruption between refund and late recovery.
+            run.status = run.stage = "failed"
+            agent_service.persist_runtime_state(run)
+            pending.add(task.run_id)
+        with patch.object(runtime_state, "MAX_CACHED_TERMINAL_RUNS", 1):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            candidates = agent_service.late_reconciliation_candidates()
+            self.assertEqual({run.id for run, _ in candidates}, pending)
+            self.assertEqual(self.balance(), 1000)
+            self.assertEqual(self.scheduler.snapshot()["pending"], 0)
 
     async def test_failed_refunds_recover_even_if_older_than_terminal_cache(self):
         failed = []

@@ -106,7 +106,7 @@ def confirm_undelivered(run_id: str, payload: ConfirmUndeliveredPayload, admin: 
             result = store.apply_credit_change(
                 user_id=run.userId, amount=amount, connection=connection,
                 transaction={**jsonable_encoder(transaction), "manualReview": audit},
-                run=agent_service.agent_run_storage_payload(run), shots=[jsonable_encoder(shot)],
+                run=agent_service.agent_run_storage_payload(run), shots=[agent_service.shot_storage_payload(shot)],
             )
             if not result["applied"]:
                 raise HTTPException(409, "退款记录已变，请刷新后核对")

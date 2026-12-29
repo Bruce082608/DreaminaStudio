@@ -1,14 +1,53 @@
-"""Shared receipt handling for paid Ark and MiniMax requests."""
+"""Shared receipt and credential handling for paid HTTP requests."""
+import hashlib
 from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 
 try:
     from .jimeng_cli import JimengCliSubmissionUncertain
-    from .provider_errors import ExternalProviderError
+    from .provider_errors import ExternalProviderError, ExternalTaskPending
 except ImportError:  # pragma: no cover - flat container layout
     from jimeng_cli import JimengCliSubmissionUncertain
-    from provider_errors import ExternalProviderError
+    from provider_errors import ExternalProviderError, ExternalTaskPending
+
+
+class ProviderCredentialsChanged(ExternalTaskPending):
+    """A paid order can only be polled with its original provider credential."""
+
+    cooldown_account = False
+    counts_as_account_failure = False
+    retry_delay_seconds = 60.0
+
+    def __init__(self, task_id: str):
+        super().__init__(
+            task_id, "生成通道凭证已更换或移除，查询已暂停。请管理员恢复提交时的原凭证，系统将自动续查。",
+            status="credentials_changed",
+        )
+
+
+def _credential_id(lane: str, headers: dict) -> str:
+    return hashlib.sha256(f"{lane}\0{headers['Authorization']}".encode()).hexdigest()
+
+
+def submission_headers(shot: Any, lane: str, headers: dict) -> dict:
+    if shot is not None:
+        shot.providerCredentialId = _credential_id(lane, headers)
+    return headers
+
+
+def poll_headers(shot: Any, lane: str, task_id: str, get_headers: Callable[[], dict]) -> dict:
+    """Check the exact request snapshot. Pre-upgrade orders have no binding."""
+    binding = getattr(shot, "providerCredentialId", None)
+    try:
+        headers = get_headers()
+    except ExternalProviderError as exc:
+        if binding and exc.code == "ApiKeyMissing":
+            raise ProviderCredentialsChanged(task_id) from None
+        raise
+    if binding and binding != _credential_id(lane, headers):
+        raise ProviderCredentialsChanged(task_id)
+    return headers
 
 
 async def post_paid_task(
@@ -29,8 +68,25 @@ async def post_paid_task(
         raise JimengCliSubmissionUncertain(f"{label}提交响应不确定，已停止自动重试") from exc
 
 
-def task_receipt(label: str, status: int, value: Any) -> str:
-    """Keep a valid receipt even when a gateway reports an ambiguous error."""
-    if type(value) in (str, int) and value and str(value).strip():
-        return str(value).strip()
-    raise JimengCliSubmissionUncertain(f"{label}提交响应不确定（HTTP {status}），未取得任务编号，已停止自动重试")
+def task_receipt(label: str, status: int, *values: Any) -> str:
+    """Keep a single unambiguous receipt, even during a gateway error."""
+    receipts = set()
+    for value in values:
+        if value is None or value == "":
+            continue
+        if type(value) not in (str, int) or not value or not str(value).strip():
+            raise JimengCliSubmissionUncertain(f"{label}任务编号无效，已停止自动重试")
+        receipts.add(str(value).strip())
+    if len(receipts) != 1:
+        raise JimengCliSubmissionUncertain(f"{label}提交响应不确定（HTTP {status}），任务编号缺失或冲突，已停止自动重试")
+    return receipts.pop()
+
+
+def check_poll_receipt(label: str, task_id: str, status: int, *values: Any) -> None:
+    """Reject conflicting ids before processing success *or* failure envelopes."""
+    ids = [str(value).strip() for value in values if value is not None]
+    if (
+        not 200 <= status < 300 or not ids
+        or any(receipt != task_id for receipt in ids)
+    ):
+        raise ExternalTaskPending(task_id, f"{label}查询回执异常，将继续查询原任务")

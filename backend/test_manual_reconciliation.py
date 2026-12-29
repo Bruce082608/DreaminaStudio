@@ -65,6 +65,14 @@ class ManualReconciliationTest(AccountPoolTestCase):
         self.assertEqual(after["creditRefund"], before["creditCost"])
         self.assertNotIn(self.payload["reason"], str(after))
 
+    async def test_manual_refund_keeps_the_private_provider_binding_out_of_responses(self):
+        self.shot.providerCredentialId = "opaque-storage-only"
+        agent_service.persist_runtime_state(self.run)
+        response = await self.confirm()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("opaque-storage-only", response.text)
+        self.assertEqual(self.store.get_shot(self.shot.id).get("providerCredentialId"), "opaque-storage-only")
+
     async def test_unsettled_charge_cannot_be_deleted_singly_or_in_history(self):
         headers = self.auth(self.user)
         response = await self.client.post(

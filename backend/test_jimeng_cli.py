@@ -1891,8 +1891,71 @@ class DreaminaImageResultTest(unittest.IsolatedAsyncioTestCase):
 class DreaminaQueryResilienceTest(unittest.IsolatedAsyncioTestCase):
     """Transient query failures stay on the owning account instead of requeueing."""
 
+    async def test_paid_cli_receipts_survive_nonzero_exit_and_overload(self):
+        for backend in ("dreamina", "legacy"):
+            for code, extra in ((1, {}), (0, {"error": {"code": 1310}})):
+                payload = {"submit_id": "accepted", "gen_status": "processing", **extra}
+                process = FakeCliProcess(returncode=code, stdout=json.dumps(payload).encode(), stderr=b"connection closed")
+                submitted = []
+                with (
+                    self.subTest(backend=backend, code=code), tempfile.TemporaryDirectory() as folder,
+                    patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)) as spawn,
+                    patch.object(jimeng_cli, "reference_image_cache_root", return_value=Path(folder)),
+                ):
+                    with self.assertRaises(jimeng_cli.JimengCliTaskPending) as pending:
+                        await jimeng_cli.generate_video(
+                            prompt="test", duration=5, ratio="16:9", model="seedance2.0fast", region="cn",
+                            output_dir=Path(folder), cli_backend=backend, command_override=["fake"],
+                            on_submit=submitted.append, timeout_seconds=2,
+                        )
+                    self.assertEqual(submitted, ["accepted"])
+                    self.assertEqual(pending.exception.submit_id, "accepted")
+                    self.assertEqual(spawn.await_count, 1)
+
+    async def test_legacy_nonterminal_or_failed_reply_cannot_deliver_inputs_or_previews(self):
+        for extra, expected in (
+            ({"gen_status": "failed", "input": {"url": "https://media.example/input.png"}}, jimeng_cli.JimengCliGenerationFailed),
+            ({"status": "processing", "preview": {"url": "https://media.example/preview.jpg"}}, jimeng_cli.JimengCliTaskPending),
+            ({"status": "processing"}, jimeng_cli.JimengCliTaskPending),
+            ({"preview": {"url": "https://media.example/preview.jpg"}}, jimeng_cli.JimengCliTaskPending),
+        ):
+            payload = {"task_id": "accepted", **extra}
+            process = FakeCliProcess(stdout=json.dumps(payload).encode())
+            with (
+                self.subTest(reply=extra), tempfile.TemporaryDirectory() as folder,
+                patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)),
+                self.assertRaises(expected),
+            ):
+                await jimeng_cli.generate_video(
+                    prompt="test", duration=5, ratio="16:9", model="seedance2.0fast", region="cn",
+                    output_dir=Path(folder), cli_backend="legacy", command_override=["fake"],
+                )
+
+    async def test_mixed_submit_receipts_hold_and_overload_with_id_only_polls(self):
+        for reply, expected in (
+            ({"submit_id": "A", "task_id": "B", "gen_status": "fail"}, jimeng_cli.JimengCliSubmissionUncertain),
+            ({"submit_id": "A", "ret": 1310, "message": "ExceedConcurrencyLimit"}, jimeng_cli.JimengCliTaskPending),
+            ({"submit_id": "A", "ret": 503, "message": "gateway error"}, jimeng_cli.JimengCliTaskPending),
+        ):
+            submitted = []
+            with (
+                self.subTest(reply=reply), tempfile.TemporaryDirectory() as directory,
+                patch.object(jimeng_cli, "run_cli_json", AsyncMock(return_value=reply)),
+            ):
+                with self.assertRaises(expected):
+                    await jimeng_cli.generate_video_with_dreamina(
+                        prompt="测试", duration=4, ratio="16:9", model="seedance2.0mini",
+                        public_root=Path(directory), public_url_prefix="/api/outputs", timeout_seconds=30,
+                        output_dir=Path(directory), reference_paths=[], command_override=["dreamina"],
+                        on_submit=submitted.append,
+                    )
+                self.assertEqual(submitted, ["A"] if expected is jimeng_cli.JimengCliTaskPending else [])
+
     async def test_query_cannot_switch_task_or_deliver_an_unconfirmed_url(self):
         for reply in (
+            {"submit_id": "submit-owned", "ret": 403, "message": "denied"},
+            {"submit_id": "submit-owned", "data": {"task_id": "other", "gen_status": "success"}},
+            {"submit_id": "submit-owned", "taskId": "other", "gen_status": "fail"},
             {"submit_id": "other", "gen_status": "success"},
             {"submit_id": "other", "gen_status": "fail", "fail_reason": "upload phase, no file upload"},
             {"submit_id": "submit-owned", "gen_status": "unexpected"},
