@@ -16,6 +16,7 @@ from pydantic import ValidationError
 try:
     from . import app_config
     from .auth import request_client_ip
+    from .deps import revalidate_session
     from .notification_service import publish_notification_event
     from .schemas import (
         AccountSettings,
@@ -27,12 +28,14 @@ try:
         NotificationPreferences,
         StorageUsage,
         UsageCounts,
+        UserRecord,
     )
     from .settings_service import notification_id_for
     from .state_store import PLAN_RUN_KEY
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from auth import request_client_ip
+    from deps import revalidate_session
     from notification_service import publish_notification_event
     from schemas import (
         AccountSettings,
@@ -44,6 +47,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         NotificationPreferences,
         StorageUsage,
         UsageCounts,
+        UserRecord,
     )
     from settings_service import notification_id_for
     from state_store import PLAN_RUN_KEY
@@ -78,13 +82,14 @@ def load_settings(user: Mapping[str, Any]) -> AccountSettings:
     return AccountSettings(**sections, lowBalanceThreshold=threshold)
 
 
-def save_settings(user_id: str, update: AccountSettingsUpdate) -> AccountSettings:
+def save_settings(user: UserRecord, update: AccountSettingsUpdate) -> AccountSettings:
     store = app_config.get_state_store()
     with store.transaction() as connection:
-        data = load_settings(store.get_user(user_id=user_id, connection=connection)).model_dump()
+        revalidate_session(store, user, connection)
+        data = load_settings(store.get_user(user_id=user.id, connection=connection)).model_dump()
         data.update(update.model_dump(exclude_none=True))
         settings = AccountSettings.model_validate(data)
-        store.update_user_metadata(user_id, changes={"settings": settings.model_dump()}, connection=connection)
+        store.update_user_metadata(user.id, changes={"settings": settings.model_dump()}, connection=connection)
     return settings
 
 

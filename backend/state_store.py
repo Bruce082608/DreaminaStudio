@@ -3012,8 +3012,10 @@ class StateStore:
             ).fetchone()
             return self._decode_notification(row) if row is not None else None
 
-    def dismiss_banner(self, notification_id: str, recipient_user_id: str) -> None:
-        with self.transaction() as connection:
+    def dismiss_banner(
+        self, notification_id: str, recipient_user_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        with self._write_scope(connection) as connection:
             updated = connection.execute(
                 """UPDATE notifications SET payload = json_set(payload, '$.bannerDismissedAt',
                        COALESCE(json_extract(payload, '$.bannerDismissedAt'), ?))
@@ -3029,8 +3031,9 @@ class StateStore:
         *,
         recipient_user_id: str,
         read_at: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> Dict[str, Any]:
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             row = connection.execute(
                 "SELECT * FROM notifications WHERE id = ? AND recipient_user_id = ? AND type <> 'admin_banner'",
                 (notification_id, recipient_user_id),
@@ -3051,9 +3054,11 @@ class StateStore:
             assert updated is not None
             return self._decode_notification(updated)
 
-    def mark_all_notifications_read(self, *, recipient_user_id: str) -> int:
+    def mark_all_notifications_read(
+        self, *, recipient_user_id: str, connection: Optional[sqlite3.Connection] = None,
+    ) -> int:
         read_at = time.time()
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             rows = list(connection.execute(
                 "SELECT * FROM notifications WHERE recipient_user_id = ? AND read_at IS NULL AND type <> 'admin_banner'",
                 (recipient_user_id,),

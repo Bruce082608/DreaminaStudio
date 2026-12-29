@@ -54,7 +54,7 @@ try:
     from ..security_utils import verify_download_signature
     from ..billing import FIRST_REGISTER_BONUS_CREDITS
     from ..billing_service import create_credit_transaction, revoke_user_sessions
-    from ..deps import get_current_user, session_events
+    from ..deps import get_current_user, revalidate_session, session_events
     from ..email_service import EmailDeliveryError
     from ..roles import is_admin_role
     from ..schemas import (
@@ -125,7 +125,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from billing import FIRST_REGISTER_BONUS_CREDITS
     from billing_service import create_credit_transaction, revoke_user_sessions
-    from deps import get_current_user, session_events
+    from deps import get_current_user, revalidate_session, session_events
     from email_service import EmailDeliveryError
     from roles import is_admin_role
     from schemas import (
@@ -606,10 +606,7 @@ def update_my_settings(
     payload: AccountSettingsUpdate,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    try:
-        return account_service.save_settings(current_user.id, payload)
-    except RecordNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="用户不存在") from exc
+    return account_service.save_settings(current_user, payload)
 
 
 @router.get("/auth/me/logins", response_model=List[LoginEvent])
@@ -878,7 +875,10 @@ def get_my_notifications(
 
 @router.post("/notifications/read-all")
 def read_all_notifications(current_user: UserRecord = Depends(get_current_user)):
-    count = get_state_store().mark_all_notifications_read(recipient_user_id=current_user.id)
+    store = get_state_store()
+    with store.transaction() as connection:
+        revalidate_session(store, current_user, connection)
+        count = store.mark_all_notifications_read(recipient_user_id=current_user.id, connection=connection)
     return {"updated": count}
 
 
@@ -890,8 +890,11 @@ def get_my_banner(response: Response, current_user: UserRecord = Depends(get_cur
 
 @router.post("/notifications/banner/{notification_id}/dismiss", status_code=204)
 def dismiss_my_banner(notification_id: str, current_user: UserRecord = Depends(get_current_user)):
+    store = get_state_store()
     try:
-        get_state_store().dismiss_banner(notification_id, current_user.id)
+        with store.transaction() as connection:
+            revalidate_session(store, current_user, connection)
+            store.dismiss_banner(notification_id, current_user.id, connection=connection)
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="横幅不存在") from exc
     event_bus.publish(user_topic(current_user.id), {"type": "banner_changed"})
@@ -904,10 +907,12 @@ def read_notification(
     current_user: UserRecord = Depends(get_current_user),
 ):
     try:
-        notification = get_state_store().mark_notification_read(
-            notification_id,
-            recipient_user_id=current_user.id,
-        )
+        store = get_state_store()
+        with store.transaction() as connection:
+            revalidate_session(store, current_user, connection)
+            notification = store.mark_notification_read(
+                notification_id, recipient_user_id=current_user.id, connection=connection,
+            )
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="通知不存在") from exc
     return NotificationRecord(**notification)

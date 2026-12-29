@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend import app_config, auth, billing_service, deps, main, totp
+from backend import account_service, app_config, auth, billing_service, deps, main, totp
 from backend.routes import auth_routes
 
 
@@ -179,6 +179,52 @@ class TokenRevocationTest(unittest.TestCase):
             self.client.get("/auth/me", headers=self.headers_for(fresh_token)).status_code,
             200,
         )
+
+    def test_delayed_preference_write_cannot_replace_new_device_settings_after_revocation(self):
+        path = "/auth/me/settings"
+        old = self.headers_for(self.login(self.member.email))
+        device = self.headers_for(self.login(self.member.email))
+        entered, release = threading.Event(), threading.Event()
+        save = account_service.save_settings
+
+        def delay_first(*args, **kwargs):
+            if not entered.is_set():
+                entered.set()
+                if not release.wait(8):
+                    raise TimeoutError("Second device did not save")
+            return save(*args, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(account_service, "save_settings", delay_first):
+            pending = pool.submit(self.client.patch, path, headers=old, json={"directorDefaults": {"duration": 5}})
+            try:
+                self.assertTrue(entered.wait(4))
+                rotated = self.client.post("/auth/revoke-sessions", headers=device)
+                self.assertEqual(rotated.status_code, 200)
+                latest = self.headers_for(rotated.json()["token"])
+                saved = self.client.patch(path, headers=latest, json={"directorDefaults": {"duration": 12}})
+                self.assertEqual(saved.status_code, 200)
+            finally:
+                release.set()
+            result = pending.result(5)
+        state = self.client.get(path, headers=latest)
+        self.assertEqual((result.status_code, state.json()["directorDefaults"]["duration"]), (401, 12))
+
+    def test_delayed_notification_writes_cannot_clear_messages_after_revocation(self):
+        store = app_config.get_state_store()
+        billing_service.revoke_user_sessions(self.member.id)
+        for item, kind in [("one", "task_failed"), ("two", "task_failed"), ("banner", "admin_banner")]:
+            store.create_notification({
+                "id": item, "eventKey": item, "type": kind, "recipientUserId": self.member.id,
+                "title": "重要消息", "message": "请核对新任务状态",
+            })
+        main.app.dependency_overrides[deps.get_current_user] = lambda: self.member
+        self.addCleanup(main.app.dependency_overrides.pop, deps.get_current_user)
+        for route in ["one/read", "read-all", "banner/banner/dismiss"]:
+            with self.subTest(route=route):
+                self.assertEqual(self.client.post("/notifications/" + route).status_code, 401)
+        self.assertIsNotNone(store.get_pending_banner(self.member.id))
+        unread = store.list_notifications(recipient_user_id=self.member.id, limit=10)
+        self.assertEqual({n["id"] for n in unread if not n.get("readAt") and n["id"] in ("one", "two")}, {"one", "two"})
 
     def test_in_flight_requests_cannot_rotate_a_revoked_session(self):
         # The dependency completed on this device before another device
