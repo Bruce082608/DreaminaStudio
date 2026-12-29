@@ -422,20 +422,7 @@ def delete_library_asset(
     asset_id: str,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    reference = _owned_library_reference(asset_id, current_user.id)
-    updated = reference.model_copy(update={"inLibrary": False})
-    uploaded_references[asset_id] = updated
-    persist_uploaded_reference(updated)
-    # Tasks that used this image keep it so they can still be restored; an
-    # image nothing else references is removed right away.
-    store = app_config.get_state_store()
-    if asset_id not in store.list_referenced_upload_ids() and store.delete_uploaded_reference(asset_id):
-        uploaded_references.pop(asset_id, None)
-        try:
-            Path(updated.path).unlink(missing_ok=True)
-        except OSError:
-            logger.warning("Failed to remove library asset file %s", updated.path, exc_info=True)
-        media_thumbs.remove_upload_thumbnail(updated.userId, asset_id)
+    upload_service.delete_user_library_asset(current_user.id, asset_id)
     return None
 
 

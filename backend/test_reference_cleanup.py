@@ -1,7 +1,9 @@
 import io
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -141,6 +143,52 @@ class ReferenceCleanupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(remaining, {"ref-referenced", "ref-fresh-orphan"})
         self.assertNotIn("ref-old-orphan", main.uploaded_references)
         self.assertIn("ref-referenced", main.uploaded_references)
+
+    def test_cleanup_waits_for_the_generation_commit_before_deciding_ownership(self):
+        # A run can be admitted while the sweeper is waiting for a write
+        # lock. A previously computed list of orphans is already stale.
+        path = self.add_reference("ref-in-flight", age_seconds=TEN_DAYS)
+        write_attempt = threading.Event()
+        connect = self.store._connect
+
+        def traced_connect():
+            connection = connect()
+            connection.set_trace_callback(
+                lambda sql: write_attempt.set() if sql.startswith("BEGIN IMMEDIATE") else None
+            )
+            return connection
+
+        with ThreadPoolExecutor(1) as pool, self.store.transaction() as connection:
+            self.store.upsert_agent_run({
+                "id": "run-arriving", "userId": self.user.id, "userEmail": self.user.email,
+                "status": "queued", "imageIds": ["ref-in-flight"],
+            }, connection=connection)
+            with patch.object(self.store, "_connect", side_effect=traced_connect):
+                sweep = pool.submit(agent_service.cleanup_orphaned_references, user_id=self.user.id)
+                self.assertTrue(write_attempt.wait(3))
+        self.assertEqual(sweep.result(), 0)
+        self.assertTrue(path.is_file())
+        self.assertEqual(self.store.get_uploaded_reference("ref-in-flight")["userId"], self.user.id)
+
+    def test_cleanup_never_unlinks_another_owners_file_from_a_stale_record(self):
+        other = app_config.UPLOADS_DIR / "other-owner" / "other.png"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(PNG_BYTES)
+        self.store.upsert_uploaded_reference({
+            "id": "ref-wrong-path", "userId": self.user.id, "name": other.name, "path": str(other),
+            "createdAt": time.time() - TEN_DAYS,
+        })
+        agent_service.cleanup_orphaned_references(user_id=self.user.id)
+        self.assertEqual(other.read_bytes(), PNG_BYTES)
+
+    def test_cleanup_batches_metadata_deletes_and_preserves_recent_drafts(self):
+        old = [self.add_reference(f"ref-batch-{n}", age_seconds=TEN_DAYS) for n in range(24)]
+        draft = self.add_reference("ref-new")
+        with patch.object(self.store, "_connect", wraps=self.store._connect) as connect:
+            self.assertEqual(agent_service.cleanup_orphaned_references(user_id=self.user.id), 24)
+        self.assertLessEqual(connect.call_count, 2)
+        self.assertTrue(draft.exists())
+        self.assertFalse(any(path.exists() for path in old))
 
     def test_cleanup_scoped_to_one_user(self):
         other_user = main.UserRecord(

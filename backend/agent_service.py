@@ -383,44 +383,45 @@ def cleanup_orphaned_references(
 
     Returns the number of references removed.
     """
-    store = get_state_store()
-    referenced_ids = store.list_referenced_upload_ids()
     grace = (
         app_config.REFERENCE_CLEANUP_GRACE_SECONDS
         if grace_seconds is None
         else max(0.0, float(grace_seconds))
     )
     cutoff = (time.time() if now is None else float(now)) - grace
-    removed = 0
-    for record in store.list_uploaded_references(user_id=user_id):
-        reference_id = record["id"]
-        if reference_id in referenced_ids:
-            continue
-        created_at = float(record.get("createdAt") or 0.0)
-        skip_grace = generated_without_grace and record.get("uploadScope") == "studio-generated"
-        if created_at >= cutoff and not skip_grace:
-            continue
-        if not store.delete_uploaded_reference(reference_id):
-            continue
-        uploaded_references.pop(reference_id, None)
-        material_path = Path(record.get("path") or "")
-        try:
-            if material_path.is_file():
-                material_path.unlink()
-        except OSError:
-            logger.warning(
-                "Failed to remove orphaned reference file %s", material_path, exc_info=True
-            )
-        try:
-            from . import media_thumbs
-        except ImportError:  # pragma: no cover - flat layout fallback
-            import media_thumbs
-        media_thumbs.remove_upload_thumbnail(str(record.get("userId") or ""), reference_id)
-        removed += 1
+    removed = get_state_store().detach_unused_uploads(
+        user_id=user_id, cutoff=cutoff, generated_without_grace=generated_without_grace,
+    )
     if removed:
+        remove_detached_uploads(removed)
         scope = f" for user {user_id}" if user_id else ""
-        logger.info("Cleaned %d orphaned reference(s)%s", removed, scope)
-    return removed
+        logger.info("Detached %d orphaned reference(s)%s", len(removed), scope)
+    return len(removed)
+
+
+def remove_detached_uploads(records: List[Dict[str, Any]]) -> None:
+    """A stale database path must never authorize unlinking a different file."""
+    try:
+        from . import media_thumbs
+    except ImportError:  # pragma: no cover - flat layout fallback
+        import media_thumbs
+
+    root = app_config.UPLOADS_DIR.resolve()
+    for record in records:
+        reference_id, owner = record["id"], record["userId"]
+        uploaded_references.pop(reference_id, None)
+        path = Path(record["path"])
+        owner_dir = root / owner
+        try:
+            if (not owner or not reference_id or owner_dir.parent != root or owner_dir.resolve() != owner_dir
+                    or path.stem != reference_id or path.parent.resolve() != owner_dir
+                    or path.is_symlink() or path.resolve().parent != owner_dir):
+                logger.warning("Skipped unsafe upload path while cleaning reference %s", reference_id)
+                continue
+            path.unlink(missing_ok=True)
+            media_thumbs.remove_upload_thumbnail(owner, reference_id)
+        except (OSError, RuntimeError):
+            logger.warning("Could not remove detached reference %s", reference_id, exc_info=True)
 
 
 async def reference_cleanup_worker() -> None:

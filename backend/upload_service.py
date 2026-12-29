@@ -469,18 +469,23 @@ def update_user_library_asset(
 
 
 def delete_user_library_asset(user_id: str, asset_id: str) -> Dict[str, Any]:
-    reference = uploaded_references.get(asset_id)
-    if not reference or reference.userId != user_id or not reference.inLibrary:
-        raise HTTPException(status_code=404, detail="资产不存在或已删除")
-    updated = reference.model_copy(update={"inLibrary": False})
-    uploaded_references[asset_id] = updated
-    agent_service.persist_uploaded_reference(updated)
+    # The library flag and the decision to keep a task's reference must be
+    # committed together, including when the request comes from the agent.
     store = app_config.get_state_store()
-    if asset_id not in store.list_referenced_upload_ids() and store.delete_uploaded_reference(asset_id):
-        uploaded_references.pop(asset_id, None)
+    with store.transaction() as connection:
         try:
-            Path(updated.path).unlink(missing_ok=True)
-        except OSError:
-            logger.warning("Failed to remove library asset file %s", updated.path, exc_info=True)
-        media_thumbs.remove_upload_thumbnail(updated.userId, asset_id)
-    return {"deleted": True, "assetId": asset_id, "name": reference.name}
+            record = store.get_uploaded_reference(asset_id, connection=connection)
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="资产不存在或已删除") from exc
+        if record["userId"] != user_id or not record.get("inLibrary"):
+            raise HTTPException(status_code=404, detail="资产不存在或已删除")
+        record["inLibrary"] = False
+        store.upsert_uploaded_reference(record, connection=connection)
+        removed = store.detach_unused_uploads(
+            user_id=user_id, cutoff=float("inf"), reference_id=asset_id, connection=connection,
+        )
+    if removed:
+        agent_service.remove_detached_uploads(removed)
+    else:
+        uploaded_references[asset_id] = UploadedReference(**record)
+    return {"deleted": True, "assetId": asset_id, "name": record["name"]}

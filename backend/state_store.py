@@ -2992,9 +2992,11 @@ class StateStore:
                 destination.unlink(missing_ok=True)
             raise
 
-    def get_uploaded_reference(self, reference_id: str) -> Dict[str, Any]:
-        with self.connection() as connection:
-            row = connection.execute(
+    def get_uploaded_reference(
+        self, reference_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
+            row = active.execute(
                 "SELECT * FROM uploaded_references WHERE id = ?",
                 (reference_id,),
             ).fetchone()
@@ -3081,6 +3083,41 @@ class StateStore:
                 if shot.get("generatedReferenceId"):
                     referenced.add(str(shot["generatedReferenceId"]))
         return referenced
+
+    def detach_unused_uploads(
+        self, *, user_id: Optional[str], cutoff: float,
+        generated_without_grace: bool = False, reference_id: Optional[str] = None,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> List[Dict[str, Any]]:
+        """Select and detach old, unused references under the same write lock.
+
+        A concurrent generation, plan edit or duplicate upload may claim a
+        reference right up to the start of this transaction. Unlink files
+        only after committing, without holding the SQLite lock during I/O.
+        """
+        filters = ["(created_at < ? OR (? AND upload_scope = 'studio-generated'))",
+                   "COALESCE(json_extract(payload, '$.inLibrary'), 0) = 0"]
+        params: List[Any] = [cutoff, generated_without_grace]
+        if user_id is not None:
+            filters.append("user_id = ?")
+            params.append(user_id)
+        if reference_id is not None:
+            filters.append("id = ?")
+            params.append(reference_id)
+        with self._write_scope(connection) as active:
+            rows = active.execute(
+                "SELECT id, user_id, path FROM uploaded_references WHERE " + " AND ".join(filters), params,
+            ).fetchall()
+            if not rows:
+                return []
+            used = self._referenced_upload_ids(active, user_id=user_id)
+            removed = [{"id": row["id"], "userId": row["user_id"], "path": row["path"]}
+                       for row in rows if row["id"] not in used]
+            for offset in range(0, len(removed), 500):
+                ids = [record["id"] for record in removed[offset:offset + 500]]
+                marks = ",".join("?" for _ in ids)
+                active.execute(f"DELETE FROM uploaded_references WHERE id IN ({marks})", ids)
+            return removed
 
     def delete_uploaded_reference(self, reference_id: str) -> bool:
         with self.transaction() as connection:
