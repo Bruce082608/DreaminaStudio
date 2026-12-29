@@ -4,6 +4,7 @@
  */
 
 import { getDesktopTextSize } from './desktopTextSize';
+import { currentRoute } from './desktopSession';
 
 const DESKTOP_PREVIEW_KEY = 'dreamina_desktop_ui_preview';
 const OPEN_ASSETS_KEY = 'dreamina_desktop_open_assets';
@@ -329,12 +330,16 @@ export async function desktopSyncTheme(theme) {
 
 export async function desktopSaveMedia({ url = '', base64Data = '', filename = 'dreamina_output', mimeType = '', authToken = '' }) {
   if (!isRealDesktopHost()) return null;
+  const target = url ? new URL(url, window.location.origin) : null;
+  const localMedia = target?.origin === window.location.origin
+    && /^\/(?:api|outputs|thumbs|provider-media)\//.test(target.pathname);
   return invokeDesktop('file:saveMedia', {
     url,
     base64Data,
     filename,
     mimeType,
-    authToken,
+    authToken: localMedia ? authToken : '',
+    routeId: currentRoute(),
   }, { timeoutMs: 300000 });
 }
 

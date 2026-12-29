@@ -652,9 +652,89 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(760 - 8);
 });
 
-test('Windows studio checks and applies local frontend updates without restart', async ({ page }) => {
-  await app(page);
+test('desktop switches the proxy without sending the old login or sharing a draft with a matching user id', async ({ page }) => {
+  const { errors } = await app(page, { signedOut: true });
+  const received: string[] = [];
+  const routeHeaders = new Set<string>();
+  let active = 'A';
+  await page.exposeFunction('changedServer', (id: string) => { active = id; });
   await page.addInitScript(() => {
+    const host = window as unknown as Record<string, unknown>;
+    const presets = ['A', 'B'].map((id, index) => ({
+      id, label: '测试服务' + id, serverUrl: 'http://127.0.0.1:' + (34781 + index), apiPrefix: '/api',
+    }));
+    const config = () => {
+      const chosen = presets.find(p => p.id === localStorage.getItem('qa-server')) || presets[0];
+      return { ...chosen, presets, routeId: 'route-' + chosen.id, platform: 'windows', autoCheckUpdates: false };
+    };
+    host.__DREAMINA_DESKTOP__ = true;
+    // WebView2 injects startup information again on reload. The RPC is current.
+    host.__DREAMINA_DESKTOP_INFO__ = { ...config(), ...presets[0], routeId: 'route-A' };
+    host.chrome = { webview: {
+      async postMessage(raw: string) {
+        const msg = JSON.parse(raw);
+        if (msg.method === 'server:setConfig') {
+          const selected = presets.find(p => p.serverUrl === msg.params.serverUrl)!;
+          localStorage.setItem('qa-server', selected.id);
+          await (host.changedServer as (id: string) => Promise<void>)(selected.id);
+        }
+        const receive = host.__dreaminaDesktopReceive as (payload: unknown) => void;
+        queueMicrotask(() => receive({ id: msg.id, result: config() }));
+      },
+    } };
+  });
+  await page.route('**/api/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const token = request.headers().authorization;
+    if (token || path === '/api/auth/login') routeHeaders.add(request.headers()['x-dreamina-route'] || '');
+    if (token && token !== 'Bearer token-' + active) {
+      received.push(path);
+      return route.fulfill({ status: 401, json: { detail: '登录已过期' } });
+    }
+    if (path === '/api/auth/login' || path === '/api/auth/refresh') {
+      return route.fulfill({ json: { token: 'token-' + active, user } });
+    }
+    return route.fallback();
+  });
+  const prompt = page.locator('.single-composer textarea').first();
+  async function login() {
+    await page.locator('.dt-auth input[type="email"]').fill(user.email);
+    await page.locator('.dt-auth input[type="password"]').fill('test-pass-1');
+    await page.locator('.dt-auth-submit').click();
+    await expect(prompt).toBeEnabled();
+  }
+  async function changeServer(id: string) {
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await page.getByRole('button', { name: /服务器连接/ }).click();
+    await page.getByRole('button', { name: new RegExp('测试服务' + id) }).click();
+    await page.getByRole('button', { name: '保存并切换' }).click();
+    await expect(page.locator('.dt-auth-submit')).toBeVisible();
+    expect(active).toBe(id);
+  }
+  await page.goto('/?desktop=1#/login');
+  await login();
+  await prompt.fill('只在服务A中保留的草稿');
+  await expect.poll(() => page.evaluate(() => JSON.stringify(localStorage).includes('只在服务A中保留的草稿'))).toBe(true);
+  await changeServer('B');
+  expect.soft(received).toEqual([]);
+  await login();
+  await expect.soft(prompt).toHaveValue('', { timeout: 2000 });
+  await prompt.fill('只在服务B中保留的草稿');
+  await changeServer('A');
+  await login();
+  await expect(prompt).toHaveValue('只在服务A中保留的草稿');
+  expect([...routeHeaders].sort()).toEqual(['route-A', 'route-B']);
+  expect(received).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('Windows studio checks and applies local frontend updates without restart', async ({ page }) => {
+  await app(page, { signedOut: true });
+  await page.addInitScript((session) => {
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify({
+      ...session, desktopEndpoint: JSON.stringify([window.location.origin, '/api']),
+    }));
     const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
     (window as unknown as Record<string, unknown>).__LOCAL_UPDATE_RPC__ = rpcCalls;
     (window as unknown as Record<string, unknown>).__DREAMINA_DESKTOP__ = true;
@@ -678,7 +758,7 @@ test('Windows studio checks and applies local frontend updates without restart',
             rpcCalls.push({ method: msg.method, params: msg.params || {} });
           }
           let result: unknown = { ok: true };
-          if (msg.method === 'app:getInfo') {
+          if (msg.method === 'app:getInfo' || msg.method === 'server:getConfig') {
             result = (window as unknown as Record<string, unknown>).__DREAMINA_DESKTOP_INFO__;
           } else if (msg.method === 'desktop:getShortcutStatus') {
             result = { desktopExists: false, startMenuExists: false };
@@ -702,7 +782,7 @@ test('Windows studio checks and applies local frontend updates without restart',
         },
       },
     };
-  });
+  }, auth);
 
   await page.goto('/?desktop=1#/create');
   await page.getByRole('button', { name: '设置', exact: true }).click();

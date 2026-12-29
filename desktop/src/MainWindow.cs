@@ -665,6 +665,7 @@ namespace DreaminaStudio.Desktop
                     {
                         { "serverUrl", sc.ServerUrl },
                         { "apiPrefix", sc.ApiPrefix },
+                        { "routeId", sc.RouteId },
                         { "presets", _configStore.GetPresets() },
                     };
 
@@ -676,6 +677,7 @@ namespace DreaminaStudio.Desktop
                     {
                         { "serverUrl", saved.ServerUrl },
                         { "apiPrefix", saved.ApiPrefix },
+                        { "routeId", saved.RouteId },
                         { "presets", _configStore.GetPresets() },
                     };
 
@@ -838,9 +840,12 @@ namespace DreaminaStudio.Desktop
                 }
                 using (var req = new HttpRequestMessage(HttpMethod.Get, resolvedUrl))
                 {
-                    if (!string.IsNullOrEmpty(authToken))
+                    if (_proxyServer.IsLocalMediaUrl(req.RequestUri))
                     {
-                        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + authToken);
+                        string routeId = GetStr(p, "routeId");
+                        if (!string.IsNullOrEmpty(routeId)) req.Headers.Add("X-Dreamina-Route", routeId);
+                        if (!string.IsNullOrEmpty(authToken))
+                            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + authToken);
                     }
                     using (var resp = await _downloadClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead))
                     {

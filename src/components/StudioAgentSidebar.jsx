@@ -47,6 +47,7 @@ import {
   ThoughtMediumIcon,
 } from './LocalAgentIcons';
 import { API_BASE_URL, apiRequest } from '../utils/api';
+import { backendFetch, backendKey } from '../utils/desktopSession';
 import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
 import { registerNativeBackHandler } from '../utils/nativeBridge';
@@ -393,7 +394,7 @@ function DirectorWelcome({ onFill }) {
 
 function readStored(key) {
   try {
-    return window.localStorage.getItem(key);
+    return window.localStorage.getItem(backendKey(key));
   } catch {
     return null;
   }
@@ -401,8 +402,8 @@ function readStored(key) {
 
 function writeStored(key, value) {
   try {
-    if (value == null) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, value);
+    if (value == null) window.localStorage.removeItem(backendKey(key));
+    else window.localStorage.setItem(backendKey(key), value);
   } catch {
     // Storage can be unavailable (private mode); the sidebar still works without it.
   }
@@ -848,6 +849,7 @@ function ChatPane({
   const stickToBottomRef = useRef(true);
   const transport = useMemo(() => new DefaultChatTransport({
     api: `${API_BASE_URL}/studio-agent/chat`,
+    fetch: backendFetch,
     headers: { Authorization: `Bearer ${token}` },
     // The server keeps the history; sending only the newest message keeps requests small.
     prepareSendMessagesRequest: ({ id, messages, trigger, messageId, body }) => ({

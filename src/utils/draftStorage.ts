@@ -1,12 +1,13 @@
 import type { CreationDraft, DraftReference } from '../types/studio';
 import { createUploadKey } from './uploads.js';
+import { backendKey } from './desktopSession';
 
 export const DRAFT_VERSION = 1;
 const DATABASE = 'dreamina-creation-drafts';
 const STORE = 'drafts';
 const FILES = 'files';
 const fileKey = (userId: string, referenceId: string) => userId + ':' + referenceId;
-const textKey = (userId: string) => 'dreamina-draft-v1:' + userId;
+const textKey = (userId: string) => backendKey('dreamina-draft-v1:' + userId);
 
 // Logout invalidates both delayed saves and the workspace's unmount flush.
 // New workspaces capture the new generation when they mount.
@@ -50,7 +51,7 @@ export function normalizeDraft(value: unknown): CreationDraft | null {
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     let rejected = false;
-    const request = indexedDB.open(DATABASE, 2);
+    const request = indexedDB.open(backendKey(DATABASE), 2);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE);
       if (!request.result.objectStoreNames.contains(FILES)) request.result.createObjectStore(FILES);

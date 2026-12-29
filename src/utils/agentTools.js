@@ -1,5 +1,6 @@
 import catalog from '../config/agentTools.generated.json' with { type: 'json' };
 import { API_BASE_URL } from './api.js';
+import { backendFetch } from './desktopSession';
 
 const { schemas } = catalog;
 const operations = {
@@ -132,7 +133,7 @@ export function studioTurn({ token, role, mode, files = [], onChange, signal, wo
     } else if (tool === 'studio_call') {
       const { path, options } = buildStudioRequest(name, args, op, files);
       options.headers.Authorization = 'Bearer ' + token;
-      const response = await fetch(API_BASE_URL + path, { ...options, signal });
+      const response = await backendFetch(API_BASE_URL + path, { ...options, signal });
       data = await readResponse(response, name);
       if (op.method !== 'GET') onChange?.(op.path);
     } else throw new Error('未知网站工具');

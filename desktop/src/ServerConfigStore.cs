@@ -12,6 +12,8 @@ namespace DreaminaStudio.Desktop
     {
         public string ServerUrl;
         public string ApiPrefix;
+        // Process-local identity of this routing decision. Never persisted.
+        public string RouteId;
         public string DownloadDir;
         public bool DarkTheme;
         public int WindowWidth;
@@ -54,15 +56,17 @@ namespace DreaminaStudio.Desktop
         private readonly string _configPath;
         private DesktopConfig _config;
 
-        public ServerConfigStore()
-        {
-            string appData = Path.Combine(
+        public ServerConfigStore() : this(Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "DreaminaStudio"
-            );
+            )) { }
+
+        internal ServerConfigStore(string appData)
+        {
             Directory.CreateDirectory(appData);
             _configPath = Path.Combine(appData, "desktop_config.json");
             _config = LoadInternal();
+            _config.RouteId = Guid.NewGuid().ToString("N");
         }
 
         public string GetAppDataRoot()
@@ -98,6 +102,7 @@ namespace DreaminaStudio.Desktop
                 {
                     ServerUrl = _config.ServerUrl,
                     ApiPrefix = _config.ApiPrefix,
+                    RouteId = _config.RouteId,
                     DownloadDir = _config.DownloadDir,
                     DarkTheme = _config.DarkTheme,
                     WindowWidth = _config.WindowWidth,
@@ -118,6 +123,8 @@ namespace DreaminaStudio.Desktop
             string normalizedPrefix = NormalizeApiPrefix(rawPrefix, normalizedUrl);
             lock (SyncLock)
             {
+                if (_config.ServerUrl != normalizedUrl || _config.ApiPrefix != normalizedPrefix)
+                    _config.RouteId = Guid.NewGuid().ToString("N");
                 _config.ServerUrl = normalizedUrl;
                 _config.ApiPrefix = normalizedPrefix;
                 SaveInternal(_config);

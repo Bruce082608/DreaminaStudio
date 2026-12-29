@@ -1,3 +1,5 @@
+import { backendFetch } from './desktopSession';
+
 // The API sends a comment at least every 15 s. A proxy can keep an old
 // socket open after a service restart, in which case fetch never rejects.
 const IDLE_LIMIT = 45_000;
@@ -52,7 +54,7 @@ export async function readLiveEvents<T>(options: StreamOptions<T>, idleLimit = I
   }
   received();
   try {
-    const response = await fetch(typeof url === 'function' ? url() : url, {
+    const response = await backendFetch(typeof url === 'function' ? url() : url, {
       headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: connection.signal,
     });
     if (signal.aborted) return;

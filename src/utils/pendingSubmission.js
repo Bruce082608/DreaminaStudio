@@ -1,4 +1,5 @@
 import { createSubmissionIdempotencyKey } from './queueFormat';
+import { backendKey } from './desktopSession';
 
 export function submissionError(message, attempt) {
   return attempt?.canRestore === false
@@ -9,7 +10,7 @@ export function submissionError(message, attempt) {
 // A network error can follow server acceptance. Keep the key in the same tab
 // across reloads, without adding prompts, media names or credentials to storage.
 export async function pendingSubmission(apiBaseUrl, userId, operation, previous) {
-  const signature = JSON.stringify([apiBaseUrl, userId, operation]);
+  const signature = JSON.stringify([backendKey(apiBaseUrl), userId, operation]);
   if (previous?.signature === signature) return previous;
   let slot;
   let key = createSubmissionIdempotencyKey();

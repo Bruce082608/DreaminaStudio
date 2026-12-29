@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import { desktopGetServerConfig, isRealDesktopHost } from '../utils/desktopBridge';
+import { backendKey } from '../utils/desktopSession';
 import {
   applySessionUpdate, browserKey, connectCommand, createBrowserKey, detectPlatform, diffLines, folderName, saveBrowserKey,
   START_COMMAND, terminalCommand,
@@ -77,7 +78,7 @@ function localConfigOptionIcon(category, option = {}, agentHint = '', allOptions
 
 function readChoice() {
   try {
-    return JSON.parse(window.localStorage.getItem(CHOICE_STORAGE_KEY)) || {};
+    return JSON.parse(window.localStorage.getItem(backendKey(CHOICE_STORAGE_KEY))) || {};
   } catch {
     return {};
   }
@@ -85,7 +86,7 @@ function readChoice() {
 
 function writeChoice(choice) {
   try {
-    window.localStorage.setItem(CHOICE_STORAGE_KEY, JSON.stringify(choice));
+    window.localStorage.setItem(backendKey(CHOICE_STORAGE_KEY), JSON.stringify(choice));
   } catch {
     // Only a convenience; the pane works without storage.
   }
@@ -414,7 +415,7 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
   const fileRef = useRef(null);
   const stickRef = useRef(true);
   const { agent, sessionId, items, running, config = [], commands = [], usage } = conversation;
-  const memoryKey = `dreamina_memory:${userId}:${conversation.bridgeId}:${agent}:${conversation.cwd}`;
+  const memoryKey = backendKey(`dreamina_memory:${userId}:${conversation.bridgeId}:${agent}:${conversation.cwd}`);
   const siteKey = memoryKey + ':site';
   const [siteMode, setSiteMode] = useState(() => {
     if (!conversation.siteTools) return 'off';

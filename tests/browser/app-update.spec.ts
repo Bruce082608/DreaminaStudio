@@ -75,7 +75,7 @@ async function installDesktopBridgeMock(
           const params = msg.params || {};
           if (!id) return;
 
-          if (method === 'app:getInfo') {
+          if (method === 'app:getInfo' || method === 'server:getConfig') {
             window.setTimeout(() => reply(id, {
               isNative: true,
               platform: 'windows',
@@ -231,7 +231,10 @@ async function mockCommonApi(
   };
 
   await page.addInitScript((session) => {
-    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify({
+      ...session,
+      ...('__DREAMINA_DESKTOP__' in window ? { desktopEndpoint: JSON.stringify(['https://dreamer3.com', '/api']) } : {}),
+    }));
     localStorage.setItem('dreamina_studio_agent_open', '0');
     localStorage.setItem('dreamina_asset_library_open', '0');
   }, authSession);

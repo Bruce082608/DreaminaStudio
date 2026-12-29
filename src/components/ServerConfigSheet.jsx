@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Globe, Loader2, Monitor, RefreshCw, Server, Smartphone, Wifi, X } from 'lucide-react';
 import usePresence from '../hooks/usePresence';
+import { beginServerChange, resumeIfUnchanged } from '../utils/desktopSession';
+import { clearStoredAuth } from '../utils/session';
 import {
   getDefaultServerPresets,
   getServerConfig,
@@ -126,7 +128,20 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
           // Allow saving even when offline; normalize on native side.
         }
       }
-      const next = await setServerConfig({ serverUrl: resolvedUrl, apiPrefix: resolvedPrefix });
+      beginServerChange();
+      let next;
+      try {
+        next = await setServerConfig({ serverUrl: resolvedUrl, apiPrefix: resolvedPrefix });
+      } catch (cause) {
+        // A lost RPC reply can follow a successful host-side switch.
+        const actual = await getServerConfig().catch(() => null);
+        if (resumeIfUnchanged(actual)) throw cause;
+      }
+      if (!resumeIfUnchanged(next)) {
+        clearStoredAuth();
+        window.location.reload();
+        return;
+      }
       setSavedUrl(next.serverUrl);
       await showNativeToast(`已切换服务器：${next.serverUrl}`);
       onSaved?.(next);
@@ -160,6 +175,7 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
         </header>
 
         <form className="server-sheet-body" onSubmit={handleSave}>
+          <p>切换服务器后需要重新登录，草稿保留在原服务器对应的本地空间。</p>
           <div className="server-sheet-presets" role="group" aria-label="预设服务器">
             {presets.map((preset) => {
               const selected = serverUrl.trim().replace(/\/+$/, '') === preset.serverUrl;

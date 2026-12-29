@@ -1,3 +1,5 @@
+import { desktopEndpoint } from './desktopSession';
+
 export interface StoredUser {
   id: string;
   name: string;
@@ -57,6 +59,8 @@ export function readStoredAuth(): StoredAuth | null {
       ?? readStorageValue(window.sessionStorage, AUTH_STORAGE_KEY)
       ?? readStorageValue(window.localStorage, LEGACY_AUTH_STORAGE_KEY);
     const value = JSON.parse(raw ?? 'null') as Partial<StoredAuth> | null;
+    // An old host session without a server association must sign in once.
+    if ((value?.desktopEndpoint || '') !== desktopEndpoint()) return null;
     if (!value || typeof value.token !== 'string' || !value.token || !value.user
       || typeof value.user.id !== 'string' || !value.user.id || typeof value.user.role !== 'string') return null;
     return value as StoredAuth;
@@ -68,7 +72,9 @@ export function readStoredAuth(): StoredAuth | null {
 export function writeStoredAuth(nextAuth: StoredAuth): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextAuth));
+    const endpoint = desktopEndpoint();
+    const stored = endpoint ? { ...nextAuth, desktopEndpoint: endpoint } : nextAuth;
+    window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(stored));
     window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
     window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
   } catch {

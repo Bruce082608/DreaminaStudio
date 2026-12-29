@@ -26,7 +26,8 @@ namespace DreaminaStudio.Desktop
         private static readonly HashSet<string> HopByHopRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "host", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-            "te", "trailers", "transfer-encoding", "upgrade", "origin", "referer", "accept-encoding", "expect"
+            "te", "trailers", "transfer-encoding", "upgrade", "origin", "referer", "accept-encoding", "expect",
+            "x-dreamina-route"
         };
 
         private static readonly HashSet<string> HopByHopResponseHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -209,6 +210,13 @@ namespace DreaminaStudio.Desktop
                 || path.StartsWith("/outputs/", StringComparison.OrdinalIgnoreCase)
                 || path.StartsWith("/thumbs/", StringComparison.OrdinalIgnoreCase)
                 || path.StartsWith("/provider-media/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal bool IsLocalMediaUrl(Uri url)
+        {
+            return url != null && url.IsAbsoluteUri && url.Scheme == Uri.UriSchemeHttp
+                && url.Host == "127.0.0.1" && url.Port == _boundPort
+                && IsProxyPath(url.AbsolutePath) && !url.AbsolutePath.StartsWith("/downloads/", StringComparison.OrdinalIgnoreCase);
         }
 
         public string ResolveUpstreamUrl(string rawUrl)
@@ -461,6 +469,15 @@ namespace DreaminaStudio.Desktop
         private async Task ProxyRequestAsync(ParsedRequest req, NetworkStream clientStream, CancellationToken token)
         {
             DesktopConfig cfg = _configStore.GetSnapshot();
+            // A queued request still belongs to the old backend even if the
+            // user has since selected another server on the same loopback port.
+            string requestedRoute;
+            if (req.Headers.TryGetValue("X-Dreamina-Route", out requestedRoute) && requestedRoute != cfg.RouteId)
+            {
+                await WriteSimpleResponseAsync(clientStream, 409, "Conflict", "application/json; charset=utf-8",
+                    Encoding.UTF8.GetBytes("{\"detail\":\"服务器已切换，请重新确认操作\"}")).ConfigureAwait(false);
+                return;
+            }
             string baseServer = (cfg.ServerUrl ?? "https://dreamer3.com").TrimEnd('/');
             string apiPrefix = cfg.ApiPrefix ?? "/api";
 

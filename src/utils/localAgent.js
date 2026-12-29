@@ -1,6 +1,8 @@
 // 「我的 agent」: talks to agents on the user's own computer through the bridge
 // program (public/downloads/dreamina-agent-bridge.mjs) and the site's relay.
 
+import { backendKey } from './desktopSession';
+
 const KEYS_STORAGE_KEY = 'dreamina_local_agent_keys';
 export const BRIDGE_FILE = 'dreamina-agent-bridge.mjs';
 
@@ -22,7 +24,7 @@ export function createBrowserKey() {
 
 function readKeys(storage) {
   try {
-    return JSON.parse(storage.getItem(KEYS_STORAGE_KEY)) || {};
+    return JSON.parse(storage.getItem(backendKey(KEYS_STORAGE_KEY))) || {};
   } catch {
     return {};
   }
@@ -36,7 +38,7 @@ export function saveBrowserKey(userId, bridgeId, key, storage = window.localStor
   const keys = readKeys(storage);
   if (key) keys[`${userId}:${bridgeId}`] = key;
   else delete keys[`${userId}:${bridgeId}`];
-  storage.setItem(KEYS_STORAGE_KEY, JSON.stringify(keys));
+  storage.setItem(backendKey(KEYS_STORAGE_KEY), JSON.stringify(keys));
 }
 
 export async function signCommand(key, method, params) {
