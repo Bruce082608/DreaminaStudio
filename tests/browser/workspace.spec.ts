@@ -5685,6 +5685,80 @@ test('director does not clear an unacknowledged draft and references after early
   await expect(composer.getByRole('button', { name: '移除 draft.png' })).toBeVisible();
 });
 
+test('a late director upload cannot replace a newer draft from another tab', async ({ page, context }) => {
+  const second = await context.newPage();
+  const left = await app(page, { chat: true });
+  const right = await app(second, { chat: true });
+  let release!: () => void;
+  const late = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/agent/uploads', async route => {
+    await late;
+    await route.fallback();
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  await composer.locator('textarea').fill('临时想法');
+  const sent = page.waitForRequest('**/api/agent/uploads');
+  await composer.locator('input[type=file]').setInputFiles({ name: 'old.png', mimeType: 'image/png', buffer: png });
+  await sent;
+  const next = second.locator('.agent-composer');
+  const prompt = next.locator('textarea');
+  try {
+    await second.goto('/#/create');
+    await expect(prompt).toHaveValue('临时想法');
+    await next.getByRole('button', { name: '移除 old.png' }).click();
+    await prompt.fill('另一页已经移除参考图');
+  } finally {
+    release();
+  }
+  await expect(composer.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+  await second.reload();
+  await expect(prompt).toHaveValue('另一页已经移除参考图');
+  await expect(next.getByRole('button', { name: '移除 old.png' })).toHaveCount(0);
+  // The original tab can still take over with an intentional edit.
+  await composer.locator('textarea').fill('重新编辑原方案');
+  await page.reload();
+  await expect(composer.locator('textarea')).toHaveValue('重新编辑原方案');
+  await expect(composer.getByRole('button', { name: '移除 old.png' })).toBeVisible();
+  expect([...left.errors, ...right.errors]).toEqual([]);
+});
+
+test('a late director receipt cannot erase a newer draft and uploads from a second tab', async ({ page, context }) => {
+  const second = await context.newPage();
+  const left = await app(page, { chat: true });
+  const right = await app(second, { chat: true });
+  let release!: () => void;
+  const late = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/studio-agent/chat', async route => {
+    await late;
+    await route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: 'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n' });
+  });
+  await page.goto('/#/create');
+  const input = page.locator('.agent-composer textarea');
+  await input.fill('先发出的消息');
+  const sent = page.waitForRequest('**/api/studio-agent/chat');
+  await page.locator('.agent-composer').getByRole('button', { name: '发送', exact: true }).click();
+  await sent;
+  const next = second.locator('.agent-composer');
+  const prompt = next.locator('textarea');
+  try {
+    await second.goto('/#/create');
+    await expect(prompt).toHaveValue('先发出的消息');
+    await prompt.fill('第二页刚编辑的镜头');
+    await next.locator('input[type=file]').setInputFiles({ name: 'next.png', mimeType: 'image/png', buffer: png });
+    await expect(next.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+    await expect.poll(() => right.uploads.length).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(input).toHaveValue('');
+  await second.reload();
+  await expect(prompt).toHaveValue('第二页刚编辑的镜头');
+  await expect(next.getByRole('button', { name: '移除 next.png' })).toBeVisible();
+  expect([...left.errors, ...right.errors]).toEqual([]);
+});
+
 test('director isolates a late reply when switching conversations and reuses the unresolved turn', async ({ page }) => {
   const { errors } = await app(page, { chat: true });
   const ids: string[] = [];
