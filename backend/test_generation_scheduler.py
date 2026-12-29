@@ -286,6 +286,32 @@ class GenerationSchedulerConcurrencyTest(unittest.IsolatedAsyncioTestCase):
 class GenerationSchedulerAccountRegistrationTest(unittest.IsolatedAsyncioTestCase):
     """Accounts added while running (admin "add Jimeng account") get workers."""
 
+    async def test_startup_profiles_replace_placeholders_once_and_never_replace_a_running_slot(self):
+        seen = []
+
+        async def executor(_task, account):
+            seen.append(account)
+
+        placeholder = GenerationAccount(id="configured")
+        managed = GenerationAccount(id="configured", env={"HOME": "isolated"}, command=("fake",))
+        collision = GenerationAccount(id="configured", backend="ark")
+        scheduler = GenerationScheduler(accounts=[placeholder], executor=executor)
+        for invalid in ([], [managed, collision]):
+            with self.assertRaises(ValueError):
+                scheduler.configure_startup_accounts(invalid)
+            self.assertEqual(scheduler.accounts, [placeholder])
+        scheduler.configure_startup_accounts([managed])
+        await scheduler.start()
+        try:
+            with self.assertRaises(RuntimeError):
+                scheduler.configure_startup_accounts([placeholder])
+            self.assertFalse(scheduler.register_account(placeholder))
+            await scheduler.submit_many([GenerationTask(run_id="order", scene_id="scene")])
+            await scheduler.wait_idle(timeout=2)
+            self.assertEqual(seen, [managed])
+        finally:
+            await scheduler.stop()
+
     async def test_account_registered_from_worker_thread_gets_workers(self):
         ran = []
         done = asyncio.Event()

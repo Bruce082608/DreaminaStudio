@@ -163,6 +163,7 @@ def novel_account_env(home_dir: Path, base_env: Optional[Dict[str, str]] = None)
     env.update(
         {
             "HOME": str(home),
+            "USERPROFILE": str(home),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "JIMENG_NOVEL_FORMAT": "json",

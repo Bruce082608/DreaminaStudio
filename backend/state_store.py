@@ -3723,14 +3723,16 @@ class StateStore:
             raise RecordNotFoundError("Jimeng account not found")
         return self._decode_jimeng_account(row)
 
-    def list_jimeng_accounts(self) -> List[Dict[str, Any]]:
-        with self.connection() as connection:
-            return [
-                self._decode_jimeng_account(row)
-                for row in connection.execute(
-                    "SELECT * FROM jimeng_accounts ORDER BY created_at ASC, id ASC"
-                )
-            ]
+    def list_jimeng_accounts(
+        self, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> List[Dict[str, Any]]:
+        if connection is None:
+            with self.connection() as owned:
+                return self.list_jimeng_accounts(connection=owned)
+        return [
+            self._decode_jimeng_account(row)
+            for row in connection.execute("SELECT * FROM jimeng_accounts ORDER BY created_at ASC, id ASC")
+        ]
 
     def update_jimeng_account(
         self,
@@ -3940,6 +3942,32 @@ class StateStore:
             )
             return payload
 
+    @staticmethod
+    def jimeng_account_in_use(
+        account_id: str, novel_account_id: str, *, connection: sqlite3.Connection,
+    ) -> bool:
+        """Recheck live claims and orders before removing or moving the slot."""
+        if connection.execute(
+            "SELECT 1 FROM jimeng_account_leases WHERE account_id = ? AND expires_at > ? LIMIT 1",
+            (account_id, time.time()),
+        ).fetchone():
+            return True
+        # Manual review rows are terminal for the scheduler and can fall
+        # out of its cache. A completed shot can also await final delivery.
+        return connection.execute(
+            """
+            SELECT 1 FROM agent_runs r JOIN shots s ON s.run_id = r.id
+            WHERE s.account_id IN (?, ?) AND (
+                r.stage = 'manual_reconciliation'
+                OR (r.status IN ('queued', 'generating', 'reconciling') AND
+                    (json_extract(s.payload, '$.externalTaskId') IS NOT NULL
+                     OR json_extract(s.payload, '$.externalSubmissionUncertain') = 1))
+                OR (r.status = 'failed' AND json_extract(s.payload, '$.externalReconciliationState') = 'pending')
+            ) LIMIT 1
+            """,
+            (account_id, novel_account_id),
+        ).fetchone() is not None
+
     def delete_jimeng_account(
         self, account_id: str, *, expected_updated_at: float, novel_account_id: str,
         authorize: Optional[Callable[[StateStore, sqlite3.Connection], object]] = None,
@@ -3951,28 +3979,7 @@ class StateStore:
             record = self.get_jimeng_account(account_id, connection=connection)
             if record["enabled"] or record["updatedAt"] != expected_updated_at or record.get("source") == "environment":
                 return False
-            # A live lease could have appeared between preflight and this
-            # write. Cascading a delete must never take a claim away from a worker.
-            if connection.execute(
-                "SELECT 1 FROM jimeng_account_leases WHERE account_id = ? AND expires_at > ? LIMIT 1",
-                (account_id, time.time()),
-            ).fetchone():
-                return False
-            # Manual review rows are terminal for the scheduler and can fall
-            # out of its cache. A completed shot can also await final delivery.
-            if connection.execute(
-                """
-                SELECT 1 FROM agent_runs r JOIN shots s ON s.run_id = r.id
-                WHERE s.account_id IN (?, ?) AND (
-                    r.stage = 'manual_reconciliation'
-                    OR (r.status IN ('queued', 'generating', 'reconciling') AND
-                        (json_extract(s.payload, '$.externalTaskId') IS NOT NULL
-                         OR json_extract(s.payload, '$.externalSubmissionUncertain') = 1))
-                    OR (r.status = 'failed' AND json_extract(s.payload, '$.externalReconciliationState') = 'pending')
-                ) LIMIT 1
-                """,
-                (account_id, novel_account_id),
-            ).fetchone():
+            if self.jimeng_account_in_use(account_id, novel_account_id, connection=connection):
                 return False
             cursor = connection.execute("DELETE FROM jimeng_accounts WHERE id = ?", (account_id,))
             return cursor.rowcount > 0

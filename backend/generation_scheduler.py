@@ -330,6 +330,20 @@ class GenerationScheduler:
             logger.exception("Generation capacity-group lookup failed for scene %s.", task.scene_id)
             return ""
 
+    def configure_startup_accounts(self, accounts: Iterable[GenerationAccount]) -> None:
+        """Replace configuration placeholders with resolved profiles before dispatch."""
+        if self._started or self._pending or self._workers:
+            raise RuntimeError("Cannot change startup accounts on a live scheduler")
+        resolved = list(accounts)
+        if not resolved or len({a.id for a in resolved}) != len(resolved):
+            raise ValueError("Startup requires unique account IDs across all generation providers")
+        self._account_state = {a.id: self._new_account_state() for a in resolved}
+        self.accounts = resolved
+        self._parallel_limits.clear()
+        self._limit_hit_at.clear()
+        self._limit_raised_at.clear()
+        self._last_dispatch.clear()
+
     def register_account(self, account: GenerationAccount) -> bool:
         if any(existing.id == account.id for existing in self.accounts):
             return False

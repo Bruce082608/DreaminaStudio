@@ -25,7 +25,7 @@ GUARD = THIS.with_name("isolated_tests")
 FAULT = 73
 OWNER = "restart-fixture"
 EMAIL = "restart@example.test"
-CASES = ("queued", "unknown", "receipt", "ready", "legacy", "unverified", "commit", "refund")
+CASES = ("queued", "unknown", "receipt", "ready", "legacy", "unverified", "commit", "refund", "accounts")
 REQUEST = dict(taskType="text2video", idea="海面上有五盏灯", duration=5, ratio="16:9",
                jimengModel="seedance2.0fast", resolution="720p")
 
@@ -46,6 +46,16 @@ def provider(account, command):
     mode = (base / "private-fixture").read_text()
     with (base / "calls.jsonl").open("a", encoding="utf-8") as out:
         out.write(json.dumps([account, command[0]]) + "\n")
+    home = base / "data" / "jimeng-accounts" / account
+    expected = {
+        "HOME": home, "USERPROFILE": home,
+        "XDG_CONFIG_HOME": home / ".config", "XDG_DATA_HOME": home / ".local" / "share",
+        "TOKEN_POOL_FILE": home / ".jimeng" / "token-pool.json",
+        "JIMENG_BROWSER_COOKIES_FILE": home / ".jimeng" / "browser-cookies.json",
+    }
+    wrong = [key for key, path in expected.items() if Path(os.environ.get(key, "")) != path]
+    with (base / "profiles.jsonl").open("a", encoding="utf-8") as out:
+        out.write(json.dumps([account, command[0], wrong]) + "\n")
     if command[0] == "text2video":
         options = dict(zip(command[1::2], command[2::2]))
         assert options["--model_version"] == REQUEST["jimengModel"]
@@ -55,7 +65,7 @@ def provider(account, command):
         receipt = "second" if "第二单" in options["--prompt"] else "first"
         response = {"submit_id": receipt, "gen_status": "success"}
     elif command[0] == "query_result":
-        receipt = "second" if mode == "unknown" else "first"
+        receipt = "second" if mode == "unknown" or account == "qa-b" else "first"
         assert f"--submit_id={receipt}" in command
         target = Path(command[command.index("--download_dir") + 1]).resolve() / "clip.mp4"
         if not target.is_relative_to(base / "data"):
@@ -110,7 +120,7 @@ def inject_fault(base, mode, store, service, cli):
             raise OSError("synthetic first read failure")
 
         upload_service.fingerprint_video = fail_read
-    if mode in {"receipt", "ready", "legacy", "unverified", "refund"}:
+    if mode in {"receipt", "ready", "legacy", "unverified", "refund", "accounts"}:
         write = service._write_runtime_snapshot
 
         def after_snapshot(payload, shots):
@@ -118,7 +128,7 @@ def inject_fault(base, mode, store, service, cli):
             if saved and payload["userId"] == OWNER:
                 if mode == "receipt" and any(shot.get("externalTaskId") == "first" for shot in shots):
                     crash()
-                if mode in {"ready", "legacy", "unverified"} and payload.get("stage") == "result_ready":
+                if mode in {"ready", "legacy", "unverified", "accounts"} and payload.get("stage") == "result_ready":
                     crash()
                 if mode == "refund" and payload.get("status") == "failed" and not payload.get("creditRefundedAt"):
                     crash()
@@ -146,21 +156,19 @@ async def serve(number):
             id=OWNER, email=EMAIL, name="Restart", passwordHash=auth.hash_password(os.environ["QA_PASSWORD"]),
             creditBalance=1000, createdAt=time.time(),
         ).model_dump())
-        for account in ("qa-a", "qa-b"):
-            store.create_jimeng_account(dict(id=account, displayName=account, tokenPoolFile=str(base / f"{account}.json"),
-                                             homeDir=str(base / account)))
-            store.update_jimeng_account(account, {"officialLoginState": "logged_in", "healthState": "healthy"})
         inject_fault(base, mode, store, service, jimeng_cli)
 
-    async def no_discovery():
-        return []
+    async def refresh(account_id, **kwargs):
+        assert account_id in {"qa-a", "qa-b"}
+        return store.update_jimeng_account(account_id, {"officialLoginState": "logged_in", "healthState": "healthy"})
 
-    service.jimeng_account_pool.initialize = no_discovery
+    # Run real account initialization. Stub external login checks only.
+    assert service.jimeng_account_pool.accounts_dir == base / "data" / "jimeng-accounts"
+    service.jimeng_account_pool.refresh_account = refresh
     service.external_provider_accounts = lambda: []
     service.cli_public_status = lambda: {"officialCliAvailable": True}
     jimeng_cli.resolve_dreamina_command = lambda: None
     jimeng_cli.resolve_legacy_cli_command = lambda: None
-    service.jimeng_account_pool.runtime_accounts = lambda: list(service.configured_generation_accounts)
     for account in service.configured_generation_accounts:
         assert account.command == (sys.executable, str(THIS), "--provider", account.id)
 
@@ -233,7 +241,9 @@ def server(base, env, number, mode):
     import httpx
 
     # Reverse account priority on receipt recovery. Never query a paid task on B.
-    accounts = ["qa-b", "qa-a"] if number == 2 and mode in ("receipt", "legacy", "unverified") else ["qa-a"]
+    accounts = ["qa-a", "qa-b"] if mode == "accounts" else ["qa-a"]
+    if number == 2 and mode in ("receipt", "legacy", "unverified", "accounts"):
+        accounts = ["qa-b", "qa-a"]
     env["DREAMINA_ACCOUNTS_JSON"] = json.dumps([
         dict(id=a, backend="dreamina", command=[sys.executable, str(THIS), "--provider", a]) for a in accounts
     ])
@@ -312,9 +322,9 @@ def exercise(mode):
         print("cut", mode, before, flush=True)
         assert before["ledger"] == [-10]
         assert before["receipt"] == (None if mode in ("queued", "unknown") else "first")
-        if mode in ("ready", "legacy", "unverified", "commit"):
+        if mode in ("ready", "legacy", "unverified", "commit", "accounts"):
             assert before["stage"] == "result_ready"
-        if mode == "legacy":
+        if mode in ("legacy", "accounts"):
             # The old format persisted the receipt but no file fingerprint.
             # Damage only the private copy between crash and restart.
             with closing(sqlite3.connect(base / "data" / "dreamina_state.sqlite3")) as db, db:
@@ -337,10 +347,10 @@ def exercise(mode):
             assert response.status_code == 200 and response.json()["id"] == rid
             read_result(api, rid, mode, base)
             assert api.post("/agent/runs", headers=headers, json=REQUEST).json()["id"] == rid
-            if mode == "unknown":
-                # The first order remains charged, with no eligible job or active lease.
+            if mode in ("unknown", "accounts"):
+                # The first order no longer occupies a slot.
                 assert inspect_db(base)[1]["leases"] == 0
-                assert len((base / "calls.jsonl").read_text().splitlines()) == 1
+                assert len((base / "calls.jsonl").read_text().splitlines()) == (1 if mode == "unknown" else 3)
                 fresh = dict(REQUEST, idea=REQUEST["idea"] + " 第二单")
                 launched = time.monotonic()
                 new = api.post("/agent/runs", headers={"Idempotency-Key": "new-order"}, json=fresh)
@@ -348,16 +358,21 @@ def exercise(mode):
                 read_result(api, new.json()["id"], "new", base)
                 print("fresh order seconds", round(time.monotonic() - launched, 2))
 
-        other, after = inspect_db(base, 2 if mode == "unknown" else 1)
+        other, after = inspect_db(base, 2 if mode in ("unknown", "accounts") else 1)
         calls = [json.loads(line) for line in (base / "calls.jsonl").read_text().splitlines()]
         print("restart", mode, after, "calls", calls, "seconds", round(time.monotonic() - start, 2), flush=True)
         assert rid == other and after["leases"] == 0 and after["owner"] == "qa-a"
         if mode == "unknown":
             assert after["stage"] == "manual_reconciliation"
-        assert after["ledger"] == {"refund": [-10, 10], "unknown": [-10, -10]}.get(mode, [-10])
+        assert after["ledger"] == {"refund": [-10, 10], "unknown": [-10, -10], "accounts": [-10, -10]}.get(mode, [-10])
         assert after["receipt"] == (None if mode == "unknown" else "first")
-        assert calls == ([["qa-a", "text2video"]] * (2 if mode == "unknown" else 1)
-                         + [["qa-a", "query_result"]] * (2 if mode in ("legacy", "unverified") else 1))
+        expected = ([["qa-a", "text2video"]] * (2 if mode == "unknown" else 1)
+                    + [["qa-a", "query_result"]] * (2 if mode in ("legacy", "unverified", "accounts") else 1))
+        if mode == "accounts":
+            expected.extend([["qa-b", "text2video"], ["qa-b", "query_result"]])
+        assert calls == expected, (calls, expected)
+        profiles = [json.loads(line) for line in (base / "profiles.jsonl").read_text().splitlines()]
+        assert profiles == [[*call, []] for call in calls], profiles
 
 
 if __name__ == "__main__":

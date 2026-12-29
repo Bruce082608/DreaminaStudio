@@ -68,7 +68,9 @@ class StartupAccountCheckTest(unittest.TestCase):
         pool = JimengAccountPoolService.__new__(JimengAccountPoolService)
         pool.configured_accounts = {}
         store = MagicMock()
-        store.list_jimeng_accounts.return_value = [{"id": key, "backend": "auto"} for key in "abc"]
+        store.list_jimeng_accounts.return_value = [
+            {"id": key, "backend": "auto", "homeDir": key, "tokenPoolFile": key + ".json"} for key in "abc"
+        ]
         with patch.object(JimengAccountPoolService, "store", store), patch.object(pool, "runtime_account"), patch.object(pool, "runtime_accounts", return_value=[]), \
                 patch.object(pool, "refresh_account", AsyncMock(side_effect=refresh)), \
                 self.assertLogs(level="WARNING"):

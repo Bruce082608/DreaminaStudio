@@ -1491,6 +1491,13 @@ print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
 
 
 class NovelArgumentTest(unittest.TestCase):
+    def test_novel_profile_tracks_the_account_home_even_on_windows(self):
+        home = Path("synthetic") / "user-a"
+        env = novel_provider.novel_account_env(home, {"HOME": "other", "USERPROFILE": "other", "XDG_DATA_HOME": "other"})
+        self.assertEqual(env["HOME"], str(home))
+        self.assertEqual(env["USERPROFILE"], str(home))
+        self.assertEqual(env["XDG_DATA_HOME"], str(home / ".local" / "share"))
+
     def build(self, **overrides):
         values = dict(task_type="text2video", model="novel_seedance2.5", prompt="海边", ratio="16:9",
                       resolution="720p", duration=6)

@@ -143,6 +143,15 @@ app.include_router(app_release_routes.router)
 
 @app.on_event("startup")
 async def startup_event():
+    try:
+        await _start_services()
+    except BaseException:
+        # A failed ASGI startup is not followed by a shutdown event.
+        await shutdown_event()
+        raise
+
+
+async def _start_services():
     await asyncio.to_thread(upload_service.configure_multipart_directory)
     await asyncio.to_thread(upload_service.cleanup_staging_files)
     await asyncio.to_thread(operating_expenses.post_due_monthly_expenses)
@@ -154,10 +163,9 @@ async def startup_event():
     await asyncio.to_thread(agent_service.release_stale_generation_leases)
     await asyncio.to_thread(agent_service.recover_late_downloaded_runs)
     managed_accounts = await agent_service.jimeng_account_pool.initialize()
-    for account in managed_accounts:
-        agent_service.generation_scheduler.register_account(account)
-    for account in agent_service.external_provider_accounts():
-        agent_service.generation_scheduler.register_account(account)
+    agent_service.generation_scheduler.configure_startup_accounts([
+        *managed_accounts, *agent_service.external_provider_accounts(),
+    ])
     await agent_service.generation_scheduler.start()
     await agent_service.resume_persistent_tasks()
     runtime_state.active_workers.append(asyncio.create_task(

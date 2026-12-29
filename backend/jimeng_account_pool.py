@@ -196,7 +196,9 @@ class JimengAccountPoolService:
         env.update(
             {
                 "HOME": str(home_dir),
+                "USERPROFILE": str(home_dir),
                 "XDG_CONFIG_HOME": str(home_dir / ".config"),
+                "XDG_DATA_HOME": str(home_dir / ".local" / "share"),
                 "TOKEN_POOL_FILE": str(token_pool_file),
                 "JIMENG_BROWSER_COOKIES_FILE": str(
                     home_dir / ".jimeng" / "browser-cookies.json"
@@ -222,14 +224,36 @@ class JimengAccountPoolService:
     def runtime_accounts(self) -> list[GenerationAccount]:
         return list(self._runtime_accounts.values())
 
-    async def initialize(self) -> list[GenerationAccount]:
-        configured = list(self.configured_accounts.values())
-        for account in configured:
-            home_dir, pool_file = self._configured_paths(account, configured_count=len(configured))
-            home_dir.mkdir(parents=True, exist_ok=True)
-            pool_file.parent.mkdir(parents=True, exist_ok=True)
-            record = self.store.ensure_jimeng_account(
-                {
+    def _initialize_records(self) -> list[dict[str, Any]]:
+        """Validate final profile ownership before probing or updating any slot."""
+        store = self.store
+        configured = self.configured_accounts
+        profiles = {
+            account.id: self._configured_paths(account, configured_count=len(configured))
+            for account in configured.values()
+        }
+        with store.transaction() as connection:
+            existing = store.list_jimeng_accounts(connection=connection)
+            for record in existing:
+                slot = record["id"]
+                previous = tuple(Path(record[key]).expanduser().resolve() for key in ("homeDir", "tokenPoolFile"))
+                if profiles.setdefault(slot, previous) != previous and store.jimeng_account_in_use(
+                    slot, novel_provider.lane_account_id(slot), connection=connection,
+                ):
+                    raise JimengAccountInUse(f"账号 {slot} 仍有未结订单，请恢复原登录目录和令牌文件后再启动")
+            owners: dict[Path, str] = {}
+            for slot, (home, token_file) in profiles.items():
+                for location in (home, token_file):
+                    other = owners.setdefault(location, slot)
+                    if other != slot:
+                        raise JimengAccountPoolError(f"账号 {other} 和 {slot} 共用登录目录或令牌文件，请分开配置")
+
+            for account in configured.values():
+                home_dir, pool_file = profiles[account.id]
+                home_dir.mkdir(parents=True, exist_ok=True)
+                pool_file.parent.mkdir(parents=True, exist_ok=True)
+                expected = {"homeDir": str(home_dir), "tokenPoolFile": str(pool_file)}
+                record = store.ensure_jimeng_account({
                     "id": account.id,
                     "displayName": "主账号" if account.id == "primary" else account.id,
                     "enabled": True,
@@ -238,30 +262,24 @@ class JimengAccountPoolService:
                     "region": account.env.get("JIMENG_REGION", "cn"),
                     "backend": account.backend,
                     "maxConcurrency": account.max_concurrency,
-                    "tokenPoolFile": str(pool_file),
-                    "homeDir": str(home_dir),
                     "source": "environment",
-                }
-            )
-            expected_paths = {
-                "homeDir": str(home_dir),
-                "tokenPoolFile": str(pool_file),
-            }
-            if any(record.get(key) != value for key, value in expected_paths.items()):
-                record = self.store.update_jimeng_account(
-                    account.id,
-                    expected_paths,
-                )
-            self.runtime_account(record)
+                    **expected,
+                }, connection=connection)
+                if any(record.get(key) != value for key, value in expected.items()):
+                    store.update_jimeng_account(account.id, expected, connection=connection)
 
-        records = self.store.list_jimeng_accounts()
+            # Migrate admin-created slots that used to pin the legacy CLI.
+            for record in existing:
+                if record["id"] not in configured and record.get("backend") == "legacy":
+                    store.update_jimeng_account(record["id"], {"backend": "auto"}, connection=connection)
+            return store.list_jimeng_accounts(connection=connection)
+
+    async def initialize(self) -> list[GenerationAccount]:
+        records = self._initialize_records()
+        # Preserve explicit configuration order, but drop stale in-memory
+        # slots on a later startup in the same process.
+        self._runtime_accounts = dict(self.configured_accounts)
         for record in records:
-            # Historical records pinned admin-created accounts to the legacy
-            # backend, which blocked every official-CLI-only task type. Any
-            # account without an explicit environment configuration is
-            # backend-agnostic ("auto").
-            if record["id"] not in self.configured_accounts and record.get("backend") == "legacy":
-                record = self.store.update_jimeng_account(record["id"], {"backend": "auto"})
             self.runtime_account(record)
         # One at a time: every check starts a Node.js CLI of ~90 MB, and a burst
         # of them at startup was the highest memory use of the whole service.
@@ -272,6 +290,17 @@ class JimengAccountPoolService:
                 logger.warning("Startup check of Jimeng account %s failed.", record["id"], exc_info=True)
         return self.runtime_accounts()
 
+    @staticmethod
+    def _shared_directory(store: StateStore, connection: sqlite3.Connection, account_id: str, directory: Path) -> bool:
+        for other in store.list_jimeng_accounts(connection=connection):
+            if other["id"] == account_id:
+                continue
+            for field in ("homeDir", "tokenPoolFile"):
+                path = Path(other[field]).expanduser()
+                if path.absolute().is_relative_to(directory) or path.resolve().is_relative_to(directory):
+                    return True
+        return False
+
     def create_account(
         self,
         *,
@@ -281,11 +310,14 @@ class JimengAccountPoolService:
         authorize: Optional[AccountAuthorization] = None,
     ) -> dict[str, Any]:
         account_id = f"jimeng-{secrets.token_hex(4)}"
-        home_dir, pool_file = self._paths_for(account_id)
+        home_dir = self.accounts_dir / account_id
+        pool_file = home_dir / ".jimeng" / "token-pool.json"
         store = self.store
         with store.transaction() as connection:
             if authorize:
                 authorize(store, connection)
+            if self._shared_directory(store, connection, account_id, home_dir):
+                raise IdempotencyConflictError("账号目录已被占用，请重新创建")
             record = store.create_jimeng_account({
                 "id": account_id,
                 "displayName": display_name,
@@ -301,8 +333,12 @@ class JimengAccountPoolService:
                 "source": "admin",
             }, connection=connection)
             self._append_event(account_id, "created", "管理员创建了账号栏位", actor=actor, connection=connection)
-            home_dir.mkdir(parents=True, exist_ok=True)
-            pool_file.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                # A previous cleanup may have left a logged-in directory.
+                home_dir.mkdir(parents=True, exist_ok=False)
+                pool_file.parent.mkdir()
+            except FileExistsError as exc:
+                raise IdempotencyConflictError("账号目录已存在，请重新创建") from exc
         self.runtime_account(record)
         return record
 
@@ -366,9 +402,18 @@ class JimengAccountPoolService:
         accounts directory.
         """
         record = self.check_deletable(account_id)
+        expected = self.accounts_dir / _safe_directory_name(account_id)
+
+        def check_removal(store, connection):
+            if authorize:
+                authorize(store, connection)
+            if (Path(record["homeDir"]).absolute() != expected or expected.resolve() != expected
+                    or self._shared_directory(store, connection, account_id, expected)):
+                raise JimengAccountInUse("账号目录与登记信息不符或仍被其他账号使用，请先核对配置")
+
         if not self.store.delete_jimeng_account(
             account_id, expected_updated_at=record["updatedAt"],
-            novel_account_id=novel_provider.lane_account_id(account_id), authorize=authorize,
+            novel_account_id=novel_provider.lane_account_id(account_id), authorize=check_removal,
         ):
             raise JimengAccountInUse("账号状态已变化，或仍有执行、交付或待核对的订单，请刷新后检查")
         self._runtime_accounts.pop(account_id, None)
@@ -383,15 +428,14 @@ class JimengAccountPoolService:
             self._novel_login_sessions,
         ):
             state.pop(account_id, None)
-        home_dir = Path(str(record.get("homeDir") or "")).expanduser()
         removed_files = False
         try:
-            resolved = home_dir.resolve()
-            if record.get("homeDir") and resolved != self.accounts_dir and resolved.is_relative_to(self.accounts_dir):
-                shutil.rmtree(resolved, ignore_errors=True)
+            if expected.resolve() == expected:
+                if expected.exists():
+                    shutil.rmtree(expected)
                 removed_files = True
-        except OSError:
-            logger.warning("Could not remove the directory of deleted Jimeng account %s.", account_id, exc_info=True)
+        except (OSError, RuntimeError) as exc:
+            logger.warning("Could not remove the directory of deleted Jimeng account %s (%s).", account_id, type(exc).__name__)
         # The account's events are removed with it (ON DELETE CASCADE), so the
         # deletion itself is recorded in the server log.
         logger.warning(
