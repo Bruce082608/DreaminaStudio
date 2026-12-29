@@ -36,6 +36,7 @@ import time
 from collections import Counter
 from functools import partial
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -45,7 +46,7 @@ try:
     from . import agent_service, app_config, generation_timing, studio_media_review, video_service
     from .agent_service import load_agent_run_from_store
     from .app_config import get_state_store
-    from .auth import sign_output_url
+    from .auth import normalize_output_relative_path, sign_output_url
     from .generation_providers import model_visible_to_user, provider_configured
     from .model_availability import generation_is_available, load_model_availability
     from .billing_service import calculate_generation_credit_cost, retry_refund_verified
@@ -72,7 +73,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import video_service
     from agent_service import load_agent_run_from_store
     from app_config import get_state_store
-    from auth import sign_output_url
+    from auth import normalize_output_relative_path, sign_output_url
     from generation_providers import model_visible_to_user, provider_configured
     from model_availability import generation_is_available, load_model_availability
     from billing_service import calculate_generation_credit_cost, retry_refund_verified
@@ -129,7 +130,7 @@ MANUAL_SETTLEMENTS = {
     "manual_refunded": "原任务已人工退款，自动重试已暂停。重新生成需要再次扣费",
 }
 REFUND_PENDING = "原任务生成失败，积分退款尚未完成，请等待退款后再继续生成"
-RESELECT_TAKE = "选定的视频版本已删除，请在「比较版本」中重新采用已有视频，无需重复扣费"
+RESELECT_TAKE = "选定的视频版本不可用，请在「比较版本」中采用其他视频，或恢复原文件后再试"
 DISPATCH_INTERVAL_SECONDS = 10.0
 
 # Messages the system writes into the conversation for the assistant start
@@ -1321,7 +1322,8 @@ async def select_take(
         available = {take["runId"] for take in shot.get("takes", []) if take["kind"] == "video"}
         available.update(item.get("runId") for item in shot.get("history", []))
         available.add(shot.get("runId"))
-        if not run or run_id not in available or run.mediaType != "video" or run.status != "completed":
+        if (not run or run_id not in available or run.mediaType != "video" or run.status != "completed"
+                or not _take_url(run)):
             raise HTTPException(status_code=404, detail="找不到可采用的视频版本")
         if (
             _shot_is_active(shot, user) or action_id in director_busy
@@ -1614,13 +1616,17 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
         shot.pop("manualSettlement", None)
         shot.pop("refundPending", None)
         shot.pop("reselectTake", None)
-        if run is None:
+        if run is None or _video_unavailable(run):
             outcome, error = "cancelled", "任务记录已被删除"
-            if shot.get("preferredRunId"):
+            if run is not None:
+                # Keep the selection while storage is offline. Never turn a missing file into a paid retry.
+                shot["reselectTake"] = True
+                error = RESELECT_TAKE
+            elif shot.get("preferredRunId"):
                 alternatives = {shot.get("runId")}
                 alternatives.update(take["runId"] for take in shot.get("takes", []) if take["kind"] == "video")
                 alternatives.update(item.get("runId") for item in shot.get("history", []))
-                if any((other := _owned_run(key, user)) and other.status == "completed"
+                if any((other := _owned_run(key, user)) and other.status == "completed" and not _video_unavailable(other)
                        for key in alternatives if key and key != run_id):
                     shot["reselectTake"] = True
                     error = RESELECT_TAKE
@@ -2454,7 +2460,7 @@ def delivery_available(payload: Dict[str, Any], user: UserRecord, connection) ->
             run = store.get_agent_run(_selected_run_id(shot), connection=connection)
         except RecordNotFoundError:
             return False
-        if run["userId"] != user.id or run["status"] != "completed":
+        if run["userId"] != user.id or run["status"] != "completed" or _video_unavailable(AgentRun(**run)):
             return False
     return True
 
@@ -2627,14 +2633,48 @@ def _run_brief(run: Optional[AgentRun]) -> Optional[Dict[str, Any]]:
     }
 
 
-def _take_view(run: AgentRun, kind: str) -> Dict[str, Any]:
+def _take_url(run: AgentRun, *, sign: bool = False) -> Optional[str]:
+    """Use the same result for selection, playback and delivery. Never fetch remote URLs here."""
     candidates = [run.finalVideoUrl]
     for scene in run.scenes:
         candidates.extend([scene.videoUrl, *scene.mediaUrls])
+    for url in dict.fromkeys(filter(None, candidates)):
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme in {"http", "https"} and parsed.hostname:
+                return url
+            if parsed.scheme or parsed.netloc:
+                continue
+            prefix = next((p for p in ("/api/outputs/", "/outputs/") if parsed.path.startswith(p)), None)
+            if not prefix:
+                continue
+            relative = normalize_output_relative_path(parsed.path[len(prefix):])
+            if not relative.startswith(f"{run.id}/") or ":" in relative:
+                continue
+            root = app_config.OUTPUTS_DIR.resolve()
+            path = (root / relative).resolve()
+            if (not path.is_relative_to(root / run.id)
+                    or path.suffix.lower() not in agent_service.media_extensions(run.mediaType)):
+                continue
+            if not path.is_file() or not path.stat().st_size:
+                continue
+        except (ValueError, OSError, RuntimeError):
+            continue
+        return sign_output_url(url) if sign else url
+    return None
+
+
+def _video_unavailable(run: AgentRun) -> bool:
+    return run.status == "completed" and run.mediaType == "video" and not _take_url(run)
+
+
+def _take_view(run: AgentRun, kind: str) -> Dict[str, Any]:
+    url = _take_url(run, sign=True)
+    missing = run.status == "completed" and run.mediaType == "video" and not url
     return {
-        "id": run.id, "kind": kind, "status": run.status,
-        "url": next((url for candidate in candidates if (url := sign_output_url(candidate))), None),
-        "error": viewer_error(run.error),
+        "id": run.id, "kind": kind, "status": "failed" if missing else run.status,
+        "url": url,
+        "error": "视频文件不可用" if missing else viewer_error(run.error),
     }
 
 
