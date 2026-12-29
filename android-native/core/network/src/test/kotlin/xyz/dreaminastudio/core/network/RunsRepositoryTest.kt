@@ -16,7 +16,9 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import xyz.dreaminastudio.core.model.AgentCreatePayload
@@ -35,9 +37,11 @@ class RunsRepositoryTest {
     }
 
     private val cache = MemoryCache()
+    @get:Rule val workspace = TemporaryFolder()
 
     private fun repository(
         pollIntervalMs: Long = RunsRepository.RECONCILE_POLL_INTERVAL_MS,
+        pendingDirectory: () -> java.io.File = { workspace.root.resolve("pending") },
         respond: (Request) -> String,
     ): RunsRepository {
         val json = "application/json".toMediaType()
@@ -52,7 +56,7 @@ class RunsRepositoryTest {
         val api = Retrofit.Builder().baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
             .client(client).addConverterFactory(DreaminaJson.instance.asConverterFactory(json))
             .build().create(DreaminaApi::class.java)
-        return RunsRepository(api, cache, AgentEventStreamClient(client), pollIntervalMs)
+        return RunsRepository(api, cache, AgentEventStreamClient(client), pendingDirectory, pollIntervalMs)
     }
 
     @Test
@@ -202,6 +206,148 @@ class RunsRepositoryTest {
                     assertEquals(listOf(run), repo.runs.first { it.isNotEmpty() })
                 }
             }
+        } finally {
+            repo.stop()
+        }
+    }
+
+    @Test
+    fun lostCreationResponseSurvivesRepositoryRestartWithoutPersistingPrivateFields() = runBlocking {
+        val draft = AgentCreatePayload(idea = "private-story", imageIds = listOf("private-a", "private-b"))
+        val keys = mutableListOf<String>()
+        suspend fun submit(
+            payload: AgentCreatePayload = draft,
+            server: String = "https://private-server/api",
+            user: String = "private-user",
+            response: String? = null,
+        ): Result<AgentRun> {
+            val repo = repository { request ->
+                if (request.method != "POST") return@repository "[]"
+                keys += requireNotNull(request.header("Idempotency-Key"))
+                response ?: throw java.net.SocketTimeoutException("response lost after acceptance")
+            }
+            return try {
+                repo.start(user, server)
+                repo.createRun(payload)
+            } finally {
+                repo.stop()
+            }
+        }
+        assertTrue(submit().isFailure)
+        assertTrue(submit(draft.copy(imageIds = draft.imageIds.reversed())).isFailure)
+        assertTrue(submit(user = "other").isFailure)
+        assertTrue(submit(server = "https://private-server/other").isFailure)
+        assertEquals(4, keys.toSet().size)
+        assertTrue(submit(response = """{"id":"","userId":"private-user"}""").isFailure)
+        assertTrue(submit(response = """{"id":"wrong","userId":"other"}""").isFailure)
+        assertEquals(keys[0], keys[4])
+        assertEquals(keys[0], keys[5])
+        val records = workspace.root.walk().filter { it.isFile }.toList()
+        assertEquals(4, records.size)
+        assertTrue(records.all { !it.name.contains("private-") && it.readText() in keys })
+        val accepted = """{"id":"accepted","userId":"private-user"}"""
+        submit(draft.copy(maxCreditCost = 100), response = accepted).getOrThrow()
+        assertEquals(keys[0], keys[6])
+        submit(response = accepted).getOrThrow()
+        assertTrue(keys[6] != keys[7])
+    }
+
+    @Test
+    fun unconfirmedFollowUpSurvivesRestartWithoutConflatingDifferentSourcesOrModes() = runBlocking {
+        val keys = mutableListOf<String>()
+        suspend fun submit(source: String, mode: String = "fast", confirmed: Boolean = false): Result<AgentRun> {
+            val repo = repository { request ->
+                if (request.method != "POST") return@repository "[]"
+                keys += requireNotNull(request.header("Idempotency-Key"))
+                if (!confirmed) throw java.net.SocketTimeoutException("response lost")
+                """{"id":"child","userId":"alice"}"""
+            }
+            return try {
+                repo.start("alice")
+                val payload = FollowUpCreatePayload("upscale", "1080p", mode, if (confirmed) 25 else 0)
+                repo.createFollowUp(source, payload)
+            } finally {
+                repo.stop()
+            }
+        }
+        assertTrue(submit("source").isFailure)
+        assertTrue(submit("other").isFailure)
+        assertTrue(submit("source", "quality").isFailure)
+        assertEquals(3, keys.toSet().size)
+        submit("source", confirmed = true).getOrThrow()
+        assertEquals(keys.first(), keys.last())
+        submit("source", confirmed = true).getOrThrow()
+        assertTrue(keys.first() != keys.last())
+    }
+
+    @Test
+    fun lateDuplicateAcknowledgementCannotClearANewerUnconfirmedRequest() {
+        val journal = PendingSubmissions { workspace.root }
+        fun reserve() = journal.reserve("server#alice", "create", "draft")
+        val first = reserve()
+        val duplicate = reserve()
+        assertEquals(first, duplicate)
+        journal.acknowledge(first)
+        val next = reserve()
+        assertTrue(next.key != first.key)
+        journal.acknowledge(duplicate)
+        assertEquals(next, reserve())
+    }
+
+    @Test
+    fun damagedPendingRecordCannotTriggerANewCharge() = runBlocking {
+        val posts = java.util.concurrent.atomic.AtomicInteger()
+        val repo = repository { request ->
+            if (request.method != "POST") return@repository "[]"
+            posts.incrementAndGet()
+            throw java.net.SocketTimeoutException("response lost")
+        }
+        try {
+            repo.start("alice")
+            assertTrue(repo.createRun(AgentCreatePayload()).isFailure)
+            workspace.root.walk().single { it.isFile }.writeText("truncated")
+            val result = repo.createRun(AgentCreatePayload())
+            assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("记录损坏"))
+            assertEquals(1, posts.get())
+        } finally {
+            repo.stop()
+        }
+    }
+
+    @Test
+    fun switchDuringJournalWriteStopsTheOldPaidSubmission() = runBlocking {
+        val posts = java.util.concurrent.atomic.AtomicInteger()
+        lateinit var repo: RunsRepository
+        repo = repository(pendingDirectory = {
+            repo.start("bob")
+            workspace.root
+        }) { request ->
+            if (request.method == "POST") posts.incrementAndGet()
+            "[]"
+        }
+        try {
+            repo.start("alice")
+            assertTrue(repo.createRun(AgentCreatePayload()).isFailure)
+            assertEquals(0, posts.get())
+        } finally {
+            repo.stop()
+        }
+    }
+
+    @Test
+    fun unavailablePendingStoragePreventsIssuingAPaidRequest() = runBlocking {
+        workspace.newFile("pending")
+        val posts = java.util.concurrent.atomic.AtomicInteger()
+        val repo = repository { request ->
+            if (request.method != "POST") return@repository "[]"
+            posts.incrementAndGet()
+            """{"id":"accepted","userId":"alice"}"""
+        }
+        try {
+            repo.start("alice")
+            val result = repo.createRun(AgentCreatePayload())
+            assertEquals(0, posts.get())
+            assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("存储空间"))
         } finally {
             repo.stop()
         }

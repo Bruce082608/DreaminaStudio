@@ -12,6 +12,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
 import xyz.dreaminastudio.core.model.AgentCreatePayload
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.AgentRunAutoRetryUpdate
@@ -30,15 +31,16 @@ import xyz.dreaminastudio.core.model.MoveRunsResponse
 import xyz.dreaminastudio.core.model.OutputFolder
 import xyz.dreaminastudio.core.model.OutputFoldersResponse
 import xyz.dreaminastudio.core.model.RenameGroupResponse
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import java.io.File
 
 class RunsRepository(
     private val api: DreaminaApi,
     private val localCache: RunCache,
     private val eventStreamClient: AgentEventStreamClient,
+    pendingDirectory: () -> File,
     private val pollIntervalMs: Long = RECONCILE_POLL_INTERVAL_MS,
 ) {
+    private val pending = PendingSubmissions(pendingDirectory)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMutex = Mutex()
 
@@ -52,7 +54,6 @@ class RunsRepository(
     private class Session(val userId: String, val cacheKey: String) {
         var refresh: Any? = null
         @Volatile var synced = false
-        val followUpKeys = ConcurrentHashMap<Pair<String, FollowUpCreatePayload>, String>()
     }
 
     @Volatile private var session: Session? = null
@@ -161,11 +162,9 @@ class RunsRepository(
         }
     }
 
-    suspend fun createRun(
-        payload: AgentCreatePayload,
-        idempotencyKey: String? = UUID.randomUUID().toString(),
-    ): Result<AgentRun> = withSession { owner ->
-        api.createAgentRun(payload, idempotencyKey = idempotencyKey).also { mergeRun(owner, it) }
+    suspend fun createRun(payload: AgentCreatePayload): Result<AgentRun> = withSession { owner ->
+        val signature = DreaminaJson.instance.encodeToString(payload.copy(maxCreditCost = 0))
+        submit(owner, "create", signature) { key -> api.createAgentRun(payload, idempotencyKey = key) }
     }
 
     suspend fun cancelRun(runId: String): Result<AgentRun> = withSession { owner ->
@@ -244,14 +243,23 @@ class RunsRepository(
         runId: String,
         payload: FollowUpCreatePayload,
     ): Result<AgentRun> = withSession { owner ->
-        // A timeout may have happened after the debit. Keep the key across quote changes
-        // and sheet reopenings until the server acknowledges this particular operation.
-        val operation = runId to payload.copy(maxCreditCost = 0)
-        val key = owner.followUpKeys.computeIfAbsent(operation) { UUID.randomUUID().toString() }
-        val created = api.createFollowUp(runId, payload, idempotencyKey = key)
+        val signature = DreaminaJson.instance.encodeToString(payload.copy(maxCreditCost = 0))
+        submit(owner, "follow-up:$runId", signature) { key -> api.createFollowUp(runId, payload, idempotencyKey = key) }
+    }
+
+    private suspend fun submit(
+        owner: Session,
+        operation: String,
+        signature: String,
+        send: suspend (String) -> AgentRun,
+    ): AgentRun {
+        // Recover an accepted run after a lost response, even across restarts and quote changes.
+        val attempt = pending.reserve(owner.cacheKey, operation, signature)
+        check(session === owner) { "登录会话已变更，请刷新重试" }
+        val created = send(attempt.key)
         mergeRun(owner, created)
-        owner.followUpKeys.remove(operation, key)
-        created
+        if (session === owner) pending.acknowledge(attempt)
+        return created
     }
 
     private suspend fun mergeRun(owner: Session, incoming: AgentRun) {
