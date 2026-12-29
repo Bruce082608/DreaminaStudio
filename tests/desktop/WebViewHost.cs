@@ -234,6 +234,26 @@ namespace DreaminaStudio.Desktop
                 Json(retired ? "重新扣费" : "请确认任务状态") + ")");
         }
 
+        private static async Task DirectorRetry(CoreWebView2 browser)
+        {
+            const string open = ".dt-mode-switch-btn[title^='导演模式']";
+            const string field = ".agent-composer textarea";
+            const string text = "local director request";
+            await Click(browser, open);
+            await Fill(browser, field, text);
+            await Click(browser, ".agent-send:not(.stop)");
+            await WaitFor(browser, "document.querySelector('.agent-error')?.innerText.includes('中断')");
+            await Reload(browser);
+            await Click(browser, open);
+            await WaitFor(browser, "document.querySelector('.agent-composer textarea')?.value === " + Json(text));
+            await Click(browser, ".agent-send:not(.stop)");
+            await WaitFor(browser, "document.querySelector('.agent-composer textarea')?.value === ''");
+            await Fill(browser, field, text);
+            await Click(browser, ".agent-send:not(.stop)");
+            await WaitFor(browser, "document.querySelector('.agent-composer textarea')?.value === ''");
+            Console.WriteLine("Director draft recovered across a truncated reply and reload");
+        }
+
         private static async Task ExercisePage(CoreWebView2 browser, ServerConfigStore store, string first, string second)
         {
             await Login(browser, first, "");
@@ -259,6 +279,7 @@ namespace DreaminaStudio.Desktop
             await WaitFor(browser, "document.querySelector('.history-folder-cover')");
             await Submit(browser);
             Console.WriteLine("Original draft restored after switching back");
+            await DirectorRetry(browser);
         }
     }
 }

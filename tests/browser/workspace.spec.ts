@@ -5386,6 +5386,162 @@ test('sample videos stay hidden once the account has history', async ({ page }) 
   await expect(page.getByRole('region', { name: '看看生成效果' })).toHaveCount(0);
 });
 
+test('director reuses a single turn after an accepted request lost its response across reload', async ({ page }) => {
+  const { errors, uploads } = await app(page, { chat: true });
+  const turns: { id: string; messages: { id: string; metadata?: { referenceIds: string[] } }[] }[] = [];
+  await page.route('**/api/studio-agent/chat', route => {
+    turns.push(route.request().postDataJSON());
+    // Treat the first request as executed, then lose the acknowledgement.
+    return turns.length === 1 ? route.abort('connectionreset') :
+      route.fulfill({ status: 503, json: { detail: '服务暂不可用' } });
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  const prompt = '按这张图试拍一次';
+  await input.fill(prompt);
+  await composer.locator('input[type=file]').setInputFiles({ name: 'draft.png', mimeType: 'image/png', buffer: png });
+  await send.click();
+  await expect(page.locator('.agent-error')).toBeVisible();
+  await page.reload();
+  await expect(input).toHaveValue(prompt);
+  await send.click();
+  await expect(page.locator('.agent-error')).toBeVisible();
+  await input.fill('改成另外一个镜头');
+  await send.click();
+  await expect.poll(() => turns.length).toBe(3);
+  expect(uploads).toHaveLength(1);
+  expect(turns.map(t => t.id)).toEqual(Array(3).fill('conversation-test'));
+  const ids = turns.map(t => t.messages[0].id);
+  expect(ids.every(Boolean)).toBeTruthy();
+  expect(turns.map(t => t.messages[0].metadata?.referenceIds)).toEqual(Array(3).fill(['uploaded-1']));
+  expect(ids[2]).not.toBe(ids[1]);
+  expect(errors).toEqual([]);
+  expect(ids[1]).toBe(ids[0]);
+});
+
+test('director does not clear an unacknowledged draft and references after early SSE EOF', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  await page.route('**/api/studio-agent/chat', route => route.fulfill({
+    contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+    body: 'data: {"type":"start","messageId":"partial"}\n\ndata: {"type":"text-start","id":"t"}\n\n'
+      + 'data: {"type":"text-delta","id":"t","delta":"回复中断在这里"}\n\n',
+  }));
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  const prompt = '按这张图试拍一次';
+  await input.fill(prompt);
+  await composer.locator('input[type=file]').setInputFiles({ name: 'draft.png', mimeType: 'image/png', buffer: png });
+  await composer.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(page.getByText('回复中断在这里', { exact: true }).first()).toBeVisible();
+  await expect(composer.getByRole('button', { name: '发送', exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+  await expect(input).toHaveValue(prompt);
+  await expect(composer.getByRole('button', { name: '移除 draft.png' })).toBeVisible();
+});
+
+test('director isolates a late reply when switching conversations and reuses the unresolved turn', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const ids: string[] = [];
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let received!: () => void;
+  const sent = new Promise<void>(resolve => { received = resolve; });
+  await page.route('**/api/studio-agent/chat', async route => {
+    ids.push(route.request().postDataJSON().messages[0].id);
+    received();
+    await delayed;
+    await route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: 'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n' });
+  });
+  await page.goto('/#/create');
+  const panel = page.getByRole('complementary', { name: 'AI 导演' });
+  const input = panel.getByRole('textbox', { name: '给 AI 导演发消息' });
+  await input.fill('第一条已发送');
+  await panel.getByRole('button', { name: '发送', exact: true }).click();
+  await sent;
+  const interrupted = page.waitForEvent('requestfailed', request => request.url().endsWith('/studio-agent/chat'));
+  try {
+    await panel.getByRole('button', { name: '新对话' }).click();
+    await expect(input).toHaveValue('');
+    await input.fill('第二条未发送');
+  } finally {
+    release();
+  }
+  await interrupted;
+  await expect(input).toHaveValue('第二条未发送');
+  await panel.getByRole('button', { name: '历史对话' }).click();
+  await panel.getByRole('button', { name: /^Long chat/ }).click();
+  await expect(input).toHaveValue('第一条已发送');
+  await panel.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(input).toHaveValue('');
+  expect(errors).toEqual([]);
+  expect(ids).toEqual([ids[0], ids[0]]);
+});
+
+test('director keeps a failed turn through SSE errors but changes it after new media or completion', async ({ page }) => {
+  const { errors, uploads } = await app(page, { chat: true });
+  const turns: { id: string; ref: string }[] = [];
+  await page.route('**/api/studio-agent/chat', route => {
+    const { messageId, messages: [message] } = route.request().postDataJSON();
+    expect(message.id).toBe(messageId);
+    turns.push({ id: message.id, ref: message.metadata.referenceIds[0] });
+    const event = turns.length <= 2 ? { type: 'error', errorText: '暂时无法回复' } :
+      { type: 'finish', finishReason: 'stop' };
+    return route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: 'data: ' + JSON.stringify(event) + '\r\n\r\ndata: [DONE]\r\n\r\n' });
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  const prompt = '用同名但不同的图片试拍一次';
+  const upload = async (buffer: Buffer) => composer.locator('input[type=file]').setInputFiles({
+    name: 'draft.png', mimeType: 'image/png', buffer,
+  });
+  await input.fill(prompt);
+  await upload(png);
+  for (let n = 1; n <= 2; n++) {
+    await send.click();
+    await expect.poll(() => turns.length).toBe(n);
+    await expect(page.locator('.agent-error')).toContainText('暂时无法回复');
+    await expect(input).toHaveValue(prompt);
+  }
+  await composer.getByRole('button', { name: '移除 draft.png' }).click();
+  await upload(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+  await send.click();
+  await expect(input).toHaveValue('');
+  expect(uploads).toHaveLength(2);
+  expect(uploads[0]).not.toBe(uploads[1]);
+  expect(turns[0]).toEqual(turns[1]);
+  expect(turns[2].ref).not.toBe(turns[0].ref);
+  expect(turns[2].id).not.toBe(turns[0].id);
+  expect(errors).toEqual([]);
+});
+
+test('director sends the same text as a new turn only after successful completion', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const ids: string[] = [];
+  await page.route('**/api/studio-agent/chat', route => {
+    ids.push(route.request().postDataJSON().messages[0].id);
+    return route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: 'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n' });
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  for (let n = 0; n < 2; n++) {
+    await input.fill('再来一次');
+    await composer.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(input).toHaveValue('');
+  }
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).not.toBe(ids[1]);
+  expect(errors).toEqual([]);
+});
+
 test('director draft and uploaded attachment survive a refresh in an unsent conversation', async ({ page }) => {
   await app(page, { chat: true });
   await page.goto('/#/create');
