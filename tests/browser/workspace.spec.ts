@@ -2705,6 +2705,68 @@ test('narrow screens keep frame order, retry and removal clear when one upload f
   expect(errors).toEqual([]);
 });
 
+for (const delayed of [false, true]) {
+  test('an older phone tab cannot restore removed frames on ' + (delayed ? 'upload completion' : 'page exit'), async ({ page, context }) => {
+    const open = async (tab: Page) => {
+      await app(tab);
+      await tab.setViewportSize({ width: 350, height: 760 });
+      await tab.goto('/#/create');
+    };
+    const prompt = (tab: Page) => tab.getByRole('textbox', { name: '首尾帧提示词' });
+    const pick = (tab: Page, ...names: string[]) => tab.locator('.single-clip-stage input[type=file]').first()
+      .setInputFiles(names.map(name => ({ name, mimeType: 'image/png', buffer: png })));
+    const saved = (tab: Page) => tab.evaluate(() => {
+      const draft = JSON.parse(localStorage.getItem('dreamina-draft-v1:browser-user') || 'null')?.draft;
+      return draft?.references.map((ref: { name: string; uploadId: string }) => [ref.name, ref.uploadId]);
+    });
+    let release = () => {};
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let first = true;
+    await open(page);
+    await page.route('**/api/agent/uploads', async route => {
+      const old = route.request().postDataBuffer()!.includes('old.png');
+      if (old && first) {
+        first = false;
+        return route.fulfill({ status: 400, json: { detail: '请重试首帧' } });
+      }
+      if (old) await pending;
+      return route.fulfill({ json: { id: old ? 'removed' : 'tail', mediaType: 'image' } });
+    });
+    await page.getByRole('tab', { name: '首尾帧' }).click();
+    await prompt(page).fill('旧文案');
+    await pick(page, 'old.png', 'tail.png');
+    await page.locator('.single-submit-button').click();
+    await expect.poll(() => saved(page)).toEqual([['old.png', ''], ['tail.png', 'tail']]);
+
+    const editor = await context.newPage();
+    await open(editor);
+    await expect(prompt(editor)).toHaveValue('旧文案');
+    if (delayed) {
+      const started = page.waitForRequest('**/api/agent/uploads');
+      await page.locator('.single-reference-item').getByRole('button', { name: '重试' }).click();
+      await started;
+    }
+    await editor.getByRole('button', { name: '移除old.png' }).click();
+    await prompt(editor).fill('新文案');
+    await pick(editor, 'new.png');
+    await editor.getByRole('button', { name: '将new.png前移' }).click();
+    await expect.poll(() => saved(editor)).toEqual([['new.png', ''], ['tail.png', 'tail']]);
+    if (delayed) {
+      release();
+      await expect(page.locator('.single-reference-item').getByText('已上传', { exact: true })).toHaveCount(2);
+    }
+    await page.goto('about:blank');
+
+    const restored = await context.newPage();
+    await open(restored);
+    await expect(prompt(restored)).toHaveValue('新文案');
+    await restored.route('**/api/agent/uploads', route => route.fulfill({ json: { id: 'new', mediaType: 'image' } }));
+    const submitted = restored.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/agent/runs'));
+    await restored.locator('.single-submit-button').click();
+    expect((await submitted).postDataJSON()).toMatchObject({ imageNames: ['new.png', 'tail.png'], imageIds: ['new', 'tail'] });
+  });
+}
+
 test('the workspace recovers its health indicator without clearing drafts or unrelated task errors', async ({ page }) => {
   const { errors } = await app(page);
   let healthy = false;

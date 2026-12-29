@@ -54,6 +54,26 @@ test('older asynchronous saves cannot overwrite a newer binary draft',async()=>{
   assert.equal((await readDraft('ordered'))?.draft.idea,'newest');
 });
 
+test('an old tab finishing an upload cannot roll back newer edits or delete their files', async () => {
+  const material = { id: 'new', name: 'n.png', roleName: '', mediaKind: 'image' as const,
+    file: new File(['fresh'], 'n.png'), url: '', uploadId: '' };
+  const fresh = { ...defaultDraft(), idea: 'newer', references: [material] };
+  const old = { ...defaultDraft(), idea: 'older', references: [{ ...material, id: 'old', uploadId: 'done' }] };
+  await saveDraft('late', fresh, 20, 20);
+  await saveDraft('late', old, 30, 10);
+  persistTextFallback('late', old, 31, 10);
+  const restored = await readDraft('late');
+  assert.equal(restored?.draft.idea, 'newer');
+  assert.equal(await restored?.draft.references[0].file?.text(), 'fresh');
+  assert.equal(JSON.parse(storage.get('dreamina-draft-v1:late')!).draft.idea, 'newer');
+
+  // A successful upload for the current edit still takes priority over older metadata.
+  persistTextFallback('late', { ...fresh, references: [{ ...material, uploadId: 'new-id' }] }, 21, 20);
+  const acknowledged = await readDraft('late');
+  assert.equal(acknowledged?.draft.references[0].uploadId, 'new-id');
+  assert.equal(await acknowledged?.draft.references[0].file?.text(), 'fresh');
+});
+
 test('signing out only removes that account’s draft and files, including a pending save', async () => {
   const reference = { id: 'file-1', name: 'file.png', roleName: '', mediaKind: 'image' as const,
     file: new File(['sample'], 'file.png'), url: '', uploadId: '' };
