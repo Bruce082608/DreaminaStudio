@@ -85,6 +85,13 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertEqual(draft["status"], "pending")
         self.assert_charges(0)
 
+    def test_describing_or_retrieving_existing_work_never_places_a_new_order(self):
+        for text in ("把上次做的视频发我一下", "刚才你生成的片子在哪儿", "任务做得不错",
+                     "先整理脚本，再等我确认", "生成的作品挺好", "这条做完了"):
+            with self.subTest(text=text):
+                self.send(text, single())
+                self.assert_charges(0)
+
     def test_no_unauthorized_rewrite_and_no_charge_when_only_adding_a_reference(self):
         ids = []
         for name, image in [("first", autonomy.TINY_PNG), ("second", autonomy.BLUE_PNG)]:
@@ -109,6 +116,8 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
     def test_trial_requires_this_conversation_and_an_explicit_request(self):
         draft, = self.send("给我一版咖啡广告分镜", plan(), mode="confirm")
         take = "generate_shot_take", {"action_id": draft["actionId"], "shot_number": 1, "kind": "video"}
+        self.send("试拍的已经收到了", take)
+        self.assert_charges(0)
         quote, = self.send("试拍需要多少积分？只报价，不要实际试拍。", take)
         self.assertTrue(quote.get("requiresConfirmation"), quote)
         self.assert_charges(0)
@@ -125,6 +134,8 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         video = autonomy.DirectorAutonomyWorkflowTest._create_stored_video_run(self, "agent-qa-video", self.alice)
         tool = "create_run_follow_up", {"run_id": video.id, "kind": "upscale", "resolution": "1080p", "mode": "fast"}
         with patch.object(follow_up_service, "assert_model_available"), patch.object(follow_up_service, "assert_provider_ready"):
+            self.send("超分失败了", tool)
+            self.assert_charges(0)
             quote, = self.send("视频超分需要多少积分？只报价，不要超分。", tool)
             self.assertTrue(quote.get("requiresConfirmation"), quote)
             self.assert_charges(0)

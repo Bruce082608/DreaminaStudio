@@ -9,6 +9,7 @@ from dataclasses import dataclass
 _QUOTED = re.compile(r'「[^」]*」|“[^”]*”|"[^"]*"|\x60[^\x60]*\x60')
 _QUERY = re.compile(
     r"[?？]|进度|进展|怎么|如何|为何|为什么|是否|什么时候|还要多久|好了[吗没]|分析一下|解释一下|"
+    r"在哪|发给?我|取回|下载|收到了|做得|已完成|生成完|失败了|失败原因|等我确认|等我同意|"
     r"多少(?:钱|分|积分)|费用|报价|询价|估价|价格|多少钱|值不值|只(?:想|是)?(?:问|看|查|要了解)|"
     r"(?<!自动)跟进(?:一下)?(?:[，。！\s]|$)|(?:吗|么|了吗|了没)[。！\s]*$|"
     r"\b(?:status|progress|cost|price|quote|how|why|when|what|would|could|can)\b", re.I,
@@ -20,17 +21,27 @@ _STOP = re.compile(
     r"(?:生成|创作|制作|做|下单|启动|开启|启用|恢复|拍|提交|出图|执行|扣|收费|付费|试拍|超分|转正片|重试|修改|替换|删除|任务|视频)|"
     r"\b(?:no|not|never|don['’]?t|cancel|stop|pause|wait)\b", re.I,
 )
+# Look for an instruction at a clause boundary. A mention of a verb in
+# "the video you generated" or a past-tense report is not a new order.
+_COMMAND = (
+    r"(?:^|[\s，。；：！,:;!])(?:请|麻烦|帮我|给我|我想要?|我需要|直接|马上|现在|再|先|只|就|继续)*"
+    r"(?:(?:使用|用|拿|按|根据|以|把|将|为|照着|给|替|给第|对|第一镜|第[一二三四五六七八九0-9]+镜)"
+    r"[^，。；：！,:;!\n]{0,60})?"
+)
+_NOT_REPORT = r"(?![的过了得完]|失败|成功|需要|已经|结束|完成|出来的|花费|异常)"
 _CREATE = re.compile(
-    r"生成|拍|做|制作|创作|画(?:个|一|张|幅|出)|绘制|出图|文生图|文生视频|图生图|图生视频|"
-    r"(?:来|要|给我)(?:一|个|条|张|部|支).{0,20}(?:片|图|海报|视频|广告)|"
-    r"\b(?:create|make|generate|render|draw|film)\b", re.I,
+    _COMMAND + r"(?:生成|拍|做|制作|创作|画(?:个|一|张|幅|出)|绘制|出图|纯?文生图|纯?文生视频|图生图|图生视频|"
+    r"(?:来|要|给我)(?:一|个|条|张|部|支).{0,20}(?:片|图|海报|视频|广告))" + _NOT_REPORT +
+    r"|^(?:please\s+)?(?:create|make|generate|render|draw|film)\b", re.I,
 )
 _DRAFT = re.compile(r"(?:先|只|仅).{0,16}(?:草稿|分镜|文案|方案|脚本|提示词)|(?:写|设计|拟|给).{0,8}(?:方案|脚本|提示词)")
 _EDIT = re.compile(r"改|调整|加入|加上|追加|添加|补充|增加|换成|替换|编辑|缩短|延长")
-_AUTO_ON = re.compile(r"(?:开启|启用|打开|恢复|重新启动|重新开始|继续|开始).{0,20}自动(?:跟进|重试|重提|重新提交)")
+_AUTO_ON = re.compile(_COMMAND + r"(?:开启|启用|打开|恢复|重新启动|重新开始|继续|开始).{0,20}自动(?:跟进|重试|重提|重新提交)" + _NOT_REPORT)
 _AUTO_OFF = re.compile(r"(?:停|关闭|取消|不要|别|禁止).{0,16}(?:重试|跟进|重提)")
 _TAKE = re.compile(r"试拍|预览图|备选版本")
-_CONVERT = {"upscale": "超分", "finalize": "转正片"}
+_REQUEST_TAKE = re.compile(_COMMAND + r"(?:试拍|(?:生成|做|拍).{0,12}(?:预览图|备选版本))" + _NOT_REPORT)
+_CONVERT = {kind: re.compile(_COMMAND + verb + _NOT_REPORT)
+            for kind, verb in (("upscale", "超分"), ("finalize", "转正片"))}
 
 
 @dataclass(frozen=True)
@@ -57,10 +68,10 @@ class DirectorIntent:
         return cls(text, question, stopped, create, edit, draft)
 
     def permits_take(self) -> bool:
-        return not self.question and not self.stopped and bool(_TAKE.search(self.text))
+        return not self.question and not self.stopped and bool(_REQUEST_TAKE.search(self.text))
 
     def permits_conversion(self, kind: str) -> bool:
-        return not self.question and not self.stopped and _CONVERT[kind] in self.text
+        return not self.question and not self.stopped and bool(_CONVERT[kind].search(self.text))
 
     def permits_retry_switch(self, enabled: bool) -> bool:
         if self.question:
