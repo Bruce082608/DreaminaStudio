@@ -427,6 +427,53 @@ class AccountPoolResilienceTest(AccountPoolTestCase):
 
         self.assertFalse(main.is_retryable_generation_error(caught.exception))
 
+    async def test_query_compliance_warning_without_terminal_failure_preserves_the_debit(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, account_id="acct-a")
+        account = GenerationAccount(id=self.acct_a.id, command=("fake",))
+        for detail in (
+            "AigcComplianceConfirmationRequired private-debug-output",
+            '{"status":"error","submit_id":"official-submit-1","reason":"AigcComplianceConfirmationRequired"}',
+            '{"submit_id":"official-submit-1","status":"error","data":{"gen_status":"processing"}}',
+        ):
+            refusal = jimeng_cli.JimengCliComplianceConfirmationRequired(detail)
+            with (
+                self.subTest(detail=detail),
+                patch.object(jimeng_cli, "run_cli_json", AsyncMock(side_effect=refusal)),
+                patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+            ):
+                with self.assertRaises(JimengCliTaskPending) as caught:
+                    await main.execute_generation_task(task, account)
+                self.assertIn("合规", str(caught.exception))
+                await main.handle_generation_failure(task, account, caught.exception, True)
+        self.assertEqual((shot.externalTaskId, shot.accountId), ("official-submit-1", "acct-a"))
+        self.assertNotIn("private-debug-output", str(self.store.get_shot(shot.id)))
+        self.assertEqual([t["type"] for t in self.store.list_credit_transactions(run_id=run.id)], ["debit"])
+        result = JimengCliResult("https://media.example/owned.mp4", [], "official-submit-1")
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock(return_value=result)) as resumed:
+            await main.execute_generation_task(task, account)
+        self.assertEqual(resumed.await_args.kwargs["submit_id"], "official-submit-1")
+        self.assertEqual(self.store.get_agent_run(run.id)["status"], "completed")
+
+    async def test_confirmed_compliance_failure_on_the_same_receipt_refunds_once(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, account_id="acct-a")
+        account = GenerationAccount(id=self.acct_a.id, command=("fake",))
+        refusal = jimeng_cli.JimengCliComplianceConfirmationRequired(
+            '{"submit_id":"official-submit-1","gen_status":"failed","reason":"AigcComplianceConfirmationRequired"}'
+        )
+        with (
+            patch.object(jimeng_cli, "run_cli_json", AsyncMock(side_effect=refusal)),
+            patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+        ):
+            with self.assertRaises(jimeng_cli.JimengCliGenerationFailed) as caught:
+                await main.execute_generation_task(task, account)
+        self.assertEqual(caught.exception.submit_id, "official-submit-1")
+        self.assertFalse(agent_service.is_retryable_generation_error(caught.exception))
+        await main.handle_generation_failure(task, account, caught.exception, False)
+        self.assertEqual(self.store.get_user(user_id=self.user.id)["creditBalance"], 1000)
+        self.assertCountEqual([t["type"] for t in self.store.list_credit_transactions(run_id=run.id)], ["debit", "refund"])
+
     async def test_expired_login_while_polling_keeps_the_task_on_its_account(self):
         task, shot, run = await self.vip_task()
         self.mark_submitted(shot, run, account_id="acct-a")

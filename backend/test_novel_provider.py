@@ -1301,6 +1301,28 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
                     accept.assert_not_awaited()
                 self.assertEqual(list(self.output_dir.rglob("*.mp4")), [])
 
+    async def test_partial_or_duplicate_identity_never_binds_inner_upscale_receipt(self):
+        for raw in (
+            b'{"status":"ok","data":{"runId":"A","runId":"B","threadId":"t"}}',
+            b'{"runId":"A","parent":{"status":"ok","data":{"runId":"B","threadId":"t"}}',
+        ):
+            with self.subTest(raw=raw):
+                _, _, shot = self.job()
+                source = self.data_dir / "clip.mp4"
+                source.write_bytes(b"video")
+                accept = AsyncMock()
+                process = SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(raw, b"")))
+                with (
+                    patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=process)) as launch,
+                    self.assertRaises(JimengCliSubmissionUncertain),
+                ):
+                    await novel_provider.upscale_novel_video(
+                        shot=shot, account=self.lane_account, source_path=source, target="1080p",
+                        output_dir=self.output_dir, on_submit=accept, timeout_seconds=1,
+                    )
+                accept.assert_not_awaited()
+                self.assertEqual(launch.await_count, 1)
+
     async def test_upscale_rejects_conflicting_generation_ids_before_on_submit(self):
         _, _, shot = self.job()
         source = self.data_dir / "source.mp4"

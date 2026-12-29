@@ -38,6 +38,7 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Seq
 try:
     from . import app_config
     from .app_config import get_state_store
+    from .cli_json import generation_objects
     from .dreamina_capabilities import (
         NOVEL_DRAFT_FINAL_MODELS,
         NOVEL_PROVIDER,
@@ -54,7 +55,6 @@ try:
         build_process_env,
         communicate_cli_process,
         media_extensions,
-        _json_objects as generation_objects,
     )
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from .schemas import NovelImagePart, NovelNodeReceipt
@@ -62,6 +62,7 @@ try:
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
+    from cli_json import generation_objects
     from dreamina_capabilities import (
         NOVEL_DRAFT_FINAL_MODELS,
         NOVEL_PROVIDER,
@@ -78,7 +79,6 @@ except ImportError:  # pragma: no cover - flat layout fallback
         build_process_env,
         communicate_cli_process,
         media_extensions,
-        _json_objects as generation_objects,
     )
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from schemas import NovelImagePart, NovelNodeReceipt

@@ -1675,6 +1675,15 @@ async def wait_for_dreamina_result(
                 if isinstance(exc, JimengCliOfficialLoginRequired):
                     # The account pool stores and logs this exception's detail.
                     raise JimengCliOfficialLoginRequired(OFFICIAL_LOGIN_REQUIRED_GUIDANCE) from None
+                # The generic "status" describes the unsuccessful CLI call.
+                # Only the accepted generation's explicit failure is terminal.
+                reply = replies[-1] if replies and isinstance(replies[-1], dict) else {}
+                statuses = [find_generation_status({key: reply[key]}) for key in ("gen_status", "task_status")
+                            if key in reply]
+                if statuses and all(value in failed_statuses for value in statuses):
+                    raise JimengCliGenerationFailed(
+                        submit_id=submit_id, reason="AigcComplianceConfirmationRequired", result={},
+                    ) from None
                 raise
             except JimengCliError as exc:
                 # A network blip, command timeout or failed spawn must not

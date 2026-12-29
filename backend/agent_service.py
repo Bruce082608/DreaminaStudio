@@ -2853,6 +2853,14 @@ async def _generate_scene(task: GenerationTask, account: GenerationAccount, run:
                     on_update=record_external_update,
                     timeout_seconds=command_timeout_seconds,
                 )
+        except JimengCliComplianceConfirmationRequired:
+            if not shot.externalTaskId:
+                raise
+            # A rejected status request does not cancel an acknowledged order.
+            # Explicit terminal failures already raise JimengCliGenerationFailed.
+            raise JimengCliTaskPending(
+                shot.externalTaskId, detail="查询受合规确认限制，请管理员在原账号完成授权",
+            ) from None
         except JimengCliOfficialLoginRequired as exc:
             replacement = await on_official_login_expired(task, account, shot, exc)
             if replacement is None:
