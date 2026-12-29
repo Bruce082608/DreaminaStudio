@@ -418,6 +418,22 @@ CLI output
         self.assertIn("错误码 4013", str(raised.exception))
         self.assertNotIn("绑定剪映账号", str(raised.exception))
 
+    async def test_legacy_timeout_after_process_start_requires_manual_reconciliation(self):
+        process = FakeCliProcess(returncode=None)
+        process.communicate = AsyncMock(side_effect=[TimeoutError(), (b"", b"")])
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(jimeng_cli, "resolve_dreamina_command", return_value=[]),
+            patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)) as launch,
+            self.assertRaises(jimeng_cli.JimengCliSubmissionUncertain),
+        ):
+            await jimeng_cli.generate_video(
+                prompt="test", duration=5, ratio="16:9", model="seedance2.0fast",
+                region="cn", output_dir=Path(folder), cli_backend="legacy", command_override=["fake"],
+            )
+        self.assertEqual(launch.await_count, 1)
+        self.assertEqual(process.returncode, -9)
+
     async def test_legacy_model_cache_miss_refreshes_same_pool_and_retries_once(self):
         cache_miss = FakeCliProcess(
             returncode=1,

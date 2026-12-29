@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import quote
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Awaitable, Callable, Iterable, Optional
 
 try:
     from .dreamina_capabilities import (
@@ -193,6 +193,15 @@ class JimengCliTaskPending(JimengCliError):
 
 class JimengCliSubmissionUncertain(JimengCliError):
     pass
+
+
+def _submission_response_lost(message: str) -> bool:
+    # Only for commands that can create a paid task. A query can be repeated.
+    text = message.lower()
+    return any(marker in text for marker in (
+        "超时", "timeout", "timed out", "connection", "econnreset", "unexpected eof",
+        "未返回可解析的 json", "未返回 json object", "bad gateway", "service unavailable",
+    )) or bool(re.search(r"\b50[234]\b", text))
 
 
 class JimengCliOfficialLoginRequired(JimengCliError):
@@ -1282,6 +1291,7 @@ async def generate_media_with_dreamina(
     timeout_seconds: int = 1800,
     command_override: Iterable[str] = (),
     env_overrides: Optional[dict[str, str]] = None,
+    before_submit: Optional[Callable[[], Awaitable[None]]] = None,
     on_submit: Optional[Callable[[str], Any]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
 ) -> JimengCliResult:
@@ -1327,6 +1337,8 @@ async def generate_media_with_dreamina(
     ]
 
     try:
+        if before_submit:
+            await before_submit()
         try:
             result = await run_cli_json(
                 arguments,
@@ -1334,9 +1346,9 @@ async def generate_media_with_dreamina(
                 env_overrides=env_overrides,
             )
         except JimengCliError as exc:
-            if "命令超时" in str(exc):
+            if type(exc) is JimengCliError and _submission_response_lost(str(exc)):
                 raise JimengCliSubmissionUncertain(
-                    "即梦提交响应不确定；为避免重复扣费，已停止自动重试"
+                    "即梦提交响应不确定；为避免重复扣费，已停止自动重试", detail=str(exc),
                 ) from exc
             raise
     finally:
@@ -1688,6 +1700,7 @@ async def generate_media(
     cli_backend: str = "auto",
     command_override: Iterable[str] = (),
     env_overrides: Optional[dict[str, str]] = None,
+    before_submit: Optional[Callable[[], Awaitable[None]]] = None,
     on_submit: Optional[Callable[[str], Any]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
 ) -> JimengCliResult:
@@ -1749,6 +1762,7 @@ async def generate_media(
             timeout_seconds=timeout_seconds,
             command_override=official_override,
             env_overrides=env_overrides,
+            before_submit=before_submit,
             on_submit=on_submit,
             on_update=on_update,
         )
@@ -1766,6 +1780,7 @@ async def generate_media(
         timeout_seconds=timeout_seconds,
         command_override=configured_command,
         env_overrides=env_overrides,
+        before_submit=before_submit,
         on_submit=on_submit,
     )
 
@@ -1846,6 +1861,7 @@ async def _generate_video_legacy(
     timeout_seconds: int = 1800,
     command_override: Iterable[str] = (),
     env_overrides: Optional[dict[str, str]] = None,
+    before_submit: Optional[Callable[[], Awaitable[None]]] = None,
     on_submit: Optional[Callable[[str], Any]] = None,
 ) -> JimengCliResult:
     configured_command = list(command_override)
@@ -1894,6 +1910,8 @@ async def _generate_video_legacy(
 
         creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         refreshed_model_cache = False
+        if before_submit:
+            await before_submit()
         while True:
             process = await asyncio.create_subprocess_exec(
                 *arguments,
@@ -1917,7 +1935,7 @@ async def _generate_video_legacy(
             except asyncio.TimeoutError as exc:
                 process.kill()
                 await process.communicate()
-                raise JimengCliError("即梦 CLI 生成超时") from exc
+                raise JimengCliSubmissionUncertain("即梦 CLI 生成超时，提交结果待人工核对") from exc
 
             stdout_text = stdout.decode("utf-8", errors="replace")
             stderr_text = stderr.decode("utf-8", errors="replace")
@@ -1942,13 +1960,18 @@ async def _generate_video_legacy(
                         f"即梦账号模型能力刷新失败，请稍后重试：{str(exc)[:300]}"
                     ) from exc
                 continue
+            if _submission_response_lost(detail):
+                raise JimengCliSubmissionUncertain("即梦提交响应不确定，已停止自动重试", detail=detail)
             friendly_detail = friendly_generation_failure_detail(detail)
             raise JimengCliError(
                 f"即梦 CLI 生成失败：{friendly_detail}",
                 detail="\n".join(part for part in (stdout_text, stderr_text) if part.strip()),
             )
 
-        result = parse_json_output(stdout_text)
+        try:
+            result = parse_json_output(stdout_text)
+        except JimengCliError as exc:
+            raise JimengCliSubmissionUncertain("即梦提交响应无法解析，已停止自动重试", detail=str(exc)) from exc
         submit_id = find_submit_id(result)
         if submit_id and on_submit:
             callback_result = on_submit(submit_id)
