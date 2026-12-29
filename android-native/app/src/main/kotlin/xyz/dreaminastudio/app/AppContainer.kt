@@ -173,7 +173,7 @@ class AppContainer(context: Context) {
             authRepository.session.collect { session ->
                 when (session) {
                     is SessionState.Authenticated -> {
-                        runsRepository.start(session.user.id)
+                        runsRepository.start(session.user.id, serverConfigStore.currentConfig.apiBaseUrl)
                         notificationsRepository.start(session.user.id)
                     }
                     SessionState.Unauthenticated -> {
