@@ -2009,12 +2009,14 @@ class StateStore:
             ((_owner_key_digest(row["user_id"], row["conversation_id"]),) for row in rows),
         )
 
-    def create_studio_conversation(self, *, conversation_id: str, user_id: str, title: str) -> Dict[str, Any]:
-        """Insert the conversation if it is new; returns whatever row owns the id."""
+    def create_studio_conversation(
+        self, *, conversation_id: str, user_id: str, title: str, require_new: bool = False,
+    ) -> Dict[str, Any]:
+        """A chat with no loaded history must not adopt a concurrently created conversation."""
         now = time.time()
         with self.transaction() as connection:
             _check_conversation_available(connection, user_id, conversation_id)
-            connection.execute(
+            created = connection.execute(
                 """
                 INSERT INTO studio_agent_conversations (id, user_id, title, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?)
@@ -2026,6 +2028,8 @@ class StateStore:
                 "SELECT * FROM studio_agent_conversations WHERE id = ?",
                 (conversation_id,),
             ).fetchone()
+            if require_new and not created.rowcount and row["user_id"] == user_id:
+                raise DirectorConflict("其他页面已创建此对话，请刷新后再发送。")
             return self._decode_studio_conversation(row, include_messages=True)
 
     def get_studio_conversation(
@@ -2093,6 +2097,7 @@ class StateStore:
     def set_studio_conversation_options(
         self, *, conversation_id: str, user_id: str, reasoning_effort: str, video_mode: Optional[str] = None,
         model_choice: Optional[str] = None, execution_mode: Optional[str] = None,
+        expected: Optional[Dict[str, Any]] = None,
     ) -> bool:
         if reasoning_effort not in ("low", "high", "max"):
             raise ValueError("Invalid director reasoning level")
@@ -2103,6 +2108,19 @@ class StateStore:
         if execution_mode not in (None, "auto", "confirm"):
             raise ValueError("Invalid director execution mode")
         with self.transaction() as connection:
+            if expected is not None:
+                current = connection.execute(
+                    """SELECT created_at, updated_at, reasoning_effort, video_mode, model_choice, execution_mode
+                       FROM studio_agent_conversations WHERE id=? AND user_id=?""",
+                    (conversation_id, user_id),
+                ).fetchone()
+                if not current:
+                    return False
+                if tuple(current) != (
+                    expected["createdAt"], expected["updatedAt"], expected["reasoningEffort"],
+                    expected["videoMode"], expected["modelChoice"], expected["executionMode"],
+                ):
+                    raise DirectorConflict("对话或设置已在其他页面更改，请刷新后重新确认。")
             cursor = connection.execute(
                 """UPDATE studio_agent_conversations SET reasoning_effort = ?, video_mode = COALESCE(?, video_mode),
                           model_choice = COALESCE(?, model_choice),
@@ -2125,7 +2143,7 @@ class StateStore:
             cursor = connection.execute(
                 """
                 UPDATE studio_agent_conversations
-                SET messages = ?, message_count = ?, updated_at = ?,
+                SET messages = ?, message_count = ?, updated_at = MAX(?, updated_at + 0.000001),
                     title = CASE WHEN title_customized THEN title ELSE COALESCE(?, title) END
                 WHERE id = ? AND user_id = ?
                 """,
@@ -2164,7 +2182,7 @@ class StateStore:
             connection.execute(
                 """
                 UPDATE studio_agent_conversations
-                SET messages = ?, message_count = ?, updated_at = ?,
+                SET messages = ?, message_count = ?, updated_at = MAX(?, updated_at + 0.000001),
                     title = CASE WHEN title_customized THEN title ELSE COALESCE(?, title) END
                 WHERE id = ? AND user_id = ?
                 """,
@@ -2365,11 +2383,12 @@ class StateStore:
         # Must run inside the same BEGIN IMMEDIATE as the action, edit or
         # charged run. A duplicate aborts all side effects of the losing tool.
         current = connection.execute(
-            """SELECT created_at, COALESCE(execution_mode, 'confirm') AS mode
+            """SELECT created_at, updated_at, COALESCE(execution_mode, 'confirm') AS mode
                FROM studio_agent_conversations WHERE id=? AND user_id=?""", (conversation_id, user_id),
         ).fetchone()
         if (not current or current["mode"] != turn.execution_mode
                 or (turn.conversation_id and turn.conversation_id != conversation_id)
+                or (turn.conversation_updated_at is not None and current["updated_at"] != turn.conversation_updated_at)
                 or (turn.conversation_created_at is not None and current["created_at"] != turn.conversation_created_at)):
             raise DirectorConflict("对话或执行模式已变化，请核对最新设置后重新确认。")
         prior = self.find_director_submission(user_id, conversation_id, turn, connection=connection)

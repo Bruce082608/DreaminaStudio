@@ -290,7 +290,11 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
     reasoning_effort = options.reasoningEffort or (conversation or {}).get("reasoningEffort", "high")
     video_mode = options.videoMode or (conversation or {}).get("videoMode", "preset")
     model_choice = options.modelChoice or (conversation or {}).get("modelChoice", "normal")
-    requested_execution_mode = options.executionMode or (conversation or {}).get("executionMode")
+    # Legacy clients cannot display the spending mode. A saved auto setting
+    # from another client is not consent to spend on this message.
+    requested_execution_mode = options.executionMode
+    if requested_execution_mode is None and (conversation or {}).get("executionMode") == "auto":
+        requested_execution_mode = "confirm"
     execution_mode: studio_agent.DirectorExecutionMode = requested_execution_mode or "confirm"
 
     resources = AsyncExitStack()
@@ -303,6 +307,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
                     conversation_id=conversation_id,
                     user_id=current_user.id,
                     title=DEFAULT_CONVERSATION_TITLE,
+                    require_new=True,
                 )
             except studio_agent.DirectorConflict as exc:
                 raise HTTPException(409, str(exc)) from exc
@@ -316,10 +321,15 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         director_defaults = account_service.load_settings(stored_user).directorDefaults.model_dump(exclude_defaults=True)
         history = await run_blocking('director_history_load', load_history, conversation)
         await run_blocking('director_compact', studio_agent.compact_history, history + adapter.messages, model_choice)
-        saved = await run_blocking('director_options_save', store.set_studio_conversation_options,
-            conversation_id=conversation_id, user_id=current_user.id,
-            reasoning_effort=reasoning_effort, video_mode=video_mode, model_choice=model_choice,
-            execution_mode=requested_execution_mode)
+        try:
+            saved = await run_blocking(
+                "director_options_save", store.set_studio_conversation_options,
+                conversation_id=conversation_id, user_id=current_user.id, expected=conversation,
+                reasoning_effort=reasoning_effort, video_mode=video_mode, model_choice=model_choice,
+                execution_mode=requested_execution_mode,
+            )
+        except studio_agent.DirectorConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
         if not saved:
             raise HTTPException(409, "该对话已删除，请新建对话后再发送。")
     except BaseException:
@@ -364,7 +374,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
                                   for message in history[-2:] for part in message.parts),
                 ),
                 turn=replace(turn, conversation_id=conversation_id, conversation_created_at=conversation["createdAt"],
-                             execution_mode=execution_mode),
+                             conversation_updated_at=conversation["updatedAt"], execution_mode=execution_mode),
             ),
             model=model,
             model_settings=model.reply_settings(reasoning_effort),

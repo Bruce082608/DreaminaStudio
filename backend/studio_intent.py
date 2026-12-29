@@ -22,6 +22,7 @@ class DirectorTurn:
     conversation_id: str = ""
     conversation_created_at: float | None = None
     execution_mode: str = "confirm"
+    conversation_updated_at: float | None = None
 
     @classmethod
     def from_chat(cls, message_id: str, text: str, ordered_ids: list[str], *, transport_id: str = ""):
