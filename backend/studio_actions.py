@@ -1024,6 +1024,22 @@ def _pending_reference_names(payload: Dict[str, Any]) -> Dict[str, str]:
     return {shot["generatedReferenceId"]: shot["title"] for shot in _phase_shots(payload)}
 
 
+def _renew_generated_reference(payload: Dict[str, Any], shot: Dict[str, Any]) -> None:
+    """An earlier, partially successful import may already own the old ID."""
+    old_id = shot["generatedReferenceId"]
+    new_id = f"ref-{secrets.token_hex(12)}"
+    for dependent in _video_shots(payload):
+        request = dependent["request"]
+        if old_id not in request.get("imageIds", []):
+            continue
+        # Verify the previous binding before signing the one slot that changed.
+        _check_approved_request(dependent, AgentCreatePayload(**request))
+        request["imageIds"] = [new_id if key == old_id else key for key in request["imageIds"]]
+        request["imageNames"] = _reference_names(request["imageIds"])
+        dependent["approvedSignature"] = _request_signature(AgentCreatePayload(**request), dependent.get("limitTuning"))
+    shot["generatedReferenceId"] = new_id
+
+
 async def edit_plan_shot(
     action_id: str, index: int, user: UserRecord, edit: ShotEdit, *, director_style: Optional[str] = None,
     additional_images: Sequence[str] = (),
@@ -1084,6 +1100,8 @@ async def edit_plan_shot(
             new_price = price_shot(updated_request, user, pending_image_ids=_pending_reference_names(payload))
             if shot.get("runId"):
                 _note_finished_runs(payload, user)
+                if shot.get("generatedReferenceId") and payload.get("phase") == PHASE_REFERENCES:
+                    _renew_generated_reference(payload, shot)
                 _start_new_attempt(shot, reason="已修改分镜，等待确认")
                 payload["events"] = [
                     event for event in payload.get("events", [])
