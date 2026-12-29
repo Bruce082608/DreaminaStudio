@@ -49,6 +49,8 @@ async def exercise(directory):
     isolate(directory)
     import uvicorn
     from backend import agent_service, app_config, main, studio_actions, studio_agent
+    from backend.event_bus import user_topic
+    from backend.runtime_state import event_bus
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
     from backend.jimeng_cli import JimengCliResult
     from backend.routes import auth_routes
@@ -116,11 +118,32 @@ async def exercise(directory):
     )
     agent_service.generation_scheduler = scheduler
 
+    cursors = []
+
+    def publish_backlog():
+        owner = (directory / "owner").read_text(encoding="ascii")
+        with store.transaction() as connection:
+            notifications = [
+                store.create_notification({
+                    "id": f"notice-{i}", "eventKey": f"offline-{i}", "recipientUserId": owner,
+                    "type": "admin_message", "title": "Offline", "message": "Ready", "createdAt": 2_000_000_000 + i,
+                }, connection=connection) for i in range(1, 381)
+            ]
+        for item in notifications:
+            event_bus.publish(user_topic(owner), {"type": "notification", "notification": item})
+
     async def observed_app(scope, receive, send):
         async def observed(message):
             if message["type"] == "http.response.start":
                 requests.append((scope["method"], scope["path"].split("/")[1:3], message["status"]))
             await send(message)
+            if scope.get("path") != "/notifications/stream":
+                return
+            if message["type"] == "http.response.start":
+                cursors.append(scope["query_string"])
+            elif len(cursors) == 1 and message.get("body", b"").startswith(b"event: session"):
+                # Hold this single ASGI reader while a worker thread commits and publishes a burst.
+                await asyncio.to_thread(publish_backlog)
 
         await main.app(scope, receive, observed)
 
@@ -151,12 +174,13 @@ async def exercise(directory):
                 assert store.get_user(user_id=record["userId"])["creditBalance"] == 980
             assert len([r for r in requests if r[:2] == ("POST", ["agent", "runs"]) and r[2] == 200]) == 2
             assert ("GET", ["agent", "events"], 200) in requests
+            assert cursors == [b"after=2000000000", b"after=2000000256"], cursors
             assert requests.count(("POST", ["studio-agent", "chat"], 200)) == 2
             assert ("POST", ["studio-agent", "actions"], 409) in requests
             with store.transaction(immediate=False) as db:
                 assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             print("Kotlin/FastAPI passed", len(requests), "HTTP responses, 2 users, 2 references, "
-                  "2 order replies, 2 chat replies, 1 director turn, 409 stale approval, "
+                  "380 ordered notices across 2 connections, 2 order replies, 2 chat replies, 1 director turn, 409 stale approval, "
                   "2 provider calls, 2 debits, balance 980, SQLite ok")
         except Exception:
             print("Offline HTTP responses (without query strings)", requests)

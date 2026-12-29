@@ -939,6 +939,30 @@ async def stream_notifications(
             separators=(",", ":"),
         )
 
+    async def replay(cursor: float):
+        store = get_state_store()
+        recent = await asyncio.to_thread(
+            store.list_notifications, recipient_user_id=user_id,
+            after_created_at=cursor, limit=101 if cursor > 0 else 100,
+        )
+        if len(recent) <= 100:
+            for item in reversed(recent):
+                yield item
+            return
+        # A reconnect with a real cursor must start at the oldest unseen item.
+        # Bound the scan at the original high-water mark; live writes are queued.
+        through = recent[0]["createdAt"]
+        last_id = None
+        while True:
+            page = await asyncio.to_thread(
+                store.notification_replay_page, user_id, after=cursor, after_id=last_id, through=through,
+            )
+            for item in page:
+                yield item
+            if len(page) < 100:
+                return
+            cursor, last_id = page[-1]["createdAt"], page[-1]["id"]
+
     async def event_stream():
         topic = user_topic(user_id)
         queue = event_bus.subscribe(
@@ -949,12 +973,7 @@ async def stream_notifications(
         try:
             yield "retry: 2000\n\n"
             yield "event: banner\ndata: {}\n\n"
-            catch_up = get_state_store().list_notifications(
-                recipient_user_id=user_id,
-                after_created_at=cursor,
-                limit=100,
-            )
-            for notification in reversed(catch_up):
+            async for notification in replay(cursor):
                 cursor = max(cursor, float(notification["createdAt"]))
                 yield f"event: notification\ndata: {encode(notification)}\n\n"
             # A resume has no inbox notice. Resync on every reconnect, after

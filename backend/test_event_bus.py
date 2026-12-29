@@ -320,6 +320,40 @@ class RealtimeStreamTest(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_nonzero_cursor_replays_more_than_one_page_in_order_with_tied_times(self):
+        # Rows 100..102 share a timestamp across the page boundary.
+        expected = [f"burst-{i:03d}" for i in range(1, 108)]
+        for i, title in enumerate(expected, 1):
+            self.store_notification(title=title, created_at=1000 + (100 if 100 <= i <= 102 else i))
+
+        async def scenario():
+            request, user = self.stream_request()
+            stream = (await auth_routes.stream_notifications(request, after=1000, current_user=user)).body_iterator
+            received = []
+            try:
+                async for item in stream:
+                    if item.startswith("event: control"):
+                        break
+                    if item.startswith("event: notification"):
+                        received.append(json.loads(item.split("data: ", 1)[1])["title"])
+                self.assertEqual(received, expected)
+            finally:
+                await stream.aclose()
+
+            initial = (await auth_routes.stream_notifications(request, current_user=user)).body_iterator
+            try:
+                recent = []
+                async for item in initial:
+                    if item.startswith("event: control"):
+                        break
+                    if item.startswith("event: notification"):
+                        recent.append(json.loads(item.split("data: ", 1)[1])["title"])
+                self.assertEqual(recent, expected[-100:])
+            finally:
+                await initial.aclose()
+
+        asyncio.run(asyncio.wait_for(scenario(), 5))
+
     def test_revocation_stops_queued_private_events_and_releases_subscribers(self):
         async def scenario():
             for route, opening, local in [

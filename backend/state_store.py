@@ -2970,13 +2970,28 @@ class StateStore:
         sql = (
             "SELECT * FROM notifications WHERE "
             + " AND ".join(clauses)
-            + " ORDER BY created_at DESC LIMIT ?"
+            + " ORDER BY created_at DESC, id DESC LIMIT ?"
         )
         with self.connection() as connection:
             return [
                 self._decode_notification(row)
                 for row in connection.execute(sql, parameters)
             ]
+
+    def notification_replay_page(
+        self, recipient_user_id: str, *, after: float, after_id: Optional[str], through: float,
+    ) -> List[Dict[str, Any]]:
+        """Read one bounded page without holding a SQLite cursor across network writes."""
+        with self.connection() as connection:
+            rows = connection.execute(
+                """SELECT * FROM notifications
+                   WHERE recipient_user_id = ? AND type <> 'admin_banner'
+                     AND created_at BETWEEN ? AND ?
+                     AND (created_at > ? OR (? IS NOT NULL AND id > ?))
+                   ORDER BY created_at, id LIMIT 100""",
+                (recipient_user_id, after, through, after, after_id, after_id),
+            )
+            return [self._decode_notification(row) for row in rows]
 
     def list_sent_banners(self, *, limit: int, offset: int) -> List[Dict[str, Any]]:
         with self.connection() as connection:

@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.runBlocking
@@ -145,6 +146,21 @@ class LocalFastApiTest {
         try {
             val user = register("alice")
             assertEquals(1000, user.creditBalance)
+            // The fixture publishes more than a full server queue and one catch-up page.
+            fixture.resolve("owner").writeText(user.id)
+            val seen = mutableListOf<String>()
+            withTimeout(12_000) {
+                NotificationStreamClient(client) { auth.loginIdentity }.events(2_000_000_000.0).buffer(1)
+                    .first { event ->
+                        if (event is NotificationStreamEvent.BannerChanged) delay(150)
+                        if (event is NotificationStreamEvent.NewNotification) {
+                            assertEquals(user.id, event.notification.recipientUserId)
+                            seen.add(event.notification.id)
+                            event.notification.id == "notice-380"
+                        } else false
+                    }
+            }
+            assertEquals((1..380).map { "notice-$it" }, seen)
             repo.start(user.id, origin)
             val room = upload("room.png", "room-upload-android")
             val cup = upload("cup.png", "cup-upload-android")
