@@ -305,12 +305,24 @@ def persist_agent_run(run: AgentRun) -> bool:
         previous_status = account_service.stored_run_status(connection, payload["id"])
         store.upsert_agent_run(payload, connection=connection)
         notice = account_service.run_transition_notification(store, connection, payload, previous_status)
-    publish_run_event(payload)
-    _publish_studio_plan_settled(payload, previous_status)
-    account_service.publish_created(notice)
+    _publish_committed_snapshot(payload, previous_status, notice)
     if payload.get("status") not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
         _trim_terminal_run_cache()
     return True
+
+
+def _publish_committed_snapshot(payload, previous_status, notice):
+    # Nothing after COMMIT can turn an accepted result into a provider
+    # failure. A disconnected subscriber must not suppress other notices.
+    for publish, args in (
+        (publish_run_event, (payload,)),
+        (_publish_studio_plan_settled, (payload, previous_status)),
+        (account_service.publish_created, (notice,)),
+    ):
+        try:
+            publish(*args)
+        except Exception:
+            logger.exception("Could not publish a committed update for run %s.", payload["id"])
 
 
 def shot_storage_payload(shot: Shot) -> dict[str, Any]:
@@ -353,12 +365,14 @@ def _runtime_snapshot(run):
 def _persist_snapshot(payload, shots, *, expected_run=None):
     with run_state_lock(payload['id']):
         if expected_run is not None and agent_runs.get(payload['id']) is not expected_run:
-            return
+            return False
         if expected_run is not None and payload['status'] == "reconciling" and expected_run.status != "reconciling":
-            return  # A manual stop won the race with an in-flight poll.
-        _write_runtime_snapshot(payload, shots)
+            return False  # A manual stop won the race with an in-flight poll.
+        if not _write_runtime_snapshot(payload, shots):
+            return False
     if payload.get('status') not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
         _trim_terminal_run_cache()
+    return True
 
 
 def _write_runtime_snapshot(payload, shots):
@@ -368,15 +382,14 @@ def _write_runtime_snapshot(payload, shots):
             store.get_user(user_id=payload['userId'], connection=connection)
         except RecordNotFoundError:
             logger.warning('Skipping persistence for run %s: user missing', payload['id'])
-            return
+            return False
         previous_status = account_service.stored_run_status(connection, payload['id'])
         store.upsert_agent_run(payload, connection=connection)
         for shot in shots:
             store.upsert_shot(shot, connection=connection)
         notice = account_service.run_transition_notification(store, connection, payload, previous_status)
-    publish_run_event(payload)
-    _publish_studio_plan_settled(payload, previous_status)
-    account_service.publish_created(notice)
+    _publish_committed_snapshot(payload, previous_status, notice)
+    return True
 
 
 async def sync_run_from_shots_async(run):
@@ -1201,13 +1214,33 @@ async def finalize_single_run(run: AgentRun) -> None:
         return
     if run.status == "completed" and run.finalVideoUrl:
         return
-    run.finalVideoUrl = shot.videoUrl
-    run.status = "completed"
-    run.stage = "completed"
-    run.progress = 100
-    run.error = None
-    run.updatedAt = time.time()
-    await persist_runtime_state_async(run)
+    # Keep the live entry at result_ready until SQLite accepts both the run
+    # and the shot. A later pass can complete it without contacting a provider.
+    final = dict(finalVideoUrl=shot.videoUrl, status="completed", stage="completed",
+                 progress=100, error=None, updatedAt=time.time())
+    snapshot = _runtime_snapshot(run.model_copy(update=final))
+    try:
+        committed = await run_blocking("generation_persist", _persist_snapshot, *snapshot, expected_run=run)
+    except (sqlite3.Error, OSError):
+        logger.exception("Final write pending for run %s. Retaining the result for reconciliation.", run.id)
+        return
+    if committed and agent_runs.get(run.id) is run:
+        for name, value in final.items():
+            setattr(run, name, value)
+
+
+async def _persist_received_result(run: AgentRun) -> None:
+    """Checkpoint the result first, then publish completion. Neither step may repeat a paid submission."""
+    try:
+        await sync_run_from_shots_async(run)
+    except (sqlite3.Error, OSError):
+        if run.stage != "result_ready":
+            raise
+        # The final transaction also includes the shot, so try it once even
+        # if this intermediate checkpoint could not be stored.
+        logger.exception("Result checkpoint failed for %s. Retrying with the final transaction.", run.id)
+    await finalize_single_run(run)
+
 
 def generation_error_detail(exc: Exception) -> str:
     """Keep original upstream context for the admin task view and persisted audit."""
@@ -1523,16 +1556,6 @@ def apply_dreamina_result_to_shot(
     scene_output_dir: Path,
     media_kind: str = "video",
 ) -> None:
-    if result.submit_id:
-        shot.externalTaskId = result.submit_id
-    shot.externalSubmissionUncertain = False
-    shot.externalStatus = "success"
-    shot.externalReconciliationState = "completed"
-    shot.externalQueueAhead = None
-    shot.externalQueuePosition = None
-    shot.externalQueueTotal = None
-    shot.externalEstimatedWaitSeconds = None
-    shot.externalQueueUpdatedAt = time.time()
     allowed_extensions = media_extensions(media_kind)
     local_media_urls: List[str] = []
     for file_value in result.files:
@@ -1543,10 +1566,25 @@ def apply_dreamina_result_to_shot(
             local_url = local_path_to_output_url(candidate)
             if local_url and local_url not in local_media_urls:
                 local_media_urls.append(local_url)
-    remote_media_urls = [url for url in (result.media_urls or []) if url]
-    if not remote_media_urls and result.video_url:
-        remote_media_urls = [result.video_url]
+    remote_media_urls = [url.strip() for url in (result.media_urls or []) if url and url.strip()]
+    if not remote_media_urls and result.video_url and result.video_url.strip():
+        remote_media_urls = [result.video_url.strip()]
     media_urls = local_media_urls or remote_media_urls
+    if not media_urls:
+        receipt = result.submit_id or shot.externalTaskId
+        if receipt:
+            raise JimengCliTaskPending(receipt, detail="尚未取得可交付的媒体，将继续查询原任务")
+        raise JimengCliSubmissionUncertain("生成服务未返回任务编号或媒体，需核对提交结果")
+    if result.submit_id:
+        shot.externalTaskId = result.submit_id
+    shot.externalSubmissionUncertain = False
+    shot.externalStatus = "success"
+    shot.externalReconciliationState = "completed"
+    shot.externalQueueAhead = None
+    shot.externalQueuePosition = None
+    shot.externalQueueTotal = None
+    shot.externalEstimatedWaitSeconds = None
+    shot.externalQueueUpdatedAt = time.time()
     shot.mediaType = media_kind
     shot.mediaUrls = media_urls
     shot.videoUrl = media_urls[0] if media_urls else None
@@ -1777,7 +1815,7 @@ async def reconcile_late_official_results() -> int:
                 await run_blocking("generation_expire", expire_generation_run, run)
     candidates = late_reconciliation_candidates()
     for ready_run in list(agent_runs.values()):
-        if ready_run.status == "generating" and ready_run.stage == "result_ready":
+        if ready_run.status == "generating" and ready_run.stage == "result_ready" and ready_run.id not in active:
             await finalize_single_run(ready_run)
             if ready_run.status == "completed":
                 recovered += 1
@@ -1925,7 +1963,11 @@ async def reconcile_late_official_results() -> int:
                 or shot.externalReconciliationState != "pending"
             ):
                 continue
-            apply_dreamina_result_to_shot(shot, result, scene_output_dir, run_media_kind(run))
+            try:
+                apply_dreamina_result_to_shot(shot, result, scene_output_dir, run_media_kind(run))
+            except JimengCliTaskPending:
+                logger.info("Receipt for scene %s has no media yet. Keeping it for the next poll.", shot.id)
+                continue
             if all(
                 (current := shots_db.get(scene.id))
                 and current.status == "completed"
@@ -1936,8 +1978,9 @@ async def reconcile_late_official_results() -> int:
                 run.stage = "result_ready"
                 run.error = None
                 run.updatedAt = time.time()
-        await sync_run_from_shots_async(run)
-        await finalize_single_run(run)
+        await _persist_received_result(run)
+        if run.status != "completed":
+            continue
         recovered += 1
         logger.warning(
             "Recovered late official result for run %s scene %s; existing refund remains intact.",
@@ -2397,8 +2440,9 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     else:
         raise RuntimeError(f"不支持的即梦接入模式：{settings.jimengMode}")
 
-    await sync_run_from_shots_async(run)
-    await finalize_single_run(run)
+    await _persist_received_result(run)
+    if run.stage == "result_ready":
+        return
     await run_blocking('generation_refund', maybe_refund_failed_run, run)
     logger.info(
         "%s scene %s completed on account %s (attempt %s).",
@@ -2534,6 +2578,13 @@ async def handle_generation_failure(
     run = agent_runs.get(task.run_id)
     shot = shots_db.get(task.scene_id)
     if not run or not shot:
+        return
+    if shot.status == "completed" and shot.videoUrl and run.status != "failed":
+        # Lease cleanup and other local housekeeping can still raise after a
+        # valid result arrived. Preserve it for the ordinary completion pass.
+        logger.warning("Local bookkeeping failed after receiving scene %s. Keeping its result.", shot.id)
+        if run.status != "completed":
+            await _persist_received_result(run)
         return
     provider = task.provider or JIMENG_PROVIDER
     if isinstance(exc, JimengAccountLeaseBusy):

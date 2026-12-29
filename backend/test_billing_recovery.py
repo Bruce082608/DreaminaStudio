@@ -380,6 +380,115 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(self.balance(), 1000 - saved["creditCost"])
         self.assertEqual(len(self.store.list_credit_transactions(run_id=run_id)), 1)
 
+    async def deliver(self, key, result):
+        async def submit(**kwargs):
+            await kwargs["before_submit"]()
+            await kwargs["on_submit"]("accepted-once")
+            return result
+
+        with patch.object(agent_service, "generate_media", AsyncMock(side_effect=submit)) as create:
+            response = await self.post(key)
+            self.assertEqual(response.status_code, 200, response.text)
+            await self.scheduler.wait_idle(timeout=5)
+        self.assertEqual(create.await_count, 1)
+        return response.json()["id"]
+
+    def assert_delivery(self, rid, delivery):
+        saved = self.store.get_agent_run(rid)
+        shot, = self.store.list_shots(run_id=rid)
+        self.assertEqual((saved["status"], shot["status"]), ("completed", "completed"))
+        self.assertEqual(saved["finalVideoUrl"], delivery.video_url)
+        self.assertEqual(shot["videoUrl"], delivery.video_url)
+        self.assertEqual(shot["externalTaskId"], delivery.submit_id)
+        self.assertEqual(self.balance(), 1000 - saved["creditCost"])
+        self.assertEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=rid)], ["debit"])
+
+    async def test_delivery_survives_a_rolled_back_shot_write_without_reposting_or_refunding(self):
+        original = self.store.upsert_shot
+        interrupted = []
+
+        def fail_once(shot, **kwargs):
+            if shot.get("status") == "completed" and not interrupted:
+                interrupted.append(shot["externalTaskId"])
+                raise sqlite3.OperationalError("rollback before media commit")
+            return original(shot, **kwargs)
+
+        delivery = JimengCliResult("https://media.example/complete.mp4", [], "accepted-once")
+        with (patch.object(self.store, "upsert_shot", fail_once),
+              patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll):
+            rid = await self.deliver("write-complete-once", delivery)
+        self.assertEqual(interrupted, ["accepted-once"])
+        poll.assert_not_awaited()
+        self.assert_delivery(rid, delivery)
+
+    async def test_persistent_media_write_outage_resumes_only_the_write_after_database_recovery(self):
+        original = self.store.upsert_shot
+        attempts = []
+
+        def offline(shot, **kwargs):
+            if shot.get("status") == "completed":
+                attempts.append(shot["externalTaskId"])
+                raise sqlite3.OperationalError("storage temporarily offline")
+            return original(shot, **kwargs)
+
+        delivery = JimengCliResult("https://media.example/after-outage.mp4", [], "accepted-once")
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll:
+            with patch.object(self.store, "upsert_shot", offline):
+                rid = await self.deliver("write-offline", delivery)
+                self.assertEqual(self.store.get_agent_run(rid)["status"], "generating")
+                self.assertEqual(main.agent_runs[rid].stage, "result_ready")
+                self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 1)
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                self.assertEqual(main.agent_runs[rid].status, "generating")
+                self.assertLessEqual(len(attempts), 6)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        poll.assert_not_awaited()
+        self.assert_delivery(rid, delivery)
+
+    async def test_failed_terminal_commit_is_finalized_after_restart_without_reissuing_work(self):
+        original = self.store.upsert_agent_run
+
+        def fail_terminal(run, **kwargs):
+            if run["status"] == "completed":
+                raise sqlite3.OperationalError("terminal write failed")
+            return original(run, **kwargs)
+
+        delivery = JimengCliResult("https://media.example/restart.mp4", [], "accepted-once")
+        with patch.object(self.store, "upsert_agent_run", fail_terminal):
+            rid = await self.deliver("write-final-state", delivery)
+            self.assertEqual(main.agent_runs[rid].status, "generating")
+            self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+        with patch.object(self.scheduler, "submit_many", AsyncMock()) as submit:
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+        submit.assert_not_awaited()
+        self.assert_delivery(rid, delivery)
+
+    async def test_failure_publishing_an_already_committed_result_cannot_trigger_a_refund(self):
+        publish = agent_service.publish_run_event
+        failures = []
+
+        def fail_once(payload):
+            if payload["status"] == "completed" and not failures:
+                failures.append(payload["id"])
+                raise RuntimeError("client disconnected after commit")
+            return publish(payload)
+
+        delivery = JimengCliResult("https://media.example/durable.mp4", [], "accepted-once")
+        with patch.object(agent_service, "publish_run_event", fail_once):
+            rid = await self.deliver("publish-terminal", delivery)
+        self.assertEqual(failures, [rid])
+        self.assert_delivery(rid, delivery)
+
+    async def test_empty_success_receipt_is_polled_instead_of_stalling_in_result_ready(self):
+        delivery = JimengCliResult("https://media.example/recovered.mp4", [], "accepted-once")
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock(return_value=delivery)) as poll:
+            rid = await self.deliver("empty-success", JimengCliResult("", [], "accepted-once"))
+        self.assertEqual(poll.await_count, 1)
+        self.assertEqual(poll.await_args.kwargs["submit_id"], "accepted-once")
+        self.assert_delivery(rid, delivery)
+
     async def test_refunded_receipts_survive_restart_beyond_terminal_cache(self):
         pending = set()
         for n in range(3):
