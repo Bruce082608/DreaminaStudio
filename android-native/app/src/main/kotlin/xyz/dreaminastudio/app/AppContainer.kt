@@ -108,6 +108,7 @@ class AppContainer(context: Context) {
     val directorRepository: DirectorRepository = DirectorRepository(
         api = api,
         chatStreamClient = directorChatStreamClient,
+        pendingDirectory = { appContext.noBackupFilesDir.resolve("pending-submissions-v1") },
     )
 
     val uploadRepository: UploadRepository = UploadRepository(

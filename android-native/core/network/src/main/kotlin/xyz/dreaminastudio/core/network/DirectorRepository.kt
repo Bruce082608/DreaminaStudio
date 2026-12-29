@@ -28,6 +28,7 @@ import xyz.dreaminastudio.core.model.StudioActionView
 import xyz.dreaminastudio.core.model.TakeGeneratePayload
 import xyz.dreaminastudio.core.model.TakeQuoteResponse
 import xyz.dreaminastudio.core.model.TakeSelectPayload
+import java.io.File
 import java.util.UUID
 
 sealed interface DirectorChatStreamEvent {
@@ -45,7 +46,9 @@ sealed interface DirectorChatStreamEvent {
 class DirectorRepository(
     private val api: DreaminaApi,
     private val chatStreamClient: DirectorChatStreamClient,
+    pendingDirectory: (() -> File)? = null,
 ) {
+    private val pending = pendingDirectory?.let(::PendingSubmissions)
 
     suspend fun getModels(): Result<DirectorModelAvailability> = apiCall {
         api.getDirectorModels()
@@ -172,6 +175,7 @@ class DirectorRepository(
         videoMode: DirectorVideoMode = DirectorVideoMode.PRESET,
         modelChoice: DirectorModelChoice = DirectorModelChoice.NORMAL,
         assistantMessageId: String = "assistant-${UUID.randomUUID()}",
+        submissionScope: String? = null,
     ): Flow<DirectorChatStreamEvent> = flow {
         val request = DirectorChatRequest(
             id = conversationId,
@@ -200,8 +204,24 @@ class DirectorRepository(
         var terminalEmitted = false
 
         try {
-            chatStreamClient.streamChat(request).collect { chunk ->
+            // Capture the login before journal I/O. UI message/placeholder IDs
+            // are local to an echo and must not affect the retry identity.
+            val owner = chatStreamClient.currentOwner()
+            val message = request.messages.single()
+            val attempt = submissionScope?.let { scope ->
+                withContext(Dispatchers.IO) {
+                    val inputs = request.copy(messageId = "", messages = listOf(message.copy(id = "")))
+                    val signature = DreaminaJson.instance.encodeToString(DirectorChatRequest.serializer(), inputs)
+                    checkNotNull(pending).reserve(scope, "director-chat", signature)
+                }
+            }
+            val wire = if (attempt == null) request else request.copy(
+                messageId = attempt.key,
+                messages = listOf(message.copy(id = attempt.key)),
+            )
+            chatStreamClient.streamChat(wire, owner).collect { chunk ->
                 if (terminalEmitted) return@collect
+                owner.checkCurrent()
                 when (chunk) {
                     is VercelAiStreamChunk.Error -> {
                         val updated = accumulator.apply(chunk)
@@ -219,7 +239,12 @@ class DirectorRepository(
                         emit(DirectorChatStreamEvent.MessageUpdated(updated))
                     }
                     VercelAiStreamChunk.Done -> {
+                        if (finishReason == "error") return@collect
                         val finalMessage = accumulator.apply(chunk)
+                        if (attempt != null) withContext(Dispatchers.IO) {
+                            checkNotNull(pending).acknowledge(attempt)
+                        }
+                        owner.checkCurrent()
                         terminalEmitted = true
                         emit(
                             DirectorChatStreamEvent.Completed(
@@ -237,9 +262,9 @@ class DirectorRepository(
             if (!terminalEmitted) {
                 accumulator.closeAllStreaming()
                 emit(
-                    DirectorChatStreamEvent.Completed(
-                        message = accumulator.snapshot(),
-                        finishReason = finishReason,
+                    DirectorChatStreamEvent.Failed(
+                        error = ParsedApiError(0, "导演回复中断，任务可能已执行。请先核对对话和任务记录。"),
+                        partialMessage = accumulator.snapshotOrNull(),
                     ),
                 )
             }

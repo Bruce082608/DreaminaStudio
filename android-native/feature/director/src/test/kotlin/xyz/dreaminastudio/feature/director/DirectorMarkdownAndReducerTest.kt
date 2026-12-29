@@ -9,6 +9,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xyz.dreaminastudio.core.model.AgentUploadResponse
 import xyz.dreaminastudio.core.model.DirectorConversationSummary
 import xyz.dreaminastudio.core.model.DirectorMessagePart
 import xyz.dreaminastudio.core.model.DirectorUiMessage
@@ -21,6 +22,45 @@ import xyz.dreaminastudio.core.model.UploadedReferenceItem
 import xyz.dreaminastudio.core.network.DreaminaJson
 
 class DirectorMarkdownAndReducerTest {
+    @Test
+    fun `missing upload ID leaves a retryable item with its original key and blocks partial submission`() {
+        val local = UploadedReferenceItem("local-key", name = "image.png", isUploading = true)
+        val invalid = local.withDirectorUpload(AgentUploadResponse(" ", ""))
+        assertNotNull(invalid.error)
+        assertNull(invalid.id)
+        assertFalse(invalid.isUploading)
+        val state = DirectorUiState(draftInput = "拍摄", attachments = listOf(invalid))
+        assertFalse(state.canSend)
+        val retried = invalid.withDirectorUpload(AgentUploadResponse(" ref-B ", ""))
+        assertEquals(local.localKey, retried.localKey)
+        assertEquals("ref-B", retried.id)
+        assertNull(retried.error)
+        assertTrue(state.copy(attachments = listOf(retried)).canSend)
+    }
+
+    @Test
+    fun `a late director acknowledgement clears only unchanged inputs from its own conversation`() {
+        val first = UploadedReferenceItem("first", id = "source", name = "look.png")
+        val next = UploadedReferenceItem("next", id = "replacement", name = "look.png")
+        val draft = DirectorUiState(
+            conversationId = "a", draftInput = "已发送", attachments = listOf(first), isStreaming = true,
+        )
+        val edited = draft.copy(draftInput = "后续草稿", attachments = listOf(first, next))
+        val done = edited.acknowledgeTurn("a", "已发送", listOf(first))
+        assertEquals("后续草稿", done.draftInput)
+        assertEquals(listOf(next), done.attachments)
+        assertFalse(done.isStreaming)
+        val other = draft.copy(conversationId = "b")
+        assertEquals(other, other.acknowledgeTurn("a", "已发送", listOf(first)))
+        val failed = draft.copy(isStreaming = false)
+        assertTrue(failed.canSend)
+        assertEquals(failed, failed.acknowledgeTurn("a", "已发送", listOf(first)))
+        assertFalse(failed.copy(attachments = listOf(first.copy(id = ""))).canSend)
+        val accepted = draft.acknowledgeTurn("a", "已发送", listOf(first))
+        assertEquals("", accepted.draftInput)
+        assertTrue(accepted.attachments.isEmpty())
+    }
+
 
     @Test
     fun `restoring a session cannot send another deployment its last conversation ID`() {

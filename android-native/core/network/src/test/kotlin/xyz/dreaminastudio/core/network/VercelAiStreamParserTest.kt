@@ -1,14 +1,23 @@
 package xyz.dreaminastudio.core.network
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -218,6 +227,137 @@ class VercelAiStreamParserTest {
         )
         val userUi = VercelAiStreamParser.parseWireMessage(userWire)
         assertEquals(listOf("ref-1", "ref-2"), userUi.referenceIds)
+    }
+
+    @Test
+    fun `switching away from a silent stream closes its pending read immediately`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse().addHeader("Content-Type", "text/event-stream")
+                    .setBodyDelay(3, java.util.concurrent.TimeUnit.SECONDS)
+                    .setBody("data: [DONE]\n\n"),
+            )
+            val reading = CompletableDeferred<Unit>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val response = chain.proceed(chain.request().newBuilder().url(server.url("/studio-agent/chat")).build())
+                val source = object : ForwardingSource(checkNotNull(response.body).source()) {
+                    override fun read(sink: Buffer, byteCount: Long): Long {
+                        reading.complete(Unit)
+                        return super.read(sink, byteCount)
+                    }
+                }
+                response.newBuilder().body(source.buffer().asResponseBody()).build()
+            }.build()
+            val repository = DirectorRepository(
+                api = retrofit2.Retrofit.Builder().baseUrl(server.url("/")).build().create(DreaminaApi::class.java),
+                chatStreamClient = DirectorChatStreamClient(client),
+            )
+            val stream = launch(Dispatchers.IO) {
+                repository.streamChat("conversation-test", "本地测试").toList()
+            }
+            assertNotNull("Stream did not start reading", withTimeoutOrNull(2000) { reading.await() })
+            stream.cancel()
+            assertTrue("Cancelled request still blocked on network input", withTimeoutOrNull(900) {
+                stream.join()
+                true
+            } == true)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `only a successful director terminal event releases the durable scoped turn`() = runTest {
+        val dir = java.nio.file.Files.createTempDirectory("chat-turns").toFile()
+        val server = MockWebServer()
+        server.start()
+        try {
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().url(server.url("/studio-agent/chat")).build())
+            }.build()
+            val api = retrofit2.Retrofit.Builder().baseUrl(server.url("/")).build().create(DreaminaApi::class.java)
+            val text = "按顺序试拍一次"
+            suspend fun send(
+                scope: String = "server-A/alice",
+                conversation: String = "conversation-first",
+                refs: List<String> = listOf("file-A", "file-B"),
+                body: String = "",
+                completed: Boolean = false,
+            ): String {
+                server.enqueue(MockResponse().addHeader("Content-Type", "text/event-stream").setBody(body))
+                // Recreate the repository each time, with a fresh local echo ID.
+                val repo = DirectorRepository(api, DirectorChatStreamClient(client)) { dir }
+                val events = repo.streamChat(
+                    conversationId = conversation, userText = text, referenceIds = refs, submissionScope = scope,
+                ).toList()
+                val request = DreaminaJson.instance.decodeFromString(
+                    xyz.dreaminastudio.core.model.DirectorChatRequest.serializer(),
+                    server.takeRequest().body.readUtf8(),
+                )
+                assertEquals(conversation, request.id)
+                assertEquals(request.messageId, request.messages.single().id)
+                assertEquals(completed, events.last() is DirectorChatStreamEvent.Completed)
+                return request.messageId
+            }
+            val original = send()
+            val done = "data: [DONE]\n\n"
+            assertEquals(original, send(body = "data: {\"type\":\"error\",\"errorText\":\"重试\"}\n\n$done"))
+            assertEquals(original, send(body = "data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n"))
+            assertFalse(original == send(scope = "server-A/bob"))
+            assertFalse(original == send(scope = "server-B/alice"))
+            assertFalse(original == send(conversation = "conversation-second"))
+            assertFalse(original == send(refs = listOf("file-B", "file-A")))
+            assertFalse(original == send(refs = listOf("file-C", "file-B")))
+            assertEquals(original, send(body = done, completed = true))
+            assertFalse(original == send())
+            assertTrue(dir.listFiles()!!.all { file ->
+                listOf(text, "file-A", "alice").none { it in file.name || it in file.readText() }
+            })
+        } finally {
+            server.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `truncated director reply preserves partial content but never reports completion`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse().addHeader("Content-Type", "text/event-stream")
+                    .setBody(
+                        "data: {\"type\":\"start\",\"messageId\":\"reply\"}\n\n" +
+                            "data: {\"type\":\"text-start\",\"id\":\"t\"}\n\n" +
+                            "data: {\"type\":\"text-delta\",\"id\":\"t\",\"delta\":\"半条回复\"}\n\n",
+                    ),
+            )
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().url(server.url("/studio-agent/chat")).build())
+            }.build()
+            val repository = DirectorRepository(
+                api = retrofit2.Retrofit.Builder().baseUrl(server.url("/")).build().create(DreaminaApi::class.java),
+                chatStreamClient = DirectorChatStreamClient(client),
+            )
+            val events = repository.streamChat(
+                conversationId = "conversation-test", userMessageId = "turn-A", userText = "试拍一次",
+                referenceIds = listOf("ref-A", "ref-B", "ref-A"),
+            ).toList()
+            val request = server.takeRequest()
+            val body = request.body.readUtf8()
+            assertEquals(1, server.requestCount)
+            assertTrue(body.contains(""""id":"conversation-test""""))
+            assertTrue(body.contains(""""messageId":"turn-A""""))
+            assertTrue(body.contains(""""id":"turn-A""""))
+            assertTrue(body.contains(""""referenceIds":["ref-A","ref-B"]"""))
+            assertTrue("Expected interrupted stream, got ${events.last()}", events.last() is DirectorChatStreamEvent.Failed)
+            val partial = (events.last() as DirectorChatStreamEvent.Failed).partialMessage
+            assertEquals("半条回复", (partial!!.parts.single() as DirectorMessagePart.Text).text)
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test
