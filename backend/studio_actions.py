@@ -32,6 +32,7 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import time
 from collections import Counter
 from functools import partial
@@ -1952,8 +1953,12 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
             return
         try:
             user = UserRecord(**store.get_user(user_id=action["userId"]))
-        except Exception:
+        except RecordNotFoundError:
             store.update_studio_action(action_id, status=STATUS_FAILED, expected_statuses=[STATUS_RUNNING])
+            return
+        except sqlite3.Error as exc:
+            # A failed lookup says nothing about the owner or their approval.
+            logger.warning("Studio plan %s owner lookup deferred (%s)", action_id, type(exc).__name__)
             return
         payload = action["payload"]
         shots = _phase_shots(payload)
@@ -2155,7 +2160,12 @@ async def plan_dispatch_worker() -> None:
         while True:
             remaining = max(0, next_sweep - time.monotonic())
             if not remaining:
-                await dispatch_running_plans()
+                try:
+                    await dispatch_running_plans()
+                except Exception:
+                    # Listing plans can fail before the per-action handler.
+                    # Keep listening for settlements and retry at normal cadence.
+                    logger.exception("Studio plan sweep failed")
                 next_sweep = time.monotonic() + DISPATCH_INTERVAL_SECONDS
                 continue
             try:

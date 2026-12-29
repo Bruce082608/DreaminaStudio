@@ -6,6 +6,7 @@ import gc
 import hashlib
 import json
 import inspect
+import sqlite3
 from pathlib import Path
 import time
 import unittest
@@ -336,6 +337,64 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((blocked["payload"]["phase"], blocked["status"]), ("references", "partial"))
         self.assertEqual(len(self.scheduler.tasks), 1)
         self.assertEqual(main.get_state_store().list_uploaded_references(user_id=self.alice.id), [])
+
+    async def test_temporary_owner_read_failure_cannot_close_an_approved_plan(self):
+        plan = self.propose([shot(), shot(title="结尾")])
+        store = main.get_state_store()
+        with patch.object(app_config, "MAX_ACTIVE_RUNS_PER_USER", 1):
+            approved = await studio_actions.approve(plan["actionId"], self.alice)
+            first_run = approved["shots"][0]["run"]["id"]
+            self.finish_run(first_run)
+            before = store.get_studio_action(plan["actionId"])
+            with patch.object(store, "get_user", side_effect=sqlite3.OperationalError("temporary read fault")):
+                await studio_actions.dispatch_running_plans()
+            self.assertEqual(store.get_studio_action(plan["actionId"]), before)
+            self.assertEqual(len(self.scheduler.tasks), 1)
+            await studio_actions.dispatch_running_plans()
+            await studio_actions.dispatch_running_plans()
+        after = store.get_studio_action(plan["actionId"])
+        self.assertEqual(len(self.scheduler.tasks), 2)
+        self.assertEqual(after["payload"]["shots"][0]["runId"], first_run)
+        self.assertEqual(self.balance(self.alice), 500 - plan["totalCredits"])
+
+    async def test_dispatch_worker_still_receives_events_after_a_sweep_read_failure(self):
+        topic = "studio-plan-terminal"
+        bus = studio_actions.event_bus
+        listeners = bus.subscriber_count(topic)
+        loop = asyncio.get_running_loop()
+        ready, delivered = loop.create_future(), loop.create_future()
+        sweeps = 0
+
+        async def sweep():
+            nonlocal sweeps
+            sweeps += 1
+            if sweeps == 1:
+                raise sqlite3.OperationalError("synthetic store outage")
+            if not ready.done():
+                ready.set_result(None)
+
+        async def record(action_id, *, per_shot):
+            delivered.set_result((action_id, per_shot))
+
+        with (
+            patch.object(studio_actions, "DISPATCH_INTERVAL_SECONDS", 0.02),
+            patch.object(studio_actions, "dispatch_running_plans", side_effect=sweep),
+            patch.object(studio_actions, "dispatch_plan", side_effect=record),
+        ):
+            worker = asyncio.create_task(studio_actions.plan_dispatch_worker())
+            try:
+                await asyncio.wait([worker, ready], timeout=3, return_when=asyncio.FIRST_COMPLETED)
+                if worker.done():
+                    await worker
+                self.assertTrue(ready.done())
+                bus.publish(topic, {"actionId": "follow-next"})
+                self.assertEqual(await asyncio.wait_for(delivered, 3), ("follow-next", True))
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await worker
+        self.assertEqual(bus.subscriber_count(topic), listeners)
 
     async def test_approve_submits_within_the_active_limit_and_continues_as_runs_finish(self):
         plan = self.propose([shot(title=f"镜头{index}") for index in range(4)])
