@@ -13,8 +13,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import xyz.dreaminastudio.core.model.NotificationRecord
@@ -26,7 +24,7 @@ class NotificationsRepository(
     private val streamClient: NotificationStreamClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val stateMutex = Mutex()
+    private val state = AccountState()
     private val seenIds = mutableSetOf<String>()
 
     private val _notifications = MutableStateFlow<List<NotificationRecord>>(emptyList())
@@ -55,8 +53,9 @@ class NotificationsRepository(
         stop()
         activeUserId = userId
 
+        val owner = state.Session()
         sessionJob = scope.launch {
-            val initialResult = refresh()
+            val initialResult = refresh(owner)
             var baselineEstablished = initialResult.isSuccess
             val initialCursor = _notifications.value.maxOfOrNull { it.createdAt } ?: 0.0
 
@@ -64,15 +63,18 @@ class NotificationsRepository(
                 when (event) {
                     is NotificationStreamEvent.NewNotification -> {
                         val record = event.notification
-                        val isNew = mergeIncomingNotification(record)
-                        if (baselineEstablished && isNew && record.readAt == null) {
-                            _incomingNotifications.tryEmit(record)
+                        if (record.recipientUserId.isNotBlank() && record.recipientUserId != userId) return@collect
+                        owner.ifCurrent {
+                            val isNew = mergeIncomingNotification(record)
+                            if (baselineEstablished && isNew && record.readAt == null) {
+                                _incomingNotifications.tryEmit(record)
+                            }
                         }
                     }
                     is NotificationStreamEvent.BannerChanged -> {
-                        refreshBanner()
+                        refreshBanner(owner)
                         if (!baselineEstablished) {
-                            baselineEstablished = refreshNotifications().isSuccess
+                            baselineEstablished = refreshNotifications(owner).isSuccess
                         }
                     }
                 }
@@ -84,22 +86,26 @@ class NotificationsRepository(
         sessionJob?.cancel()
         sessionJob = null
         activeUserId = null
-        seenIds.clear()
-        _notifications.value = emptyList()
-        _unreadCount.value = 0
-        _activeBanner.value = null
+        state.reset {
+            seenIds.clear()
+            _notifications.value = emptyList()
+            _unreadCount.value = 0
+            _activeBanner.value = null
+        }
     }
 
-    suspend fun refresh(): Result<List<NotificationRecord>> = coroutineScope {
-        val bannerDeferred = async { refreshBanner() }
-        val notificationsResult = refreshNotifications()
+    suspend fun refresh(): Result<List<NotificationRecord>> = refresh(state.Session())
+
+    private suspend fun refresh(owner: AccountState.Session): Result<List<NotificationRecord>> = coroutineScope {
+        val bannerDeferred = async { refreshBanner(owner) }
+        val notificationsResult = refreshNotifications(owner)
         bannerDeferred.await()
         notificationsResult
     }
 
-    suspend fun markRead(notificationId: String): Result<NotificationRecord> = safeApiCall {
+    suspend fun markRead(notificationId: String): Result<NotificationRecord> = state.call {
         val updated = api.markNotificationRead(notificationId)
-        stateMutex.withLock {
+        publish {
             seenIds.add(updated.id)
             val list = _notifications.value.map {
                 if (it.id == updated.id) updated else it
@@ -109,10 +115,10 @@ class NotificationsRepository(
         updated
     }
 
-    suspend fun markAllRead(): Result<ReadAllNotificationsResponse> = safeApiCall {
+    suspend fun markAllRead(): Result<ReadAllNotificationsResponse> = state.call {
         val result = api.markAllNotificationsRead()
         val nowSeconds = System.currentTimeMillis() / 1000.0
-        stateMutex.withLock {
+        publish {
             val list = _notifications.value.map { item ->
                 if (item.readAt == null) item.copy(readAt = nowSeconds) else item
             }
@@ -121,42 +127,40 @@ class NotificationsRepository(
         result
     }
 
-    suspend fun dismissBanner(notificationId: String): Result<Unit> = safeApiCall {
+    suspend fun dismissBanner(notificationId: String): Result<Unit> = state.call {
         val response = api.dismissSiteBanner(notificationId)
         response.toUnitResult().getOrThrow()
-        if (_activeBanner.value?.id == notificationId) {
-            _activeBanner.value = null
+        publish {
+            if (_activeBanner.value?.id == notificationId) _activeBanner.value = null
         }
     }
 
-    private suspend fun refreshNotifications(): Result<List<NotificationRecord>> = safeApiCall {
+    private suspend fun refreshNotifications(owner: AccountState.Session): Result<List<NotificationRecord>> = owner.call {
         val remote = api.getNotifications(unreadOnly = false, limit = DEFAULT_LIMIT)
-        stateMutex.withLock {
+        publish {
             remote.forEach { seenIds.add(it.id) }
             applyNotificationsLocked(remote)
         }
         remote
     }
 
-    private suspend fun refreshBanner(): Result<SiteBannerRecord?> = safeApiCall {
+    private suspend fun refreshBanner(owner: AccountState.Session): Result<SiteBannerRecord?> = owner.call {
         val banner = parseBanner(api.getSiteBanner())
-        _activeBanner.value = banner
+        publish { _activeBanner.value = banner }
         banner
     }
 
-    private suspend fun mergeIncomingNotification(record: NotificationRecord): Boolean {
+    private fun mergeIncomingNotification(record: NotificationRecord): Boolean {
         if (record.id.isBlank()) return false
-        return stateMutex.withLock {
-            val isNew = seenIds.add(record.id)
-            val current = _notifications.value
-            val updated = if (current.any { it.id == record.id }) {
-                current.map { if (it.id == record.id) record else it }
-            } else {
-                listOf(record) + current
-            }
-            applyNotificationsLocked(updated)
-            isNew
+        val isNew = seenIds.add(record.id)
+        val current = _notifications.value
+        val updated = if (current.any { it.id == record.id }) {
+            current.map { if (it.id == record.id) record else it }
+        } else {
+            listOf(record) + current
         }
+        applyNotificationsLocked(updated)
+        return isNew
     }
 
     private fun applyNotificationsLocked(list: List<NotificationRecord>) {
