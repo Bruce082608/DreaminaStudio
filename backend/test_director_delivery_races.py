@@ -1,7 +1,11 @@
 """Cross-stage director tests with real API routes, temp SQLite and fake media."""
 
 import asyncio
+import os
+import threading
 import unittest
+from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -10,6 +14,12 @@ from fastapi import HTTPException
 from backend import agent_service, app_config, main, studio_actions, studio_agent, studio_media_review, video_service
 from backend import test_studio_delivery as delivery
 from backend.test_studio_followup import FollowUpTestBase, ScriptedFunctionModel
+
+
+def overwrite_preserving_metadata(path):
+    state = path.stat()
+    path.write_bytes(b"x" * state.st_size)
+    os.utime(path, ns=(state.st_atime_ns, state.st_mtime_ns))
 
 
 class DirectorDeliveryRaceTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
@@ -130,6 +140,15 @@ class DirectorDeliveryRaceTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCas
         self.set_video(rid, agent_service.local_path_to_output_url(path))
         return aid, rid, path
 
+    async def drain_reviews(self, aid, reviews):
+        # The worker now reads local media before invoking the reviewer.
+        async def wait():
+            while any(key[0] == aid for key in studio_actions._review_tasks):
+                await asyncio.sleep(0.005)
+            if reviews:
+                await reviews[-1]
+        await asyncio.wait_for(wait(), 5)
+
     async def review_with(self, aid, change):
         reviews = []
         failures = []
@@ -150,9 +169,7 @@ class DirectorDeliveryRaceTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCas
         with patch.object(studio_media_review, "inspect_run", side_effect=inspect):
             for _ in range(3):
                 await studio_actions.dispatch_plan(aid)
-                await asyncio.sleep(0)
-                if reviews:
-                    await asyncio.wait_for(reviews[-1], 5)
+                await self.drain_reviews(aid, reviews)
         self.assertTrue(reviews)
         if failures:
             raise failures[0]
@@ -169,6 +186,121 @@ class DirectorDeliveryRaceTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCas
         self.assertEqual(reviewed, 2)
         self.assertEqual((await self.card(aid))["shots"][0]["quality"]["status"], "passed")
 
+    async def test_same_size_same_mtime_replacement_during_review_is_inspected_again(self):
+        aid, rid, path = await self.reviewing()
+
+        async def restore():
+            overwrite_preserving_metadata(path)
+
+        reviews = await self.review_with(aid, restore)
+        self.charged(rid)
+        self.assertEqual(reviews, 2)
+
+    async def test_paid_review_never_reuses_cached_frames_from_an_older_file(self):
+        _, rid, path = await self.reviewing()
+        config = SimpleNamespace(enabled=True, api_key="test-only", base_url="https://example.invalid", model="fake")
+
+        def frame(args, timeout):
+            return b'{"format":{"duration":3}}' if args[0] == "ffprobe" else path.read_bytes()
+
+        with (patch.object(studio_media_review, "_command", side_effect=frame),
+              patch.object(studio_media_review, "effective_studio_agent_config", return_value=config),
+              patch.object(app_config, "STUDIO_AGENT_IMAGE_INPUT", True),
+              patch.object(studio_media_review.inspiration_deepseek, "complete",
+                           return_value='{"status":"passed"}') as review):
+            for _ in range(2):
+                await studio_media_review.inspect_run(main.agent_runs[rid], "镜头")
+                overwrite_preserving_metadata(path)
+        self.assertEqual(review.await_count, 2)
+        self.assertNotEqual(review.await_args_list[0].args[2], review.await_args_list[1].args[2])
+
+    async def test_same_size_source_replaced_before_admission_cannot_charge(self):
+        aid, rid, path = await self.reviewing()
+        blocking = video_service.run_blocking
+        changed = []
+
+        async def before_commit(name, *args, **kwargs):
+            if name == "generation_commit" and not changed:
+                overwrite_preserving_metadata(path)
+                changed.append(name)
+            return await blocking(name, *args, **kwargs)
+
+        with patch.object(video_service, "run_blocking", side_effect=before_commit):
+            reviews = await self.review_with(aid, lambda: asyncio.sleep(0))
+        self.assertEqual(changed, ["generation_commit"])
+        self.charged(rid)
+        self.assertEqual(reviews, 2)
+        self.assertEqual((await self.card(aid))["shots"][0]["quality"]["status"], "passed")
+
+    @contextmanager
+    def count_content_reads(self):
+        loop_thread = threading.get_ident()
+        transaction = self.store.transaction
+        reader = studio_actions.fingerprint_video
+        local = threading.local()
+        reads = []
+
+        @contextmanager
+        def tracked_transaction(*args, **kwargs):
+            with transaction(*args, **kwargs) as connection:
+                local.writing = True
+                try:
+                    yield connection
+                finally:
+                    local.writing = False
+
+        def tracked_read(path):
+            reads.append((threading.get_ident() == loop_thread, getattr(local, "writing", False)))
+            return reader(path)
+
+        with (patch.object(self.store, "transaction", tracked_transaction),
+              patch.object(studio_actions, "fingerprint_video", tracked_read)):
+            yield reads
+        self.assertTrue(reads)
+        self.assertEqual(set(reads), {(False, False)})
+
+    async def test_full_video_reads_skip_a_full_queue_polling_and_idempotent_replay(self):
+        aid, rid, _ = await self.reviewing()
+        with self.count_content_reads() as reads:
+            with patch.object(self.scheduler, "submit_many", side_effect=HTTPException(429, "同时处理中")):
+                await self.review_with(aid, lambda: asyncio.sleep(0))
+                self.assertEqual(len(reads), 2)
+                for _ in range(3):
+                    await studio_actions.dispatch_plan(aid)
+                    await self.card(aid)
+                pending = self.action(aid)["payload"]
+                self.assertTrue(pending["shots"][0]["qualityRetryPending"])
+                self.assertEqual(len(reads), 2)
+            await studio_actions.dispatch_plan(aid)
+            second = self.scheduler.tasks[-1].run_id
+            self.charged(rid, second)
+            self.assertEqual(len(reads), 3)
+            # Recreate the persisted state before the worker linked the new run.
+            self.store.update_studio_action(aid, payload=pending)
+            await studio_actions.dispatch_plan(aid)
+            self.charged(rid, second)
+            self.assertEqual(len(reads), 3)
+
+    async def test_review_and_delivery_only_read_content_at_three_worker_boundaries(self):
+        aid, rid, _ = await self.reviewing()
+        reviews = []
+
+        async def passed(run, prompt):
+            reviews.append(asyncio.current_task())
+            return studio_media_review.Verdict(status="passed")
+
+        with self.count_content_reads() as reads, patch.object(studio_media_review, "inspect_run", side_effect=passed):
+            await studio_actions.dispatch_plan(aid)
+            await self.drain_reviews(aid, reviews)
+            self.assertEqual(len(reads), 2)
+            for _ in range(3):
+                await studio_actions.dispatch_plan(aid)
+                await self.card(aid)
+            self.assertEqual(len(reads), 2)
+            self.assertEqual(await self.run_director(ScriptedFunctionModel(["已交付。"])), 1)
+            self.assertEqual(len(reads), 3)
+        self.charged(rid)
+
     async def test_stopped_retries_stay_stopped_when_the_rejection_arrives(self):
         aid, rid, _ = await self.reviewing()
         await self.review_with(aid, lambda: studio_actions.stop_plan_shot_retry(aid, 0, self.alice))
@@ -176,6 +308,12 @@ class DirectorDeliveryRaceTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCas
         self.assertEqual((await self.card(aid))["shots"][0]["state"], "review_rejected")
 
     async def test_file_changed_during_delivery_needs_fresh_review_before_acknowledgement(self):
+        await self.replaced_during_delivery(lambda path: path.write_bytes(b"replacement during delivery"))
+
+    async def test_same_size_replacement_before_delivery_needs_fresh_review(self):
+        await self.replaced_during_delivery(overwrite_preserving_metadata)
+
+    async def replaced_during_delivery(self, replace):
         aid, rid, path = await self.reviewing()
         reviews = []
 
@@ -186,20 +324,19 @@ class DirectorDeliveryRaceTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCas
         respond = studio_agent.studio_agent.run
 
         async def replace_media(*args, **kwargs):
-            path.write_bytes(b"replacement during delivery")
+            replace(path)
             return await respond(*args, **kwargs)
 
         with patch.object(studio_media_review, "inspect_run", side_effect=passed):
             await studio_actions.dispatch_plan(aid)
-            await asyncio.sleep(0)
-            await asyncio.wait_for(reviews[0], 5)
+            await self.drain_reviews(aid, reviews)
+            self.assertEqual(len(reviews), 1)
             with patch.object(studio_agent.studio_agent, "run", side_effect=replace_media):
                 await self.run_director(ScriptedFunctionModel(["过期交付"]))
             self.assertFalse(self.stored_messages())
             await studio_actions.dispatch_running_plans()
-            await asyncio.sleep(0)
+            await self.drain_reviews(aid, reviews)
             self.assertEqual(len(reviews), 2)
-            await asyncio.wait_for(reviews[-1], 5)
         self.assertEqual(await self.run_director(ScriptedFunctionModel(["重新审片后交付"])), 1)
         self.assertTrue((await self.card(aid))["delivered"])
         self.charged(rid)
@@ -227,6 +364,16 @@ class DirectorDeliveryRaceTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCas
     async def test_prepared_retake_of_a_replaced_clip_is_withdrawn_after_restart(self):
         aid, rid, path = await self.deferred_retake()
         path.write_bytes(b"restored result after restart")
+        await self.assert_fresh_review(aid, rid)
+
+    async def test_legacy_prepared_retake_without_digest_needs_review_before_charging(self):
+        aid, rid, _ = await self.deferred_retake()
+        payload = self.action(aid)["payload"]
+        payload["shots"][0]["history"][-1].pop("qualityDigest")
+        self.store.update_studio_action(aid, payload=payload)
+        await self.assert_fresh_review(aid, rid)
+
+    async def assert_fresh_review(self, aid, rid):
         calls = []
 
         async def passed(run, prompt):
@@ -235,10 +382,9 @@ class DirectorDeliveryRaceTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCas
 
         with patch.object(studio_media_review, "inspect_run", side_effect=passed):
             await studio_actions.dispatch_running_plans()
-            await asyncio.sleep(0)
+            await self.drain_reviews(aid, calls)
             self.charged(rid)
             self.assertEqual(len(calls), 1)
-            await asyncio.wait_for(calls[0], 5)
         self.assertEqual(await self.run_director(ScriptedFunctionModel(["交付新视频。"])), 1)
         self.charged(rid)
 

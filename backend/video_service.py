@@ -372,6 +372,7 @@ async def charge_and_enqueue_run(
     scoped_idempotency_key: Optional[tuple[str, str]],
     normalized_idempotency_key: str,
     before_charge: Optional[Callable[[], None]] = None,
+    before_transaction: Optional[Callable[[], None]] = None,
     on_commit: Optional[RunCommit] = None,
     auto_retry_from: Optional[AgentRun] = None,
 ) -> AgentRun:
@@ -381,6 +382,10 @@ async def charge_and_enqueue_run(
     """
     def commit_single_run_sync() -> None:
         try:
+            # Only an admitted, non-replayed task reaches this worker.
+            # Read large inputs before acquiring SQLite's writer lock.
+            if before_transaction is not None:
+                before_transaction()
             with store.transaction() as connection:
                 billing_user = current_submission_user(store, user, connection)
                 assert_references_current(store, user.id, [run], connection)
@@ -500,6 +505,7 @@ async def create_run(
     *,
     max_credit_cost: Optional[int] = None,
     before_charge: Optional[Callable[[], None]] = None,
+    before_transaction: Optional[Callable[[], None]] = None,
     on_commit: Optional[RunCommit] = None,
     auto_retry_from: Optional[AgentRun] = None,
 ) -> AgentRun:
@@ -683,6 +689,7 @@ async def create_run(
             scoped_idempotency_key=scoped_idempotency_key,
             normalized_idempotency_key=normalized_idempotency_key,
             before_charge=before_charge,
+            before_transaction=before_transaction,
             on_commit=on_commit,
             auto_retry_from=auto_retry_from,
         )
