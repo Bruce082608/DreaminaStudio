@@ -17,9 +17,73 @@ import xyz.dreaminastudio.core.model.StudioPlanShot
 import xyz.dreaminastudio.core.model.StudioShotRunSummary
 import xyz.dreaminastudio.core.model.StudioShotTake
 import xyz.dreaminastudio.core.model.TakeQuoteResponse
+import xyz.dreaminastudio.core.model.UploadedReferenceItem
 import xyz.dreaminastudio.core.network.DreaminaJson
 
 class DirectorMarkdownAndReducerTest {
+
+    @Test
+    fun `failed conversation selection keeps the send target aligned with the visible draft and uploaded assets`() {
+        val state = DirectorUiState(
+            conversationId = "old", draftInput = "仅供旧方案使用",
+            attachments = listOf(UploadedReferenceItem("local", id = "private", name = "reference")),
+            pinnedPlanActionId = "old-plan",
+        )
+        val loading = state.openingConversation()
+        assertFalse(loading.canSend)
+        val failed = loading.copy(isLoadingConversation = false, errorMessage = "offline")
+        assertTrue(failed.canSend)
+        assertEquals("old", failed.conversationId)
+        assertEquals(state.attachments, failed.attachments)
+        assertEquals(state.draftInput, failed.draftInput)
+        assertEquals("old-plan", failed.pinnedPlanActionId)
+    }
+
+    @Test
+    fun `an action confirmation arriving after a conversation switch cannot repopulate the old plan`() {
+        val older = StudioActionView(actionId = "old-plan", status = "pending")
+        val state = DirectorUiState(conversationId = "old", actionViews = mapOf(older.actionId to older))
+        val delayed = older.copy(status = "running", updatedAt = 77.0)
+        assertEquals(delayed, state.withUpdatedAction(delayed).actionViews["old-plan"])
+        val switched = state.switchedTo("new")
+        assertEquals(switched, switched.withUpdatedAction(delayed))
+        val pinned = switched.copy(pinnedPlanActionId = "new-plan")
+        val newPlan = delayed.copy(actionId = "new-plan")
+        assertEquals(newPlan, pinned.withUpdatedAction(newPlan).actionViews["new-plan"])
+    }
+
+    @Test
+    fun `switching to another conversation requires draft confirmation and resets only conversation state`() {
+        val state = DirectorUiState(
+            conversationId = "old", foreground = true, pinnedPlanActionId = "old-plan",
+            conversations = listOf(DirectorConversationSummary(id = "new")),
+            attachments = listOf(UploadedReferenceItem("upload", name = "reference", isUploading = true)),
+            actionViews = mapOf("old-plan" to StudioActionView(actionId = "old-plan")),
+            isFollowing = true,
+        )
+        assertTrue(state.needsDraftConfirmation("new"))
+        assertFalse(state.needsDraftConfirmation("old"))
+        assertTrue(state.copy(attachments = emptyList(), draftInput = "brief").needsDraftConfirmation(null))
+        val waiting = state.openingConversation().copy(isLoadingConversation = false, pendingSwitch = ConversationSwitch())
+        assertEquals(state, waiting.copy(pendingSwitch = null))
+        val switched = waiting.switchedTo("new")
+        assertNull(switched.pendingSwitch)
+        assertEquals("new", switched.conversationId)
+        assertFalse(switched.hasUploadingAttachments)
+        assertFalse(switched.needsDraftConfirmation(null))
+        assertTrue(switched.visiblePlanIds().isEmpty())
+        assertTrue(switched.actionViews.isEmpty())
+        assertFalse(switched.isFollowing)
+        assertTrue(switched.foreground)
+        assertEquals(state.conversations, switched.conversations)
+        val briefAsset = UploadedReferenceItem("brief", id = "new-id", name = "new-asset")
+        val brief = ConversationSwitch(brief = "new brief", briefAttachments = listOf(briefAsset))
+        val withBrief = waiting.switchedTo("new", brief)
+        assertEquals("new brief", withBrief.draftInput)
+        assertEquals(listOf(briefAsset), withBrief.attachments)
+        assertTrue(withBrief.canSend)
+        assertFalse(withBrief.copy(pendingSwitch = ConversationSwitch()).canSend)
+    }
 
     private fun pausedPlan(reason: String): StudioActionView = DreaminaJson.instance.decodeFromString(
         StudioActionView.serializer(),

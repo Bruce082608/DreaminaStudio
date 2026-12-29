@@ -89,8 +89,15 @@ internal class TrialAttempts {
     }
 }
 
+data class ConversationSwitch(
+    val detail: DirectorConversationDetail? = null,
+    val brief: String? = null,
+    val briefAttachments: List<UploadedReferenceItem> = emptyList(),
+)
+
 data class DirectorUiState(
     val foreground: Boolean = false,
+    val pendingSwitch: ConversationSwitch? = null,
     val conversationId: String = "",
     val conversationTitle: String = "新对话",
     val conversations: List<DirectorConversationSummary> = emptyList(),
@@ -123,10 +130,39 @@ data class DirectorUiState(
     val errorMessage: String? = null,
     val bannerMessage: String? = null,
 ) {
+    internal fun openingConversation(): DirectorUiState =
+        copy(isLoadingConversation = true, errorMessage = null, pendingSwitch = null)
+
+    internal fun needsDraftConfirmation(destination: String?): Boolean =
+        destination != conversationId && (draftInput.isNotEmpty() || attachments.isNotEmpty())
+
+    internal fun switchedTo(id: String, destination: ConversationSwitch = ConversationSwitch()): DirectorUiState = DirectorUiState(
+        conversationId = id,
+        foreground = foreground,
+        conversations = conversations,
+        isLoadingConversations = isLoadingConversations,
+        reasoningEffort = reasoningEffort,
+        videoMode = videoMode,
+        modelChoice = modelChoice,
+        modelAvailability = modelAvailability,
+        draftInput = destination.brief.orEmpty(),
+        attachments = destination.briefAttachments,
+        bannerMessage = if (destination.brief != null) "已载入制作简报，确认后即可发送" else bannerMessage,
+    )
+
     internal fun visiblePlanIds(): Set<String> {
         if (!foreground || isLoadingConversation) return emptySet()
         return setOfNotNull(pinnedPlanActionId, editingShot?.actionId, takesSheet?.actionId)
             .filterTo(mutableSetOf()) { it.isNotBlank() && it !in busyActionIds }
+    }
+
+    internal fun containsAction(id: String): Boolean =
+        id in actionViews || id == pinnedPlanActionId || id == editingShot?.actionId || id == takesSheet?.actionId
+
+    internal fun withUpdatedAction(latest: StudioActionView): DirectorUiState {
+        if (!containsAction(latest.actionId)) return this
+        val merged = DirectorMessageReducer.mergeActionView(actionViews[latest.actionId], latest)
+        return copy(actionViews = actionViews + (latest.actionId to merged)).withLatestShot()
     }
 
     fun withLatestShot(): DirectorUiState {
@@ -157,6 +193,7 @@ data class DirectorUiState(
             return !isStreaming &&
                 !hasUploadingAttachments &&
                 !isLoadingConversation &&
+                pendingSwitch == null &&
                 attachments.none { it.error != null } &&
                 draftInput.length <= DirectorViewModel.MAX_MESSAGE_CHARS &&
                 (hasText || hasReadyAttachment)
@@ -397,7 +434,7 @@ class DirectorViewModel(
     fun sendMessage(overrideText: String? = null) {
         val snapshot = _uiState.value
         val text = (overrideText ?: snapshot.draftInput).trim()
-        if (snapshot.isStreaming) return
+        if (snapshot.isStreaming || snapshot.isLoadingConversation || snapshot.pendingSwitch != null) return
         if (snapshot.hasUploadingAttachments) {
             _uiState.update { it.copy(bannerMessage = "素材仍在上传中，请稍候") }
             return
@@ -563,6 +600,7 @@ class DirectorViewModel(
     }
 
     fun selectClarificationOption(option: String) {
+        if (_uiState.value.isLoadingConversation || _uiState.value.pendingSwitch != null) return
         val question = _uiState.value.activeClarification ?: return
         val extra = _uiState.value.draftInput.trim()
         val reply = listOf("「${question.question}」我选择：$option", extra)
@@ -572,38 +610,43 @@ class DirectorViewModel(
         sendMessage(overrideText = reply)
     }
 
-    fun newConversation() {
-        selectionVersion += 1
-        streamJob?.cancel()
-        streamJob = null
-        cancelAllUploads()
-        val newId = UUID.randomUUID().toString()
-        saveStoredConversationId(newId)
-        lastServerUpdatedAt = 0.0
-        lastChargeSignatures.clear()
-        _uiState.update { state ->
-            state.copy(
-                conversationId = newId,
-                conversationTitle = "新对话",
-                messages = emptyList(),
-                isLoadingConversation = false,
-                isStreaming = false,
-                directorWorking = false,
-                isFollowing = false,
-                contextUsage = null,
-                draftInput = "",
-                attachments = emptyList(),
-                actionViews = emptyMap(),
-                busyActionIds = emptySet(),
-                actionErrors = emptyMap(),
-                activeClarification = null,
-                pinnedPlanActionId = null,
-                editingShot = null,
-                takesSheet = null,
-                takesQuote = null,
-                isLoadingTakesQuote = false,
-                errorMessage = null,
-            )
+    fun requestNewConversation() = requestSwitch(ConversationSwitch())
+
+    private fun requestSwitch(destination: ConversationSwitch) {
+        if (_uiState.value.needsDraftConfirmation(destination.detail?.id)) {
+            selectionVersion++
+            _uiState.update { it.copy(isLoadingConversation = false, pendingSwitch = destination) }
+        } else {
+            enterConversation(destination)
+        }
+    }
+
+    fun finishSwitch(discardDraft: Boolean) {
+        val pending = _uiState.value.pendingSwitch ?: return
+        if (!discardDraft) {
+            _uiState.update { it.copy(pendingSwitch = null) }
+        } else {
+            enterConversation(pending)
+        }
+    }
+
+    private fun enterConversation(destination: ConversationSwitch) {
+        val detail = destination.detail
+        val id = detail?.id ?: UUID.randomUUID().toString()
+        if (id != _uiState.value.conversationId) {
+            selectionVersion++
+            streamJob?.cancel()
+            streamJob = null
+            quoteJob?.cancel()
+            cancelAllUploads()
+            saveStoredConversationId(id)
+            lastServerUpdatedAt = 0.0
+            lastChargeSignatures.clear()
+            _uiState.update { it.switchedTo(id, destination) }
+        }
+        if (detail != null) {
+            applyConversationDetail(detail)
+            viewModelScope.launch { checkActivityOnce(id) }
         }
     }
 
@@ -612,30 +655,20 @@ class DirectorViewModel(
     }
 
     private fun openConversation(id: String, silentNotFound: Boolean) {
+        if (id.isBlank()) return
         val version = ++selectionVersion
-        streamJob?.cancel()
-        streamJob = null
-        cancelAllUploads()
-        saveStoredConversationId(id)
-
+        // Keep the current send target, uploads and stored ID intact until the new
+        // conversation is available and switching will not silently discard a draft.
         viewModelScope.launch {
-            _uiState.update { state ->
-                state.copy(
-                    conversationId = id,
-                    isLoadingConversation = true,
-                    isStreaming = false,
-                    errorMessage = null,
-                    editingShot = null,
-                    takesSheet = null,
-                    takesQuote = null,
-                    isLoadingTakesQuote = false,
-                )
-            }
+            _uiState.update { it.openingConversation() }
             directorRepository.getConversation(id, limit = 50).fold(
                 onSuccess = { detail ->
                     if (version != selectionVersion) return@fold
-                    applyConversationDetail(detail)
-                    checkActivityOnce(id)
+                    if (detail.id != id) {
+                        _uiState.update { it.copy(isLoadingConversation = false, errorMessage = "对话编号不匹配，请刷新重试") }
+                    } else {
+                        requestSwitch(ConversationSwitch(detail))
+                    }
                 },
                 onFailure = { throwable ->
                     if (version != selectionVersion) return@fold
@@ -665,8 +698,11 @@ class DirectorViewModel(
     }
 
     private suspend fun reloadConversationQuietly(conversationId: String) {
+        val version = selectionVersion
         directorRepository.getConversation(conversationId, limit = 50).onSuccess { detail ->
-            if (_uiState.value.conversationId == conversationId && !_uiState.value.isStreaming) {
+            val current = _uiState.value
+            if (version == selectionVersion && detail.id == conversationId && current.conversationId == conversationId &&
+                !current.isLoadingConversation && !current.isStreaming) {
                 applyConversationDetail(detail)
             }
         }
@@ -826,7 +862,7 @@ class DirectorViewModel(
                         )
                     }
                     if (wasCurrent) {
-                        newConversation()
+                        enterConversation(ConversationSwitch())
                     }
                 },
                 onFailure = { throwable ->
@@ -977,18 +1013,11 @@ class DirectorViewModel(
     }
 
     fun startNewConversationWithBrief(briefText: String, assets: List<LibraryAsset>) {
-        newConversation()
         val readyAttachments = assets
             .distinctBy { it.id }
             .take(MAX_ATTACHMENTS)
             .map(::libraryAssetToReferenceItem)
-        _uiState.update { state ->
-            state.copy(
-                draftInput = briefText,
-                attachments = readyAttachments,
-                bannerMessage = "已载入制作简报，确认后即可发送",
-            )
-        }
+        requestSwitch(ConversationSwitch(brief = briefText, briefAttachments = readyAttachments))
     }
 
     private fun libraryAssetToReferenceItem(asset: LibraryAsset): UploadedReferenceItem {
@@ -1047,7 +1076,7 @@ class DirectorViewModel(
     }
 
     fun refreshAction(actionId: String) {
-        if (actionId.isBlank()) return
+        if (actionId.isBlank() || !_uiState.value.containsAction(actionId)) return
         val selection = selectionVersion
         val before = _uiState.value.actionViews[actionId]
         viewModelScope.launch {
@@ -1061,15 +1090,13 @@ class DirectorViewModel(
     }
 
     private fun applyUpdatedActionView(latest: StudioActionView) {
+        val previous = _uiState.value
+        val next = previous.withUpdatedAction(latest)
+        if (next === previous) return
         val prevSignature = lastChargeSignatures[latest.actionId]
-        val nextSignature = DirectorMessageReducer.actionChargeSignature(latest)
+        val nextSignature = DirectorMessageReducer.actionChargeSignature(next.actionViews.getValue(latest.actionId))
         lastChargeSignatures[latest.actionId] = nextSignature
-
-        _uiState.update { state ->
-            val merged = DirectorMessageReducer.mergeActionView(state.actionViews[latest.actionId], latest)
-            val nextViews = state.actionViews + (latest.actionId to merged)
-            state.copy(actionViews = nextViews).withLatestShot()
-        }
+        _uiState.value = next
 
         if (prevSignature != null && prevSignature != nextSignature) {
             viewModelScope.launch { authRepository.refreshSession() }
@@ -1077,7 +1104,7 @@ class DirectorViewModel(
     }
 
     fun approveAction(actionId: String, payload: ActionApprovalPayload) {
-        if (actionId in _uiState.value.busyActionIds) return
+        if (!_uiState.value.containsAction(actionId) || actionId in _uiState.value.busyActionIds) return
         val plan = _uiState.value.actionViews[actionId]
         if (plan?.kind == "generation_plan" && (!plan.canApprovePlan || plan.updatedAt != payload.expectedUpdatedAt)) {
             refreshAction(actionId)
@@ -1093,7 +1120,7 @@ class DirectorViewModel(
                     applyUpdatedActionView(updated)
                     setActionBusy(actionId, busy = false)
                     authRepository.refreshSession()
-                    if (updated.kind == "generation_plan") {
+                    if (updated.kind == "generation_plan" && _uiState.value.containsAction(actionId)) {
                         _uiState.update { it.copy(isFollowing = true) }
                         checkActivityOnce(_uiState.value.conversationId)
                     }
@@ -1128,6 +1155,7 @@ class DirectorViewModel(
             setActionBusy(actionId, busy = true, clearError = true)
             directorRepository.updateAutopilot(actionId, enabled).fold(
                 onSuccess = { updated ->
+                    if (!_uiState.value.containsAction(actionId)) return@fold
                     applyUpdatedActionView(updated)
                     setActionBusy(actionId, busy = false)
                     checkActivityOnce(_uiState.value.conversationId)
@@ -1168,6 +1196,7 @@ class DirectorViewModel(
                 onSuccess = { updated ->
                     applyUpdatedActionView(updated)
                     setActionBusy(actionId, busy = false)
+                    if (_uiState.value.editingShot !== editor) return@fold
                     _uiState.update {
                         it.copy(
                             editingShot = null,
@@ -1181,6 +1210,7 @@ class DirectorViewModel(
                     val message = ApiErrorParser.parseThrowable(throwable).message
                     setActionBusy(actionId, busy = false, error = message)
                     refreshAction(actionId)
+                    if (_uiState.value.editingShot !== editor) return@fold
                     _uiState.update {
                         it.copy(
                             isSavingShot = false,
@@ -1305,6 +1335,7 @@ class DirectorViewModel(
 
     private fun setActionBusy(actionId: String, busy: Boolean, clearError: Boolean = false, error: String? = null) {
         _uiState.update { state ->
+            if (!state.containsAction(actionId) && actionId !in state.busyActionIds) return@update state
             val nextBusy = if (busy) state.busyActionIds + actionId else state.busyActionIds - actionId
             val nextErrors = state.actionErrors.toMutableMap().apply {
                 if (clearError) remove(actionId)

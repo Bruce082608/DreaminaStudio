@@ -69,6 +69,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +77,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -213,7 +215,7 @@ fun DirectorScreen(
     }
 
     val pinnedPlanView = uiState.pinnedPlanActionId?.let { uiState.actionViews[it] }
-        ?.takeIf { it.kind == "generation_plan" }
+        ?.takeIf { !uiState.isLoadingConversation && it.kind == "generation_plan" }
 
     var topChromeHeightPx by remember { mutableIntStateOf(0) }
     var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
@@ -239,7 +241,7 @@ fun DirectorScreen(
                     activeConversationId = uiState.conversationId,
                     isLoading = uiState.isLoadingConversations,
                     onSelect = viewModel::openConversation,
-                    onNewConversation = viewModel::newConversation,
+                    onNewConversation = viewModel::requestNewConversation,
                     onTogglePin = viewModel::togglePinConversation,
                     onRename = viewModel::renameConversation,
                     onDelete = viewModel::deleteConversation,
@@ -265,7 +267,7 @@ fun DirectorScreen(
             Box(Modifier.fillMaxSize().background(colors.bg.copy(alpha = 0.68f)))
 
             when {
-                uiState.isLoadingConversation && uiState.messages.isEmpty() -> {
+                uiState.isLoadingConversation -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -446,7 +448,7 @@ fun DirectorScreen(
                             drawerState.open()
                         }
                     },
-                    onNewConversation = viewModel::newConversation,
+                    onNewConversation = viewModel::requestNewConversation,
                     onStopRetries = viewModel::stopConversationRetries,
                     onOpenAssets = onOpenAssets,
                     onOpenInspiration = onOpenInspiration,
@@ -508,7 +510,7 @@ fun DirectorScreen(
             activeConversationId = uiState.conversationId,
             isLoading = uiState.isLoadingConversations,
             onSelect = viewModel::openConversation,
-            onNewConversation = viewModel::newConversation,
+            onNewConversation = viewModel::requestNewConversation,
             onTogglePin = viewModel::togglePinConversation,
             onRename = viewModel::renameConversation,
             onDelete = viewModel::deleteConversation,
@@ -533,6 +535,22 @@ fun DirectorScreen(
                 viewModel.saveShotEdit(target.actionId, target.shot.index, payload)
             },
             onDismiss = viewModel::closeShotEditor,
+        )
+    }
+
+    uiState.pendingSwitch?.let { pending ->
+        val destination = pending.detail?.title?.takeIf { it.isNotBlank() } ?: "新对话"
+        AlertDialog(
+            onDismissRequest = { viewModel.finishSwitch(false) },
+            containerColor = colors.surfaceOpaque,
+            title = { Text("切换到「$destination」？") },
+            text = { Text("切换将放弃当前未发送的文字和附件，并停止正在进行的上传。") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.finishSwitch(true) }) { Text("放弃草稿并切换", color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.finishSwitch(false) }) { Text("保留草稿") }
+            },
         )
     }
 
