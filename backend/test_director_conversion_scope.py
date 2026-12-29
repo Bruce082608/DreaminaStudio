@@ -2,11 +2,12 @@
 import unittest
 from unittest.mock import patch
 
-from backend import agent_service, follow_up_service, main, novel_provider, studio_actions
+from backend import agent_service, follow_up_service, main, novel_provider, studio_actions, video_service
 from backend import test_director_paid_intent as chat
 from backend import test_studio_actions as fixture
 from backend import test_studio_director_autonomy as autonomy
 from backend.dreamina_capabilities import NOVEL_DRAFT_MODEL
+from backend.routes import studio_agent_routes
 
 
 class DirectorConversionScopeTest(fixture.StudioActionTestBase, unittest.TestCase):
@@ -192,6 +193,85 @@ class DirectorConversionScopeTest(fixture.StudioActionTestBase, unittest.TestCas
 
         with patch.object(follow_up_service, "quote_follow_up", side_effect=during_quote):
             self.assert_paid(self.convert("请把最新视频超分到1080p", old), old)
+
+    def remove_during_reply(self, target):
+        stream = chat.ScriptedModel.stream
+
+        async def delayed(model, *args, **kwargs):
+            if not model.seen_messages:
+                video_service.delete_run(target.id, self.alice, own_only=True)
+            async for event in stream(model, *args, **kwargs):
+                yield event
+
+        return patch.object(chat.ScriptedModel, "stream", delayed)
+
+    def test_removed_latest_video_does_not_retarget_an_older_video(self):
+        old = self.video("agent-older")
+        latest = self.video("agent-latest")
+        text = "请把最新视频超分到1080p"
+        with self.remove_during_reply(latest):
+            self.assert_unpaid(self.convert(text, old))
+        # A new request observes the updated history.
+        self.assert_paid(self.convert(text, old), old)
+
+    def test_removed_latest_sample_does_not_retarget_an_older_sample(self):
+        old = self.video("agent-older", draft=True)
+        latest = self.video("agent-latest", draft=True)
+        self.video("agent-not-sample")
+        with self.remove_during_reply(latest):
+            self.assert_unpaid(self.convert("请把最新样片转正片", old, kind="finalize"))
+
+    def test_ambiguous_video_cannot_become_implicit_by_deleting_another(self):
+        old = self.video("agent-older")
+        latest = self.video("agent-latest")
+        with self.remove_during_reply(old):
+            self.assert_unpaid(self.convert("请超分到1080p", latest))
+
+    def selected_video_plan(self):
+        original = self.video("agent-original")
+        replacement = self.video("agent-replacement")
+        self.store.create_studio_conversation(conversation_id=self.conversation, user_id=self.alice.id, title="选择")
+        payload = {"shots": [{"index": 0, "runId": original.id, "preferredRunId": original.id}]}
+        self.store.create_studio_action(
+            action_id="act-scope", user_id=self.alice.id, conversation_id=self.conversation,
+            kind=studio_actions.KIND_PLAN, status=studio_actions.STATUS_COMPLETED, payload=payload,
+        )
+
+        def replace():
+            payload["shots"][0]["preferredRunId"] = replacement.id
+            self.assertTrue(self.store.update_studio_action("act-scope", payload=payload))
+
+        return original, replacement, replace
+
+    def test_selected_take_is_bound_before_loading_history(self):
+        _, newer, replace = self.selected_video_plan()
+        load = studio_agent_routes.load_history
+
+        def delayed(*args):
+            replace()
+            return load(*args)
+
+        with patch.object(studio_agent_routes, "load_history", delayed):
+            self.assert_unpaid(self.convert("请把这条视频超分到1080p", newer))
+
+    def test_selected_take_changed_after_quote_rolls_back_charge_and_receipt(self):
+        original, newer, replace = self.selected_video_plan()
+        submit = follow_up_service.create_follow_up_run
+
+        async def delayed(*args, **kwargs):
+            replace()
+            return await submit(*args, **kwargs)
+
+        text = "请把这条视频超分到1080p"
+        with patch.object(follow_up_service, "create_follow_up_run", delayed):
+            output = self.convert(text, original)
+        self.assert_charges(0)
+        self.assertIn("未扣费", output.get("error") or "")
+        self.assertEqual(self.balance(self.alice), 500)
+        with self.store.connection() as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM studio_director_receipts").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT count(*) FROM agent_runs").fetchone()[0], 2)
+        self.assert_paid(self.convert(text, newer), newer)
 
     def test_conversation_switch_to_confirm_during_quote_prevents_charging(self):
         source = self.video("agent-before-switch")

@@ -1,13 +1,18 @@
 """Resolve a paid conversion from the current human message and stored work only."""
 import json
 import re
+import time
+from dataclasses import dataclass
+from typing import Optional
 
 if __package__:
     from . import studio_actions
     from .dreamina_capabilities import NOVEL_DRAFT_FINAL_MODELS
+    from .studio_intent import DirectorIntent
 else:  # pragma: no cover - flat backend layout
     import studio_actions
     from dreamina_capabilities import NOVEL_DRAFT_FINAL_MODELS
+    from studio_intent import DirectorIntent
 
 
 _RUN = re.compile(r"(?<![a-zA-Z0-9_-])agent-[a-zA-Z0-9_-]+", re.I)
@@ -41,66 +46,121 @@ def _matches_quote(text, kind, quote, original_size):
     return sizes == {quote["resolution"]} and (modes or {"fast"}) == {quote["mode"]}
 
 
-def _matches_source(store, *, user_id, conversation_id, run_id, kind, text, ids, requested_at):
-    if not user_id or not conversation_id or not requested_at or (ids and ids != {run_id}):
-        return False
+@dataclass(frozen=True)
+class ConversionScope:
+    """One eligible source for this request, independent of subsequent history changes."""
+
+    kind: str
+    run_id: str
+    created_at: float
+    updated_at: float
+    check_plan: bool
+    plan_revision: Optional[tuple[str, float]]
+
+
+_CURRENT_PLAN = """ FROM studio_agent_actions
+                    WHERE user_id = ? AND conversation_id = ? AND kind = ?
+                    ORDER BY created_at DESC, id DESC LIMIT 1"""
+
+
+def _select_source(connection, user_id, conversation_id, kind, text, ids, requested_at):
     latest = bool(_LATEST.search(text))
-    with store.connection() as connection:
-        row = connection.execute(
-            """SELECT idempotency_key FROM agent_runs
-               WHERE id = ? AND user_id = ? AND status = 'completed'
-                 AND created_at <= ? AND updated_at <= ?
-                 AND EXISTS (SELECT 1 FROM studio_agent_conversations
-                             WHERE id = ? AND user_id = ? AND execution_mode = 'auto')""",
-            (run_id, user_id, requested_at, requested_at, conversation_id, user_id),
-        ).fetchone()
-        if not row:
-            return False
-        if ids and not latest:
-            return True  # Explicitly named by its owner, even in a different conversation.
+    if ids and not latest:
+        # An owner can explicitly name an older source from a different chat.
+        return next(iter(ids)), False, None
 
-        # Do not skip a failed or unfinished latest submission, or substitute a
-        # newer video created while the model was responding to this message.
-        samples = "样片" in text or (kind == "finalize" and not latest)
-        candidates = connection.execute(
-            """SELECT id FROM agent_runs
-               WHERE user_id = ? AND created_at <= ?
-                 AND coalesce(json_extract(payload, '$.mediaType'), 'video') = 'video'
-                 AND (? = 0 OR json_extract(payload, '$.jimengModel') IN (SELECT value FROM json_each(?)))
-               ORDER BY created_at DESC, id DESC LIMIT 2""",
-            (user_id, requested_at, int(samples), json.dumps(list(NOVEL_DRAFT_FINAL_MODELS))),
-        ).fetchall()
-    if not candidates or (latest and candidates[0]["id"] != run_id):
-        return False
-    # A model-supplied plan or take from a different chat is never the
-    # implicit "this video". Only the current plan's selected video qualifies.
-    plan_source = (row["idempotency_key"] or "").startswith(("studio-plan:", "studio-single:", "studio-take:"))
-    if plan_source or not latest:
-        plans = store.list_studio_actions(
-            user_id=user_id, conversation_id=conversation_id, kind=studio_actions.KIND_PLAN, newest_first=True, limit=1,
-        )
-        if plans:
-            current = plans[0]
-            videos = studio_actions._video_shots(current["payload"])
-            return (
-                current["updatedAt"] <= requested_at and current["status"] in {"running", "partial", "completed"}
-                and len(videos) == 1 and not videos[0].get("reselectTake")
-                and studio_actions._selected_run_id(videos[0]) == run_id
-            )
-    return not plan_source and candidates[0]["id"] == run_id and (latest or len(candidates) == 1)
+    # Only the relevant category and at most two ids (one or ambiguous).
+    # Include failed and unfinished runs. Never skip to the last successful one.
+    samples = "样片" in text or (kind == "finalize" and not latest)
+    candidates = connection.execute(
+        """SELECT id, idempotency_key FROM agent_runs
+           WHERE user_id = ? AND created_at <= ?
+             AND coalesce(json_extract(payload, '$.mediaType'), 'video') = 'video'
+             AND (? = 0 OR json_extract(payload, '$.jimengModel') IN (SELECT value FROM json_each(?)))
+           ORDER BY created_at DESC, id DESC LIMIT 2""",
+        (user_id, requested_at, int(samples), json.dumps(list(NOVEL_DRAFT_FINAL_MODELS))),
+    ).fetchall()
+    if not candidates or (ids and candidates[0]["id"] not in ids):
+        return None
+    run_id = candidates[0]["id"]
+    from_plan = (candidates[0]["idempotency_key"] or "").startswith(("studio-plan:", "studio-single:", "studio-take:"))
+    if latest and not from_plan:
+        return run_id, False, None
+
+    # An implicit "this video" must match the current plan's single selected
+    # take. With no plan, require a sole non-director video in this workspace.
+    plan = connection.execute(
+        "SELECT id, updated_at, status, payload" + _CURRENT_PLAN,
+        (user_id, conversation_id, studio_actions.KIND_PLAN),
+    ).fetchone()
+    if not plan:
+        return (run_id, True, None) if not from_plan and len(candidates) == 1 else None
+    if plan["updated_at"] > requested_at or plan["status"] not in {"running", "partial", "completed"}:
+        return None
+    shots = studio_actions._video_shots(json.loads(plan["payload"]))
+    if len(shots) != 1 or shots[0].get("reselectTake"):
+        return None
+    selected = studio_actions._selected_run_id(shots[0])
+    if not selected or (latest and selected != run_id):
+        return None
+    return selected, True, (plan["id"], plan["updated_at"])
 
 
-def conversion_confirmation(store, *, user_id, conversation_id, source, text, kind, quote, requested_at):
-    ids = set(_RUN.findall(text))
-    excluded = any(
-        _NEGATIVE.search(text[:match.start()]) for pattern in (_RUN, _LATEST) for match in pattern.finditer(text)
-    )
-    text = _RUN.sub("", text)
-    if not excluded and _matches_quote(text, kind, quote, source.resolution) and _matches_source(
-        store, user_id=user_id, conversation_id=conversation_id, run_id=source.id, kind=kind,
-        text=text, ids=ids, requested_at=requested_at,
+def capture_scope(store, user_id, conversation_id, user_text):
+    # Resolve before loading history or waiting on the model. A deletion can
+    # otherwise turn yesterday's video into "latest" or make two choices one.
+    intent = DirectorIntent.from_message(user_text, has_images=False)
+    kinds = [kind for kind in ("upscale", "finalize") if intent.permits_conversion(kind)]
+    ids = set(_RUN.findall(intent.text))
+    if len(kinds) != 1 or len(ids) > 1 or any(
+        _NEGATIVE.search(intent.text[:m.start()]) for pattern in (_RUN, _LATEST) for m in pattern.finditer(intent.text)
     ):
         return None
+    kind = kinds[0]
+    with store.transaction(immediate=False) as connection:
+        requested_at = time.time()
+        selection = _select_source(
+            connection, user_id, conversation_id, kind, _RUN.sub("", intent.text), ids, requested_at,
+        )
+        if not selection:
+            return None
+        run_id, check_plan, revision = selection
+        row = connection.execute(
+            """SELECT created_at, updated_at FROM agent_runs
+               WHERE id = ? AND user_id = ? AND status = 'completed'
+                 AND created_at <= ? AND updated_at <= ?""",
+            (run_id, user_id, requested_at, requested_at),
+        ).fetchone()
+        if not row:
+            return None
+        return ConversionScope(kind, run_id, row["created_at"], row["updated_at"], check_plan, revision)
+
+
+def matches_scope(connection, scope, user_id, conversation_id, run_id, kind):
+    if not scope or scope.run_id != run_id or scope.kind != kind:
+        return False
+    if not connection.execute(
+        """SELECT 1 FROM agent_runs
+           WHERE id = ? AND user_id = ? AND status = 'completed' AND created_at = ? AND updated_at = ?
+             AND EXISTS (SELECT 1 FROM studio_agent_conversations
+                         WHERE id = ? AND user_id = ? AND execution_mode = 'auto')""",
+        (run_id, user_id, scope.created_at, scope.updated_at, conversation_id, user_id),
+    ).fetchone():
+        return False
+    if scope.check_plan:
+        current = connection.execute(
+            "SELECT id, updated_at" + _CURRENT_PLAN, (user_id, conversation_id, studio_actions.KIND_PLAN),
+        ).fetchone()
+        if (tuple(current) if current else None) != scope.plan_revision:
+            return False
+    return True
+
+
+def conversion_confirmation(store, *, user_id, conversation_id, source, text, kind, quote, scope):
+    if _matches_quote(_RUN.sub("", text), kind, quote, source.resolution):
+        with store.connection() as connection:
+            if matches_scope(connection, scope, user_id, conversation_id, source.id, kind):
+                return None
     if kind == "finalize":
         return "仅报价，尚未扣费。请确认原样片和正片规格，例如「请把最新样片转正片」。也可直接指定任务编号。"
     return "仅报价，尚未扣费。请确认原视频、目标分辨率和版本，例如「请把最新视频超分到1080p，快速版」。也可直接指定任务编号。"
