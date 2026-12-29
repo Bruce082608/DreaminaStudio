@@ -427,13 +427,24 @@ class GenerationScheduler:
         self,
         tasks: Iterable[GenerationTask],
         before_enqueue: Optional[Callable[[], Any]] = None,
+        *,
+        restoring: bool = False,
     ) -> int:
+        if restoring and before_enqueue is not None:
+            raise ValueError("Recovered tasks have already passed admission")
         pending_tasks = list(tasks)
         if not pending_tasks:
             return self._pending
         await self.start()
         async with self._submit_lock:
-            if self._pending + len(pending_tasks) > self.max_pending:
+            if restoring:
+                # A lowered queue limit must not prevent startup. Count all
+                # previously admitted orders against capacity for new work.
+                known = self.scheduled_run_ids()
+                pending_tasks = [task for task in pending_tasks if task.run_id not in known]
+                if not pending_tasks:
+                    return self._pending
+            elif self._pending + len(pending_tasks) > self.max_pending:
                 raise QueueCapacityError(
                     f"Generation queue has {self._pending} pending item(s); "
                     f"cannot accept {len(pending_tasks)} more"
@@ -588,6 +599,10 @@ class GenerationScheduler:
                 for account in self.accounts
             ],
         }
+
+    def scheduled_run_ids(self) -> set[str]:
+        """Queued, retrying and active runs, including reserved cancellations."""
+        return {item.task.run_id for item in list(self._scheduled_tasks.values()) if not item.settled}
 
     def active_run_ids(self, *, serial_only: bool = False) -> list[str]:
         """Return active run ids in scheduler order without exposing owners."""

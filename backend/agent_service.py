@@ -539,6 +539,7 @@ def recover_late_downloaded_runs() -> int:
 async def resume_persistent_tasks() -> None:
     generation_tasks: List[GenerationTask] = []
     finalization_runs: List[AgentRun] = []
+    scheduled = generation_scheduler.scheduled_run_ids()
     owner_admin_cache: Dict[str, bool] = {}
 
     def _is_owner_admin(user_id: str) -> bool:
@@ -551,7 +552,7 @@ async def resume_persistent_tasks() -> None:
         return owner_admin_cache[user_id]
 
     for run in list(agent_runs.values()):
-        if run.creationMode != "single" or len(run.scenes) != 1:
+        if run.creationMode != "single" or len(run.scenes) != 1 or run.id in scheduled:
             continue
         shot = shots_db.get(run.scenes[0].id)
         if (
@@ -624,7 +625,7 @@ async def resume_persistent_tasks() -> None:
         await persist_runtime_state_async(run)
 
     if generation_tasks:
-        await generation_scheduler.submit_many(generation_tasks)
+        await generation_scheduler.submit_many(generation_tasks, restoring=True)
     for run in finalization_runs:
         await finalize_single_run(run)
     if generation_tasks or finalization_runs:

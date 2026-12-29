@@ -36,6 +36,32 @@ class BillingRecoveryTest(AccountPoolTestCase):
     def balance(self):
         return self.store.get_user(user_id=self.user.id)["creditBalance"]
 
+    async def test_recovery_keeps_charged_orders_above_reduced_capacity(self):
+        orders = [await self.vip_task() for _ in range(3)]
+        self.mark_submitted(orders[0][1], orders[0][2])
+        self.scheduler.availability_predicate = lambda _: False
+        self.scheduler.max_pending = 1
+        agent_service.restore_persistent_state()
+        await agent_service.resume_persistent_tasks()
+        self.assertEqual(self.scheduler.snapshot()["pending"], 3)
+        self.assertEqual(self.scheduler.snapshot()["availableCapacity"], 0)
+        self.assertEqual(self.store.get_agent_run(orders[0][2].id)["status"], "generating")
+        refused = await self.post("new-intent")
+        self.assertEqual(refused.status_code, 503, refused.text)
+        self.assertEqual(self.balance(), 790)
+        self.assertEqual(len(self.store.list_credit_transactions()), 3)
+        for task, _, _ in orders:
+            self.assertEqual(self.scheduler.queue_details(task.run_id)["runQueued"], 1)
+
+    async def test_repeated_resume_does_not_duplicate_scheduled_tasks(self):
+        self.scheduler.availability_predicate = lambda _: False
+        task, _, _ = await self.vip_task()
+        agent_service.restore_persistent_state()
+        for _ in range(2):
+            await agent_service.resume_persistent_tasks()
+        self.assertEqual(self.scheduler.snapshot()["pending"], 1)
+        self.assertEqual(self.scheduler.queue_details(task.run_id)["runQueued"], 1)
+
     async def test_simultaneous_replays_survive_repricing_then_cancel_once(self):
         self.scheduler.availability_predicate = lambda _: False
         replies = await asyncio.gather(*(self.post("one-intent", maxCreditCost=70) for _ in range(8)))

@@ -44,7 +44,7 @@ class AcceptingScheduler:
     def __init__(self):
         self.tasks = []
 
-    async def submit_many(self, tasks, before_enqueue=None):
+    async def submit_many(self, tasks, before_enqueue=None, *, restoring=False):
         if before_enqueue:
             result = before_enqueue()
             if inspect.isawaitable(result):
@@ -57,6 +57,9 @@ class AcceptingScheduler:
 
     def active_run_ids(self):
         return []
+
+    def scheduled_run_ids(self):
+        return {task.run_id for task in self.tasks}
 
 
 class StudioActionTestBase(IsolatedDataMixin):
