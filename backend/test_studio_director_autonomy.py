@@ -1,5 +1,6 @@
 """End-to-end tests for AI 导演 full-autonomy mode and user-scoped studio tools."""
 
+import base64
 import time
 import unittest
 from pathlib import Path
@@ -27,12 +28,9 @@ from backend.schemas import AgentRun, AgentRunScene, Shot, UploadedReference
 from backend.test_studio_actions import StudioActionTestBase
 from backend.test_studio_agent import IsolatedDataMixin, ScriptedModel, chat_body, user_message
 
-# Minimal valid 1x1 PNG bytes for disk-backed image tests.
-TINY_PNG = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc`\x00\x00"
-    b"\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
-)
+# Distinct decodable 1x1 RGBA fixtures for disk-backed image tests.
+TINY_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=")
+BLUE_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==")
 
 
 class DirectorExecutionModeHttpTest(IsolatedDataMixin, unittest.TestCase):
@@ -357,6 +355,52 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         path.write_bytes(TINY_PNG)
         main.agent_runs[run_id].finalVideoUrl = agent_service.local_path_to_output_url(path)
         self.finish_run(run_id)
+
+    async def test_edit_after_partial_reference_import_uses_the_regenerated_file_in_the_same_slot(self):
+        plan = await studio_agent.propose_production_plan(
+            self.auto_ctx, "咖啡馆", "两张素材先补图再合拍", [
+                studio_actions.PlanShotInput(
+                    title="咖啡杯", task_type="multimodal2video", prompt="@咖啡杯 放在 @咖啡馆 的木桌上",
+                    model="seedance2.0fast", ratio="16:9", resolution="720p", duration=5,
+                    image_ids=["asset:room", "asset:cup"], image_roles=["咖啡馆", "咖啡杯"],
+                ),
+            ],
+            reference_images=[
+                studio_actions.ReferenceImageInput(key="cup", title="咖啡杯", prompt="白瓷咖啡杯", model="5.0"),
+                studio_actions.ReferenceImageInput(key="room", title="咖啡馆", prompt="木质咖啡馆", model="5.0"),
+            ],
+        )
+        action_id = plan["actionId"]
+        cup, room = plan["shots"]
+        first_id = cup["generatedReferenceId"]
+        self._finish_reference(plan)
+        self.finish_run(room["run"]["id"])  # second output has not reached disk yet
+        await studio_actions.dispatch_plan(action_id)
+        paused = studio_actions.get_owned_action(action_id, self.alice)
+        self.assertEqual(paused["status"], "partial")
+        self.assertIn(first_id, main.uploaded_references)
+        revised = await studio_actions.edit_plan_shot(
+            action_id, 0, self.alice,
+            studio_actions.ShotEdit(prompt="蓝色玻璃咖啡杯", expectedUpdatedAt=paused["updatedAt"]),
+        )
+        resumed = await studio_actions.approve(
+            action_id, self.alice, phase="references", expected_credits=revised["remainingCredits"],
+            expected_updated_at=revised["updatedAt"],
+        )
+        self.assertEqual(resumed["shots"][1]["run"]["id"], room["run"]["id"])
+        self._finish_reference({"shots": [room]})
+        self._finish_reference(resumed)
+        new_run = main.agent_runs[resumed["shots"][0]["run"]["id"]]
+        (app_config.OUTPUTS_DIR / new_run.id / "cup.png").write_bytes(BLUE_PNG)
+        await studio_actions.dispatch_running_plans()
+        result = studio_actions.action_view(studio_actions.get_owned_action(action_id, self.alice), self.alice)
+        self.assertEqual(result["phase"], "video")
+        video = main.agent_runs[result["shots"][0]["run"]["id"]]
+        self.assertEqual(video.imageRoles, ["咖啡馆", "咖啡杯"])
+        self.assertEqual(video.imageIds[0], room["generatedReferenceId"])
+        self.assertEqual(Path(main.uploaded_references[video.imageIds[1]].path).read_bytes(), BLUE_PNG)
+        self.assertNotEqual(video.imageIds[1], first_id)
+        self.assertEqual(len(self.scheduler.tasks), 4)
 
     async def test_video_handoff_keeps_the_selected_take_without_charging_it_twice(self):
         plan = await self._start_reference_plan(self._make_shot())

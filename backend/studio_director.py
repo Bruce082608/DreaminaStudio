@@ -175,6 +175,9 @@ async def run_director(action_id: str, conversation_id: str) -> None:
                             user=user,
                             conversation_id=conversation_id,
                             automatic_followup=True,
+                            followup_retry_action=action_id if any(
+                                studio_actions.event_needs_retry(action["payload"], event) for event in events
+                            ) else None,
                             video_mode=conversation.get("videoMode", "preset"),
                             execution_mode=conversation.get("executionMode") or "confirm",
                         ),

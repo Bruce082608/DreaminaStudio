@@ -209,6 +209,149 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.action(action_id)["status"], "completed")
         self.assertEqual(len(self.scheduler.tasks), 1)
 
+    async def test_late_success_with_a_prepared_retry_survives_restart_without_resubmission(self):
+        action_id = await self.start_plan()
+        original = self.fail_refunded(action_id)
+        with patch.object(studio_actions.video_service, "create_run", side_effect=HTTPException(503, "队列已满")):
+            await studio_actions.dispatch_plan(action_id)
+        self.assertTrue(self.action(action_id)["payload"]["shots"][0]["autoRetryPending"])
+        self.finish_run(original)
+        main.agent_runs.clear()
+        main.agent_run_idempotency.clear()
+        await asyncio.gather(studio_actions.dispatch_plan(action_id), studio_actions.dispatch_plan(action_id))
+        current = self.action(action_id)["payload"]["shots"][0]
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual((current["runId"], current["outcome"], current["autoRetries"]), (original, "succeeded", 0))
+        self.assertFalse(current.get("history"))
+        await self.run_director(ScriptedFunctionModel(["已交付。"]))
+        self.assertEqual(self.action(action_id)["status"], "completed")
+
+    async def test_late_success_while_waiting_for_the_retry_debit_withdraws_the_retry(self):
+        action_id = await self.start_plan()
+        original = self.fail_refunded(action_id)
+        submit = self.scheduler.submit_many
+
+        async def original_delivered(*args, **kwargs):
+            self.finish_run(original)
+            return await submit(*args, **kwargs)
+
+        with patch.object(self.scheduler, "submit_many", side_effect=original_delivered):
+            await studio_actions.dispatch_plan(action_id)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        current = self.action(action_id)["payload"]["shots"][0]
+        self.assertEqual((current["runId"], current["outcome"], current["attempt"]), (original, "succeeded", 0))
+
+    async def test_late_success_immediately_before_manual_continue_keeps_the_completed_run(self):
+        action_id = await self.start_plan(autopilot=False)
+        original = self.fail_refunded(action_id)
+        await studio_actions.dispatch_plan(action_id)
+        paused = self.action(action_id)
+        self.assertEqual(paused["status"], "partial")
+        self.finish_run(original)
+        result = await studio_actions.approve(
+            action_id, self.alice, expected_updated_at=paused["updatedAt"],
+            expected_credits=paused["payload"]["totalCredits"],
+        )
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(result["shots"][0]["run"]["id"], original)
+        self.assertEqual(result["status"], "completed")
+
+    async def test_late_success_while_manual_continue_is_being_charged_keeps_the_completed_run(self):
+        action_id = await self.start_plan(autopilot=False)
+        original = self.fail_refunded(action_id)
+        await studio_actions.dispatch_plan(action_id)
+        paused = self.action(action_id)
+        submit = self.scheduler.submit_many
+
+        async def original_delivered(*args, **kwargs):
+            self.finish_run(original)
+            return await submit(*args, **kwargs)
+
+        with patch.object(self.scheduler, "submit_many", side_effect=original_delivered):
+            result = await studio_actions.approve(
+                action_id, self.alice, expected_updated_at=paused["updatedAt"],
+                expected_credits=paused["payload"]["totalCredits"],
+            )
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(result["shots"][0]["run"]["id"], original)
+        self.assertEqual(result["status"], "completed")
+
+    async def test_manual_reconciliation_blocks_continue_until_the_original_is_settled(self):
+        action_id = await self.start_plan()
+        run_id = self.action(action_id)["payload"]["shots"][0]["runId"]
+        run = main.agent_runs[run_id]
+        run.status, run.stage, run.error = "failed", "manual_reconciliation", "提交响应不确定"
+        self.store.upsert_agent_run(agent_service.agent_run_storage_payload(run))
+        await studio_actions.dispatch_plan(action_id)
+        paused = self.action(action_id)
+        balance = self.balance(self.alice)
+        self.assertEqual(paused["status"], "partial")
+        with self.assertRaises(HTTPException) as raised:
+            await studio_actions.approve(action_id, self.alice, expected_credits=paused["payload"]["totalCredits"])
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("原任务", raised.exception.detail)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), balance)
+        self.finish_run(run_id)
+        await studio_actions.dispatch_running_plans()
+        self.assertEqual([e["type"] for e in self.action(action_id)["payload"]["events"]], ["all_succeeded"])
+        await self.run_director(ScriptedFunctionModel(["已交付。"]))
+        self.assertEqual(self.action(action_id)["status"], "completed")
+
+    async def test_delivery_turn_cannot_delete_a_folder_with_the_conversations_auto_permissions(self):
+        folder = history_service.create_folder(self.alice, "素材备份")["key"]
+        action_id = await self.start_plan()
+        self.finish_run(self.action(action_id)["payload"]["shots"][0]["runId"])
+        await studio_actions.dispatch_running_plans()
+        delivery = ScriptedFunctionModel([
+            ("delete_output_folder", {"folder_key": folder}), "已交付。",
+        ])
+        await self.run_director(delivery)
+        self.assertTrue(self.store.history_folder_exists(self.alice.id, folder))
+        self.assertNotIn("delete_output_folder", delivery.tool_names[0])
+        self.assertNotIn("create_run_follow_up", delivery.tool_names[0])
+        self.assertNotIn("set_run_auto_retry", delivery.tool_names[0])
+        self.assertEqual(self.action(action_id)["status"], "completed")
+
+    async def test_manual_refund_never_starts_another_automatic_generation(self):
+        action_id = await self.start_plan()
+        run_id = self.fail_refunded(action_id, error="原任务未交付，管理员已退款")
+        run = main.agent_runs[run_id]
+        run.stage = "manual_refunded"
+        self.store.upsert_agent_run(agent_service.agent_run_storage_payload(run))
+        for _ in range(2):
+            await studio_actions.dispatch_running_plans()
+        current = self.action(action_id)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(current["status"], "partial")
+        self.assertIn("退款", current["payload"]["pauseReason"])
+        self.assertFalse(studio_actions.plan_run_auto_retry(run, current).enabled)
+        retry = await studio_actions.retry_shot(self.alice, self.conversation_id, action_id, 1)
+        self.assertIn("error", retry)
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+
+    async def test_manual_refund_replaces_the_reconciliation_notice_and_waits_for_manual_confirmation(self):
+        action_id = await self.start_plan()
+        run_id = self.action(action_id)["payload"]["shots"][0]["runId"]
+        run = main.agent_runs[run_id]
+        run.status, run.stage, run.error = "failed", "manual_reconciliation", "提交响应不确定"
+        self.store.upsert_agent_run(agent_service.agent_run_storage_payload(run))
+        await studio_actions.dispatch_running_plans()
+        self.fail_refunded(action_id, error="原任务未交付，管理员已退款")
+        run.stage = "manual_refunded"
+        self.store.upsert_agent_run(agent_service.agent_run_storage_payload(run))
+        await studio_actions.dispatch_running_plans()
+        paused = self.action(action_id)
+        self.assertEqual(paused["status"], "partial")
+        self.assertIn("退款", paused["payload"]["pauseReason"])
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        await studio_actions.approve(
+            action_id, self.alice, expected_updated_at=paused["updatedAt"],
+            expected_credits=paused["payload"]["totalCredits"],
+        )
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
     async def test_does_not_wait_for_an_active_sibling_or_recover_stopped_shots(self):
         action_id = await self.start_plan(2)
         self.advance_to_limit(action_id, 0, 1)
