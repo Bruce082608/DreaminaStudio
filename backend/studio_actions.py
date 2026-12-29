@@ -1557,6 +1557,15 @@ def _accept_tuning(shot: Dict[str, Any], run: Dict[str, Any]) -> None:
     shot["request"]["transitionPrompts"] = run.get("transitionPrompts") or []
 
 
+def _finish_chat_retry(shot: Dict[str, Any], *, accepted: bool) -> None:
+    grant = shot.pop("chatRetry", None)
+    if accepted and grant and grant.get("singleAttempt"):
+        # While waiting for a slot this is still an active order. Disable
+        # only future retries once its own debit has been accepted.
+        shot["autoRetryStopped"] = True
+        shot["limitedRetry"] = True
+
+
 def _discard_prepared_retries(
     action: Dict[str, Any], *, only_exhausted: bool = False, shot_index: Optional[int] = None,
     include_manual: bool = False,
@@ -1572,7 +1581,6 @@ def _discard_prepared_retries(
         ):
             continue
         pending = shot.pop("autoRetryPending", False)
-        shot.pop("chatRetry", None)
         shot.pop("manualRetryPending", None)
         quality_retry = shot.pop("qualityRetryPending", False)
         shot.pop("retryStaged", None)
@@ -1581,6 +1589,7 @@ def _discard_prepared_retries(
         accepted = get_state_store().find_agent_run_by_idempotency(
             action["userId"], _idempotency_key(action["id"], shot),
         )
+        _finish_chat_retry(shot, accepted=bool(accepted))
         if accepted:
             shot.update(status="submitted", runId=accepted["id"], outcome=None, error=None, settledRunId=None)
             _accept_tuning(shot, accepted)
@@ -1845,8 +1854,10 @@ def _settle_status(payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
         return STATUS_PARTIAL
     label = "参考图" if payload.get("phase") == PHASE_REFERENCES else "镜头"
     unfinished = [str(index) for index, shot in enumerate(shots, 1) if shot.get("outcome") != "succeeded"]
-    if _delivery_only(payload):
-        payload["pauseReason"] = f"{label} {'、'.join(unfinished)} 未完成。" + LIMITED_RETRY_NOTICE
+    limited = [str(index) for index, shot in enumerate(shots, 1)
+               if shot.get("limitedRetry") and shot.get("outcome") != "succeeded"]
+    if _delivery_only(payload) or limited:
+        payload["pauseReason"] = f"{label} {'、'.join(limited or unfinished)} 未完成。" + LIMITED_RETRY_NOTICE
         return STATUS_PARTIAL
     exhausted = [
         str(index) for index, shot in enumerate(shots, 1)
@@ -2009,7 +2020,7 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                 break
             shot["status"] = "submitted"
             shot["runId"] = run.id
-            shot.pop("chatRetry", None)
+            _finish_chat_retry(shot, accepted=True)
             shot.pop("retryStaged", None)
             shot.pop("manualRetryPending", None)
             if shot.get("tuningPending"):
@@ -2157,6 +2168,7 @@ async def retry_shot(
     action_id: str,
     shot_number: int,
     *, director_turn: Optional[DirectorTurn] = None, max_credits: Optional[int] = None,
+    single_attempt: bool = False,
     **_legacy_overrides: Any,
 ) -> Dict[str, Any]:
     """Resubmit from the approved shot. Older tool arguments cannot override it."""
@@ -2213,7 +2225,7 @@ async def retry_shot(
                 # the original user's authority again inside generation_commit.
                 shot["chatRetry"] = {
                     "requestId": director_turn.request_id, "createdAt": director_turn.conversation_created_at,
-                    "session": _retry_session(user),
+                    "session": _retry_session(user), "singleAttempt": single_attempt,
                 }
                 # This turn consumed that failure. Leaving its notice pending
                 # would let a later background reply reauthorize a revoked retry.
@@ -2243,6 +2255,8 @@ async def retry_shot(
             result["message"] = "已按原提示词重新提交，生成结果出来后系统会再通知你"
         elif not can_follow_up(action_id, current["payload"]) or current_shot.get("autoRetryStopped"):
             return {"error": "自动重试已停止", "submitted": False}
+    if single_attempt:
+        result["message"] += "。该镜头仅获准本次重试，之后需要手动确认。"
     return result
 
 

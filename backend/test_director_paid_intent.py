@@ -189,6 +189,46 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertTrue(accepted.get("submitted"), accepted)
         self.assert_charges(3)
 
+    def assert_limited_chat_retry(self, text):
+        first, _ = self.settled_plan_for_retry()
+        aid = first[1]["action_id"]
+        accepted, = self.send(text, first)
+        self.assertTrue(accepted.get("submitted"), accepted)
+        self.assert_charges(3)
+        rid = self.scheduler.tasks[-1].run_id
+        main.agent_runs[rid].error = "post-tns check did not pass"
+        self.finish_run(rid, "failed")
+        agent_service.maybe_refund_failed_run(main.agent_runs[rid])
+        asyncio.run(studio_actions.dispatch_plan(aid, per_shot=True))
+        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel([first, "已核对。"])))
+        self.assert_charges(3)
+        action = self.action(aid)
+        self.assertEqual(action["status"], "partial")
+        self.assertEqual(action["payload"]["shots"][0]["runId"], rid)
+        self.assertFalse(action["payload"]["shots"][1].get("autoRetryStopped"))
+        self.assertIn("预算", action["payload"]["pauseReason"])
+        approved = self.client.post(f"/studio-agent/actions/{aid}/approve", headers=self.auth(self.alice),
+                                    json={"expectedUpdatedAt": action["updatedAt"], "expectedCredits": 10})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assert_charges(4)
+
+    def test_later_retry_budget_overrides_inherited_autopilot_for_this_shot(self):
+        self.assert_limited_chat_retry("请重试第一镜，预算10积分")
+
+    def test_later_single_retry_does_not_start_a_new_automatic_series(self):
+        self.assert_limited_chat_retry("请只重试第一镜一次")
+
+    def test_limited_retry_waiting_for_a_slot_reports_waiting_not_cancelled(self):
+        first, _ = self.settled_plan_for_retry()
+        with patch.object(studio_actions, "dispatch_plan", return_value=None):
+            staged, = self.send("请只重试第一镜一次", first)
+        self.assertTrue(staged.get("ok"), staged)
+        self.assertFalse(staged["submitted"])
+        self.assertIn("等待", staged["message"])
+        self.assert_charges(2)
+        asyncio.run(studio_actions.dispatch_running_plans())
+        self.assert_charges(3)
+
     def test_chat_retry_needs_the_same_conversation_and_auto_mode(self):
         first, _ = self.settled_plan_for_retry()
         self.conversation = "conv-another-project"
