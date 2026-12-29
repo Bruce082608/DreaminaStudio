@@ -2178,7 +2178,9 @@ async def retry_shot(
         with store.transaction() as connection:
             if director_turn:
                 video_service.current_submission_user(store, user, connection)
-                store.bind_director_submission(connection, user.id, conversation_id, director_turn, action_id=action_id)
+                store.bind_director_submission(
+                    connection, user.id, conversation_id, director_turn, action_id=action_id, retry_shot=shot["index"] + 1,
+                )
                 # The worker may resume this attempt after a restart. Recheck
                 # the original user's authority again inside generation_commit.
                 shot["chatRetry"] = {

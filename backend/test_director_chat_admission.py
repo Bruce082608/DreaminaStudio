@@ -1,12 +1,13 @@
 """Model selection and history loading must not let an old tab override another chat."""
+import asyncio
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from backend import main, studio_agent
+from backend import main, studio_actions, studio_agent
 from backend import test_director_paid_intent as paid
 from backend import test_studio_actions as fixture
-from backend.test_studio_agent import ScriptedModel, chat_body, user_message
+from backend.test_studio_agent import ScriptedModel, chat_body, stream_events, user_message
 
 
 class DirectorChatAdmissionTest(fixture.StudioActionTestBase, unittest.TestCase):
@@ -16,6 +17,11 @@ class DirectorChatAdmissionTest(fixture.StudioActionTestBase, unittest.TestCase)
     post_chat = fixture.ActionApiTest.post_chat
     before_commit = paid.DirectorPaidIntentTest.before_commit
     assert_charges = paid.DirectorPaidIntentTest.assert_charges
+    send = paid.DirectorPaidIntentTest.send
+    submit = paid.DirectorPaidIntentTest.submit
+    settled_plan_for_retry = paid.DirectorPaidIntentTest.settled_plan_for_retry
+    change_to_confirm = paid.DirectorPaidIntentTest.change_to_confirm
+    turn = 0
     conversation = "conv-chat-admission"
 
     def post(self, text, script, **options):
@@ -105,3 +111,45 @@ class DirectorChatAdmissionTest(fixture.StudioActionTestBase, unittest.TestCase)
         with patch.object(store, "create_studio_conversation", create):
             self.assert_stale()
         self.assertEqual(store.get_studio_conversation(self.conversation)["executionMode"], "confirm")
+
+    def replay_second_retry(self, message_id):
+        script = ScriptedModel(["不应再次推理。"])
+        result = self.submit("请重试第二镜", message_id, script)
+        self.assertEqual(len(script.seen_messages), 0)
+        reply = "".join(e["delta"] for e in stream_events(result) if e["type"] == "text-delta")
+        self.assertNotIn(self.scheduler.tasks[0].run_id, reply)
+        self.assertNotIn(self.scheduler.tasks[1].run_id, reply)
+        return reply
+
+    def test_waiting_retry_and_its_reconnect_alias_follow_the_actual_second_shot(self):
+        _, second = self.settled_plan_for_retry(both_failed=True)
+        original, reconnect = str(uuid4()), str(uuid4())
+        with patch.object(studio_actions, "dispatch_plan", return_value=None):
+            staged, = self.send("请重试第二镜", second, message_id=original)
+        self.assertFalse(staged["submitted"])
+        for message in (original, reconnect):
+            reply = self.replay_second_retry(message)
+            self.assertIn("第 2 镜", reply)
+            self.assertIn("等待提交", reply)
+        self.assert_charges(2)
+        asyncio.run(studio_actions.dispatch_running_plans())
+        self.assert_charges(3)
+        for message in (original, reconnect):
+            self.assertIn(self.scheduler.tasks[2].run_id, self.replay_second_retry(message))
+        self.assert_charges(3)
+
+    def test_failed_admission_is_not_a_success_receipt_or_a_permanent_block_on_new_consent(self):
+        _, second = self.settled_plan_for_retry(both_failed=True)
+        original = str(uuid4())
+        with self.before_commit(self.change_to_confirm):
+            denied, = self.send("请重试第二镜", second, message_id=original)
+        self.assertFalse(denied["submitted"])
+        reply = self.replay_second_retry(original)
+        self.assertIn("未提交", reply)
+        self.assertNotIn("已受理", reply)
+        self.assert_charges(2)
+        accepted, = self.send("请重试第二镜", second, message_id=str(uuid4()))
+        self.assertTrue(accepted.get("submitted"), accepted)
+        self.assert_charges(3)
+        self.assertIn("未提交", self.replay_second_retry(original))
+        self.assert_charges(3)

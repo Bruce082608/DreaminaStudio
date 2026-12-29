@@ -433,12 +433,19 @@ def recover_submission(user: UserRecord, conversation: dict, turn: studio_agent.
         if action["conversationId"] != cid or action["payload"].get("historyScrubbed"):
             raise studio_agent.DirectorConflict("原方案的对话记录已清理，请查看任务历史。")
         view = studio_actions.action_view(action, user, include_takes=False)
-    original = "任务 " + receipt["runId"] if receipt["runId"] else "方案 " + receipt["actionId"]
-    reply = f"本轮创作请求已受理，未重复扣费。请核对原{original}。"
-    if view and view["status"] == "pending":
-        reply += "请在方案卡片上确认后再生成。"
+    if receipt["retryShot"] and not receipt["runId"]:
+        prefix = f"第 {receipt['retryShot']} 镜的这次重试"
+        if receipt["retryPending"]:
+            reply = prefix + "正在等待提交，请在方案卡片查看进度。"
+        else:
+            reply = prefix + "未提交，未扣费。请在方案卡片上确认后再试。"
     else:
-        reply += "如需再做一份，请在原任务完成后发送新消息。"
+        original = "任务 " + receipt["runId"] if receipt["runId"] else "方案 " + receipt["actionId"]
+        reply = f"本轮创作请求已受理，未重复扣费。请核对原{original}。"
+        if view and view["status"] == "pending":
+            reply += "请在方案卡片上确认后再生成。"
+        else:
+            reply += "如需再做一份，请在原任务完成后发送新消息。"
     call_id = "recover-" + receipt["requestId"]
     history = None
     if not receipt["responseSaved"]:

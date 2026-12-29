@@ -539,6 +539,8 @@ class StateStore:
                     message_digest TEXT NOT NULL,
                     action_id TEXT REFERENCES studio_agent_actions(id) ON DELETE CASCADE,
                     run_id TEXT,
+                    retry_request_id TEXT,
+                    retry_shot INTEGER,
                     response_saved INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS ix_director_receipts_brief
@@ -604,6 +606,13 @@ class StateStore:
         self._migrate_upload_metadata()
         self._migrate_history_index()
         with self.transaction() as connection:
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_director_receipts)")}
+            if "retry_request_id" not in columns:
+                connection.execute("ALTER TABLE studio_director_receipts ADD COLUMN retry_request_id TEXT")
+            if "retry_shot" not in columns:
+                connection.execute("ALTER TABLE studio_director_receipts ADD COLUMN retry_shot INTEGER")
+            connection.execute("""CREATE INDEX IF NOT EXISTS ix_director_receipts_retry
+                                  ON studio_director_receipts(retry_request_id) WHERE retry_request_id IS NOT NULL""")
             self._backfill_retired_conversations(connection)
             self._backfill_user_activity(connection)
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_inspiration_reports)")}
@@ -2314,14 +2323,21 @@ class StateStore:
         # message after a completed, recorded order can intentionally repeat it.
         receipt = connection.execute(
             """
-            SELECT d.action_id AS actionId, COALESCE(d.run_id, json_extract(a.payload, '$.shots[0].runId')) AS runId,
+            SELECT d.action_id AS actionId,
+                   COALESCE(d.run_id, CASE WHEN d.retry_request_id IS NULL AND json_array_length(a.payload, '$.shots')=1
+                                           THEN json_extract(a.payload, '$.shots[0].runId') END) AS runId,
+                   d.retry_shot AS retryShot, d.retry_request_id AS retryRequestId,
+                   d.retry_request_id IS NOT NULL AND d.run_id IS NULL AND
+                     json_extract(a.payload, '$.shots[' || (d.retry_shot - 1) || '].chatRetry.requestId')
+                         = d.retry_request_id AS retryPending,
                    d.request_id AS requestId, d.response_saved AS responseSaved, d.message_digest AS messageDigest
             FROM studio_director_receipts d
             LEFT JOIN studio_agent_actions a ON a.id=d.action_id AND a.user_id=d.user_id
             LEFT JOIN agent_runs r ON r.id=d.run_id AND r.user_id=d.user_id
             WHERE d.user_id=? AND d.conversation_id=? AND d.brief_digest=?
               AND (d.request_id=? OR (d.message_digest<>'' AND d.message_digest=?) OR d.response_saved=0
-                   OR (d.run_id IS NULL AND a.status IN ('pending','running','partial'))
+                   OR (d.run_id IS NULL AND d.retry_request_id IS NULL AND a.status IN ('pending','running','partial'))
+                   OR retryPending
                    OR r.status IN ('queued','generating','reconciling'))
             ORDER BY (d.message_digest<>'' AND d.message_digest=?) DESC, d.rowid DESC LIMIT 1
             """,
@@ -2359,26 +2375,28 @@ class StateStore:
                 # The order may have completed since the first read. Anchor
                 # this UUID to that exact order, never to a later same-text one.
                 prior = db.execute(
-                    """SELECT brief_digest,action_id,run_id FROM studio_director_receipts
+                    """SELECT brief_digest,action_id,run_id,retry_request_id FROM studio_director_receipts
                        WHERE user_id=? AND conversation_id=? AND message_digest=?""",
                     (user_id, conversation_id, turn.message_digest),
                 ).fetchone()
                 if prior:
                     if (prior["brief_digest"] != turn.brief_digest or prior["action_id"] != receipt["actionId"]
+                            or prior["retry_request_id"] != receipt["retryRequestId"]
                             or (prior["run_id"] and prior["run_id"] != receipt["runId"])):
                         raise DirectorConflict("消息编号已绑定其他请求，请使用新消息。")
                     return
                 db.execute(
                     """INSERT INTO studio_director_receipts
-                       (request_id,user_id,conversation_id,brief_digest,message_digest,action_id,run_id,response_saved)
-                       SELECT ?,user_id,conversation_id,brief_digest,?,action_id,run_id,1
+                       (request_id,user_id,conversation_id,brief_digest,message_digest,action_id,run_id,response_saved,
+                        retry_request_id,retry_shot)
+                       SELECT ?,user_id,conversation_id,brief_digest,?,action_id,run_id,1,retry_request_id,retry_shot
                        FROM studio_director_receipts WHERE request_id=?""",
                     (turn.request_id, turn.message_digest, receipt["requestId"]),
                 )
 
     def bind_director_submission(
         self, connection: sqlite3.Connection, user_id: str, conversation_id: str, turn: DirectorTurn,
-        *, action_id: Optional[str] = None, run_id: Optional[str] = None,
+        *, action_id: Optional[str] = None, run_id: Optional[str] = None, retry_shot: Optional[int] = None,
     ) -> None:
         # Must run inside the same BEGIN IMMEDIATE as the action, edit or
         # charged run. A duplicate aborts all side effects of the losing tool.
@@ -2396,19 +2414,20 @@ class StateStore:
             raise DirectorReplay(prior)
         connection.execute(
             """INSERT INTO studio_director_receipts
-               (request_id,user_id,conversation_id,brief_digest,message_digest,action_id,run_id)
-               VALUES (?,?,?,?,?,?,?)""",
-            (turn.request_id, user_id, conversation_id, turn.brief_digest, turn.message_digest, action_id, run_id),
+               (request_id,user_id,conversation_id,brief_digest,message_digest,action_id,run_id,retry_request_id,retry_shot)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (turn.request_id, user_id, conversation_id, turn.brief_digest, turn.message_digest, action_id, run_id,
+             turn.request_id if retry_shot else None, retry_shot),
         )
 
     def attach_director_retry(
         self, connection: sqlite3.Connection, request_id: str, action_id: str, user_id: str,
         created_at: float, run_id: str,
     ) -> bool:
-        """Only the conversation that authorized the retry may take its debit."""
+        """Bind all acknowledged reconnects of this precise retry to its actual new run."""
         return connection.execute(
             """UPDATE studio_director_receipts SET run_id=?
-               WHERE request_id=? AND action_id=? AND user_id=? AND run_id IS NULL AND EXISTS (
+               WHERE retry_request_id=? AND action_id=? AND user_id=? AND run_id IS NULL AND EXISTS (
                    SELECT 1 FROM studio_agent_conversations c
                    WHERE c.id=studio_director_receipts.conversation_id
                      AND c.user_id=studio_director_receipts.user_id AND c.created_at=? AND c.execution_mode='auto'
