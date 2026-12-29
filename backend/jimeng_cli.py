@@ -14,6 +14,8 @@ from typing import Any, Awaitable, Callable, Iterable, Optional
 
 try:
     from .cli_json import generation_objects, generation_receipt
+    from .media_probe import is_mp4
+    from .performance import run_blocking
     from .dreamina_capabilities import (
         CapabilityError,
         GenerationRequest,
@@ -22,6 +24,8 @@ try:
     )
 except ImportError:  # pragma: no cover - flat layout fallback
     from cli_json import generation_objects, generation_receipt
+    from media_probe import is_mp4
+    from performance import run_blocking
     from dreamina_capabilities import (
         CapabilityError,
         GenerationRequest,
@@ -521,24 +525,32 @@ def collect_files(value: Any) -> list[str]:
     return []
 
 
-def _verified_downloads(result: Any, download_dir: Path, media_kind: str) -> list[str]:
-    """Only trust files produced inside this query's private directory."""
+def _verified_downloads(result: Any, download_dir: Path, media_kind: str, submit_id: Optional[str]) -> list[str]:
+    """Only trust files inside the CLI command's designated output directory."""
     extensions = media_extensions(media_kind)
     files = []
-    for file_name in collect_files(result):
+    for file_name in dict.fromkeys(collect_files(result)):
         try:
             file_path = Path(file_name)
             if not file_path.is_absolute():
                 file_path = download_dir / file_path
             file_path = file_path.resolve()
-            if (
-                file_path.is_relative_to(download_dir) and file_path.suffix.lower() in extensions
-                and file_path.is_file() and file_path.stat().st_size > 0
-            ):
-                files.append(str(file_path))
+            if (not file_path.is_relative_to(download_dir) or file_path.suffix.lower() not in extensions
+                    or not file_path.is_file()):
+                continue
+            size = file_path.stat().st_size
         except (OSError, ValueError, RuntimeError):
             # Invalid paths and vanished files do not prove generation failed.
             continue
+        # A broken local download is not proof of delivery. Do not silently
+        # switch to a different URL from the same response. Raise outside the
+        # path handling block because JimengCliTaskPending is a RuntimeError.
+        if file_path.suffix.lower() == ".mp4" and not is_mp4(file_path):
+            if not submit_id:
+                raise JimengCliSubmissionUncertain("视频文件不完整且没有任务编号，已停止自动重试")
+            raise JimengCliTaskPending(submit_id, detail="视频文件不完整，将重新查询原任务")
+        if size > 0:
+            files.append(str(file_path))
     return files
 
 
@@ -1661,8 +1673,12 @@ async def wait_for_dreamina_result(
                     find_submit_id(result) == submit_id and find_generation_status(result) in success_statuses
                     and (not isinstance(result, dict) or result.get("ret") in (None, 0, "0"))
                 ):
-                    files = _verified_downloads(result, download_dir, media_kind)
+                    files = await run_blocking(
+                        "generation_media_check", _verified_downloads, result, download_dir, media_kind, submit_id,
+                    )
                 break
+            except JimengCliTaskPending:
+                raise
             except JimengCliSubmissionUncertain as exc:
                 raise JimengCliTaskPending(submit_id, detail="查询响应包含冲突或无效的任务编号") from exc
             except (JimengCliComplianceConfirmationRequired, JimengCliOfficialLoginRequired) as exc:
@@ -2158,17 +2174,15 @@ async def _generate_video_legacy(
             if submit_id:
                 raise JimengCliTaskPending(submit_id, status=status)
             raise JimengCliSubmissionUncertain("即梦未返回任务编号或明确结果，已停止自动重试")
-        files = collect_files(result)
+        files = await run_blocking(
+            "generation_media_check", _verified_downloads, result, output_dir.resolve(), "video", submit_id,
+        )
         video_url = next(iter(find_media_urls(result, "video")), None)
         if not video_url and public_root:
             for file_name in files:
-                file_path = Path(file_name)
-                if not file_path.is_absolute():
-                    file_path = output_dir / file_path
-                if file_path.is_file():
-                    video_url = file_to_public_url(file_path, public_root, public_url_prefix)
-                    if video_url:
-                        break
+                video_url = file_to_public_url(Path(file_name), public_root, public_url_prefix)
+                if video_url:
+                    break
 
         if not video_url:
             if submit_id:

@@ -57,6 +57,8 @@ try:
         media_extensions,
     )
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
+    from .media_probe import is_mp4
+    from .performance import run_blocking
     from .schemas import NovelImagePart, NovelNodeReceipt
     from .state_store import RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -81,6 +83,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
         media_extensions,
     )
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
+    from media_probe import is_mp4
+    from performance import run_blocking
     from schemas import NovelImagePart, NovelNodeReceipt
     from state_store import RecordNotFoundError
 
@@ -933,7 +937,7 @@ def _deducted_credits(payload: Dict[str, Any]) -> Optional[int]:
     return int(value) if isinstance(value, (int, float)) else None
 
 
-def _collect_media(item: Dict[str, Any], directory: Path, cwd: Path, media_kind: str) -> List[Path]:
+async def _collect_media(item: Dict[str, Any], directory: Path, cwd: Path, media_kind: str) -> List[Path]:
     """Promote only files freshly written inside this query's private directory."""
     extensions = media_extensions(media_kind)
     found: List[Path] = []
@@ -955,6 +959,9 @@ def _collect_media(item: Dict[str, Any], directory: Path, cwd: Path, media_kind:
         or path.suffix.lower() not in extensions or not path.stat().st_size for path in found
     ):
         return []
+    for path in found:
+        if path.suffix.lower() == ".mp4" and not await run_blocking("generation_media_check", is_mp4, path):
+            return []
     return [path.replace(directory.parent / f"{directory.name}-{index}{path.suffix}")
             for index, path in enumerate(found)]
 
@@ -1015,7 +1022,7 @@ async def wait_for_node(
                 raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=True)
                 status = str(item.get("status") or "").lower()
                 if status in SUCCESS_STATUSES:
-                    files = _collect_media(item, directory, context.cwd, media_kind)
+                    files = await _collect_media(item, directory, context.cwd, media_kind)
         except NovelCommandTimeout as exc:
             raise ExternalTaskPending(task_ref, "即梦任务状态查询超时，将继续查询原任务", detail=str(exc)) from exc
         except OSError as exc:
@@ -1592,6 +1599,7 @@ async def _wait_for_upscale(
             if (
                 reported_path.resolve() != destination or not destination.is_file()
                 or destination.is_symlink() or not destination.stat().st_size
+                or not await run_blocking("generation_media_check", is_mp4, destination)
             ):
                 raise ExternalTaskPending(
                     task_ref, "视频超分已完成但未取得有效文件，将重新下载", status="succeeded",

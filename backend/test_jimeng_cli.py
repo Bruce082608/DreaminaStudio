@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from backend import jimeng_cli
 from backend import patch_jimeng_cli
+from backend.test_video_container import MP4_BYTES
 from backend.dreamina_capabilities import (
     CapabilityError,
     GenerationRequest,
@@ -351,6 +352,37 @@ CLI output
             self.assertEqual(result.video_url, "https://media.example/video.mp4")
             self.assertEqual(result.submit_id, "official-history-1")
             self.assertEqual(submitted_ids, ["official-history-1"])
+
+    async def test_legacy_local_download_requires_a_complete_video_with_or_without_an_id(self):
+        for receipt in ("legacy-id", None):
+            for valid in (False, True):
+                with self.subTest(receipt=receipt, valid=valid), tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder)
+                    path = root / "clip.mp4"
+                    path.write_bytes(MP4_BYTES if valid else MP4_BYTES[:-1])
+                    response = {"files": [path.name], "gen_status": "success"}
+                    if receipt:
+                        response["task_id"] = receipt
+                    process = FakeCliProcess(stdout=json.dumps(response).encode())
+                    submitted = []
+                    with (
+                        patch.object(jimeng_cli, "reference_image_cache_root", return_value=root),
+                        patch.object(jimeng_cli.asyncio, "create_subprocess_exec", return_value=process) as spawn,
+                    ):
+                        result = jimeng_cli.generate_video(
+                            prompt="test", duration=5, ratio="16:9", model="seedance2.0fast", region="cn",
+                            output_dir=root, public_root=root, reference_paths=[], cli_backend="legacy",
+                            command_override=["jimeng"], on_submit=submitted.append,
+                        )
+                        if valid:
+                            self.assertEqual((await result).video_url, "/api/outputs/clip.mp4")
+                        else:
+                            error = (jimeng_cli.JimengCliTaskPending if receipt
+                                     else jimeng_cli.JimengCliSubmissionUncertain)
+                            with self.assertRaises(error):
+                                await result
+                    self.assertEqual(spawn.await_count, 1)
+                    self.assertEqual(submitted, [receipt] if receipt else [])
 
     async def test_legacy_multiline_json_error_exposes_real_message(self):
         process = FakeCliProcess(
@@ -908,6 +940,35 @@ CLI output
 
             self.assertEqual(Path(result["cwd"]).resolve(), Path(temp_dir).resolve())
 
+    async def test_damaged_download_stays_on_original_receipt_without_publishing_a_fallback(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / "scene"
+            for remote in (None, "https://media.example/clip.mp4"):
+                with self.subTest(remote=remote):
+                    async def query(command, **_kwargs):
+                        self.assertIn("query_result", command)
+                        self.assertIn("--submit_id=paid-id", command)
+                        self.assertEqual(cli.await_count, 1)
+                        path = Path(command[command.index("--download_dir") + 1]) / "clip.MP4"
+                        path.write_bytes(MP4_BYTES[:-1])
+                        return {
+                            "submit_id": "paid-id", "gen_status": "success",
+                            "downloaded_files": [str(path)], "video_url": remote,
+                        }
+
+                    with (
+                        patch.object(jimeng_cli, "run_cli_json", side_effect=query) as cli,
+                        patch.object(jimeng_cli.asyncio, "sleep", new=AsyncMock()),
+                    ):
+                        with self.assertRaises(jimeng_cli.JimengCliTaskPending) as pending:
+                            await jimeng_cli.resume_dreamina_video(
+                                submit_id="paid-id", output_dir=output, public_root=Path(temp_dir),
+                                timeout_seconds=10, command_override=["dreamina"],
+                            )
+                    self.assertEqual(pending.exception.submit_id, "paid-id")
+                    self.assertEqual(cli.await_count, 1)
+                    self.assertEqual(list(output.iterdir()), [])
+
     async def test_official_cli_downloads_successful_remote_result_for_compilation(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             output_dir = Path(temp_dir) / "scene"
@@ -917,7 +978,7 @@ CLI output
                 nonlocal downloaded_file
                 if "query_result" in command:
                     downloaded_file = Path(command[command.index("--download_dir") + 1]) / "clip.mp4"
-                    downloaded_file.write_bytes(b"video")
+                    downloaded_file.write_bytes(MP4_BYTES)
                     return {
                         "submit_id": "submit-1",
                         "gen_status": "success",
@@ -984,7 +1045,7 @@ CLI output
                 response = responses.pop(0)
                 if response.get("gen_status") == "success":
                     downloaded_file = Path(_command[_command.index("--download_dir") + 1]) / "clip.mp4"
-                    downloaded_file.write_bytes(b"video")
+                    downloaded_file.write_bytes(MP4_BYTES)
                     response["downloaded_files"] = ["clip.mp4"]
                 return response
 

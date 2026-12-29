@@ -47,8 +47,9 @@ from backend.model_availability import set_model_availability
 from backend.provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
 from backend.test_studio_actions import AcceptingScheduler
 from backend.test_studio_agent import IsolatedDataMixin
+from backend.test_video_container import MP4_BYTES
 
-MOCK_NOVEL_SCRIPT = r'''
+MOCK_NOVEL_SCRIPT = f"MP4_BYTES = {MP4_BYTES!r}\n" + r'''
 import json
 import os
 import sys
@@ -196,7 +197,7 @@ if args[:2] == ["node", "result"]:
     if directory:
         target = Path(directory) / ("result.png" if node["type"] == "image" else "result.mp4")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"mock-media")
+        target.write_bytes(b"mock-media" if node["type"] == "image" else MP4_BYTES)
         item["localPath"] = str(target)
     out("success", {"items": [item], "deductedTotal": 15})
 if args[:1] == ["upscale"]:
@@ -208,7 +209,7 @@ if args[:1] == ["upscale"]:
     base = {"file": source, "to": opt("--to"), "mode": opt("--mode"), "runId": "ur1", "threadId": "ut1", "cached": False}
     if record["calls"] < 2:
         out("running", {**base, "credits": {"deducted": 0, "preDeducted": 5}})
-    Path(destination).write_bytes(b"mock-upscaled")
+    Path(destination).write_bytes(MP4_BYTES)
     out("success", {**base, "credits": {"deducted": 5}, "outputAssetId": "a1", "path": destination})
 sys.exit(2)
 '''
@@ -432,7 +433,7 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.submitted, [(task_ref, False)])
         self.assertEqual(result.submit_id, task_ref)
         self.assertEqual(result.media_type, "video")
-        self.assertEqual(Path(result.files[0]).read_bytes(), b"mock-media")
+        self.assertEqual(Path(result.files[0]).read_bytes(), MP4_BYTES)
         self.assertEqual(Path(result.files[0]).parent, self.output_dir)
         self.assertEqual((shot.providerEstimatedCredits, shot.providerCredits), (15, 15))
         self.assertIn("running", self.updates)
@@ -1085,7 +1086,8 @@ print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
     async def test_node_poll_rejects_mixed_receipts_and_leftover_files(self):
         ref = "novel:900001:ds/my-node"
         context = novel_provider.account_context(self.lane_account)
-        for problem in ("wrong_key", "mixed", "project", "failure", "no_status", "foreign_path", "empty", "no_file"):
+        for problem in ("wrong_key", "mixed", "project", "failure", "no_status", "foreign_path", "empty",
+                        "no_file", "truncated"):
             with self.subTest(problem=problem):
                 async def untrusted(*args, output_dir, **kwargs):
                     candidate = output_dir / "foreign.mp4"
@@ -1093,7 +1095,7 @@ print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
                         candidate = self.data_dir / "other-order.mp4"
                     candidate.parent.mkdir(parents=True, exist_ok=True)
                     if problem != "no_file":
-                        candidate.write_bytes(b"" if problem == "empty" else b"foreign-content")
+                        candidate.write_bytes({"empty": b"", "truncated": MP4_BYTES[:-1]}.get(problem, MP4_BYTES))
                     item = {"key": "ds/my-node", "status": "succeeded"}
                     if problem != "no_file":
                         item["localPath"] = str(candidate)
@@ -1253,7 +1255,7 @@ print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
     async def test_upscale_never_delivers_a_different_receipt_or_file(self):
         source = self.data_dir / "source.mp4"
         source.write_bytes(b"video")
-        for problem in ("run", "thread", "missing", "outside", "empty", "not_found"):
+        for problem in ("run", "thread", "missing", "outside", "empty", "not_found", "truncated"):
             with self.subTest(problem=problem):
                 _, _, shot = self.job()
                 shot.externalTaskId = "novel-upscale:ut1:ur1"
@@ -1262,7 +1264,7 @@ print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
                     target = Path(command[command.index("--out") + 1])
                     if problem == "outside":
                         target = self.data_dir / "other-file.mp4"
-                    target.write_bytes(b"" if problem == "empty" else b"foreign-content")
+                    target.write_bytes({"empty": b"", "truncated": MP4_BYTES[:-1]}.get(problem, MP4_BYTES))
                     data = {"path": str(target), "threadId": "ut1", "runId": "ur1"}
                     if problem == "run":
                         data["runId"] = "ur2"
@@ -1450,7 +1452,7 @@ print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
         self.assertEqual(upscale_calls[0], upscale_calls[1])
         self.assertEqual(submitted, ["novel-upscale:ut1:ur1"])
         self.assertEqual(Path(result.files[0]).name, "clip.1080p.mp4")
-        self.assertEqual(Path(result.files[0]).read_bytes(), b"mock-upscaled")
+        self.assertEqual(Path(result.files[0]).read_bytes(), MP4_BYTES)
         self.assertEqual(shot.providerCredits, 5)
 
 
@@ -1986,7 +1988,7 @@ class FollowUpServiceTest(FollowUpFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shot.providerCredits, 5)
         self.assertTrue(shot.videoUrl.startswith(f"/api/outputs/{run.id}/"))
         self.assertTrue(shot.videoUrl.endswith("result.1080p.mp4"))
-        self.assertEqual(agent_service.output_url_to_local_path(shot.videoUrl).read_bytes(), b"mock-upscaled")
+        self.assertEqual(agent_service.output_url_to_local_path(shot.videoUrl).read_bytes(), MP4_BYTES)
 
 
 if __name__ == "__main__":
