@@ -41,7 +41,7 @@ try:
         resolve_reference_mentions,
     )
     from .app_config import JIMENG_MODEL_ALIASES, get_state_store
-    from .billing_service import calculate_generation_credit_cost, create_credit_transaction
+    from .billing_service import calculate_generation_credit_cost, create_credit_transaction, retry_refund_verified
     from .dreamina_capabilities import (
         COMFYUI_PROVIDER,
         JIMENG_PROVIDER,
@@ -93,7 +93,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         resolve_reference_mentions,
     )
     from app_config import JIMENG_MODEL_ALIASES, get_state_store
-    from billing_service import calculate_generation_credit_cost, create_credit_transaction
+    from billing_service import calculate_generation_credit_cost, create_credit_transaction, retry_refund_verified
     from dreamina_capabilities import (
         COMFYUI_PROVIDER,
         JIMENG_PROVIDER,
@@ -373,10 +373,16 @@ async def charge_and_enqueue_run(
                     raise IdempotencyConflictError("单片任务幂等键已由其他任务使用")
                 # If the user stopped while admission was pending, roll back the debit
                 # and the queued run in the same transaction.
-                if auto_retry_from and not store.advance_agent_run_retry(
-                    auto_retry_from.id, run.id, connection=connection,
-                ):
-                    raise AutoRetryChangedError
+                if auto_retry_from:
+                    prior = AgentRun(**store.get_agent_run(auto_retry_from.id, connection=connection))
+                    if (
+                        prior.userId != user.id or prior.status != "failed"
+                        or prior.stage in {"manual_reconciliation", "manual_refunded"}
+                        or prior.updatedAt != auto_retry_from.updatedAt
+                        or not retry_refund_verified(store, connection, prior)
+                        or not store.advance_agent_run_retry(prior.id, run.id, connection=connection)
+                    ):
+                        raise AutoRetryChangedError
                 if on_commit:
                     on_commit(connection, run)
         except InsufficientBalanceError as exc:

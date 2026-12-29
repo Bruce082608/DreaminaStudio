@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from backend import agent_service, main, runtime_state, video_service
+from backend import agent_service, main, run_retries, runtime_state, video_service
 from backend.jimeng_cli import JimengCliResult
 from backend.test_account_pool_resilience import AccountPoolTestCase
 
@@ -35,6 +35,61 @@ class BillingRecoveryTest(AccountPoolTestCase):
 
     def balance(self):
         return self.store.get_user(user_id=self.user.id)["creditBalance"]
+
+    async def failed_workspace_order(self, *, refunded=True):
+        self.scheduler.availability_predicate = lambda _: False
+        _, shot, run = await self.vip_task()
+        shot.status = run.status = run.stage = "failed"
+        shot.error = run.error = "生成失败"
+        agent_service.persist_runtime_state(run)
+        if refunded:
+            agent_service.maybe_refund_failed_run(run)
+        return run
+
+    async def test_workspace_registration_rejects_a_refund_marker_without_ledger(self):
+        run = await self.failed_workspace_order(refunded=False)
+        run.creditRefundedAt, run.creditRefund = run.updatedAt, run.creditCost
+        agent_service.persist_runtime_state(run)
+        agent_service.restore_persistent_state()
+        path = f"/agent/runs/{run.id}"
+        result = await self.client.patch(path + "/auto-retry", json={"enabled": True})
+        self.assertEqual(result.status_code, 409, result.text)
+        info = (await self.client.get(path, params={"follow_retry": True})).json()
+        self.assertFalse((info.get("autoRetry") or {}).get("canStart"))
+        self.assertIsNone(self.store.get_agent_run_retry(run.id))
+        self.assertEqual(self.balance(), 930)
+
+    async def test_workspace_retry_rechecks_refund_and_manual_settlement_when_charging(self):
+        for problem in ("manual_refunded", "manual_reconciliation", "missing_refund", "changed_amount"):
+            with self.subTest(problem=problem):
+                run = await self.failed_workspace_order()
+                enabled = await self.client.patch(f"/agent/runs/{run.id}/auto-retry", json={"enabled": True})
+                self.assertEqual(enabled.status_code, 200, enabled.text)
+                original = video_service.run_blocking
+                entered = []
+
+                async def flip_after_preflight(name, *args, **kwargs):
+                    if name == "generation_commit":
+                        entered.append(run.id)
+                        if problem.startswith("manual_"):
+                            self.store.upsert_agent_run({**self.store.get_agent_run(run.id), "stage": problem})
+                        else:
+                            with self.store.transaction() as connection:
+                                change = "run_id = NULL" if problem == "missing_refund" else "amount = amount - 1"
+                                connection.execute(
+                                    f"UPDATE credit_transactions SET {change} WHERE type = 'refund' AND run_id = ?",
+                                    (run.id,),
+                                )
+                    return await original(name, *args, **kwargs)
+
+                before = self.balance()
+                with patch.object(video_service, "run_blocking", flip_after_preflight):
+                    await run_retries.dispatch_ready_retries()
+                await run_retries.dispatch_ready_retries()
+                self.assertEqual(entered, [run.id])
+                self.assertEqual(self.balance(), before)
+                self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+                self.assertFalse(self.store.get_agent_run_retry(run.id)["enabled"])
 
     async def test_refund_recovery_rejects_debit_owner_amount_and_missing_receipt(self):
         other = self.user.model_copy(update={"id": "other", "email": "other@example.test"})
