@@ -159,6 +159,7 @@ class AppContainer(context: Context) {
         context = appContext,
         okHttpClient = okHttpClient,
         serverConfigStore = serverConfigStore,
+        currentLogin = { authRepository.loginIdentity },
     )
 
     val appUpdateManager: AppUpdateManager = AppUpdateManager(
