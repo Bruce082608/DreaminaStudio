@@ -475,6 +475,7 @@ object CreateDraftReducer {
     }
 
     fun applyRemix(state: CreateUiState, run: AgentRun): CreateUiState {
+        if (run.summaryOnly) return state.copy(submitError = "任务详情尚未加载，请联网后重试。")
         val parsedTask = AgentTaskType.fromRaw(run.taskType)
         val fallbackKind = MediaKind.fromRaw(run.mediaType)
         val targetKind = parsedTask?.kind ?: fallbackKind

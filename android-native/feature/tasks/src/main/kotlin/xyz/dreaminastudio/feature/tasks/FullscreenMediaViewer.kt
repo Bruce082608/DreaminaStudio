@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -94,6 +95,7 @@ fun FullscreenMediaViewer(
     onSaveToGallery: (url: String, filename: String, mimeType: String) -> Unit,
     onShareMedia: (context: Context, url: String, filename: String, mimeType: String) -> Unit,
     onRemix: (AgentRun) -> Unit,
+    onRetryDetail: () -> Unit,
     onOpenFollowUp: (AgentRun, FollowUpKind) -> Unit,
     onMoveToFolder: (runId: String, folderKey: String) -> Unit,
     onCreateFolder: (name: String) -> Unit,
@@ -401,15 +403,25 @@ fun FullscreenMediaViewer(
                                 )
                             }
 
-                            DockActionButton(
-                                label = "做同款",
-                                icon = Icons.Rounded.AutoAwesome,
-                                highlightColor = Color(0xFFC5C8FF),
-                                onClick = {
-                                    onRemix(run)
-                                    onClose()
-                                },
-                            )
+                            val source = viewerState.remixSource
+                            if (source == null) {
+                                DockActionButton(
+                                    label = if (viewerState.isLoadingDetail) "加载详情中" else "重试加载详情",
+                                    icon = Icons.Rounded.Refresh,
+                                    isLoading = viewerState.isLoadingDetail,
+                                    onClick = onRetryDetail,
+                                )
+                            } else {
+                                DockActionButton(
+                                    label = "做同款",
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    highlightColor = Color(0xFFC5C8FF),
+                                    onClick = {
+                                        onRemix(source)
+                                        onClose()
+                                    },
+                                )
+                            }
 
                             if (canFinalize) {
                                 DockActionButton(
@@ -496,7 +508,8 @@ private fun DockActionButton(
 ) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.tactilePress(),
+        enabled = !isLoading,
+        modifier = Modifier.tactilePress(enabled = !isLoading),
         shape = RoundedCornerShape(14.dp),
         color = Color.White.copy(alpha = 0.08f),
         border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
@@ -587,8 +600,9 @@ private fun ViewerEmptyOrErrorContent(
                         color = Color.White,
                     )
                     Text(
-                        text = run.error?.takeIf { it.isNotBlank() }
-                            ?: "你可以查看参数详情，或点击底部「做同款」重新发起创作。",
+                        text = run.error?.takeIf { it.isNotBlank() } ?: if (run.summaryOnly) {
+                            "任务详情未加载，请联网后重试。"
+                        } else "你可以查看参数详情，或点击底部「做同款」重新发起创作。",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.72f),
                         textAlign = TextAlign.Center,
