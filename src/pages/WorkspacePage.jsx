@@ -256,15 +256,20 @@ const PROMPT_TEMPLATES = [
   },
 ];
 
-// How often in-flight cards are re-read when the event stream may have missed
-// an update: often while the stream is down, rarely as a safety net otherwise.
-
-
+function staleRunSnapshot(existing, run) {
+  if (!existing || existing.id !== run.id) return false;
+  const previous = Number(existing.updatedAt);
+  const incoming = Number(run.updatedAt);
+  return previous > incoming || (
+    previous === incoming && ['completed', 'cancelled'].includes(existing.status)
+    && activeRunStatuses.has(run.status)
+  );
+}
 
 // Merge one run snapshot into the history list, ignoring older snapshots.
 function mergeRunSnapshot(current, run) {
   const existing = current.find((project) => project.id === run.id);
-  if (existing && Number(existing.updatedAt) > Number(run.updatedAt)) return current;
+  if (staleRunSnapshot(existing, run)) return current;
   return [
     run,
     ...current.filter((project) => project.id !== run.id),
@@ -334,6 +339,7 @@ function Workspace({
   const timers = useRef([]);
   const pollFailureRef = useRef({ runId: '', attempts: 0 });
   const pollVersionRef = useRef(0);
+  const latestRunVersionRef = useRef(null);
   const activeRunIdRef = useRef('');
   const sseHealthyRef = useRef(false);
   const pollAgentRunRef = useRef(null);
@@ -1402,6 +1408,8 @@ function Workspace({
   }, [refreshBilling]);
 
   function syncAgentRun(latestRun) {
+    // Multiple SSE records can arrive in one network chunk before React renders.
+    latestRunVersionRef.current = { id: latestRun.id, updatedAt: latestRun.updatedAt, status: latestRun.status };
     if (activeRunIdRef.current !== latestRun.id) {
       activeRunIdRef.current = latestRun.id;
       setActiveRunId(latestRun.id);
@@ -1487,20 +1495,25 @@ function Workspace({
     pollAgentRunRef.current = pollAgentRun;
   });
 
-  useRunEvents({ authToken: auth?.token, projects, activeRunIdRef, sseHealthyRef, timers,
-    poll: (id) => pollAgentRunRef.current?.(id), remove: (id) => removeProjectRef.current?.(id),
+  useRunEvents({ authToken: auth?.token, projects, activeRunIdRef, sseHealthyRef,
+    remove: (id) => removeProjectRef.current?.(id),
     merge: (run) => setProjects((current) => mergeRunSnapshot(current, run)),
     syncActive: (run) => {
       if (submissionInFlightRef.current || retryChangeRef.current === run.id) return;
-      if (activeProject && activeProject.id === run.id && Number(activeProject.updatedAt) > Number(run.updatedAt)) return;
-      pollVersionRef.current += 1;
-      pollFailureRef.current = { runId: run.id, attempts: 0 };
-      const isFinished = syncAgentRun(run);
-      if (isFinished) {
-        clearTaskTimers();
-      } else {
+      if (staleRunSnapshot(activeProject, run) || staleRunSnapshot(latestRunVersionRef.current, run)) return;
+      // Ignoring stale progress must leave the current fallback poll intact.
+      clearTaskTimers();
+      if (!Array.isArray(run.scenes) || !['generating', 'reconciling', 'completed', 'cancelled'].includes(run.status)) {
+        // Queue details and retry successors are only available via the status endpoint.
+        pollAgentRunRef.current?.(run.id);
+        return;
+      }
+      if (!syncAgentRun(run)) {
         const nextDelay = sseHealthyRef.current ? AGENT_POLL_FALLBACK_INTERVAL : AGENT_POLL_INTERVAL;
         timers.current = [setTimeout(() => pollAgentRunRef.current?.(run.id), nextDelay)];
+      }
+      if (['completed', 'cancelled'].includes(run.status)) {
+        refreshBilling().catch((error) => setBillingError(error.message));
       }
     },
     refreshBilling, billingError: setBillingError });

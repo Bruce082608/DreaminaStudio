@@ -1906,6 +1906,74 @@ test('the result shows one queue note with useful numbers and hides it while gen
   await expect(facts.getByText('分辨率')).toBeVisible();
 });
 
+for (const delivery of ['late progress', 'completion and late progress together', 'completion and tied queue status'] as const) {
+  test('active task survives ' + delivery, async ({ page }) => {
+    const state = await app(page);
+    const queued = {
+      id: 'race-video', idea: '雨停后的荷塘', creationMode: 'single', taskType: 'text2video',
+      mediaType: 'video', duration: 5, status: 'queued', stage: 'jimeng_queued', progress: 0,
+      createdAt: 1, updatedAt: 1, scenes: [],
+    };
+    const active = { ...queued, status: 'generating', stage: 'jimeng_generating', progress: 55, updatedAt: 4 };
+    const finished = { ...active, status: 'completed', stage: 'completed', progress: 100, updatedAt: 6,
+      finalVideoUrl: '/race-result.webm' };
+    await page.clock.install();
+    // Keep the browser stream open. A new connection would trigger its own refresh.
+    await page.addInitScript(() => {
+      const original = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (!url.endsWith('/api/agent/events')) return original(input, init);
+        const body = new ReadableStream({
+          start(controller) {
+            const send = (event: Event) => controller.enqueue(new TextEncoder().encode((event as CustomEvent).detail));
+            window.addEventListener('qa-run-events', send, { signal: init?.signal ?? undefined });
+          },
+        });
+        return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+      };
+    });
+    let polls = 0;
+    let submitted = 0;
+    await page.route('**/api/agent/runs', (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      submitted++;
+      return route.fulfill({ json: queued });
+    });
+    await page.route('**/api/agent/runs/race-video*', (route) => {
+      polls++;
+      if (polls === 1) return route.fulfill({ json: active });
+      if (delivery === 'late progress') return route.fulfill({ json: finished });
+      return route.fulfill({ status: 503, json: { detail: 'offline' } });
+    });
+    await page.route('**/race-result.webm', (route) => route.fulfill({ contentType: 'video/webm', body: previewClip }));
+    await page.goto('/#/create');
+    const prompt = page.getByRole('textbox', { name: '文生视频提示词' });
+    await prompt.fill(queued.idea);
+    await page.getByRole('button', { name: '生成', exact: true }).click();
+    const card = page.locator('.single-result-panel');
+    await expect.poll(() => polls).toBe(1);
+    await expect(card.locator('.single-result-progress')).toBeVisible();
+    await expect(card.getByRole('button', { name: '取消生成' })).toHaveCount(0);
+    // Two events can be decoded together before React commits either update.
+    const batch = delivery === 'late progress'
+      ? [{ ...active, progress: 40, updatedAt: 3 }]
+      : [finished, delivery === 'completion and tied queue status'
+        ? { ...queued, updatedAt: 6 }
+        : { ...active, progress: 60, updatedAt: 5 }];
+    await page.evaluate((items) => {
+      const detail = items.map((item) => 'event: agent_run\ndata: ' + JSON.stringify(item) + '\n\n').join('');
+      window.dispatchEvent(new CustomEvent('qa-run-events', { detail }));
+    }, batch);
+    if (delivery === 'late progress') await page.clock.fastForward(16_000);
+    await expect(card.locator('video')).toHaveAttribute('src', /race-result\.webm/, { timeout: 5000 });
+    await expect(card.locator('.single-result-progress')).toHaveCount(0);
+    expect(submitted).toBe(1);
+    expect(polls).toBe(delivery === 'late progress' ? 2 : 1);
+    expect(state.errors).toEqual([]);
+  });
+}
+
 test('workspace follows the latest video retry and lets the user stop it', async ({ page }) => {
   await app(page);
   const failed = {
