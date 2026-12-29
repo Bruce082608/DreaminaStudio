@@ -37,6 +37,7 @@ from collections import Counter
 from functools import partial
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -145,8 +146,9 @@ EVENT_ALL_SUCCEEDED = "all_succeeded"
 PHASE_REFERENCES = "references"
 PHASE_VIDEO = "video"
 
-# One lock per plan guards every read-modify-write of its payload.
-_plan_locks: Dict[str, asyncio.Lock] = {}
+# Holders and waiters keep one lock per active plan alive. Completed or
+# missing plans should not accumulate in memory for the process lifetime.
+_plan_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _review_tasks: set[tuple[str, str]] = set()
 # Plans whose events the assistant is handling right now (single process).
 director_busy: set[str] = set()

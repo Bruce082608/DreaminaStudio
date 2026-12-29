@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import gc
 import hashlib
 import json
 import inspect
@@ -130,6 +131,30 @@ class StudioActionTestBase(IsolatedDataMixin):
         main.agent_runs[run_id] = run
         main.get_state_store().upsert_agent_run(agent_service.agent_run_storage_payload(run))
         return run
+
+
+class PlanLockTest(unittest.IsolatedAsyncioTestCase):
+    async def test_waiters_share_the_lock_but_idle_plans_are_not_kept_forever(self):
+        async def waiter():
+            async with studio_actions.plan_lock("active-plan"):
+                return "entered"
+
+        async with studio_actions.plan_lock("active-plan"):
+            other = asyncio.create_task(waiter())
+            cancelled = asyncio.create_task(waiter())
+            await asyncio.sleep(0)
+            cancelled.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await cancelled
+            for index in range(500):
+                async with studio_actions.plan_lock(f"transient-plan-{index}"):
+                    pass
+            gc.collect()
+            self.assertFalse(other.done())
+            self.assertTrue(studio_actions.plan_lock("active-plan").locked())
+        self.assertEqual(await asyncio.wait_for(other, 2), "entered")
+        gc.collect()
+        self.assertFalse(any(key.startswith("transient-plan-") for key in studio_actions._plan_locks))
 
 
 class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):

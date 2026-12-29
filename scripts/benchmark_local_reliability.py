@@ -5,6 +5,7 @@ generation executor waits on an in-process event and never starts a CLI.
 """
 import argparse
 import asyncio
+import gc
 import json
 import os
 from pathlib import Path
@@ -151,12 +152,41 @@ def measure_store(args, root):
     return result
 
 
+async def measure_locks(count):
+    """Exercise real per-key synchronization without doing any encoding or generation."""
+    from backend import media_thumbs, studio_actions
+
+    gc.collect()
+    tracemalloc.start()
+    try:
+        start = time.perf_counter()
+        for index in range(count):
+            async with studio_actions.plan_lock(f"plan-{index:032x}"):
+                pass
+            with media_thumbs._target_lock(f"output-{index:032x}/scene/clip.mp4"):
+                pass
+        elapsed = time.perf_counter() - start
+        gc.collect()
+        retained, peak = tracemalloc.get_traced_memory()
+        return {
+            "keysPerTable": count,
+            "plansRetained": len(studio_actions._plan_locks),
+            "thumbnailsRetained": len(media_thumbs._target_locks),
+            "retainedKiB": round(retained / 1024, 2),
+            "peakKiB": round(peak / 1024, 2),
+            "elapsedMs": round(elapsed * 1000, 1),
+        }
+    finally:
+        tracemalloc.stop()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=3000)
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--tasks", type=int, default=500)
     parser.add_argument("--files", type=int, default=120)
+    parser.add_argument("--locks", type=int, default=0, help="distinct plan and cover keys to acquire and release")
     args = parser.parse_args()
     if args.rows < 48 or args.tasks < 5 or min(args.samples, args.files) < 1:
         parser.error("need at least 48 rows, 5 tasks, one sample and one file")
@@ -172,6 +202,8 @@ def main():
         result = {"sqlite": sqlite3.sqlite_version, "python": sys.version.split()[0], "workload": vars(args)}
         result.update(measure_store(args, root))
         result["queue"] = asyncio.run(measure_queue(args.tasks, args.samples))
+        if args.locks > 0:
+            result["idleLocks"] = asyncio.run(measure_locks(args.locks))
         print(json.dumps(result, indent=2))
 
 

@@ -1,4 +1,7 @@
+import gc
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import tempfile
 import time
@@ -41,6 +44,36 @@ class CoverImageTest(unittest.TestCase):
         outputs_patch.start()
         self.addCleanup(outputs_patch.stop)
         self.client = TestClient(main.app)
+
+    def test_concurrent_requests_share_a_single_encode_and_release_unused_locks(self):
+        source = self.outputs / "run" / "scene" / "clip.mp4"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"source")
+        relative = source.relative_to(self.outputs).as_posix()
+        started, finish = threading.Event(), threading.Event()
+
+        def encode(_, destination):
+            started.set()
+            self.assertTrue(finish.wait(5))
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(b"cover")
+            return True
+
+        with patch.object(media_thumbs, "_encode", side_effect=encode) as encoder, ThreadPoolExecutor(6) as pool:
+            jobs = [pool.submit(media_thumbs.ensure_thumbnail, source, relative) for _ in range(6)]
+            try:
+                self.assertTrue(started.wait(5))
+                for index in range(500):
+                    with media_thumbs._target_lock(f"transient-thumb-{index}"):
+                        pass
+                gc.collect()
+                self.assertTrue(media_thumbs._target_lock(str(media_thumbs.thumbnail_path(relative))).locked())
+            finally:
+                finish.set()
+            self.assertEqual({job.result(5) for job in jobs}, {media_thumbs.thumbnail_path(relative)})
+            self.assertEqual(encoder.call_count, 1)
+        gc.collect()
+        self.assertFalse(any(key.startswith("transient-thumb-") for key in media_thumbs._target_locks))
 
     def test_cover_lives_inside_the_run_folder_outside_scene_folders(self):
         self.assertEqual(media_thumbs.thumbnail_path("run-1/scene-1/final.mp4"),
