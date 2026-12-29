@@ -15,6 +15,7 @@ endpoint asks the user to wait.
 import asyncio
 import json
 import logging
+import sqlite3
 import time
 from dataclasses import replace
 from typing import Dict
@@ -33,6 +34,7 @@ try:
     from .app_config import get_state_store
     from .schemas import UserRecord
     from .settings_service import effective_studio_agent_config
+    from .state_store import RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import studio_actions
     import studio_agent
@@ -40,6 +42,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from app_config import get_state_store
     from schemas import UserRecord
     from settings_service import effective_studio_agent_config
+    from state_store import RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -166,8 +169,12 @@ async def run_director(action_id: str, conversation_id: str) -> None:
             return
         try:
             user = UserRecord(**store.get_user(user_id=action["userId"]))
-        except Exception:
+        except RecordNotFoundError:
             await studio_actions.drop_events(action_id, stop_following=True)
+            return
+        except sqlite3.Error as exc:
+            # Keep the exact pending events until the owner can be verified.
+            logger.warning("Director follow-up %s owner lookup deferred (%s)", action_id, type(exc).__name__)
             return
         if user.status != "active":
             await studio_actions.drop_events(action_id, stop_following=True)

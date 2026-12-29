@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -740,6 +741,27 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
         studio_agent.active_conversations.discard(self.conversation_id)
         self.assertTrue(self.action(plan["actionId"])["payload"]["events"])
+
+    async def test_transient_owner_lookup_keeps_exactly_one_delivery_queued(self):
+        plan = self.plan(count=1)
+        action_id = plan["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        events = self.action(action_id)["payload"]["events"]
+        self.assertEqual([event["type"] for event in events], [studio_actions.EVENT_ALL_SUCCEEDED])
+        store = main.get_state_store()
+        with patch.object(store, "get_user", side_effect=sqlite3.OperationalError("temporary read fault")):
+            self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 1)
+        deferred = self.action(action_id)["payload"]
+        self.assertTrue(deferred["autopilot"]["enabled"])
+        self.assertEqual(deferred["events"], events)
+        self.assertFalse(self.stored_messages())
+        self.assertEqual(await self.run_director(ScriptedFunctionModel(["影片已交付。"])), 1)
+        self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.action(action_id)["status"], "completed")
+        self.assertEqual(self.balance(self.alice), 500 - plan["totalCredits"])
 
     async def test_model_error_retries_the_shot_and_defers_the_report(self):
         plan = self.plan(count=1)
