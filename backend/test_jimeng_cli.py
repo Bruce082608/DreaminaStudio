@@ -817,8 +817,9 @@ CLI output
             downloaded_file = output_dir / "clip.mp4"
 
             async def fake_run(command, **_kwargs):
+                nonlocal downloaded_file
                 if "query_result" in command:
-                    output_dir.mkdir(parents=True, exist_ok=True)
+                    downloaded_file = Path(command[command.index("--download_dir") + 1]) / "clip.mp4"
                     downloaded_file.write_bytes(b"video")
                     return {
                         "submit_id": "submit-1",
@@ -882,10 +883,12 @@ CLI output
             ]
 
             async def fake_run(_command, **_kwargs):
+                nonlocal downloaded_file
                 response = responses.pop(0)
                 if response.get("gen_status") == "success":
-                    output_dir.mkdir(parents=True, exist_ok=True)
+                    downloaded_file = Path(_command[_command.index("--download_dir") + 1]) / "clip.mp4"
                     downloaded_file.write_bytes(b"video")
+                    response["downloaded_files"] = ["clip.mp4"]
                 return response
 
             updates = []
@@ -1560,11 +1563,11 @@ class DreaminaImageResultTest(unittest.IsolatedAsyncioTestCase):
     async def test_text2image_generation_returns_all_downloaded_images(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             output_dir = Path(temp_dir) / "scene"
-            downloads = [output_dir / "img-1.png", output_dir / "img-2.png"]
 
             async def fake_run(command, **_kwargs):
                 if "query_result" in command:
-                    output_dir.mkdir(parents=True, exist_ok=True)
+                    destination = Path(command[command.index("--download_dir") + 1])
+                    downloads = [destination / "img-1.png", destination / "img-2.png"]
                     for path in downloads:
                         path.write_bytes(b"png")
                     return {
@@ -1675,11 +1678,10 @@ class DreaminaImageResultTest(unittest.IsolatedAsyncioTestCase):
             home_dir = Path(temp_dir) / "account-home"
             write_official_token(home_dir, logged_in=True)
             output_dir = Path(temp_dir) / "scene"
-            downloaded = output_dir / "img.png"
 
             async def fake_run(command, **_kwargs):
                 if "query_result" in command:
-                    output_dir.mkdir(parents=True, exist_ok=True)
+                    downloaded = Path(command[command.index("--download_dir") + 1]) / "img.png"
                     downloaded.write_bytes(b"png")
                     return {
                         "submit_id": "official-1",

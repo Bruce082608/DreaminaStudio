@@ -324,6 +324,8 @@ def _persist_snapshot(payload, shots, *, expected_run=None):
     with run_state_lock(payload['id']):
         if expected_run is not None and agent_runs.get(payload['id']) is not expected_run:
             return
+        if expected_run is not None and payload['status'] == "reconciling" and expected_run.status != "reconciling":
+            return  # A manual stop won the race with an in-flight poll.
         _write_runtime_snapshot(payload, shots)
     if payload.get('status') not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
         _trim_terminal_run_cache()
@@ -514,59 +516,22 @@ def release_stale_generation_leases() -> int:
 
 
 def recover_late_downloaded_runs() -> int:
+    """Resume finalization only for outputs already confirmed in SQLite.
+
+    CLI downloads can be incomplete, rejected, or from a mismatched query.
+    Pending tasks without a committed result must query the original id.
+    """
     recovered = 0
     for run in list(agent_runs.values()):
-        if run.status not in {"failed", "reconciling"} or not run.scenes:
+        if run.status != "reconciling" or not run.scenes:
             continue
-        media_kind = run_media_kind(run)
-        allowed_extensions = media_extensions(media_kind)
-        scene_recoveries: List[tuple[Shot, List[Path]]] = []
-        recoverable = True
-        for scene in run.scenes:
-            shot = shots_db.get(scene.id)
-            if not shot:
-                recoverable = False
-                break
-            if shot.status == "completed" and shot.videoUrl:
-                continue
-            scene_dir = app_config.OUTPUTS_DIR / run.id / scene.id
-            candidates = sorted(
-                path
-                for path in scene_dir.glob("**/*")
-                if path.is_file() and path.suffix.lower() in allowed_extensions
-            ) if scene_dir.is_dir() else []
-            if not candidates:
-                recoverable = False
-                break
-            scene_recoveries.append((shot, candidates))
-        if not recoverable:
-            continue
-        for shot, media_paths in scene_recoveries:
-            media_urls = [
-                url
-                for path in media_paths
-                if (url := local_path_to_output_url(path))
-            ]
-            shot.status = "completed"
-            shot.progress = 100
-            shot.mediaType = media_kind
-            shot.mediaUrls = media_urls
-            shot.videoUrl = media_urls[0] if media_urls else None
-            shot.error = None
-            shot.externalStatus = "success"
-            shot.externalReconciliationState = "completed"
-        run.status = "generating"
-        run.stage = "result_ready"
-        run.progress = 96
-        run.error = None
-        run.updatedAt = time.time()
-        sync_run_from_shots(run)
-        persist_runtime_state(run)
-        recovered += 1
-        logger.warning(
-            "Recovered late downloaded output for previously failed run %s; existing refund remains intact.",
-            run.id,
-        )
+        if all(
+            (shot := shots_db.get(scene.id)) and shot.status == "completed" and shot.videoUrl
+            for scene in run.scenes
+        ):
+            run.error = None
+            sync_run_from_shots(run)
+            recovered += 1
     return recovered
 
 
@@ -1465,17 +1430,18 @@ def _settle_reconciling_failure(
 
 
 def stop_reconciling_run(run_id: str, *, reason: Optional[str] = None) -> AgentRun:
-    run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Agent run not found")
-    if run.status != "reconciling":
-        raise HTTPException(status_code=409, detail="仅处于结果回收中的任务可手动终止回收")
-    _settle_reconciling_failure(
-        run,
-        reason or "管理员已手动终止结果回收",
-        reconciliation_state="expired",
-    )
-    return agent_run_with_queue_info(run)
+    with run_state_lock(run_id):
+        run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
+        if not run:
+            raise HTTPException(status_code=404, detail="Agent run not found")
+        if run.status != "reconciling":
+            raise HTTPException(status_code=409, detail="仅处于结果回收中的任务可手动终止回收")
+        _settle_reconciling_failure(
+            run,
+            reason or "管理员已手动终止结果回收",
+            reconciliation_state="expired",
+        )
+        return agent_run_with_queue_info(run)
 
 
 def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple[AgentRun, Shot]]:
@@ -1591,6 +1557,8 @@ async def reconcile_late_official_results() -> int:
             if ready_run.status == "completed":
                 recovered += 1
     for run, shot in candidates:
+        if agent_runs.get(run.id) is not run or not should_reconcile_late_shot(run, shot):
+            continue
         provider = run_provider(run)
         if (
             provider == NOVEL_PROVIDER and not (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX)
@@ -1631,6 +1599,8 @@ async def reconcile_late_official_results() -> int:
             await persist_runtime_state_async(run)
 
         async def record_late_update(update: JimengCliTaskUpdate) -> None:
+            if run.status != "reconciling" or shot.externalReconciliationState != "pending":
+                return
             updated_at = time.time()
             shot.externalTaskId = update.submit_id
             shot.externalStatus = update.status
@@ -1692,9 +1662,12 @@ async def reconcile_late_official_results() -> int:
                     media_kind=run_media_kind(run),
                 )
         except JimengCliTaskPending:
-            await persist_runtime_state_async(run)
+            if run.status == "reconciling":
+                await persist_runtime_state_async(run)
             continue
         except (JimengCliGenerationFailed, ExternalProviderError) as exc:
+            if run.status != "reconciling":
+                continue
             if isinstance(exc, ExternalProviderError) and exc.retryable:
                 logger.warning("Late reconciliation query failed for scene %s; will retry: %s", shot.id, exc)
                 await persist_runtime_state_async(run)
@@ -1710,21 +1683,29 @@ async def reconcile_late_official_results() -> int:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if run.status != "reconciling":
+                continue
             logger.warning("Late reconciliation query failed for scene %s; will retry: %s", shot.id, exc)
             await persist_runtime_state_async(run)
             continue
 
-        apply_dreamina_result_to_shot(shot, result, scene_output_dir, run_media_kind(run))
-        if all(
-            (current := shots_db.get(scene.id))
-            and current.status == "completed"
-            and current.videoUrl
-            for scene in run.scenes
-        ):
-            run.status = "generating"
-            run.stage = "result_ready"
-            run.error = None
-            run.updatedAt = time.time()
+        with run_state_lock(run.id):
+            if (
+                agent_runs.get(run.id) is not run or run.status != "reconciling"
+                or shot.externalReconciliationState != "pending"
+            ):
+                continue
+            apply_dreamina_result_to_shot(shot, result, scene_output_dir, run_media_kind(run))
+            if all(
+                (current := shots_db.get(scene.id))
+                and current.status == "completed"
+                and current.videoUrl
+                for scene in run.scenes
+            ):
+                run.status = "generating"
+                run.stage = "result_ready"
+                run.error = None
+                run.updatedAt = time.time()
         await sync_run_from_shots_async(run)
         await finalize_single_run(run)
         recovered += 1
