@@ -306,6 +306,58 @@ def _folder_failures(connection, user_id, rows):
     return histories
 
 
+def _selected_trial_rows(connection, user_id, actions):
+    # A trial is filed separately. Resolve only adopted video trials in this
+    # snapshot, without moving them or asking the client to fetch arbitrary IDs.
+    selected = {}
+    for action_id, action in actions.items():
+        for shot in action['payload'].get('shots', []):
+            run_id = shot.get('preferredRunId')
+            if not run_id or shot.get('reselectTake'):
+                continue
+            for take in shot.get('takes', []):
+                if take.get('kind') == 'video' and take.get('runId') == run_id and take.get('nonce'):
+                    selected[run_id] = f"studio-take:{action_id}:{shot['index']}:{take['nonce']}"
+    if not selected:
+        return []
+    # Keep the small list on the outside of SQLite's nested loop. Otherwise
+    # it can scan the JSON once for every completed run owned by this user.
+    return connection.execute('''SELECT r.* FROM json_each(?) t
+        CROSS JOIN agent_runs r ON r.id=t.key AND r.idempotency_key=t.value
+        WHERE r.user_id=? AND r.status='completed' ''', (json.dumps(selected), user_id)).fetchall()
+
+
+def _history_shots(action, runs, trials):
+    payload = action['payload']
+    action_id = action['id']
+    shots = payload.get('shots', [])
+    order = payload.get('videoOrder')
+    if order is None:
+        order = range(payload.get('referenceCount', 0), len(shots))
+    positions = {index: pos for pos, index in enumerate(order, 1)}
+    for shot in shots:
+        index = shot['index']
+        item = {'index': index, 'title': shot.get('title')}
+        if index in positions:
+            item['videoPosition'] = positions[index]
+        selected = shot.get('preferredRunId') or (shot.get('outcome') == 'succeeded' and shot.get('runId'))
+        if shot.get('reselectTake'):
+            item['reselectTake'] = True
+        elif selected and index in positions:
+            run = runs.get(selected)
+            trial = trials.get(selected)
+            key = PLAN_RUN_KEY.fullmatch(run.get('idempotencyKey') or '') if run else None
+            if (key and key[1] == action_id and int(key[2]) == index
+                    and run['status'] == 'completed' and run.get('mediaType') == 'video'):
+                item['preferredRunId'] = selected
+            elif (trial and trial['idempotencyKey'].startswith(f'studio-take:{action_id}:{index}:')
+                  and trial.get('mediaType') == 'video'):
+                item.update(preferredRunId=selected, preferredTake=trial)
+            else:
+                item['reselectTake'] = True
+        yield item
+
+
 @_timed('history_group')
 def get_group(user, group_key, *, limit=None, offset=0):
     """Runs of one history group; output folders are paged, newest first."""
@@ -328,7 +380,7 @@ def get_group(user, group_key, *, limit=None, offset=0):
                 (*params, max(1, min(int(limit or FOLDER_PAGE_SIZE), 200)), max(0, int(offset)))).fetchall()
         else:
             rows = connection.execute('''SELECT r.*,0 AS retry_pending,0 AS retry_enabled
-                FROM agent_run_history h JOIN agent_runs r ON r.id=h.run_id
+                FROM agent_run_history h JOIN agent_runs r ON r.id=h.run_id AND r.user_id=h.user_id
                 WHERE h.user_id=? AND h.group_key=? ORDER BY h.created_at DESC,h.run_id DESC''', params).fetchall()
             total = len(rows)
         if not total and not (is_folder and (name_row or group_key == UNFILED_FOLDER_KEY)):
@@ -346,12 +398,18 @@ def get_group(user, group_key, *, limit=None, offset=0):
                 actions[row['id']] = {'id': row['id'], 'userId': row['user_id'], 'kind': row['kind'],
                                       'status': row['status'], 'payload': payload}
                 plans.append({'actionId': row['id'], 'conversationId': row['conversation_id'], 'conversationTitle': row['conversation_title'],
-                              'title': payload.get('title'), 'createdAt': row['created_at'],
-                              'shots': [{'index': shot['index'], 'title': shot.get('title')} for shot in payload.get('shots', [])]})
+                              'title': payload.get('title'), 'createdAt': row['created_at']})
+        trial_rows = _selected_trial_rows(connection, user.id, actions)
     custom_name = name_row['name'] if name_row else None
     retry_rows = {row['id']: row for row in rows}
     runs = []
-    for run in (video_service.run_for_viewer(item, user) for item in video_service.hydrate_runs([store._decode_agent_run(row) for row in rows])):
+    trials = {}
+    hydrated = video_service.hydrate_runs([store._decode_agent_run(row) for row in rows + trial_rows])
+    for run in (video_service.run_for_viewer(item, user) for item in hydrated if item.userId == user.id):
+        if run.id not in retry_rows:
+            if run.status == 'completed':
+                trials[run.id] = run_summary(run)
+            continue
         row = retry_rows[run.id]
         auto_retry = {'enabled': True} if row['retry_enabled'] and run.status not in {'completed', 'cancelled'} else None
         if key := PLAN_RUN_KEY.fullmatch(run.idempotencyKey or ''):
@@ -362,6 +420,10 @@ def get_group(user, group_key, *, limit=None, offset=0):
         if run.id in prior_failures:
             summary['previousFailures'] = prior_failures[run.id]
         runs.append(summary)
+    if plans:
+        by_id = {run['id']: run for run in runs}
+        for plan in plans:
+            plan['shots'] = list(_history_shots(actions[plan['actionId']], by_id, trials))
     return {
         'kind': 'folder' if is_folder else 'director',
         'title': _folder_title(group_key, custom_name) if is_folder else custom_name,

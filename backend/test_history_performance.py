@@ -161,6 +161,71 @@ class HistoryPerformanceTest(unittest.TestCase):
         self.assertIn('第55张', previous[0]['error'])
         self.assertNotIn('private', str(previous))
 
+    def test_archive_selection_stays_bound_to_owner_shot_and_saved_order(self):
+        self.plan()
+        self.run_record(1, key='studio-plan:action-a:0')
+        self.run_record(2, key='studio-plan:action-a:0:r1')
+        self.run_record(3, key='studio-plan:action-a:1')
+        self.run_record(4, key='studio-plan:action-a:2')
+        self.run_record(5, key='studio-plan:action-a:3')
+        self.run_record(6, key='studio-plan:action-a:4')
+        payload = {'videoOrder': [1, 0, 2, 3, 4], 'shots': [
+            {'index': 0, 'runId': '2', 'preferredRunId': '1', 'outcome': 'succeeded'},
+            {'index': 1, 'runId': '3', 'outcome': 'succeeded'},
+            {'index': 2, 'runId': '4', 'preferredRunId': '1', 'outcome': 'succeeded'},
+            {'index': 3, 'runId': '5', 'preferredRunId': 'gone', 'reselectTake': True},
+            {'index': 4, 'runId': '6', 'preferredRunId': 'other-account-id', 'outcome': 'succeeded'},
+        ]}
+        self.store.update_studio_action('action-a', payload=payload)
+        group = history_service.get_group(self.user, 'conversation:conversation-a')
+        self.assertEqual(len(group['runs']), 6)
+        shots = group['plans'][0]['shots']
+        self.assertEqual([s.get('videoPosition') for s in shots], [2, 1, 3, 4, 5])
+        self.assertEqual([s.get('preferredRunId') for s in shots[:2]], ['1', '3'])
+        for shot in shots[2:]:
+            self.assertTrue(shot.get('reselectTake'))
+            self.assertNotIn('preferredRunId', shot)
+        self.assertNotIn('other-account-id', str(group))
+
+    def test_adopted_trial_is_signed_only_for_that_users_matching_video_take(self):
+        self.plan()
+        shots = []
+        for i in range(4):
+            self.run_record(i, key=f'studio-plan:action-a:{i}')
+            self.run_record(100 + i, key=f'studio-take:action-a:{i}:nonce-{i}', user=self.other if i == 1 else self.user)
+            nonce = f'nonce-{i}' if i != 2 else 'stale'
+            shots.append({'index': i, 'runId': str(i), 'preferredRunId': str(100 + i), 'outcome': 'succeeded',
+                          'takes': [{'kind': 'video' if i != 3 else 'frame', 'nonce': nonce, 'runId': str(100 + i)}]})
+        self.store.update_studio_action('action-a', payload={'shots': shots})
+        group = history_service.get_group(self.user, 'conversation:conversation-a')
+        self.assertEqual(len(group['runs']), 4, 'Trial files stay in their own folder')
+        first, *missing = group['plans'][0]['shots']
+        self.assertEqual(first.get('preferredRunId'), '100')
+        self.assertEqual(first['preferredTake']['id'], '100')
+        self.assertIn('100.mp4', first['preferredTake']['finalVideoUrl'])
+        self.assertNotIn('imageIds', first['preferredTake'])
+        for summary in missing:
+            self.assertTrue(summary.get('reselectTake'))
+            self.assertNotIn('preferredRunId', summary)
+            self.assertNotIn('preferredTake', summary)
+
+    def test_trial_lookup_cost_is_bounded_by_selections_not_the_entire_account(self):
+        with self.store.transaction() as db:
+            db.executemany("""INSERT INTO agent_runs(id,user_id,status,stage,created_at,updated_at,payload)
+                VALUES (?,?,'completed','completed',0,0,'{}')""",
+                [(f'unrelated-{n}', self.user.id) for n in range(1000)])
+            self.run_record(1, key='studio-take:a:0:pick', connection=db)
+            selected = {'index': 0, 'preferredRunId': '1', 'takes': [{'kind': 'video', 'runId': '1', 'nonce': 'pick'}]}
+            # Count VM instructions, independent of CPU speed and OS timer resolution.
+            steps = []
+            db.set_progress_handler(lambda: steps.append(1), 100)
+            try:
+                rows = history_service._selected_trial_rows(db, self.user.id, {'a': {'payload': {'shots': [selected]}}})
+            finally:
+                db.set_progress_handler(None, 0)
+        self.assertEqual([row['id'] for row in rows], ['1'])
+        self.assertLess(len(steps), 20)
+
     def test_previous_success_remains_downloadable_after_later_failure(self):
         self.plan()
         self.run_record(1, key='studio-plan:action-a:0')

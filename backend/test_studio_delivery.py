@@ -7,7 +7,7 @@ from unittest.mock import patch
 import httpx
 from fastapi import HTTPException
 
-from backend import agent_service, app_config, main, studio_actions, studio_agent, studio_media_review
+from backend import agent_service, app_config, history_service, main, studio_actions, studio_agent, studio_media_review
 from backend.test_studio_actions import shot
 from backend.test_studio_followup import FollowUpTestBase, ScriptedFunctionModel
 
@@ -45,6 +45,12 @@ class StudioDeliveryTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["preferredRunId"] for item in selected["shots"]], [car, chosen])
         self.assertEqual(selected["shots"][1]["run"]["id"], original_cat)
         main.agent_runs.clear()
+        history = history_service.get_group(self.alice, "conversation:" + self.conversation_id)
+        playback = sorted(history["plans"][0]["shots"], key=lambda item: item["videoPosition"])
+        self.assertEqual([item["preferredRunId"] for item in playback], [car, chosen])
+        self.assertEqual(playback[1]["preferredTake"]["id"], chosen)
+        self.assertCountEqual([run["id"] for run in history["runs"]], [car, original_cat])
+        self.assertFalse(main.agent_runs, "Reading a selected trial must not repopulate the live queue")
         delivery = ScriptedFunctionModel(["已按分镜顺序交付两个片段。"])
         self.assertEqual(await self.run_director(delivery), 1)
         notice = delivery.seen[0][-1].parts[0].content
