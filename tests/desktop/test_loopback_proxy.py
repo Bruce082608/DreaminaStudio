@@ -36,6 +36,16 @@ class Recorder(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.records.append((self.path, self.headers, None))
+        if hasattr(self.server, "media"):
+            status, mime, byte_range, body = self.server.media[self.path.rsplit("/", 1)[-1]]
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            if byte_range:
+                self.send_header("Content-Range", byte_range)
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.server.barrier.wait(timeout=4)
         body = self.path.encode("ascii")
         self.send_response(200)
@@ -136,6 +146,27 @@ class LoopbackProxyTest(unittest.TestCase):
         self.assertEqual(self.one.records[0][1].get("Authorization"), "Bearer mock-token")
         self.assertIsNone(self.two.records[0][1].get("Authorization"))
         self.assertIsNone(self.two.records[0][1].get("X-Dreamina-Route"))
+
+    def test_download_rejects_empty_error_pages_and_incomplete_ranges_before_publishing(self):
+        self.select(self.one)
+        self.one.media = {
+            "full": (206, "video/mp4", "bytes 0-3/4", b"clip"),
+            "partial": (206, "video/mp4", "bytes 0-3/24", b"clip"),
+            "tail": (206, "video/mp4", "bytes 4-7/8", b"clip"),
+            "short": (206, "video/mp4", "bytes 0-9/10", b"clip"),
+            "unknown": (206, "video/mp4", None, b"clip"),
+            "empty": (200, "image/png", None, b""),
+            "no-content": (204, "video/mp4", None, b""),
+            "login": (200, "text/html; charset=utf-8", None, b"<html>sign in</html>"),
+            "error": (200, "application/json", None, b'{"detail":"expired"}'),
+        }
+        saved = Path(self.command("media\tfull")["saved"])
+        for name in sorted(self.one.media.keys() - {"full"}):
+            with self.subTest(name=name):
+                self.assertEqual(self.command("media\t" + name), {"rejected": True})
+        self.assertEqual(saved.read_bytes(), b"clip")
+        self.assertEqual(list(self.directory.glob("*.mp4")), [saved])
+        self.assertFalse(list(self.directory.glob(".dreamina-*.part")))
 
     def test_a_queued_request_never_uses_another_server_or_prefix(self):
         first = self.select(self.one)

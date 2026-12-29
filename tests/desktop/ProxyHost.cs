@@ -19,6 +19,21 @@ namespace DreaminaStudio.Desktop
                 while ((line = Console.ReadLine()) != null)
                 {
                     string[] target = line.Split('\t');
+                    if (target[0] == "media")
+                    {
+                        using (var client = new HttpClient(new HttpClientHandler { UseProxy = false }))
+                        {
+                            try
+                            {
+                                string saved = MediaDownload.SaveAsync(client, proxy, args[0], "movie.mp4",
+                                    "/api/outputs/" + target[1], "", "mock-token", store.GetSnapshot().RouteId)
+                                    .GetAwaiter().GetResult();
+                                Console.WriteLine(json.Serialize(new { saved }));
+                            }
+                            catch (InvalidDataException) { Console.WriteLine(json.Serialize(new { rejected = true })); }
+                        }
+                        continue;
+                    }
                     if (target[0] == "save")
                     {
                         using (var client = new HttpClient(new HttpClientHandler { UseProxy = false }))
