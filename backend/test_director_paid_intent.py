@@ -431,6 +431,49 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertTrue(studio_actions.autopilot_enabled(self.action(aid)["payload"]))
         self.assert_charges(1)
 
+    def test_budgeted_plan_retry_switch_cannot_authorize_recurring_charges(self):
+        original, = self.send("拍一条咖啡广告", single())
+        aid, rid = original["actionId"], original["id"]
+        self.send("停止自动重试", single())
+        tool = "set_plan_autopilot", {"action_id": aid, "enabled": True}
+        self.send("请开启自动重试，预算上限5积分", tool)
+        main.agent_runs[rid].error = "post-tns check did not pass"
+        self.finish_run(rid, "failed")
+        agent_service.maybe_refund_failed_run(main.agent_runs[rid])
+        asyncio.run(studio_actions.dispatch_running_plans())
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assert_charges(1)
+
+    def test_a_single_shot_or_total_limit_does_not_enable_the_whole_plan(self):
+        draft, = self.send("请生成两镜咖啡短片", plan(2))
+        aid = draft["actionId"]
+        self.send("停止自动重试", single())
+        tool = "set_plan_autopilot", {"action_id": aid, "enabled": True}
+        for text in ("请开启自动重试，总预算100积分", "请开启自动重试，最多2次", "请开启第一镜的自动重试"):
+            with self.subTest(text=text):
+                blocked, = self.send(text, tool)
+                self.assertTrue(blocked.get("requiresConfirmation"), blocked)
+                self.assertFalse(studio_actions.autopilot_enabled(self.action(aid)["payload"]))
+        self.assert_charges(2)
+
+    def test_budgeted_workspace_retry_switch_does_not_schedule_even_a_refunded_failure(self):
+        body = studio_actions.build_shot_payload(fixture.shot()).model_dump(mode="json")
+        created = self.client.post("/agent/runs", json=body, headers=self.auth(self.alice))
+        rid = created.json()["id"]
+        main.agent_runs[rid].error = "post-tns check did not pass"
+        self.finish_run(rid, "failed")
+        agent_service.maybe_refund_failed_run(main.agent_runs[rid])
+        tool = "set_run_auto_retry", {"run_id": rid, "enabled": True}
+        self.send("请开启这条视频的自动重试，预算上限5积分", tool)
+        asyncio.run(run_retries.dispatch_ready_retries())
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assert_charges(1)
+        for text in ("请开启这条视频的自动重试，总预算100积分", "请开启这条视频的自动重试，最多两次"):
+            blocked, = self.send(text, tool)
+            self.assertTrue(blocked.get("requiresConfirmation"), blocked)
+        asyncio.run(run_retries.dispatch_ready_retries())
+        self.assert_charges(1)
+
     def test_switching_to_confirm_before_enabling_autopilot_keeps_the_stop_in_effect(self):
         original, = self.send("拍一条咖啡广告", single())
         aid = original["actionId"]

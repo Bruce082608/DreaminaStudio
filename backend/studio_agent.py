@@ -1414,6 +1414,8 @@ async def set_plan_autopilot(
     try:
         if ctx.deps.intent and not ctx.deps.intent.permits_retry_switch(enabled):
             return {"error": "用户没有明确要求切换自动重试，设置保持不变。"}
+        if enabled and ctx.deps.intent and not ctx.deps.intent.permits_recurring_retry():
+            return {"requiresConfirmation": True, "error": "自动跟进适用于整份方案，无法按指定镜头、总预算或次数开启。请手动确认每次生成。"}
         if stop_all_in_conversation and not enabled:
             if not ctx.deps.conversation_id:
                 return {"error": "缺少当前对话上下文"}
@@ -1452,6 +1454,8 @@ async def set_run_auto_retry(
     try:
         if ctx.deps.intent and not ctx.deps.intent.permits_retry_switch(enabled):
             return {"error": "用户没有明确要求切换自动重试，设置保持不变。"}
+        if enabled and ctx.deps.intent and not ctx.deps.intent.permits_recurring_retry():
+            return {"requiresConfirmation": True, "error": "自动重试无法按指定镜头、总预算或次数开启。请手动确认每次生成。"}
         if enabled and ctx.deps.execution_mode != "auto":
             return {"error": "请在任务卡片上确认开启自动重试。"}
         run = await run_retries.update_retry(run_id, ctx.deps.user, enabled, director_turn=ctx.deps.turn)
