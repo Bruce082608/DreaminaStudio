@@ -49,7 +49,7 @@ class AuthRepositoryTest {
     private val started = CompletableDeferred<Unit>()
     private val release = CountDownLatch(1)
 
-    private fun repository(status: Int): AuthRepository {
+    private fun repository(status: Int, refreshStatus: Int = status): AuthRepository {
         val json = "application/json".toMediaType()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -63,7 +63,11 @@ class AuthRepositoryTest {
             val content = if (request.url.encodedPath == "/auth/me") profile
                 else """{"token":"token-$user","user":$profile}"""
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                .code(if (login) 200 else status).message("mock")
+                .code(when {
+                    login -> 200
+                    request.url.encodedPath == "/auth/refresh" -> refreshStatus
+                    else -> status
+                }).message("mock")
                 .body(content.toResponseBody(json)).build()
         }.build()
         val api = Retrofit.Builder().baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
@@ -160,6 +164,22 @@ class AuthRepositoryTest {
             assertEquals("token-bob", store.bearer)
             assertEquals("bob", store.cachedUser?.name)
         }
+    }
+
+    @Test
+    fun foregroundRecoveryRechecksOfflineAndRevokedSessions() = runBlocking {
+        val repo = repository(503, refreshStatus = 200)
+        release.countDown()
+        repo.bootstrap()
+        assertTrue(repo.refreshAfterResume(500))
+        assertEquals(false, (repo.session.value as SessionState.Authenticated).offlineDegraded)
+        assertEquals(false, repo.refreshAfterResume(500))
+        assertTrue(repo.refreshAfterResume(30_000))
+        val revoked = repository(200, refreshStatus = 401)
+        revoked.bootstrap()
+        assertEquals(false, revoked.refreshAfterResume(30_000))
+        assertEquals(SessionState.Unauthenticated, revoked.session.value)
+        assertNull(store.bearer)
     }
 
     @Test

@@ -3,6 +3,7 @@ package xyz.dreaminastudio.app
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
@@ -163,6 +164,17 @@ class AppContainer(context: Context) {
         currentVersionName = BuildConfig.VERSION_NAME,
         scope = appScope,
     )
+
+    private var foregroundRefresh: Job? = null
+
+    fun onForeground(backgroundMs: Long) {
+        if (foregroundRefresh?.isActive == true) return
+        foregroundRefresh = appScope.launch {
+            if (authRepository.refreshAfterResume(backgroundMs) && !runsRepository.isRefreshing.value) {
+                runsRepository.refreshRuns()
+            }
+        }
+    }
 
     init {
         appScope.launch {

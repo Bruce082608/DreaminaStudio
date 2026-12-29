@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -68,8 +69,12 @@ class MainActivity : ComponentActivity() {
             val lifecycleOwner = LocalLifecycleOwner.current
             var isFirstResume by rememberSaveable { mutableStateOf(true) }
             DisposableEffect(lifecycleOwner) {
+                var stoppedAt: Long? = null
                 val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP) stoppedAt = SystemClock.elapsedRealtime()
                     if (event == Lifecycle.Event.ON_RESUME) {
+                        stoppedAt?.let { container.onForeground(SystemClock.elapsedRealtime() - it) }
+                        stoppedAt = null
                         if (isFirstResume) {
                             isFirstResume = false
                         } else {

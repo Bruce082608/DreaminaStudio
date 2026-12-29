@@ -107,6 +107,13 @@ data class TasksUiState(
 )
 
 object TasksFilterEngine {
+    internal fun needsHistoryReload(
+        previous: SessionState.Authenticated?,
+        current: SessionState.Authenticated?,
+    ): Boolean = current != null && (
+        previous?.user?.id != current.user.id || (previous.offlineDegraded && !current.offlineDegraded)
+    )
+
 
     private val PLAN_RUN_KEY_REGEX = Regex("^studio-plan:([A-Za-z0-9_-]+):(\\d+)(?::r(\\d+))?$")
     private val WHITESPACE_REGEX = Regex("\\s+")
@@ -370,12 +377,12 @@ class TasksViewModel(
         }
 
         viewModelScope.launch {
+            var previous: SessionState.Authenticated? = null
             authRepository.session.collect { session ->
-                val user = (session as? SessionState.Authenticated)?.user
-                _uiState.update { it.copy(creditBalance = user?.creditBalance ?: 0) }
-                if (user != null) {
-                    loadInitialData()
-                }
+                val current = session as? SessionState.Authenticated
+                _uiState.update { it.copy(creditBalance = current?.user?.creditBalance ?: 0) }
+                if (TasksFilterEngine.needsHistoryReload(previous, current)) loadInitialData()
+                previous = current
             }
         }
     }

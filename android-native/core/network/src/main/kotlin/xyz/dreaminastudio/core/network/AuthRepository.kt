@@ -156,6 +156,14 @@ class AuthRepository internal constructor(
         return applyAuthResponse(response)
     }
 
+    suspend fun refreshAfterResume(backgroundMs: Long): Boolean {
+        val owner = loginIdentity
+        val current = _session.value as? SessionState.Authenticated ?: return false
+        // File pickers and permission sheets often stop the activity for only a moment.
+        if (!current.offlineDegraded && backgroundMs < RunsRepository.RECONCILE_POLL_INTERVAL_MS) return false
+        return refreshSession().isSuccess && owner === loginIdentity
+    }
+
     suspend fun refreshSession(): Result<PublicUser> {
         val started = revision
         synchronized(this) {
