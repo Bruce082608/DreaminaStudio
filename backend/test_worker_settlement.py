@@ -373,6 +373,26 @@ class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.upload(job), 409)
         self.assert_settlement(run_id, "failed", [-10, 10])
 
+    async def test_committed_upload_survives_rolled_back_shot_write_and_offline_restart(self):
+        run_id, job = await self.pending()
+        await self.claim()
+        persist = self.store.upsert_shot
+        interrupted = []
+
+        def fail_once(payload, **kwargs):
+            if payload.get("videoUrl") and payload["status"] == "completed" and not interrupted:
+                interrupted.append(payload["externalTaskId"])
+                raise sqlite3.OperationalError("simulated lost disk write")
+            return persist(payload, **kwargs)
+
+        with patch.object(self.store, "upsert_shot", fail_once):
+            self.assertEqual(await self.upload(job), 200)
+            await self.scheduler.wait_idle(timeout=3)
+        self.assertEqual(interrupted, [job])
+        self.assert_settlement(run_id, "completed", [-10])
+        await self.restart(online=False)
+        self.assert_settlement(run_id, "completed", [-10])
+
     async def test_result_db_failure_before_commit_allows_same_worker_to_retry(self):
         run_id, job = await self.pending()
         self.assertEqual(await self.claim(), job)
