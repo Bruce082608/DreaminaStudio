@@ -247,6 +247,48 @@ class AccountPoolResilienceTest(AccountPoolTestCase):
         self.assertEqual(self.store.get_user(user_id=self.user.id)["creditBalance"], 1000)
         self.assertCountEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=run.id)], ["debit", "refund"])
 
+    async def test_refunded_order_waits_for_the_enabled_original_official_login(self):
+        _, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run)
+        self.assertTrue(agent_service.expire_generation_run(run))
+        ledger = self.store.list_credit_transactions(run_id=run.id)
+        self.assertCountEqual([tx["type"] for tx in ledger], ["debit", "refund"])
+        pool = agent_service.jimeng_account_pool
+        owner = GenerationAccount(id=self.acct_a.id, backend="dreamina", command=("synthetic-owner",))
+        receipt = shot.externalTaskId
+        with (
+            patch.object(pool, "runtime_accounts", return_value=[self.acct_b, owner]),
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock(side_effect=JimengCliTaskPending(receipt))) as poll,
+            patch.object(agent_service, "generate_media", AsyncMock()) as submit,
+        ):
+            for enabled, login, authorizing, legacy in (
+                (False, "logged_in", False, False), (True, "expired", False, False),
+                (True, "logged_in", True, False), (True, "logged_in", False, True),
+            ):
+                self.store.update_jimeng_account(owner.id, {"enabled": enabled, "officialLoginState": login})
+                with (
+                    self.subTest(enabled=enabled, login=login, authorizing=authorizing, legacy=legacy),
+                    patch.object(pool, "official_login_running", return_value=authorizing),
+                    patch.object(pool, "login_running", return_value=legacy),
+                ):
+                    poll.reset_mock()
+                    self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                    self.assertEqual(self.store.get_agent_run(run.id)["status"], "reconciling")
+                    self.assertEqual(self.store.get_shot(shot.id)["externalTaskId"], receipt)
+                    poll.assert_not_awaited()
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            poll.reset_mock()
+            poll.side_effect = None
+            poll.return_value = JimengCliResult("https://media.example/late.mp4", [], receipt)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            poll.assert_awaited_once()
+            self.assertEqual(poll.await_args.kwargs["command_override"], owner.command)
+            self.assertEqual(poll.await_args.kwargs["submit_id"], receipt)
+            submit.assert_not_awaited()
+        self.assertEqual(self.store.list_credit_transactions(run_id=run.id), ledger)
+
     async def test_missing_account_id_does_not_use_an_unrelated_new_account(self):
         task, shot, run = await self.vip_task()
         self.mark_submitted(shot, run, account_id=None)

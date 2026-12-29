@@ -866,6 +866,40 @@ print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
         self.assertEqual(self.commands().count("node run"), 1)
         self.assertEqual(len(store.list_credit_transactions(run_id=order.id)), 1)
 
+    async def test_refunded_node_waits_for_enabled_owner_and_finished_login(self):
+        order, task = await self.queued_image("江面")
+        store = app_config.get_state_store()
+        with patch.object(novel_provider, "wait_for_node", side_effect=asyncio.CancelledError()):
+            with self.assertRaises(asyncio.CancelledError):
+                await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertTrue(agent_service.expire_generation_run(main.agent_runs[order.id]))
+        ledger = store.list_credit_transactions(run_id=order.id)
+        saved = store.get_shot(task.scene_id)
+        calls = self.calls()
+        for enabled, login, authorizing in (
+            (False, "logged_in", False), (True, "expired", False), (True, "logged_in", True),
+        ):
+            store.update_jimeng_account(self.account_id, {"enabled": enabled, "novelLoginState": login})
+            with (
+                self.subTest(enabled=enabled, login=login, authorizing=authorizing),
+                patch.object(agent_service.jimeng_account_pool, "novel_login_running", return_value=authorizing),
+                patch.object(novel_provider, "resume_novel_task", AsyncMock(
+                    side_effect=ExternalTaskPending(saved["externalTaskId"], "等待原账号"),
+                )) as poll,
+            ):
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                self.assertEqual(store.get_agent_run(order.id)["status"], "reconciling")
+                self.assertEqual(store.get_shot(task.scene_id)["externalTaskId"], saved["externalTaskId"])
+                poll.assert_not_awaited()
+        self.assertEqual(self.calls(), calls)
+        agent_service.restore_persistent_state()
+        await agent_service.resume_persistent_tasks()
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(store.get_shot(task.scene_id)["accountId"], self.lane_account.id)
+        self.assertEqual(store.list_credit_transactions(run_id=order.id), ledger)
+
     async def test_stopped_node_recovery_discards_inflight_download_and_preserves_refund(self):
         order, task = await self.queued_image("江面")
         store = app_config.get_state_store()

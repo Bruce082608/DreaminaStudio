@@ -1481,30 +1481,24 @@ async def _restore_checkpoint_download(
             # Query a copy. A new upstream usage report must not alter an
             # already accepted order or any newer runtime state.
             result = await _query_http_result(provider, run, shot.model_copy(deep=True), folder)
-        elif provider == NOVEL_PROVIDER:
-            account = novel_lane_account(novel_provider.pool_account_id(owner))
-            if account.id != owner or not await run_blocking("generation_account", is_generation_account_available, account):
-                return False
-            result = await novel_provider.resume_novel_task(
-                account=account, task_ref=receipt, media_kind=kind, output_dir=folder,
-                shot=shot.model_copy(deep=True), timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
-            )
         else:
-            account = late_reconciliation_account(shot)
-            if not account or account.backend == "legacy":
-                return False
             try:
-                record = await run_blocking("generation_account", get_state_store().get_jimeng_account, account.id)
+                account = await _account_for_recovery(shot, provider)
             except RecordNotFoundError:
                 return False
-            if (not record.get("enabled") or record.get("officialLoginState") != "logged_in"
-                    or jimeng_account_pool.official_login_running(account.id) or jimeng_account_pool.login_running(account.id)):
+            if not account or account.id != owner or shot.externalTaskId != receipt:
                 return False
-            result = await resume_dreamina_video(
-                submit_id=shot.externalTaskId, output_dir=folder, public_root=app_config.OUTPUTS_DIR,
-                public_url_prefix="/api/outputs", command_override=account.command, env_overrides=account.env,
-                timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS, media_kind=kind,
-            )
+            if provider == NOVEL_PROVIDER:
+                result = await novel_provider.resume_novel_task(
+                    account=account, task_ref=receipt, media_kind=kind, output_dir=folder,
+                    shot=shot.model_copy(deep=True), timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+                )
+            else:
+                result = await resume_dreamina_video(
+                    submit_id=receipt, output_dir=folder, public_root=app_config.OUTPUTS_DIR,
+                    public_url_prefix="/api/outputs", command_override=account.command, env_overrides=account.env,
+                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS, media_kind=kind,
+                )
         verify_mp4 = kind == "video" and provider in _HTTP_RESULT_PROVIDERS
         downloads = _received_media_urls(result, folder, kind, verify_mp4=verify_mp4)
         if len(downloads) < len(urls):
@@ -2222,6 +2216,33 @@ def late_reconciliation_account(shot: Shot) -> Optional[GenerationAccount]:
     return next((account for account in jimeng_account_pool.runtime_accounts() if account.id == shot.accountId), None)
 
 
+async def _account_for_recovery(shot: Shot, provider: str) -> Optional[GenerationAccount]:
+    """Runtime slots survive disablement and reauthorization. Verify the owner for every poll."""
+    owner = shot.accountId
+    if not owner:
+        return None
+    if provider == NOVEL_PROVIDER:
+        pool_id = novel_provider.pool_account_id(owner)
+        account = novel_lane_account(pool_id)
+        if account.id != owner:
+            return None
+        if not await run_blocking("generation_account", novel_provider.is_lane_account_available, pool_id):
+            # Distinguish a deleted slot from a temporary pause or expired login.
+            await run_blocking("generation_account", get_state_store().get_jimeng_account, pool_id)
+            return None
+        if shot.accountId == owner and not jimeng_account_pool.novel_login_running(pool_id):
+            return account
+        return None
+    record = await run_blocking("generation_account", get_state_store().get_jimeng_account, owner)
+    if shot.accountId != owner or not record["enabled"] or record.get("officialLoginState") != "logged_in":
+        return None
+    account = late_reconciliation_account(shot)
+    if (account and account.backend != "legacy" and not jimeng_account_pool.official_login_running(owner)
+            and not jimeng_account_pool.login_running(owner)):
+        return account
+    return None
+
+
 def fail_late_reconciliation_run(
     run: AgentRun,
     failed_shot: Shot,
@@ -2319,22 +2340,21 @@ async def reconcile_late_official_results() -> int:
                 run, shot, "找不到提交该任务的即梦账号，无法回收结果", reconciliation_state="failed",
             )
             continue
-        account = late_reconciliation_account(shot) if provider == JIMENG_PROVIDER else None
-        if provider == JIMENG_PROVIDER and not account:
-            if shot.accountId:
-                try:
-                    get_state_store().get_jimeng_account(shot.accountId)
-                except RecordNotFoundError:
+        if provider in {JIMENG_PROVIDER, NOVEL_PROVIDER}:
+            try:
+                account = await _account_for_recovery(shot, provider)
+            except RecordNotFoundError:
+                if agent_runs.get(run.id) is run and should_reconcile_late_shot(run, shot):
                     fail_late_reconciliation_run(
                         run, shot, "找不到提交该任务的即梦账号，无法回收结果", reconciliation_state="failed",
                     )
-                    continue
-            logger.warning(
-                "Late reconciliation for scene %s is waiting for its original account %s.",
-                shot.id,
-                shot.accountId,
-            )
-            continue
+                continue
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Cannot check the owner of scene %s (%s).", shot.id, type(exc).__name__)
+                continue
+            if (not account or agent_runs.get(run.id) is not run or shots_db.get(shot.id) is not shot
+                    or not should_reconcile_late_shot(run, shot)):
+                continue
         if (
             shot.status != "reconciling"
             or shot.externalReconciliationState != "pending"
@@ -2390,7 +2410,7 @@ async def reconcile_late_official_results() -> int:
                 raise ExternalProviderError("本地任务已结束回收，未交付视频", code="LocalJobRetired")
             elif provider == NOVEL_PROVIDER:
                 result = await novel_provider.resume_novel_task(
-                    account=novel_lane_account(novel_provider.pool_account_id(shot.accountId)),
+                    account=account,
                     task_ref=shot.externalTaskId or "",
                     media_kind=run_media_kind(run),
                     output_dir=scene_output_dir,

@@ -223,8 +223,13 @@ class LateReconciliationHardeningTest(unittest.TestCase):
             account_id="novel:acct-1",
         )
 
-        class AccountObj:
-            id = "novel:acct-1"
+        store = app_config.get_state_store()
+        store.create_jimeng_account({
+            "id": "acct-1", "displayName": "test",
+            "tokenPoolFile": str(self.data_dir / "test-pool.json"),
+            "homeDir": str(self.data_dir / "test-home"),
+        })
+        store.update_jimeng_account("acct-1", {"novelLoginState": "logged_in"})
 
         async def idle_node(*args, **kwargs):
             return novel_provider.NovelEnvelope(
@@ -234,7 +239,7 @@ class LateReconciliationHardeningTest(unittest.TestCase):
                 stderr="",
             )
 
-        with patch.object(agent_service, "novel_lane_account", return_value=AccountObj()), \
+        with patch.object(novel_provider, "novel_cli_available", return_value=True), \
                 patch.object(novel_provider, "account_context", return_value=novel_provider.NovelAccountContext("acct-1", {}, self.data_dir)), \
                 patch.object(novel_provider, "_query_node", AsyncMock(side_effect=idle_node)):
             asyncio.run(agent_service.reconcile_late_official_results())
