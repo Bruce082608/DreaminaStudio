@@ -271,6 +271,7 @@ LOCAL_AGENT_ADMIN_ONLY = parse_bool(os.getenv("DREAMINA_LOCAL_AGENT_ADMIN_ONLY")
 # account takes this many concurrent jimeng-novel tasks on top of its dreamina
 # work. The executable is found on PATH unless JIMENG_NOVEL_CLI points to it.
 NOVEL_ACCOUNT_CONCURRENCY = max(1, min(int(os.getenv("DREAMINA_NOVEL_ACCOUNT_CONCURRENCY", "3")), 20))
+NOVEL_NATIVE_WINDOWS = os.name == "nt"
 NOVEL_LOGIN_TIMEOUT_SECONDS = max(120, min(int(os.getenv("DREAMINA_NOVEL_LOGIN_TIMEOUT_SECONDS", "600")), 1800))
 # MiniMax H3 per-video lane (China site api.minimax.cn by default; use
 # https://api.minimax.io for international keys). The dashboard key wins.

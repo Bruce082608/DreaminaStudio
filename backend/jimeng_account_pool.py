@@ -272,7 +272,11 @@ class JimengAccountPoolService:
             for record in existing:
                 if record["id"] not in configured and record.get("backend") == "legacy":
                     store.update_jimeng_account(record["id"], {"backend": "auto"}, connection=connection)
-            return store.list_jimeng_accounts(connection=connection)
+            records = store.list_jimeng_accounts(connection=connection)
+            owner = novel_provider.bind_windows_login(store, records, connection)
+        store.windows_novel_owner = owner
+        novel_provider.reset_ready_cache()
+        return records
 
     async def initialize(self) -> list[GenerationAccount]:
         records = self._initialize_records()
@@ -356,6 +360,7 @@ class JimengAccountPoolService:
                 "账号已启用并允许接收新任务" if enabled else "账号已停用，暂停接收新任务和后台回收",
                 actor=actor, connection=connection,
             )
+        novel_provider.reset_ready_cache()
         return record
 
     def check_deletable(self, account_id: str) -> dict[str, Any]:
@@ -416,6 +421,7 @@ class JimengAccountPoolService:
             novel_account_id=novel_provider.lane_account_id(account_id), authorize=check_removal,
         ):
             raise JimengAccountInUse("账号状态已变化，或仍有执行、交付或待核对的订单，请刷新后检查")
+        novel_provider.reset_ready_cache()
         self._runtime_accounts.pop(account_id, None)
         for state in (
             self._login_tasks,
@@ -1073,6 +1079,8 @@ class JimengAccountPoolService:
         lock = self._account_locks.setdefault(account_id, asyncio.Lock())
         async with lock:
             record = self.store.get_jimeng_account(account_id)
+            if not novel_provider.login_allowed(account_id, store=self.store):
+                raise JimengAccountPoolError(novel_provider.WINDOWS_LOGIN_MESSAGE)
             if self.novel_login_running(account_id):
                 if not restart:
                     raise JimengLoginAlreadyRunning("该账号的短剧 CLI 授权已经在进行中")
@@ -1120,6 +1128,7 @@ class JimengAccountPoolService:
                 account_id,
                 {"novelLoginState": "authorizing", "novelLastError": None},
             )
+            novel_provider.reset_ready_cache()
             task = asyncio.create_task(
                 self._run_novel_login(
                     account_id,
@@ -1265,6 +1274,7 @@ class JimengAccountPoolService:
                 reader.cancel()
                 await asyncio.gather(reader, return_exceptions=True)
             self._novel_login_sessions.pop(account_id, None)
+            novel_provider.reset_ready_cache()
             material_ready.set()
 
     @staticmethod
@@ -1275,6 +1285,13 @@ class JimengAccountPoolService:
             message = message.replace(user_code, "[code]")
         return message.strip()
 
+    @staticmethod
+    def _unbound_novel_login() -> dict[str, Any]:
+        return {
+            "novelLoginState": "not_logged_in", "novelCredit": None, "novelExpiresAt": None,
+            "novelLastLoginAt": None, "novelLastError": novel_provider.WINDOWS_LOGIN_MESSAGE,
+        }
+
     async def _refresh_novel_state(
         self,
         account_id: str,
@@ -1283,6 +1300,8 @@ class JimengAccountPoolService:
         fetch_credit: bool,
     ) -> dict[str, Any]:
         """jimeng-novel login state (and balance) of one account, as updates."""
+        if not novel_provider.login_allowed(account_id, store=self.store):
+            return {**self._unbound_novel_login(), "novelCheckedAt": time.time()}
         if not novel_provider.novel_cli_available():
             return {}
         if self.novel_login_running(account_id):
@@ -1457,6 +1476,8 @@ class JimengAccountPoolService:
                 **novel_updates,
             }
             refreshed = self.store.update_jimeng_account(account_id, updates)
+            if refreshed.get("novelLoginState") != record.get("novelLoginState"):
+                novel_provider.reset_ready_cache()
             if fetch_credit:
                 if novel_ready:
                     provider_health.observe_balance("novel", account_id, novel_updates.get("novelCredit"))
@@ -1502,11 +1523,15 @@ class JimengAccountPoolService:
             available = self.is_available(record["id"])
             official_ready = self.is_available(record["id"], require_official=True)
             official_session = self.official_login_session(record["id"])
+            # A failed startup probe can leave old login and credit fields
+            # in storage. Never display them on a different credential slot.
+            if not novel_provider.login_allowed(record["id"], store=self.store):
+                record = {**record, **self._unbound_novel_login()}
             novel_session = self.novel_login_session(record["id"])
             novel_runtime = runtime_by_id.get(novel_provider.lane_account_id(record["id"]), {})
             novel_ready = (
                 not self.novel_login_running(record["id"])
-                and novel_provider.record_available(record)
+                and novel_provider.record_available(record, store=self.store)
             )
             novel_active = int(novel_runtime.get("active") or 0)
             any_login_running = (

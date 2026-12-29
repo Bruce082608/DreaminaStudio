@@ -142,6 +142,9 @@ class StateStore:
     def __init__(self, database_path: Path | str, *, busy_timeout_ms: int = 5000) -> None:
         self.database_path = Path(database_path).expanduser().resolve()
         self.busy_timeout_ms = max(1, int(busy_timeout_ms))
+        # The pool sets this once per startup. Empty means the Windows
+        # credential owner is ambiguous and no slot may use the novel CLI.
+        self.windows_novel_owner: Optional[str] = None
         # The single-worker event bus can outlive an HTTP authentication
         # check. Bound memory independently of user count. A hash collision
         # only causes a redundant authorization lookup for a different user.
@@ -3942,9 +3945,8 @@ class StateStore:
             )
             return payload
 
-    @staticmethod
     def jimeng_account_in_use(
-        account_id: str, novel_account_id: str, *, connection: sqlite3.Connection,
+        self, account_id: str, novel_account_id: str, *, connection: sqlite3.Connection,
     ) -> bool:
         """Recheck live claims and orders before removing or moving the slot."""
         if connection.execute(
@@ -3952,6 +3954,11 @@ class StateStore:
             (account_id, time.time()),
         ).fetchone():
             return True
+        return self.has_unsettled_account_orders(account_id, novel_account_id, connection=connection)
+
+    def has_unsettled_account_orders(
+        self, account_id: str, novel_account_id: Optional[str] = None, *, connection: sqlite3.Connection,
+    ) -> bool:
         # Manual review rows are terminal for the scheduler and can fall
         # out of its cache. A completed shot can also await final delivery.
         return connection.execute(

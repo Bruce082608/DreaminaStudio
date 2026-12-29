@@ -7,6 +7,7 @@ subprocess path, the per-account HOME isolation and the error mapping.
 import asyncio
 import copy
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
+from httpx import ASGITransport, AsyncClient
 
 from backend import (
     agent_service,
@@ -60,6 +62,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
 home = Path(os.environ["HOME"])
 token = Path(os.environ["XDG_DATA_HOME"]) / "dreamina_novel_cli" / "byted_cli_user_token.json"
+if Path(__file__).with_name("shared-login").exists():
+    # Emulate a native credential store scoped to the service user, not HOME.
+    token = Path(__file__).with_name("shared-login")
 state_file = home / "mock-novel-state.json"
 args = sys.argv[1:]
 with (home / "mock-novel-calls.jsonl").open("a", encoding="utf-8") as handle:
@@ -311,6 +316,140 @@ class NovelLoginTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
     def snapshot_account(self):
         snapshot = self.pool.snapshot({"accounts": [], "availableConcurrency": 0, "active": 0, "queued": 0})
         return snapshot, snapshot["accounts"][0]
+
+    @patch.object(app_config, "NOVEL_NATIVE_WINDOWS", False)
+    async def test_independent_homes_can_still_run_two_novel_accounts(self):
+        self.sign_in()
+        other = self.pool.create_account(display_name="second", region="cn", actor="test@example.test")
+        token = Path(other["homeDir"]) / ".local" / "share" / "dreamina_novel_cli" / "byted_cli_user_token.json"
+        token.parent.mkdir(parents=True, exist_ok=True)
+        token.write_text("{}", encoding="utf-8")
+        with patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": "irrelevant"}):
+            await self.pool.initialize()
+            self.assertEqual(novel_provider.novel_lane_status()["readyAccounts"], 2)
+            self.assertTrue(novel_provider.is_lane_account_available(self.account_id))
+            self.assertTrue(novel_provider.is_lane_account_available(other["id"]))
+            self.assertEqual(self.commands(), ["status"])
+            self.assertTrue((Path(other["homeDir"]) / "mock-novel-calls.jsonl").exists())
+
+    @patch.object(app_config, "NOVEL_NATIVE_WINDOWS", True)
+    async def test_invalid_windows_binding_even_after_failed_refresh_hides_old_balance(self):
+        self.sign_in()
+        store = app_config.get_state_store()
+        store.update_jimeng_account(self.account_id, {"novelCredit": 420})
+        with (
+            patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": "missing"}),
+            patch.object(self.pool, "refresh_account", side_effect=OSError("probe interrupted")),
+        ):
+            await self.pool.initialize()
+            self.assertFalse(novel_provider.is_lane_account_available(self.account_id))
+            snapshot, record = self.snapshot_account()
+            self.assertEqual(snapshot["summary"]["novelReady"], 0)
+            self.assertIsNone(record.get("novelCredit"))
+            self.assertEqual(record.get("novelLoginState"), "not_logged_in")
+            self.assertIn("Windows", record.get("novelLastError"))
+            self.assertEqual(self.calls(), [])
+
+    @patch.object(app_config, "NOVEL_NATIVE_WINDOWS", True)
+    async def test_disabling_the_only_windows_owner_immediately_hides_models(self):
+        self.sign_in()
+        with patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": ""}):
+            await self.pool.initialize()
+            self.assertTrue(novel_provider.has_ready_account())
+            self.pool.set_enabled(self.account_id, enabled=False, actor="test@example.test")
+            self.assertFalse(novel_provider.has_ready_account())
+            self.pool.set_enabled(self.account_id, enabled=True, actor="test@example.test")
+            self.assertTrue(novel_provider.has_ready_account())
+
+    async def test_one_shared_windows_login_cannot_be_claimed_by_two_slots(self):
+        (self.data_dir / "shared-login").touch()
+        other = self.pool.create_account(display_name="second", region="cn", actor="test@example.test")
+        with (
+            patch.object(app_config, "NOVEL_NATIVE_WINDOWS", True),
+            patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": ""}),
+        ):
+            await self.pool.initialize()
+            self.assertEqual(self.snapshot_account()[0]["summary"]["novelReady"], 0)
+            self.assertEqual(novel_provider.novel_lane_status()["readyAccounts"], 0)
+            self.assertFalse(novel_provider.has_ready_account())
+            self.assertFalse(novel_provider.is_lane_account_available(other["id"]))
+            self.assertIn("Windows", self.record_now()["novelLastError"])
+            self.assertEqual(self.calls(), [])
+            self.assertFalse((Path(other["homeDir"]) / "mock-novel-calls.jsonl").exists())
+
+    async def test_windows_ambiguous_login_rejects_the_real_request_before_debit(self):
+        (self.data_dir / "shared-login").touch()
+        self.pool.create_account(display_name="second", region="cn", actor="test@example.test")
+        user = self.add_user("novel-owner", "owner@example.test", balance=30)
+        set_model_availability("5.5", True)
+        scheduler = AcceptingScheduler()
+        body = dict(taskType="text2image", jimengModel="5.5", resolution="2k", generateNum=1, idea="山谷")
+        with (
+            patch.object(app_config, "NOVEL_NATIVE_WINDOWS", True),
+            patch.object(agent_service, "generation_scheduler", scheduler),
+            patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": ""}),
+        ):
+            client = AsyncClient(transport=ASGITransport(app=main.app), base_url="http://testserver", headers={
+                "Authorization": f"Bearer {main.create_auth_token(user.email)}", "Idempotency-Key": "same-key",
+            })
+            self.addAsyncCleanup(client.aclose)
+            await self.pool.initialize()
+            blocked = await client.post("/agent/runs", json=body)
+            self.assertEqual(blocked.status_code, 503, blocked.text)
+            self.assertEqual(app_config.get_state_store().list_credit_transactions(), [])
+            self.assertEqual(scheduler.tasks, [])
+            with patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": self.account_id}):
+                await self.pool.initialize()
+                for _ in range(2):
+                    created = await client.post("/agent/runs", json=body)
+                    self.assertEqual(created.status_code, 200, created.text)
+                task, = scheduler.tasks
+                await agent_service.execute_generation_task(task, self.lane_account)
+                order = app_config.get_state_store().get_agent_run(task.run_id)
+                self.assertEqual((order["status"], self.commands().count("node run")), ("completed", 1))
+                self.assertEqual(len(app_config.get_state_store().list_credit_transactions()), 1)
+
+    async def test_windows_only_probes_the_named_slot_and_rejects_relogin_on_another(self):
+        marker = self.data_dir / "shared-login"
+        marker.touch()
+        other = self.pool.create_account(display_name="second", region="cn", actor="test@example.test")
+        store = app_config.get_state_store()
+        store.update_jimeng_account(other["id"], {"novelLoginState": "logged_in", "novelCredit": 123})
+        with (
+            patch.object(app_config, "NOVEL_NATIVE_WINDOWS", True),
+            patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": self.account_id}),
+        ):
+            await self.pool.initialize()
+            self.assertEqual(novel_provider.novel_lane_status()["readyAccounts"], 1)
+            self.assertTrue(novel_provider.is_lane_account_available(self.account_id))
+            self.assertFalse(novel_provider.is_lane_account_available(other["id"]))
+            self.assertIsNone(store.get_jimeng_account(other["id"]).get("novelCredit"))
+            with self.assertRaises(JimengAccountPoolError):
+                await self.pool.start_novel_login(other["id"], actor="test@example.test", restart=True)
+            self.assertTrue(marker.exists())
+            self.assertFalse((Path(other["homeDir"]) / "mock-novel-calls.jsonl").exists())
+            self.assertEqual(self.commands(), ["status"])
+            # A stale positive record is not sufficient to enter another canvas.
+            store.update_jimeng_account(other["id"], {"novelLoginState": "logged_in"})
+            self.assertFalse(novel_provider.is_lane_account_available(other["id"]))
+            with self.assertRaises(ExternalProviderError):
+                novel_provider.account_context(agent_service.novel_lane_account(other["id"]))
+
+    async def test_removing_a_windows_slot_never_transfers_its_login_to_a_different_slot(self):
+        (self.data_dir / "shared-login").touch()
+        with (
+            patch.object(app_config, "NOVEL_NATIVE_WINDOWS", True),
+            patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": ""}),
+        ):
+            await self.pool.initialize()
+            self.assertTrue(novel_provider.is_lane_account_available(self.account_id))
+            other = self.pool.create_account(display_name="second", region="cn", actor="test@example.test")
+            self.pool.set_enabled(self.account_id, enabled=False, actor="test@example.test")
+            self.pool.delete_account(self.account_id, actor="test@example.test")
+            app_config._state_store_cache = None
+            await self.pool.initialize()
+            self.assertFalse(novel_provider.is_lane_account_available(other["id"]))
+            self.assertFalse((Path(other["homeDir"]) / "mock-novel-calls.jsonl").exists())
 
     async def test_web_authorization_completes_inside_the_account_home(self):
         started = await self.pool.start_novel_login(self.account_id, actor="admin@example.com")
@@ -865,6 +1004,41 @@ print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
         self.assertEqual(store.get_shot(task.scene_id)["novelNodeReceipt"]["runId"], "original")
         self.assertEqual(self.commands().count("node run"), 1)
         self.assertEqual(len(store.list_credit_transactions(run_id=order.id)), 1)
+
+    @patch.object(app_config, "NOVEL_NATIVE_WINDOWS", True)
+    async def test_pending_node_prevents_windows_login_transfer_until_original_settles(self):
+        (self.data_dir / "shared-login").touch()
+        with patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": self.account_id}):
+            await self.pool.initialize()
+            order, task = await self.queued_image("山间晨雾")
+            with patch.object(novel_provider, "wait_for_node", side_effect=asyncio.CancelledError()):
+                with self.assertRaises(asyncio.CancelledError):
+                    await agent_service.execute_generation_task(task, self.lane_account)
+            self.assertTrue(agent_service.expire_generation_run(main.agent_runs[order.id]))
+            other = self.pool.create_account(display_name="second", region="cn", actor="test@example.test")
+            store = app_config.get_state_store()
+            ledger = store.list_credit_transactions(run_id=order.id)
+            saved = store.get_shot(task.scene_id)
+            calls = self.calls()
+            with patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": other["id"]}):
+                await self.pool.initialize()
+                self.assertEqual(novel_provider.novel_lane_status()["readyAccounts"], 0)
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                self.assertEqual(store.get_metadata(novel_provider.WINDOWS_OWNER_KEY)["accountId"], self.account_id)
+                self.assertEqual(store.get_shot(task.scene_id)["externalTaskId"], saved["externalTaskId"])
+                self.assertEqual(self.calls(), calls)
+                self.assertFalse((Path(other["homeDir"]) / "mock-novel-calls.jsonl").exists())
+            await self.pool.initialize()
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            self.assertEqual(self.commands().count("node run"), 1)
+            self.assertEqual(store.get_shot(task.scene_id)["accountId"], self.lane_account.id)
+            self.assertEqual(store.list_credit_transactions(run_id=order.id), ledger)
+            with patch.dict(os.environ, {"DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID": other["id"]}):
+                await self.pool.initialize()
+                self.assertTrue(novel_provider.is_lane_account_available(other["id"]))
+                self.assertFalse(novel_provider.is_lane_account_available(self.account_id))
 
     async def test_refunded_node_waits_for_enabled_owner_and_finished_login(self):
         order, task = await self.queued_image("江面")

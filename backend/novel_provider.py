@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -41,7 +42,6 @@ try:
     from .cli_json import generation_objects
     from .dreamina_capabilities import (
         NOVEL_DRAFT_FINAL_MODELS,
-        NOVEL_PROVIDER,
         NOVEL_PROVIDER,
         novel_model_key,
         task_media_kind,
@@ -60,14 +60,13 @@ try:
     from .media_probe import is_mp4
     from .performance import run_blocking
     from .schemas import NovelImagePart, NovelNodeReceipt
-    from .state_store import RecordNotFoundError
+    from .state_store import RecordNotFoundError, StateStore
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
     from cli_json import generation_objects
     from dreamina_capabilities import (
         NOVEL_DRAFT_FINAL_MODELS,
-        NOVEL_PROVIDER,
         NOVEL_PROVIDER,
         novel_model_key,
         task_media_kind,
@@ -86,7 +85,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from media_probe import is_mp4
     from performance import run_blocking
     from schemas import NovelImagePart, NovelNodeReceipt
-    from state_store import RecordNotFoundError
+    from state_store import RecordNotFoundError, StateStore
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -94,6 +93,11 @@ LANE_ACCOUNT_PREFIX = "novel:"
 TASK_REF_PREFIX = "novel:"
 UPSCALE_REF_PREFIX = "novel-upscale:"
 ACCOUNT_PAUSE_SECONDS = 600
+WINDOWS_OWNER_KEY = "windows_novel_login_owner"
+WINDOWS_LOGIN_MESSAGE = (
+    "Windows 短剧 CLI 使用系统共享登录。请核对登录归属，将 DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID "
+    "设为唯一对应的账号 ID 后重启服务。"
+)
 # ``--wait`` per polling command. The CLI answers ``running`` (exit 0) when the
 # wait expires, so a short wait keeps the shot's status fresh for the UI.
 POLL_WAIT_SECONDS = 45
@@ -187,21 +191,69 @@ def _account_record(account_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def account_ready(record: Optional[Dict[str, Any]]) -> bool:
+def bind_windows_login(
+    store: StateStore, records: Sequence[Dict[str, Any]], connection: sqlite3.Connection,
+) -> Optional[str]:
+    """A Windows credential can be visible under every HOME. Never guess between slots."""
+    if not app_config.NOVEL_NATIVE_WINDOWS:
+        return None
+    slots = {record["id"] for record in records}
+    previous = store.get_metadata(WINDOWS_OWNER_KEY, connection=connection)
+    owner = (previous or {}).get("accountId", "")
+    selected = os.getenv("DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID", "").strip()
+    if selected:
+        if selected not in slots:
+            logger.warning("Unknown Windows novel login owner. The novel lane will remain closed.")
+            return ""
+        if owner and selected != owner:
+            lane = lane_account_id(owner)
+            if store.has_unsettled_account_orders(lane, connection=connection):
+                logger.warning("Outstanding novel receipts prevent a Windows login change.")
+                return ""
+        owner = selected
+    elif previous is None and len(slots) == 1:
+        owner = next(iter(slots))
+    # Retain even a removed or ambiguous binding. Deletion or a restart must
+    # not make another slot the implicit owner of the same system credential.
+    if previous != {"accountId": owner}:
+        store.set_metadata(WINDOWS_OWNER_KEY, {"accountId": owner}, connection=connection)
+    return owner
+
+
+def login_allowed(account_id: str, *, store: Optional[StateStore] = None) -> bool:
+    if not app_config.NOVEL_NATIVE_WINDOWS:
+        return True
+    store = store or get_state_store()
+    owner = store.windows_novel_owner
+    if owner is None:
+        # Command-line tools can inspect the catalog without starting ASGI.
+        selected = os.getenv("DREAMINA_NOVEL_WINDOWS_ACCOUNT_ID", "").strip()
+        if selected and selected != account_id:
+            return False
+        previous = store.get_metadata(WINDOWS_OWNER_KEY)
+        if previous is None:
+            records = store.list_jimeng_accounts()
+            return len(records) == 1 and records[0]["id"] == account_id
+        owner = previous.get("accountId")
+    return bool(owner and owner == account_id)
+
+
+def account_ready(record: Optional[Dict[str, Any]], *, store: Optional[StateStore] = None) -> bool:
     return bool(
         record
         and record.get("enabled", True)
         and record.get("novelLoginState") == "logged_in"
+        and login_allowed(record["id"], store=store)
     )
 
 
-def record_available(record: Optional[Dict[str, Any]]) -> bool:
+def record_available(record: Optional[Dict[str, Any]], *, store: Optional[StateStore] = None) -> bool:
     """Whether the account behind ``record`` can take new jimeng-novel work."""
     if not record or not novel_cli_available():
         return False
     if _account_pauses.get(str(record.get("id") or ""), 0.0) > time.time():
         return False
-    return account_ready(record)
+    return account_ready(record, store=store)
 
 
 def is_lane_account_available(account_id: str) -> bool:
@@ -764,6 +816,8 @@ def account_context(account: Any) -> NovelAccountContext:
     record = _account_record(pool_id)
     if not record:
         raise ExternalProviderError("即梦生成账号不存在，请联系管理员", code="AccountMissing")
+    if not login_allowed(pool_id):
+        raise ExternalProviderError(WINDOWS_LOGIN_MESSAGE, code="LoginOwnerMismatch")
     home_dir = Path(record["homeDir"]).expanduser().resolve()
     home_dir.mkdir(parents=True, exist_ok=True)
     return NovelAccountContext(
