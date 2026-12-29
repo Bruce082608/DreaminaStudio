@@ -65,7 +65,7 @@ try:
     from .settings_service import assert_task_submission_allowed, default_generation_model
     from .generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from .performance import finish_before_cancel, run_blocking
-    from .upload_service import disk_operation, register_generated_image
+    from .upload_service import disk_operation, register_generated_image, video_file_identity
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import app_config
@@ -93,7 +93,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from settings_service import assert_task_submission_allowed, default_generation_model
     from generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from performance import finish_before_cancel, run_blocking
-    from upload_service import disk_operation, register_generated_image
+    from upload_service import disk_operation, register_generated_image, video_file_identity
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -1504,12 +1504,13 @@ def _start_new_attempt(shot: Dict[str, Any], *, reason: str) -> None:
         "error": shot.get("error"),
         "reason": shot.get("retryReason"),
         "quality": shot.get("quality"),
+        **({"qualityRevision": shot["qualityRevision"]} if shot.get("qualityRevision") else {}),
         **({"manualSettlement": shot["manualSettlement"]} if shot.get("manualSettlement") else {}),
     })
     _restore_approved_prompt(shot)
     del history[:-MAX_SHOT_HISTORY]
     shot["attempt"] = int(shot.get("attempt") or 0) + 1
-    for field in ("quality", "qualityRunId", "reviewPending", "acceptedByUser", "manualSettlement", "refundPending",
+    for field in ("quality", "qualityRunId", "qualityRevision", "reviewPending", "acceptedByUser", "manualSettlement", "refundPending",
                   "preferredRunId", "reselectTake"):
         shot.pop(field, None)
     shot.update(status="waiting", runId=None, outcome=None, error=None, settledRunId=None, retryReason=reason)
@@ -1621,15 +1622,17 @@ def _discard_prepared_retries(
                 attempt=previous["attempt"] - 1,
             )
             if previous.get("quality"):
-                shot.update(quality=previous["quality"], qualityRunId=previous["runId"])
+                shot.update(quality=previous["quality"], qualityRunId=previous["runId"],
+                            qualityRevision=previous.get("qualityRevision"))
         else:
             shot.update(status="failed", error=shot.get("error") or "自动重试已停止")
 
 
 def _retry_source(shot: Dict[str, Any]) -> Optional[str]:
-    """A retry of a failure depends on the failure remaining final. Retakes and edits do not."""
+    """An automatic retake depends on the rejected clip. Manual edits do not."""
     history = shot.get("history")
-    if history and (shot.get("autoRetryPending") or shot.get("tuningPending") or shot.get("manualRetryPending")):
+    if history and (shot.get("autoRetryPending") or shot.get("tuningPending")
+                    or shot.get("manualRetryPending") or shot.get("qualityRetryPending")):
         return history[-1].get("runId")
     return None
 
@@ -1640,6 +1643,9 @@ def _refund_pending(run: AgentRun, connection=None) -> bool:
 
 
 def _retry_source_valid(shot: Dict[str, Any], prior: AgentRun, connection=None) -> bool:
+    if shot.get("qualityRetryPending"):
+        revision = shot["history"][-1].get("qualityRevision")
+        return bool(revision and revision == _review_revision(prior))
     confirmed_refund = bool(shot.get("manualRetryPending") and shot["history"][-1].get("manualSettlement") == "manual_refunded")
     return (prior.status == "failed" and prior.stage != "manual_reconciliation"
             and (prior.stage == "manual_refunded") == confirmed_refund and not _refund_pending(prior, connection))
@@ -1702,8 +1708,12 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
                 alternatives = {shot.get("runId")}
                 alternatives.update(take["runId"] for take in shot.get("takes", []) if take["kind"] == "video")
                 alternatives.update(item.get("runId") for item in shot.get("history", []))
-                if any((other := _owned_run(key, user)) and other.status == "completed" and not _video_unavailable(other)
-                       for key in alternatives if key and key != run_id):
+                # Never discard the selection while an unselected original
+                # could later come back online and be delivered in its place.
+                if (shot.get("runId") != run_id or any(
+                    (other := _owned_run(key, user)) and other.status == "completed" and not _video_unavailable(other)
+                    for key in alternatives if key and key != run_id
+                )):
                     shot["reselectTake"] = True
                     error = RESELECT_TAKE
                 else:
@@ -1728,7 +1738,13 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
             continue
         if outcome == "succeeded" and run.mediaType == "video" and (payload.get("review") or {}).get("enabled") and not payload.get("reviewDisabled"):
             if shot.get("acceptedByUser") != run_id and shot.get("preferredRunId") != run_id:
-                if shot.get("qualityRunId") != run_id:
+                if (shot.get("qualityRunId") != run_id
+                        or (not payload.get("delivered") and not _review_current(shot, run))):
+                    # Withdraw a stale rejection or pending delivery. A restored
+                    # file at the same path may no longer be the reviewed clip.
+                    for field in ("qualityRunId", "quality", "qualityRevision"):
+                        shot.pop(field, None)
+                    events[:] = [event for event in events if event["type"] != EVENT_ALL_SUCCEEDED]
                     shot.update(reviewPending=True, outcome=None, error=None)
                     continue
                 if (shot.get("quality") or {}).get("status") == "rejected":
@@ -1797,6 +1813,9 @@ async def _review_shot(action_id: str, index: int, run: AgentRun, prompt: str) -
                         shot.pop("reviewPending", None)
                     store.update_studio_action(action_id, payload=current_payload)
             return
+        revision = _review_revision(run)
+        if not revision:
+            return
         try:
             verdict = await studio_media_review.inspect_run(run, prompt)
         except Exception:
@@ -1809,9 +1828,10 @@ async def _review_shot(action_id: str, index: int, run: AgentRun, prompt: str) -
                 return
             payload = action["payload"]
             shot = _find_shot(payload, index)
-            if shot.get("runId") != run.id or shot.get("qualityRunId") == run.id:
+            if (not shot.get("reviewPending") or _selected_run_id(shot) != run.id
+                    or shot.get("qualityRunId") == run.id or revision != _review_revision(run)):
                 return
-            shot.update(quality=verdict.model_dump(), qualityRunId=run.id, reviewPending=False)
+            shot.update(quality=verdict.model_dump(), qualityRunId=run.id, qualityRevision=revision, reviewPending=False)
             store.update_studio_action(action_id, payload=payload)
     finally:
         _review_tasks.discard((action_id, run.id))
@@ -2581,7 +2601,11 @@ def delivery_available(payload: Dict[str, Any], user: UserRecord, connection) ->
             run = store.get_agent_run(_selected_run_id(shot), connection=connection)
         except RecordNotFoundError:
             return False
-        if run["userId"] != user.id or run["status"] != "completed" or _video_unavailable(AgentRun(**run)):
+        current = AgentRun(**run)
+        if current.userId != user.id or current.status != "completed" or _video_unavailable(current):
+            return False
+        if (not shot.get("preferredRunId") and shot.get("qualityRunId") == current.id
+                and not _review_current(shot, current)):
             return False
     return True
 
@@ -2756,9 +2780,14 @@ def _run_brief(run: Optional[AgentRun]) -> Optional[Dict[str, Any]]:
 
 def _take_url(run: AgentRun, *, sign: bool = False) -> Optional[str]:
     """Use the same result for selection, playback and delivery. Never fetch remote URLs here."""
+    if run.status != "completed":
+        return None
+    # Older records may only contain scene media. A declared final result
+    # must never silently fall back to a different, older clip.
     candidates = [run.finalVideoUrl]
-    for scene in run.scenes:
-        candidates.extend([scene.videoUrl, *scene.mediaUrls])
+    if not run.finalVideoUrl:
+        for scene in run.scenes:
+            candidates.extend([scene.videoUrl, *scene.mediaUrls])
     for url in dict.fromkeys(filter(None, candidates)):
         try:
             parsed = urlsplit(url)
@@ -2783,6 +2812,31 @@ def _take_url(run: AgentRun, *, sign: bool = False) -> Optional[str]:
             continue
         return sign_output_url(url) if sign else url
     return None
+
+
+def _review_revision(run: AgentRun) -> Optional[str]:
+    """Bind a verdict to the file inspected without storing a path or signed URL in plan history."""
+    url = _take_url(run)
+    if not url or run.mediaType != "video":
+        return None
+    try:
+        if urlsplit(url).scheme:
+            identity = url
+        else:
+            path = agent_service.output_url_to_local_path(url)
+            if not path:
+                return None
+            identity = repr(video_file_identity(path))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def _review_current(shot: Dict[str, Any], run: AgentRun) -> bool:
+    if revision := shot.get("qualityRevision"):
+        return revision == _review_revision(run)
+    # Legacy verdicts must not trigger a paid retake without a matching revision.
+    return (shot.get("quality") or {}).get("status") != "rejected"
 
 
 def _video_unavailable(run: AgentRun) -> bool:
