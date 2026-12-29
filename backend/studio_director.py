@@ -135,6 +135,8 @@ def _save_followup(action: dict, messages: list, user: UserRecord, require_auto:
             video_service.current_submission_user(store, user, connection)
         except HTTPException:
             return False
+        if action["payload"].get("delivered") and not studio_actions.delivery_available(action["payload"], user, connection):
+            return False
         if require_auto:
             meta = store.get_studio_conversation_metadata(action["conversationId"])
             if not meta or meta["userId"] != user.id or meta.get("executionMode") != "auto":

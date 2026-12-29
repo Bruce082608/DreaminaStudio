@@ -325,7 +325,7 @@ function PlanShot({
   const images = shot.references?.filter(ref => ref.mediaType === 'image');
   const pending = images?.filter(ref => ref.pending).length;
   const referenceCount = images?.length ? `参考图 ${images.length} 张${pending ? `（${pending} 张待生成）` : ''}` : '';
-  const runLabel = shot.refundPending ? '等待退款' : settlementPending(shot) ? '等待核对'
+  const runLabel = shot.reselectTake ? '待选版本' : shot.refundPending ? '等待退款' : settlementPending(shot) ? '等待核对'
     : runState === 'failed' ? (shot.retryPrepared ? '重试中' : '未完成') : shotStatusText(shot);
   const ready = shot.run?.status === 'completed' || Boolean(shot.preferredRunId);
   const previous = shot.history?.at(-1);
@@ -599,6 +599,7 @@ function PlanCard({
   const balanceKnown = typeof view.creditBalance === 'number';
   const shortOfCredits = balanceKnown && view.creditBalance < remainingCredits;
   const awaitingSettlement = shots.some(settlementPending);
+  const reselectTake = shots.some(shot => shot.reselectTake);
   const decidable = view.status === 'pending' || (view.status === 'partial' && !view.awaitingRetryFollowup);
   const hasSettings = decidable && (view.status === 'pending' || (!referencePhase && hasVideo));
   const continueLabel = referencePhase && shots.every((shot) => shot.state === 'succeeded') ? '重试导入' : '继续生成';
@@ -733,8 +734,9 @@ function PlanCard({
             type="button"
             className="agent-action-primary"
             aria-label={view.status === 'partial' ? continueLabel : `${approveLabel}（${remainingCredits} 积分）`}
-            disabled={busy || Boolean(editor) || shortOfCredits || awaitingSettlement}
-            title={editor ? '请先保存或取消编辑' : awaitingSettlement ? '请先等待原任务结算' : shortOfCredits ? '积分不足，请先充值' : ''}
+            disabled={busy || Boolean(editor) || shortOfCredits || awaitingSettlement || reselectTake}
+            title={editor ? '请先保存或取消编辑' : reselectTake ? '请重新选择视频版本'
+              : awaitingSettlement ? '请先等待原任务结算' : shortOfCredits ? '积分不足，请先充值' : ''}
             onClick={() => onApprove({ phase: view.phase, expectedCredits: remainingCredits, expectedUpdatedAt: view.updatedAt,
               ...(referencePhase ? {} : { reviewRetries: !reviewDisabled && view.autoFollow ? reviewRetries : 0 }) })}
           >

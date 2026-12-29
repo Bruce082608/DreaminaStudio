@@ -129,6 +129,7 @@ MANUAL_SETTLEMENTS = {
     "manual_refunded": "原任务已人工退款，自动重试已暂停。重新生成需要再次扣费",
 }
 REFUND_PENDING = "原任务生成失败，积分退款尚未完成，请等待退款后再继续生成"
+RESELECT_TAKE = "选定的视频版本已删除，请在「比较版本」中重新采用已有视频，无需重复扣费"
 DISPATCH_INTERVAL_SECONDS = 10.0
 
 # Messages the system writes into the conversation for the assistant start
@@ -939,6 +940,8 @@ async def approve(
                 raise HTTPException(409, MANUAL_SETTLEMENTS["manual_reconciliation"])
             if any(shot.get("refundPending") for shot in _phase_shots(payload)):
                 raise HTTPException(409, REFUND_PENDING)
+            if any(shot.get("reselectTake") for shot in _phase_shots(payload)):
+                raise HTTPException(409, RESELECT_TAKE)
             to_submit = [shot for shot in _phase_shots(payload) if _needs_submission(shot)]
             legacy = not (phase or expected_credits is not None or any(shot.get("autoRetryPending") for shot in to_submit))
             if _refresh_quote(payload, to_submit, user, legacy=legacy):
@@ -1320,6 +1323,7 @@ async def select_take(
                 _start_new_attempt(shot, reason="采用已有版本")
             shot.update(runId=run_id, status="submitted", outcome="succeeded", settledRunId=run_id, acceptedByUser=run_id)
         shot["preferredRunId"] = run_id
+        shot.pop("reselectTake", None)
         shot.pop("manualRetryPending", None)
         shot.pop("approvalRequired", None)
         status = action["status"]
@@ -1405,6 +1409,8 @@ def _idempotency_key(action_id: str, shot: Dict[str, Any]) -> str:
 
 
 def _needs_submission(shot: Dict[str, Any]) -> bool:
+    if shot.get("reselectTake"):
+        return False
     if shot.get("runId"):
         return shot.get("outcome") in {"failed", "cancelled", "review_rejected"}
     return shot["status"] in {"waiting", "failed"}
@@ -1436,7 +1442,8 @@ def _start_new_attempt(shot: Dict[str, Any], *, reason: str) -> None:
     _restore_approved_prompt(shot)
     del history[:-MAX_SHOT_HISTORY]
     shot["attempt"] = int(shot.get("attempt") or 0) + 1
-    for field in ("quality", "qualityRunId", "reviewPending", "acceptedByUser", "manualSettlement", "refundPending"):
+    for field in ("quality", "qualityRunId", "reviewPending", "acceptedByUser", "manualSettlement", "refundPending",
+                  "preferredRunId", "reselectTake"):
         shot.pop(field, None)
     shot.update(status="waiting", runId=None, outcome=None, error=None, settledRunId=None, retryReason=reason)
 
@@ -1581,14 +1588,27 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
     events = payload.setdefault("events", [])
     for shot in _phase_shots(payload):
         follow_up = autopilot_enabled(payload) and not shot.get("autoRetryStopped")
-        run_id = shot.get("runId")
+        run_id = _selected_run_id(shot)
         if not run_id:
             continue
         run = _owned_run(run_id, user)
         shot.pop("manualSettlement", None)
         shot.pop("refundPending", None)
+        shot.pop("reselectTake", None)
         if run is None:
             outcome, error = "cancelled", "任务记录已被删除"
+            if shot.get("preferredRunId"):
+                alternatives = {shot.get("runId")}
+                alternatives.update(take["runId"] for take in shot.get("takes", []) if take["kind"] == "video")
+                alternatives.update(item.get("runId") for item in shot.get("history", []))
+                if any((other := _owned_run(key, user)) and other.status == "completed"
+                       for key in alternatives if key and key != run_id):
+                    shot["reselectTake"] = True
+                    error = RESELECT_TAKE
+                else:
+                    shot.pop("preferredRunId", None)
+            events[:] = [event for event in events if event["type"] != EVENT_ALL_SUCCEEDED]
+            payload["delivered"] = False
         elif run.status in FINAL_RUN_STATUSES:
             if shot.get("standalone"):
                 shot["request"]["folderKey"] = run.folderKey or ""
@@ -1606,7 +1626,7 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
         else:
             continue
         if outcome == "succeeded" and run.mediaType == "video" and (payload.get("review") or {}).get("enabled") and not payload.get("reviewDisabled"):
-            if shot.get("acceptedByUser") != run_id:
+            if shot.get("acceptedByUser") != run_id and shot.get("preferredRunId") != run_id:
                 if shot.get("qualityRunId") != run_id:
                     shot.update(reviewPending=True, outcome=None, error=None)
                     continue
@@ -1707,6 +1727,8 @@ def _stage_quality_retake(payload: Dict[str, Any], shot: Dict[str, Any]) -> None
 
 
 def _manual_pause_reason(shots: List[Dict[str, Any]]) -> Optional[str]:
+    if any(shot.get("reselectTake") for shot in shots):
+        return RESELECT_TAKE
     if any(shot.get("refundPending") for shot in shots):
         return REFUND_PENDING
     return next((reason for stage, reason in MANUAL_SETTLEMENTS.items()
@@ -2404,6 +2426,19 @@ def _selected_run_id(shot: Dict[str, Any]) -> Optional[str]:
     return shot.get("preferredRunId") or shot.get("runId")
 
 
+def delivery_available(payload: Dict[str, Any], user: UserRecord, connection) -> bool:
+    """Recheck result records under the same lock as delivery acknowledgement."""
+    store = get_state_store()
+    for shot in _phase_shots(payload):
+        try:
+            run = store.get_agent_run(_selected_run_id(shot), connection=connection)
+        except RecordNotFoundError:
+            return False
+        if run["userId"] != user.id or run["status"] != "completed":
+            return False
+    return True
+
+
 def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
     """The message that wakes the assistant: a readable part, then details for the model."""
     payload = action["payload"]
@@ -2546,7 +2581,7 @@ def conversation_plans(user: UserRecord, conversation_id: str) -> List[Dict[str,
                     "autoRetriesLeft": _auto_retries_left(shot),
                     "retryPrepared": bool(shot.get("autoRetryPending") or shot.get("tuningPending")),
                     "refundPending": bool(shot.get("refundPending")),
-                    "runId": _selected_run_id(shot),
+                    "runId": None if shot.get("reselectTake") else _selected_run_id(shot),
                     "error": readable_error(shot["error"]) if shot.get("error") else None,
                 }
                 for number, shot in enumerate(_phase_shots(payload), 1)
@@ -2642,14 +2677,15 @@ def _shot_view(
         "quality": shot.get("quality"),
         "qualityRetakes": int(shot.get("qualityRetakes") or 0),
         "approvalRequired": bool(shot.get("approvalRequired")),
-        "preferredRunId": shot.get("preferredRunId") or (shot.get("runId") if _shot_state(shot) == "succeeded" else None),
+        "preferredRunId": _selected_run_id(shot) if _shot_state(shot) == "succeeded" else None,
+        **({"reselectTake": True} if shot.get("reselectTake") else {}),
         "takes": _takes_view(shot, user) if include_takes else [],
         "status": shot["status"],
         "state": _shot_state(shot),
         "refundPending": bool(shot.get("refundPending")),
         **({"manualSettlement": shot["manualSettlement"]} if shot.get("manualSettlement") else {}),
         "error": viewer_error(shot.get("error")),
-        "run": _run_brief(_owned_run(shot["runId"], user)) if shot.get("runId") else None,
+        "run": _run_brief(_owned_run(shot["runId"], user)) if shot.get("runId") and not shot.get("reselectTake") else None,
         "attempt": int(shot.get("attempt") or 0) + 1,
         "autoRetriesLeft": _auto_retries_left(shot),
         "retryRound": int(shot.get("tuningRounds") or 0) + 1,

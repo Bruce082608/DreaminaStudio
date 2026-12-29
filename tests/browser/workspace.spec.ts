@@ -4019,6 +4019,27 @@ test('the director blocks a second charge and refreshes a paused card when the r
   expect(errors).toEqual([]);
 });
 
+test('the director can recover a deleted selection from another take without paying again', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const shot = { index: 0, mediaType: 'video', title: '海边', state: 'cancelled', credits: 10, reselectTake: true,
+    takes: [{ id: 'shore-1', kind: 'video', status: 'completed', url: '/shore-1.webm' }] };
+  const plan = { kind: 'generation_plan', actionId: 'choose-plan', status: 'partial', updatedAt: 3, shots: [shot],
+    title: '沿海公路', remainingCredits: 0, autoFollow: true, pauseReason: '选定的视频版本已删除，请重新选择' };
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: plan, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/choose-plan', route => route.fulfill({ json: plan }));
+  await page.route('**/shore-1.webm', route => route.fulfill({ contentType: 'video/webm', body: previewClip }));
+  await page.goto('/#/create');
+  const card = page.getByRole('region', { name: '方案详情' });
+  await expect(card.getByText(/选定的视频版本已删除/)).toBeVisible();
+  await expect(card.getByRole('button', { name: '继续生成' })).toBeDisabled();
+  await card.getByRole('button', { name: /镜头详情.*海边/ }).click();
+  await card.getByRole('button', { name: /比较版本/ }).click();
+  await expect(card.getByRole('button', { name: '采用此版本' })).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
 test('the director composer defaults to 全托管 execution mode and sends executionMode changes', async ({ page }) => {
   await app(page, { chat: true });
   let savedExecutionMode: string | null = null;
