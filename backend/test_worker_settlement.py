@@ -248,6 +248,41 @@ class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         await self.restart(online=False)
         self.assert_settlement(run_id, "completed", [-10])
 
+    async def test_offline_restart_retries_a_rolled_back_video_write_without_reclaiming(self):
+        run_id, job = await self.pending()
+        self.assertEqual(await self.claim(), job)
+        await self.stop_scheduler()
+        self.assertEqual(await self.upload(job), 200)
+        persist = self.store.upsert_shot
+        interrupted = []
+
+        def fail_once(payload, **kwargs):
+            if payload.get("videoUrl") and not interrupted:
+                interrupted.append(payload["externalTaskId"])
+                raise sqlite3.OperationalError("first write on restart failed")
+            return persist(payload, **kwargs)
+
+        with patch.object(self.store, "upsert_shot", fail_once):
+            await self.restart(online=False)
+        self.assertEqual(interrupted, [job])
+        self.assertEqual(await self.upload(job), 409)
+        self.assertEqual(len(self.store.list_worker_jobs(provider="comfyui")), 1)
+        self.assert_settlement(run_id, "completed", [-10])
+
+    async def test_committed_worker_video_stays_ready_across_an_outage_at_expiry(self):
+        run_id, job = await self.pending()
+        self.assertEqual(await self.claim(), job)
+        await self.stop_scheduler()
+        self.assertEqual(await self.upload(job), 200)
+        run = main.agent_runs[run_id]
+        with patch.object(self.store, "upsert_shot", side_effect=sqlite3.OperationalError("storage busy")):
+            self.assertTrue(agent_service.expire_generation_run(run))
+            self.assertEqual((run.status, run.stage), ("generating", "result_ready"))
+            self.assert_settlement(run_id, "generating", [-10])
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertEqual(await self.upload(job), 409)
+        self.assert_settlement(run_id, "completed", [-10])
+
     async def test_success_already_saved_at_expiry_must_not_refund(self):
         run_id, job = await self.pending()
         await self.claim()

@@ -615,6 +615,8 @@ async def resume_persistent_tasks() -> None:
             and (run.generationStartedAt or shot.externalTaskId or run.status == "generating")
             and await run_blocking("worker_resume", _settle_local_result, run, shot)
         ):
+            if run.stage == "result_ready":
+                await _persist_received_result(run)
             continue
         if run.status == "generating" and shot and shot.externalTaskId:
             if shot.providerCredentialId:
@@ -1211,6 +1213,26 @@ def local_path_to_output_url(path: Path) -> Optional[str]:
     return f"/api/outputs/{encoded_path}"
 
 
+def _completion_snapshot(run: AgentRun, shot: Shot):
+    final = dict(finalVideoUrl=shot.videoUrl, status="completed", stage="completed",
+                 progress=100, error=None, updatedAt=time.time())
+    return final, _runtime_snapshot(run.model_copy(update=final))
+
+
+def _write_completion(run: AgentRun, snapshot) -> bool:
+    try:
+        return _persist_snapshot(*snapshot, expected_run=run)
+    except (sqlite3.Error, OSError):
+        logger.exception("Final write pending for run %s. Retaining the result for reconciliation.", run.id)
+        return False
+
+
+def _publish_completion(run: AgentRun, final) -> None:
+    if agent_runs.get(run.id) is run:
+        for name, value in final.items():
+            setattr(run, name, value)
+
+
 async def finalize_single_run(run: AgentRun) -> None:
     """Finalize the single persisted scene; no multi-clip assembly exists."""
     if len(run.scenes) != 1 or run.scenes[0].status != "completed":
@@ -1222,17 +1244,9 @@ async def finalize_single_run(run: AgentRun) -> None:
         return
     # Keep the live entry at result_ready until SQLite accepts both the run
     # and the shot. A later pass can complete it without contacting a provider.
-    final = dict(finalVideoUrl=shot.videoUrl, status="completed", stage="completed",
-                 progress=100, error=None, updatedAt=time.time())
-    snapshot = _runtime_snapshot(run.model_copy(update=final))
-    try:
-        committed = await run_blocking("generation_persist", _persist_snapshot, *snapshot, expected_run=run)
-    except (sqlite3.Error, OSError):
-        logger.exception("Final write pending for run %s. Retaining the result for reconciliation.", run.id)
-        return
-    if committed and agent_runs.get(run.id) is run:
-        for name, value in final.items():
-            setattr(run, name, value)
+    final, snapshot = _completion_snapshot(run, shot)
+    if await run_blocking("generation_persist", _write_completion, run, snapshot):
+        _publish_completion(run, final)
 
 
 async def _persist_received_result(run: AgentRun) -> None:
@@ -1477,10 +1491,15 @@ def _settle_local_result(run: AgentRun, shot: Shot, expire_reason: Optional[str]
     if not result:
         return False
     apply_dreamina_result_to_shot(shot, result, app_config.OUTPUTS_DIR / run.id / shot.id)
-    run.finalVideoUrl = shot.videoUrl
-    run.status = "completed"
     run.error = None
-    sync_run_from_shots(run)
+    sync_run_from_shots(run, persist=False)
+    # Startup uses the ordinary async checkpoint and finalization path. The
+    # synchronous expiry pass must also wait for a durable write before it
+    # exposes completion. A failed write leaves result_ready for the next pass.
+    if expire_reason is not None:
+        final, snapshot = _completion_snapshot(run, shot)
+        if _write_completion(run, snapshot):
+            _publish_completion(run, final)
     return True
 
 
