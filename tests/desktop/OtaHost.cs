@@ -45,8 +45,17 @@ namespace DreaminaStudio.Desktop
                                 break;
                             case "finish": reply = pending.GetAwaiter().GetResult(); break;
                             case "route": ota.RequireRoute(action[1], action[2]); break;
+                            case "switchDuringRead":
+                                reply = ota.TryReadStaticFile("/index.html", path =>
+                                {
+                                    byte[] loaded = File.ReadAllBytes(path);
+                                    settings.SetServer(action[1], "/api");
+                                    if (action.Length == 3) settings.SetServer(action[2], "/api");
+                                    return loaded;
+                                });
+                                break;
                             case "apply": ota.ApplyPendingNow(); break;
-                            case "confirm": ota.ConfirmActive(); break;
+                            case "confirm": reply = ota.ConfirmActive(); break;
                             case "status": break;
                             default: throw new ArgumentException();
                         }

@@ -75,7 +75,7 @@ namespace DreaminaStudio.Desktop
 
         public int ActiveVersion
         {
-            get { return _activeVersion; }
+            get { lock (_stateLock) return HasActiveBundleLocked() ? _activeVersion : 0; }
         }
 
         public string ActiveLabel
@@ -208,8 +208,13 @@ namespace DreaminaStudio.Desktop
 
         public byte[] TryReadStaticFile(string lookupPath)
         {
-            string dir, dirFull;
-            lock (_stateLock) { dir = _activeDir; dirFull = _activeDirFull; }
+            return TryReadStaticFile(lookupPath, File.ReadAllBytes);
+        }
+
+        internal byte[] TryReadStaticFile(string lookupPath, Func<string, byte[]> readBytes)
+        {
+            string dir, dirFull, route;
+            lock (_stateLock) { dir = _activeDir; dirFull = _activeDirFull; route = _routeId; }
             if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(dirFull) || string.IsNullOrEmpty(lookupPath))
             {
                 return null;
@@ -234,7 +239,15 @@ namespace DreaminaStudio.Desktop
                 {
                     return null;
                 }
-                return File.ReadAllBytes(candidate);
+                byte[] data = readBytes(candidate);
+                lock (_stateLock)
+                {
+                    // File I/O is deliberately outside the lock. Discard stale results
+                    // even after switching back to the same service and directory.
+                    if (_routeId != route || !ReferenceEquals(_activeDir, dir) || !HasActiveBundleLocked())
+                        return null;
+                    return data;
+                }
             }
             catch
             {
@@ -269,7 +282,7 @@ namespace DreaminaStudio.Desktop
             lock (_stateLock)
             {
                 OtaState st = LoadStateLocked();
-                if (_activeVersion == bundleVersion && HasValidBundle(bundleVersion))
+                if (ActiveVersion == bundleVersion)
                 {
                     if (normalizedExpected.Length > 0 && !string.Equals(normalizedExpected, st.ActiveSha, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("热更新版本号与已启用的内容冲突，请重新检查更新。");
@@ -381,21 +394,35 @@ namespace DreaminaStudio.Desktop
                 {
                     if (_download != attempt)
                         throw new InvalidOperationException("服务器已切换或热更新已重置，请重新检查更新。");
-                    // ApplyPendingNow can activate the previous package while
-                    // another download for the same version is still running.
-                    if (_activeVersion == bundleVersion)
-                        throw new InvalidOperationException("热更新版本已启用，请重新检查更新。");
+                    // Never replace a usable package, including a watchdog fallback.
+                    // A damaged registered directory can only be repaired with its original bytes.
+                    // ApplyPendingNow may have changed these roles while the download ran.
+                    OtaState st = LoadStateLocked();
+                    if (st.NativeVersionCode != _nativeVersion || HasValidBundle(bundleVersion) ||
+                        (st.ActiveVersion == bundleVersion && st.ActiveSha != computedSha) ||
+                        (st.PendingVersion == bundleVersion && st.PendingSha != computedSha) ||
+                        (st.ConfirmedVersion == bundleVersion && st.ConfirmedSha != computedSha))
+                        throw new InvalidOperationException("热更新版本与已有内容冲突，请重新检查更新。");
                     Directory.CreateDirectory(_bundlesDir);
                     string finalDir = GetBundleDir(bundleVersion);
-                    SafeDeleteDirectory(finalDir);
-                    Directory.Move(stagingDir, finalDir);
-                    stagingDir = null;
-
-                    OtaState st = LoadStateLocked();
-                    st.PendingVersion = bundleVersion;
-                    st.PendingLabel = safeLabel;
-                    st.PendingSha = computedSha;
-                    SaveStateLocked(st);
+                    string previous = Directory.Exists(finalDir) ? stagingDir + ".previous" : null;
+                    if (previous != null) Directory.Move(finalDir, previous);
+                    try
+                    {
+                        Directory.Move(stagingDir, finalDir);
+                        stagingDir = null;
+                        st.PendingVersion = bundleVersion;
+                        st.PendingLabel = safeLabel;
+                        st.PendingSha = computedSha;
+                        SaveStateLocked(st);
+                    }
+                    catch
+                    {
+                        if (stagingDir == null) SafeDeleteDirectory(finalDir);
+                        if (previous != null) Directory.Move(previous, finalDir);
+                        throw;
+                    }
+                    if (previous != null) SafeDeleteDirectory(previous);
                     PruneUnusedBundlesLocked(st);
                 }
 
@@ -438,7 +465,7 @@ namespace DreaminaStudio.Desktop
                     PruneUnusedBundlesLocked(st);
                     return st.ActiveVersion;
                 }
-                return _activeVersion;
+                return ActiveVersion;
             }
         }
 
@@ -448,11 +475,11 @@ namespace DreaminaStudio.Desktop
             {
                 OtaState st = LoadStateLocked();
                 int active = st.ActiveVersion;
-                if (active <= 0)
+                if (active <= 0 || active != ActiveVersion)
                 {
                     return new Dictionary<string, object>
                     {
-                        { "confirmed", true },
+                        { "confirmed", active <= 0 },
                         { "webVersion", 0 },
                     };
                 }
@@ -548,11 +575,25 @@ namespace DreaminaStudio.Desktop
             catch { }
         }
 
+        private bool HasActiveBundleLocked()
+        {
+            if (_activeVersion <= 0) return false;
+            if (HasValidBundle(_activeVersion)) return true;
+            _activeVersion = 0;
+            _activeLabel = "";
+            _activeDir = _activeDirFull = null;
+            return false;
+        }
+
         private bool HasValidBundle(int version)
         {
-            if (version <= 0) return false;
-            string dir = GetBundleDir(version);
-            return File.Exists(Path.Combine(dir, "index.html"));
+            return version > 0 && HasIndex(GetBundleDir(version));
+        }
+
+        private static bool HasIndex(string directory)
+        {
+            var index = new FileInfo(Path.Combine(directory, "index.html"));
+            return index.Exists && index.Length > 0;
         }
 
         private string GetBundleDir(int version)
@@ -621,7 +662,7 @@ namespace DreaminaStudio.Desktop
                 }
             }
 
-            if (!File.Exists(Path.Combine(stageFull, "index.html")))
+            if (!HasIndex(stageFull))
             {
                 throw new InvalidOperationException("热更新包缺少 index.html，已中止应用。");
             }

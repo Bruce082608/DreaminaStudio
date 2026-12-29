@@ -46,9 +46,12 @@ class OtaScopeTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.exe = Path(folder.name) / 'OtaHost.exe'
+        embedded = Path(folder.name) / 'web-dist.zip'
+        embedded.write_bytes(bundle('embedded'))
         src = ROOT / 'desktop/src'
         subprocess.run([
             str(CSC), '/nologo', '/target:exe', '/platform:x64', '/out:' + str(cls.exe),
+            '/resource:' + str(embedded) + ',web-dist.zip',
             '/reference:System.Net.Http.dll', '/reference:System.Web.Extensions.dll',
             '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll',
             str(src / 'ServerConfigStore.cs'), str(src / 'LocalProxyServer.cs'),
@@ -94,15 +97,16 @@ class OtaScopeTest(unittest.TestCase):
 
     def check(self, state, expected, version=1):
         self.assertEqual(state['active'], version if expected else 0)
+        self.check_page(state, expected)
+
+    def check_page(self, state, expected):
         url = urlsplit(state['url'])
         self.assertEqual(url.hostname, '127.0.0.1')
         with contextlib.closing(http.client.HTTPConnection(url.hostname, url.port, timeout=5)) as conn:
             conn.request('GET', '/')
             response = conn.getresponse()
-            if expected:
-                self.assertEqual(response.read().decode(), expected)
-            else:
-                self.assertEqual(response.status, 404)  # The test host has no embedded bundle.
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.read().decode(), expected or 'embedded')
 
     def test_first_configuration_requires_new_document_but_still_accepts_legacy_ota_calls(self):
         with self.host(label=None) as cmd:
@@ -195,6 +199,90 @@ class OtaScopeTest(unittest.TestCase):
             self.assertEqual(first['status'], 'ready')
             self.assertIn('error', self.stage(cmd, 'A', name='replacement'))
             self.check(cmd('status'), 'A/api/ota/page')
+
+    def test_failed_publication_keeps_pending_files_and_record_consistent(self):
+        with self.host() as cmd:
+            digest = self.stage(cmd, 'A')['reply']['sha256']
+            record = next(self.root.rglob('ota_state.json'))
+            before = record.read_bytes()
+            blocked = record.with_name('ota_state.json.tmp')
+            blocked.mkdir()
+            try:
+                self.assertIn('error', self.stage(cmd, 'A', name='replacement'))
+                self.assertIn('error', self.stage(cmd, 'A', version=2, name='upgrade'))
+            finally:
+                blocked.rmdir()
+            self.assertEqual(record.read_bytes(), before)
+            self.assertFalse((record.parent / 'ota_bundles/v2').exists())
+            self.assertEqual(self.stage(cmd, 'A')['reply']['sha256'], digest)
+            self.check(cmd('apply'), 'A/api/ota/page')
+            self.assertEqual(self.stage(cmd, 'A', version=2, name='upgrade')['pending'], 2)
+            self.check(cmd('apply'), 'A/api/ota/upgrade', version=2)
+
+    def test_unconfirmed_upgrade_cannot_replace_the_last_confirmed_fallback(self):
+        with self.host() as cmd:
+            digest = self.stage(cmd, 'A')['reply']['sha256']
+            cmd('apply')
+            cmd('confirm')
+            self.stage(cmd, 'A', version=2, name='trial')
+            self.check(cmd('apply'), 'A/api/ota/trial', version=2)
+            self.assertIn('error', self.stage(cmd, 'A', name='replacement'))
+        with self.host() as cmd:
+            self.check(cmd('status'), 'A/api/ota/trial', version=2)
+        with self.host() as cmd:
+            self.check(cmd('status'), 'A/api/ota/page')
+            self.assertEqual(self.stage(cmd, 'A')['reply']['sha256'], digest)
+
+    def test_static_read_in_progress_does_not_return_bytes_from_an_expired_route(self):
+        with self.host() as cmd:
+            self.stage(cmd, 'A')
+            self.check(cmd('apply'), 'A/api/ota/page')
+            cmd('confirm')
+            changed = cmd('switchDuringRead', self.url('B'))
+            self.assertIsNone(changed['reply'])
+            self.check(changed, None)
+            self.check(cmd('set', self.url('A'), '/api'), 'A/api/ota/page')
+            returned = cmd('switchDuringRead', self.url('B'), self.url('A'))
+            self.assertIsNone(returned['reply'])
+            self.check(returned, 'A/api/ota/page')
+
+    def test_truncated_cached_index_falls_back_to_embedded_on_disk_and_after_restart(self):
+        with self.host() as cmd:
+            self.stage(cmd, 'A')
+            self.check(cmd('apply'), 'A/api/ota/page')
+            active = cmd('confirm')
+            next(self.root.rglob('index.html')).write_bytes(b'')
+            self.check_page(active, None)
+            self.check(cmd('status'), None)
+            self.assertFalse(cmd('confirm')['reply']['confirmed'])
+        with self.host() as cmd:
+            self.check(cmd('status'), None)
+            self.assertIn('error', self.stage(cmd, 'A', name='replacement'))
+            self.assertEqual(self.stage(cmd, 'A')['pending'], 1)
+            self.check(cmd('apply'), 'A/api/ota/page')
+
+    def test_same_digest_cache_repair_restores_the_old_directory_on_commit_failure(self):
+        with self.host() as cmd:
+            self.stage(cmd, 'A')
+            cmd('apply')
+            index = next(self.root.rglob('index.html'))
+            index.write_bytes(b'')
+            asset = index.with_name('asset.css')
+            asset.write_bytes(b'old asset')
+            record = next(self.root.rglob('ota_state.json'))
+            before = record.read_bytes()
+            blocked = record.with_name('ota_state.json.tmp')
+            blocked.mkdir()
+            try:
+                self.assertIn('error', self.stage(cmd, 'A'))
+            finally:
+                blocked.rmdir()
+            self.assertEqual(record.read_bytes(), before)
+            self.assertTrue(asset.is_file())
+            self.assertEqual(asset.read_bytes(), b'old asset')
+            self.check(cmd('status'), None)
+            self.assertEqual(self.stage(cmd, 'A')['pending'], 1)
+            self.check(cmd('apply'), 'A/api/ota/page')
 
     def test_pending_activation_mid_download_cannot_mix_old_files_with_new_digest(self):
         server = self.servers['A']
