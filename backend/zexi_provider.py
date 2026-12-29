@@ -13,7 +13,7 @@ try:
     from . import zexi_settings
     from .jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderError, ExternalTaskPending
-    from .provider_submission import poll_headers, submission_headers
+    from .provider_submission import poll_headers, submission_headers, task_receipt
     from .provider_media import DOWNLOAD_TIMEOUT, is_mp4, reference_prompt, signed_provider_media_url
     from .zexi_catalog import ZEXI_MODELS
     from .zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import zexi_settings
     from jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from provider_errors import ExternalProviderError, ExternalTaskPending
-    from provider_submission import poll_headers, submission_headers
+    from provider_submission import poll_headers, submission_headers, task_receipt
     from provider_media import DOWNLOAD_TIMEOUT, is_mp4, reference_prompt, signed_provider_media_url
     from zexi_catalog import ZEXI_MODELS
     from zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
@@ -173,6 +173,14 @@ def _error(model: str, status: int, payload: dict, task_id: Optional[str] = None
     return ExternalProviderError(message, code=code, submit_id=task_id, reason=f"HTTP {status}")
 
 
+def _receipt_fields(payload: dict) -> list:
+    # Legacy responses can omit the id on a GET, or put it inside data.
+    return [
+        source[key] for source in (payload, payload.get("data")) if isinstance(source, dict)
+        for key in ("task_id", "id") if source.get(key) is not None
+    ]
+
+
 async def _create_task(model: str, body: dict, headers: dict) -> str:
     try:
         async with httpx.AsyncClient(timeout=API_TIMEOUT, follow_redirects=False) as client:
@@ -182,9 +190,12 @@ async def _create_task(model: str, body: dict, headers: dict) -> str:
     payload = _payload(response)
     # Even non-2xx and 202 awaiting_confirmation receipts may carry a real task.
     relay = response.headers.get("X-Relay-Request-Id", "")
-    for candidate in (payload.get("task_id"), payload.get("id"), relay if relay.startswith("task_") else None):
-        if isinstance(candidate, str) and TASK_ID.fullmatch(candidate):
+    fields = _receipt_fields(payload)
+    if fields or relay.startswith("task_"):
+        candidate = task_receipt("泽西", response.status_code, *(fields or [relay]))
+        if TASK_ID.fullmatch(candidate):
             return candidate
+        raise JimengCliSubmissionUncertain(UNCERTAIN)
     if 400 <= response.status_code < 500 and response.status_code != 408:
         raise _error(model, response.status_code, payload)
     if response.is_success and payload.get("error"):
@@ -202,6 +213,9 @@ def _media_url(task_id: str, value: Any) -> httpx.URL:
             url = httpx.URL(ORIGIN).join(value)
             if (url.scheme == "https" and url.host == "zexitongxue.com" and url.port is None
                     and not url.userinfo and not url.fragment and not value.startswith("//")):
+                match = re.match(r"^/v1/videos/([^/]+)/content(?:/|$)", url.path)
+                if match and match[1] != task_id:
+                    raise ExternalTaskPending(task_id, "泽西成片编号不匹配，将继续查询原任务")
                 return url
         except (httpx.InvalidURL, ValueError):
             pass
@@ -316,12 +330,9 @@ async def wait_for_zexi_task(
                 raise ExternalTaskPending(task_id, "泽西任务查询暂时异常，将继续查询原任务") from None
             status_code = response.status_code
             task = _payload(response)
-            if status_code in {408, 425, 429} or status_code >= 500 or response.is_redirect:
-                raise ExternalTaskPending(task_id, "泽西任务查询暂时异常，将继续查询原任务")
             if not response.is_success:
-                raise _error(model, status_code, task, task_id)
-            returned_id = task.get("task_id") or task.get("id")
-            if returned_id and returned_id != task_id:
+                raise ExternalTaskPending(task_id, "泽西任务查询暂时异常，将继续查询原任务")
+            if any(receipt != task_id for receipt in _receipt_fields(task)):
                 raise ExternalTaskPending(task_id, "泽西回执编号不匹配，将继续查询原任务")
             status = str(task.get("status") or "").lower()
             if status not in PENDING | FAILED | {"completed", "succeeded"}:

@@ -359,11 +359,11 @@ async def _create_task(
     payload = _parse_json(response)
     status = response.status_code
     code, message = _error_parts(payload)
-    if not payload.get("task_id") and (
+    if not (payload.get("task_id") or payload.get("id")) and (
         (400 <= status < 500 and status != 408) or status == 529 or (response.is_success and code)
     ):
         raise classify_minimax_error(status, code, message, result=payload)
-    return task_receipt("MiniMax", status, payload.get("task_id"))
+    return task_receipt("MiniMax", status, payload.get("task_id"), payload.get("id"))
 
 
 async def get_minimax_task(task_id: str, *, shot: Any = None) -> Tuple[int, Dict[str, Any]]:
@@ -431,14 +431,8 @@ async def wait_for_minimax_task(
             "MiniMax", task_id, status_code, payload.get("task_id"),
             (task or {}).get("id"), (task or {}).get("task_id"),
         )
-        if status_code >= 400 or task is None:
-            code, message = _error_parts(payload)
-            if status_code == 404 or "invalid task_id" in message.lower():
-                raise ExternalProviderError("MiniMax 任务不存在或已超过 7 天查询期限", code="TaskNotFound", submit_id=task_id, result=payload)
-            error = classify_minimax_error(status_code, code, message, submit_id=task_id, result=payload)
-            if isinstance(error, ExternalProviderBusy) or getattr(error, "retryable", False) or status_code < 400:
-                raise ExternalTaskPending(task_id, "MiniMax 任务状态查询暂时异常，将继续查询原任务", detail=f"{code}: {message}")
-            raise error
+        if task is None:
+            raise ExternalTaskPending(task_id, "MiniMax 查询未返回任务状态，将继续查询原任务")
         task_status = str(task.get("status") or "").lower() or "querying"
         if task_status != last_status and on_update:
             await on_update(JimengCliTaskUpdate(submit_id=task_id, status=task_status))

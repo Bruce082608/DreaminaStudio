@@ -68,19 +68,25 @@ async def post_paid_task(
         raise JimengCliSubmissionUncertain(f"{label}提交响应不确定，已停止自动重试") from exc
 
 
-def task_receipt(label: str, status: int, value: Any) -> str:
-    """Keep a valid receipt even when a gateway reports an ambiguous error."""
-    if type(value) in (str, int) and value and str(value).strip():
-        return str(value).strip()
-    raise JimengCliSubmissionUncertain(f"{label}提交响应不确定（HTTP {status}），未取得任务编号，已停止自动重试")
+def task_receipt(label: str, status: int, *values: Any) -> str:
+    """Keep a single unambiguous receipt, even during a gateway error."""
+    receipts = set()
+    for value in values:
+        if value is None or value == "":
+            continue
+        if type(value) not in (str, int) or not value or not str(value).strip():
+            raise JimengCliSubmissionUncertain(f"{label}任务编号无效，已停止自动重试")
+        receipts.add(str(value).strip())
+    if len(receipts) != 1:
+        raise JimengCliSubmissionUncertain(f"{label}提交响应不确定（HTTP {status}），任务编号缺失或冲突，已停止自动重试")
+    return receipts.pop()
 
 
 def check_poll_receipt(label: str, task_id: str, status: int, *values: Any) -> None:
     """Reject conflicting ids before processing success *or* failure envelopes."""
     ids = [str(value).strip() for value in values if value is not None]
     if (
-        status < 200 or 300 <= status < 400
-        or (status < 300 and not ids)
+        not 200 <= status < 300 or not ids
         or any(receipt != task_id for receipt in ids)
     ):
         raise ExternalTaskPending(task_id, f"{label}查询回执异常，将继续查询原任务")

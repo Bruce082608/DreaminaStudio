@@ -271,6 +271,32 @@ class ProviderSubmissionTest(AccountPoolTestCase):
                         await module._create_task({})
                     self.assertEqual(agent_service.is_retryable_generation_error(caught.exception), safe)
 
+    async def test_conflicting_submit_receipts_require_review(self):
+        for module, lane, _, _ in LANES:
+            with (
+                self.subTest(lane=lane),
+                patch.object(module, "_auth_headers", return_value={}),
+                patch.object(module, "_client", lambda: fake_client(
+                    lambda request: httpx.Response(200, json={"id": "A", "task_id": "B"}),
+                )),
+                self.assertRaises(JimengCliSubmissionUncertain),
+            ):
+                await module._create_task({})
+
+    async def test_gateway_poll_errors_do_not_refund_or_trigger_a_new_paid_attempt(self):
+        for module, lane, model, resolution in LANES:
+            for code, reply in ((403, {"error": {"code": "AccessDenied"}}), (404, {}), (401, {"id": "paid"})):
+                with (
+                    self.subTest(lane=lane, code=code),
+                    patch.object(module, f"get_{lane}_task", AsyncMock(return_value=(code, reply))),
+                ):
+                    with self.assertRaises(ExternalTaskPending) as held:
+                        await getattr(module, f"wait_for_{lane}_task")(
+                            "paid", model=model, resolution=resolution, output_dir=self.data_dir, shot=None,
+                            **({"has_input_video": False} if lane == "ark" else {}),
+                        )
+                    self.assertEqual(held.exception.submit_id, "paid")
+
     async def test_valid_receipt_survives_gateway_error(self):
         for module, lane, _, _ in LANES:
             field = "task_id" if lane == "minimax" else "id"
@@ -303,7 +329,9 @@ class ProviderSubmissionTest(AccountPoolTestCase):
             run = next(iter(main.agent_runs.values()))
             receipts.append((request.url.path.split("/")[-1], self.store.list_shots(run_id=run.id)[0]["externalTaskId"]))
             if len(receipts) == 1:
-                return httpx.Response(404, json={"task": {"id": "other", "status": "failed"}})
+                return httpx.Response(403, json={"error": {"code": "AccessDenied"}})
+            if len(receipts) == 2:
+                return httpx.Response(404, text="<html>Gateway route not found</html>")
             return httpx.Response(200, json={"task": {"id": 12345, "status": "succeeded"}})
 
         delivery = JimengCliResult(video_url="https://media.example.test/ok.mp4", files=[], submit_id="12345")
@@ -321,8 +349,8 @@ class ProviderSubmissionTest(AccountPoolTestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 await self.scheduler.wait_idle(timeout=3)
         run_id = response.json()["id"]
-        self.assertEqual(calls, ["POST", "GET", "GET"])
-        self.assertEqual(receipts, [("12345", "12345")] * 2)
+        self.assertEqual(calls, ["POST", "GET", "GET", "GET"])
+        self.assertEqual(receipts, [("12345", "12345")] * 3)
         self.assertEqual(self.store.get_agent_run(run_id)["status"], "completed")
         self.assertEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=run_id)], ["debit"])
 

@@ -402,10 +402,10 @@ async def _create_task(
         )
     payload = _parse_json(response)
     status = response.status_code
-    if not payload.get("id") and 400 <= status < 500 and status != 408:
+    if not (payload.get("id") or payload.get("task_id")) and 400 <= status < 500 and status != 408:
         code, message = _error_parts(payload)
         raise classify_ark_error(status, code, message, result=payload)
-    return task_receipt("方舟", status, payload.get("id"))
+    return task_receipt("方舟", status, payload.get("id"), payload.get("task_id"))
 
 
 async def get_ark_task(task_id: str, *, shot: Any = None) -> Tuple[int, Dict[str, Any]]:
@@ -474,14 +474,6 @@ async def wait_for_ark_task(
         except httpx.HTTPError as exc:
             raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务", detail=str(exc)) from exc
         check_poll_receipt("方舟", task_id, status_code, task.get("id"), task.get("task_id"))
-        if status_code == 404:
-            raise ExternalProviderError("方舟任务不存在或已过期", code="TaskNotFound", submit_id=task_id, result=task)
-        if status_code >= 400:
-            code, message = _error_parts(task)
-            error = classify_ark_error(status_code, code, message, submit_id=task_id, result=task)
-            if isinstance(error, ExternalProviderBusy) or getattr(error, "retryable", False):
-                raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务", detail=f"{code}: {message}")
-            raise error
         task_status = str(task.get("status") or "").lower() or "querying"
         if task_status != last_status and on_update:
             await on_update(JimengCliTaskUpdate(submit_id=task_id, status=task_status))
