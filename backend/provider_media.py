@@ -9,6 +9,8 @@ import logging
 import re
 import tempfile
 import time
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterable, List, Optional
 from urllib.parse import quote
@@ -68,10 +70,33 @@ def image_url_for(path: Path, inline_budget: List[int]) -> str:
     return signed_provider_media_url(Path(path))
 
 
+_private_media_request = ContextVar("private_media_request", default=False)
+
+
+def _public_httpx_event(_record: logging.LogRecord) -> bool:
+    # HTTPX logs the entire URL at INFO. Tokens may also live in a redirect
+    # target's path. Keep diagnostics for other requests running concurrently.
+    return not _private_media_request.get()
+
+
+logging.getLogger("httpx").addFilter(_public_httpx_event)
+
+
+@asynccontextmanager
+async def private_media_stream(client: httpx.AsyncClient, url, **options):
+    token = _private_media_request.set(True)
+    try:
+        async with client.stream("GET", url, **options) as response:
+            logging.getLogger(__name__).info("Provider media response HTTP %s", response.status_code)
+            yield response
+    finally:
+        _private_media_request.reset(token)
+
+
 async def download_to(url: str, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
-        async with client.stream("GET", url) as response:
+        async with private_media_stream(client, url) as response:
             await publish_download(response, destination)
 
 

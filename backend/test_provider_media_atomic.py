@@ -66,6 +66,43 @@ class AtomicMediaDownloadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.submit_id, RECEIPT)
         return Path(result.files[0])
 
+    async def test_private_media_urls_and_redirects_never_reach_httpx_logs(self):
+        for lane in ("ark", "minimax"):
+            with self.subTest(lane=lane), tempfile.TemporaryDirectory() as tmp:
+                self.responses = [
+                    httpx.Response(302, headers={"location": "https://second.example.test/token-in-path?key=private-key"}),
+                    httpx.Response(200, content=CLIP),
+                    httpx.Response(200),
+                ]
+                with self.assertLogs("httpx", level="INFO") as logs:
+                    await self.receive(lane, Path(tmp))
+                    async with httpx.AsyncClient() as client:
+                        await client.get("https://status.example.test/check")
+                messages = "\n".join(logs.output)
+                self.assertIn("status.example.test/check", messages)
+                for secret in ("cdn.example.test", "private=synthetic", "token-in-path", "private-key"):
+                    self.assertNotIn(secret, messages)
+
+    async def test_private_download_does_not_silence_other_requests_during_cancellation(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertLogs("httpx", level="INFO") as logs:
+            stream = PausedDownload()
+            self.responses = [httpx.Response(200, stream=stream), httpx.Response(200), httpx.Response(200)]
+            request = asyncio.create_task(self.receive("ark", Path(tmp)))
+            try:
+                await asyncio.wait_for(stream.started.wait(), timeout=3)
+                async with httpx.AsyncClient() as client:
+                    await client.get("https://status.example.test/during")
+            finally:
+                request.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await request
+            async with httpx.AsyncClient() as client:
+                await client.get("https://status.example.test/after")
+        messages = "\n".join(logs.output)
+        self.assertIn("status.example.test/during", messages)
+        self.assertIn("status.example.test/after", messages)
+        self.assertNotIn("private=synthetic", messages)
+
     async def test_bad_responses_never_replace_a_good_clip(self):
         for lane in LANES:
             for label, status, body, headers in (
