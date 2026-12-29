@@ -201,5 +201,16 @@ class DirectorIntent:
             return not self.stopped and bool(_AUTO_ON.search(self.text))
         return bool(_AUTO_OFF.search(self.text))
 
+    @property
+    def limits_retries(self) -> bool:
+        return self.budget is not None or bool(re.search(
+            _NUMBER + r"\s*(?:次|轮)|次数上限|限制次数|只试|仅试|不再重试|不重试", self.text,
+        ))
+
+    def permits_recurring_retry(self) -> bool:
+        # The switches apply to a whole plan or workspace job. Neither can
+        # enforce a cumulative budget, exact retry count or a specific shot.
+        return not self.limits_retries and not _SHOT.search(self.text)
+
     def permits_retry(self) -> bool:
         return not self.question and not self.stopped and bool(_REQUEST_RETRY.search(self.text))
