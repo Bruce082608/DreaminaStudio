@@ -2381,6 +2381,21 @@ class StateStore:
         )
         return payload
 
+    def claim_novel_node(self, run_id: str, shot_id: str, account_id: str, task_ref: str) -> bool:
+        """Consume permission to run a newly prepared node before launching the paid CLI."""
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE shots SET payload = json_remove(payload, '$.novelPreparedNode')
+                WHERE id = ? AND run_id = ? AND account_id = ? AND status = 'generating'
+                  AND json_extract(payload, '$.externalTaskId') = ?
+                  AND json_extract(payload, '$.novelPreparedNode') = ?
+                  AND EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND status = 'generating')
+                """,
+                (shot_id, run_id, account_id, task_ref, task_ref, run_id),
+            )
+            return cursor.rowcount == 1
+
     def upsert_shot(
         self,
         payload: Mapping[str, Any],
@@ -2407,6 +2422,17 @@ class StateStore:
             }
         )
         with self._write_scope(connection) as active_connection:
+            if prepared := normalized.get("novelPreparedNode"):
+                # An in-flight progress snapshot must never re-arm a consumed
+                # node. A new image in a batch has a distinct node reference.
+                consumed = active_connection.execute(
+                    """SELECT 1 FROM shots WHERE id = ?
+                       AND json_extract(payload, '$.externalTaskId') = ?
+                       AND json_extract(payload, '$.novelPreparedNode') IS NULL""",
+                    (shot_id, prepared),
+                ).fetchone()
+                if consumed or prepared != normalized.get("externalTaskId"):
+                    normalized.pop("novelPreparedNode", None)
             active_connection.execute(
                 """
                 INSERT INTO shots (id, run_id, status, account_id, created_at, updated_at, payload)

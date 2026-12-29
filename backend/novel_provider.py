@@ -12,10 +12,9 @@ Flow for one shot (verified against jimeng-novel 1.0.6 on 2026-11-14):
 1. ``node create --key ds/<run>/<scene>-a<attempt>`` saves the configuration
    (uploads local references) without charging anything. The node reference is
    persisted on the shot *before* anything is submitted.
-2. ``node run --key ...`` submits the generation. A node never has two
-   generations at once: a repeated ``node run`` answers ``PRECONDITION_FAILED``
-   / ``GUARD_REJECTED`` instead of charging twice, so a crash or an uncertain
-   submission is always resolved by querying the same node again.
+2. Consume the saved node's one-time permission, then submit with
+   ``node run --key ...``. After a crash or uncertain submission, continue
+   querying the same node even if a stale result reports it as ready.
 3. ``node result --key ... --wait N --out <dir>/`` polls, settles the credits
    and downloads the media.
 
@@ -948,10 +947,7 @@ async def wait_for_node(
                     code="NotSubmitted", submit_id=task_ref, retryable=False,
                 )
             if never_submitted_is_failure:
-                raise ExternalProviderError(
-                    "即梦任务未被受理，稍后自动重新提交", reason=envelope.raw_detail()[:300],
-                    code="NotSubmitted", submit_id=task_ref, retryable=True, retry_delay_seconds=5.0,
-                )
+                raise ExternalTaskPending(task_ref, "即梦节点暂未显示受理结果，将继续查询原任务")
             return JimengCliResult(video_url="", files=[], submit_id=task_ref, media_type=media_kind)
         if deadline - time.monotonic() <= 0:
             raise ExternalTaskPending(task_ref, "即梦任务仍在生成中，将继续查询原任务", status=status or "running")
@@ -988,14 +984,26 @@ async def _submit_node(context: NovelAccountContext, task_ref: str) -> None:
     item = _item_for_key(envelope, key)
     if _conflicting_node(envelope, project_id, key) or (
         (envelope.error or envelope.returncode)
-        and (item.get("runId") or item.get("threadId") or item.get("status") in {"submitted", "running"})
+        and any(
+            part.get("runId") or part.get("threadId")
+            or str(part.get("status") or "").lower() in {"submitted", "running", "queued", "processing"}
+            for part in (envelope.data, item)
+        )
     ):
         raise ExternalTaskPending(task_ref, "即梦提交回执存在冲突，将继续查询原任务")
     code = str((envelope.error or {}).get("code") or _item_error(item)[0] or "")
     if code in {"PRECONDITION_FAILED", "GUARD_REJECTED"}:
         # The node already has a generation (running or finished): query it.
         return
-    raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=False)
+    try:
+        raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=False)
+    except ExternalProviderBusy as exc:
+        # A busy reply alone does not disprove acceptance. Only a direct
+        # rejection with no receipt can authorize preparing a new node.
+        if code == "SUBMIT_REJECTED" and envelope.error.get("submitted") is False:
+            exc.clear_external_task = True
+            raise
+        raise ExternalTaskPending(task_ref, "即梦受理结果待确认，将继续查询原节点") from exc
     item_code, item_message = _item_error(item)
     if item_code or str(item.get("status") or "").lower() in FAILED_STATUSES:
         raise classify_rejection(
@@ -1011,6 +1019,7 @@ async def _run_and_wait(
     output_dir: Path,
     shot: Any,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]],
+    before_node_run: Optional[Callable[[str], Awaitable[Any]]],
     timeout_seconds: float,
     fresh: bool = False,
     resubmit_failed: bool = False,
@@ -1042,13 +1051,21 @@ async def _run_and_wait(
         raise error
     raise_for_error(probe, account_id=context.account_id, task_ref=task_ref, submitted=not fresh)
     status = str(item.get("status") or "").lower()
-    if status in NOT_SUBMITTED_STATUSES or (resubmit_failed and status in FAILED_STATUSES):
+    prepared = getattr(shot, "novelPreparedNode", None) == task_ref
+    if prepared and (status in NOT_SUBMITTED_STATUSES or (resubmit_failed and status in FAILED_STATUSES)):
         estimate = await _estimate_node(context, project_id, key)
         if estimate is not None:
             logger.info("jimeng-novel node %s official quote: %s credit(s).", key, estimate)
             if shot is not None:
                 shot.providerEstimatedCredits = estimate
+        if before_node_run:
+            await before_node_run(task_ref)
+        shot.novelPreparedNode = None
         await _submit_node(context, task_ref)
+    elif prepared:
+        # Never grant a later 'ready' reply authority over a node that has
+        # already reported an active or finished generation.
+        shot.novelPreparedNode = None
     return await wait_for_node(
         context, task_ref, media_kind=media_kind, output_dir=output_dir, shot=shot,
         on_update=on_update, timeout_seconds=timeout_seconds,
@@ -1064,6 +1081,7 @@ async def _generate_novel_node(
     media_kind: str,
     output_dir: Path,
     on_submit: Optional[Callable[[str], Awaitable[Any]]],
+    before_node_run: Optional[Callable[[str], Awaitable[Any]]],
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]],
     timeout_seconds: float,
 ) -> JimengCliResult:
@@ -1093,12 +1111,13 @@ async def _generate_novel_node(
             _check_saved_references(envelope, arguments)
             fresh = True
         task_ref = encode_task_ref(project_id, key)
+        shot.novelPreparedNode = task_ref if fresh else None
         logger.info("jimeng-novel node %s saved on account %s.", key, context.account_id)
         if on_submit:
             await on_submit(task_ref)
     return await _run_and_wait(
         context, task_ref, media_kind=media_kind, output_dir=output_dir, shot=shot,
-        on_update=on_update, timeout_seconds=timeout_seconds, fresh=fresh,
+        on_update=on_update, before_node_run=before_node_run, timeout_seconds=timeout_seconds, fresh=fresh,
     )
 
 
@@ -1141,6 +1160,7 @@ async def generate_novel_media(
     image_labels: Iterable[str] = (),
     output_dir: Path,
     on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
+    before_node_run: Optional[Callable[[str], Awaitable[Any]]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
     timeout_seconds: float = 1800,
 ) -> JimengCliResult:
@@ -1172,7 +1192,8 @@ async def generate_novel_media(
     if not split_images:
         return await _generate_novel_node(
             context, node_key(run.id, scene.id, attempt), build_arguments, shot=shot, media_kind=media_kind,
-            output_dir=output_dir, on_submit=on_submit, on_update=on_update, timeout_seconds=timeout_seconds,
+            output_dir=output_dir, on_submit=on_submit, before_node_run=before_node_run,
+            on_update=on_update, timeout_seconds=timeout_seconds,
         )
 
     batch_dir = _image_batch_directory(output_dir)
@@ -1184,6 +1205,7 @@ async def generate_novel_media(
         result = await _generate_novel_node(
             context, node_key(run.id, scene.id, attempt, image_number=number), build_arguments, shot=shot,
             media_kind="image", output_dir=batch_dir / str(number), on_submit=on_submit,
+            before_node_run=before_node_run,
             on_update=on_update, timeout_seconds=max(1, deadline - time.monotonic()),
         )
         _record_image_part(shot, result, batch_dir)
@@ -1231,6 +1253,7 @@ async def finalize_novel_draft(
     source_task_ref: str,
     output_dir: Path,
     on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
+    before_node_run: Optional[Callable[[str], Awaitable[Any]]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
     timeout_seconds: float = 1800,
 ) -> JimengCliResult:
@@ -1243,6 +1266,7 @@ async def finalize_novel_draft(
     context = account_context(account)
     task_ref = (getattr(shot, "externalTaskId", None) or "").strip()
     reused_final_node = False
+    existing_failed = False
     if task_ref and not decode_task_ref(task_ref):
         raise ExternalTaskPending(task_ref, "已保存的正片节点编号不完整，已暂停重新提交")
     if not task_ref:
@@ -1276,6 +1300,7 @@ async def finalize_novel_draft(
                     reason=envelope.raw_detail()[:300], code=code,
                 )
             reused_final_node = True
+            existing_failed = str(_item_for_key(existing, final_key).get("status") or "").lower() in FAILED_STATUSES
         else:
             raise_for_error(envelope, account_id=context.account_id)
             if _conflicting_node(envelope, project_id, final_key):
@@ -1287,11 +1312,13 @@ async def finalize_novel_draft(
                     item_code, item_message, account_id=context.account_id, result=envelope.payload,
                 )
         task_ref = encode_task_ref(project_id, final_key)
+        shot.novelPreparedNode = task_ref if not reused_final_node or existing_failed else None
         if on_submit:
             await on_submit(task_ref)
     return await _run_and_wait(
         context, task_ref, media_kind="video", output_dir=output_dir, shot=shot,
-        on_update=on_update, timeout_seconds=timeout_seconds, resubmit_failed=reused_final_node,
+        on_update=on_update, before_node_run=before_node_run, timeout_seconds=timeout_seconds,
+        resubmit_failed=reused_final_node,
     )
 
 
