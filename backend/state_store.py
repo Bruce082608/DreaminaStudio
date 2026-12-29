@@ -4275,29 +4275,44 @@ class StateStore:
 
     def create_local_agent_bridge(
         self, *, bridge_id: str, user_id: str, token_hash: str, name: str, platform: str, now: float,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> None:
-        with self.transaction() as connection:
-            connection.execute(
+        with self._write_scope(connection) as active:
+            active.execute(
                 "INSERT INTO local_agent_bridges (id, user_id, token_hash, name, platform, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (bridge_id, user_id, token_hash, name, platform, float(now)),
             )
 
-    def get_local_agent_bridge(self, *, token_hash: str) -> Optional[Dict[str, Any]]:
-        with self.connection() as connection:
-            row = connection.execute(
+    def get_local_agent_bridge(
+        self, *, token_hash: str, connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
+            row = active.execute(
                 "SELECT * FROM local_agent_bridges WHERE token_hash = ?", (token_hash,),
             ).fetchone()
         return self._local_agent_bridge(row) if row else None
 
-    def list_local_agent_bridges(self, user_id: str) -> List[Dict[str, Any]]:
+    def local_agent_owner(self, bridge_id: str) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
-            rows = connection.execute(
+            row = connection.execute(
+                """SELECT u.* FROM users u JOIN local_agent_bridges b ON u.id = b.user_id
+                   WHERE b.id = ? AND u.status = 'active'""", (bridge_id,),
+            ).fetchone()
+        return self._decode_user(row) if row else None
+
+    def list_local_agent_bridges(
+        self, user_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> List[Dict[str, Any]]:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
+            rows = active.execute(
                 "SELECT * FROM local_agent_bridges WHERE user_id = ? ORDER BY created_at", (user_id,),
             ).fetchall()
         return [self._local_agent_bridge(row) for row in rows]
 
-    def delete_local_agent_bridge(self, bridge_id: str, *, user_id: str) -> bool:
-        with self.transaction() as connection:
-            return connection.execute(
+    def delete_local_agent_bridge(
+        self, bridge_id: str, *, user_id: str, connection: Optional[sqlite3.Connection] = None,
+    ) -> bool:
+        with self._write_scope(connection) as active:
+            return active.execute(
                 "DELETE FROM local_agent_bridges WHERE id = ? AND user_id = ?", (bridge_id, user_id),
             ).rowcount > 0

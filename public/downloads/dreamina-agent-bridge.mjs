@@ -27,7 +27,7 @@ import { createServer, createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const VERSION = '1.1.1';
+export const VERSION = '1.1.2';
 const WINDOWS = process.platform === 'win32';
 const POLL_TIMEOUT_MS = 45_000;
 const FLUSH_MS = 80;
@@ -1128,7 +1128,7 @@ export class Outbox {
         }
         const pick = (kind) => batch.filter((entry) => entry.kind === kind).map(({ value }) => value);
         try {
-          await this.site.post('/send', { replies: pick('reply'), events: pick('event') });
+          await this.site.post('/send', { instance: this.instance, replies: pick('reply'), events: pick('event') });
         } catch (error) {
           if (error.status === 401) return;
           // A rejected batch would fail again; the page notices the gap and reloads the conversation.
@@ -1143,6 +1143,7 @@ export class Outbox {
 }
 
 export async function serve({ site, router, verifier, outbox, instance = randomUUID(), signal }) {
+  outbox.instance = instance;
   let delay = 1000;
   let online = false;
   while (!signal?.aborted) {
@@ -1155,7 +1156,7 @@ export async function serve({ site, router, verifier, outbox, instance = randomU
         delay = 1000;
       }
       const { commands = [] } = await site.post('/poll', {
-        instance, version: VERSION, agents: [...router.agents.values()].map((agent) => agent.describe()),
+        instance, instanceOnSend: true, version: VERSION, agents: [...router.agents.values()].map((agent) => agent.describe()),
       }, { timeout: POLL_TIMEOUT_MS });
       for (const { id, payload, signature } of commands) {
         Promise.resolve().then(() => {

@@ -52,12 +52,12 @@ def list_bridges(user: UserRecord = Depends(agent_user)) -> Dict[str, Any]:
 
 
 @router.post("/pairings")
-async def create_pairing(user: UserRecord = Depends(agent_user)) -> Dict[str, Any]:
+async def create_pairing(request: Request, user: UserRecord = Depends(agent_user)) -> Dict[str, Any]:
     allowed, retry_after = pairing_limiter.is_allowed(user.id)
     if not allowed:
         raise HTTPException(status_code=429, detail="操作太频繁，请稍后再试", headers={"Retry-After": str(retry_after)})
     pairing_limiter.record_failure(user.id)
-    return local_agent.create_pairing(user)
+    return local_agent.create_pairing(user, session_expires_at=request.state.session_expires_at)
 
 
 @router.get("/pairings/{pairing_id}")
@@ -67,7 +67,7 @@ async def get_pairing(pairing_id: str, user: UserRecord = Depends(agent_user)) -
 
 @router.delete("/bridges/{bridge_id}")
 async def remove_bridge(bridge_id: str, user: UserRecord = Depends(agent_user)) -> Dict[str, bool]:
-    await run_blocking("local_agent_remove", local_agent.remove_bridge, user.id, bridge_id)
+    await run_blocking("local_agent_remove", local_agent.remove_bridge, user, bridge_id)
     local_agent.drop_connection(bridge_id)
     return {"removed": True}
 
@@ -78,8 +78,11 @@ class Command(BaseModel):
 
 
 @router.post("/bridges/{bridge_id}/call")
-async def call_bridge(bridge_id: str, command: Command, user: UserRecord = Depends(agent_user)) -> Dict[str, Any]:
-    result = await local_agent.call(user, bridge_id, payload=command.payload, signature=command.signature)
+async def call_bridge(request: Request, bridge_id: str, command: Command, user: UserRecord = Depends(agent_user)) -> Dict[str, Any]:
+    result = await local_agent.call(
+        user, bridge_id, payload=command.payload, signature=command.signature,
+        session_expires_at=request.state.session_expires_at, disconnected=request.is_disconnected,
+    )
     return {"result": result}
 
 
@@ -131,7 +134,7 @@ async def pair(payload: PairRequest, request: Request, token: str = Depends(brid
     if not allowed:
         raise HTTPException(status_code=429, detail="尝试次数过多，请稍后再试", headers={"Retry-After": str(retry_after)})
     try:
-        return local_agent.pair_bridge(
+        return await local_agent.pair_bridge(
             payload.code, name=payload.name.strip() or "我的电脑", platform=payload.platform, token=token,
         )
     except HTTPException as exc:
@@ -150,6 +153,7 @@ class AgentInfo(BaseModel):
 
 class PollRequest(BaseModel):
     instance: str = Field(min_length=8, max_length=64)
+    instanceOnSend: bool = False
     version: str = Field(default="", max_length=20)
     agents: List[AgentInfo] = Field(default_factory=list, max_length=20)
 
@@ -160,11 +164,13 @@ async def poll(payload: PollRequest, request: Request, token: str = Depends(brid
     commands = await local_agent.poll(
         bridge, instance=payload.instance, version=payload.version,
         agents=[agent.model_dump() for agent in payload.agents], disconnected=request.is_disconnected,
+        instance_on_send=payload.instanceOnSend,
     )
     return {"commands": commands}
 
 
 class SendRequest(BaseModel):
+    instance: Optional[str] = Field(default=None, min_length=8, max_length=64)
     replies: List[Dict[str, Any]] = Field(default_factory=list, max_length=MAX_BATCH)
     events: List[Dict[str, Any]] = Field(default_factory=list, max_length=MAX_BATCH)
 
@@ -172,5 +178,5 @@ class SendRequest(BaseModel):
 @router.post("/bridge/send")
 async def send(payload: SendRequest, token: str = Depends(bridge_token)) -> Dict[str, bool]:
     bridge = await run_blocking("local_agent_auth", local_agent.authenticate_bridge, token)
-    local_agent.receive(bridge, replies=payload.replies, events=payload.events)
+    local_agent.receive(bridge, replies=payload.replies, events=payload.events, instance=payload.instance)
     return {"ok": True}

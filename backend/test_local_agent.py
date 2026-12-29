@@ -1,13 +1,15 @@
 """「我的 agent」: pairing, routing between one user's page and computers, removal."""
 import asyncio
 import json
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
 import httpx
+from fastapi import HTTPException
 
-from backend import app_config, local_agent, main
+from backend import app_config, auth, local_agent, main
 from backend.routes import local_agent_routes
 from backend.runtime_state import event_bus
 from backend.test_studio_agent import IsolatedDataMixin
@@ -57,6 +59,170 @@ class LocalAgentTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         waiting = self.poll(paired["token"], agents=[{"id": "codex", "name": "Codex"}])
         await asyncio.sleep(0.05)
         return paired, waiting
+
+    async def idle_bridge(self):
+        paired = (await self.pair())[1].json()
+        with patch.object(local_agent, "POLL_SECONDS", 0):
+            self.assertEqual((await self.poll(paired["token"])).json(), {"commands": []})
+        return paired
+
+    async def queue_command(self, paired):
+        bridge_id = paired["bridgeId"]
+        call = asyncio.create_task(self.web(
+            "POST", f"/bridges/{bridge_id}/call", json={"payload": "{}", "signature": "s" * 43},
+        ))
+        self.addAsyncCleanup(self.finish_call, call)
+
+        async def queued():
+            while not local_agent._connections[bridge_id].commands:
+                self.assertFalse(call.done())
+                await asyncio.sleep(0)
+        await asyncio.wait_for(queued(), 2)
+        return call
+
+    @staticmethod
+    async def finish_call(call):
+        call.cancel()
+        await asyncio.gather(call, return_exceptions=True)
+
+    async def test_revoked_browser_cannot_finish_pairing(self):
+        issued = (await self.web("POST", "/pairings")).json()
+        main.get_state_store().update_user_metadata(self.alice.id, increments=["tokenVersion"])
+        result = await self.bridge("/pair", code=issued["code"], name="本机")
+        self.assertEqual(result.status_code, 400)
+        self.assertEqual(main.get_state_store().list_local_agent_bridges(self.alice.id), [])
+
+    async def test_concurrent_pairings_commit_once_outside_the_event_loop(self):
+        code = (await self.web("POST", "/pairings")).json()["code"]
+        store = main.get_state_store()
+        loop_thread = threading.get_ident()
+        writers = []
+        insert = store.create_local_agent_bridge
+
+        def observe(**kwargs):
+            writers.append(threading.get_ident())
+            return insert(**kwargs)
+
+        with patch.object(store, "create_local_agent_bridge", side_effect=observe):
+            results = await asyncio.gather(*(self.bridge("/pair", code=code) for _ in range(4)))
+        self.assertEqual(sorted(result.status_code for result in results), [200, 400, 400, 400])
+        self.assertEqual(len(writers), 1)
+        self.assertNotIn(loop_thread, writers)
+        self.assertEqual(len(store.list_local_agent_bridges(self.alice.id)), 1)
+
+    async def test_disconnect_signal_is_not_lost_when_a_command_arrives_during_the_check(self):
+        paired = await self.idle_bridge()
+        bridge = local_agent.authenticate_bridge(paired["token"])
+        checks = 0
+
+        async def disconnected():
+            nonlocal checks
+            checks += 1
+            if checks == 1:
+                await self.queue_command(paired)
+                return True
+            return False
+
+        with patch.object(local_agent, "POLL_CHECK_SECONDS", 0.01):
+            abandoned = await local_agent.poll(
+                bridge, instance="instance-1", version="", agents=[], disconnected=disconnected,
+            )
+        self.assertEqual(abandoned, [])
+        accepted = await asyncio.wait_for(self.poll(paired["token"]), 2)
+        self.assertEqual(len(accepted.json()["commands"]), 1)
+
+    async def test_disconnected_browser_is_checked_even_when_asgi_has_not_cancelled_it(self):
+        paired = await self.idle_bridge()
+        call = await self.queue_command(paired)
+        connection = local_agent._connections[paired["bridgeId"]]
+        pending = next(iter(connection.calls.values()))
+
+        async def closed():
+            return True
+
+        pending.disconnected = closed
+        self.assertEqual((await self.poll(paired["token"])).json(), {"commands": []})
+        self.assertEqual((await asyncio.wait_for(call, 2)).status_code, 409)
+
+    async def test_cancelled_http_call_is_never_sent_on_the_next_poll(self):
+        paired = await self.idle_bridge()
+        call = await self.queue_command(paired)
+        await self.finish_call(call)
+        with patch.object(local_agent, "POLL_SECONDS", 0):
+            self.assertEqual((await self.poll(paired["token"])).json(), {"commands": []})
+
+    async def test_revocation_after_queueing_prevents_delivery_but_keeps_paired_device(self):
+        paired = await self.idle_bridge()
+        call = await self.queue_command(paired)
+        main.get_state_store().update_user_metadata(self.alice.id, increments=["tokenVersion"])
+        with patch.object(local_agent, "POLL_SECONDS", 0):
+            self.assertEqual((await self.poll(paired["token"])).json(), {"commands": []})
+        self.assertEqual((await asyncio.wait_for(call, 2)).status_code, 401)
+        self.assertEqual(len(main.get_state_store().list_local_agent_bridges(self.alice.id)), 1)
+
+    async def test_removal_during_last_disconnect_check_discards_the_command(self):
+        paired = await self.idle_bridge()
+        call = await self.queue_command(paired)
+        bridge = local_agent.authenticate_bridge(paired["token"])
+
+        async def disconnected():
+            response = await self.web("DELETE", f"/bridges/{bridge['id']}")
+            self.assertEqual(response.status_code, 200)
+            return False
+
+        with self.assertRaises(HTTPException) as removed:
+            await local_agent.poll(bridge, instance="instance-1", version="", agents=[], disconnected=disconnected)
+        self.assertEqual(removed.exception.status_code, 401)
+        self.assertEqual((await call).status_code, 409)
+
+    async def test_takeover_completes_queued_caller_immediately(self):
+        paired = await self.idle_bridge()
+        call = await self.queue_command(paired)
+        with patch.object(local_agent, "POLL_SECONDS", 0):
+            self.assertEqual((await self.poll(paired["token"], instance="instance-2")).json(), {"commands": []})
+        done, _ = await asyncio.wait({call}, timeout=1)
+        self.assertIn(call, done)
+        self.assertEqual(call.result().status_code, 409)
+
+    async def test_expired_web_authority_cannot_pair_or_release_a_command(self):
+        paired = await self.idle_bridge()
+        with patch.object(auth, "AUTH_TOKEN_TTL_SECONDS", 30):
+            issued = (await self.web("POST", "/pairings")).json()
+            call = await self.queue_command(paired)
+        with patch.object(time, "time", return_value=time.time() + 60), patch.object(local_agent, "POLL_SECONDS", 0):
+            with self.subTest("pair"):
+                self.assertEqual((await self.bridge("/pair", code=issued["code"])).status_code, 400)
+            with self.subTest("command"):
+                self.assertEqual((await self.poll(paired["token"])).json(), {"commands": []})
+                self.assertEqual((await asyncio.wait_for(call, 2)).status_code, 401)
+
+    async def test_late_reply_after_revocation_does_not_reach_the_old_browser(self):
+        paired = await self.idle_bridge()
+        call = await self.queue_command(paired)
+        command = (await self.poll(paired["token"])).json()["commands"][0]
+        main.get_state_store().update_user_metadata(self.alice.id, increments=["tokenVersion"])
+        await self.bridge("/send", paired["token"], replies=[{"id": command["id"], "result": "late"}])
+        response = await asyncio.wait_for(call, 2)
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn("late", response.text)
+
+    async def test_retired_bridge_events_are_not_forwarded_as_the_new_instance(self):
+        paired = await self.idle_bridge()
+        with patch.object(local_agent, "POLL_SECONDS", 0):
+            await self.bridge("/poll", paired["token"], instance="instance-2", instanceOnSend=True)
+        topic = local_agent.topic(self.alice.id)
+        feed = event_bus.subscribe(topic)
+        try:
+            for origin in ({"instance": "instance-1"}, {}):
+                with self.subTest(origin=origin):
+                    response = await self.bridge("/send", paired["token"], events=[{"seq": 1}], **origin)
+                    self.assertEqual(response.status_code, 409)
+                    self.assertTrue(feed.empty())
+            accepted = await self.bridge("/send", paired["token"], instance="instance-2", events=[{"seq": 2}])
+            self.assertEqual(accepted.status_code, 200)
+            self.assertEqual(feed.get_nowait()["event"], {"seq": 2})
+        finally:
+            event_bus.unsubscribe(topic, feed)
 
     async def test_pairing_is_single_use_and_stores_only_a_hash(self):
         pairing, response = await self.pair()

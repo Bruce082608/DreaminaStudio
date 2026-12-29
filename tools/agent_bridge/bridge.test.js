@@ -219,6 +219,7 @@ test('the site link answers commands, survives an outage and stops when removed'
   const commands = [await signCommand(key, 'sessions', { agent: 'fake' }), await signCommand(createBrowserKey(), 'sessions', { agent: 'fake' })]
     .map((command, index) => ({ id: String(index), ...command }));
   const received = [];
+  const instances = [];
   let polls = 0;
   let failedSends = 0;
   const server = createServer((request, response) => {
@@ -228,13 +229,16 @@ test('the site link answers commands, survives an outage and stops when removed'
       const reply = (status, data) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(data)); };
       assert.equal(request.headers.authorization, 'Bearer secret');
       if (request.url.endsWith('/send')) {
-        const { replies = [] } = JSON.parse(body);
+        const { replies = [], instance } = JSON.parse(body);
+        if (replies.length) instances.push(instance);
         if (replies.length && !failedSends) { failedSends += 1; reply(502, {}); return; }
         received.push(...replies);
         reply(200, { ok: true });
         return;
       }
       polls += 1;
+      const poll = JSON.parse(body);
+      instances.push(poll.instanceOnSend ? poll.instance : null);
       if (polls === 1) reply(200, { commands });
       else if (received.length < 2) setTimeout(() => reply(200, { commands: [] }), 30);
       else reply(401, { detail: '连接已被移除' });
@@ -244,10 +248,11 @@ test('the site link answers commands, survives an outage and stops when removed'
   context.after(() => server.close());
   const site = new Site(`http://127.0.0.1:${server.address().port}/`, 'secret');
   await assert.rejects(serve({
-    site, outbox: new Outbox(site), verifier: new CommandVerifier(() => [key]),
+    site, instance: 'instance-test', outbox: new Outbox(site), verifier: new CommandVerifier(() => [key]),
     router: new CommandRouter({ agents: new Map([['fake', agent]]), folders: [] }),
   }), /已被移除/);
   assert.equal(received.find(({ id }) => id === '0').result.sessions.length, 1);
+  assert.deepEqual([...new Set(instances)], ['instance-test']);
   assert.match(received.find(({ id }) => id === '1').error, /没有获得本机授权/);
 });
 
