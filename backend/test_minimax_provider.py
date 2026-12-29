@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
+from backend.test_video_container import MP4_BYTES
 from backend import app_config, billing, minimax_provider
 from backend.dreamina_capabilities import (
     CapabilityError,
@@ -20,7 +21,6 @@ from backend.provider_errors import ExternalProviderBusy, ExternalProviderError,
 from backend.schemas import AgentRun, AgentRunScene, Shot
 from backend.test_studio_agent import IsolatedDataMixin
 
-MP4_BYTES = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 64
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
 

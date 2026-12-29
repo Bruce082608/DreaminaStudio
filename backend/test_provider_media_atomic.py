@@ -1,12 +1,14 @@
 """Exercise each paid adapter through its real streaming and publication code."""
 import asyncio
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 
+from backend.test_video_container import MP4_BYTES as CLIP
 from backend import app_config, ark_provider, main, minimax_provider, provider_media, zexi_provider
 from backend.generation_scheduler import GenerationAccount
 from backend.model_availability import set_model_availability
@@ -17,7 +19,6 @@ from backend.test_account_pool_resilience import AccountPoolTestCase
 
 LANES = ("ark", "minimax", "zexi")
 RECEIPT = "task_1"
-CLIP = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + (16).to_bytes(4, "big") + b"mdat" + bytes(8)
 PREVIOUS = CLIP + b"previous"
 SIGNED_URL = "https://cdn.example.test/clip.mp4?private=synthetic"
 
@@ -113,6 +114,9 @@ class AtomicMediaDownloadTest(unittest.IsolatedAsyncioTestCase):
                 ("truncated", 200, CLIP, {"Content-Length": "4000"}),
                 ("short-header", 200, CLIP[:12], {}),
                 ("missing-media", 200, CLIP[:24], {}),
+                ("missing-video-track", 200, CLIP.replace(b"vide", b"soun"), {}),
+                ("short-media-box", 200, CLIP[:-7], {}),
+                ("missing-data-box", 200, CLIP[:CLIP.index(b"mdat") - 4], {}),
                 ("still-photo", 200, CLIP[:8] + b"avif" + CLIP[12:], {}),
                 ("audio-only", 200, CLIP[:8] + b"M4A " + CLIP[12:], {}),
             ):
@@ -156,6 +160,39 @@ class AtomicMediaDownloadTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(caught.exception.submit_id, RECEIPT)
                 self.assertEqual(target.read_bytes(), PREVIOUS)
                 self.assertEqual(list(target.parent.iterdir()), [target])
+
+    async def test_cancel_during_video_validation_keeps_the_last_good_file(self):
+        loop = asyncio.get_running_loop()
+        main_thread = threading.get_ident()
+        entered = asyncio.Event()
+        release = threading.Event()
+        real_check = provider_media.is_mp4
+
+        def inspect(path):
+            self.assertNotEqual(threading.get_ident(), main_thread)
+            loop.call_soon_threadsafe(entered.set)
+            self.assertTrue(release.wait(5))
+            return real_check(path)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(provider_media, "is_mp4", inspect):
+            target = Path(folder) / "clip.mp4"
+            target.write_bytes(PREVIOUS)
+            task = asyncio.create_task(provider_media.publish_download(httpx.Response(200, content=CLIP), target))
+            started = asyncio.create_task(entered.wait())
+            try:
+                await asyncio.wait([task, started], timeout=5, return_when=asyncio.FIRST_COMPLETED)
+                if task.done():
+                    await task
+                    self.fail("published before validation finished")
+                self.assertTrue(entered.is_set())
+                task.cancel()
+            finally:
+                started.cancel()
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertEqual(target.read_bytes(), PREVIOUS)
+            self.assertEqual(list(target.parent.iterdir()), [target])
 
     async def test_cancellation_removes_only_this_downloads_temporary_file(self):
         for lane in LANES:
@@ -204,7 +241,7 @@ class AtomicMediaDownloadTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(frame.read_bytes(), b"previous frame")
 
     def test_complete_ftyp_accepts_extended_size_and_rejects_a_truncated_box(self):
-        extended = b"\0\0\0\1ftyp" + (32).to_bytes(8, "big") + CLIP[8:]
+        extended = b"\0\0\0\1ftyp" + (int.from_bytes(CLIP[:4], "big") + 8).to_bytes(8, "big") + CLIP[8:]
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "sample.mp4"
             for data, valid in (

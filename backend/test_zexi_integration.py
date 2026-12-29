@@ -7,6 +7,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from backend.test_video_container import MP4_BYTES
 from backend import agent_service, billing, main, video_service, zexi_settings
 from backend.billing_service import calculate_external_provider_credit_cost
 from backend.dreamina_capabilities import GenerationRequest
@@ -163,7 +164,7 @@ class ZexiIntegrationTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
             if len(calls) == 2:
                 return httpx.Response(502)
             if request.url.path.endswith('/content'):
-                return httpx.Response(200, content=b'\x00\x00\x00\x18ftypisom' + bytes(96))
+                return httpx.Response(200, content=MP4_BYTES)
             return httpx.Response(200, json={'id': 'zexi-task-1', 'status': 'completed', 'usage': {'billing_seconds': 5}})
         with transport(handler):
             with self.assertRaises(ExternalTaskPending) as pending:

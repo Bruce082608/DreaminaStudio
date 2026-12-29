@@ -231,35 +231,6 @@ def fail_local_job(job: Dict[str, Any], message: str) -> bool:
     return bool(updated)
 
 
-def is_worker_video(path: Path) -> bool:
-    """Check top-level MP4 box boundaries and require both metadata and media."""
-    if not is_mp4(path):
-        return False
-    movie = media = False
-    with path.open("rb") as stream:
-        size = stream.seek(0, 2)
-        offset = 0
-        while offset < size:
-            stream.seek(offset)
-            header = stream.read(8)
-            if len(header) != 8:
-                return False
-            length, kind = int.from_bytes(header[:4], "big"), header[4:]
-            if length == 1:
-                header += stream.read(8)
-                if len(header) != 16:
-                    return False
-                length = int.from_bytes(header[8:], "big")
-            elif length == 0:
-                length = size - offset
-            if length < len(header) or length > size - offset:
-                return False
-            movie |= kind == b"moov" and length >= len(header) + 8
-            media |= kind == b"mdat" and length > len(header)
-            offset += length
-    return movie and media
-
-
 def _job_result(job: Dict[str, Any]) -> JimengCliResult:
     try:
         from .upload_service import fingerprint_video
@@ -271,7 +242,7 @@ def _job_result(job: Dict[str, Any]) -> JimengCliResult:
     digest = job.get("resultDigest")
     try:
         valid = (
-            result_path.is_file() and result_path.resolve() == expected and is_worker_video(result_path)
+            result_path.is_file() and result_path.resolve() == expected and is_mp4(result_path)
             and (digest is None or fingerprint_video(result_path)[0] == digest)
         )
     except (OSError, ValueError, RuntimeError):

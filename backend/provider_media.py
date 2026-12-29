@@ -20,11 +20,15 @@ import httpx
 try:
     from . import app_config
     from .auth import provider_media_signing_key
+    from .media_probe import has_iso_video_payload
+    from .performance import run_blocking
     from .provider_errors import ExternalProviderError
     from .security_utils import detect_image_type, detect_media_type, sign_download_path
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from auth import provider_media_signing_key
+    from media_probe import has_iso_video_payload
+    from performance import run_blocking
     from provider_errors import ExternalProviderError
     from security_utils import detect_image_type, detect_media_type, sign_download_path
 
@@ -118,7 +122,10 @@ async def publish_download(response: httpx.Response, destination: Path) -> None:
         if length is not None and response.headers.get("content-encoding", "identity").lower() == "identity":
             if not length.isdecimal() or length.lstrip("0") != str(size):
                 raise httpx.ReadError("Incomplete media download")
-        if not size or (destination.suffix.lower() == ".mp4" and not is_mp4(temporary)):
+        if not size or (
+            destination.suffix.lower() == ".mp4"
+            and not await run_blocking("provider_video_check", is_mp4, temporary)
+        ):
             raise httpx.ReadError("Invalid or empty media download")
         if destination.suffix.lower() == ".png":
             with temporary.open("rb") as frame:
@@ -135,13 +142,17 @@ async def publish_download(response: httpx.Response, destination: Path) -> None:
 
 
 def is_mp4(path: Path) -> bool:
-    """Require a complete ISO BMFF file-type box and room for another box."""
+    """Check container boundaries and a video track before publishing a paid result."""
     try:
         with path.open("rb") as handle:
             header = handle.read(4096)
             size = handle.seek(0, 2)
+            return _has_video_brand(header, size) and has_iso_video_payload(handle, size)
     except OSError:
         return False
+
+
+def _has_video_brand(header: bytes, size: int) -> bool:
     if len(header) < 16 or header[4:8] != b"ftyp":
         return False
     box_size = int.from_bytes(header[:4], "big")

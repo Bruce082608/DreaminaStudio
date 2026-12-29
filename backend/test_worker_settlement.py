@@ -256,6 +256,7 @@ class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
             FTYP[:12], FTYP + b"\x00" * 64, FTYP + b"\x00\x00\x00\x08free",
             MP4_BYTES.replace(b"isom", b"M4A "), MP4_BYTES[:-1],
             MP4_BYTES.replace(b"moov", b"free"), MP4_BYTES.replace(b"mdat", b"free"),
+            MP4_BYTES.replace(b"vide", b"soun"), MP4_BYTES.replace(b"mdia", b"free"),
         ):
             with self.subTest(clip=clip):
                 self.assertEqual(await self.upload(job, clip), 400)

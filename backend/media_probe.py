@@ -50,6 +50,42 @@ def _find_child(stream: BinaryIO, start: int, end: int, wanted: str) -> Optional
     return None
 
 
+def has_iso_video_payload(stream: BinaryIO, end: int) -> bool:
+    """Require media bytes and a video handler, without decoding or reading mdat.
+
+    A shared box budget bounds fragmented files and nested metadata. Only
+    descend through moov/trak/mdia, never search raw bytes for a codec tag.
+    """
+    containers = ("moov", "trak", "mdia")
+    remaining = _MAX_BOXES
+    media = video = False
+
+    def inspect(offset: int, limit: int, depth: int) -> bool:
+        nonlocal remaining, media, video
+        while offset < limit:
+            if remaining <= 0:
+                return False
+            remaining -= 1
+            stream.seek(offset)
+            header = _read_box_header(stream, limit)
+            if header is None:
+                return False
+            kind, start, offset = header
+            if depth == 0 and kind == "mdat" and offset > start:
+                media = True
+            elif depth < len(containers) and kind == containers[depth]:
+                if not inspect(start, offset, depth + 1):
+                    return False
+            elif depth == len(containers) and kind == "hdlr" and offset - start >= 24:
+                # FullBox version/flags, pre_defined, handler_type, reserved[3].
+                stream.seek(start + 8)
+                if stream.read(4) == b"vide":
+                    video = True
+        return True
+
+    return inspect(0, end, 0) and video and media
+
+
 def probe_iso_media_duration(path: Path) -> Optional[float]:
     """Duration in seconds of an MP4 / MOV file, or ``None`` if unknown."""
     try:

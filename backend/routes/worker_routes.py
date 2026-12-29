@@ -22,12 +22,14 @@ try:
     from .. import app_config, comfy_provider
     from ..dreamina_capabilities import COMFYUI_PROVIDER
     from ..performance import run_blocking
+    from ..provider_media import is_mp4
     from ..state_store import IdempotencyConflictError, RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     import comfy_provider
     from dreamina_capabilities import COMFYUI_PROVIDER
     from performance import run_blocking
+    from provider_media import is_mp4
     from state_store import IdempotencyConflictError, RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
@@ -205,7 +207,7 @@ async def upload_result(
                         raise HTTPException(status_code=413, detail="Result video is too large")
                     digest.update(chunk)
                     handle.write(chunk)
-            if not comfy_provider.is_worker_video(temporary):
+            if not is_mp4(temporary):
                 raise HTTPException(status_code=400, detail="Result must be an MP4 video")
 
             # Only the winner may replace the public file. If the move fails,

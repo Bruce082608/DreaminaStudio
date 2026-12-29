@@ -8,13 +8,13 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from backend.test_video_container import MP4_BYTES as MP4
 from backend import provider_media, zexi_provider as zexi
 from backend.jimeng_cli import JimengCliSubmissionUncertain
 from backend.provider_errors import ExternalProviderError, ExternalTaskPending
 from backend.schemas import Shot
 
 
-MP4 = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 64
 KEY = "mock-zexi-only"
 PRIVATE = "/v1/videos/task_1/content?part=1&token=secret%2Fvalue%3D"
 MODELS = (
