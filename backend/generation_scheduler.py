@@ -894,10 +894,16 @@ class GenerationScheduler:
                 continue
             accounts_by_id = {account.id: account for account in accounts}
             cooldown_key = "parallelCooldownUntil" if (parallel or provider != "jimeng") else "cooldownUntil"
-            holders = {id(item): self._slot_holder(item.task) for item in pending}
-            waiting_holders = collections.Counter(
-                (holders[id(item)], item.group) for item in pending if holders[id(item)]
-            )
+            holders: dict[int, str] = {}
+            waiting_holders = collections.Counter()
+            first_group = pending[0].group
+            single_group = True
+            for entry in pending:
+                if entry.group != first_group:
+                    single_group = False
+                if account_holder := self._slot_holder(entry.task):
+                    holders[id(entry)] = account_holder
+                    waiting_holders[(account_holder, entry.group)] += 1
             free: dict[tuple[str, str], float] = {}
 
             def remaining(account: GenerationAccount, group: str) -> float:
@@ -911,8 +917,8 @@ class GenerationScheduler:
                 return free[key]
 
             dispatched: set[int] = set()
-            for item in pending:
-                holder = holders[id(item)]
+            for index, item in enumerate(pending):
+                holder = holders.get(id(item))
                 holder_account = accounts_by_id.get(holder) if holder else None
                 target = None
                 if holder_account is not None and available(holder_account):
@@ -931,6 +937,11 @@ class GenerationScheduler:
                         and self._account_state[account.id][cooldown_key] <= now
                         and remaining(account, item.group) > 0
                     ]
+                    # Availability and the clock are fixed for this pass.
+                    # With one quota group and no resumes, free slots can
+                    # only decrease. Incompatibility alone must not stop FIFO.
+                    if not candidates and single_group and not holders:
+                        break
                     candidates.sort(key=lambda account: (
                         -remaining(account, item.group),
                         self._account_state[account.id]["active"],
@@ -948,10 +959,14 @@ class GenerationScheduler:
                     item.state = "active"
                 if target is not holder_account:
                     free[(target.id, item.group)] = remaining(target, item.group) - 1
-                dispatched.add(id(item))
+                dispatched.add(index)
                 self._launch(item, target, lane)
             if dispatched:
-                pending[:] = [item for item in pending if id(item) not in dispatched]
+                # The usual FIFO case only consumes a prefix of the lane.
+                if len(dispatched) == max(dispatched) + 1:
+                    del pending[:len(dispatched)]
+                else:
+                    pending[:] = [item for i, item in enumerate(pending) if i not in dispatched]
 
     def _launch(self, scheduled_task: _ScheduledTask, account: GenerationAccount, lane: LaneKey) -> None:
         self._launch_counter += 1
