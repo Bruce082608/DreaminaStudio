@@ -56,7 +56,18 @@ class JsonLogFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+def _omit_access_query(record: logging.LogRecord) -> bool:
+    # Uvicorn passes (peer, method, request target, HTTP version, status)
+    # to both its plain and colour formatters. Remove the query before any
+    # handler formats it, keeping the route and status for diagnosis.
+    args = record.args
+    if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str) and "?" in args[2]:
+        record.args = (*args[:2], args[2].partition("?")[0], *args[3:])
+    return True
+
+
 def configure_logging() -> None:
+    logging.getLogger("uvicorn.access").addFilter(_omit_access_query)
     if os.getenv("DREAMINA_LOG_FORMAT", "").strip().lower() == "json":
         handler = logging.StreamHandler()
         handler.setFormatter(JsonLogFormatter())
