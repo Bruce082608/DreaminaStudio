@@ -745,22 +745,13 @@ def propose_plan(
     action_id = _new_action_id()
     first_batch = stored_shots[:len(image_shots)] if image_shots else stored_shots
     review_disabled = _conversation_uses_uncensored(conversation_id)
-    # A new plan in the same conversation replaces any plan still waiting for approval.
-    for previous in store.list_studio_actions(user_id=user.id, kind=KIND_PLAN, statuses=[STATUS_PENDING]):
-        if previous["conversationId"] == conversation_id:
-            payload = {**previous["payload"], "replacedBy": action_id}
-            store.update_studio_action(
-                previous["id"],
-                status=STATUS_SUPERSEDED,
-                payload=payload,
-                expected_statuses=[STATUS_PENDING],
-            )
     action = store.create_studio_action(
         action_id=action_id,
         user_id=user.id,
         conversation_id=conversation_id,
         kind=KIND_PLAN,
         status=STATUS_PENDING,
+        supersede_pending=True,
         payload={
             "title": title.strip()[:60] or "视频制作方案",
             "summary": summary.strip()[:2000],
@@ -947,14 +938,16 @@ async def approve(
                 else:
                     shot.update(status="waiting", error=None)
             payload["pauseReason"] = None
-            if not store.update_studio_action(
-                action_id,
-                status=STATUS_RUNNING,
-                payload=payload,
-                expected_statuses=[action["status"]],
-                expected_updated_at=action["updatedAt"],
-            ):
-                raise HTTPException(status_code=409, detail="这个方案的状态刚刚变化了，请刷新后再试")
+            # An approval authorizes the worker to submit after the browser
+            # disconnects. Validate the original session before handing it off.
+            with store.transaction() as connection:
+                video_service.current_submission_user(store, user, connection)
+                if not store.update_studio_action(
+                    action_id, status=STATUS_RUNNING, payload=payload,
+                    expected_statuses=[action["status"]], expected_updated_at=action["updatedAt"],
+                    connection=connection,
+                ):
+                    raise HTTPException(status_code=409, detail="这个方案的状态刚刚变化了，请刷新后再试")
         await dispatch_plan(action_id)
     elif action["kind"] in {KIND_CANCEL, KIND_DELETE}:
         if action["status"] != STATUS_PENDING:
@@ -986,7 +979,8 @@ class DirectorShotEdit(ShotEdit, extra="forbid"):
 
 def _editable_plan(action_id: str, user: UserRecord) -> Dict[str, Any]:
     action = get_owned_action(action_id, user)
-    if action["kind"] != KIND_PLAN or action["status"] in {STATUS_DISMISSED, STATUS_SUPERSEDED, STATUS_FAILED}:
+    if (action["kind"] != KIND_PLAN or action["payload"].get("historyScrubbed")
+            or action["status"] in {STATUS_DISMISSED, STATUS_SUPERSEDED, STATUS_FAILED}):
         raise HTTPException(status_code=409, detail="这个方案已关闭")
     return action
 
@@ -1199,31 +1193,21 @@ async def generate_take(
         if any((run := _owned_run(take["runId"], user)) and run.status in ACTIVE_RUN_STATUSES for take in takes):
             raise HTTPException(status_code=409, detail="这个镜头已有试拍正在处理")
         request = _take_request(payload, shot, kind)
-        key = f"studio-take:{action_id}:{index}:{nonce}"
+        store = get_state_store()
 
-        def check_admission() -> None:
-            # Dismissal and supersession can run while we wait for the scheduler.
-            _check_plan_revision(_editable_plan(action_id, user), action["updatedAt"])
+        def record_trial(connection, run: AgentRun) -> None:
+            # Link the trial in the same transaction as the debit and run.
+            # A concurrent edit, dismissal or cleanup must abort all three.
+            takes.append({"nonce": nonce, "kind": kind, "runId": run.id})
+            if not store.update_studio_action(
+                action_id, payload=payload, expected_updated_at=action["updatedAt"], connection=connection,
+            ):
+                raise HTTPException(409, "方案已更新，请核对最新分镜后重新获取试拍报价")
 
-        def record_trial(run_id: str, prompt: str) -> None:
-            latest = get_owned_action(action_id, user)["payload"]
-            _find_shot(latest, index).setdefault("takes", []).append({
-                "nonce": nonce, "kind": kind, "runId": run_id, "prompt": prompt,
-            })
-            get_state_store().update_studio_action(action_id, payload=latest)
-
-        try:
-            run = await video_service.create_run(
-                request, user, idempotency_key=key, max_credit_cost=expected_credits, before_charge=check_admission,
-            )
-        except (asyncio.CancelledError, Exception):
-            # Scheduler admission is shielded from cancellation. A disconnected
-            # caller can therefore leave a committed charge and a running trial.
-            accepted = get_state_store().find_agent_run_by_idempotency(user.id, key)
-            if accepted:
-                record_trial(accepted["id"], accepted["idea"])
-            raise
-        record_trial(run.id, run.idea)
+        await video_service.create_run(
+            request, user, idempotency_key=f"studio-take:{action_id}:{index}:{nonce}",
+            max_credit_cost=expected_credits, on_commit=record_trial,
+        )
         return action_view(get_owned_action(action_id, user), user)
 
 

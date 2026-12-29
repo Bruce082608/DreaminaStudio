@@ -2044,6 +2044,9 @@ class StateStore:
             quality = shot.get("quality")
             if isinstance(quality, dict):
                 quality["reason"] = ""
+            for trial in shot.get("takes") or []:
+                if isinstance(trial, dict):
+                    trial.pop("prompt", None)
             for take in shot.get("history") or []:
                 if isinstance(take, dict):
                     take["prompt"] = ""
@@ -2106,9 +2109,22 @@ class StateStore:
         kind: str,
         status: str,
         payload: Dict[str, Any],
+        supersede_pending: bool = False,
     ) -> Dict[str, Any]:
         now = time.time()
         with self.transaction() as connection:
+            if supersede_pending:
+                # Supersession and insertion are one operation. Update only
+                # the marker so a concurrent trial or cleanup isn't overwritten.
+                connection.execute(
+                    """
+                    UPDATE studio_agent_actions
+                    SET status = 'superseded', payload = json_set(payload, '$.replacedBy', ?),
+                        updated_at = MAX(?, updated_at + 0.000001)
+                    WHERE user_id = ? AND conversation_id = ? AND kind = ? AND status = 'pending'
+                    """,
+                    (action_id, now, user_id, conversation_id, kind),
+                )
             connection.execute(
                 """
                 INSERT INTO studio_agent_actions

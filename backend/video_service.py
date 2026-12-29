@@ -11,6 +11,7 @@ the assistant turns them into readable tool results.
 import logging
 import secrets
 import shutil
+import sqlite3
 import time
 from contextlib import ExitStack
 from typing import Any, Callable, Collection, Dict, List, Optional
@@ -287,6 +288,22 @@ def _restore_run_from_store(store: Any, run_payload: Dict[str, Any], scoped_key:
     return run
 
 
+RunCommit = Callable[[sqlite3.Connection, AgentRun], None]
+
+
+def current_submission_user(store: Any, user: UserRecord, connection: sqlite3.Connection) -> UserRecord:
+    """Recheck the submitting session inside the write transaction."""
+    try:
+        current = UserRecord(**store.get_user(user_id=user.id, connection=connection))
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=401, detail="User is not active") from exc
+    if current.status != "active":
+        raise HTTPException(status_code=401, detail="User is not active")
+    if current.tokenVersion != user.tokenVersion:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    return current
+
+
 async def charge_and_enqueue_run(
     *,
     run: AgentRun,
@@ -303,6 +320,7 @@ async def charge_and_enqueue_run(
     scoped_idempotency_key: Optional[str],
     normalized_idempotency_key: str,
     before_charge: Optional[Callable[[], None]] = None,
+    on_commit: Optional[RunCommit] = None,
     auto_retry_from: Optional[AgentRun] = None,
 ) -> AgentRun:
     """Debit the user, persist the run and hand it to the scheduler.
@@ -311,20 +329,16 @@ async def charge_and_enqueue_run(
     """
     def commit_single_run_sync() -> None:
         try:
-            user_data = store.get_user(user_id=user.id)
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="生成任务所属用户不存在") from exc
-        billing_user = UserRecord(**user_data)
-        transaction = create_credit_transaction(
-            billing_user,
-            "debit",
-            -estimated_credit_cost,
-            billing_user.creditBalance - estimated_credit_cost,
-            charge_description,
-            run_id=run.id,
-        )
-        try:
             with store.transaction() as connection:
+                billing_user = current_submission_user(store, user, connection)
+                transaction = create_credit_transaction(
+                    billing_user,
+                    "debit",
+                    -estimated_credit_cost,
+                    billing_user.creditBalance - estimated_credit_cost,
+                    charge_description,
+                    run_id=run.id,
+                )
                 result = store.apply_credit_change(
                     user_id=user.id,
                     amount=-estimated_credit_cost,
@@ -342,6 +356,8 @@ async def charge_and_enqueue_run(
                     auto_retry_from.id, run.id, connection=connection,
                 ):
                     raise AutoRetryChangedError
+                if on_commit:
+                    on_commit(connection, run)
         except InsufficientBalanceError as exc:
             raise HTTPException(
                 status_code=402,
@@ -423,6 +439,7 @@ async def create_run(
     *,
     max_credit_cost: Optional[int] = None,
     before_charge: Optional[Callable[[], None]] = None,
+    on_commit: Optional[RunCommit] = None,
     auto_retry_from: Optional[AgentRun] = None,
 ) -> AgentRun:
     """Validate, charge and queue one generation run."""
@@ -610,6 +627,7 @@ async def create_run(
             scoped_idempotency_key=scoped_idempotency_key,
             normalized_idempotency_key=normalized_idempotency_key,
             before_charge=before_charge,
+            on_commit=on_commit,
             auto_retry_from=auto_retry_from,
         )
 
