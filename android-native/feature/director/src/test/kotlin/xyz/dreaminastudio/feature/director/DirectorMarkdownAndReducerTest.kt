@@ -23,6 +23,17 @@ import xyz.dreaminastudio.core.network.DreaminaJson
 class DirectorMarkdownAndReducerTest {
 
     @Test
+    fun `restoring a session cannot send another deployment its last conversation ID`() {
+        val first = conversationStorageKey("alice", "https://first.test/api")
+        val stored = mapOf(first to "old-plan-conversation")
+        assertEquals("old-plan-conversation", stored[conversationStorageKey("alice", "https://first.test/api")])
+        assertNull(stored[conversationStorageKey("alice", "https://second.test/api")])
+        assertNull(stored[conversationStorageKey("alice", "https://first.test/alternate")])
+        assertNull(stored[conversationStorageKey("bob", "https://first.test/api")])
+        assertNull(stored["active_conversation_alice"])
+    }
+
+    @Test
     fun `failed conversation selection keeps the send target aligned with the visible draft and uploaded assets`() {
         val state = DirectorUiState(
             conversationId = "old", draftInput = "仅供旧方案使用",

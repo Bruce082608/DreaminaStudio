@@ -49,6 +49,8 @@ import xyz.dreaminastudio.core.network.ServerConfigStore
 import xyz.dreaminastudio.core.network.UploadRepository
 import xyz.dreaminastudio.core.network.UploadState
 import xyz.dreaminastudio.core.network.VercelAiStreamParser
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.UUID
 
 data class ShotEditorTarget(
@@ -292,9 +294,15 @@ object DirectorMessageReducer {
         )
 }
 
+internal fun conversationStorageKey(userId: String, apiBaseUrl: String): String {
+    val scope = "${apiBaseUrl.length}:$apiBaseUrl$userId"
+    val digest = MessageDigest.getInstance("SHA-256").digest(scope.toByteArray())
+    return "active_conversation:" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+}
+
 class DirectorViewModel(
     context: Context,
-    private val userId: String,
+    userId: String,
     private val directorRepository: DirectorRepository,
     private val uploadRepository: UploadRepository,
     private val authRepository: AuthRepository,
@@ -305,6 +313,8 @@ class DirectorViewModel(
 
     private val prefs: SharedPreferences = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    // Pin to this login. Legacy user-only pointers have no trustworthy deployment.
+    private val storedConversationKey = conversationStorageKey(userId, serverConfigStore.currentConfig.apiBaseUrl)
 
     private val _uiState = MutableStateFlow(DirectorUiState())
     val uiState: StateFlow<DirectorUiState> = _uiState.asStateFlow()
@@ -1348,14 +1358,11 @@ class DirectorViewModel(
         }
     }
 
-    private fun conversationStorageKey(): String =
-        if (userId.isNotBlank()) "active_conversation_$userId" else "active_conversation"
-
     private fun loadStoredConversationId(): String? =
-        prefs.getString(conversationStorageKey(), null)?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.getString(storedConversationKey, null)?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun saveStoredConversationId(id: String) {
-        prefs.edit().putString(conversationStorageKey(), id).apply()
+        prefs.edit().putString(storedConversationKey, id).apply()
     }
 
     override fun onCleared() {
