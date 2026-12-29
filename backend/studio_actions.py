@@ -1350,6 +1350,7 @@ async def generate_take(
 
 async def select_take(
     action_id: str, index: int, run_id: str, user: UserRecord, *, expected_updated_at: Optional[float] = None,
+    director_turn: Optional[DirectorTurn] = None,
 ) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
@@ -1383,10 +1384,24 @@ async def select_take(
         ):
             status = STATUS_COMPLETED
             payload["pauseReason"] = None
-        if not get_state_store().update_studio_action(
-            action_id, status=status, payload=payload, expected_updated_at=action["updatedAt"],
-        ):
-            raise HTTPException(409, "方案已更新，请核对最新分镜后再采用版本")
+        store = get_state_store()
+        with store.transaction() as connection:
+            video_service.current_submission_user(store, user, connection)
+            try:
+                current = AgentRun(**store.get_agent_run(run_id, connection=connection))
+            except RecordNotFoundError as exc:
+                raise HTTPException(404, "找不到可采用的视频版本") from exc
+            if (current.userId != user.id or current.mediaType != "video" or current.status != "completed"
+                    or not _take_url(current)):
+                raise HTTPException(409, "视频版本已变化，请刷新后重新选择。")
+            if director_turn:
+                director_turn.check_target(action_id, action["updatedAt"])
+                store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
+                                               action_id=action_id, run_id=run_id)
+            if not store.update_studio_action(
+                action_id, status=status, payload=payload, expected_updated_at=action["updatedAt"], connection=connection,
+            ):
+                raise HTTPException(409, "方案已更新，请核对最新分镜后再采用版本")
         return action_view(get_owned_action(action_id, user), user)
 
 

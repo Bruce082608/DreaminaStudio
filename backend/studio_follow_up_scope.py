@@ -67,6 +67,11 @@ _CURRENT_PLAN = """ FROM studio_agent_actions
 def capture_task_target(store, user_id, conversation_id, text):
     """Freeze the plan or workspace video *before* history, tools or deletion can change the choice."""
     ids = set(_TASK.findall(text))
+    selection = DirectorIntent.from_message(text, has_images=False).requested_selection()
+    if selection:
+        # A video ID in an adoption instruction is a candidate in the plan,
+        # not a separate workspace task that can replace the plan as target.
+        ids.discard(selection[2])
     if len(ids) > 1:
         return None
     named = next(iter(ids), "")
@@ -90,10 +95,17 @@ def capture_task_target(store, user_id, conversation_id, text):
         choices = db.execute(
             """SELECT id, updated_at FROM studio_agent_actions
                WHERE user_id=? AND conversation_id=? AND kind=?
+                 AND status NOT IN (?, ?, ?)
                ORDER BY created_at DESC, id DESC LIMIT 2""",
-            (user_id, conversation_id, studio_actions.KIND_PLAN),
+            (user_id, conversation_id, studio_actions.KIND_PLAN, studio_actions.STATUS_SUPERSEDED,
+             studio_actions.STATUS_DISMISSED, studio_actions.STATUS_FAILED),
         ).fetchall()
         if not choices:
+            if selection or db.execute(
+                "SELECT 1 FROM studio_agent_actions WHERE user_id=? AND conversation_id=? AND kind=? LIMIT 1",
+                (user_id, conversation_id, studio_actions.KIND_PLAN),
+            ).fetchone():
+                return None
             choices = db.execute(
                 """SELECT id, updated_at FROM agent_runs
                    WHERE user_id=? AND coalesce(json_extract(payload, '$.mediaType'), 'video')='video'

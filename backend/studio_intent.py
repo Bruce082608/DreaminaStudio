@@ -104,6 +104,15 @@ _CONVERT = {kind: re.compile(_COMMAND + verb + _NOT_REPORT)
             for kind, verb in (("upscale", "超分"), ("finalize", "转正片"))}
 _NUMBER = r"([0-9]{1,8}|[一二两三四五六七八九十]{1,3})"
 _SHOT = re.compile(r"第\s*" + _NUMBER + r"\s*(?:个)?镜")
+_SELECT_TAKE = re.compile(
+    r"(?:请|麻烦|帮我|直接|确认|就|我决定|\s)*(?:采用|选用|选择)\s*"
+    r"(?:(?:最新的?|这个)?方案\s*(?:act-[a-zA-Z0-9_-]+)?\s*)?"
+    r"(?:第\s*(?P<shot>" + _NUMBER + r")\s*(?:个)?镜(?:头)?\s*的?\s*)?"
+    r"(?:第\s*(?P<version>" + _NUMBER + r")\s*(?:个)?版(?:本)?|"
+    r"(?:视频|版本)\s*(?P<ordinal>" + _NUMBER + r")|"
+    r"(?:(?:视频|版本|任务|编号)\s*)?(?P<run>agent-[a-zA-Z0-9_-]+))"
+    r"\s*(?:吧|作为最终版本|作为成片)?[。！!.]?"
+)
 _COST = re.compile(r"(?:预算|限额|上限|最多|不超过|不得超过|只花|只用|不高于|至多)[^，。；,;\d\n]{0,7}?"
                    + _NUMBER + r"\s*(?:个)?(?:积分|分(?!钟))")
 _DURATION = re.compile(_NUMBER + r"\s*秒")
@@ -221,6 +230,13 @@ class DirectorIntent:
     def permits_retry(self) -> bool:
         return not self.question and not self.stopped and bool(_REQUEST_RETRY.search(self.text))
 
+    def requested_selection(self) -> tuple[int | None, int | None, str | None] | None:
+        if self.stopped or self.question or not (match := _SELECT_TAKE.fullmatch(self.text)):
+            return None
+        version = match["version"] or match["ordinal"]
+        return (_number(match["shot"]) if match["shot"] else None,
+                _number(version) if version else None, match["run"])
+
     def needs_task_target(self) -> bool:
         return (self.edit or self.permits_take("video") or self.permits_take("frame")
-                or self.permits_retry() or self.permits_retry_switch(True))
+                or self.permits_retry() or self.permits_retry_switch(True) or self.requested_selection() is not None)
