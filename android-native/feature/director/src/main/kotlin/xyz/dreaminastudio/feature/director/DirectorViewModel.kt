@@ -26,6 +26,7 @@ import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorContextUsage
 import xyz.dreaminastudio.core.model.DirectorConversationDetail
 import xyz.dreaminastudio.core.model.DirectorConversationSummary
+import xyz.dreaminastudio.core.model.DirectorExecutionMode
 import xyz.dreaminastudio.core.model.DirectorMessagePart
 import xyz.dreaminastudio.core.model.DirectorModelAvailability
 import xyz.dreaminastudio.core.model.DirectorModelChoice
@@ -127,6 +128,9 @@ data class DirectorUiState(
     val reasoningEffort: DirectorReasoningEffort = DirectorReasoningEffort.HIGH,
     val videoMode: DirectorVideoMode = DirectorVideoMode.PRESET,
     val modelChoice: DirectorModelChoice = DirectorModelChoice.NORMAL,
+    // Consent belongs to the currently open conversation in this login. Do
+    // not copy it in switchedTo or derive it from another client's history.
+    val executionMode: DirectorExecutionMode = DirectorExecutionMode.CONFIRM,
     val modelAvailability: DirectorModelAvailability = DirectorModelAvailability(),
     val contextUsage: DirectorContextUsage? = null,
     val draftInput: String = "",
@@ -150,6 +154,12 @@ data class DirectorUiState(
 ) {
     internal fun openingConversation(): DirectorUiState =
         copy(isLoadingConversation = true, errorMessage = null, pendingSwitch = null)
+
+    val canChangeExecutionMode: Boolean
+        get() = conversationId.isNotBlank() && !isStreaming && !isLoadingConversation && pendingSwitch == null
+
+    internal fun chooseExecutionMode(expectedId: String, mode: DirectorExecutionMode): DirectorUiState =
+        if (canChangeExecutionMode && conversationId == expectedId) copy(executionMode = mode) else this
 
     internal fun needsDraftConfirmation(destination: String?): Boolean =
         destination != conversationId && (draftInput.isNotEmpty() || attachments.isNotEmpty())
@@ -345,7 +355,12 @@ class DirectorViewModel(
     private val prefs: SharedPreferences = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     // Pin to this login. Legacy user-only pointers have no trustworthy deployment.
-    private val storedConversationKey = conversationStorageKey(userId, serverConfigStore.currentConfig.apiBaseUrl)
+    private val ownerLogin = authRepository.loginIdentity
+    private val ownerServer = serverConfigStore.currentConfig.apiBaseUrl
+    private val storedConversationKey = conversationStorageKey(userId, ownerServer)
+
+    private fun ownsLogin(): Boolean =
+        ownerLogin === authRepository.loginIdentity && ownerServer == serverConfigStore.currentConfig.apiBaseUrl
 
     private val _uiState = MutableStateFlow(DirectorUiState())
     val uiState: StateFlow<DirectorUiState> = _uiState.asStateFlow()
@@ -473,6 +488,7 @@ class DirectorViewModel(
     }
 
     fun sendMessage(overrideText: String? = null) {
+        if (!ownsLogin()) return
         val snapshot = _uiState.value
         val text = (overrideText ?: snapshot.draftInput).trim()
         if (snapshot.isStreaming || snapshot.isLoadingConversation || snapshot.pendingSwitch != null) return
@@ -543,6 +559,7 @@ class DirectorViewModel(
                 modelChoice = snapshot.modelChoice,
                 assistantMessageId = assistantMessageId,
                 submissionScope = storedConversationKey,
+                executionMode = snapshot.executionMode,
             ).collect { event ->
                 if (_uiState.value.conversationId != conversationId || !_uiState.value.isStreaming) return@collect
                 when (event) {
@@ -728,6 +745,7 @@ class DirectorViewModel(
                         _uiState.update {
                             it.copy(
                                 conversationId = freshId,
+                                executionMode = DirectorExecutionMode.CONFIRM,
                                 conversationTitle = "新对话",
                                 isLoadingConversation = false,
                                 messages = emptyList(),
@@ -1088,6 +1106,10 @@ class DirectorViewModel(
 
     fun setReasoningEffort(effort: DirectorReasoningEffort) {
         _uiState.update { it.copy(reasoningEffort = effort) }
+    }
+
+    fun setExecutionMode(conversationId: String, mode: DirectorExecutionMode) {
+        if (ownsLogin()) _uiState.update { it.chooseExecutionMode(conversationId, mode) }
     }
 
     fun setVideoMode(mode: DirectorVideoMode) {

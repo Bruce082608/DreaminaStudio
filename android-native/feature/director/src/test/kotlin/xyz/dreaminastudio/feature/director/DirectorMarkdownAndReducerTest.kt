@@ -10,7 +10,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import xyz.dreaminastudio.core.model.AgentUploadResponse
+import xyz.dreaminastudio.core.model.DirectorConversationDetail
 import xyz.dreaminastudio.core.model.DirectorConversationSummary
+import xyz.dreaminastudio.core.model.DirectorExecutionMode
 import xyz.dreaminastudio.core.model.DirectorMessagePart
 import xyz.dreaminastudio.core.model.DirectorUiMessage
 import xyz.dreaminastudio.core.model.StudioActionView
@@ -22,6 +24,32 @@ import xyz.dreaminastudio.core.model.UploadedReferenceItem
 import xyz.dreaminastudio.core.network.DreaminaJson
 
 class DirectorMarkdownAndReducerTest {
+    @Test
+    fun `paid execution requires an explicit choice for this conversation and never comes from history`() {
+        val remote = DreaminaJson.instance.decodeFromString(
+            DirectorConversationDetail.serializer(),
+            """{"id":"web-chat","executionMode":"auto","videoMode":"preset"}""",
+        )
+        val opened = DirectorUiState().switchedTo(remote.id, ConversationSwitch(detail = remote))
+        assertEquals(DirectorExecutionMode.CONFIRM, opened.executionMode)
+        val selected = opened.chooseExecutionMode(remote.id, DirectorExecutionMode.AUTO)
+        assertEquals(DirectorExecutionMode.AUTO, selected.executionMode)
+        assertEquals(opened, selected.chooseExecutionMode(remote.id, DirectorExecutionMode.CONFIRM))
+        val switched = selected.switchedTo("new-chat")
+        assertEquals(DirectorExecutionMode.CONFIRM, switched.executionMode)
+        assertEquals(switched, switched.chooseExecutionMode(remote.id, DirectorExecutionMode.AUTO))
+        val restored = switched.switchedTo(remote.id, ConversationSwitch(detail = remote))
+        assertEquals(DirectorExecutionMode.CONFIRM, restored.executionMode)
+        assertEquals(DirectorExecutionMode.CONFIRM, DirectorUiState(conversationId = remote.id).executionMode)
+        listOf(
+            opened.openingConversation(),
+            opened.copy(pendingSwitch = ConversationSwitch()),
+            opened.copy(isStreaming = true),
+        ).forEach { busy ->
+            assertEquals(busy, busy.chooseExecutionMode(remote.id, DirectorExecutionMode.AUTO))
+        }
+    }
+
     @Test
     fun `missing upload ID leaves a retryable item with its original key and blocks partial submission`() {
         val local = UploadedReferenceItem("local-key", name = "image.png", isUploading = true)

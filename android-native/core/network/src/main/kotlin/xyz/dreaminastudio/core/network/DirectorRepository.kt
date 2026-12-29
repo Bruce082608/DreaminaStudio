@@ -14,6 +14,7 @@ import xyz.dreaminastudio.core.model.DirectorConversationDetail
 import xyz.dreaminastudio.core.model.DirectorConversationSummary
 import xyz.dreaminastudio.core.model.DirectorConversationUpdateResponse
 import xyz.dreaminastudio.core.model.DirectorDeleteResponse
+import xyz.dreaminastudio.core.model.DirectorExecutionMode
 import xyz.dreaminastudio.core.model.DirectorModelAvailability
 import xyz.dreaminastudio.core.model.DirectorModelChoice
 import xyz.dreaminastudio.core.model.DirectorReasoningEffort
@@ -176,6 +177,7 @@ class DirectorRepository(
         modelChoice: DirectorModelChoice = DirectorModelChoice.NORMAL,
         assistantMessageId: String = "assistant-${UUID.randomUUID()}",
         submissionScope: String? = null,
+        executionMode: DirectorExecutionMode = DirectorExecutionMode.CONFIRM,
     ): Flow<DirectorChatStreamEvent> = flow {
         val request = DirectorChatRequest(
             id = conversationId,
@@ -197,6 +199,7 @@ class DirectorRepository(
             reasoningEffort = reasoningEffort.raw,
             videoMode = videoMode.raw,
             modelChoice = modelChoice.raw,
+            executionMode = executionMode,
         )
 
         val accumulator = AssistantMessageStreamAccumulator(initialMessageId = assistantMessageId)
