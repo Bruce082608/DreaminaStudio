@@ -8,6 +8,9 @@ import unicodedata
 from dataclasses import dataclass
 
 
+_UUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+
+
 @dataclass(frozen=True)
 class DirectorTurn:
     """A request instance and the normalized user input it may act on."""
@@ -15,17 +18,28 @@ class DirectorTurn:
     request_id: str
     message_digest: str
     brief_digest: str
+    stable_message_id: bool = False
     conversation_id: str = ""
     conversation_created_at: float | None = None
     execution_mode: str = "confirm"
 
     @classmethod
-    def from_chat(cls, message_id: str, text: str, ordered_ids: list[str]):
+    def from_chat(cls, message_id: str, text: str, ordered_ids: list[str], *, transport_id: str = ""):
+        # Current clients keep a UUID across reconnects. Older SDKs reuse a
+        # placeholder such as "m-user" even for unrelated original messages.
+        if _UUID.fullmatch(transport_id):
+            if _UUID.fullmatch(message_id) and transport_id.lower() != message_id.lower():
+                raise DirectorConflict("消息编号不一致，请重新发送。")
+            message_id = transport_id
+        stable = bool(_UUID.fullmatch(message_id))
+        if stable:
+            message_id = message_id.lower()
         brief = json.dumps([text.strip().replace("\r\n", "\n"), ordered_ids], ensure_ascii=False)
         return cls(
             secrets.token_hex(16),
             hashlib.sha256(message_id.encode()).hexdigest() if message_id else "",
             hashlib.sha256(brief.encode()).hexdigest(),
+            stable_message_id=stable,
         )
 
 

@@ -19,10 +19,11 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 from pydantic_ai.ui.vercel_ai.response_types import DoneChunk, FinishChunk, StartChunk, TextDeltaChunk, TextEndChunk, TextStartChunk
+from pydantic_ai.ui.vercel_ai.response_types import ToolInputAvailableChunk, ToolOutputAvailableChunk
 
 try:
     from .. import account_service, agent_service, app_config, studio_actions, studio_agent, studio_conversations, studio_director, conversation_view, studio_gateway
@@ -183,6 +184,7 @@ class StudioChatAdapter(VercelAIAdapter[studio_agent.StudioAgentDeps, str]):
 
 
 class ChatOptions(BaseModel):
+    messageId: Optional[str] = None
     reasoningEffort: Optional[Literal["low", "high", "max"]] = None
     videoMode: Optional[studio_agent.DirectorVideoMode] = None
     modelChoice: Optional[DirectorModelChoice] = None
@@ -244,18 +246,24 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
 
     store = get_state_store()
     conversation = store.get_studio_conversation(conversation_id)
-    turn = studio_agent.DirectorTurn.from_chat(run_input.messages[-1].id, user_text, reference_ids)
+    try:
+        turn = studio_agent.DirectorTurn.from_chat(
+            run_input.messages[-1].id, user_text, reference_ids, transport_id=options.messageId or "",
+        )
+    except studio_agent.DirectorConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     if conversation is not None:
         if conversation["userId"] != current_user.id:
             raise HTTPException(status_code=404, detail="对话不存在")
         if conversation_id not in active_conversations:
-            receipt = await run_blocking(
-                "director_receipt", store.find_director_submission, current_user.id, conversation_id, turn,
-            )
-            if receipt:
-                original = "任务 " + receipt["runId"] if receipt["runId"] else "方案 " + receipt["actionId"]
-                return text_reply(adapter, "recovered",
-                                  f"本轮创作请求已受理，未重复扣费。请核对原{original}。另做一份请明确提出新的创作要求。")
+            try:
+                recovered = await run_blocking(
+                    "director_receipt", recover_submission, current_user, conversation, turn, adapter.prompt_text,
+                )
+            except studio_agent.DirectorConflict as exc:
+                raise HTTPException(409, str(exc)) from exc
+            if recovered:
+                return text_reply(adapter, "recovered", *recovered)
         if conversation["messageCount"] >= app_config.STUDIO_AGENT_MAX_STORED_MESSAGES:
             raise HTTPException(status_code=409, detail="这个对话已经很长了，请新建对话继续")
 
@@ -387,9 +395,50 @@ async def stop_retries_from_chat(
     return text_reply(adapter, "stop-retries", reply)
 
 
-def text_reply(adapter: StudioChatAdapter, part_id: str, reply: str) -> Response:
+def recover_submission(user: UserRecord, conversation: dict, turn: studio_agent.DirectorTurn, prompt: str):
+    """Rebuild a dropped card from current server state, without calling the model."""
+    store = get_state_store()
+    cid = conversation["id"]
+    receipt = store.find_director_submission(user.id, cid, turn)
+    if not receipt:
+        return None
+    view = None
+    if receipt["actionId"]:
+        action = studio_actions.get_owned_action(receipt["actionId"], user)
+        if action["conversationId"] != cid or action["payload"].get("historyScrubbed"):
+            raise studio_agent.DirectorConflict("原方案的对话记录已清理，请查看任务历史。")
+        view = studio_actions.action_view(action, user, include_takes=False)
+    original = "任务 " + receipt["runId"] if receipt["runId"] else "方案 " + receipt["actionId"]
+    reply = f"本轮创作请求已受理，未重复扣费。请核对原{original}。"
+    if view and view["status"] == "pending":
+        reply += "请在方案卡片上确认后再生成。"
+    else:
+        reply += "如需再做一份，请在原任务完成后发送新消息。"
+    call_id = "recover-" + receipt["requestId"]
+    history = None
+    if not receipt["responseSaved"]:
+        messages: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart(content=prompt)])]
+        if view:
+            messages.extend([
+                ModelResponse(parts=[ToolCallPart(tool_name="propose_production_plan", args={}, tool_call_id=call_id)]),
+                ModelRequest(parts=[ToolReturnPart(tool_name="propose_production_plan", content=view, tool_call_id=call_id)]),
+            ])
+        messages.append(ModelResponse(parts=[TextPart(content=reply)]))
+        history = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
+    store.acknowledge_director_replay(
+        user.id, cid, conversation["createdAt"], turn, receipt, history=history,
+        action_revision=view["updatedAt"] if view else None,
+    )
+    return reply, view, call_id
+
+
+def text_reply(adapter: StudioChatAdapter, part_id: str, reply: str,
+               view: Optional[dict] = None, call_id: str = "") -> Response:
     async def stream():
         yield StartChunk()
+        if view:
+            yield ToolInputAvailableChunk(tool_call_id=call_id, tool_name="propose_production_plan", input={})
+            yield ToolOutputAvailableChunk(tool_call_id=call_id, output=view)
         yield TextStartChunk(id=part_id)
         yield TextDeltaChunk(id=part_id, delta=reply)
         yield TextEndChunk(id=part_id)

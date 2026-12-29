@@ -6,6 +6,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from unittest.mock import patch
+from uuid import uuid4
 
 from pydantic_ai.models.function import DeltaToolCall
 
@@ -29,6 +30,14 @@ def plan(count=1, **overrides):
         "title": "咖啡广告", "summary": "咖啡馆的早晨",
         "shots": [fixture.shot(title=f"第{i + 1}镜", **overrides).model_dump() for i in range(count)],
     }
+
+
+class Dropped(ScriptedModel):
+    async def stream(self, messages, info):
+        if self.seen_messages:
+            raise RuntimeError("simulated disconnect after dispatch")
+        async for item in super().stream(messages, info):
+            yield item
 
 
 class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
@@ -299,8 +308,8 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         asyncio.run(run_retries.dispatch_ready_retries())
         self.assert_charges(2)
 
-    def submit(self, text, message_id, model):
-        body = {**chat_body(self.conversation, [user_message(text, message_id)]), "executionMode": "auto"}
+    def submit(self, text, message_id, model, *, mode="auto"):
+        body = {**chat_body(self.conversation, [user_message(text, message_id)]), "executionMode": mode}
         response = self.post_chat(self.alice, body, model)
         self.assertEqual(response.status_code, 200, response.text)
         return response.text
@@ -351,13 +360,6 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assert_charges(2)
 
     def test_recovery_after_a_model_failure_does_not_depend_on_the_unsaved_chat_history(self):
-        class Dropped(ScriptedModel):
-            async def stream(self, messages, info):
-                if self.seen_messages:
-                    raise RuntimeError("simulated disconnect after dispatch")
-                async for item in super().stream(messages, info):
-                    yield item
-
         text = "请生成一个咖啡视频"
         result = self.submit(text, "original-id", Dropped([plan()]))
         self.assertIn('"type":"error"', result)
@@ -367,6 +369,88 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.restart()
         self.assert_recovered(text, "legacy-replaced-the-id", rid)
         self.assert_charges(1)
+        self.finish_run(rid)
+        asyncio.run(studio_actions.dispatch_running_plans())
+        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel(["视频交付完成。"])))
+        self.assert_recovered(text, "original-id", rid)
+        another, = self.send(text, single(), message_id=str(uuid4()))
+        self.assertNotEqual(another["id"], rid)
+        self.assert_charges(2)
+
+    def test_dropped_confirmation_card_replays_live_and_reappears_in_history_exactly_once(self):
+        text = "给我一版咖啡广告分镜"
+        mid = str(uuid4())
+        result = self.submit(text, mid, Dropped([plan()]), mode="confirm")
+        self.assertIn('"type":"error"', result)
+        store = main.get_state_store()
+        self.assertEqual(store.get_studio_conversation(self.conversation)["messageCount"], 0)
+        action, = store.list_studio_actions(user_id=self.alice.id)
+        self.assertEqual(action["status"], "pending")
+        aid = action["id"]
+        self.restart()
+        for _ in range(2):
+            model = ScriptedModel(["此处不应再次生成。"])
+            replay = self.submit(text, mid, model, mode="confirm")
+            self.assertEqual(model.seen_messages, [])
+            self.assertTrue(replay.strip().endswith("data: [DONE]"))
+            events = stream_events(replay)
+            output, = [e["output"] for e in events if e["type"] == "tool-output-available"]
+            self.assertEqual(output["actionId"], aid)
+            self.assertEqual(output["status"], "pending")
+            response = self.client.get(f"/studio-agent/conversations/{self.conversation}", headers=self.auth(self.alice))
+            self.assertEqual(response.status_code, 200, response.text)
+            messages = response.json()["messages"]
+            # Vercel exports the tool result and subsequent text as distinct messages.
+            self.assertEqual([m["role"] for m in messages], ["user", "assistant", "assistant"])
+            self.assertIn("未重复扣费", messages[2]["parts"][0]["text"])
+            self.assertEqual(messages[0]["parts"][0]["text"], text)
+            card, = [p for p in messages[1]["parts"] if p["type"] == "tool-propose_production_plan"]
+            self.assertEqual(card["output"]["actionId"], aid)
+            self.assertEqual(card["output"]["updatedAt"], output["updatedAt"])
+        self.assert_charges(0)
+        approved = self.client.post(f"/studio-agent/actions/{aid}/approve", headers=self.auth(self.alice),
+                                    json={"expectedUpdatedAt": output["updatedAt"], "expectedCredits": output["totalCredits"]})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assert_recovered(text, mid, aid)
+        self.assert_charges(1)
+
+    def test_same_uuid_cannot_change_text_or_reorder_attachments_even_after_restart(self):
+        ids = [self.client.post("/agent/uploads", headers=self.auth(self.alice),
+               files={"image": ("test.png", image, "image/png")}).json()["id"]
+               for image in (autonomy.TINY_PNG, autonomy.BLUE_PNG)]
+        text, mid = "用这两张图拍一条咖啡广告", str(uuid4())
+        initial, = self.send(text, single(task_type="multimodal2video", image_ids=ids), refs=ids, message_id=mid)
+        self.assertTrue(initial["autoExecuted"])
+        self.restart()
+        for edited, refs in ((text + "，换个场景", ids), (text, ids[::-1])):
+            with self.subTest(edited=edited, refs=refs):
+                message = {**user_message(edited, mid), "metadata": {"referenceIds": refs}}
+                body = {**chat_body(self.conversation, [message]), "messageId": mid, "executionMode": "auto"}
+                model = ScriptedModel([single(task_type="multimodal2video", image_ids=refs), "不应提交"])
+                response = self.post_chat(self.alice, body, model)
+                self.assertEqual(response.status_code, 409, response.text[:200])
+                self.assertEqual(model.seen_messages, [])
+        self.assert_charges(1)
+
+    def test_legacy_static_placeholder_still_allows_different_orders(self):
+        self.send("拍一条咖啡广告", single(), message_id="m-user")
+        self.send("拍一条茶馆广告", single(prompt="茶馆"), message_id="m-user")
+        self.assert_charges(2)
+
+    def test_replaying_with_another_uuid_does_not_make_that_uuid_billable_after_delivery(self):
+        text = "请生成一条咖啡视频"
+        first, replay = str(uuid4()), str(uuid4())
+        original, = self.send(text, single(), message_id=first)
+        rid = original["id"]
+        self.assert_recovered(text, replay, rid)
+        self.finish_run(rid)
+        asyncio.run(studio_actions.dispatch_running_plans())
+        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel(["视频交付完成。"])))
+        self.assert_recovered(text, replay, rid)
+        self.assert_recovered(text, first, rid)
+        self.assert_charges(1)
+        self.send(text, single(), message_id=str(uuid4()))
+        self.assert_charges(2)
 
     def restart(self):
         main.agent_runs.clear()
