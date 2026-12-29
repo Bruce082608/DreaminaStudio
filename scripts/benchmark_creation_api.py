@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import runpy
 import sqlite3
 import sys
 import tempfile
@@ -48,6 +49,16 @@ async def exercise(folder, args):
     from backend import agent_service as service, app_config, main, runtime_state
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
     from backend.jimeng_cli import JimengCliResult
+    from backend.provider_media import is_mp4
+
+    # Both checkouts get the same local, playable clip. A standard free box
+    # distinguishes orders without encoding video inside the timed section.
+    fixture = Path(__file__).resolve().parents[1] / "backend/test_video_container.py"
+    frames = runpy.run_path(str(fixture))["MP4_BYTES"]
+
+    def clip(prompt):
+        marker = prompt.encode()
+        return frames + (8 + len(marker)).to_bytes(4, "big") + b"free" + marker
 
     logging.getLogger().setLevel(logging.WARNING)
     store = app_config.get_state_store()
@@ -86,7 +97,7 @@ async def exercise(folder, args):
             await asyncio.sleep(.01)
             output = kw["output_dir"] / "clip.mp4"
             output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_bytes(prompt.encode())
+            output.write_bytes(clip(prompt))
             return JimengCliResult("", [str(output)], submit_id=receipt)
         finally:
             in_use.remove(slot)
@@ -210,7 +221,8 @@ async def exercise(folder, args):
             assert record["status"] == "completed"
             shot = store.get_shot(record["scenes"][0]["id"])
             assert (shot["accountId"], shot["externalTaskId"]) == invoked[record["idea"]]
-            assert service.output_url_to_local_path(record["finalVideoUrl"]).read_bytes() == record["idea"].encode()
+            media = service.output_url_to_local_path(record["finalVideoUrl"])
+            assert is_mp4(media) and media.read_bytes() == clip(record["idea"])
     balances = [store.get_user(user_id=u.id)["creditBalance"] for u in users]
     assert balances == [1000 - charges[u.id] for u in users]
     with store.connection() as conn:
