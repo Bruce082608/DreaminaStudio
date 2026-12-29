@@ -776,6 +776,7 @@ class LibraryAssetOrderPayload(BaseModel):
 
 class AgentRunAutoRetry(BaseModel):
     enabled: bool = False
+    revision: Optional[int] = Field(default=None, exclude_if=lambda value: value is None)
     stopped: bool = Field(default=False, exclude_if=lambda stopped: not stopped)
     canStart: bool = False
     attempts: int = 0
@@ -786,6 +787,7 @@ class AgentRunAutoRetryUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
+    expectedRevision: Optional[int] = Field(None, strict=True, ge=0)
 
 
 class AgentRun(BaseModel):

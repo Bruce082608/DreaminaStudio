@@ -70,7 +70,13 @@ def get_run(run_id: str, user: UserRecord, *, follow: bool = True) -> AgentRun:
         return run
     if not run.autoRetryRootId and run.status in {"queued", "generating"}:
         return run
-    state = get_state_store().get_agent_run_retry(run.autoRetryRootId or run.id)
+    store = get_state_store()
+    with store.transaction(immediate=False) as connection:
+        state = store.get_agent_run_retry(run.autoRetryRootId or run.id, connection=connection)
+        try:
+            revision = store.retry_revision(state["run_id"] if state else run.id, connection=connection)
+        except RecordNotFoundError as exc:
+            raise HTTPException(404, "生成任务不存在") from exc
     if state and state["run_id"] != run.id:
         try:
             run = video_service.get_run(state["run_id"], user)
@@ -79,10 +85,12 @@ def get_run(run_id: str, user: UserRecord, *, follow: bool = True) -> AgentRun:
                 raise
             # The latest attempt may have been deleted while this request was reading it.
             state = None
-    can_start = not _retry_block(run) and retry_refund_verified(get_state_store(), None, run)
+            revision = None
+    can_start = revision is not None and not _retry_block(run) and retry_refund_verified(store, None, run)
     if state or can_start:
         run.autoRetry = AgentRunAutoRetry(
             canStart=can_start,
+            revision=revision if can_start else None,
             enabled=bool(state and state["enabled"] and run.status not in {"completed", "cancelled"}),
             stopped=bool(state and not state["enabled"] and not state["error"] and run.status in {"queued", "generating"}),
             attempts=state["attempts"] if state else 0,
@@ -92,14 +100,16 @@ def get_run(run_id: str, user: UserRecord, *, follow: bool = True) -> AgentRun:
 
 
 async def update_retry(
-    run_id: str, user: UserRecord, enabled: bool, *, director_turn: Optional[DirectorTurn] = None,
+    run_id: str, user: UserRecord, enabled: bool, *, expected_revision: Optional[int] = None,
+    director_turn: Optional[DirectorTurn] = None,
 ) -> AgentRun:
     run = await run_blocking("retry_run_load", video_service.get_run, run_id, user)
     if run.userId != user.id:
         raise HTTPException(status_code=403, detail="只能管理自己的自动重试")
     key = PLAN_RUN_KEY.fullmatch(run.idempotencyKey or "")
     if not key:
-        return await run_blocking("retry_run_update", set_enabled, run_id, user, enabled, director_turn=director_turn)
+        return await run_blocking("retry_run_update", set_enabled, run_id, user, enabled,
+                                  expected_revision=expected_revision, director_turn=director_turn)
     if enabled:
         raise HTTPException(status_code=409, detail="请在 AI 导演方案中管理自动跟进")
     await finish_before_cancel(studio_actions.stop_plan_shot_retry(key[1], int(key[2]), user))
@@ -107,7 +117,8 @@ async def update_retry(
 
 
 def set_enabled(
-    run_id: str, user: UserRecord, enabled: bool, *, director_turn: Optional[DirectorTurn] = None,
+    run_id: str, user: UserRecord, enabled: bool, *, expected_revision: Optional[int] = None,
+    director_turn: Optional[DirectorTurn] = None,
 ) -> AgentRun:
     store = get_state_store()
     with store.transaction() as connection:
@@ -123,6 +134,8 @@ def set_enabled(
         root_id = run.autoRetryRootId or run.id
         state = store.get_agent_run_retry(root_id, connection=connection)
         if state and state["run_id"] != run.id:
+            if enabled:
+                raise HTTPException(409, "已有新的重试任务，请刷新并核对当前任务后再开启")
             run = AgentRun(**store.get_agent_run(state["run_id"], connection=connection))
             if run.userId != user.id:
                 raise HTTPException(status_code=403, detail="只能管理自己的自动重试")
@@ -131,16 +144,31 @@ def set_enabled(
                 raise HTTPException(status_code=409, detail=detail)
         if enabled and run.status == "failed" and not retry_refund_verified(store, connection, run):
             raise HTTPException(status_code=409, detail=REFUND_UNVERIFIED)
-        if director_turn and enabled:
-            director_turn.check_target(run.id, run.updatedAt)
-            store.bind_director_submission(connection, user.id, director_turn.conversation_id, director_turn,
-                                           run_id=run.id)
-        if state or enabled:
+        already_enabled = bool(state and state["enabled"])
+        if enabled:
+            revision = store.retry_revision(run.id, connection=connection)
+            if director_turn:
+                director_turn.check_target(run.id, run.updatedAt, retry_revision=revision)
+                store.bind_director_submission(connection, user.id, director_turn.conversation_id, director_turn,
+                                               run_id=run.id)
+            elif not already_enabled and (expected_revision or 0) != revision:
+                # Older clients can start an untouched task. A newer stop or
+                # attempt must never be overridden by an unversioned replay.
+                raise HTTPException(409, "重试状态已更新，请刷新或更新客户端，核对当前任务后再开启")
+        # Replaying an enable cannot reset a provider's retry-after delay.
+        # A stop that arrives before the first enable must still advance the revision.
+        if (enabled and not already_enabled) or (not enabled and (state or run.status == "failed")):
             store.set_agent_run_retry(
                 root_id, run.id, enabled, run.creditCost or run.estimatedCreditCost or None, connection=connection,
             )
-    agent_service.publish_run_event(agent_service.agent_run_storage_payload(run))
-    return get_run(run_id, user)
+    updated = get_run(run_id, user)
+    event = agent_service.agent_run_storage_payload(run)
+    # A switch can change without media progress or a new updatedAt. Notify
+    # other clients explicitly, but never persist this derived view on a run.
+    if updated.id == run.id and updated.autoRetry:
+        event["autoRetry"] = updated.autoRetry.model_dump(mode="json")
+    agent_service.publish_run_event(event)
+    return updated
 
 
 def _original_payload(run: AgentRun) -> AgentCreatePayload:

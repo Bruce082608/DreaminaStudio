@@ -86,7 +86,7 @@ def capture_task_target(store, user_id, conversation_id, text):
                 ).fetchone()
             else:
                 row = db.execute(
-                    "SELECT id, updated_at FROM agent_runs WHERE id=? AND user_id=?", (named, user_id),
+                    "SELECT id, updated_at, retry_revision FROM agent_runs WHERE id=? AND user_id=?", (named, user_id),
                 ).fetchone()
             return tuple(row) if row else None
 
@@ -107,7 +107,7 @@ def capture_task_target(store, user_id, conversation_id, text):
             ).fetchone():
                 return None
             choices = db.execute(
-                """SELECT id, updated_at FROM agent_runs
+                """SELECT id, updated_at, retry_revision FROM agent_runs
                    WHERE user_id=? AND coalesce(json_extract(payload, '$.mediaType'), 'video')='video'
                    ORDER BY created_at DESC, id DESC LIMIT 2""", (user_id,),
             ).fetchall()

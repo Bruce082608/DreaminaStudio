@@ -579,7 +579,10 @@ def get_agent_run(run_id: str, current_user: UserRecord = Depends(get_current_us
 async def set_agent_run_auto_retry(
     run_id: str, payload: AgentRunAutoRetryUpdate, current_user: UserRecord = Depends(get_current_user),
 ):
-    return video_service.run_for_viewer(await run_retries.update_retry(run_id, current_user, payload.enabled), current_user)
+    updated = await run_retries.update_retry(
+        run_id, current_user, payload.enabled, expected_revision=payload.expectedRevision,
+    )
+    return video_service.run_for_viewer(updated, current_user)
 
 
 @router.get("/agent/events")

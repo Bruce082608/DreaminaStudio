@@ -745,6 +745,38 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         enabled.assert_awaited_once()
         self.assertFalse(studio_actions.autopilot_enabled(self.action(aid)["payload"]))
 
+    def test_late_chat_enable_cannot_undo_a_workspace_stop_during_the_same_model_turn(self):
+        body = studio_actions.build_shot_payload(fixture.shot()).model_dump(mode="json")
+        created = self.client.post("/agent/runs", json=body, headers=self.auth(self.alice))
+        self.assertEqual(created.status_code, 200, created.text)
+        rid = created.json()["id"]
+        main.agent_runs[rid].error = "post-tns check did not pass"
+        self.finish_run(rid, "failed")
+        agent_service.maybe_refund_failed_run(main.agent_runs[rid])
+        enable = "set_run_auto_retry", {"run_id": rid, "enabled": True}
+        run_retries.set_enabled(rid, self.alice, True)
+        with self.before_commit(lambda: run_retries.set_enabled(rid, self.alice, False),
+                                module=run_retries, operation="retry_run_update"):
+            self.send("请开启这条视频的自动重试", enable)
+        asyncio.run(run_retries.dispatch_ready_retries())
+        self.assert_charges(1)
+        self.assertEqual(self.balance(self.alice), 500)
+        for text in (
+            f"请不要开启任务 {rid} 的自动重试",
+            f"请开启任务 {rid} 的自动重试？",
+            f"“请开启任务 {rid} 的自动重试”",
+            f"请开启任务 {rid} 的自动重试，限一次",
+            f"请开启任务 {rid} 的自动重试，最多扣 10 积分",
+        ):
+            with self.subTest(text=text):
+                self.send(text, enable)
+                asyncio.run(run_retries.dispatch_ready_retries())
+                self.assert_charges(1)
+        accepted, = self.send(f"请开启任务 {rid} 的自动重试", enable)
+        self.assertEqual(accepted.get("id"), rid, accepted)
+        asyncio.run(run_retries.dispatch_ready_retries())
+        self.assert_charges(2)
+
     def test_checking_a_failed_workspace_run_cannot_opt_it_into_paid_retries(self):
         body = studio_actions.build_shot_payload(fixture.shot()).model_dump(mode="json")
         created = self.client.post("/agent/runs", json=body, headers=self.auth(self.alice))

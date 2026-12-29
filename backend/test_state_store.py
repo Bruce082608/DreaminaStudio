@@ -72,6 +72,29 @@ class StateStoreTest(unittest.TestCase):
             }.issubset(tables)
         )
 
+    def test_legacy_retry_switches_keep_their_backoff_and_cannot_reuse_a_pre_upgrade_enable(self):
+        self.add_user()
+        for rid in ("stopped", "deferred", "other"):
+            self.store.upsert_agent_run({"id": rid, "userId": "user-1", "status": "failed", "updatedAt": 5000})
+        with self.store.transaction() as connection:
+            fields = [row["name"] for row in connection.execute("PRAGMA table_info(agent_runs)")]
+            if "retry_revision" in fields:
+                connection.execute("ALTER TABLE agent_runs DROP COLUMN retry_revision")
+            connection.executemany(
+                """INSERT INTO agent_run_auto_retries(root_run_id,run_id,enabled,attempts,max_credit_cost,retry_after)
+                   VALUES(?,?,?,2,10,2000000000)""", [(rid, rid, rid == "deferred") for rid in ("stopped", "deferred")],
+            )
+        before = [self.store.get_agent_run_retry(rid) for rid in ("stopped", "deferred")]
+        migrated = StateStore(self.database_path)
+        self.assertEqual(before, [migrated.get_agent_run_retry(rid) for rid in ("stopped", "deferred")])
+        # A runtime progress snapshot must not overwrite a stop marker.
+        migrated.upsert_agent_run(migrated.get_agent_run("stopped"))
+        with StateStore(self.database_path).connection() as connection:
+            self.assertEqual(dict(connection.execute("SELECT id, retry_revision FROM agent_runs")),
+                             {"deferred": 1, "stopped": 1, "other": 0})
+            self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_existing_conversation_migrates_and_options_survive_reopen(self):
         self.add_user()
         self.store.create_studio_conversation(conversation_id="conv-migration", user_id="user-1", title="原对话")

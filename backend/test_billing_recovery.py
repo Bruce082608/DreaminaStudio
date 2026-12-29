@@ -260,6 +260,65 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(self.balance(), 1000)
         self.assertEqual(self.scheduler.snapshot()["pending"], 0)
 
+    async def test_replayed_workspace_enable_cannot_charge_again_after_a_stop_and_restart(self):
+        run = await self.failed_workspace_order()
+        path = f"/agent/runs/{run.id}"
+        toggle = path + "/auto-retry"
+        detail = (await self.client.get(path + "?follow_retry=true")).json()["autoRetry"]
+        self.assertEqual(detail["revision"], 0)
+        old = {"enabled": True, "expectedRevision": detail["revision"]}
+        started = await self.client.patch(toggle, json=old)
+        self.assertEqual(started.status_code, 200, started.text)
+        stopped = await self.client.patch(toggle, json={"enabled": False})
+        self.assertEqual(stopped.status_code, 200, stopped.text)
+        self.assertFalse(stopped.json()["autoRetry"]["enabled"])
+        agent_service.restore_persistent_state()
+        replay = await self.client.patch(toggle, json=old)
+        legacy = await self.client.patch(toggle, json={"enabled": True})
+        await run_retries.dispatch_ready_retries()
+        self.assertEqual(
+            (replay.status_code, legacy.status_code, self.balance(), len(self.store.list_agent_runs())),
+            (409, 409, 1000, 1),
+        )
+        current = (await self.client.get(path + "?follow_retry=true")).json()["autoRetry"]
+        self.assertGreater(current["revision"], detail["revision"])
+        self.assertTrue(current["canStart"])
+        fresh = {"enabled": True, "expectedRevision": current["revision"]}
+        accepted = await asyncio.gather(*(self.client.patch(toggle, json=fresh) for _ in range(3)))
+        self.assertEqual([response.status_code for response in accepted], [200, 200, 200])
+        await asyncio.gather(*(run_retries.dispatch_ready_retries() for _ in range(2)))
+        self.assertEqual((self.balance(), len(self.store.list_agent_runs())), (930, 2))
+        # A stop follows the chain to the queued child. The original tab's
+        # enable must never retarget to a newer attempt, even with a valid number.
+        child = (await self.client.get(path + "?follow_retry=true")).json()
+        self.assertNotEqual(child["id"], run.id)
+        self.assertTrue(child["autoRetry"]["enabled"])
+        with patch.object(runtime_state.event_bus, "publish", wraps=runtime_state.event_bus.publish) as published:
+            stopped = await self.client.patch(toggle, json={"enabled": False})
+        self.assertEqual(stopped.json()["id"], child["id"])
+        self.assertFalse(stopped.json()["autoRetry"]["enabled"])
+        update, = [call.args[1]["run"] for call in published.call_args_list if call.args[1]["type"] == "agent_run"]
+        self.assertEqual(update["id"], child["id"])
+        self.assertEqual(update.get("autoRetry"), stopped.json()["autoRetry"])
+        self.assertNotIn("autoRetry", agent_service.agent_run_storage_payload(main.agent_runs[child["id"]]))
+        stale = await self.client.patch(toggle, json=fresh)
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertIn("已有新的重试任务", stale.json()["detail"])
+        self.assertFalse(self.store.get_agent_run_retry(run.id)["enabled"])
+        self.assertEqual((self.balance(), len(self.store.list_agent_runs())), (930, 2))
+
+    async def test_duplicate_workspace_enable_must_not_remove_a_busy_gateway_backoff(self):
+        run = await self.failed_workspace_order()
+        path = f"/agent/runs/{run.id}/auto-retry"
+        first = await self.client.patch(path, json={"enabled": True})
+        self.assertEqual(first.status_code, 200, first.text)
+        self.store.defer_agent_run_retry(run.id, 4_102_444_800)
+        replay = await self.client.patch(path, json={"enabled": True})
+        self.assertEqual(replay.status_code, 200, replay.text)
+        await run_retries.dispatch_ready_retries()
+        self.assertEqual((self.balance(), len(self.store.list_agent_runs())), (1000, 1))
+        self.assertEqual(self.store.get_agent_run_retry(run.id)["retry_after"], 4_102_444_800)
+
     async def test_workspace_retry_rechecks_refund_and_manual_settlement_when_charging(self):
         for problem in ("manual_refunded", "manual_reconciliation", "missing_refund", "changed_amount"):
             with self.subTest(problem=problem):

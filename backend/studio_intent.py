@@ -23,11 +23,12 @@ class DirectorTurn:
     conversation_created_at: float | None = None
     execution_mode: str = "confirm"
     conversation_updated_at: float | None = None
-    target: tuple[str, float] | None = None
+    target: tuple[str, float] | tuple[str, float, int] | None = None
 
-    def check_target(self, resource_id: str, updated_at: float) -> None:
+    def check_target(self, resource_id: str, updated_at: float, *, retry_revision: int | None = None) -> None:
         """Match the human's selection before applying the model's suggested tool arguments."""
-        if self.target != (resource_id, updated_at):
+        target = (resource_id, updated_at) if retry_revision is None else (resource_id, updated_at, retry_revision)
+        if self.target != target:
             raise DirectorConflict("目标不明确或版本已变化，未提交。请核对任务编号或在方案卡片上确认。")
 
     @classmethod
@@ -101,6 +102,12 @@ _DRAFT = re.compile(r"(?:先|只|仅).{0,16}(?:草稿|分镜|文案|方案|脚�
 _POLITE_BRIEF = re.compile(r"(?:请问)?(?:能|能不能|可以)(?:帮我|给我)(?:拍|做|生成|制作|画)[^,，。？！?!]{1,50}吗[?？]?")
 _EDIT = re.compile(r"改|调整|加入|加上|追加|添加|补充|增加|换成|替换|编辑|缩短|延长")
 _AUTO_ON = re.compile(_COMMAND + r"(?:开启|启用|打开|恢复|重新启动|重新开始|继续|开始).{0,20}自动(?:跟进|重试|重提|重新提交)" + _NOT_REPORT)
+# Full task IDs exceed the short free-text gap above. Only allow the
+# longer form for a single, explicit command naming a concrete task.
+_NAMED_AUTO_ON = re.compile(
+    r"(?:请(?:帮我)?|帮我)?(?:开启|启用|打开|恢复)\s*(?:任务|方案|视频)\s*"
+    r"(?:agent|act)-[A-Za-z0-9_-]+\s*的?自动(?:重试|跟进|重提|重新提交)[。！!]*"
+)
 _AUTO_OFF = re.compile(r"(?:停|关闭|取消|不要|别|禁止).{0,16}(?:重试|跟进|重提)")
 _TAKE = re.compile(r"试拍|预览图|备选版本")
 _REQUEST_TAKE = re.compile(_COMMAND + r"(?:试拍|(?:生成|做|拍).{0,12}(?:预览图|备选版本))" + _NOT_REPORT)
@@ -222,7 +229,7 @@ class DirectorIntent:
         if self.question:
             return False
         if enabled:
-            return not self.stopped and bool(_AUTO_ON.search(self.text))
+            return not self.stopped and bool(_AUTO_ON.search(self.text) or _NAMED_AUTO_ON.fullmatch(self.text))
         return bool(_AUTO_OFF.search(self.text))
 
     @property

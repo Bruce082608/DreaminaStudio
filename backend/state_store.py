@@ -281,6 +281,7 @@ class StateStore:
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
                     user_email TEXT COLLATE NOCASE,
                     idempotency_key TEXT,
+                    retry_revision INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL,
                     stage TEXT NOT NULL,
                     created_at REAL NOT NULL,
@@ -611,6 +612,14 @@ class StateStore:
         self._migrate_upload_metadata()
         self._migrate_history_index()
         with self.transaction() as connection:
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(agent_runs)")}
+            if "retry_revision" not in columns:
+                # Keep the switch revision separate from progress snapshots.
+                # Previously stopped jobs cannot accept an unversioned replay.
+                connection.execute("ALTER TABLE agent_runs ADD COLUMN retry_revision INTEGER NOT NULL DEFAULT 0")
+                connection.execute("""UPDATE agent_runs SET retry_revision=1 WHERE id IN (
+                    SELECT root_run_id FROM agent_run_auto_retries UNION SELECT run_id FROM agent_run_auto_retries
+                )""")
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_director_receipts)")}
             if "retry_request_id" not in columns:
                 connection.execute("ALTER TABLE studio_director_receipts ADD COLUMN retry_request_id TEXT")
@@ -1728,6 +1737,12 @@ class StateStore:
         ).fetchone()
         return dict(row) if row is not None else None
 
+    def retry_revision(self, run_id: str, *, connection: sqlite3.Connection) -> int:
+        row = connection.execute("SELECT retry_revision FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+        if row is None:
+            raise RecordNotFoundError(run_id)
+        return row["retry_revision"]
+
     def set_agent_run_retry(self, root_id: str, run_id: str, enabled: bool, max_credit_cost: Optional[int], *,
                             connection: sqlite3.Connection) -> None:
         connection.execute(
@@ -1736,6 +1751,7 @@ class StateStore:
                ON CONFLICT(root_run_id) DO UPDATE SET enabled = excluded.enabled, error = NULL, retry_after = 0""",
             (root_id, run_id, enabled, max_credit_cost),
         )
+        connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (run_id,))
 
     def advance_agent_run_retry(self, previous_id: str, next_id: str, *, connection: sqlite3.Connection) -> bool:
         cursor = connection.execute(
@@ -1744,16 +1760,20 @@ class StateStore:
                  AND EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND status = 'failed')""",
             (next_id, previous_id, previous_id),
         )
+        if cursor.rowcount:
+            connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (previous_id,))
         return cursor.rowcount > 0
 
     def finish_agent_run_retry(
         self, run_id: str, error: Optional[str] = None, *, connection: Optional[sqlite3.Connection] = None,
     ) -> None:
         with self._write_scope(connection) as connection:
-            connection.execute(
+            cursor = connection.execute(
                 "UPDATE agent_run_auto_retries SET enabled = 0, error = ? WHERE run_id = ? AND enabled = 1",
                 (error, run_id),
             )
+            if cursor.rowcount:
+                connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (run_id,))
 
     def defer_agent_run_retry(self, run_id: str, retry_after: float) -> None:
         with self.transaction() as connection:
