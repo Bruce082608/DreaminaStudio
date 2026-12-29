@@ -150,6 +150,47 @@ class ReleaseSnapshotTest(unittest.TestCase):
         self.assertEqual(report["activeWorkers"], 1)
         self.assertEqual(report["enabledRetries"], 1)
 
+    def test_cancelled_debit_is_not_drained_until_its_matching_refund_is_written(self):
+        cancelled = {**self.run_record, "status": "cancelled", "stage": "cancelled"}
+        self.store.upsert_agent_run(cancelled)
+        report = self.check("--require-drained", code=2)
+        self.assertEqual((report["failedDebits"], report["cancelledDebits"]), (0, 1))
+        self.store.apply_credit_change(
+            user_id="fixture", amount=10, transaction={"id": "refund", "type": "refund"},
+            run={**cancelled, "creditRefund": 10, "creditRefundedAt": 1002},
+        )
+        self.assertTrue(self.check("--require-drained")["drained"])
+
+    def test_pending_result_after_refund_remains_visible_until_terminal_receipt(self):
+        self.store.apply_credit_change(
+            user_id="fixture", amount=10, transaction={"id": "refund", "type": "refund"},
+            run={**self.run_record, "status": "failed", "creditRefund": 10, "creditRefundedAt": 1002},
+        )
+        shot = {"id": "clip", "runId": "order", "status": "failed", "externalTaskId": "private-receipt"}
+        self.store.upsert_shot({**shot, "externalReconciliationState": "pending"})
+        self.store.upsert_shot({**shot, "id": "legacy", "error": "视频生成超过 30 分钟"})
+        report = self.check("--require-drained", code=2)
+        self.assertEqual((report["failedDebits"], report["pendingResults"]), (0, 2))
+        self.assertFalse(self.check()["drained"])
+        for clip, state in (("clip", "completed"), ("legacy", "expired")):
+            self.store.upsert_shot({**shot, "id": clip, "error": "视频生成超过 30 分钟",
+                                    "externalReconciliationState": state})
+        self.assertTrue(self.check("--require-drained")["drained"])
+
+    def test_outstanding_account_lease_is_not_silently_cleared_or_declared_drained(self):
+        self.store.create_jimeng_account({
+            "id": "slot", "displayName": "offline", "homeDir": str(self.root / "private-home"),
+            "tokenPoolFile": str(self.root / "private-test.json"),
+        })
+        self.store.acquire_jimeng_account_lease(
+            lease_id="reservation", account_id="slot", run_id="order", scene_id="clip", max_concurrency=1,
+            ttl_seconds=60,
+        )
+        report = self.check("--require-drained", code=2)
+        self.assertEqual((report["activeRuns"], report["accountLeases"]), (0, 1))
+        self.assertTrue(self.store.release_jimeng_account_lease("reservation"))
+        self.assertTrue(self.check("--require-drained")["drained"])
+
     def test_matching_refund_needs_no_repair_but_wrong_owner_does(self):
         self.store.apply_credit_change(
             user_id="fixture", amount=10, transaction={"id": "refund", "type": "refund"},

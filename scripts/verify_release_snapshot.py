@@ -16,7 +16,10 @@ import sys
 
 # These tables are additive. A pre-upgrade v15 backup need not contain them.
 RECEIPTS = ("retired_run_keys", "retired_studio_conversations", "retired_finalizations", "studio_director_receipts")
-UNSETTLED = ("activeRuns", "activePlans", "manualHolds", "failedDebits", "activeWorkers", "enabledRetries")
+UNSETTLED = (
+    "activeRuns", "activePlans", "manualHolds", "failedDebits", "cancelledDebits",
+    "activeWorkers", "enabledRetries", "pendingResults", "accountLeases",
+)
 
 
 def count_state(connection):
@@ -36,6 +39,20 @@ def count_state(connection):
         "manualHolds": scalar("SELECT COUNT(*) FROM agent_runs WHERE stage = 'manual_reconciliation'"),
         "activeWorkers": scalar("SELECT COUNT(*) FROM worker_jobs WHERE status IN ('pending','claimed','running')"),
         "enabledRetries": scalar("SELECT COUNT(*) FROM agent_run_auto_retries WHERE enabled = 1"),
+        # A snapshot is offline. Do not interpret leases against the verifier's
+        # clock or assume that a refund means that no remote result can arrive.
+        "accountLeases": scalar("SELECT COUNT(*) FROM jimeng_account_leases"),
+        "pendingResults": scalar("""
+            SELECT COUNT(*) FROM shots s JOIN agent_runs r ON r.id = s.run_id
+            WHERE r.status = 'failed' AND s.status <> 'completed'
+              AND COALESCE(json_extract(s.payload, '$.externalTaskId'), '') <> ''
+              AND CASE LOWER(TRIM(COALESCE(json_extract(s.payload, '$.externalReconciliationState'), '')))
+                    WHEN 'pending' THEN 1
+                    WHEN '' THEN (COALESCE(json_extract(r.payload, '$.error'), '') || ' ' ||
+                                  COALESCE(json_extract(s.payload, '$.error'), '')) LIKE '%生成超过%分钟%'
+                    ELSE 0
+                  END
+        """),
     }
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     for name in RECEIPTS:
@@ -43,7 +60,7 @@ def count_state(connection):
 
     # Deleting a finished creation intentionally keeps its accounting history.
     # Compare only surviving orders with their own debit and refund entries.
-    stats["ledgerMismatches"], stats["failedDebits"] = connection.execute("""
+    stats["ledgerMismatches"], stats["failedDebits"], stats["cancelledDebits"] = connection.execute("""
         WITH orders AS (
             SELECT id, user_id, status, stage,
                    COALESCE(json_extract(payload, '$.creditCost'), 0) AS cost,
@@ -59,6 +76,8 @@ def count_state(connection):
               OR (f.id IS NOT NULL AND (f.user_id != a.user_id OR d.id IS NULL OR NOT refunded
                                         OR f.amount != cost OR refund != cost))),
                COUNT(*) FILTER (WHERE a.status = 'failed' AND a.stage != 'manual_reconciliation'
+                                AND d.amount < 0 AND f.id IS NULL),
+               COUNT(*) FILTER (WHERE a.status = 'cancelled'
                                 AND d.amount < 0 AND f.id IS NULL)
         FROM orders a
         LEFT JOIN credit_transactions d ON d.run_id = a.id AND d.type = 'debit'
