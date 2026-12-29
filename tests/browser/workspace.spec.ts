@@ -5132,7 +5132,11 @@ async function mockAccount(page: Page, settings = accountSettings, ...otherPages
     if (path === '/auth/me/settings' && request.method() === 'PATCH') {
       const body = request.postDataJSON();
       calls.push({ path, body });
-      current = { ...current, ...body };
+      current = {
+        ...current, ...body,
+        ...('supportsNotificationPatch' in current && current.supportsNotificationPatch === true && body.notifications
+          ? { notifications: { ...current.notifications, ...body.notifications } } : {}),
+      };
       return reply(current);
     }
     if (path === '/auth/me/settings') return reply(current);
@@ -5443,6 +5447,86 @@ test('the director preset has its own optional visual style and saves independen
   await expect(creation.getByText('AI 导演预设已保存')).toBeVisible();
   expect(settingsCalls[1].body).toMatchObject({ directorDefaults: { ratio: '9:16', style: '' } });
   expect(errors).toEqual([]);
+});
+
+test('profile retry keeps local edits without restoring a stale low balance threshold', async ({ page, context }) => {
+  const phone = await context.newPage();
+  const desktop = await app(page);
+  const narrow = await app(phone);
+  const calls = await mockAccount(page, accountSettings, phone);
+  let offline = true;
+  await phone.route('**/api/auth/me/usage', route => offline ? route.fulfill({ status: 503 }) : route.fallback());
+  await page.goto('/#/profile');
+  await phone.goto('/#/profile');
+  const left = page.locator('#profile-notifications');
+  const right = phone.locator('#profile-notifications');
+  const threshold = '积分不足提醒线';
+  const completed = { name: '任务完成' };
+  const save = { name: '保存', exact: true };
+  await expect(right.getByLabel(threshold)).toHaveValue('100');
+  await right.getByRole('switch', completed).click();
+  await left.getByLabel(threshold).fill('275');
+  await left.getByRole('button', save).click();
+  await expect(left.getByText('通知设置已保存')).toBeVisible();
+  await expect(phone.locator('.profile-retry')).toBeVisible();
+  offline = false;
+  const updated = phone.waitForResponse('**/api/auth/me/settings');
+  await phone.getByRole('button', { name: '重新读取' }).click();
+  await (await updated).finished();
+  await expect(phone.locator('.profile-retry')).toHaveCount(0);
+  await right.getByRole('button', save).click();
+  await expect(right.getByText('通知设置已保存')).toBeVisible();
+  expect(calls[1].body).not.toHaveProperty('lowBalanceThreshold');
+  await page.reload();
+  await expect(left.getByLabel(threshold)).toHaveValue('275');
+  await expect(left.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'false');
+  expect([...desktop.errors, ...narrow.errors]).toEqual([]);
+});
+
+test('profile saves only edited notification switches on servers with nested PATCH support', async ({ page, context }) => {
+  const phone = await context.newPage();
+  await phone.setViewportSize({ width: 360, height: 690 });
+  const desktop = await app(page);
+  const mobile = await app(phone);
+  const settings = { ...accountSettings, supportsNotificationPatch: true };
+  const calls = await mockAccount(page, settings, phone);
+  let failedBody: unknown;
+  await phone.route('**/api/auth/me/settings', route => {
+    if (route.request().method() !== 'PATCH' || failedBody) return route.fallback();
+    failedBody = route.request().postDataJSON();
+    return route.fulfill({ status: 503, json: { detail: '设置服务暂时不可用' } });
+  });
+  await page.goto('/#/profile');
+  await phone.goto('/#/profile');
+  const left = page.locator('#profile-notifications');
+  const right = phone.locator('#profile-notifications');
+  const completed = { name: '任务完成' };
+  const failed = { name: '任务失败' };
+  const save = { name: '保存', exact: true };
+  await expect(right.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'true');
+  for (const [panel, label] of [[left, completed], [right, failed]] as const) {
+    await panel.getByRole('switch', label).click();
+    await panel.getByRole('button', save).click();
+    if (panel === right) {
+      await expect(panel.getByText('设置服务暂时不可用')).toBeVisible();
+      await expect(panel.getByRole('switch', failed)).toHaveAttribute('aria-checked', 'false');
+      expect(failedBody).toEqual({ notifications: { taskFailed: false } });
+      await panel.getByRole('button', save).click();
+    }
+    await expect(panel.getByText('通知设置已保存')).toBeVisible();
+  }
+  await page.reload();
+  await expect(left.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'false');
+  await expect(left.getByRole('switch', failed)).toHaveAttribute('aria-checked', 'false');
+  await right.getByRole('switch', failed).click();
+  await right.getByRole('button', save).click();
+  await expect(right.getByText('通知设置已保存')).toBeVisible();
+  expect(calls.map(call => call.body)).toEqual([
+    { notifications: { taskCompleted: false } },
+    { notifications: { taskFailed: false } },
+    { notifications: { taskFailed: true } },
+  ]);
+  expect([...desktop.errors, ...mobile.errors]).toEqual([]);
 });
 
 test('profile notification toggles and threshold edits survive saves from two open devices', async ({ page, context }) => {

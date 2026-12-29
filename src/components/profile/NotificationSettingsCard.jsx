@@ -19,17 +19,26 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(null);
-  const form = draft || saved;
+  // Re-reading a failed section can also refresh settings from another device.
+  // Keep only local edits so untouched fields follow the server's new values.
+  const form = {
+    notifications: { ...saved.notifications, ...draft?.notifications },
+    threshold: draft?.threshold ?? saved.threshold,
+  };
   const threshold = Number(form.threshold);
   const thresholdValid = /^\d+$/.test(form.threshold) && threshold <= MAX_THRESHOLD;
-  const notificationsChanged = Object.keys(DEFAULT_PREFERENCES)
-    .some((key) => form.notifications[key] !== saved.notifications[key]);
+  const notificationEdits = Object.entries(draft?.notifications || {})
+    .filter(([key, value]) => value !== saved.notifications[key]);
+  const notificationsChanged = notificationEdits.length > 0;
   const thresholdChanged = thresholdValid && threshold !== Number(saved.threshold);
   const changed = notificationsChanged || thresholdChanged || (form.notifications.lowBalance && !thresholdValid);
 
   function toggle(key, value) {
     setStatus(null);
-    setDraft({ ...form, notifications: { ...form.notifications, [key]: value } });
+    const notifications = { ...draft?.notifications };
+    if (value === saved.notifications[key]) delete notifications[key];
+    else notifications[key] = value;
+    setDraft({ ...draft, notifications });
   }
 
   async function handleSubmit(event) {
@@ -43,7 +52,10 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
     setStatus(null);
     try {
       await onSave({
-        ...(notificationsChanged && { notifications: form.notifications }),
+        ...(notificationsChanged && {
+          notifications: settings?.supportsNotificationPatch === true
+            ? Object.fromEntries(notificationEdits) : form.notifications,
+        }),
         ...(thresholdChanged && { lowBalanceThreshold: threshold }),
       });
       setDraft((current) => current === draft ? null : current);
@@ -90,7 +102,8 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
               maxLength={7}
               onChange={(event) => {
                 setStatus(null);
-                setDraft({ ...form, threshold: event.target.value.replace(/[^\d]/g, '') });
+                const value = event.target.value.replace(/[^\d]/g, '');
+                setDraft({ ...draft, threshold: value === saved.threshold ? undefined : value });
               }}
               value={form.threshold}
             />
