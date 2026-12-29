@@ -47,7 +47,9 @@ import {
   ThoughtMediumIcon,
 } from './LocalAgentIcons';
 import { API_BASE_URL, apiRequest } from '../utils/api';
-import { backendFetch, backendKey } from '../utils/desktopSession';
+import { backendKey } from '../utils/desktopSession';
+import { directorFetch } from '../utils/directorStream';
+import { pendingSubmission } from '../utils/pendingSubmission';
 import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
 import { registerNativeBackHandler } from '../utils/nativeBridge';
@@ -814,6 +816,13 @@ function ChatPane({
     restoredDraft?.attachments || libraryAttachments(initialInspiration?.assets, []).accepted
   ));
   const pendingSend = useRef(null);
+  const previousAttempt = useRef(null);
+  const [unconfirmed, setUnconfirmed] = useState(Boolean(restoredDraft?.unconfirmed));
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [choiceFeedback, setChoiceFeedback] = useState(null);
   const [retryQuestion, setRetryQuestion] = useState(null);
   const choiceTimer = useRef(null);
@@ -829,10 +838,10 @@ function ChatPane({
     }));
     writeStored(draftKey, input || inspiration || saved.length || draftVideoMode || draftModelChoice || draftExecutionMode
       ? JSON.stringify({
-        input, inspiration, attachments: saved, reasoningEffort, videoMode: draftVideoMode,
+        input, inspiration, attachments: saved, unconfirmed, reasoningEffort, videoMode: draftVideoMode,
         modelChoice: draftModelChoice, executionMode: draftExecutionMode,
       }) : null);
-  }, [draftKey, input, inspiration, attachments, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode]);
+  }, [draftKey, input, inspiration, attachments, unconfirmed, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
@@ -849,16 +858,14 @@ function ChatPane({
   const stickToBottomRef = useRef(true);
   const transport = useMemo(() => new DefaultChatTransport({
     api: `${API_BASE_URL}/studio-agent/chat`,
-    fetch: backendFetch,
+    fetch: directorFetch,
     headers: { Authorization: `Bearer ${token}` },
-    // The server keeps the history; sending only the newest message keeps requests small.
-    prepareSendMessagesRequest: ({ id, messages, trigger, messageId, body }) => ({
-      body: {
-        id, trigger, messageId, messages: messages.slice(-1),
-        reasoningEffort: normalizeReasoning(body?.reasoningEffort), videoMode: body?.videoMode,
-        modelChoice: body?.modelChoice, executionMode: body?.executionMode,
-      },
-    }),
+    prepareSendMessagesRequest: async ({ id, messages, trigger, body, requestMetadata }) => {
+      // Keep the SDK's local echo unique even if a previous partial reply
+      // remains visible. Only the newest user turn goes over the wire.
+      const key = await requestMetadata.reserveTurn();
+      return { body: { ...body, id, trigger, messageId: key, messages: [{ ...messages.at(-1), id: key }] } };
+    },
   }), [token]);
 
   // What the server had when these messages were loaded; a newer stamp means the
@@ -878,18 +885,22 @@ function ChatPane({
     onError: () => {
       if (modelChoice === 'uncensored') refreshModelAccess();
     },
-    onFinish: ({ isError, isAbort, isDisconnect, messages: finishedMessages }) => {
+    onFinish: ({ isError, isAbort, isDisconnect, finishReason, messages: finishedMessages }) => {
+      if (!mounted.current) return;
+      const interrupted = isError || isAbort || isDisconnect || finishReason === 'error';
       const latestPlan = latestPlanInMessages(finishedMessages);
       setLastPlan((current) => newerPlan(current, latestPlan));
       const sent = pendingSend.current;
       pendingSend.current = null;
       // A failed request keeps its text and attachments in the composer.
       // Remove only its local echo, never an answer that already started streaming.
-      if ((isError || isAbort || isDisconnect) && sent && finishedMessages.at(-1)?.id === sent.messageId) {
+      if (interrupted && sent && finishedMessages.at(-1)?.id === sent.messageId) {
         setMessages((current) => current.at(-1)?.id === sent.messageId ? current.slice(0, -1) : current);
       }
-      if ((isError || isAbort || isDisconnect) && sent?.question) setRetryQuestion(sent.question);
-      if (sent && !isError && !isAbort && !isDisconnect) {
+      if (interrupted && sent?.question) setRetryQuestion(sent.question);
+      if (sent && !interrupted) {
+        void sent.attempt?.finishTurn();
+        setUnconfirmed(false);
         setInput((current) => current === sent.input ? '' : current);
         setInspiration((current) => current === sent.inspiration ? null : current);
         setAttachments((current) => current.filter((item) => {
@@ -898,8 +909,8 @@ function ChatPane({
           return false;
         }));
       }
-      // Our own reply is already on screen; only adopt the server's new stamp.
-      checkActivityRef.current({ adopt: true });
+      // Reconcile an interrupted reply with any work already saved by the server.
+      checkActivityRef.current({ adopt: !interrupted });
       const lastAssistant = finishedMessages.findLast((item) => item.role === 'assistant');
       if (lastAssistant?.parts?.some((part) => WORKSPACE_MUTATING_TOOLS.has(toolNameOf(part)))) {
         onCreditsChanged?.();
@@ -1196,16 +1207,26 @@ function ChatPane({
     stickToBottomRef.current = true;
     setRetryQuestion(null);
     const messageId = generateId();
-    pendingSend.current = { messageId, input, inspiration, question, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
-    const body = { reasoningEffort, videoMode, modelChoice, executionMode };
+    setUnconfirmed(true);
+    const sent = { messageId, input, inspiration, question, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
+    pendingSend.current = sent;
+    const referenceIds = uniqueAttachments.map((item) => item.id);
+    const body = { reasoningEffort: normalizeReasoning(reasoningEffort), videoMode, modelChoice, executionMode };
+    const reserveTurn = async () => {
+      const attempt = await pendingSubmission(API_BASE_URL, userId,
+        ['director-chat', conversationId, trimmed, referenceIds, body], previousAttempt.current);
+      if (!mounted.current || pendingSend.current !== sent) throw new Error('对话已切换，请确认后再发送。');
+      previousAttempt.current = sent.attempt = attempt;
+      return attempt.key;
+    };
     sendMessage({
       id: messageId, role: 'user', parts: [{ type: 'text', text: trimmed }],
       metadata: readyAttachments.length ? {
-        referenceIds: uniqueAttachments.map((item) => item.id),
+        referenceIds,
         // Only for showing thumbnails until the conversation is reloaded from the server.
         references: uniqueAttachments.map((item) => ({ id: item.id, name: item.name, mediaType: item.mediaType })),
       } : undefined,
-    }, { body });
+    }, { body, metadata: { reserveTurn } });
     setAttachError('');
     return true;
   }
@@ -1516,6 +1537,9 @@ function ChatPane({
             <AlertTriangle size={14} />
             <span>{describeError(error)}</span>
           </div>
+        ) : null}
+        {unconfirmed && !busy && !error ? (
+          <p className="agent-attach-error" role="status">上次回复未确认，任务可能已执行。请先核对历史记录，再决定是否重试。</p>
         ) : null}
       </div>
 

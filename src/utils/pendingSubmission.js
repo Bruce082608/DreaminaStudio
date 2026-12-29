@@ -116,6 +116,8 @@ export async function pendingSubmission(apiBaseUrl, userId, operation, previous)
 
   return {
     key, signature, acknowledge, retire,
+    // A chat turn is acknowledged by the terminal SSE event, not a run receipt.
+    ...(operation[0] === 'director-chat' ? { finishTurn: clearIfCurrent } : {}),
     canRestore: durable || Boolean(session),
     limitedStorage: !durable || !session,
     get settled() { return settled; },

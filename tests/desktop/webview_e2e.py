@@ -103,9 +103,16 @@ class Backend(BaseHTTPRequestHandler):
                                             "runCount": 1}], "unfiledKey": group["id"]},
             "/models/availability": {"enabled": {}, "defaultVideoModel": "seedance2.0fast"},
             "/submission-control": {"paused": False},
+            "/studio-agent/conversations": [],
         }
         submission = self.command == "POST" and path == "/agent/runs"
-        if submission:
+        director = self.command == "POST" and path == "/studio-agent/chat"
+        if director:
+            self.server.turns.append(json.loads(payload))
+            mime, body = "text/event-stream", b'data: {"type":"start","messageId":"reply"}\n\n'
+            if len(self.server.turns) > 1:
+                body += b'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n'
+        elif submission:
             self.server.submissions.append((self.headers.get("Idempotency-Key"), json.loads(payload)))
             mime, body = "application/json", json.dumps({"detail": "请确认任务状态"}).encode()
         elif path in ("/agent/events", "/notifications/stream"):
@@ -115,6 +122,8 @@ class Backend(BaseHTTPRequestHandler):
         else:
             mime, body = "application/json", json.dumps(responses.get(path, {})).encode()
         self.send_response(409 if submission else 200)
+        if director:
+            self.send_header("x-vercel-ai-ui-message-stream", "v1")
         if submission:
             retired = account == "bob" and len(self.server.submissions) == 2
             self.send_header("X-Dreamina-Retired-Key", "1" if retired else "0")
@@ -130,6 +139,7 @@ def backend(account):
     with ThreadingHTTPServer(("127.0.0.1", 0), Backend) as server:
         server.requests = []
         server.submissions = []
+        server.turns = []
         server.account = account
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -146,9 +156,9 @@ def check_requests(server, logins):
     for method, path, bearer, route in requests:
         if route is not None or path == "/qa-stale" or (bearer and bearer != expected):
             raise AssertionError(f"Wrong routing or session: {server.account} {method} {path}")
-        if method == "POST" and path == "/agent/runs" and bearer != expected:
+        if method == "POST" and path in ("/agent/runs", "/studio-agent/chat") and bearer != expected:
             raise AssertionError("Missing authorization on submission")
-        if method == "POST" and path not in ("/auth/login", "/auth/refresh", "/agent/runs"):
+        if method == "POST" and path not in ("/auth/login", "/auth/refresh", "/agent/runs", "/studio-agent/chat"):
             raise AssertionError(f"Unexpected write: {server.account} {path}")
         if path.startswith("/outputs/") and not path.startswith(f"/outputs/{server.account}"):
             raise AssertionError(f"Wrong media: {server.account} {path}")
@@ -175,6 +185,16 @@ def check_submissions(a, b):
             not key or body != payload for key, body in a.submissions + b.submissions):
         raise AssertionError("Expected identical generation parameters and nonempty keys")
     print("Five explicit submissions, two ordinary retries, three independent keys; no provider calls")
+    if len(a.turns) != 3 or b.turns:
+        raise AssertionError("Unexpected director submission count or destination")
+    first, retry, fresh = a.turns
+    if first != retry or first["id"] != fresh["id"] or first["messageId"] == fresh["messageId"]:
+        raise AssertionError("Director retry changed its turn or a new turn reused a completed one")
+    for turn in a.turns:
+        message, = turn["messages"]
+        if not turn["messageId"] or message["id"] != turn["messageId"] or message["role"] != "user":
+            raise AssertionError("Mismatched director turn")
+    print("Director reused one unconfirmed turn and released it after the terminal event")
 
 
 def main():

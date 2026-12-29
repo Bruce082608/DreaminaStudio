@@ -11,6 +11,31 @@ function sessionStore(entries = new Map()) {
   };
 }
 
+test('director turns share a key only for identical unresolved intent on one service, owner and conversation', async () => {
+  const entries = new Map();
+  globalThis.window = { sessionStorage: sessionStore(entries), indexedDB: new IDBFactory() };
+  try {
+    const claim = (server = '/api', user = 'alice', conversation = 'conv1', refs = ['first', 'last'], mode = 'confirm') =>
+      pendingSubmission(server, user, ['director-chat', conversation, 'private intent', refs, { executionMode: mode }]);
+    const first = await claim();
+    const late = await claim();
+    assert.equal(late.key, first.key);
+    assert.notEqual((await claim('/other')).key, first.key);
+    assert.notEqual((await claim('/api', 'bob')).key, first.key);
+    assert.notEqual((await claim('/api', 'alice', 'conv2')).key, first.key);
+    assert.notEqual((await claim('/api', 'alice', 'conv1', ['last', 'first'])).key, first.key);
+    assert.notEqual((await claim('/api', 'alice', 'conv1', undefined, 'auto')).key, first.key);
+    assert.doesNotMatch(JSON.stringify([...entries]), /alice|conv1|first|last|private intent/);
+    await first.finishTurn();
+    const next = await claim();
+    assert.notEqual(next.key, first.key);
+    await late.finishTurn();
+    assert.equal((await claim()).key, next.key);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
 test('pending keys isolate servers, owners, prompts and ordered references without storing draft contents', async () => {
   const entries = new Map();
   globalThis.window = { sessionStorage: sessionStore(entries) };
