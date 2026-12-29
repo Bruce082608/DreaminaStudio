@@ -197,19 +197,61 @@ class AppReleasesTest(unittest.TestCase):
 
     def test_ota_package_checks_publisher_role_after_zipping(self):
         self._populate_web_dist()
-        write = zipfile.ZipFile.write
+        stream = releases._stream_web_dist
 
-        def demote(archive, *args, **kwargs):
-            write(archive, *args, **kwargs)
-            app_config.get_state_store().update_user_role(self.admin.id, "user")
+        def demote(root, files, archive=None):
+            result = stream(root, files, archive)
+            if archive:
+                app_config.get_state_store().update_user_role(self.admin.id, "user")
+            return result
 
-        with patch.object(zipfile.ZipFile, "write", demote):
+        with patch.object(releases, "_stream_web_dist", demote):
             result = self.client.post(
                 "/admin/app-releases/android/ota/publish-live",
                 headers=self._headers(self.admin.email), json={},
             )
         self.assertEqual(result.status_code, 403, result.text)
         self.assertEqual(list(app_config.APP_OTA_DIR.iterdir()), [])
+
+    def test_ota_does_not_publish_a_mixed_build_if_files_change_during_packaging(self):
+        self._populate_web_dist()
+        collect = releases._collect_web_dist_files
+
+        def replace_dist(*args, **kwargs):
+            result = collect(*args, **kwargs)
+            self._populate_web_dist("<html>v2</html>")
+            return result
+
+        with patch.object(releases, "_collect_web_dist_files", side_effect=replace_dist):
+            result = self.client.post(
+                "/admin/app-releases/android/ota/publish-live",
+                headers=self._headers(self.admin.email), json={},
+            )
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(list(app_config.APP_OTA_DIR.iterdir()), [])
+        self.assertIsNone(releases.get_admin_android_release_state()["otaCurrent"])
+
+    def test_ota_skips_files_resolving_outside_the_distribution_root(self):
+        self._populate_web_dist()
+        root = app_config.WEB_DIST_DIR.resolve()
+        linked = root / "linked.txt"
+        linked.write_text("placeholder")
+        outside = self.data_dir / "other.txt"
+        outside.write_text("not a web asset")
+        resolve = Path.resolve
+
+        # Simulate a mounted link also on Windows hosts without symlink privileges.
+        def resolve_link(path, *args, **kwargs):
+            return outside if path == linked else resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", resolve_link):
+            result = self.client.post(
+                "/admin/app-releases/android/ota/publish-live",
+                headers=self._headers(self.admin.email), json={},
+            )
+        self.assertEqual(result.status_code, 200, result.text)
+        with zipfile.ZipFile(app_config.APP_OTA_DIR / result.json()["otaCurrent"]["fileName"]) as archive:
+            self.assertEqual(sorted(archive.namelist()), ["assets/index-abc.js", "index.html"])
 
     def test_ota_rollback_rejects_an_incomplete_bundle(self):
         self._populate_web_dist()

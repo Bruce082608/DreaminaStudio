@@ -8,9 +8,10 @@ import re
 import secrets
 import sqlite3
 import threading
-from dataclasses import dataclass, field
 import time
 import zipfile
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -321,7 +322,7 @@ def _ota_file_available(record: Optional[Dict[str, Any]]) -> bool:
 def _collect_web_dist_files(dist_root: Path, exclude_large_video: bool = True) -> Tuple[List[Tuple[str, Path]], int, int, float, str]:
     root = dist_root.resolve()
     index_file = root / "index.html"
-    if not root.is_dir() or not index_file.is_file():
+    if not root.is_dir() or not index_file.is_file() or not index_file.resolve().is_relative_to(root):
         return [], 0, 0, 0.0, ""
 
     files: List[Tuple[str, Path]] = []
@@ -330,7 +331,7 @@ def _collect_web_dist_files(dist_root: Path, exclude_large_video: bool = True) -
     latest_mtime = 0.0
 
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
+        if not path.is_file() or not path.resolve().is_relative_to(root):
             continue
         rel = path.relative_to(root).as_posix()
         parts = rel.split("/")
@@ -349,19 +350,27 @@ def _collect_web_dist_files(dist_root: Path, exclude_large_video: bool = True) -
         if stat.st_mtime > latest_mtime:
             latest_mtime = stat.st_mtime
 
+    return files, total_bytes, excluded_bytes, latest_mtime, _stream_web_dist(root, files)
+
+
+def _stream_web_dist(root: Path, files: List[Tuple[str, Path]], archive: Optional[zipfile.ZipFile] = None) -> str:
+    """Hash the exact bytes that enter the archive, even during a deploy."""
     hasher = hashlib.sha256()
     for rel, path in files:
+        if not path.resolve().is_relative_to(root):
+            raise HTTPException(status_code=409, detail="前端构建目录已变化，请重新打包。")
         hasher.update(rel.encode("utf-8"))
         hasher.update(b"\0")
-        with path.open("rb") as fh:
-            while True:
-                chunk = fh.read(256 * 1024)
-                if not chunk:
-                    break
-                hasher.update(chunk)
+        try:
+            with path.open("rb") as fh, (archive.open(rel, "w") if archive else nullcontext()) as output:
+                while chunk := fh.read(256 * 1024):
+                    hasher.update(chunk)
+                    if output is not None:
+                        output.write(chunk)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=409, detail="前端构建目录已变化，请重新打包。") from exc
         hasher.update(b"\n")
-
-    return files, total_bytes, excluded_bytes, latest_mtime, hasher.hexdigest()
+    return hasher.hexdigest()
 
 
 def inspect_web_dist(ota_current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -679,9 +688,9 @@ def publish_ota_from_web_dist(
     max_bytes = _max_ota_bytes()
 
     try:
-        with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-            for rel, src_path in files:
-                archive.write(src_path, arcname=rel)
+        with zipfile.ZipFile(temp_path, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            if _stream_web_dist(dist_dir.resolve(), files, archive) != content_hash:
+                raise HTTPException(status_code=409, detail="打包期间前端内容已变化，请在构建完成后重试。")
         zip_size = temp_path.stat().st_size
         if zip_size == 0:
             raise HTTPException(status_code=500, detail="生成的热更新包为空。")
