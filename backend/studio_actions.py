@@ -61,6 +61,7 @@ try:
     from .runtime_state import agent_runs, event_bus, uploaded_references
     from .schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from .state_store import PLAN_RUN_KEY, RecordNotFoundError
+    from .studio_intent import DirectorTurn
     from .settings_service import assert_task_submission_allowed, default_generation_model
     from .generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from .performance import finish_before_cancel, run_blocking
@@ -88,6 +89,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from runtime_state import agent_runs, event_bus, uploaded_references
     from schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from state_store import PLAN_RUN_KEY, RecordNotFoundError
+    from studio_intent import DirectorTurn
     from settings_service import assert_task_submission_allowed, default_generation_model
     from generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from performance import finish_before_cancel, run_blocking
@@ -635,6 +637,7 @@ def propose_plan(
     reference_images: Sequence[ReferenceImageInput] = (),
     style: str = "",
     frame_image_model: str = DEFAULT_FRAME_IMAGE_MODEL,
+    director_turn: Optional[DirectorTurn] = None,
 ) -> Dict[str, Any]:
     """Validate and price a plan; store it as pending. Errors come back per shot."""
     if not shots:
@@ -768,6 +771,7 @@ def propose_plan(
         kind=KIND_PLAN,
         status=STATUS_PENDING,
         supersede_pending=True,
+        director_turn=director_turn,
         payload={
             "title": title.strip()[:60] or "视频制作方案",
             "summary": summary.strip()[:2000],
@@ -785,6 +789,7 @@ def propose_plan(
 
 async def submit_director_single(
     request: AgentCreatePayload, user: UserRecord, conversation_id: str,
+    *, director_turn: Optional[DirectorTurn] = None,
 ) -> Tuple[AgentRun, str]:
     """Give a direct full-auto task the same durable follow-up as one plan
     shot, without superseding drafts or moving the user's selected folder."""
@@ -802,21 +807,21 @@ async def submit_director_single(
         "title": title, "shots": [shot], "totalCredits": credits, "events": [],
         "autopilot": {"enabled": True}, "autoExecute": True, "perShotRetries": True,
     }
-    async with plan_lock(action_id):
+    # The charge, turn, action and run must become visible together. A crash
+    # before admission must not leave an uncharged 'waiting' shot to dispatch.
+    def attach(connection, run: AgentRun) -> None:
+        shot.update(status="submitted", runId=run.id)
         store.create_studio_action(
             action_id=action_id, user_id=user.id, conversation_id=conversation_id,
             kind=KIND_PLAN, status=STATUS_RUNNING, payload=payload,
+            director_turn=director_turn, connection=connection,
         )
-        try:
-            run = await video_service.create_run(
-                request, user, idempotency_key=_idempotency_key(action_id, shot), max_credit_cost=credits,
-            )
-        except HTTPException:
-            # An initial admission refusal is not a failed generation.
-            store.update_studio_action(action_id, status=STATUS_FAILED, expected_statuses=[STATUS_RUNNING])
-            raise
-        shot.update(status="submitted", runId=run.id)
-        store.update_studio_action(action_id, payload=payload, expected_statuses=[STATUS_RUNNING])
+
+    async with plan_lock(action_id):
+        run = await video_service.create_run(
+            request, user, idempotency_key=_idempotency_key(action_id, shot), max_credit_cost=credits,
+            on_commit=attach,
+        )
     return run, action_id
 
 
@@ -1085,7 +1090,7 @@ def _renew_generated_reference(payload: Dict[str, Any], shot: Dict[str, Any]) ->
 
 async def edit_plan_shot(
     action_id: str, index: int, user: UserRecord, edit: ShotEdit, *, director_style: Optional[str] = None,
-    additional_images: Sequence[str] = (),
+    additional_images: Sequence[str] = (), director_turn: Optional[DirectorTurn] = None,
 ) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
@@ -1173,6 +1178,9 @@ async def edit_plan_shot(
         store = get_state_store()
         with store.transaction() as connection:
             video_service.current_submission_user(store, user, connection)
+            if director_turn:
+                store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
+                                               action_id=action_id)
             if not store.update_studio_action(
                 action_id, status=status, payload=payload,
                 expected_updated_at=action["updatedAt"], connection=connection,
@@ -1275,7 +1283,7 @@ def quote_take(action_id: str, index: int, kind: str, user: UserRecord) -> Dict[
 
 async def generate_take(
     action_id: str, index: int, kind: str, expected_credits: int, nonce: str, user: UserRecord,
-    *, expected_updated_at: Optional[float] = None,
+    *, expected_updated_at: Optional[float] = None, director_turn: Optional[DirectorTurn] = None,
 ) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
@@ -1297,6 +1305,9 @@ async def generate_take(
         def record_trial(connection, run: AgentRun) -> None:
             # Link the trial in the same transaction as the debit and run.
             # A concurrent edit, dismissal or cleanup must abort all three.
+            if director_turn:
+                store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
+                                               action_id=action_id, run_id=run.id)
             takes.append({"nonce": nonce, "kind": kind, "runId": run.id})
             if not store.update_studio_action(
                 action_id, payload=payload, expected_updated_at=action["updatedAt"], connection=connection,

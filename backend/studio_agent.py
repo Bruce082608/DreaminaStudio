@@ -21,13 +21,13 @@ from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence
 
 try:
     from . import generation_timing, process_memory
-    from .studio_intent import DirectorIntent
+    from .studio_intent import DirectorIntent, DirectorReplay, DirectorTurn
     from .model_availability import generation_is_available, load_model_availability
     from .performance import run_blocking
 except ImportError:  # pragma: no cover
     import generation_timing
     import process_memory
-    from studio_intent import DirectorIntent
+    from studio_intent import DirectorIntent, DirectorReplay, DirectorTurn
     from model_availability import generation_is_available, load_model_availability
     from performance import run_blocking
 
@@ -194,6 +194,7 @@ class StudioAgentDeps:
     current_brief: str = ""
     new_brief: bool = False
     intent: Optional[DirectorIntent] = None
+    turn: Optional[DirectorTurn] = None
 
 
 AUTO_EXECUTION_INSTRUCTIONS = """
@@ -382,7 +383,11 @@ async def _authorize_director_tool(ctx: RunContext[StudioAgentDeps], *, call, to
             "set_plan_autopilot", "set_run_auto_retry", "propose_cancel_runs",
         }):
             return {"error": "本轮只查询或暂停，不允许提交新任务或修改数据。", "submitted": False}
-    return await handler(args)
+    try:
+        return await handler(args)
+    except DirectorReplay as replay:
+        return {"error": str(replay), "submitted": False, "originalActionId": replay.receipt["actionId"],
+                "originalRunId": replay.receipt["runId"]}
 
 
 studio_agent: Agent[StudioAgentDeps, str] = Agent(
@@ -836,6 +841,7 @@ async def revise_plan_shot(
             action_id, shot["index"], ctx.deps.user, edit,
             director_style=(ctx.deps.director_defaults or {}).get("style", ""),
             additional_images=ctx.deps.images.required,
+            director_turn=ctx.deps.turn,
         )
         if ctx.deps.execution_mode == "auto" and (not intent or intent.create):
             try:
@@ -906,6 +912,7 @@ async def propose_production_plan(
         "director_plan_quote", studio_actions.propose_plan,
         ctx.deps.user, ctx.deps.conversation_id, title, summary, shots,
         auto_execute=auto_mode,
+        director_turn=ctx.deps.turn,
         reference_images=reference_images or (), style=defaults.get("style", ""),
         frame_image_model=defaults.get("frameImageModel", studio_actions.DEFAULT_FRAME_IMAGE_MODEL),
     )
@@ -1134,7 +1141,9 @@ async def create_single_run(
         studio_actions.check_image_mentions(payload)
         if folder_key.strip():
             payload = payload.model_copy(update={"folderKey": folder_key.strip()})
-        run, action_id = await studio_actions.submit_director_single(payload, ctx.deps.user, ctx.deps.conversation_id)
+        run, action_id = await studio_actions.submit_director_single(
+            payload, ctx.deps.user, ctx.deps.conversation_id, director_turn=ctx.deps.turn,
+        )
         return {**run_summary(run), "folderKey": run.folderKey, "autoExecuted": True,
                 "actionId": action_id, "autoFollow": True}
     except HTTPException as exc:
@@ -1216,8 +1225,14 @@ async def create_run_follow_up(
                 "requiresConfirmation": True,
                 "error": "本次只报价，尚未授权转正片或超分。请告知用户所需积分并等待确认。",
             }
+        def bind_follow_up(connection, child):
+            if ctx.deps.turn:
+                app_config.get_state_store().bind_director_submission(
+                    connection, ctx.deps.user.id, ctx.deps.conversation_id, ctx.deps.turn, run_id=child.id,
+                )
+
         run = await follow_up_service.create_follow_up_run(
-            run_id, kind, ctx.deps.user, resolution=resolution, mode=mode,
+            run_id, kind, ctx.deps.user, resolution=resolution, mode=mode, on_commit=bind_follow_up,
         )
         return {
             **run_summary(run),
@@ -1273,6 +1288,7 @@ async def generate_shot_take(
         view = await studio_actions.generate_take(
             action_id, shot["index"], kind, quote["credits"], secrets.token_hex(8), ctx.deps.user,
             expected_updated_at=action["updatedAt"],
+            director_turn=ctx.deps.turn,
         )
         updated_shot = next(
             (item for item in [*view.get("shots", []), *view.get("videoShots", [])] if item["index"] == shot["index"]),

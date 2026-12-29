@@ -1,13 +1,19 @@
 """Real chat streams, isolated SQLite, a scripted model and no generation provider."""
 
 import asyncio
+import json
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from backend import agent_service, follow_up_service, main, run_retries, studio_actions
+from pydantic_ai.models.function import DeltaToolCall
+
+from backend import agent_service, app_config, follow_up_service, main, run_retries, studio_actions
 from backend import test_studio_actions as fixture
 from backend import test_studio_director_autonomy as autonomy
 from backend.test_studio_agent import ScriptedModel, chat_body, stream_events, user_message
+from backend.test_studio_followup import FollowUpTestBase, ScriptedFunctionModel
+from backend.studio_intent import DirectorReplay, DirectorTurn
 
 
 def single(**overrides):
@@ -186,3 +192,162 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.send("请开启这条视频的自动重试", enable)
         asyncio.run(run_retries.dispatch_ready_retries())
         self.assert_charges(2)
+
+    def submit(self, text, message_id, model):
+        body = {**chat_body(self.conversation, [user_message(text, message_id)]), "executionMode": "auto"}
+        response = self.post_chat(self.alice, body, model)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.text
+
+    def assert_recovered(self, text, message_id, expected_id):
+        sentinel = ScriptedModel([single(), "不应重新调用模型。"])
+        result = self.submit(text, message_id, sentinel)
+        self.assertEqual(len(sentinel.seen_messages), 0)
+        self.assertIn(expected_id, result)
+        self.assertIn("未重复扣费", result)
+        self.assertTrue(result.strip().endswith("data: [DONE]"))
+
+    def test_one_message_cannot_purchase_two_plans_or_switch_tools_to_purchase_again(self):
+        self.send("新任务：请只拍一条咖啡广告", plan(), plan(), single(prompt="换一种说法，再拍一次"))
+        self.assert_charges(1)
+        self.assertEqual(len(main.get_state_store().list_studio_actions(user_id=self.alice.id)), 1)
+
+    def test_parallel_single_tool_calls_share_a_single_paid_intent(self):
+        class Parallel(ScriptedModel):
+            async def stream(self, messages, info):
+                if not self.seen_messages:
+                    self.seen_messages.append(messages)
+                    yield {i: DeltaToolCall(name="create_single_run", json_args=json.dumps(single()[1]),
+                                            tool_call_id=f"parallel-{i}") for i in (0, 1)}
+                else:
+                    yield "已核对。"
+
+        reply = self.submit("请拍一条咖啡广告", "parallel-user", Parallel([]))
+        self.assertNotIn('"type":"error"', reply)
+        self.assert_charges(1)
+        self.assertEqual(len(main.get_state_store().list_studio_actions(user_id=self.alice.id)), 1)
+
+    def test_repeat_reuses_original_task_until_completion_then_a_fresh_message_can_order_again(self):
+        text = "新任务：请拍一条咖啡广告"
+        original, = self.send(text, single(), message_id="original-id")
+        rid = original["id"]
+        self.assert_recovered(text, "original-id", rid)
+        self.assert_recovered(text, "legacy-new-id", rid)
+        self.assert_recovered(text, "", rid)
+        self.assert_charges(1)
+        self.finish_run(rid)
+        asyncio.run(studio_actions.dispatch_running_plans())
+        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel(["视频交付完成。"])))
+        self.assertEqual(self.action(original["actionId"])["status"], "completed")
+        self.assert_recovered(text, "original-id", rid)
+        second, = self.send(text, single(), message_id="deliberate-second")
+        self.assertNotEqual(second["id"], rid)
+        self.assert_charges(2)
+
+    def test_recovery_after_a_model_failure_does_not_depend_on_the_unsaved_chat_history(self):
+        class Dropped(ScriptedModel):
+            async def stream(self, messages, info):
+                if self.seen_messages:
+                    raise RuntimeError("simulated disconnect after dispatch")
+                async for item in super().stream(messages, info):
+                    yield item
+
+        text = "请生成一个咖啡视频"
+        result = self.submit(text, "original-id", Dropped([plan()]))
+        self.assertIn('"type":"error"', result)
+        self.assertEqual(main.get_state_store().get_studio_conversation(self.conversation)["messageCount"], 0)
+        self.assert_charges(1)
+        rid = self.scheduler.tasks[0].run_id
+        self.restart()
+        self.assert_recovered(text, "legacy-replaced-the-id", rid)
+        self.assert_charges(1)
+
+    def restart(self):
+        main.agent_runs.clear()
+        main.agent_run_idempotency.clear()
+        main.shots_db.clear()
+        self.scheduler.tasks.clear()
+        app_config._state_store_cache = None
+        agent_service.restore_persistent_state()
+        for _ in range(2):
+            asyncio.run(agent_service.resume_persistent_tasks())
+            asyncio.run(studio_actions.dispatch_running_plans())
+
+    def test_restart_after_single_debit_recovers_the_already_attached_original_id(self):
+        submit = self.scheduler.submit_many
+        visible = []
+
+        async def interrupt(*args, **kwargs):
+            await submit(*args, **kwargs)
+            actions = main.get_state_store().list_studio_actions(user_id=self.alice.id)
+            visible.extend(action["payload"]["shots"][0].get("runId") for action in actions)
+            raise RuntimeError("simulated crash after debit")
+
+        text = "拍一个茶馆短片"
+        with patch.object(self.scheduler, "submit_many", side_effect=interrupt):
+            result = self.submit(text, "crash-id", ScriptedModel([single(), "完成。"]))
+        self.assertIn('"type":"error"', result)
+        self.assert_charges(1)
+        rid = self.scheduler.tasks[0].run_id
+        self.assertEqual(visible, [rid])
+        self.restart()
+        self.assert_recovered(text, "crash-id", rid)
+        self.assert_charges(1)
+
+    def test_a_rejected_admission_does_not_consume_the_turn(self):
+        self.set_balance(self.alice, 0)
+        text = "拍一条咖啡广告"
+        denied, = self.send(text, single(), message_id="same")
+        self.assertIn("error", denied)
+        self.assert_charges(0)
+        self.set_balance(self.alice, 100)
+        accepted, = self.send(text, single(), message_id="same")
+        self.assertEqual(accepted["status"], "queued")
+        self.assert_charges(1)
+
+    def test_repeated_trial_and_upscale_cannot_purchase_extra_versions_in_one_turn(self):
+        draft, = self.send("给我两镜咖啡广告方案", plan(2), mode="confirm")
+        take = {"action_id": draft["actionId"], "kind": "video"}
+        first, second = self.send("请试拍一个版本", *[
+            ("generate_shot_take", dict(take, shot_number=i)) for i in (1, 2)
+        ])
+        self.assertTrue(first["autoExecuted"])
+        self.assertIn("error", second)
+        self.assert_charges(1)
+        video = autonomy.DirectorAutonomyWorkflowTest._create_stored_video_run(self, "agent-qa-second", self.alice)
+        with patch.object(follow_up_service, "assert_model_available"), patch.object(follow_up_service, "assert_provider_ready"):
+            self.send("请超分到1080p，快速模式", *[
+                ("create_run_follow_up", {"run_id": video.id, "kind": "upscale", "resolution": res, "mode": "fast"})
+                for res in ("1080p", "4k")
+            ])
+        self.assert_charges(2)
+
+    def test_independent_workers_cannot_supersede_a_duplicate_order_while_claiming_it(self):
+        store = main.get_state_store()
+        def claim(index):
+            turn = DirectorTurn.from_chat(f"legacy-{index}", "同一未完成订单", ["photo-one", "photo-two"])
+            try:
+                return store.create_studio_action(
+                    action_id=f"claim-{index}", user_id=self.alice.id, conversation_id=self.conversation,
+                    kind=studio_actions.KIND_PLAN, status="pending", payload={"shots": []},
+                    supersede_pending=True, director_turn=turn,
+                )["id"]
+            except DirectorReplay as duplicate:
+                return duplicate.receipt["actionId"]
+
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            results = list(workers.map(claim, range(6)))
+        self.assertEqual(len(set(results)), 1)
+        self.assertEqual(self.action(results[0])["status"], "pending")
+        self.assertEqual(len(store.list_studio_actions(user_id=self.alice.id)), 1)
+        for user, conversation, ids in (
+            (self.bob.id, self.conversation, ["photo-one", "photo-two"]),
+            (self.alice.id, "conv-other", ["photo-one", "photo-two"]),
+            (self.alice.id, self.conversation, ["photo-two", "photo-one"]),
+        ):
+            turn = DirectorTurn.from_chat("legacy-1", "同一未完成订单", ids)
+            self.assertIsNone(store.find_director_submission(user, conversation, turn))
+        with store.connection() as db:
+            stored = db.execute("SELECT * FROM studio_director_receipts").fetchall()
+        self.assertEqual(len(stored), 1)
+        self.assertNotRegex(str(dict(stored[0])), r"legacy-|同一未完成订单|photo-")

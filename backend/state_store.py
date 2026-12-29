@@ -12,8 +12,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 try:
     from .performance import observe
+    from .studio_intent import DirectorReplay, DirectorTurn
 except ImportError:  # pragma: no cover
     from performance import observe
+    from studio_intent import DirectorReplay, DirectorTurn
 
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
@@ -520,6 +522,19 @@ class StateStore:
                     ON studio_agent_actions(user_id, status);
                 CREATE INDEX IF NOT EXISTS ix_studio_agent_actions_status
                     ON studio_agent_actions(status, kind);
+
+                CREATE TABLE IF NOT EXISTS studio_director_receipts (
+                    request_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    conversation_id TEXT NOT NULL,
+                    brief_digest TEXT NOT NULL,
+                    message_digest TEXT NOT NULL,
+                    action_id TEXT REFERENCES studio_agent_actions(id) ON DELETE CASCADE,
+                    run_id TEXT,
+                    response_saved INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS ix_director_receipts_brief
+                    ON studio_director_receipts(user_id, conversation_id, brief_digest);
 
                 CREATE TABLE IF NOT EXISTS studio_inspiration_reports (
                     id TEXT PRIMARY KEY,
@@ -2084,6 +2099,7 @@ class StateStore:
     def append_studio_conversation_messages(
         self, *, conversation_id: str, user_id: str, messages: List[Dict[str, Any]],
         title: Optional[str] = None, connection: Optional[sqlite3.Connection] = None,
+        director_request_id: Optional[str] = None,
     ) -> None:
         """Append a completed turn without overwriting a concurrent stop message."""
         with self._write_scope(connection) as connection:
@@ -2095,6 +2111,12 @@ class StateStore:
                 return
             history = json.loads(row["messages"])
             history.extend(messages)
+            if director_request_id:
+                connection.execute(
+                    """UPDATE studio_director_receipts SET response_saved=1
+                       WHERE request_id=? AND user_id=? AND conversation_id=?""",
+                    (director_request_id, user_id, conversation_id),
+                )
             connection.execute(
                 """
                 UPDATE studio_agent_conversations
@@ -2200,6 +2222,48 @@ class StateStore:
             "updatedAt": row["updated_at"],
         }
 
+    def find_director_submission(
+        self, user_id: str, conversation_id: str, turn: DirectorTurn,
+        *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[dict]:
+        if connection is None:
+            with self.connection() as connection:
+                return self.find_director_submission(user_id, conversation_id, turn, connection=connection)
+        # Older clients can generate another message ID when retrying a lost
+        # stream. Preserve an unfinished order across those retries. A fresh
+        # message after a completed, recorded order can intentionally repeat it.
+        receipt = connection.execute(
+            """
+            SELECT d.action_id AS actionId, COALESCE(d.run_id, json_extract(a.payload, '$.shots[0].runId')) AS runId
+            FROM studio_director_receipts d
+            LEFT JOIN studio_agent_actions a ON a.id=d.action_id AND a.user_id=d.user_id
+            LEFT JOIN agent_runs r ON r.id=d.run_id AND r.user_id=d.user_id
+            WHERE d.user_id=? AND d.conversation_id=? AND d.brief_digest=?
+              AND (d.request_id=? OR (d.message_digest<>'' AND d.message_digest=?) OR d.response_saved=0
+                   OR (d.run_id IS NULL AND a.status IN ('pending','running','partial'))
+                   OR r.status IN ('queued','generating','reconciling'))
+            ORDER BY d.rowid DESC LIMIT 1
+            """,
+            (user_id, conversation_id, turn.brief_digest, turn.request_id, turn.message_digest),
+        ).fetchone()
+        return dict(receipt) if receipt else None
+
+    def bind_director_submission(
+        self, connection: sqlite3.Connection, user_id: str, conversation_id: str, turn: DirectorTurn,
+        *, action_id: Optional[str] = None, run_id: Optional[str] = None,
+    ) -> None:
+        # Must run inside the same BEGIN IMMEDIATE as the action, edit or
+        # charged run. A duplicate aborts all side effects of the losing tool.
+        prior = self.find_director_submission(user_id, conversation_id, turn, connection=connection)
+        if prior:
+            raise DirectorReplay(prior)
+        connection.execute(
+            """INSERT INTO studio_director_receipts
+               (request_id,user_id,conversation_id,brief_digest,message_digest,action_id,run_id)
+               VALUES (?,?,?,?,?,?,?)""",
+            (turn.request_id, user_id, conversation_id, turn.brief_digest, turn.message_digest, action_id, run_id),
+        )
+
     def create_studio_action(
         self,
         *,
@@ -2210,10 +2274,16 @@ class StateStore:
         status: str,
         payload: Dict[str, Any],
         supersede_pending: bool = False,
+        director_turn: Optional[DirectorTurn] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> Dict[str, Any]:
         now = time.time()
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             if supersede_pending:
+                if director_turn and (prior := self.find_director_submission(
+                    user_id, conversation_id, director_turn, connection=connection,
+                )):
+                    raise DirectorReplay(prior)
                 # Supersession and insertion are one operation. Update only
                 # the marker so a concurrent trial or cleanup isn't overwritten.
                 connection.execute(
@@ -2242,6 +2312,8 @@ class StateStore:
                     now,
                 ),
             )
+            if director_turn:
+                self.bind_director_submission(connection, user_id, conversation_id, director_turn, action_id=action_id)
             row = connection.execute(
                 "SELECT * FROM studio_agent_actions WHERE id = ?",
                 (action_id,),
