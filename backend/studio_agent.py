@@ -66,6 +66,7 @@ try:
         run_retries,
         studio_actions,
         studio_context,
+        studio_follow_up_scope,
         studio_gateway,
         studio_inspiration,
         studio_media_review,
@@ -109,6 +110,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import run_retries
     import studio_actions
     import studio_context
+    import studio_follow_up_scope
     import studio_gateway
     import studio_inspiration
     import studio_media_review
@@ -1225,6 +1227,21 @@ async def create_run_follow_up(
                 "requiresConfirmation": True,
                 "error": "本次只报价，尚未授权转正片或超分。请告知用户所需积分并等待确认。",
             }
+        if ctx.deps.intent:
+            requested_at = next((
+                part.timestamp.timestamp()
+                for message in reversed(getattr(ctx, "messages", [])) if isinstance(message, ModelRequest)
+                for part in reversed(message.parts) if isinstance(part, UserPromptPart)
+                and part.content not in (LAST_STEP_NOTE, EARLIER_TURNS_OMITTED)
+            ), None)
+            confirmation = await run_blocking(
+                "director_followup_scope", studio_follow_up_scope.conversion_confirmation, app_config.get_state_store(),
+                user_id=ctx.deps.user.id, conversation_id=ctx.deps.conversation_id, source=source,
+                text=ctx.deps.intent.text, kind=kind, quote=quote, requested_at=requested_at,
+            )
+            if confirmation:
+                return {**quote, "requiresConfirmation": True, "submitted": False, "error": confirmation}
+
         def bind_follow_up(connection, child):
             if ctx.deps.turn:
                 app_config.get_state_store().bind_director_submission(

@@ -316,10 +316,19 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assert_charges(1)
         video = autonomy.DirectorAutonomyWorkflowTest._create_stored_video_run(self, "agent-qa-second", self.alice)
         with patch.object(follow_up_service, "assert_model_available"), patch.object(follow_up_service, "assert_provider_ready"):
-            self.send("请超分到1080p，快速模式", *[
+            # An unrelated workspace video is not the implicit target while
+            # the conversation contains a two-shot plan and an active take.
+            quote, = self.send("请超分到1080p，快速模式", (
+                "create_run_follow_up", {"run_id": video.id, "kind": "upscale", "resolution": "1080p", "mode": "fast"},
+            ))
+            self.assertTrue(quote["requiresConfirmation"])
+            self.assert_charges(1)
+            first, second = self.send(f"请把 {video.id} 超分到1080p，快速模式", *[
                 ("create_run_follow_up", {"run_id": video.id, "kind": "upscale", "resolution": res, "mode": "fast"})
                 for res in ("1080p", "4k")
             ])
+            self.assertTrue(first["autoExecuted"])
+            self.assertFalse(second.get("autoExecuted"))
         self.assert_charges(2)
 
     def test_independent_workers_cannot_supersede_a_duplicate_order_while_claiming_it(self):
