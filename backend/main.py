@@ -112,8 +112,8 @@ app.add_middleware(
     allow_origins=CORS_ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
-    expose_headers=["X-MFA-Required", "Retry-After", "X-Required-Credits", "X-Dreamina-Retired-Key"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Range"],
+    expose_headers=["X-MFA-Required", "Retry-After", "X-Required-Credits", "X-Dreamina-Retired-Key", "Content-Range"],
 )
 
 app.include_router(auth_routes.router)

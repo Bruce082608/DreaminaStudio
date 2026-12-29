@@ -1274,6 +1274,27 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         stored_user = main.get_state_store().get_user(email=user.email)
         self.assertTrue(stored_user["passwordHash"].startswith("$argon2id$"))
 
+    def test_allowed_web_client_can_validate_the_range_of_a_signed_download(self):
+        output = self.outputs_dir / "range.mp4"
+        output.write_bytes(b"full content")
+        url = main.sign_output_url("/api/outputs/range.mp4").removeprefix("/api")
+        origin = "http://localhost:5173"
+        preflight = self.client.options(url, headers={
+            "Origin": origin, "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization,range",
+        })
+        self.assertEqual(preflight.status_code, 200)
+        for offset, expected in ((0, b"full content"), (5, b"content")):
+            response = self.client.get(url, headers={"Origin": origin, "Range": f"bytes={offset}-"})
+            self.assertEqual(response.status_code, 206)
+            self.assertEqual(response.content, expected)
+            self.assertEqual(response.headers["content-range"], f"bytes {offset}-11/12")
+            self.assertEqual(response.headers["access-control-allow-origin"], origin)
+            exposed = response.headers.get("access-control-expose-headers", "").lower()
+            self.assertIn("content-range", {header.strip() for header in exposed.split(",")})
+        other = self.client.get(url, headers={"Origin": "https://other.example", "Range": "bytes=0-"})
+        self.assertNotIn("access-control-allow-origin", other.headers)
+
     def test_output_url_accepts_valid_signature_and_rejects_expired_or_tampered(self):
         output_file = self.outputs_dir / "nested" / "final.mp4"
         output_file.parent.mkdir(parents=True)
