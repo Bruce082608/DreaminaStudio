@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { unzipSync } from 'fflate';
 
@@ -5122,10 +5122,10 @@ const accountSettings = {
   lowBalanceThreshold: 100,
 };
 
-async function mockAccount(page: Page, settings = accountSettings) {
+async function mockAccount(page: Page, settings = accountSettings, ...otherPages: Page[]) {
   const calls: { path: string; body: unknown }[] = [];
   let current = structuredClone(settings);
-  await page.route('**/api/auth/me/**', async (route) => {
+  const handle = async (route: Route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/api', '');
     const reply = (body: unknown) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
@@ -5150,7 +5150,8 @@ async function mockAccount(page: Page, settings = accountSettings) {
         userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1' },
     ]);
     return route.fallback();
-  });
+  };
+  for (const client of [page, ...otherPages]) await client.route('**/api/auth/me/**', handle);
   return calls;
 }
 
@@ -5444,6 +5445,36 @@ test('the director preset has its own optional visual style and saves independen
   expect(errors).toEqual([]);
 });
 
+test('profile notification toggles and threshold edits survive saves from two open devices', async ({ page, context }) => {
+  const phone = await context.newPage();
+  await phone.setViewportSize({ width: 360, height: 680 });
+  const state = await app(page);
+  const mobile = await app(phone);
+  const calls = await mockAccount(page, accountSettings, phone);
+  await page.goto('/#/profile');
+  await phone.goto('/#/profile');
+  const desktop = page.locator('#profile-notifications');
+  const narrow = phone.locator('#profile-notifications');
+  const threshold = '积分不足提醒线';
+  const completed = { name: '任务完成' };
+  const save = { name: '保存', exact: true };
+  await expect(narrow.getByLabel(threshold)).toHaveValue('100');
+  await desktop.getByLabel(threshold).fill('250');
+  await desktop.getByRole('button', save).click();
+  await expect(desktop.getByText('通知设置已保存')).toBeVisible();
+  await narrow.getByRole('switch', completed).click();
+  await narrow.getByRole('button', save).click();
+  await expect(narrow.getByText('通知设置已保存')).toBeVisible();
+  await page.reload();
+  await expect(desktop.getByLabel(threshold)).toHaveValue('250');
+  await expect(desktop.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'false');
+  expect(calls.map(call => call.body)).toEqual([
+    { lowBalanceThreshold: 250 },
+    { notifications: { ...accountSettings.notifications, taskCompleted: false } },
+  ]);
+  expect([...state.errors, ...mobile.errors]).toEqual([]);
+});
+
 test('profile distinguishes a failed status from disabled 2FA and keeps the threshold when turning alerts off', async ({ page }) => {
   const { errors } = await app(page);
   const calls = await mockAccount(page);
@@ -5471,7 +5502,10 @@ test('profile distinguishes a failed status from disabled 2FA and keeps the thre
   await notifications.getByRole('switch', { name: '积分不足' }).click();
   await notifications.getByRole('button', { name: '保存' }).click();
   await expect(notifications.getByText('通知设置已保存')).toBeVisible();
-  expect(calls.at(-1)?.body).toMatchObject({ lowBalanceThreshold: 100, notifications: { lowBalance: false } });
+  expect(calls.at(-1)?.body).toEqual({ notifications: { ...accountSettings.notifications, lowBalance: false } });
+  await page.reload();
+  await expect(notifications.getByLabel('积分不足提醒线')).toHaveValue('100');
+  await expect(notifications.getByLabel('积分不足提醒线')).toBeDisabled();
   expect(errors).toEqual([]);
 });
 

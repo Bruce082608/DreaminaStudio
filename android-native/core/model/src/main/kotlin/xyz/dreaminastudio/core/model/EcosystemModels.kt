@@ -1,5 +1,7 @@
 package xyz.dreaminastudio.core.model
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.net.URI
@@ -392,13 +394,29 @@ data class AccountSettings(
     val directorDefaults: DirectorDefaults = DirectorDefaults(),
     val notifications: NotificationPreferences = NotificationPreferences(),
     val lowBalanceThreshold: Int = 100,
-)
+) {
+    fun profileUpdate(
+        creationDefaults: CreationDefaults? = null,
+        notifications: NotificationPreferences = this.notifications,
+        lowBalanceThreshold: Int = this.lowBalanceThreshold,
+    ) = AccountSettingsUpdate(
+        creationDefaults = creationDefaults?.takeIf { it != this.creationDefaults },
+        notifications = notifications.takeIf { it != this.notifications },
+        lowBalanceThreshold = lowBalanceThreshold.takeIf { it != this.lowBalanceThreshold },
+    )
+}
 
+// DreaminaJson encodes defaults globally. PATCH must omit untouched groups.
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AccountSettingsUpdate(
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val creationDefaults: CreationDefaults? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val directorDefaults: DirectorDefaults? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val notifications: NotificationPreferences? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val lowBalanceThreshold: Int? = null,
 )
 

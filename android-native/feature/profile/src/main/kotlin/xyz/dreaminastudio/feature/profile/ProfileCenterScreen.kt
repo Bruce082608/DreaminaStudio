@@ -401,6 +401,8 @@ fun ProfileCenterScreen(
         ProfileSheet.CREATION_DEFAULTS -> CreationDefaultsSheet(
             settings = uiState.settings,
             contractState = uiState.contractState,
+            isRefreshing = uiState.isRefreshing,
+            onRefresh = viewModel::refreshAll,
             isSaving = uiState.isSavingSettings,
             bannerMessage = uiState.bannerMessage,
             errorMessage = uiState.errorMessage,
