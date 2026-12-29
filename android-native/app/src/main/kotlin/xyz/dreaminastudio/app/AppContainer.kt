@@ -51,7 +51,7 @@ class AppContainer(context: Context) {
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .addInterceptor(DynamicBaseUrlInterceptor(serverConfigStore))
-        .addInterceptor(AuthInterceptor(tokenStore))
+        .addInterceptor(AuthInterceptor(tokenStore) { serverConfigStore.currentConfig.apiBaseUrl })
         .apply {
             if (BuildConfig.DEBUG) {
                 addInterceptor(
