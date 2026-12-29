@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import httpx2
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic_ai.models.function import FunctionModel
 
@@ -186,15 +187,26 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
         self.assertFalse(cleared.json()["enabled"])
 
     def redeem_package(self, member, package_id):
-        """Buy a package the 链动小铺 way: an admin issues a code and the member redeems it."""
+        """Buy a package the 链动小铺 way: a super admin issues a code and the member redeems it."""
         package = billing_service.get_recharge_package(package_id)
         batch = recharge_codes.create_recharge_code_batch(
             recharge_codes.RechargeCodeBatchInput(
                 packageId=package.id, quantity=1, credits=package.credits, priceCny=package.priceCny,
             ),
-            self.admin,
+            self.super_admin,
         )
         recharge_codes.redeem_recharge_code(recharge_codes.RechargeCodeInput(code=batch["codes"][0]), member)
+
+    def test_gateway_admin_cannot_issue_a_code_to_unlock_member_access(self):
+        package = billing_service.get_recharge_package("creator_500")
+        with self.assertRaises(HTTPException) as denied:
+            recharge_codes.create_recharge_code_batch(
+                recharge_codes.RechargeCodeBatchInput(
+                    packageId=package.id, quantity=1, credits=package.credits, priceCny=package.priceCny,
+                ),
+                self.admin,
+            )
+        self.assertEqual(denied.exception.status_code, 403)
 
     def test_only_completed_qualifying_purchases_unlock_gateway(self):
         self.assertEqual(self.enable().status_code, 200)
@@ -331,7 +343,7 @@ class StudioGatewayTest(IsolatedDataMixin, unittest.TestCase):
                     recharge_codes.RechargeCodeBatchInput(
                         packageId=package.id, quantity=1, credits=package.credits, priceCny=package.priceCny,
                     ),
-                    self.admin,
+                    self.super_admin,
                 )
                 self.assertFalse(billing_service.user_has_paid_director_tier(member.id))
                 recharge_codes.redeem_recharge_code(recharge_codes.RechargeCodeInput(code=batch["codes"][0]), member)
