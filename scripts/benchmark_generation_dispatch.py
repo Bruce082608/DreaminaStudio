@@ -1,6 +1,6 @@
 """Measure dispatch without CLI calls, network, SQLite or an account login.
 
-Run from any checkout containing scripts/benchmark_local_reliability.py:
+Run from the repository root:
     python scripts/benchmark_generation_dispatch.py
 To time an older checkout with the same script, change to its root and run
 the command with an absolute path to this script.
@@ -17,7 +17,7 @@ import time
 
 async def measure_untraced(size, samples):
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler, GenerationTask
-    from scripts.benchmark_local_reliability import timings
+    from benchmark_local_reliability import timings
 
     gate = asyncio.Event()
     full = asyncio.Event()
@@ -72,7 +72,10 @@ def main():
     if not Path("backend/generation_scheduler.py").is_file():
         parser.error("run from the target repository root")
     sys.path.insert(0, str(Path.cwd()))
-    from scripts.benchmark_local_reliability import measure_queue
+    # The scheduler comes from the target checkout. Always use this script's
+    # measurement helper, even if the target predates both benchmark scripts.
+    sys.path.insert(1, str(Path(__file__).resolve().parent))
+    from benchmark_local_reliability import measure_queue
 
     result = {"python": sys.version.split()[0], "workload": vars(args), "sizes": {}}
     for size in args.sizes:
