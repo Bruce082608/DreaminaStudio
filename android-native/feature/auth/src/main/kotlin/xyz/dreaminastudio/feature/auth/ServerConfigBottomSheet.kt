@@ -65,7 +65,7 @@ fun ServerConfigBottomSheet(
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
         title = "服务器设置",
-        subtitle = "配置${stringResource(DesignR.string.product_name)}后端地址，保存后立即生效",
+        subtitle = "更换${stringResource(DesignR.string.product_name)}服务器会退出当前账号，需重新登录",
     ) {
         Text(
             text = "快速预设",

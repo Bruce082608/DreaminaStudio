@@ -12,56 +12,67 @@ import xyz.dreaminastudio.core.model.EmailVerificationResponse
 import xyz.dreaminastudio.core.model.PasswordResetPayload
 import xyz.dreaminastudio.core.model.PublicUser
 import xyz.dreaminastudio.core.model.RegisterPayload
+import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.SessionState
 
-class AuthRepository(
-    context: Context,
+internal interface UserCache {
+    fun saveCachedUser(user: PublicUser)
+    fun loadCachedUser(): PublicUser?
+    fun clearCachedUser()
+}
+
+class AuthRepository internal constructor(
     private val api: DreaminaApi,
-    private val tokenStore: AndroidKeystoreTokenStore,
-    private val serverConfigStore: ServerConfigStore,
+    private val tokenStore: LoginStore,
+    private val serverConfigStore: ServerSettings,
+    private val cache: UserCache,
 ) {
-    private val userCachePrefs: SharedPreferences = context.applicationContext
-        .getSharedPreferences(PREFS_USER_CACHE, Context.MODE_PRIVATE)
+    constructor(context: Context, api: DreaminaApi, tokenStore: LoginStore, serverConfigStore: ServerSettings) :
+        this(api, tokenStore, serverConfigStore, AndroidUserCache(context))
 
     private val _session = MutableStateFlow<SessionState>(SessionState.Loading)
     val session: StateFlow<SessionState> = _session.asStateFlow()
 
     private val server: String get() = serverConfigStore.currentConfig.apiBaseUrl
 
+    // Distinguish logout + login from token rotations within one signed-in session.
+    @Volatile private var loginIdentity = Any()
+    @Volatile private var revision = Any()
+
     fun savedLogin(): SavedLogin = tokenStore.savedLogin(server)
 
     fun forgetPassword(email: String) = tokenStore.forgetPassword(server, email.trim())
 
     suspend fun bootstrap() {
-        // Upgrade existing installations before an expired token clears the user cache.
-        if (savedLogin().email.isEmpty()) {
-            loadCachedUser()?.let { tokenStore.saveLogin(server, it.email, null) }
+        val started = revision
+        val token = synchronized(this) {
+            if (savedLogin().email.isEmpty()) {
+                cache.loadCachedUser()?.let { tokenStore.saveLogin(server, it.email, null) }
+            }
+            tokenStore.getToken()?.takeIf { it.isNotBlank() } ?: run {
+                logout()
+                return
+            }
         }
-        val token = tokenStore.getToken()
-        if (token.isNullOrBlank()) {
-            clearCachedUser()
-            _session.value = SessionState.Unauthenticated
-            return
-        }
-
         try {
             val user = api.getMe()
-            saveCachedUser(user)
-            _session.value = SessionState.Authenticated(token = token, user = user, offlineDegraded = false)
+            synchronized(this) {
+                if (started !== revision) return
+                cache.saveCachedUser(user)
+                _session.value = SessionState.Authenticated(token, user)
+            }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (throwable: Throwable) {
-            val parsed = ApiErrorParser.parseThrowable(throwable)
-            if (parsed.statusCode == 401 || parsed.statusCode == 403) {
-                logout()
-            } else {
-                val cached = loadCachedUser()
-                if (cached != null) {
-                    _session.value = SessionState.Authenticated(
-                        token = token,
-                        user = cached,
-                        offlineDegraded = true,
-                    )
+            val status = ApiErrorParser.parseThrowable(throwable).statusCode
+            synchronized(this) {
+                if (started !== revision) return
+                if (status == 401 || status == 403) {
+                    logout()
                 } else {
-                    _session.value = SessionState.Unauthenticated
+                    _session.value = cache.loadCachedUser()?.let {
+                        SessionState.Authenticated(token, it, offlineDegraded = true)
+                    } ?: SessionState.Unauthenticated
                 }
             }
         }
@@ -74,7 +85,7 @@ class AuthRepository(
         rememberPassword: Boolean = false,
     ): Result<PublicUser> {
         return try {
-            val target = server
+            val started = revision
             val response = api.login(
                 AuthPayload(
                     email = email.trim(),
@@ -82,8 +93,9 @@ class AuthRepository(
                     totpCode = totpCode?.trim()?.takeIf { it.isNotEmpty() },
                 ),
             )
-            tokenStore.saveLogin(target, response.user.email, password.takeIf { rememberPassword })
-            Result.success(applyAuthResponse(response))
+            Result.success(signIn(started, response, password.takeIf { rememberPassword }))
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (throwable: Throwable) {
             Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
         }
@@ -93,6 +105,8 @@ class AuthRepository(
         return try {
             val response = api.requestRegistrationCode(EmailVerificationRequest(email = email.trim()))
             Result.success(response)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (throwable: Throwable) {
             Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
         }
@@ -115,7 +129,7 @@ class AuthRepository(
         verificationCode: String,
     ): Result<PublicUser> {
         return try {
-            val target = server
+            val started = revision
             val response = api.register(
                 RegisterPayload(
                     name = name.trim(),
@@ -125,54 +139,109 @@ class AuthRepository(
                     verificationCode = verificationCode.trim(),
                 ),
             )
-            tokenStore.saveLogin(target, response.user.email, null)
-            Result.success(applyAuthResponse(response))
+            Result.success(signIn(started, response, null))
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (throwable: Throwable) {
             Result.failure(ApiException(ApiErrorParser.parseThrowable(throwable), throwable))
         }
     }
 
+    @Synchronized
+    private fun signIn(started: Any, response: AuthResponse, password: String?): PublicUser {
+        check(started === revision) { "登录会话已变更，请重新登录" }
+        tokenStore.saveLogin(server, response.user.email, password)
+        loginIdentity = Any()
+        return applyAuthResponse(response)
+    }
+
     suspend fun refreshSession(): Result<PublicUser> {
-        return try {
-            val currentToken = tokenStore.getToken()
-            if (currentToken.isNullOrBlank()) {
-                _session.value = SessionState.Unauthenticated
+        val started = revision
+        synchronized(this) {
+            if (tokenStore.getToken().isNullOrBlank()) {
+                logout()
                 return Result.failure(ApiException(ApiErrorParser.parse(401, null)))
             }
+        }
+        return try {
             val response = api.refreshToken()
-            Result.success(applyAuthResponse(response))
+            synchronized(this) {
+                check(started === revision) { "登录会话已更新" }
+                val current = _session.value as? SessionState.Authenticated
+                check(current == null || response.user.id == current.user.id) { "账号不匹配，请重新登录" }
+                Result.success(applyAuthResponse(response))
+            }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (throwable: Throwable) {
             val parsed = ApiErrorParser.parseThrowable(throwable)
-            if (parsed.statusCode == 401 || parsed.statusCode == 403) {
-                logout()
+            synchronized(this) {
+                if (started === revision && parsed.statusCode in setOf(401, 403)) logout()
             }
             Result.failure(ApiException(parsed, throwable))
         }
     }
 
-    fun applyAuthResponse(auth: AuthResponse): PublicUser {
+    internal suspend fun updateAccount(
+        passwordChanged: Boolean = false,
+        submit: suspend () -> AuthResponse,
+    ): PublicUser {
+        val owner = loginIdentity
+        val response = submit()
+        return synchronized(this) {
+            val current = _session.value as? SessionState.Authenticated
+            check(owner === loginIdentity && current?.user?.id == response.user.id) { "登录会话已变更" }
+            if (passwordChanged) tokenStore.forgetPassword(server, response.user.email)
+            applyAuthResponse(response)
+        }
+    }
+
+    private fun applyAuthResponse(auth: AuthResponse): PublicUser {
+        revision = Any()
         tokenStore.saveToken(auth.token)
-        saveCachedUser(auth.user)
-        _session.value = SessionState.Authenticated(
-            token = auth.token,
-            user = auth.user,
-            offlineDegraded = false,
-        )
+        cache.saveCachedUser(auth.user)
+        _session.value = SessionState.Authenticated(auth.token, auth.user)
         return auth.user
     }
 
-    fun logout() {
+    private fun clearSession() {
+        revision = Any()
+        loginIdentity = Any()
         tokenStore.clearToken()
-        clearCachedUser()
+        cache.clearCachedUser()
+    }
+
+    @Synchronized
+    fun logout() {
+        clearSession()
         _session.value = SessionState.Unauthenticated
     }
 
-    private fun saveCachedUser(user: PublicUser) {
+    @Synchronized
+    fun switchServer(url: String, prefix: String?): ServerConfig {
+        val target = ServerUrlNormalizer.normalizeInput(url, prefix)
+        val config = ServerConfig(target.serverUrl, target.apiPrefix)
+        if (config.apiBaseUrl == server) return serverConfigStore.currentConfig
+        // Clear before the new endpoint can be observed. Populate its login form afterwards.
+        clearSession()
+        return try {
+            serverConfigStore.saveConfig(url, prefix)
+        } finally {
+            _session.value = SessionState.Unauthenticated
+        }
+    }
+}
+
+private class AndroidUserCache(context: Context) : UserCache {
+    private val userCachePrefs: SharedPreferences = context.applicationContext
+        .getSharedPreferences(PREFS_USER_CACHE, Context.MODE_PRIVATE)
+
+    override fun saveCachedUser(user: PublicUser) {
         val encoded = DreaminaJson.instance.encodeToString(PublicUser.serializer(), user)
         userCachePrefs.edit().putString(KEY_USER_JSON, encoded).apply()
     }
 
-    private fun loadCachedUser(): PublicUser? {
+    override fun loadCachedUser(): PublicUser? {
         val raw = userCachePrefs.getString(KEY_USER_JSON, null) ?: return null
         return try {
             DreaminaJson.instance.decodeFromString(PublicUser.serializer(), raw)
@@ -181,7 +250,7 @@ class AuthRepository(
         }
     }
 
-    private fun clearCachedUser() {
+    override fun clearCachedUser() {
         userCachePrefs.edit().remove(KEY_USER_JSON).apply()
     }
 

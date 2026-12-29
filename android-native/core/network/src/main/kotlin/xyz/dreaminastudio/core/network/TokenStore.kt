@@ -20,11 +20,17 @@ interface TokenStore {
     fun clearToken()
 }
 
+interface LoginStore : TokenStore {
+    fun savedLogin(server: String): SavedLogin
+    fun saveLogin(server: String, email: String, password: String?)
+    fun forgetPassword(server: String, email: String)
+}
+
 /**
  * Persists the JWT bearer token encrypted via Android Keystore AES-256-GCM
  * inside private SharedPreferences.
  */
-class AndroidKeystoreTokenStore(context: Context) : TokenStore {
+class AndroidKeystoreTokenStore(context: Context) : LoginStore {
 
     private val prefs: SharedPreferences = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -78,13 +84,13 @@ class AndroidKeystoreTokenStore(context: Context) : TokenStore {
     // Keep login preferences separate from the short-lived bearer token. Bind
     // ciphertext to both the selected API and the account, including after logout.
     @Synchronized
-    fun savedLogin(server: String): SavedLogin {
+    override fun savedLogin(server: String): SavedLogin {
         val email = prefs.getString("email:$server", null) ?: return SavedLogin()
         return SavedLogin(email, decrypt("password:$server", "$server\u0000$email"))
     }
 
     @Synchronized
-    fun saveLogin(server: String, email: String, password: String?) {
+    override fun saveLogin(server: String, email: String, password: String?) {
         val encrypted = password?.let {
             runCatching { encrypt(it, "$server\u0000$email") }.getOrNull()
         }
@@ -93,7 +99,7 @@ class AndroidKeystoreTokenStore(context: Context) : TokenStore {
     }
 
     @Synchronized
-    fun forgetPassword(server: String, email: String) {
+    override fun forgetPassword(server: String, email: String) {
         if (email.equals(prefs.getString("email:$server", null), ignoreCase = true)) {
             prefs.edit().remove("password:$server").apply()
         }

@@ -42,9 +42,9 @@ class ProfileRepository(
     suspend fun updateProfile(
         payload: ProfileUpdatePayload,
     ): Result<PublicUser> = safeApiCall {
-        val response = api.updateProfile(payload)
-        if (!payload.newPassword.isNullOrEmpty()) authRepository.forgetPassword(response.user.email)
-        authRepository.applyAuthResponse(response)
+        authRepository.updateAccount(passwordChanged = !payload.newPassword.isNullOrEmpty()) {
+            api.updateProfile(payload)
+        }
     }
 
     suspend fun uploadAvatar(
@@ -65,13 +65,11 @@ class ProfileRepository(
             metadata = metadata,
             onProgress = onProgress,
         )
-        val response = api.uploadAvatar(avatarPart)
-        authRepository.applyAuthResponse(response)
+        authRepository.updateAccount { api.uploadAvatar(avatarPart) }
     }
 
     suspend fun revokeOtherSessions(): Result<PublicUser> = safeApiCall {
-        val response = api.revokeOtherSessions()
-        authRepository.applyAuthResponse(response)
+        authRepository.updateAccount { api.revokeOtherSessions() }
     }
 
     suspend fun getMfaStatus(): Result<MfaStatusResponse> = safeApiCall {
@@ -83,18 +81,16 @@ class ProfileRepository(
     }
 
     suspend fun enableMfa(code: String): Result<PublicUser> = safeApiCall {
-        val response = api.enableMfa(TotpConfirmPayload(code = code.trim()))
-        authRepository.applyAuthResponse(response)
+        authRepository.updateAccount { api.enableMfa(TotpConfirmPayload(code = code.trim())) }
     }
 
     suspend fun disableMfa(
         password: String,
         code: String,
     ): Result<PublicUser> = safeApiCall {
-        val response = api.disableMfa(
-            TotpDisablePayload(password = password, code = code.trim()),
-        )
-        authRepository.applyAuthResponse(response)
+        authRepository.updateAccount {
+            api.disableMfa(TotpDisablePayload(password = password, code = code.trim()))
+        }
     }
 
     companion object {

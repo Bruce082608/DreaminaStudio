@@ -293,9 +293,13 @@ class AuthViewModel(
     }
 
     fun saveServerConfig(rawUrl: String, apiPrefix: String?): Result<ServerConfig> {
+        val state = _uiState.value
+        if (state.isSubmitting || state.isSendingCode) {
+            return Result.failure(IllegalArgumentException("请等待当前登录或验证请求完成后再切换服务器"))
+        }
         return try {
             val previous = serverConfig.value
-            val saved = serverConfigStore.saveConfig(rawUrl, apiPrefix)
+            val saved = authRepository.switchServer(rawUrl, apiPrefix)
             if (previous != saved) {
                 countdownJob?.cancel()
                 _uiState.value = loginForm()

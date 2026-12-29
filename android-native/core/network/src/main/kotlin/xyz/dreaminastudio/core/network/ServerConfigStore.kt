@@ -137,7 +137,12 @@ object ServerUrlNormalizer {
     }
 }
 
-class ServerConfigStore(context: Context) {
+interface ServerSettings {
+    val currentConfig: ServerConfig
+    fun saveConfig(rawUrl: String, rawApiPrefix: String? = null): ServerConfig
+}
+
+class ServerConfigStore(context: Context) : ServerSettings {
 
     private val prefs: SharedPreferences = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -145,7 +150,7 @@ class ServerConfigStore(context: Context) {
     private val _config = MutableStateFlow(loadStoredConfig())
     val config: StateFlow<ServerConfig> = _config.asStateFlow()
 
-    val currentConfig: ServerConfig
+    override val currentConfig: ServerConfig
         get() = _config.value
 
     private val probeClient: OkHttpClient by lazy {
@@ -171,7 +176,7 @@ class ServerConfigStore(context: Context) {
     }
 
     @Synchronized
-    fun saveConfig(rawUrl: String, rawApiPrefix: String? = null): ServerConfig {
+    override fun saveConfig(rawUrl: String, rawApiPrefix: String?): ServerConfig {
         val normalized = ServerUrlNormalizer.normalizeInput(rawUrl, rawApiPrefix)
         prefs.edit()
             .putString(KEY_SERVER_URL, normalized.serverUrl)
