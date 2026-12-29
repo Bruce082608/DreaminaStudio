@@ -49,6 +49,12 @@ enum class DirectorVideoMode(
 }
 
 @Serializable
+enum class DirectorExecutionMode {
+    @SerialName("confirm") CONFIRM,
+    @SerialName("auto") AUTO,
+}
+
+@Serializable
 enum class DirectorModelChoice(
     val raw: String,
     val label: String,
@@ -586,6 +592,8 @@ data class DirectorChatRequest(
     val reasoningEffort: String = DirectorReasoningEffort.HIGH.raw,
     val videoMode: String = DirectorVideoMode.PRESET.raw,
     val modelChoice: String = DirectorModelChoice.NORMAL.raw,
+    // Omitting this field can inherit another client's automatic spending mode.
+    val executionMode: DirectorExecutionMode = DirectorExecutionMode.CONFIRM,
 )
 
 object DirectorToolLabels {

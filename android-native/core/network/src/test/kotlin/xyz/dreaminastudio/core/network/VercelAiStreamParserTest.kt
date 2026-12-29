@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody.Companion.asResponseBody
@@ -24,6 +25,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xyz.dreaminastudio.core.model.DirectorExecutionMode
 import xyz.dreaminastudio.core.model.DirectorMessagePart
 import xyz.dreaminastudio.core.model.DirectorModelChoice
 import xyz.dreaminastudio.core.model.DirectorReasoningEffort
@@ -283,6 +285,7 @@ class VercelAiStreamParserTest {
                 scope: String = "server-A/alice",
                 conversation: String = "conversation-first",
                 refs: List<String> = listOf("file-A", "file-B"),
+                mode: DirectorExecutionMode = DirectorExecutionMode.CONFIRM,
                 body: String = "",
                 completed: Boolean = false,
             ): String {
@@ -291,10 +294,16 @@ class VercelAiStreamParserTest {
                 val repo = DirectorRepository(api, DirectorChatStreamClient(client)) { dir }
                 val events = repo.streamChat(
                     conversationId = conversation, userText = text, referenceIds = refs, submissionScope = scope,
+                    executionMode = mode,
                 ).toList()
+                val raw = server.takeRequest().body.readUtf8()
+                assertEquals(
+                    if (mode == DirectorExecutionMode.AUTO) "auto" else "confirm",
+                    DreaminaJson.instance.parseToJsonElement(raw).jsonObject["executionMode"]?.jsonPrimitive?.content,
+                )
                 val request = DreaminaJson.instance.decodeFromString(
                     xyz.dreaminastudio.core.model.DirectorChatRequest.serializer(),
-                    server.takeRequest().body.readUtf8(),
+                    raw,
                 )
                 assertEquals(conversation, request.id)
                 assertEquals(request.messageId, request.messages.single().id)
@@ -310,6 +319,10 @@ class VercelAiStreamParserTest {
             assertFalse(original == send(conversation = "conversation-second"))
             assertFalse(original == send(refs = listOf("file-B", "file-A")))
             assertFalse(original == send(refs = listOf("file-C", "file-B")))
+            val automatic = send(mode = DirectorExecutionMode.AUTO)
+            assertFalse(original == automatic)
+            assertEquals(automatic, send(mode = DirectorExecutionMode.AUTO))
+            assertEquals(original, send())
             assertEquals(original, send(body = done, completed = true))
             assertFalse(original == send())
             assertTrue(dir.listFiles()!!.all { file ->
@@ -408,6 +421,9 @@ class VercelAiStreamParserTest {
 
             val recorded = server.takeRequest()
             val sentJson = recorded.body.readUtf8()
+            // An omitted value inherits the previous client's paid mode on the server.
+            assertEquals("confirm", DreaminaJson.instance.parseToJsonElement(sentJson)
+                .jsonObject["executionMode"]?.jsonPrimitive?.content)
             assertTrue(sentJson.contains(""""trigger":"submit-message""""))
             assertTrue(sentJson.contains(""""reasoningEffort":"max""""))
             assertTrue(sentJson.contains(""""videoMode":"frames2video""""))

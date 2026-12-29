@@ -405,6 +405,10 @@ fun DirectorScreen(
                     .onSizeChanged { bottomOverlayHeightPx = it.height },
             ) {
                 DirectorComposer(
+                    conversationId = uiState.conversationId,
+                    executionMode = uiState.executionMode,
+                    canChangeExecutionMode = uiState.canChangeExecutionMode,
+                    onExecutionModeChange = remember(viewModel) { viewModel::setExecutionMode },
                     draftInput = uiState.draftInput,
                     attachments = uiState.attachments,
                     isStreaming = uiState.isStreaming,

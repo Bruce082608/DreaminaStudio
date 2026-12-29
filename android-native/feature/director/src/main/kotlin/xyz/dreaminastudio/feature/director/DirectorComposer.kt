@@ -64,6 +64,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -73,6 +74,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -108,6 +110,7 @@ import xyz.dreaminastudio.core.designsystem.studioEntrance
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorContextUsage
+import xyz.dreaminastudio.core.model.DirectorExecutionMode
 import xyz.dreaminastudio.core.model.DirectorModelAvailability
 import xyz.dreaminastudio.core.model.DirectorModelChoice
 import xyz.dreaminastudio.core.model.DirectorReasoningEffort
@@ -123,6 +126,10 @@ import java.util.Locale
 )
 @Composable
 fun DirectorComposer(
+    conversationId: String,
+    executionMode: DirectorExecutionMode,
+    canChangeExecutionMode: Boolean,
+    onExecutionModeChange: (String, DirectorExecutionMode) -> Unit,
     draftInput: String,
     attachments: List<UploadedReferenceItem>,
     isStreaming: Boolean,
@@ -235,6 +242,8 @@ fun DirectorComposer(
                     }
                 }
             }
+            // Keep the spending mode visible even when the settings row scrolls.
+            ExecutionModeControl(conversationId, executionMode, canChangeExecutionMode, onExecutionModeChange)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -801,6 +810,56 @@ private fun ComposerAttachmentTile(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ExecutionModeControl(
+    conversationId: String,
+    mode: DirectorExecutionMode,
+    enabled: Boolean,
+    onSelect: (String, DirectorExecutionMode) -> Unit,
+) {
+    val auto = mode == DirectorExecutionMode.AUTO
+    // The callback is bound to the login's ViewModel. Never carry an open
+    // consent dialog across a login, even if both services reuse the chat ID.
+    var asking by remember(conversationId, mode, enabled, onSelect) { mutableStateOf(false) }
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = if (auto) "全托管 · 可自动扣积分，重试不限次" else "确认 · 生成前先确认积分",
+            modifier = Modifier.weight(1f),
+            color = if (auto) DreaminaTheme.colors.dangerInk else DreaminaTheme.colors.ink,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        TextButton(
+            enabled = enabled,
+            onClick = {
+                if (auto) onSelect(conversationId, DirectorExecutionMode.CONFIRM) else asking = true
+            },
+        ) {
+            Text(if (auto) "改为确认" else "启用全托管")
+        }
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text("为当前对话启用全托管？") },
+            text = {
+                Text(
+                    "后续消息可直接生成作品并扣除积分。自动重试总次数不限，每次提交都可能消耗积分。" +
+                        "导演也可能按指令直接取消任务或删除内容。\n\n" +
+                        "切换对话后本机恢复确认模式。改回确认不会停止已开始的任务或重试。",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = false
+                    onSelect(conversationId, DirectorExecutionMode.AUTO)
+                }) { Text("允许自动扣积分") }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text("保持确认") } },
+        )
     }
 }
 
