@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
 try:
+    from .cli_json import generation_objects, generation_receipt
     from .dreamina_capabilities import (
         CapabilityError,
         GenerationRequest,
@@ -20,6 +21,7 @@ try:
         task_media_kind,
     )
 except ImportError:  # pragma: no cover - flat layout fallback
+    from cli_json import generation_objects, generation_receipt
     from dreamina_capabilities import (
         CapabilityError,
         GenerationRequest,
@@ -215,6 +217,10 @@ LEGACY_COMPATIBLE_TASK_TYPES = {"text2video", "multimodal2video"}
 # Exact stderr line printed by the official CLI when the local OAuth state is
 # missing or expired (verified against dreamina CLI v1.4.17 behaviour).
 OFFICIAL_LOGIN_REQUIRED_MARKER = "未检测到有效登录态"
+OFFICIAL_LOGIN_REQUIRED_GUIDANCE = (
+    "官方 dreamina CLI 登录已失效或未完成，请管理员在后台"
+    "【即梦账号】页对该账号重新完成官方 CLI 授权后重试"
+)
 
 
 LEGACY_CLI_MODEL_IDS = {
@@ -582,29 +588,28 @@ def find_media_urls(value: Any, media_kind: str = "video") -> list[str]:
 
 def find_submit_id(value: Any, *, submission: bool = False) -> Optional[str]:
     """Status, media and failure details must belong to a single receipt."""
-    receipts = set()
-    stack = [value]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, list):
-            stack.extend(node)
-        elif isinstance(node, dict):
-            for key in ("submit_id", "submitId", "task_id", "taskId"):
-                candidate = node.get(key)
-                if candidate is not None and candidate != "":
-                    receipts.add(str(candidate).strip() if type(candidate) in (str, int) else "")
-            stack.extend(node.values())
-    if len(receipts) > 1 or "" in receipts:
+    try:
+        return generation_receipt(value)
+    except ValueError:
         if submission:
-            raise JimengCliSubmissionUncertain("即梦提交响应包含冲突或无效的任务编号，已停止自动重试")
+            raise JimengCliSubmissionUncertain("即梦提交响应包含冲突或无效的任务编号，已停止自动重试") from None
         return None
-    return next(iter(receipts), None)
+
+
+def _generation_blocks(stdout: str, stderr: str) -> tuple[list, Optional[str]]:
+    # Parse each stream first. Joining two incomplete fragments can manufacture
+    # a new task ID that neither stream ever reported.
+    try:
+        replies = generation_objects(stdout)
+        diagnostics = generation_objects(stderr)
+    except ValueError:
+        raise JimengCliSubmissionUncertain("即梦提交响应不完整或存在冲突，已停止自动重试") from None
+    return replies, find_submit_id(replies + diagnostics, submission=True)
 
 
 def _generation_reply(stdout: str, stderr: str) -> Any:
     """Never let a trailing diagnostic hide an accepted task or replace its identity."""
-    replies = _json_objects(stdout)
-    receipt = find_submit_id(replies + _json_objects(stderr), submission=True)
+    replies, receipt = _generation_blocks(stdout, stderr)
     if receipt and (not replies or find_submit_id(replies[-1]) != receipt):
         # Route through the same receipt callback as a nonzero exit.
         raise JimengCliError("即梦命令末尾缺少已受理的任务编号", detail=f"{stdout}\n{stderr}")
@@ -617,7 +622,7 @@ async def _preserve_failed_command_receipt(
     output: str, on_submit: Optional[Callable[[str], Any]], *, stderr: str = "",
 ) -> None:
     """A nonzero process exit cannot invalidate an already issued receipt."""
-    receipt = find_submit_id(_json_objects(output) + _json_objects(stderr), submission=True)
+    _, receipt = _generation_blocks(output, stderr)
     if receipt:
         if on_submit:
             callback = on_submit(receipt)
@@ -1169,6 +1174,8 @@ async def run_cli_json(
     stdout_text = stdout.decode("utf-8", errors="replace")
     stderr_text = stderr.decode("utf-8", errors="replace")
     if process.returncode != 0:
+        if generation_response:
+            _generation_blocks(stdout_text, stderr_text)
         detail = cli_error_detail(stdout_text, stderr_text)
         raw_detail = "\n".join(part for part in (stdout_text, stderr_text) if part.strip())
         if is_compliance_confirmation_required(detail):
@@ -1177,8 +1184,7 @@ async def run_cli_json(
             raise JimengCliConcurrencyLimited(raw_detail or detail)
         if OFFICIAL_LOGIN_REQUIRED_MARKER in detail:
             raise JimengCliOfficialLoginRequired(
-                "官方 dreamina CLI 登录已失效或未完成，请管理员在后台"
-                "【即梦账号】页对该账号重新完成官方 CLI 授权后重试",
+                OFFICIAL_LOGIN_REQUIRED_GUIDANCE,
                 detail="\n".join(part for part in (stdout_text, stderr_text) if part.strip()),
             )
         raise JimengCliError(
@@ -1660,9 +1666,15 @@ async def wait_for_dreamina_result(
             except JimengCliSubmissionUncertain as exc:
                 raise JimengCliTaskPending(submit_id, detail="查询响应包含冲突或无效的任务编号") from exc
             except (JimengCliComplianceConfirmationRequired, JimengCliOfficialLoginRequired) as exc:
-                replies = _json_objects(exc.detail or "")
+                try:
+                    replies = generation_objects(exc.detail or "")
+                except ValueError:
+                    raise JimengCliTaskPending(submit_id, detail="查询错误响应不完整或存在冲突") from None
                 if replies and (find_submit_id(replies) != submit_id or find_submit_id(replies[-1]) != submit_id):
                     raise JimengCliTaskPending(submit_id, detail="查询错误的任务编号缺失或不匹配") from exc
+                if isinstance(exc, JimengCliOfficialLoginRequired):
+                    # The account pool stores and logs this exception's detail.
+                    raise JimengCliOfficialLoginRequired(OFFICIAL_LOGIN_REQUIRED_GUIDANCE) from None
                 raise
             except JimengCliError as exc:
                 # A network blip, command timeout or failed spawn must not
@@ -1671,20 +1683,29 @@ async def wait_for_dreamina_result(
                 transient_failures += 1
                 delay = query_retry_delay(transient_failures)
                 remaining = deadline - asyncio.get_running_loop().time()
+                # A raw CLI error can contain signed URLs, credentials or a
+                # private path. Persist only a locally defined diagnosis.
+                if isinstance(exc, JimengCliSpawnError):
+                    detail = "即梦 CLI 进程暂时无法启动"
+                elif isinstance(exc, CliCommunicationError):
+                    detail = "即梦 CLI 查询超时或响应中断"
+                elif isinstance(exc, JimengCliConcurrencyLimited):
+                    detail = "即梦 CLI 当前并发已满"
+                else:
+                    detail = "即梦 CLI 查询遇到未知错误"
                 if transient_failures >= QUERY_RETRY_ATTEMPTS or remaining <= delay:
                     raise JimengCliTaskPending(
                         submit_id,
                         status,
                         latest_update.queue_info if latest_update else None,
-                        detail=str(exc),
-                    ) from exc
+                        detail=detail,
+                    ) from None
                 logger.warning(
-                    "query_result for %s failed (%s/%s); retrying in %.0fs: %s",
-                    submit_id,
+                    "query_result failed (%s/%s); retrying in %.0fs: %s",
                     transient_failures,
                     QUERY_RETRY_ATTEMPTS,
                     delay,
-                    exc,
+                    detail,
                 )
                 await asyncio.sleep(delay)
                 remaining = deadline - asyncio.get_running_loop().time()
@@ -2073,7 +2094,7 @@ async def _generate_video_legacy(
             if process.returncode == 0:
                 break
 
-            await _preserve_failed_command_receipt(f"{stdout_text}\n{stderr_text}", on_submit)
+            await _preserve_failed_command_receipt(stdout_text, on_submit, stderr=stderr_text)
             detail = cli_error_detail(stdout_text, stderr_text)
             if is_compliance_confirmation_required(detail):
                 raise JimengCliComplianceConfirmationRequired(detail)
