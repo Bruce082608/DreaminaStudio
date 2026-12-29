@@ -549,6 +549,7 @@ fun TasksScreen(
                 viewModel.shareMedia(ctx, url, filename, mime)
             },
             onRemix = onRemix,
+            onRetryDetail = viewModel::retryViewerDetail,
             onOpenFollowUp = { run, kind ->
                 viewModel.openFollowUpSheet(run, kind)
             },

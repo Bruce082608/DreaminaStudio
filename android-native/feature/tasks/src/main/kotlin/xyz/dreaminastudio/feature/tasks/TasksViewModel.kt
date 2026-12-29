@@ -57,7 +57,15 @@ data class FullscreenViewerState(
     val run: AgentRun,
     val initialIndex: Int = 0,
     val isLoadingDetail: Boolean = false,
-)
+) {
+    // History summaries omit reference IDs and roles, even when a preview is available.
+    val remixSource: AgentRun? get() = run.takeUnless { it.summaryOnly }
+
+    fun withDetail(detail: AgentRun?): FullscreenViewerState = copy(
+        run = detail?.takeIf { it.id == run.id && !it.summaryOnly && (run.summaryOnly || it.updatedAt >= run.updatedAt) } ?: run,
+        isLoadingDetail = false,
+    )
+}
 
 data class FollowUpSheetState(
     val run: AgentRun,
@@ -700,34 +708,23 @@ class TasksViewModel(
                 exportState = MediaExportState.Idle,
             )
         }
+        loadViewerDetail(run.id)
+    }
+
+    fun retryViewerDetail() {
+        val viewer = _uiState.value.viewerState ?: return
+        if (viewer.isLoadingDetail || viewer.remixSource != null) return
+        _uiState.update { it.copy(viewerState = viewer.copy(isLoadingDetail = true)) }
+        loadViewerDetail(viewer.run.id)
+    }
+
+    private fun loadViewerDetail(runId: String) {
         viewerDetailJob = viewModelScope.launch {
-            runsRepository.getRunDetail(run.id).fold(
-                onSuccess = { detailed ->
-                    _uiState.update { state ->
-                        val current = state.viewerState
-                        if (current != null && current.run.id == run.id) {
-                            state.copy(
-                                viewerState = current.copy(
-                                    run = detailed,
-                                    isLoadingDetail = false,
-                                ),
-                            )
-                        } else {
-                            state
-                        }
-                    }
-                },
-                onFailure = {
-                    _uiState.update { state ->
-                        val current = state.viewerState
-                        if (current != null && current.run.id == run.id) {
-                            state.copy(viewerState = current.copy(isLoadingDetail = false))
-                        } else {
-                            state
-                        }
-                    }
-                },
-            )
+            val detail = runsRepository.getRunDetail(runId).getOrNull()
+            _uiState.update { state ->
+                val current = state.viewerState
+                if (current?.run?.id == runId) state.copy(viewerState = current.withDetail(detail)) else state
+            }
         }
     }
 

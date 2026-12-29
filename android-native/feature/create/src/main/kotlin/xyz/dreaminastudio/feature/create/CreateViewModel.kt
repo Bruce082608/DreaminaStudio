@@ -522,7 +522,7 @@ class CreateViewModel(
     }
 
     fun applyRemixFromRun(run: AgentRun) {
-        cancelAllUploads()
+        if (!run.summaryOnly) cancelAllUploads()
         _uiState.update { current ->
             CreateDraftReducer.applyRemix(current, run)
         }

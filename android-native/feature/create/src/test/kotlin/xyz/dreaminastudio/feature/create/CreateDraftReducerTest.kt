@@ -323,6 +323,31 @@ class CreateDraftReducerTest {
     }
 
     @Test
+    fun `offline history summary cannot replace a draft or discard a partial upload`() {
+        val initial = CreateDraftReducer.reconcile(CreateUiState(
+            contractState = sampleContractState(),
+            draft = CreationDraft(taskType = AgentTaskType.FRAMES2VIDEO.raw, prompt = "保留当前创作"),
+            imageRefs = listOf(uploadedImg("a"), uploadedImg("b").copy(id = null, isUploading = true)),
+        ))
+        val summary = AgentRun(
+            id = "history",
+            summaryOnly = true,
+            taskType = AgentTaskType.MULTIMODAL2VIDEO.raw,
+            idea = "@图1 挥手",
+        )
+        val blocked = CreateDraftReducer.applyRemix(initial, summary)
+        assertEquals(initial.draft, blocked.draft)
+        assertEquals(initial.imageRefs, blocked.imageRefs)
+        assertTrue(blocked.isUploadingAny)
+
+        val detail = summary.copy(summaryOnly = false, imageIds = listOf("actor"), imageRoles = listOf("图1"))
+        val loaded = CreateDraftReducer.applyRemix(initial, detail)
+        assertTrue(loaded.canSubmit)
+        assertEquals(summary.idea, loaded.draft.prompt)
+        assertEquals(listOf("actor"), CreateDraftReducer.buildPayload(loaded).imageIds)
+    }
+
+    @Test
     fun `remix preserves role to upload bindings instead of rebinding numeric names by position`() {
         val run = AgentRun(
             id = "run_with_roles",
