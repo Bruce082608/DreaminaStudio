@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 from pydantic_ai.ui.vercel_ai.response_types import DoneChunk, FinishChunk, StartChunk, TextDeltaChunk, TextEndChunk, TextStartChunk
@@ -334,7 +334,11 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
                 user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
                 video_mode=video_mode, execution_mode=execution_mode,
                 images=images, current_brief=user_text, new_brief=new_brief(user_text, attachments),
-                intent=studio_agent.DirectorIntent.from_message(user_text, has_images=bool(images.required)),
+                intent=studio_agent.DirectorIntent.from_message(
+                    user_text, has_images=bool(images.required),
+                    answering=any(isinstance(part, ToolReturnPart) and part.tool_name == "ask_clarification"
+                                  for message in history[-2:] for part in message.parts),
+                ),
                 turn=turn,
             ),
             model=model,
