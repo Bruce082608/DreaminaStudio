@@ -1347,7 +1347,18 @@ def _local_media_digests(urls: List[str]) -> Optional[List[str]]:
 def _checkpoint_files_available(run: AgentRun, shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:
     if not _checkpoint_paths_valid(run, shot, folder, kind, urls):
         return False
-    return not shot.receivedMediaDigests or _local_media_digests(urls) == shot.receivedMediaDigests
+    if shot.receivedMediaDigests:
+        return _local_media_digests(urls) == shot.receivedMediaDigests
+    # Older result_ready rows predate receipt fingerprints. No CLI download
+    # runs on this recovery path, so verify the local MP4 before publishing it.
+    if kind == "video" and run_provider(run) not in _HTTP_RESULT_PROVIDERS:
+        for url in urls:
+            if not url.startswith(("/api/outputs/", "/outputs/")):
+                continue
+            path = output_url_to_local_path(url)
+            if not path or (path.suffix.lower() == ".mp4" and not is_mp4(path)):
+                return False
+    return True
 
 
 def _checkpoint_paths_valid(run: AgentRun, shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:

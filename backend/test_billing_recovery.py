@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from backend import agent_service, app_config, main, run_retries, runtime_state, video_service
 from backend.jimeng_cli import JimengCliGenerationFailed, JimengCliQueueInfo, JimengCliResult, JimengCliTaskPending, JimengCliTaskUpdate
 from backend.test_account_pool_resilience import AccountPoolTestCase
+from backend.test_video_container import MP4_BYTES
 
 
 class BillingRecoveryTest(AccountPoolTestCase):
@@ -766,6 +767,29 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertIn("回执不一致", blocked["error"])
         self.assertEqual(blocked["scenes"][0]["officialQueue"]["submitId"], "another-order")
         self.assertEqual(self.store.list_shots(run_id=rid)[0]["externalTaskId"], "accepted-once")
+
+    async def test_legacy_checkpoint_without_media_digest_never_delivers_a_truncated_mp4(self):
+        rid = await self.unavailable_checkpoint()
+        shot, = self.store.list_shots(run_id=rid)
+        del shot["receivedMediaDigests"]
+        self.store.upsert_shot(shot)
+        path = app_config.OUTPUTS_DIR / rid / shot["id"] / "clip.mp4"
+        path.write_bytes(MP4_BYTES[:-1])
+        with (
+            patch.object(agent_service, "generate_media", AsyncMock()) as submit,
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll,
+        ):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            state = (await self.client.get(f"/agent/runs/{rid}")).json()
+            self.assertEqual(state["stage"], "result_ready")
+            self.assertFalse(state.get("finalVideoUrl"))
+            self.assertEqual(self.store.get_shot(shot["id"])["externalTaskId"], "accepted-once")
+            path.write_bytes(MP4_BYTES)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            submit.assert_not_awaited()
+            poll.assert_not_awaited()
+        self.assert_delivery(rid, JimengCliResult(shot["videoUrl"], [], "accepted-once"))
 
     async def test_intact_cli_checkpoint_completes_without_any_provider_call(self):
         rid = await self.unavailable_checkpoint()

@@ -25,7 +25,7 @@ GUARD = THIS.with_name("isolated_tests")
 FAULT = 73
 OWNER = "restart-fixture"
 EMAIL = "restart@example.test"
-CASES = ("queued", "unknown", "receipt", "ready", "commit", "refund")
+CASES = ("queued", "unknown", "receipt", "ready", "legacy", "commit", "refund")
 REQUEST = dict(taskType="text2video", idea="海面上有五盏灯", duration=5, ratio="16:9",
                jimengModel="seedance2.0fast", resolution="720p")
 
@@ -100,7 +100,7 @@ def inject_fault(base, mode, store, service, cli):
             return result
 
         store.upsert_agent_run = during_commit
-    if mode in {"receipt", "ready", "refund"}:
+    if mode in {"receipt", "ready", "legacy", "refund"}:
         write = service._write_runtime_snapshot
 
         def after_snapshot(payload, shots):
@@ -108,7 +108,7 @@ def inject_fault(base, mode, store, service, cli):
             if saved and payload["userId"] == OWNER:
                 if mode == "receipt" and any(shot.get("externalTaskId") == "first" for shot in shots):
                     crash()
-                if mode == "ready" and payload.get("stage") == "result_ready":
+                if mode in {"ready", "legacy"} and payload.get("stage") == "result_ready":
                     crash()
                 if mode == "refund" and payload.get("status") == "failed" and not payload.get("creditRefundedAt"):
                     crash()
@@ -222,7 +222,7 @@ def server(base, env, number, mode):
     import httpx
 
     # Reverse account priority on receipt recovery. Never query a paid task on B.
-    accounts = ["qa-b", "qa-a"] if number == 2 and mode == "receipt" else ["qa-a"]
+    accounts = ["qa-b", "qa-a"] if number == 2 and mode in ("receipt", "legacy") else ["qa-a"]
     env["DREAMINA_ACCOUNTS_JSON"] = json.dumps([
         dict(id=a, backend="dreamina", command=[sys.executable, str(THIS), "--provider", a]) for a in accounts
     ])
@@ -301,8 +301,19 @@ def exercise(mode):
         print("cut", mode, before, flush=True)
         assert before["ledger"] == [-10]
         assert before["receipt"] == (None if mode in ("queued", "unknown") else "first")
-        if mode in ("ready", "commit"):
+        if mode in ("ready", "legacy", "commit"):
             assert before["stage"] == "result_ready"
+        if mode == "legacy":
+            # The old format persisted the receipt but no file fingerprint.
+            # Damage only the private copy between crash and restart.
+            with closing(sqlite3.connect(base / "data" / "dreamina_state.sqlite3")) as db, db:
+                assert db.execute(
+                    "UPDATE shots SET payload=json_remove(payload, '$.receivedMediaDigests') WHERE run_id=?",
+                    (rid,),
+                ).rowcount == 1
+            clip, = (base / "data").rglob("clip.mp4")
+            assert clip.read_bytes() == (base / "source.mp4").read_bytes()
+            clip.write_bytes(clip.read_bytes()[:-1])
         if mode == "queued":
             assert before["status"] == "queued" and not (base / "calls.jsonl").exists()
 
@@ -330,7 +341,8 @@ def exercise(mode):
             assert after["stage"] == "manual_reconciliation"
         assert after["ledger"] == {"refund": [-10, 10], "unknown": [-10, -10]}.get(mode, [-10])
         assert after["receipt"] == (None if mode == "unknown" else "first")
-        assert calls == [["qa-a", "text2video"]] * (2 if mode == "unknown" else 1) + [["qa-a", "query_result"]]
+        assert calls == ([["qa-a", "text2video"]] * (2 if mode == "unknown" else 1)
+                         + [["qa-a", "query_result"]] * (2 if mode == "legacy" else 1))
 
 
 if __name__ == "__main__":
