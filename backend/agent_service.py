@@ -6,7 +6,9 @@ import re
 import secrets
 import sqlite3
 import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Union
 from urllib.parse import quote, unquote, urlsplit
@@ -517,6 +519,7 @@ def load_agent_run_from_store(run_id: str) -> Optional[AgentRun]:
 
 
 def restore_persistent_state() -> None:
+    _late_poll_order.clear()
     store = get_state_store()
     persisted_runs_by_id = {
         payload["id"]: payload
@@ -1377,7 +1380,9 @@ def _checkpoint_identity_matches(run: AgentRun, shot: Shot) -> bool:
     return True
 
 
-async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool) -> bool:
+async def _restore_checkpoint_download(
+    run: AgentRun, shot: Shot, *, poll: bool, waiting: Optional[List[tuple[AgentRun, Shot]]] = None,
+) -> bool:
     """A checkpoint can outlive its local files. Re-fetch only the original receipt."""
     if not _is_download_checkpoint(run, shot):
         return True
@@ -1396,7 +1401,7 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
         return False
     if not run.error:
         await _report_checkpoint_problem(run, "已收到生成回执，但本地文件缺失或内容有变。请核对原账号和存储，系统不会重新提交生成。")
-    if (not poll or run.creditRefundedAt or run.creditRefund or not shot.externalTaskId
+    if (run.creditRefundedAt or run.creditRefund or not shot.externalTaskId
             or not (shot.videoUrl or "").startswith(("/api/outputs/", "/outputs/"))
             or not shot.accountId or shot.accountId != scene.accountId
             or not scene.officialQueue or scene.officialQueue.submitId != shot.externalTaskId
@@ -1406,22 +1411,27 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
     if provider == COMFYUI_PROVIDER:
         return False
     owner, receipt = shot.accountId, shot.externalTaskId
+    if provider in _HTTP_RESULT_PROVIDERS and not shot.providerCredentialId:
+        return False
+    # Upscaling has no query command. A batch only retains the complete
+    # generation identity for its last node, not for every paid part.
+    if provider == NOVEL_PROVIDER and (
+        shot.novelImageParts or receipt.startswith(novel_provider.UPSCALE_REF_PREFIX)
+        or not shot.novelNodeReceipt or not shot.novelNodeReceipt.threadId or not shot.novelNodeReceipt.runId
+    ):
+        return False
+    if not poll:
+        if waiting is not None:
+            waiting.append((run, shot))
+        return False
     # Do not re-enter generation scheduling. A refusal on a re-download must
     # never authorize a new paid submission or refund an already produced clip.
     try:
         if provider in _HTTP_RESULT_PROVIDERS:
-            if not shot.providerCredentialId:
-                return False
             # Query a copy. A new upstream usage report must not alter an
             # already accepted order or any newer runtime state.
             result = await _query_http_result(provider, run, shot.model_copy(deep=True), folder)
         elif provider == NOVEL_PROVIDER:
-            # Upscaling has no query command. A batch only retains the complete
-            # generation identity for its last node, not for every paid part.
-            if (shot.novelImageParts or receipt.startswith(novel_provider.UPSCALE_REF_PREFIX)
-                    or not shot.novelNodeReceipt or not shot.novelNodeReceipt.threadId
-                    or not shot.novelNodeReceipt.runId):
-                return False
             account = novel_lane_account(novel_provider.pool_account_id(owner))
             if account.id != owner or not await run_blocking("generation_account", is_generation_account_available, account):
                 return False
@@ -1469,9 +1479,11 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
     return True
 
 
-async def _resume_single_run(run: AgentRun, *, poll_missing: bool) -> None:
+async def _resume_single_run(
+    run: AgentRun, *, poll_missing: bool, waiting: Optional[List[tuple[AgentRun, Shot]]] = None,
+) -> None:
     if len(run.scenes) == 1 and (shot := shots_db.get(run.scenes[0].id)):
-        if not await _restore_checkpoint_download(run, shot, poll=poll_missing):
+        if not await _restore_checkpoint_download(run, shot, poll=poll_missing, waiting=waiting):
             return
     await finalize_single_run(run)
 
@@ -2064,7 +2076,9 @@ def stop_reconciling_run(
         return agent_run_with_queue_info(run)
 
 
-def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple[AgentRun, Shot]]:
+def late_reconciliation_candidates(
+    *, now: Optional[float] = None, include_all: bool = False,
+) -> List[tuple[AgentRun, Shot]]:
     checked_at = time.time() if now is None else now
     retention_seconds = float(app_config.LATE_RECONCILIATION_RETENTION_SECONDS)
     batch_limit = int(app_config.LATE_RECONCILIATION_BATCH_SIZE)
@@ -2112,12 +2126,25 @@ def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple
             reason = f"{provider_label}任务超过后台回收期限，未能取得生成结果"
             _settle_reconciling_failure(run, reason, now=checked_at, reconciliation_state="expired")
             continue
-        if len(candidates) < batch_limit:
-            for shot in run_candidates:
-                if len(candidates) >= batch_limit:
-                    break
-                candidates.append((run, shot))
-    return candidates
+        candidates.extend((run, shot) for shot in run_candidates)
+    return candidates if include_all else candidates[:batch_limit]
+
+
+# The single recovery worker rotates identifiers, never stale run snapshots.
+# New arrivals join the tail, even when every earlier poll is still pending.
+_late_poll_order: OrderedDict[tuple[str, str], None] = OrderedDict()
+
+
+def _next_recovery_batch(candidates: List[tuple[AgentRun, Shot]]) -> List[tuple[AgentRun, Shot]]:
+    current = {(run.id, shot.id): (run, shot) for run, shot in candidates}
+    for stale in _late_poll_order.keys() - current.keys():
+        del _late_poll_order[stale]
+    for key in current:
+        _late_poll_order.setdefault(key, None)
+    selected = list(islice(_late_poll_order, app_config.LATE_RECONCILIATION_BATCH_SIZE))
+    for key in selected:
+        _late_poll_order.move_to_end(key)
+    return [current[key] for key in selected]
 
 
 def late_reconciliation_account(shot: Shot) -> Optional[GenerationAccount]:
@@ -2183,14 +2210,23 @@ async def reconcile_late_official_results() -> int:
                     continue
             if generation_scheduler.cancel_run(run.id):
                 await run_blocking("generation_expire", expire_generation_run, run)
-    candidates = late_reconciliation_candidates()
+    candidates = late_reconciliation_candidates(include_all=True)
+    # Local finalization needs no network budget. Queue only missing files
+    # eligible for re-download alongside the ordinary late-result queries.
     for ready_run in list(agent_runs.values()):
         if ready_run.status == "generating" and ready_run.stage == "result_ready" and ready_run.id not in active:
-            await _resume_single_run(ready_run, poll_missing=True)
+            await _resume_single_run(ready_run, poll_missing=False, waiting=candidates)
             if ready_run.status == "completed":
                 recovered += 1
-    for run, shot in candidates:
-        if agent_runs.get(run.id) is not run or not should_reconcile_late_shot(run, shot):
+    for run, shot in _next_recovery_batch(candidates):
+        if agent_runs.get(run.id) is not run or shots_db.get(shot.id) is not shot:
+            continue
+        if _is_download_checkpoint(run, shot):
+            await _resume_single_run(run, poll_missing=True)
+            if run.status == "completed":
+                recovered += 1
+            continue
+        if not should_reconcile_late_shot(run, shot):
             continue
         provider = run_provider(run)
         if (

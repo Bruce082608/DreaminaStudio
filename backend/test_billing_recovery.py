@@ -381,10 +381,10 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(self.balance(), 1000 - saved["creditCost"])
         self.assertEqual(len(self.store.list_credit_transactions(run_id=run_id)), 1)
 
-    async def deliver(self, key, result, *, interrupt=None):
+    async def deliver(self, key, result, *, interrupt=None, receipt="accepted-once"):
         async def submit(**kwargs):
             await kwargs["before_submit"]()
-            await kwargs["on_submit"]("accepted-once")
+            await kwargs["on_submit"](receipt)
             if interrupt:
                 await interrupt(**kwargs)
             return result
@@ -478,8 +478,8 @@ class BillingRecoveryTest(AccountPoolTestCase):
 
         return patch.object(self.store, "upsert_agent_run", fail_terminal)
 
-    async def unavailable_checkpoint(self, *, key="lost-checkpoint", direct=False):
-        result = JimengCliResult("", [], None if direct else "accepted-once")
+    async def unavailable_checkpoint(self, *, key="lost-checkpoint", direct=False, receipt="accepted-once"):
+        result = JimengCliResult("", [], None if direct else receipt)
 
         async def write_file(**kwargs):
             folder = kwargs["output_dir"]
@@ -499,7 +499,7 @@ class BillingRecoveryTest(AccountPoolTestCase):
                     rid = (await self.post(key)).json()["id"]
                     await self.scheduler.wait_idle(timeout=5)
             else:
-                rid = await self.deliver(key, result, interrupt=write_file)
+                rid = await self.deliver(key, result, interrupt=write_file, receipt=receipt)
         self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
         path = agent_service.output_url_to_local_path(self.store.list_shots(run_id=rid)[0]["videoUrl"])
         path.rename(path.with_suffix(".unavailable"))
@@ -1022,6 +1022,64 @@ class BillingRecoveryTest(AccountPoolTestCase):
             self.assertEqual({run.id for run, _ in candidates}, pending)
             self.assertEqual(self.balance(), 1000)
             self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+
+    async def test_slow_accepted_receipts_cannot_starve_later_orders_across_poll_batches(self):
+        calls = []
+        orders = []
+        with patch.object(app_config, "MAX_ACTIVE_RUNS_PER_USER", 10):
+            for n in range(5):
+                _, shot, run = await self.vip_task()
+                self.mark_submitted(shot, run, submit_id=f"pending-{n}")
+                agent_service.expire_generation_run(run)
+                orders.append(run.id)
+
+        async def waiting(**kwargs):
+            calls.append(kwargs["submit_id"])
+            raise JimengCliTaskPending(calls[-1])
+
+        with (
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a]),
+            patch.object(app_config, "LATE_RECONCILIATION_BATCH_SIZE", 2),
+            patch.object(agent_service, "resume_dreamina_video", side_effect=waiting),
+        ):
+            for cycle in range(5):
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                self.assertEqual(len(calls), 2 * (cycle + 1))
+            self.assertCountEqual(calls[:5], [f"pending-{n}" for n in range(5)])
+            self.assertCountEqual(calls[5:], calls[:5])
+        self.assertEqual(self.balance(), 1000)
+        for rid in orders:
+            self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 2)
+
+    async def test_missing_downloads_share_the_poll_budget_without_delaying_local_delivery(self):
+        polls = []
+
+        async def waiting(**kwargs):
+            polls.append(kwargs["submit_id"])
+            raise JimengCliTaskPending(polls[-1])
+
+        with patch.object(app_config, "MAX_ACTIVE_RUNS_PER_USER", 10):
+            for n in range(2):
+                _, shot, run = await self.vip_task()
+                self.mark_submitted(shot, run, submit_id=f"pending-{n}")
+                agent_service.expire_generation_run(run)
+            for n in range(2):
+                await self.unavailable_checkpoint(key=f"missing-{n}", receipt=f"received-{n}")
+            local = await self.unavailable_checkpoint(key="local", receipt="restored")
+        scene = self.store.list_shots(run_id=local)[0]
+        clip = app_config.OUTPUTS_DIR / local / scene["id"] / "clip.mp4"
+        clip.with_suffix(".unavailable").rename(clip)
+        with (
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a, self.acct_b]),
+            patch.object(app_config, "LATE_RECONCILIATION_BATCH_SIZE", 2),
+            patch.object(agent_service, "resume_dreamina_video", side_effect=waiting),
+        ):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            self.assertEqual(self.store.get_agent_run(local)["status"], "completed")
+            self.assertEqual(len(polls), 2)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertCountEqual(polls, ["pending-0", "pending-1", "received-0", "received-1"])
+        self.assertEqual(self.scheduler.snapshot()["pending"], 0)
 
     async def test_failed_refunds_recover_even_if_older_than_terminal_cache(self):
         failed = []
