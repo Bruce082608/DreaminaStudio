@@ -15,6 +15,9 @@ class DirectorTurn:
     request_id: str
     message_digest: str
     brief_digest: str
+    conversation_id: str = ""
+    conversation_created_at: float | None = None
+    execution_mode: str = "confirm"
 
     @classmethod
     def from_chat(cls, message_id: str, text: str, ordered_ids: list[str]):
@@ -30,6 +33,11 @@ class DirectorReplay(Exception):
     def __init__(self, receipt: dict):
         super().__init__("本轮创作请求已受理，未重复扣费。")
         self.receipt = receipt
+
+
+class DirectorConflict(Exception):
+    """The user's conversation or authorization changed before commit."""
+
 
 # A quoted prompt or a pasted tool example isn't consent. Ambiguous creative
 # requests can still produce a proposal, but require a click on its existing card.

@@ -12,10 +12,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 try:
     from .performance import observe
-    from .studio_intent import DirectorReplay, DirectorTurn
+    from .studio_intent import DirectorConflict, DirectorReplay, DirectorTurn
 except ImportError:  # pragma: no cover
     from performance import observe
-    from studio_intent import DirectorReplay, DirectorTurn
+    from studio_intent import DirectorConflict, DirectorReplay, DirectorTurn
 
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
@@ -2099,15 +2099,15 @@ class StateStore:
     def append_studio_conversation_messages(
         self, *, conversation_id: str, user_id: str, messages: List[Dict[str, Any]],
         title: Optional[str] = None, connection: Optional[sqlite3.Connection] = None,
-        director_request_id: Optional[str] = None,
+        director_request_id: Optional[str] = None, expected_created_at: Optional[float] = None,
     ) -> None:
         """Append a completed turn without overwriting a concurrent stop message."""
         with self._write_scope(connection) as connection:
             row = connection.execute(
-                "SELECT messages FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
+                "SELECT messages,created_at FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
                 (conversation_id, user_id),
             ).fetchone()
-            if row is None:
+            if row is None or (expected_created_at is not None and row["created_at"] != expected_created_at):
                 return
             history = json.loads(row["messages"])
             history.extend(messages)
@@ -2254,6 +2254,14 @@ class StateStore:
     ) -> None:
         # Must run inside the same BEGIN IMMEDIATE as the action, edit or
         # charged run. A duplicate aborts all side effects of the losing tool.
+        current = connection.execute(
+            """SELECT created_at, COALESCE(execution_mode, 'confirm') AS mode
+               FROM studio_agent_conversations WHERE id=? AND user_id=?""", (conversation_id, user_id),
+        ).fetchone()
+        if (not current or current["mode"] != turn.execution_mode
+                or (turn.conversation_id and turn.conversation_id != conversation_id)
+                or (turn.conversation_created_at is not None and current["created_at"] != turn.conversation_created_at)):
+            raise DirectorConflict("对话或执行模式已变化，请核对最新设置后重新确认。")
         prior = self.find_director_submission(user_id, conversation_id, turn, connection=connection)
         if prior:
             raise DirectorReplay(prior)

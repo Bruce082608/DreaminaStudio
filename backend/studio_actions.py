@@ -2305,7 +2305,9 @@ def conversation_has_running_plan(conversation_id: str, user: UserRecord) -> boo
     ))
 
 
-async def set_autopilot(action_id: str, user: UserRecord, enabled: bool) -> Dict[str, Any]:
+async def set_autopilot(
+    action_id: str, user: UserRecord, enabled: bool, *, director_turn: Optional[DirectorTurn] = None,
+) -> Dict[str, Any]:
     """The user's switch for automatic follow-up on a plan."""
     action = get_owned_action(action_id, user)
     if action["kind"] != KIND_PLAN:
@@ -2319,7 +2321,15 @@ async def set_autopilot(action_id: str, user: UserRecord, enabled: bool) -> Dict
             raise HTTPException(status_code=409, detail=_closed_message(action["status"]))
         payload = action["payload"]
         payload["autopilot"] = {"enabled": True}
-        get_state_store().update_studio_action(action_id, payload=payload)
+        store = get_state_store()
+        with store.transaction() as connection:
+            video_service.current_submission_user(store, user, connection)
+            if director_turn:
+                store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
+                                               action_id=action_id)
+            if not store.update_studio_action(action_id, payload=payload, connection=connection,
+                                              expected_updated_at=action["updatedAt"]):
+                raise HTTPException(409, "方案已更新，请重新确认自动跟进设置。")
     if action["status"] == STATUS_RUNNING:
         await dispatch_plan(action_id)
     return action_view(get_owned_action(action_id, user), user)

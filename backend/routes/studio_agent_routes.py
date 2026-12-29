@@ -8,6 +8,7 @@ so a client cannot rewrite what the model saw earlier.
 import logging
 import re
 from contextlib import AsyncExitStack
+from dataclasses import replace
 try:
     from ..performance import run_blocking
 except ImportError:  # pragma: no cover
@@ -314,7 +315,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         await run_blocking(
             "director_history_save", store.append_studio_conversation_messages,
             conversation_id=conversation_id, user_id=current_user.id, title=title,
-            director_request_id=turn.request_id,
+            director_request_id=turn.request_id, expected_created_at=conversation["createdAt"],
             messages=ModelMessagesTypeAdapter.dump_python(result.all_messages()[len(history):], mode="json"),
         )
 
@@ -339,7 +340,8 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
                     answering=any(isinstance(part, ToolReturnPart) and part.tool_name == "ask_clarification"
                                   for message in history[-2:] for part in message.parts),
                 ),
-                turn=turn,
+                turn=replace(turn, conversation_id=conversation_id, conversation_created_at=conversation["createdAt"],
+                             execution_mode=execution_mode),
             ),
             model=model,
             model_settings=model.reply_settings(reasoning_effort),

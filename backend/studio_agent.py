@@ -21,13 +21,13 @@ from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence
 
 try:
     from . import generation_timing, process_memory
-    from .studio_intent import DirectorIntent, DirectorReplay, DirectorTurn
+    from .studio_intent import DirectorConflict, DirectorIntent, DirectorReplay, DirectorTurn
     from .model_availability import generation_is_available, load_model_availability
     from .performance import run_blocking
 except ImportError:  # pragma: no cover
     import generation_timing
     import process_memory
-    from studio_intent import DirectorIntent, DirectorReplay, DirectorTurn
+    from studio_intent import DirectorConflict, DirectorIntent, DirectorReplay, DirectorTurn
     from model_availability import generation_is_available, load_model_availability
     from performance import run_blocking
 
@@ -386,6 +386,8 @@ async def _authorize_director_tool(ctx: RunContext[StudioAgentDeps], *, call, to
     except DirectorReplay as replay:
         return {"error": str(replay), "submitted": False, "originalActionId": replay.receipt["actionId"],
                 "originalRunId": replay.receipt["runId"]}
+    except DirectorConflict as exc:
+        return {"error": str(exc), "submitted": False}
 
 
 studio_agent: Agent[StudioAgentDeps, str] = Agent(
@@ -1418,7 +1420,10 @@ async def set_plan_autopilot(
         action = studio_actions.get_owned_action(action_id.strip(), ctx.deps.user)
         if action["conversationId"] != ctx.deps.conversation_id:
             return {"error": "这个方案不属于当前对话。"}
-        view = await studio_actions.set_autopilot(action_id.strip(), ctx.deps.user, enabled)
+        if enabled and ctx.deps.execution_mode != "auto":
+            return {"error": "请在方案卡片上确认开启自动跟进。"}
+        view = await studio_actions.set_autopilot(action_id.strip(), ctx.deps.user, enabled,
+                                                 director_turn=ctx.deps.turn)
         return {
             "actionId": view["actionId"],
             "status": view["status"],
@@ -1443,7 +1448,9 @@ async def set_run_auto_retry(
     try:
         if ctx.deps.intent and not ctx.deps.intent.permits_retry_switch(enabled):
             return {"error": "用户没有明确要求切换自动重试，设置保持不变。"}
-        run = await run_retries.update_retry(run_id, ctx.deps.user, enabled)
+        if enabled and ctx.deps.execution_mode != "auto":
+            return {"error": "请在任务卡片上确认开启自动重试。"}
+        run = await run_retries.update_retry(run_id, ctx.deps.user, enabled, director_turn=ctx.deps.turn)
         return {
             "id": run.id,
             "status": run.status,
