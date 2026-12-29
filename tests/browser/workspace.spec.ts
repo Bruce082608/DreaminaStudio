@@ -4603,6 +4603,69 @@ test('the director can recover a deleted selection from another take without pay
   expect(errors).toEqual([]);
 });
 
+for (const recovery of ['activity', 'reload', 'choice']) {
+  test('director keeps confirmation and turn identity after 409 and changed ' + recovery, async ({ page }) => {
+    const { errors, uploads } = await app(page, { chat: true });
+    let changed = false;
+    const options = () => changed
+      ? { executionMode: 'auto', videoMode: 'frames2video', modelChoice: 'uncensored' }
+      : { executionMode: 'confirm', videoMode: 'preset', modelChoice: 'normal' };
+    const messages = recovery === 'choice' ? [{ id: 'q', role: 'assistant', parts: [{
+      type: 'tool-ask_clarification', toolCallId: 'q', state: 'output-available',
+      output: { question: '想做什么？', options: [{ label: '竖屏广告' }, { label: '剧情短片' }] },
+    }] }] : [];
+    await page.route('**/api/studio-agent/models', route => route.fulfill({
+      json: { uncensoredEnabled: true, uncensoredEligible: true },
+    }));
+    const sent: { id: string; messageId: string; executionMode: string }[] = [];
+    await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+      json: { id: 'conversation-test', updatedAt: 1, ...options(), messages },
+    }));
+    await page.route('**/api/studio-agent/conversations/conversation-test/activity', route => route.fulfill({
+      json: { exists: true, updatedAt: 1, ...options() },
+    }));
+    await page.route('**/api/studio-agent/chat', route => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ status: 409, json: { detail: '上一条消息还在回复中，请稍候' } });
+    });
+    const activity = () => page.waitForResponse('**/api/studio-agent/conversations/conversation-test/activity');
+    const opened = activity();
+    await page.goto('/#/create');
+    await (await opened).finished();
+    const composer = page.locator('.agent-composer');
+    const mode = composer.getByRole('button', { name: /^执行模式/ });
+    const send = composer.getByRole('button', { name: '发送', exact: true });
+    const input = composer.getByLabel('给 AI 导演发消息');
+    await expect(mode).toHaveText('确认');
+    await mode.click();
+    await composer.getByRole('option', { name: '全托管', exact: true }).click();
+    await mode.click();
+    await composer.getByRole('option', { name: /确认/ }).click();
+    const submit = recovery === 'choice' ? composer.getByRole('button', { name: /竖屏广告/ }) : send;
+    if (recovery !== 'choice') {
+      await input.fill('生成这张图前先确认费用');
+      await composer.locator('input[type=file]').setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: png });
+    }
+    if (recovery === 'activity') changed = true;
+    const afterConflict = activity();
+    await submit.click();
+    await expect(page.locator('.agent-error')).toContainText('上一条消息还在回复中');
+    await (await afterConflict).finished();
+    if (recovery !== 'activity') {
+      changed = true;
+      await page.reload();
+    }
+    await expect(input).toHaveValue(recovery === 'choice' ? '' : '生成这张图前先确认费用');
+    await submit.click();
+    await expect.poll(() => sent.length).toBe(2);
+    expect(uploads).toHaveLength(recovery === 'choice' ? 0 : 1);
+    expect(sent[0]).toMatchObject({ executionMode: 'confirm', videoMode: 'preset', modelChoice: 'normal' });
+    expect(sent[1]).toEqual(sent[0]);
+    await expect(mode).toHaveText('确认');
+    expect(errors).toEqual([]);
+  });
+}
+
 test('the director composer defaults to 全托管 execution mode and sends executionMode changes', async ({ page }) => {
   await app(page, { chat: true });
   let savedExecutionMode: string | null = null;

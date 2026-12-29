@@ -797,10 +797,8 @@ function ChatPane({
   else if (modelAccess.uncensoredSetupRequired) uncensoredStatus = '待配置';
   else if (!modelAccess.uncensoredEnabled) uncensoredStatus = '未开放';
   else if (!modelAccess.uncensoredEligible) uncensoredStatus = '需充值';
-  const [savedVideoMode, setSavedVideoMode] = useState(initialVideoMode);
-  const [draftVideoMode, setDraftVideoMode] = useState(() =>
-    restoredDraft?.videoMode === initialVideoMode ? null : restoredDraft?.videoMode ?? null
-  );
+  const savedVideoMode = activity?.videoMode || initialVideoMode;
+  const [draftVideoMode, setDraftVideoMode] = useState(() => restoredDraft?.videoMode ?? null);
   const videoMode = draftVideoMode ?? savedVideoMode;
   // A brief asks for a proposal first. Normal new chats retain their usual default.
   const normalizedInitialExecutionMode = normalizeExecutionMode(initialExecutionMode
@@ -836,12 +834,14 @@ function ChatPane({
         ? { status, id }
         : { status: 'error', id: '', error: '上传未完成，请移除后重新添加' }),
     }));
-    writeStored(draftKey, input || inspiration || saved.length || draftVideoMode || draftModelChoice || draftExecutionMode
+    writeStored(draftKey, unconfirmed || input || inspiration || saved.length || draftVideoMode || draftModelChoice || draftExecutionMode
       ? JSON.stringify({
         input, inspiration, attachments: saved, unconfirmed, reasoningEffort, videoMode: draftVideoMode,
-        modelChoice: draftModelChoice, executionMode: draftExecutionMode,
+        // Preserve confirmation on reload even when it matched the server at
+        // the time of composing. Do not grant a new automatic-mode override.
+        modelChoice: draftModelChoice, executionMode: executionMode === 'confirm' ? 'confirm' : draftExecutionMode,
       }) : null);
-  }, [draftKey, input, inspiration, attachments, unconfirmed, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode]);
+  }, [draftKey, input, inspiration, attachments, unconfirmed, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode, executionMode]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
@@ -901,6 +901,11 @@ function ChatPane({
       if (sent && !interrupted) {
         void sent.attempt?.finishTurn();
         setUnconfirmed(false);
+        setActivity((current) => ({ ...current, modelChoice: sent.body.modelChoice, videoMode: sent.body.videoMode }));
+        setDraftModelChoice(null);
+        setDraftVideoMode(null);
+        setSavedExecutionMode(sent.body.executionMode);
+        setDraftExecutionMode(null);
         setInput((current) => current === sent.input ? '' : current);
         setInspiration((current) => current === sent.inspiration ? null : current);
         setAttachments((current) => current.filter((item) => {
@@ -945,16 +950,11 @@ function ChatPane({
       const latest = await apiRequest(`${path}/activity`, { authToken: token, signal: controller.signal });
       if (controller.signal.aborted) return;
       setActivity(latest);
-      if (latest.videoMode) {
-        setSavedVideoMode(latest.videoMode);
-        setDraftVideoMode((current) => current === latest.videoMode ? null : current);
-      }
-      if (latest.modelChoice) {
-        setDraftModelChoice((current) => current === latest.modelChoice ? null : current);
-      }
-      if (latest.executionMode) {
-        setSavedExecutionMode(latest.executionMode);
-        setDraftExecutionMode((current) => current === latest.executionMode ? null : current);
+      // Activity from another client may require confirmation, but must not
+      // silently turn an open composer or a 409 retry into a paid request.
+      if (latest.executionMode === 'confirm') {
+        setSavedExecutionMode('confirm');
+        setDraftExecutionMode((current) => current === 'confirm' ? null : current);
       }
       if (!latest.exists || latest.updatedAt === serverStampRef.current) return;
       if (adopt) {
@@ -1208,10 +1208,14 @@ function ChatPane({
     setRetryQuestion(null);
     const messageId = generateId();
     setUnconfirmed(true);
-    const sent = { messageId, input, inspiration, question, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
+    // These choices are part of the pending turn's identity. Keep them even
+    // when they match the current server defaults, until this send succeeds.
+    setDraftVideoMode(videoMode);
+    setDraftModelChoice(modelChoice);
+    const body = { reasoningEffort: normalizeReasoning(reasoningEffort), videoMode, modelChoice, executionMode };
+    const sent = { messageId, input, inspiration, question, body, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
     pendingSend.current = sent;
     const referenceIds = uniqueAttachments.map((item) => item.id);
-    const body = { reasoningEffort: normalizeReasoning(reasoningEffort), videoMode, modelChoice, executionMode };
     const reserveTurn = async () => {
       const attempt = await pendingSubmission(API_BASE_URL, userId,
         ['director-chat', conversationId, trimmed, referenceIds, body], previousAttempt.current);
@@ -1398,11 +1402,11 @@ function ChatPane({
         onChange={(choice) => {
           const blocked = choice === 'uncensored' && !modelAccess?.uncensoredEligible;
           setShowModelRequirement(blocked);
-          if (!blocked) setDraftModelChoice(choice === savedModelChoice ? null : choice);
+          if (!blocked) setDraftModelChoice(!unconfirmed && choice === savedModelChoice ? null : choice);
         }} />
       <SingleDropdownControl compact type="director" label="分镜生成方式" icon={DirectorPresetVideoIcon}
         value={videoMode} options={VIDEO_MODE_OPTIONS} disabled={busy || directorWorking}
-        onChange={(choice) => setDraftVideoMode(choice === savedVideoMode ? null : choice)} />
+        onChange={(choice) => setDraftVideoMode(!unconfirmed && choice === savedVideoMode ? null : choice)} />
       <SingleDropdownControl compact align="end" type="director" label="思考强度" icon={ThoughtMediumIcon}
         value={reasoningEffort} options={REASONING_OPTIONS} disabled={busy || directorWorking}
         onChange={setReasoningEffort} />
