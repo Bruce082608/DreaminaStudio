@@ -382,6 +382,7 @@ def send_admin_notification(
     notification_type = ADMIN_BANNER_TYPE if payload.presentation == "banner" else "admin_message"
 
     with store.transaction() as connection:
+        revalidate_admin(store, admin, connection)
         if payload.audience == "user":
             try:
                 recipients = [
@@ -542,6 +543,7 @@ async def update_submission_control(
     async with agent_submission_lock:
         store = get_state_store()
         with store.transaction() as connection:
+            revalidate_admin(store, admin, connection)
             current = load_submission_control(connection=connection)
             next_paused = current.paused if payload.paused is None else payload.paused
             next_registration_enabled = (

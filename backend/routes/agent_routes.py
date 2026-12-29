@@ -31,7 +31,7 @@ try:
         MAX_AUDIO_UPLOAD_BYTES,
         MAX_UPLOAD_TOTAL_BYTES_PER_USER,
     )
-    from ..deps import get_current_user, session_events
+    from ..deps import get_current_user, revalidate_session, session_events
     from ..schemas import (
         AgentCreatePayload,
         AgentRun,
@@ -67,7 +67,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         MAX_AUDIO_UPLOAD_BYTES,
         MAX_UPLOAD_TOTAL_BYTES_PER_USER,
     )
-    from deps import get_current_user, session_events
+    from deps import get_current_user, revalidate_session, session_events
     from schemas import (
         AgentCreatePayload,
         AgentRun,
@@ -226,6 +226,7 @@ async def _store_upload(
         def accept_sync():
             record = store.accept_uploaded_reference(
                 payload, staged_path=staged_path,
+                authorize=lambda connection: revalidate_session(store, current_user, connection),
                 count_limit=app_config.MAX_LIBRARY_ASSETS_PER_USER if in_library else MAX_UPLOADS_PER_USER,
                 total_limit=MAX_UPLOAD_TOTAL_BYTES_PER_USER,
                 library_bytes_limit=app_config.MAX_LIBRARY_BYTES_PER_USER,

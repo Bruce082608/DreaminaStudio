@@ -110,6 +110,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         code = self.client.post("/admin/recharge-codes/batches", headers=root_headers, json=batch).json()["codes"][0]
         pricing = self.client.get("/admin/pricing", headers=root_headers).json()
         before_file = app_config.get_pricing_file_path().read_bytes()
+        before_control = self.client.get("/submission-control").json()
         previous_check = deps._require_admin_2fa_if_enforced
 
         def revoke_after_check(user):
@@ -121,6 +122,13 @@ class BackendSecurityRegressionTest(unittest.TestCase):
             ("POST", "/admin/users/target/credits", grant),
             ("PUT", "/admin/users/target/role", {"role": "admin"}),
             ("POST", "/admin/users/target/revoke-sessions", None),
+            ("PUT", "/admin/submission-control", {
+                "paused": True, "registrationEnabled": False, "rechargeEnabled": False,
+            }),
+            ("POST", "/admin/notifications", {
+                "audience": "user", "recipientUserId": member.id, "title": "测试提醒",
+                "message": "请查看任务记录", "idempotencyKey": "stale-notification",
+            }),
             ("POST", "/admin/recharge-codes/batches", batch),
             ("POST", "/admin/recharge-codes/revoke", {"code": code}),
             ("PUT", "/admin/pricing", pricing),
@@ -138,6 +146,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         after = store.get_user(user_id=member.id)
         self.assertEqual((after["creditBalance"], after["role"], after.get("tokenVersion", 0)), (15, "user", 0))
         self.assertEqual(store.list_credit_transactions(), [])
+        self.assertEqual(self.client.get("/submission-control").json(), before_control)
+        self.assertEqual(self.client.get("/notifications", headers=self.auth_headers(member.email)).json(), [])
         self.assertEqual(len(recharge_codes.list_recharge_code_batches()), 1)
         self.assertEqual(app_config.get_pricing_file_path().read_bytes(), before_file)
         response = self.client.post("/billing/redeem", headers=self.auth_headers(member.email), json={"code": code})
