@@ -2059,7 +2059,7 @@ function AdminTaskRow({ grouped = false, onReconcile, run, runUser, stoppingRunI
       {onReconcile && run.status === 'failed' && run.stage === 'manual_reconciliation' &&
         run.creditChargedAt && !run.creditRefundedAt && !refund && run.creditCost > 0 && run.updatedAt ? (
         <ManualRefund
-          key={`${run.id}:${run.updatedAt}:${run.creditCost}`}
+          key={`${run.id}:${run.updatedAt}:${run.creditCost}:${run.scenes?.[0]?.accountId}`}
           busy={Boolean(stoppingRunId)}
           onReconcile={onReconcile}
           run={run}
@@ -2074,6 +2074,8 @@ function ManualRefund({ busy, onReconcile, run }) {
   const [reviewing, setReviewing] = useState(false);
   const [reason, setReason] = useState('');
   const [verified, setVerified] = useState(false);
+  const accountId = run.scenes?.length === 1 && run.scenes[0].accountId;
+  if (!accountId) return <span>缺少生成账号，请先核对任务记录</span>;
   function close() {
     setReviewing(false);
     setReason('');
@@ -2088,14 +2090,14 @@ function ManualRefund({ busy, onReconcile, run }) {
     if (busy || !verified || !reason.trim()) return;
     onReconcile(run.id, {
       confirmedUndelivered: true, expectedUpdatedAt: run.updatedAt,
-      expectedCreditCost: run.creditCost, reason: reason.trim(),
+      expectedCreditCost: run.creditCost, expectedAccountId: accountId, reason: reason.trim(),
     });
     close();
   }
   return (
     <fieldset className="admin-manual-refund" disabled={busy}>
       <legend>人工核对退款</legend>
-      <div>用户 {run.userEmail} · 任务 {run.id} · 生成账号 {run.scenes?.[0]?.accountId || '未记录'}</div>
+      <div>用户 {run.userEmail} · 任务 {run.id} · 生成账号 {accountId}</div>
       <strong>请先查阅上游记录。仍在处理或结果不明时请勿退款。</strong>
       <label>核实依据
         <textarea maxLength={200} rows={2} value={reason} onChange={event => setReason(event.target.value)}

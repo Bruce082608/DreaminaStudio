@@ -32,7 +32,7 @@ def _validate_held_shot(run: AgentRun, shots: list[dict]) -> Shot:
     scene = run.scenes[0]
     shot = Shot(**shots[0])
     if (
-        shot.id != scene.id or not shot.externalSubmissionUncertain
+        shot.id != scene.id or shot.accountId != scene.accountId or not shot.externalSubmissionUncertain
         or shot.externalStatus != "submission_uncertain" or shot.externalTaskId
         or shot.status != "waiting" or scene.status != "queued"
         or shot.videoUrl or shot.mediaUrls or scene.videoUrl or scene.mediaUrls
@@ -64,6 +64,8 @@ def confirm_undelivered(run_id: str, payload: ConfirmUndeliveredPayload, admin: 
                 or run.id in agent_service.generation_scheduler.active_run_ids()
             ):
                 raise HTTPException(409, "仅可核对结果不确定且已扣费的任务")
+            if len(run.scenes) != 1 or run.scenes[0].accountId != payload.expectedAccountId:
+                raise HTTPException(409, "生成账号不匹配，请刷新后重新核对")
             ledger = {tx["type"]: tx for tx in store.list_credit_transactions(run_id=run.id, connection=connection)}
             debit = ledger.get("debit")
             if not debit or debit["userId"] != run.userId or debit["amount"] != -run.creditCost:
@@ -73,6 +75,7 @@ def confirm_undelivered(run_id: str, payload: ConfirmUndeliveredPayload, admin: 
                 run.stage == "manual_refunded" and run.creditRefundedAt and run.creditRefund == run.creditCost
                 and refund and refund["userId"] == run.userId and refund["amount"] == run.creditCost
                 and refund.get("manualReview", {}).get("reviewedUpdatedAt") == payload.expectedUpdatedAt
+                and refund.get("manualReview", {}).get("accountId") == payload.expectedAccountId
             ):
                 return run
             if (

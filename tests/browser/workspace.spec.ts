@@ -3340,6 +3340,28 @@ test('manual refund needs evidence and a fresh task review after a conflict', as
   await reason.fill('   ');
   await expect(submit).toBeDisabled();
   await reason.fill('此版核对不得用于新版本');
+  run.scenes[0].accountId = '';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(panel.getByText('缺少生成账号，请先核对任务记录')).toBeVisible();
+  await expect(review).toHaveCount(0);
+  await expect(open).toHaveCount(0);
+  run.scenes[0].accountId = 'worker-2';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await open.click();
+  await expect(review).toContainText('worker-2');
+  await expect(verified).not.toBeChecked();
+  await expect(reason).toHaveValue('');
+  await verified.check();
+  await reason.fill('账号切换时作废');
+  run.scenes[0].accountId = 'worker-3';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(review).toContainText('worker-3');
+  await expect(verified).not.toBeChecked();
+  await expect(reason).toHaveValue('');
+  await verified.check();
+  await reason.fill('新版本时作废');
   run.updatedAt = reviewedAt;
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(open).toBeVisible();
@@ -3364,8 +3386,8 @@ test('manual refund needs evidence and a fresh task review after a conflict', as
   await expect(open).toHaveCount(0);
   await expect(review).toHaveCount(0);
   expect(requests).toEqual([
-    { confirmedUndelivered: true, reason: '逐项核对 QA-01', expectedCreditCost: 30, expectedUpdatedAt: reviewedAt },
-    { confirmedUndelivered: true, reason: '重新核对 QA-02', expectedCreditCost: 30, expectedUpdatedAt: reviewedAt + 10 },
+    { confirmedUndelivered: true, reason: '逐项核对 QA-01', expectedCreditCost: 30, expectedUpdatedAt: reviewedAt, expectedAccountId: 'worker-3' },
+    { confirmedUndelivered: true, reason: '重新核对 QA-02', expectedCreditCost: 30, expectedUpdatedAt: reviewedAt + 10, expectedAccountId: 'worker-3' },
   ]);
 });
 

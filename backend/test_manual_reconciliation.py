@@ -30,6 +30,7 @@ class ManualReconciliationTest(AccountPoolTestCase):
         self.path = f"/admin/agent/runs/{self.run.id}/confirm-undelivered"
         self.payload = {
             "confirmedUndelivered": True, "expectedUpdatedAt": self.run.updatedAt,
+            "expectedAccountId": self.acct_a.id,
             "expectedCreditCost": self.run.creditCost, "reason": "上游确认未交付，核对编号 QA-819",
         }
 
@@ -58,7 +59,10 @@ class ManualReconciliationTest(AccountPoolTestCase):
         self.assertEqual(before["stage"], "manual_reconciliation")
         self.assertTrue(before["creditChargedAt"])
         self.assertFalse(before["creditRefundedAt"])
-        response = await self.confirm(expectedUpdatedAt=before["updatedAt"], expectedCreditCost=before["creditCost"])
+        response = await self.confirm(
+            expectedUpdatedAt=before["updatedAt"], expectedCreditCost=before["creditCost"],
+            expectedAccountId=before["scenes"][0]["accountId"],
+        )
         self.assertEqual(response.status_code, 200, response.text)
         after = await task_row()
         self.assertEqual(after["stage"], "manual_refunded")
@@ -72,6 +76,23 @@ class ManualReconciliationTest(AccountPoolTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertNotIn("opaque-storage-only", response.text)
         self.assertEqual(self.store.get_shot(self.shot.id).get("providerCredentialId"), "opaque-storage-only")
+
+    async def test_unreviewed_shot_account_cannot_be_manually_refunded(self):
+        shot = self.store.get_shot(self.shot.id)
+        self.assertEqual(self.store.get_agent_run(self.run.id)["scenes"][0]["accountId"], self.acct_a.id)
+        self.store.upsert_shot({**shot, "accountId": "other-account"}, default_run_id=self.run.id)
+        self.assertEqual((await self.confirm()).status_code, 409)
+        self.assert_still_held()
+
+    async def test_missing_or_replaced_account_invalidates_the_original_review(self):
+        shot = self.store.get_shot(self.shot.id)
+        run = self.store.get_agent_run(self.run.id)
+        for account in (None, "different-account"):
+            with self.subTest(account=account):
+                self.store.upsert_shot({**shot, "accountId": account}, default_run_id=self.run.id)
+                self.store.upsert_agent_run({**run, "scenes": [{**run["scenes"][0], "accountId": account}]})
+                self.assertEqual((await self.confirm()).status_code, 409)
+                self.assert_still_held()
 
     async def test_unsettled_charge_cannot_be_deleted_singly_or_in_history(self):
         headers = self.auth(self.user)
@@ -88,12 +109,13 @@ class ManualReconciliationTest(AccountPoolTestCase):
         self.assertEqual((await self.confirm(self.admin)).status_code, 403)
         for change in [
             {"confirmedUndelivered": False}, {"confirmedUndelivered": 1}, {"confirmedUndelivered": "true"},
-            {"reason": "  "}, {"reason": "a" * 201}, {"amount": 9999},
+            {"reason": "  "}, {"reason": "a" * 201}, {"amount": 9999}, {"expectedAccountId": "  "},
         ]:
             with self.subTest(change=change):
                 self.assertEqual((await self.confirm(**change)).status_code, 422)
         self.assertEqual((await self.confirm(expectedUpdatedAt=self.run.updatedAt - 10)).status_code, 409)
         self.assertEqual((await self.confirm(expectedCreditCost=1)).status_code, 409)
+        self.assertEqual((await self.confirm(expectedAccountId="not-reviewed")).status_code, 409)
         self.assert_still_held()
 
     async def test_active_delivered_or_identified_tasks_cannot_be_manually_refunded(self):
@@ -144,6 +166,7 @@ class ManualReconciliationTest(AccountPoolTestCase):
             await run_retries.dispatch_ready_retries()
             replay = await self.confirm()
             self.assertEqual(replay.status_code, 200)
+            self.assertEqual((await self.confirm(expectedAccountId="wrong-account")).status_code, 409)
             owner = self.auth(self.user)
             path = f"/agent/runs/{self.run.id}"
             self.assertEqual((await self.client.patch(f"{path}/auto-retry", headers=owner, json={"enabled": True})).status_code, 409)
@@ -161,6 +184,7 @@ class ManualReconciliationTest(AccountPoolTestCase):
         refund = next(tx for tx in transactions if tx["type"] == "refund")
         self.assertEqual(refund["amount"], self.run.creditCost)
         self.assertEqual(refund["manualReview"]["operatorId"], self.reviewer.id)
+        self.assertEqual(refund["manualReview"]["accountId"], self.acct_a.id)
         self.assertEqual(refund["manualReview"]["reason"], self.payload["reason"])
         self.assertEqual(self.store.get_user(user_id=self.user.id)["creditBalance"], 1000)
         detail = await self.client.get(path, headers=owner)

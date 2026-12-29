@@ -419,6 +419,7 @@ class ConfirmUndeliveredPayload(BaseModel):
     confirmedUndelivered: bool
     expectedUpdatedAt: float = Field(gt=0, allow_inf_nan=False)
     expectedCreditCost: int = Field(gt=0)
+    expectedAccountId: str = Field(min_length=1, max_length=256)
     reason: str = Field(min_length=1, max_length=200)
 
     @field_validator("confirmedUndelivered")
