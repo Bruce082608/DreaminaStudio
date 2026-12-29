@@ -10,7 +10,7 @@ import {
 } from '../config/creation';
 import { API_BASE_URL, apiRequest, apiRequestPolicies } from '../utils/api';
 import { isInsideSheet } from '../utils/phoneSheet';
-import { pendingSubmission, submissionError } from '../utils/pendingSubmission';
+import { pendingSubmission, retiredSubmissionMessage, submissionError } from '../utils/pendingSubmission';
 import { formatUserError } from '../utils/userErrors';
 import PhoneSheetPortal from './PhoneSheetPortal';
 
@@ -76,9 +76,10 @@ export default function RunFollowUps({ run, token, userId, availability, pricing
     if (submitting) return;
     setSubmitting(kind);
     setError('');
+    let attempt;
     try {
       const options = kind === 'finalize' ? { kind } : { kind, resolution: activeTarget, mode: activeMode };
-      const attempt = await pendingSubmission(API_BASE_URL, userId, ['follow-up', run.id, options], pending.current);
+      attempt = await pendingSubmission(API_BASE_URL, userId, ['follow-up', run.id, options], pending.current);
       pending.current = attempt;
       const created = await apiRequest(`/agent/runs/${encodeURIComponent(run.id)}/follow-ups`, {
         method: 'POST',
@@ -100,8 +101,13 @@ export default function RunFollowUps({ run, token, userId, availability, pricing
         });
         onPriceChanged?.();
       }
-      const message = formatUserError(cause.message);
-      setError(cause.status ? message : submissionError(message, pending.current));
+      if (attempt?.retire(cause)) {
+        if (pending.current === attempt) pending.current = null;
+        setError(retiredSubmissionMessage);
+      } else {
+        const message = formatUserError(cause.message);
+        setError(cause.status ? message : submissionError(message, attempt));
+      }
     } finally {
       setSubmitting('');
     }

@@ -2876,6 +2876,40 @@ for (const unavailable of ['crypto', 'sessionStorage']) {
   });
 }
 
+test('a retired submission needs a new deliberate click before a fresh charge', async ({ page }) => {
+  const { errors } = await app(page);
+  const keys: string[] = [];
+  await page.route('**/api/agent/runs', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    keys.push(route.request().headers()['idempotency-key']);
+    if (keys.length > 2) return route.fallback();
+    return route.fulfill({
+      status: 409, headers: { 'X-Dreamina-Retired-Key': keys.length === 1 ? '0' : '1' },
+      json: { detail: '请确认任务状态' },
+    });
+  });
+  await page.goto('/#/create');
+  const idea = '已删除任务不再收费';
+  const prompt = page.getByRole('textbox', { name: '文生视频提示词' });
+  await prompt.fill(idea);
+  const submit = page.locator('.single-submit-button');
+  const message = page.locator('.single-api-message');
+  await submit.click();
+  await expect(message).toContainText('请确认任务状态');
+  await submit.click();
+  await expect(message).toContainText('重新扣费');
+  await expect(prompt).toHaveValue(idea);
+  expect(keys).toEqual([keys[0], keys[0]]);
+  await page.reload();
+  await prompt.fill(idea);
+  expect(keys).toHaveLength(2);
+  await submit.click();
+  await expect.poll(() => keys.length).toBe(3);
+  expect(keys[2]).toBeTruthy();
+  expect(keys[2]).not.toBe(keys[0]);
+  expect(errors).toEqual([]);
+});
+
 test('a changed quote keeps the draft, asks before charging and retains the retry key', async ({ page }) => {
   const { errors } = await app(page);
   const attempts: { key: string, cost: number }[] = [];
@@ -2974,6 +3008,9 @@ test('the new Jimeng model menu and preview-only follow-ups display the applicab
   await page.route('**/api/agent/runs/sample-video/follow-ups', (route) => {
     followUpKeys.push(route.request().headers()['idempotency-key']);
     quotes.push(route.request().postDataJSON().maxCreditCost);
+    if (quotes.length === 2) return route.fulfill({
+      status: 409, headers: { 'X-Dreamina-Retired-Key': '1' }, json: { detail: '原任务已删除' },
+    });
     return route.fulfill({
       status: 409, headers: { 'X-Required-Credits': '35' },
       json: { detail: '本次需要 35 积分。尚未扣分，请确认后重新提交。' },
@@ -2989,6 +3026,12 @@ test('the new Jimeng model menu and preview-only follow-ups display the applicab
   await panel.getByRole('button', { name: '开始超分 · 35 积分' }).click();
   await expect.poll(() => quotes).toEqual([20, 35]);
   expect(followUpKeys[1]).toBe(followUpKeys[0]);
+  await expect(panel.getByRole('alert')).toContainText('重新扣费');
+  expect(quotes).toHaveLength(2);
+  await panel.getByRole('button', { name: '开始超分 · 35 积分' }).click();
+  await expect.poll(() => quotes).toEqual([20, 35, 35]);
+  expect(followUpKeys[2]).toBeTruthy();
+  expect(followUpKeys[2]).not.toBe(followUpKeys[0]);
   expect(errors).toEqual([]);
 });
 

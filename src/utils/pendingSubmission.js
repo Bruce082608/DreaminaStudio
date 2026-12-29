@@ -1,6 +1,8 @@
 import { createSubmissionIdempotencyKey } from './queueFormat';
 import { backendKey } from './desktopSession';
 
+export const retiredSubmissionMessage = '原任务已删除，本次没有重复扣费。再次提交会创建新任务并重新扣费，请先确认。';
+
 export function submissionError(message, attempt) {
   return attempt?.canRestore === false
     ? `${message} 当前浏览器只能在本页识别重复提交，请保留此页并核对任务记录。`
@@ -26,17 +28,28 @@ export async function pendingSubmission(apiBaseUrl, userId, operation, previous)
     slot = null;
   }
 
-  function acknowledge(run) {
-    if (typeof run?.id !== 'string' || !run.id.trim() || (run.userId && run.userId !== userId)) {
-      throw new Error('未收到有效的任务编号，请先查看任务记录，确认后重试。');
-    }
+  function clearIfCurrent() {
     if (!slot) return;
     try {
       if (window.sessionStorage.getItem(slot) === key) window.sessionStorage.removeItem(slot);
     } catch {
-      // An acknowledged run remains a success even if storage becomes unavailable.
+      // Storage availability does not change the server's acknowledgement.
     }
   }
 
-  return { key, signature, acknowledge, canRestore: Boolean(slot) };
+  function acknowledge(run) {
+    if (typeof run?.id !== 'string' || !run.id.trim() || (run.userId && run.userId !== userId)) {
+      throw new Error('未收到有效的任务编号，请先查看任务记录，确认后重试。');
+    }
+    clearIfCurrent();
+  }
+
+  function retire(error) {
+    // An ordinary 409 (such as repricing) still belongs to this same attempt.
+    if (error?.status !== 409 || error.headers?.get?.('X-Dreamina-Retired-Key') !== '1') return false;
+    clearIfCurrent();
+    return true;
+  }
+
+  return { key, signature, acknowledge, retire, canRestore: Boolean(slot) };
 }

@@ -38,6 +38,7 @@ class BillingRecoveryTest(AccountPoolTestCase):
 
     async def test_late_replays_after_single_or_batch_deletion_never_recharge(self):
         self.scheduler.availability_predicate = lambda _: False
+        self.client.headers["Origin"] = "http://localhost:5173"
         for batch, key in ((False, "lost-ack"), (True, "custom:key/%2F:+")):
             with self.subTest(batch=batch):
                 run_id = (await self.post(key)).json()["id"]
@@ -54,6 +55,7 @@ class BillingRecoveryTest(AccountPoolTestCase):
                 responses = await asyncio.gather(*(self.post(key) for _ in range(4)))
                 self.assertEqual([r.status_code for r in responses], [409] * 4)
                 self.assertTrue(all(r.headers.get("X-Dreamina-Retired-Key") == "1" for r in responses))
+                self.assertIn("x-dreamina-retired-key", responses[0].headers.get("Access-Control-Expose-Headers", "").lower())
                 self.assertIn("已删除", responses[0].json()["detail"])
                 # A lost response can arrive after the quote or balance changed.
                 # The client needs the explicit retired-key signal, never an

@@ -15,7 +15,7 @@ import { formatUserError } from '../utils/userErrors';
 import { API_BASE_URL, apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
 import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, runStageLabel, runStatusLabels } from '../utils/appConstants';
 import { formatProjectDuration } from '../utils/queueFormat';
-import { pendingSubmission, submissionError } from '../utils/pendingSubmission';
+import { pendingSubmission, retiredSubmissionMessage, submissionError } from '../utils/pendingSubmission';
 import WorkspaceHistory from '../components/WorkspaceHistory';
 import RunFollowUps from '../components/RunFollowUps';
 import RunMedia from '../components/RunMedia';
@@ -2154,7 +2154,12 @@ function Workspace({
     } catch (error) {
       clearTaskTimers();
       const message = controller.signal.aborted ? '上传或提交已取消，已成功上传的素材可继续使用。' : error.message;
-      setApiError(error.status ? message : submissionError(message, attempt));
+      if (attempt?.retire(error)) {
+        if (submissionAttemptRef.current === attempt) submissionAttemptRef.current = null;
+        setApiError(retiredSubmissionMessage);
+      } else {
+        setApiError(error.status ? message : submissionError(message, attempt));
+      }
       // The chosen folder may have been deleted in another tab; reload the list.
       outputFolders.refresh();
       if (error.message === SUBMISSION_PAUSED_MESSAGE) {

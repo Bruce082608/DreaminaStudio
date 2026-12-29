@@ -29,6 +29,15 @@ test('pending keys isolate servers, owners, prompts and ordered references witho
     assert.notEqual(second.key, first.key);
     first.acknowledge({ id: 'accepted', userId: 'alice' });
     assert.equal((await request('/api', 'alice')).key, second.key);
+    const error = (status, flag) => ({ status, headers: new Headers({ 'X-Dreamina-Retired-Key': flag }) });
+    for (const invalid of [{}, { status: 409 }, error(500, '1'), error(409, '0'), error(409, 'true'), error(409, '1,1')]) {
+      assert.equal(second.retire(invalid), false);
+      assert.equal((await request('/api', 'alice')).key, second.key);
+    }
+    assert.equal(first.retire(error(409, '1')), true);
+    assert.equal((await request('/api', 'alice')).key, second.key);
+    assert.equal(second.retire(error(409, '1')), true);
+    assert.notEqual((await request('/api', 'alice')).key, second.key);
   } finally {
     delete globalThis.window;
   }
