@@ -109,6 +109,9 @@ class Shot(BaseModel):
     sourceTaskRef: Optional[str] = Field(default=None, exclude=True, repr=False)
     sourceAccountId: Optional[str] = Field(default=None, exclude=True, repr=False)
     sourceMediaDigest: Optional[str] = Field(default=None, exclude=True, repr=False)
+    # Ordered local files accepted before the final transaction. A recovered
+    # path alone cannot identify the bytes that belonged to this generation.
+    receivedMediaDigests: List[str] = Field(default_factory=list, exclude=True, repr=False)
     # External providers: billed upstream usage, for margin reconciliation.
     providerTokens: Optional[int] = None
     providerCostYuan: Optional[float] = None

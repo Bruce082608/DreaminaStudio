@@ -1,5 +1,6 @@
 """Inject SQLite faults during debit, receipt persistence and refunds."""
 import asyncio
+import os
 import sqlite3
 from unittest.mock import AsyncMock, patch
 
@@ -531,6 +532,31 @@ class BillingRecoveryTest(AccountPoolTestCase):
         rid = await self.unavailable_checkpoint(direct=True)
         self.assertIsNone(self.store.list_shots(run_id=rid)[0].get("externalTaskId"))
         await self.require_original_file(rid, ["debit"])
+
+    async def test_same_size_restored_file_is_verified_against_the_saved_download(self):
+        rid = await self.unavailable_checkpoint(direct=True)
+        shot, = self.store.list_shots(run_id=rid)
+        path = app_config.OUTPUTS_DIR / rid / shot["id"] / "clip.mp4"
+        original = path.with_suffix(".unavailable")
+        stamp = original.stat()
+        original.rename(path)
+        path.write_bytes(b"replaced")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertEqual(path.stat().st_size, stamp.st_size)
+        agent_service.restore_persistent_state()
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll:
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+            stored = self.store.get_shot(shot["id"])
+            self.assertEqual(len(stored["receivedMediaDigests"]), 1)
+            self.assertNotIn("receivedMediaDigests", main.shots_db[shot["id"]].model_dump())
+            self.assertNotIn(stored["receivedMediaDigests"][0], (await self.client.get(f"/agent/runs/{rid}")).text)
+            path.write_bytes(b"received")
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            poll.assert_not_awaited()
+        self.assertEqual(self.store.get_agent_run(rid)["status"], "completed")
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 1)
 
     async def test_local_media_lost_between_checkpoint_and_delivery_needs_no_restart_to_block(self):
         delivery = JimengCliResult("", [], "accepted-once")

@@ -567,6 +567,20 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.commands().count("node run"), 2)
         self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
 
+    async def test_recovered_batch_keeps_the_original_bytes_for_every_paid_node(self):
+        order, task, paths = await self.interrupted_images(2)
+        store = app_config.get_state_store()
+        paths[0].with_suffix(".offline").rename(paths[0])
+        saved = paths[1].read_bytes()
+        paths[1].write_bytes(b"x" * len(saved))
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertEqual(store.get_agent_run(order.id)["stage"], "result_ready")
+        self.assertEqual(len(store.get_shot(task.scene_id)["receivedMediaDigests"]), 2)
+        paths[1].write_bytes(saved)
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertEqual(self.commands().count("node run"), 2)
+        self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
+
     async def test_incomplete_generation_identity_is_never_used_for_a_second_download(self):
         order, task, paths = await self.interrupted_images(1)
         store = app_config.get_state_store()

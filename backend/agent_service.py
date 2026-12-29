@@ -351,6 +351,8 @@ def shot_storage_payload(shot: Shot) -> dict[str, Any]:
         payload.update(sourceTaskRef=shot.sourceTaskRef, sourceAccountId=shot.sourceAccountId)
     if shot.sourceMediaDigest:
         payload["sourceMediaDigest"] = shot.sourceMediaDigest
+    if shot.receivedMediaDigests:
+        payload["receivedMediaDigests"] = list(shot.receivedMediaDigests)
     return payload
 
 
@@ -1296,7 +1298,33 @@ async def _report_checkpoint_problem(run: AgentRun, message: str) -> None:
         run.error, run.updatedAt = message, update.updatedAt
 
 
+def _local_media_digests(urls: List[str]) -> Optional[List[str]]:
+    """Read accepted local media in bounded chunks. Never fetch a remote link."""
+    if not urls or not urls[0].startswith(("/api/outputs/", "/outputs/")):
+        return []
+    try:
+        from .upload_service import fingerprint_video
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from upload_service import fingerprint_video
+    digests = []
+    try:
+        for url in urls:
+            path = output_url_to_local_path(url)
+            if not path:
+                return None
+            digests.append(fingerprint_video(path)[0])
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return digests
+
+
 def _checkpoint_files_available(run: AgentRun, shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:
+    if not _checkpoint_paths_valid(run, shot, folder, kind, urls):
+        return False
+    return not shot.receivedMediaDigests or _local_media_digests(urls) == shot.receivedMediaDigests
+
+
+def _checkpoint_paths_valid(run: AgentRun, shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:
     if run_provider(run) == COMFYUI_PROVIDER:
         # Only a matching, successful worker job can verify the local clip.
         # Never let a missing mount turn an accepted upload into a refund.
@@ -1367,7 +1395,7 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
         logger.warning("Could not verify the downloaded result for run %s (%s).", run.id, type(exc).__name__)
         return False
     if not run.error:
-        await _report_checkpoint_problem(run, "已收到生成回执，但本地文件缺失。请核对原账号和存储，系统不会重新提交生成。")
+        await _report_checkpoint_problem(run, "已收到生成回执，但本地文件缺失或内容有变。请核对原账号和存储，系统不会重新提交生成。")
     if (not poll or run.creditRefundedAt or run.creditRefund or not shot.externalTaskId
             or not (shot.videoUrl or "").startswith(("/api/outputs/", "/outputs/"))
             or not shot.accountId or shot.accountId != scene.accountId
@@ -1417,14 +1445,23 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
                 public_url_prefix="/api/outputs", command_override=account.command, env_overrides=account.env,
                 timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS, media_kind=kind,
             )
+        verify_mp4 = kind == "video" and provider in _HTTP_RESULT_PROVIDERS
+        downloads = _received_media_urls(result, folder, kind, verify_mp4=verify_mp4)
+        if len(downloads) < len(urls):
+            return False
+        digests = await run_blocking("generation_media_check", _local_media_digests, downloads)
+        if digests is None:
+            return False
+        # Some novel CLI versions do not echo generation IDs on result polls.
+        # Only the previously accepted bytes can disambiguate a reused node.
+        if provider == NOVEL_PROVIDER and shot.receivedMediaDigests and digests != shot.receivedMediaDigests:
+            return False
         if (agent_runs.get(run.id) is not run or run.status != "generating" or run.stage != "result_ready"
                 or run.creditRefundedAt or run.creditRefund or shots_db.get(shot.id) is not shot
                 or shot.accountId != owner or shot.externalTaskId != receipt):
             return False
-        verify_mp4 = kind == "video" and provider in _HTTP_RESULT_PROVIDERS
-        if len(_received_media_urls(result, folder, kind, verify_mp4=verify_mp4)) < len(urls):
-            return False
         apply_dreamina_result_to_shot(shot, result, folder, kind)
+        shot.receivedMediaDigests = digests
     except (JimengCliError, OSError, sqlite3.Error) as exc:
         logger.warning("Could not recover the confirmed download on scene %s (%s).", shot.id, type(exc).__name__)
         return False
@@ -1457,6 +1494,10 @@ async def finalize_single_run(run: AgentRun) -> None:
 
 async def _persist_received_result(run: AgentRun) -> None:
     """Checkpoint the result first, then publish completion. Neither step may repeat a paid submission."""
+    if len(run.scenes) == 1 and (shot := shots_db.get(run.scenes[0].id)):
+        if shot.status == "completed" and shot.videoUrl and not shot.receivedMediaDigests:
+            urls = list(dict.fromkeys([shot.videoUrl, *shot.mediaUrls]))
+            shot.receivedMediaDigests = await run_blocking("generation_media_check", _local_media_digests, urls) or []
     try:
         await sync_run_from_shots_async(run)
     except (sqlite3.Error, OSError):
