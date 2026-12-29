@@ -1184,6 +1184,7 @@ async def edit_plan_shot(
         with store.transaction() as connection:
             video_service.current_submission_user(store, user, connection)
             if director_turn:
+                director_turn.check_target(action_id, action["updatedAt"])
                 store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
                                                action_id=action_id)
             if not store.update_studio_action(
@@ -1311,6 +1312,7 @@ async def generate_take(
             # Link the trial in the same transaction as the debit and run.
             # A concurrent edit, dismissal or cleanup must abort all three.
             if director_turn:
+                director_turn.check_target(action_id, action["updatedAt"])
                 store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
                                                action_id=action_id, run_id=run.id)
             takes.append({"nonce": nonce, "kind": kind, "runId": run.id})
@@ -2178,6 +2180,7 @@ async def retry_shot(
         with store.transaction() as connection:
             if director_turn:
                 video_service.current_submission_user(store, user, connection)
+                director_turn.check_target(action_id, action["updatedAt"])
                 store.bind_director_submission(
                     connection, user.id, conversation_id, director_turn, action_id=action_id, retry_shot=shot["index"] + 1,
                 )
@@ -2362,6 +2365,7 @@ async def set_autopilot(
         with store.transaction() as connection:
             video_service.current_submission_user(store, user, connection)
             if director_turn:
+                director_turn.check_target(action_id, action["updatedAt"])
                 store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
                                                action_id=action_id)
             if not store.update_studio_action(action_id, payload=payload, connection=connection,

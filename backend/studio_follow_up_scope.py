@@ -16,6 +16,7 @@ else:  # pragma: no cover - flat backend layout
 
 
 _RUN = re.compile(r"(?<![a-zA-Z0-9_-])agent-[a-zA-Z0-9_-]+", re.I)
+_TASK = re.compile(r"(?<![a-zA-Z0-9_-])(?:agent|act)-[a-zA-Z0-9_-]+", re.I)
 _LATEST = re.compile(r"最新|最近|刚才|刚刚|上一[条支个部]|最后一[条支个部]")
 _SIZE = re.compile(r"(?<![.\d])(\d+)\s*([pk])(?![a-z\d])", re.I)
 _MODE = re.compile(
@@ -61,6 +62,46 @@ class ConversionScope:
 _CURRENT_PLAN = """ FROM studio_agent_actions
                     WHERE user_id = ? AND conversation_id = ? AND kind = ?
                     ORDER BY created_at DESC, id DESC LIMIT 1"""
+
+
+def capture_task_target(store, user_id, conversation_id, text):
+    """Freeze the plan or workspace video *before* history, tools or deletion can change the choice."""
+    ids = set(_TASK.findall(text))
+    if len(ids) > 1:
+        return None
+    named = next(iter(ids), "")
+    latest = bool(_LATEST.search(_TASK.sub("", text)))
+    with store.transaction(immediate=False) as db:
+        if named and not latest:
+            if named.startswith("act-"):
+                row = db.execute(
+                    """SELECT id, updated_at FROM studio_agent_actions
+                       WHERE id=? AND user_id=? AND conversation_id=? AND kind=?""",
+                    (named, user_id, conversation_id, studio_actions.KIND_PLAN),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    "SELECT id, updated_at FROM agent_runs WHERE id=? AND user_id=?", (named, user_id),
+                ).fetchone()
+            return tuple(row) if row else None
+
+        # A director chat with plans cannot implicitly enable a retry on
+        # an unrelated workspace job chosen by the model.
+        choices = db.execute(
+            """SELECT id, updated_at FROM studio_agent_actions
+               WHERE user_id=? AND conversation_id=? AND kind=?
+               ORDER BY created_at DESC, id DESC LIMIT 2""",
+            (user_id, conversation_id, studio_actions.KIND_PLAN),
+        ).fetchall()
+        if not choices:
+            choices = db.execute(
+                """SELECT id, updated_at FROM agent_runs
+                   WHERE user_id=? AND coalesce(json_extract(payload, '$.mediaType'), 'video')='video'
+                   ORDER BY created_at DESC, id DESC LIMIT 2""", (user_id,),
+            ).fetchall()
+    if not choices or (len(choices) > 1 and not latest) or (named and named != choices[0]["id"]):
+        return None
+    return tuple(choices[0])
 
 
 def _select_source(connection, user_id, conversation_id, kind, text, ids, requested_at):

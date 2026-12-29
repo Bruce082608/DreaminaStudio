@@ -240,6 +240,12 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
 
     ensure_enabled()
     store = get_state_store()
+    task_target = None
+    if studio_agent.DirectorIntent.from_message(user_text, has_images=bool(reference_ids)).needs_task_target():
+        task_target = await run_blocking(
+            "director_target_snapshot", studio_agent.studio_follow_up_scope.capture_task_target,
+            store, current_user.id, conversation_id, user_text,
+        )
     follow_up_scope = None
     if "超分" in user_text or "转正片" in user_text:
         follow_up_scope = await run_blocking(
@@ -374,7 +380,8 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
                                   for message in history[-2:] for part in message.parts),
                 ),
                 turn=replace(turn, conversation_id=conversation_id, conversation_created_at=conversation["createdAt"],
-                             conversation_updated_at=conversation["updatedAt"], execution_mode=execution_mode),
+                             conversation_updated_at=conversation["updatedAt"], execution_mode=execution_mode,
+                             target=task_target),
             ),
             model=model,
             model_settings=model.reply_settings(reasoning_effort),

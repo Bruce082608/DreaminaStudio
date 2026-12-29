@@ -23,6 +23,12 @@ class DirectorTurn:
     conversation_created_at: float | None = None
     execution_mode: str = "confirm"
     conversation_updated_at: float | None = None
+    target: tuple[str, float] | None = None
+
+    def check_target(self, resource_id: str, updated_at: float) -> None:
+        """Match the human's selection before applying the model's suggested tool arguments."""
+        if self.target != (resource_id, updated_at):
+            raise DirectorConflict("目标不明确或版本已变化，未提交。请核对任务编号或在方案卡片上确认。")
 
     @classmethod
     def from_chat(cls, message_id: str, text: str, ordered_ids: list[str], *, transport_id: str = ""):
@@ -214,3 +220,7 @@ class DirectorIntent:
 
     def permits_retry(self) -> bool:
         return not self.question and not self.stopped and bool(_REQUEST_RETRY.search(self.text))
+
+    def needs_task_target(self) -> bool:
+        return (self.edit or self.permits_take("video") or self.permits_take("frame")
+                or self.permits_retry() or self.permits_retry_switch(True))

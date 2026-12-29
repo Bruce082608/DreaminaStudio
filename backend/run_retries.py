@@ -131,6 +131,7 @@ def set_enabled(
         if enabled and run.status == "failed" and not retry_refund_verified(store, connection, run):
             raise HTTPException(status_code=409, detail=REFUND_UNVERIFIED)
         if director_turn and enabled:
+            director_turn.check_target(run.id, run.updatedAt)
             store.bind_director_submission(connection, user.id, director_turn.conversation_id, director_turn,
                                            run_id=run.id)
         if state or enabled:

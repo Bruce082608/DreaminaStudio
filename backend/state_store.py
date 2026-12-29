@@ -530,6 +530,8 @@ class StateStore:
                     ON studio_agent_actions(user_id, status);
                 CREATE INDEX IF NOT EXISTS ix_studio_agent_actions_status
                     ON studio_agent_actions(status, kind);
+                CREATE INDEX IF NOT EXISTS ix_studio_agent_actions_conversation
+                    ON studio_agent_actions(user_id, conversation_id, kind, created_at DESC, id DESC);
 
                 CREATE TABLE IF NOT EXISTS studio_director_receipts (
                     request_id TEXT PRIMARY KEY,
