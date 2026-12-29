@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 try:
-    from .. import agent_service, runtime_state, video_service
+    from .. import agent_service, manual_reconciliation, runtime_state, video_service
     from ..agent_service import (
         agent_run_with_queue_info,
         agent_settings_to_public,
@@ -77,6 +77,7 @@ try:
         AgentSettings,
         AgentSettingsPublic,
         AgentSettingsUpdate,
+        ConfirmUndeliveredPayload,
         JimengAccountCreatePayload,
         JimengAccountEnabledUpdate,
         NotificationSettings,
@@ -104,7 +105,7 @@ try:
     from ..state_store import IdempotencyConflictError, RecordNotFoundError
     from ..runtime_state import agent_runs, agent_submission_lock, shots_db
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, runtime_state, video_service
+    import agent_service, manual_reconciliation, runtime_state, video_service
     from agent_service import (
         agent_run_with_queue_info,
         agent_settings_to_public,
@@ -165,6 +166,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         AgentSettings,
         AgentSettingsPublic,
         AgentSettingsUpdate,
+        ConfirmUndeliveredPayload,
         JimengAccountCreatePayload,
         JimengAccountEnabledUpdate,
         NotificationSettings,
@@ -514,6 +516,15 @@ def stop_agent_run_reconciliation(
     _: UserRecord = Depends(require_super_admin),
 ):
     return agent_service.stop_reconciling_run(run_id)
+
+
+@router.post("/admin/agent/runs/{run_id}/confirm-undelivered", response_model=AgentRun)
+def confirm_undelivered_run(
+    run_id: str,
+    payload: ConfirmUndeliveredPayload,
+    admin: UserRecord = Depends(require_super_admin),
+):
+    return manual_reconciliation.confirm_undelivered(run_id, payload, admin)
 
 
 @router.get("/admin/submission-control", response_model=SubmissionControlAdminResult)

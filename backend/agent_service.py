@@ -588,6 +588,19 @@ async def resume_persistent_tasks() -> None:
     for run in list(agent_runs.values()):
         if run.creationMode != "single" or len(run.scenes) != 1:
             continue
+        shot = shots_db.get(run.scenes[0].id)
+        if (
+            run.status in {"queued", "generating"} and shot
+            and shot.externalSubmissionUncertain and not shot.externalTaskId
+            and shot.status not in {"completed", "failed"}
+        ):
+            # A stop between launching a paid command and storing its id is
+            # indistinguishable from a lost response. Never reissue it.
+            await hold_uncertain_submission(run, shot, "服务中断时尚未取得生成任务编号，提交结果待人工核对")
+            continue
+        if run.status == "queued" and shot and shot.externalTaskId:
+            # Older restarts also marked paid upstream submissions as queued.
+            run.status = "generating"
         if (
             run.status in {"queued", "generating"}
             and run.scenes
@@ -612,14 +625,19 @@ async def resume_persistent_tasks() -> None:
             continue
         provider = run_provider(run)
         owner_is_admin = await run_blocking('generation_owner_role', _is_owner_admin, run.userId)
-        run.status = "queued"
-        run.stage = PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued")
         for scene in run.scenes:
             shot = shots_db.get(scene.id)
             if not shot or shot.status in {"completed", "failed"}:
                 continue
             shot.status = "waiting"
-            shot.progress = 0
+            if shot.externalTaskId:
+                run.status = "generating"
+                run.stage = PROVIDER_ACTIVE_STAGES.get(provider, (None, "jimeng_waiting_external"))[1]
+                shot.progress = max(shot.progress, 5)
+            else:
+                run.status = "queued"
+                run.stage = PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued")
+                shot.progress = 0
             generation_tasks.append(
                 GenerationTask(
                     run_id=run.id,
@@ -971,7 +989,8 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True, shot_lookup=None
             failed_scenes = [scene for scene in run.scenes if scene.status == "failed"]
             if failed_scenes:
                 run.status = "failed"
-                run.stage = "failed"
+                if run.stage != "manual_refunded":
+                    run.stage = "failed"
                 run.finalVideoUrl = None
                 failure_reason = next((scene.error for scene in failed_scenes if scene.error), None)
                 failure_label = "图片" if run_media_kind(run) == "image" else "视频"
@@ -1377,6 +1396,7 @@ def apply_dreamina_result_to_shot(
 ) -> None:
     if result.submit_id:
         shot.externalTaskId = result.submit_id
+    shot.externalSubmissionUncertain = False
     shot.externalStatus = "success"
     shot.externalReconciliationState = "completed"
     shot.externalQueueAhead = None
@@ -1516,10 +1536,7 @@ def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple
 
 
 def late_reconciliation_account(shot: Shot) -> Optional[GenerationAccount]:
-    accounts = jimeng_account_pool.runtime_accounts()
-    if shot.accountId:
-        return next((account for account in accounts if account.id == shot.accountId), None)
-    return accounts[0] if len(accounts) == 1 else None
+    return next((account for account in jimeng_account_pool.runtime_accounts() if account.id == shot.accountId), None)
 
 
 def fail_late_reconciliation_run(
@@ -1558,6 +1575,16 @@ def fail_late_reconciliation_run(
 
 async def reconcile_late_official_results() -> int:
     recovered = 0
+    # An accepted poll can be stuck in the scheduler with no available
+    # account. Its deadline must not depend on another successful dispatch.
+    # Only claim waiting entries here. Active executors own their timeout.
+    now = time.time()
+    for run in list(agent_runs.values()):
+        if (
+            run.status == "generating" and generation_run_remaining_seconds(run, now=now) <= 0
+            and generation_scheduler.cancel_run(run.id)
+        ):
+            await run_blocking("generation_expire", expire_generation_run, run)
     candidates = late_reconciliation_candidates()
     for ready_run in list(agent_runs.values()):
         if ready_run.status == "generating" and ready_run.stage == "result_ready":
@@ -1566,7 +1593,9 @@ async def reconcile_late_official_results() -> int:
                 recovered += 1
     for run, shot in candidates:
         provider = run_provider(run)
-        if provider == NOVEL_PROVIDER and not (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
+        if (
+            provider == NOVEL_PROVIDER and not (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX)
+        ) or (provider == JIMENG_PROVIDER and not shot.accountId):
             # Without the account that owns the canvas the node cannot be read.
             fail_late_reconciliation_run(
                 run, shot, "找不到提交该任务的即梦账号，无法回收结果", reconciliation_state="failed",
@@ -1729,7 +1758,6 @@ def bind_shot_account(shot: Shot, account: GenerationAccount, provider: str) -> 
     if (
         provider == JIMENG_PROVIDER
         and shot.externalTaskId
-        and shot.accountId
         and shot.accountId != account.id
     ):
         logger.error(
@@ -1955,7 +1983,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             'provider_lock_release', provider_health.submission_accepted, provider, account.id, run.jimengModel or "",
         )
 
-    async def record_zexi_submission() -> None:
+    async def record_submission_started() -> None:
         shot.externalSubmissionUncertain = True
         await persist_runtime_state_async(run)
 
@@ -1982,7 +2010,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             image_labels=image_labels,
             output_dir=scene_output_dir,
             on_submit=record_external_task,
-            **({"before_submit": record_zexi_submission} if provider == ZEXI_PROVIDER else {}),
+            **({"before_submit": record_submission_started} if provider == ZEXI_PROVIDER else {}),
             on_update=record_external_update,
             timeout_seconds=command_timeout_seconds,
         )
@@ -2113,6 +2141,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                     cli_backend=account.backend,
                     command_override=account.command,
                     env_overrides=account.env,
+                    before_submit=record_submission_started,
                     on_submit=record_external_task,
                     on_update=record_external_update,
                     timeout_seconds=command_timeout_seconds,
@@ -2164,6 +2193,8 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
     if (task.provider or JIMENG_PROVIDER) != JIMENG_PROVIDER:
         await _execute_generation_task(task, account)
         return
+    if shot.externalTaskId and shot.accountId != account.id:
+        raise JimengCliTaskPending(shot.externalTaskId, detail="仅可使用原生成账号查询任务")
     try:
         await run_blocking('generation_account', get_state_store().get_jimeng_account, account.id)
     except RecordNotFoundError:
@@ -2227,6 +2258,23 @@ async def renew_generation_lease(lease_id: str) -> None:
         if not renewed:
             # Released elsewhere (the run reached a terminal state).
             return
+
+
+async def hold_uncertain_submission(run: AgentRun, shot: Shot, reason: str) -> None:
+    if "提交响应不确定" not in reason:
+        reason = f"提交响应不确定，已停止自动重试以避免重复扣费。{reason}"
+    shot.status = "waiting"
+    shot.progress = max(shot.progress, 5)
+    shot.externalSubmissionUncertain = True
+    shot.externalStatus = "submission_uncertain"
+    shot.error = reason
+    sync_run_from_shots(run, persist=False)
+    run.status = "failed"
+    run.stage = "manual_reconciliation"
+    run.error = reason
+    run.updatedAt = time.time()
+    await persist_runtime_state_async(run)
+    logger.error("Scene %s has an uncertain submission and requires manual reconciliation.", shot.id)
 
 
 async def handle_generation_failure(
@@ -2314,24 +2362,12 @@ async def handle_generation_failure(
         )
         return
     if isinstance(exc, JimengCliSubmissionUncertain):
-        shot.status = "waiting"
-        shot.progress = max(shot.progress, 5)
         shot.attempts = task.attempt
         bind_shot_account(shot, account, provider)
-        shot.externalSubmissionUncertain = True
-        shot.externalStatus = "submission_uncertain"
-        shot.error = generation_error_detail(exc)
-        sync_run_from_shots(run, persist=False)
-        run.status = "failed"
-        run.stage = "manual_reconciliation"
-        run.error = generation_error_detail(exc)
-        run.updatedAt = time.time()
-        await persist_runtime_state_async(run)
-        logger.error(
-            "Jimeng scene %s has an uncertain submission and requires manual reconciliation.",
-            task.scene_id,
-        )
+        await hold_uncertain_submission(run, shot, generation_error_detail(exc))
         return
+    if provider == JIMENG_PROVIDER:
+        shot.externalSubmissionUncertain = False
     shot.progress = 0
     shot.attempts = task.attempt
     bind_shot_account(shot, account, provider)
@@ -2438,7 +2474,7 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
     if account_lane != JIMENG_PROVIDER:
         return True
     shot = shots_db.get(task.scene_id)
-    if shot and shot.externalTaskId and shot.accountId and shot.accountId != account.id:
+    if shot and shot.externalTaskId and shot.accountId != account.id:
         # The official CLI can only query a submit id on the account that
         # created it; another account would see an error or a false failure.
         # Past its delivery deadline the task only needs to expire (refund and

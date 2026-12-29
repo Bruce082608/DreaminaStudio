@@ -409,6 +409,22 @@ class AdminSelfGrantPayload(BaseModel):
         return strip_text(value)
 
 
+class ConfirmUndeliveredPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    confirmedUndelivered: bool
+    expectedUpdatedAt: float = Field(gt=0, allow_inf_nan=False)
+    expectedCreditCost: int = Field(gt=0)
+    reason: str = Field(min_length=1, max_length=200)
+
+    @field_validator("confirmedUndelivered")
+    @classmethod
+    def require_confirmation(cls, confirmed: bool) -> bool:
+        if not confirmed:
+            raise ValueError("请先核实上游未交付原任务")
+        return confirmed
+
+
 class AdminSelfGrantResult(BaseModel):
     billing: BillingOverview
     transaction: CreditTransaction
