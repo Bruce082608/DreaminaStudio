@@ -53,6 +53,7 @@ async def exercise(folder, bundle):
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
     from backend.jimeng_cli import JimengCliResult
     from backend.routes import auth_routes
+    from backend.test_director_paid_intent import plan
     from backend.test_studio_agent import ScriptedModel
     from backend.test_studio_director_autonomy import BLUE_PNG, TINY_PNG
 
@@ -78,6 +79,11 @@ async def exercise(folder, bundle):
                 }),
                 "已经收到生成指令。",
             ]).model()
+        if len(turns) == 3:
+            return ScriptedModel([
+                plan(prompt="清晨，海面上亮起三盏浮标灯", resolution="720p"),
+                "已准备分镜，请核对再生成。",
+            ]).model()
         # Even if the model accidentally chooses delete on a thank-you message,
         # the existing output must survive the real chat tool dispatch.
         assert len(turns) == 2
@@ -102,11 +108,15 @@ async def exercise(folder, bundle):
 
     async def generate(**kw):
         calls.append((kw["task_type"], kw["prompt"], kw["model"], kw["duration"], kw["ratio"]))
-        assert len(calls) <= 2
+        assert len(calls) <= 3
         if len(calls) == 2:
             assert kw["task_type"] == "multimodal2video" and kw["duration"] == 5
             assert kw["ratio"] == "16:9" and kw["model"] == "seedance2.0fast" and kw["resolution"] == "720p"
             assert [Path(path).read_bytes() for path in kw["image_paths"]] == [TINY_PNG, BLUE_PNG]
+        if len(calls) == 3:
+            assert kw["task_type"] == "text2video" and not kw.get("image_paths")
+            assert kw["prompt"] == "黄昏，海面上亮起五盏浮标灯"
+            assert kw["model"] == "seedance2.0fast" and kw["duration"] == 5 and kw["ratio"] == "16:9"
         submit_id = f"offline-receipt-{len(calls)}"
         await kw["before_submit"]()
         await kw["on_submit"](submit_id)
@@ -151,22 +161,25 @@ async def exercise(folder, bundle):
             observed = json.loads((folder / "observed.json").read_text(encoding="utf-8"))
             run = store.get_agent_run(observed["id"])
             assert run["status"] == "completed" and run["scenes"][0]["accountId"] == "offline"
-            assert len(calls) == len(turns) == 2
+            assert len(calls) == len(turns) == 3
             assert calls[0] == (run["taskType"], run["idea"], run["jimengModel"], run["duration"], run["ratio"])
             directed = store.get_agent_run(observed["directed"])
             assert directed["id"] != run["id"] and directed["userId"] == run["userId"]
             assert directed["status"] == "completed" and directed["taskType"] == "multimodal2video"
             assert agent_service.output_url_to_local_path(directed["finalVideoUrl"]).read_bytes() == clip.read_bytes()
-            for index, record in enumerate([run, directed], start=1):
+            edited = store.get_agent_run(observed["edited"])
+            assert edited["status"] == "completed" and edited["idea"] == calls[2][1]
+            assert edited["userId"] == run["userId"] and len(store.list_agent_runs()) == 3
+            for index, record in enumerate([run, directed, edited], start=1):
                 assert store.get_shot(record["scenes"][0]["id"])["externalTaskId"] == f"offline-receipt-{index}"
                 ledger = store.list_credit_transactions(run_id=record["id"])
                 assert [(entry["type"], entry["amount"]) for entry in ledger] == [("debit", -record["creditCost"])]
                 assert record["creditCost"] > 0
             assert len(store.list_uploaded_references()) == 2
             with store.connection() as connection:
-                assert connection.execute("SELECT count(*) FROM studio_director_receipts").fetchone()[0] == 1
+                assert connection.execute("SELECT count(*) FROM studio_director_receipts").fetchone()[0] == 2
                 assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-            cost = run["creditCost"] + directed["creditCost"]
+            cost = run["creditCost"] + directed["creditCost"] + edited["creditCost"]
             balance = store.get_user(user_id=run["userId"])["creditBalance"]
             assert balance == 1000 - cost
             print("Desktop smoke passed", observed, "provider calls", len(calls), "cost", cost, "balance", balance)

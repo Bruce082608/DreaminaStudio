@@ -6,10 +6,11 @@ import { chromium, expect } from '@playwright/test';
 
 const [origin, serverUrl, routeId, mailbox, receipt] = process.argv.slice(2);
 for (const value of [origin, serverUrl]) assert.equal(new URL(value).hostname, '127.0.0.1');
-const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
+const launch = () => chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
+const browser = await launch();
 const context = await browser.newContext({ reducedMotion: 'reduce', serviceWorkers: 'block' });
 const errors = [], posts = [], turns = [];
-let directed;
+let directed, proposal, peerBrowser, peer;
 async function openPage() {
   const tab = await context.newPage();
   tab.setDefaultTimeout(10000);
@@ -33,7 +34,7 @@ await context.route('**/*', async route => {
     const events = sse.split(/\r?\n/).filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
     const output = events.find(event => event.type === 'tool-output-available')?.output;
     assert.ok(wire.messageId && wire.messageId === wire.messages[0].id);
-    assert.equal(wire.executionMode, 'auto');
+    assert.equal(wire.executionMode, turns.length < 3 ? 'auto' : 'confirm');
     turns.push(wire);
     if (turns.length === 1) {
       assert.ok(output?.id, JSON.stringify(events));
@@ -46,10 +47,13 @@ await context.route('**/*', async route => {
       assert.equal(wire.messageId, turns[0].messageId);
       assert.deepEqual(wire.messages[0].metadata.referenceIds, turns[0].messages[0].metadata.referenceIds);
       assert.ok(sse.includes(directed), sse);
-    } else {
-      assert.equal(turns.length, 3);
+    } else if (turns.length === 3) {
       assert.notEqual(wire.messageId, turns[0].messageId);
       assert.ok(output?.error && !output?.actionId, JSON.stringify(events));
+    } else {
+      assert.equal(turns.length, 4);
+      assert.ok(output?.actionId && !output.autoExecuted, JSON.stringify(events));
+      proposal = output;
     }
     return route.fulfill({ response });
   }
@@ -63,7 +67,7 @@ await context.route('**/*', async route => {
   }
   return route.continue();
 });
-await context.addInitScript(({ serverUrl, routeId }) => {
+const installBridge = ctx => ctx.addInitScript(({ serverUrl, routeId }) => {
   const info = { platform: 'windows', versionName: '1.1.0', versionCode: 2, webVersion: 0,
     serverUrl, apiPrefix: '', routeId, autoCheckUpdates: false };
   window.__DREAMINA_DESKTOP__ = true;
@@ -73,6 +77,7 @@ await context.addInitScript(({ serverUrl, routeId }) => {
     queueMicrotask(() => window.__dreaminaDesktopReceive({ id, result: info }));
   } } };
 }, { serverUrl, routeId });
+await installBridge(context);
 
 try {
   await page.goto(origin + '/#/login');
@@ -125,10 +130,10 @@ try {
   assert.ok(JSON.stringify(await saved.json()).includes(id));
   assert.equal(posts.length, 4);
 
-  const openDirector = async () => {
-    const button = page.locator('.dt-mode-switch-btn[title^="导演模式"]');
+  const openDirector = async (tab = page) => {
+    const button = tab.locator('.dt-mode-switch-btn[title^="导演模式"]');
     await button.click();
-    const composer = page.locator('.agent-composer');
+    const composer = tab.locator('.agent-composer');
     const input = composer.getByLabel('给 AI 导演发消息');
     await expect(input).toBeEnabled({ timeout: 10000 });
     return { composer, input, send: composer.getByRole('button', { name: '发送', exact: true }) };
@@ -155,12 +160,70 @@ try {
   await expect(page.locator('.agent-message-list')).toContainText('已核对任务记录。');
   assert.equal((await readStatus(directed)).status, 'completed');
   assert.equal(turns.length, 3);
+
+  // The first browser approves an old price-equivalent revision. Hold that
+  // request on the wire while another browser edits the actual proposal.
+  await retry.composer.getByRole('button', { name: /^执行模式/ }).click();
+  await retry.composer.getByRole('option', { name: /确认/ }).click();
+  await retry.input.fill('请新建一条视频，做一版海面浮标灯的纯文字分镜方案。');
+  await retry.send.click();
+  const approve = tab => tab.locator('.agent-action-primary:visible').filter({ hasText: /确认.*生成/ }).first();
+  await expect(approve(page)).toBeEnabled({ timeout: 10000 });
+  const actionPath = '/api/studio-agent/actions/' + proposal.actionId;
+  const isApproval = response => new URL(response.url()).pathname === actionPath + '/approve';
+  peerBrowser = await launch();
+  const other = await peerBrowser.newContext({
+    storageState: await context.storageState(), reducedMotion: 'reduce', serviceWorkers: 'block',
+  });
+  await installBridge(other);
+  await other.route('**/*', route => new URL(route.request().url()).origin === origin
+    ? route.continue() : route.abort('blockedbyclient'));
+  peer = await other.newPage();
+  peer.on('pageerror', error => errors.push(error.message));
+  peer.setDefaultTimeout(10000);
+  await peer.goto(origin + '/#/create');
+  await openDirector(peer);
+  await expect(approve(peer)).toBeEnabled({ timeout: 10000 });
+  let held;
+  await page.route('**' + actionPath + '/approve', route => { held = route; }, { times: 1 });
+  await approve(page).click();
+  await expect.poll(() => Boolean(held)).toBe(true);
+  const original = held.request().postDataJSON();
+  assert.equal(original.expectedUpdatedAt, proposal.updatedAt);
+  const shot = peer.locator('.agent-plan-shot:visible').first();
+  const toggle = shot.locator('.plan-shot-toggle');
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  await shot.getByRole('button', { name: '编辑', exact: true }).click();
+  const revisedPrompt = '黄昏，海面上亮起五盏浮标灯';
+  await shot.getByLabel('生成提示词').fill(revisedPrompt);
+  const changed = peer.waitForResponse(r => new URL(r.url()).pathname === actionPath + '/shots/0/edit');
+  await shot.getByRole('button', { name: /^保存/ }).click();
+  const edit = await changed;
+  assert.equal(edit.status(), 200, await edit.text());
+  const revised = await edit.json();
+  assert.equal(revised.shots[0].prompt, revisedPrompt);
+  assert.equal(revised.totalCredits, original.expectedCredits);
+  assert.notEqual(revised.updatedAt, original.expectedUpdatedAt);
+  const staleReply = page.waitForResponse(isApproval);
+  await held.continue();
+  const stale = await staleReply;
+  assert.equal(stale.status(), 409, await stale.text());
+  const accepted = peer.waitForResponse(isApproval);
+  await approve(peer).click();
+  const approved = await accepted;
+  assert.equal(approved.status(), 200, await approved.text());
+  assert.equal(approved.request().postDataJSON().expectedUpdatedAt, revised.updatedAt);
+  const edited = (await approved.json()).shots[0].run.id;
+  await expect.poll(async () => (await readStatus(edited)).status, { timeout: 10000 }).toBe('completed');
   assert.deepEqual(errors, []);
   writeFileSync(receipt, JSON.stringify({ id, posts: posts.length, playback: playback.status(), history: saved.status(),
-    directed, chatRequests: turns.length, refs: turns[0].messages[0].metadata.referenceIds.length }));
+    directed, chatRequests: turns.length, refs: turns[0].messages[0].metadata.referenceIds.length,
+    edited, staleApproval: stale.status(), newApproval: approved.status() }));
 } catch (error) {
   console.error('Page state', await page.locator('body').innerText().then(s => s.slice(0, 850)), 'errors', errors);
+  if (peer) console.error('Peer state', await peer.locator('body').innerText().then(s => s.slice(-850)));
   throw error;
 } finally {
+  await peerBrowser?.close();
   await browser.close();
 }
