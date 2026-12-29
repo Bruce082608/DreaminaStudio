@@ -416,22 +416,27 @@ def cli_public_status() -> dict[str, Any]:
     }
 
 
-def parse_json_value(output: str) -> Any:
+def _json_objects(output: str) -> list[Any]:
+    """Read top-level JSON blocks, skipping CLI log text and nested objects."""
     decoder = json.JSONDecoder()
     parsed_objects = []
+    end = 0
     for index, character in enumerate(output):
-        if character not in "{[":
+        if index < end or character not in "{[":
             continue
         try:
-            value, end = decoder.raw_decode(output[index:])
+            value, end = decoder.raw_decode(output, index)
         except json.JSONDecodeError:
             continue
-        if isinstance(value, (dict, list)):
-            parsed_objects.append((index + end, end, value))
+        parsed_objects.append(value)
+    return parsed_objects
 
+
+def parse_json_value(output: str) -> Any:
+    parsed_objects = _json_objects(output)
     if not parsed_objects:
         raise JimengCliError("即梦 CLI 未返回可解析的 JSON 结果")
-    return max(parsed_objects, key=lambda item: (item[0], item[1]))[2]
+    return parsed_objects[-1]
 
 
 def parse_json_output(output: str) -> dict[str, Any]:
@@ -515,15 +520,19 @@ def _verified_downloads(result: Any, download_dir: Path, media_kind: str) -> lis
     extensions = media_extensions(media_kind)
     files = []
     for file_name in collect_files(result):
-        file_path = Path(file_name)
-        if not file_path.is_absolute():
-            file_path = download_dir / file_path
-        file_path = file_path.resolve()
-        if (
-            file_path.is_relative_to(download_dir) and file_path.suffix.lower() in extensions
-            and file_path.is_file() and file_path.stat().st_size > 0
-        ):
-            files.append(str(file_path))
+        try:
+            file_path = Path(file_name)
+            if not file_path.is_absolute():
+                file_path = download_dir / file_path
+            file_path = file_path.resolve()
+            if (
+                file_path.is_relative_to(download_dir) and file_path.suffix.lower() in extensions
+                and file_path.is_file() and file_path.stat().st_size > 0
+            ):
+                files.append(str(file_path))
+        except (OSError, ValueError, RuntimeError):
+            # Invalid paths and vanished files do not prove generation failed.
+            continue
     return files
 
 
@@ -592,13 +601,21 @@ def find_submit_id(value: Any, *, submission: bool = False) -> Optional[str]:
     return next(iter(receipts), None)
 
 
+def _generation_reply(stdout: str, stderr: str) -> Any:
+    """Never let a trailing diagnostic hide an accepted task or replace its identity."""
+    replies = _json_objects(stdout)
+    receipt = find_submit_id(replies + _json_objects(stderr), submission=True)
+    if receipt and (not replies or find_submit_id(replies[-1]) != receipt):
+        # Route through the same receipt callback as a nonzero exit.
+        raise JimengCliError("即梦命令末尾缺少已受理的任务编号", detail=f"{stdout}\n{stderr}")
+    if not replies:
+        raise JimengCliError("即梦 CLI 未返回可解析的 JSON 结果")
+    return replies[-1]
+
+
 async def _preserve_failed_command_receipt(output: str, on_submit: Optional[Callable[[str], Any]]) -> None:
     """A nonzero process exit cannot invalidate an already issued receipt."""
-    try:
-        result = parse_json_value(output)
-    except JimengCliError:
-        return
-    receipt = find_submit_id(result, submission=True)
+    receipt = find_submit_id(_json_objects(output), submission=True)
     if receipt:
         if on_submit:
             callback = on_submit(receipt)
@@ -1046,6 +1063,8 @@ async def run_cli_json(
     command: list[str],
     timeout_seconds: int = 120,
     env_overrides: Optional[dict[str, str]] = None,
+    *,
+    generation_response: bool = False,
 ) -> Any:
     creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
@@ -1093,6 +1112,8 @@ async def run_cli_json(
             detail="\n".join(part for part in (stdout_text, stderr_text) if part.strip()),
         )
 
+    if generation_response:
+        return _generation_reply(stdout_text, stderr_text)
     return parse_json_value(stdout_text)
 
 
@@ -1361,6 +1382,7 @@ async def generate_media_with_dreamina(
                 arguments,
                 timeout_seconds=min(max(timeout_seconds, 30), 120),
                 env_overrides=env_overrides,
+                generation_response=True,
             )
         except JimengCliError as exc:
             await _preserve_failed_command_receipt(exc.detail or "", on_submit)
@@ -1535,7 +1557,10 @@ async def wait_for_dreamina_result(
             query_timeout = max(1, min(60, int(max(remaining, 1))))
             # query_result writes before it reports which task it looked up.
             # A later response must not pick up an earlier query's files.
-            download_dir = Path(tempfile.mkdtemp(prefix="query-", dir=output_dir)).resolve()
+            try:
+                download_dir = Path(tempfile.mkdtemp(prefix="query-", dir=output_dir)).resolve()
+            except (OSError, RuntimeError) as exc:
+                raise JimengCliTaskPending(submit_id, detail="暂时无法创建下载目录，继续核对原任务") from exc
             files = []
             try:
                 result = await run_cli_json(
@@ -1548,6 +1573,7 @@ async def wait_for_dreamina_result(
                     ],
                     timeout_seconds=query_timeout,
                     env_overrides=env_overrides,
+                    generation_response=True,
                 )
                 if (
                     find_submit_id(result) == submit_id and find_generation_status(result) in success_statuses
@@ -1555,7 +1581,12 @@ async def wait_for_dreamina_result(
                 ):
                     files = _verified_downloads(result, download_dir, media_kind)
                 break
-            except (JimengCliComplianceConfirmationRequired, JimengCliOfficialLoginRequired):
+            except JimengCliSubmissionUncertain as exc:
+                raise JimengCliTaskPending(submit_id, detail="查询响应包含冲突或无效的任务编号") from exc
+            except (JimengCliComplianceConfirmationRequired, JimengCliOfficialLoginRequired) as exc:
+                replies = _json_objects(exc.detail or "")
+                if replies and (find_submit_id(replies) != submit_id or find_submit_id(replies[-1]) != submit_id):
+                    raise JimengCliTaskPending(submit_id, detail="查询错误的任务编号缺失或不匹配") from exc
                 raise
             except JimengCliError as exc:
                 # A network blip, command timeout or failed spawn must not
@@ -1623,7 +1654,10 @@ async def resume_dreamina_video(
     # The official CLI treats a directory it creates itself as temporary and
     # may remove the downloaded media when the process exits. Keep the target
     # directory persistent by creating it before invoking query_result.
-    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise JimengCliTaskPending(submit_id, detail="暂时无法创建下载目录，继续核对原任务") from exc
     return await wait_for_dreamina_result(
         command=command,
         initial_result={"submit_id": submit_id, "gen_status": "querying"},
@@ -1973,7 +2007,7 @@ async def _generate_video_legacy(
             if process.returncode == 0:
                 break
 
-            await _preserve_failed_command_receipt(stdout_text, on_submit)
+            await _preserve_failed_command_receipt(f"{stdout_text}\n{stderr_text}", on_submit)
             detail = cli_error_detail(stdout_text, stderr_text)
             if is_compliance_confirmation_required(detail):
                 raise JimengCliComplianceConfirmationRequired(detail)
@@ -2001,8 +2035,11 @@ async def _generate_video_legacy(
             )
 
         try:
-            result = parse_json_output(stdout_text)
+            result = _generation_reply(stdout_text, stderr_text)
+            if not isinstance(result, dict):
+                raise JimengCliError("即梦 CLI 未返回 JSON object")
         except JimengCliError as exc:
+            await _preserve_failed_command_receipt(exc.detail or "", on_submit)
             raise JimengCliSubmissionUncertain("即梦提交响应无法解析，已停止自动重试", detail=str(exc)) from exc
         submit_id = find_submit_id(result, submission=True)
         if submit_id and on_submit:
