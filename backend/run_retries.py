@@ -44,7 +44,7 @@ def _supports_retry(run: AgentRun) -> bool:
 def _confirmed_failure(run: AgentRun) -> bool:
     return (
         run.status == "failed"
-        and run.stage != "manual_reconciliation"
+        and run.stage not in {"manual_reconciliation", "manual_refunded"}
         and failure_allows_auto_retry(run.error)
         and all(failure_allows_auto_retry(scene.error) for scene in run.scenes)
     )

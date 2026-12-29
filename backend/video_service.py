@@ -713,6 +713,8 @@ def delete_history_runs(run_ids, user: UserRecord, validate_selection: Callable[
 def _assert_run_deletable(run: AgentRun, active_ids) -> None:
     if run.status in ACTIVE_RUN_STATUSES:
         raise HTTPException(status_code=409, detail="进行中的任务不能直接删除，请先取消生成")
+    if run.status == "failed" and run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt:
+        raise HTTPException(status_code=409, detail="任务扣费尚未核对或退款，暂时不能删除")
     if run.id in active_ids:
         raise HTTPException(status_code=409, detail='任务正在保存结果或退款，请稍后再删除')
 

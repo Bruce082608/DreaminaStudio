@@ -22,7 +22,7 @@ from backend.jimeng_cli import (
 )
 
 
-class AccountPoolResilienceTest(unittest.IsolatedAsyncioTestCase):
+class AccountPoolTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.temp_dir.name)
@@ -107,6 +107,8 @@ class AccountPoolResilienceTest(unittest.IsolatedAsyncioTestCase):
         run.generationStartedAt = main.time.time()
         agent_service.persist_runtime_state(run)
 
+
+class AccountPoolResilienceTest(AccountPoolTestCase):
     # --- restarts ---------------------------------------------------------
 
     async def test_restart_preserves_paid_task_deadline_and_rejects_queue_cancel(self):

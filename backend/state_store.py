@@ -1632,8 +1632,10 @@ class StateStore:
         )
         return cursor.rowcount > 0
 
-    def finish_agent_run_retry(self, run_id: str, error: Optional[str] = None) -> None:
-        with self.transaction() as connection:
+    def finish_agent_run_retry(
+        self, run_id: str, error: Optional[str] = None, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        with self._write_scope(connection) as connection:
             connection.execute(
                 "UPDATE agent_run_auto_retries SET enabled = 0, error = ? WHERE run_id = ? AND enabled = 1",
                 (error, run_id),
@@ -2418,7 +2420,11 @@ class StateStore:
         *,
         run_id: Optional[str] = None,
         status: Optional[str] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> List[Dict[str, Any]]:
+        if connection is None:
+            with self.connection() as connection:
+                return self.list_shots(run_id=run_id, status=status, connection=connection)
         clauses: List[str] = []
         parameters: List[Any] = []
         if run_id:
@@ -2431,8 +2437,7 @@ class StateStore:
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at, id"
-        with self.connection() as connection:
-            return [self._decode_shot(row) for row in connection.execute(sql, parameters)]
+        return [self._decode_shot(row) for row in connection.execute(sql, parameters)]
 
 
     def list_shots_for_runs(self, run_ids: Sequence[str]) -> List[Dict[str, Any]]:

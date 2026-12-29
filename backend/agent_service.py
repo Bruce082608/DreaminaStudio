@@ -988,7 +988,8 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True, shot_lookup=None
             failed_scenes = [scene for scene in run.scenes if scene.status == "failed"]
             if failed_scenes:
                 run.status = "failed"
-                run.stage = "failed"
+                if run.stage != "manual_refunded":
+                    run.stage = "failed"
                 run.finalVideoUrl = None
                 failure_reason = next((scene.error for scene in failed_scenes if scene.error), None)
                 failure_label = "图片" if run_media_kind(run) == "image" else "视频"
@@ -2259,6 +2260,8 @@ async def renew_generation_lease(lease_id: str) -> None:
 
 
 async def hold_uncertain_submission(run: AgentRun, shot: Shot, reason: str) -> None:
+    if "提交响应不确定" not in reason:
+        reason = f"提交响应不确定，已停止自动重试以避免重复扣费。{reason}"
     shot.status = "waiting"
     shot.progress = max(shot.progress, 5)
     shot.externalSubmissionUncertain = True
