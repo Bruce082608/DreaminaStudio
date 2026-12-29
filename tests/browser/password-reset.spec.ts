@@ -55,6 +55,7 @@ for (const register of [true, false]) {
 }
 
 test('focused credentials stay legible in both themes, including revealed passwords', async ({ page }) => {
+  await page.route('**/api/submission-control', route => route.fulfill({ json: { registrationEnabled: true } }));
   await page.goto('/#/login');
   const form = page.locator('.auth-card');
   const password = form.getByLabel('密码', { exact: true });
