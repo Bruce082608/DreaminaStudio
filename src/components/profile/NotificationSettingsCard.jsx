@@ -22,8 +22,10 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
   const form = draft || saved;
   const threshold = Number(form.threshold);
   const thresholdValid = /^\d+$/.test(form.threshold) && threshold <= MAX_THRESHOLD;
-  const changed = form.threshold !== saved.threshold
-    || Object.keys(DEFAULT_PREFERENCES).some((key) => form.notifications[key] !== saved.notifications[key]);
+  const notificationsChanged = Object.keys(DEFAULT_PREFERENCES)
+    .some((key) => form.notifications[key] !== saved.notifications[key]);
+  const thresholdChanged = thresholdValid && threshold !== Number(saved.threshold);
+  const changed = notificationsChanged || thresholdChanged || (form.notifications.lowBalance && !thresholdValid);
 
   function toggle(key, value) {
     setStatus(null);
@@ -32,7 +34,7 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
 
   async function handleSubmit(event) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !changed) return;
     if (form.notifications.lowBalance && !thresholdValid) {
       setStatus({ tone: 'error', text: '提醒线请填写 0 到 1,000,000 之间的整数。' });
       return;
@@ -40,7 +42,10 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
     setBusy(true);
     setStatus(null);
     try {
-      await onSave({ notifications: form.notifications, lowBalanceThreshold: thresholdValid ? threshold : Number(saved.threshold) });
+      await onSave({
+        ...(notificationsChanged && { notifications: form.notifications }),
+        ...(thresholdChanged && { lowBalanceThreshold: threshold }),
+      });
       setDraft((current) => current === draft ? null : current);
       setStatus({ tone: 'success', text: '通知设置已保存' });
     } catch (requestError) {
