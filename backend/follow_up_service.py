@@ -164,7 +164,24 @@ def _check_source_at_commit(
         or saved.get("externalTaskId") != shot.externalTaskId
     ):
         raise HTTPException(status_code=409, detail=changed)
-    if child.taskType == "video_upscale":
+    # Two clients can mint different HTTP keys for the same paid provider
+    # operation. The CLI resumes an upscale by source, resolution and mode.
+    upscale = child.taskType == "video_upscale"
+    for payload in store.list_follow_up_runs(source.id, child.userId, connection=connection):
+        if payload["id"] == child.id or payload.get("taskType") != child.taskType:
+            continue
+        prior = AgentRun(**payload)
+        if upscale and (
+            prior.resolution != child.resolution or (prior.upscaleMode or "fast") != child.upscaleMode
+        ):
+            continue
+        if prior.status in {"failed", "cancelled"} and retry_refund_verified(store, connection, prior):
+            continue
+        if upscale:
+            raise HTTPException(status_code=409, detail="已提交相同分辨率和版本的超分任务，本次未扣费，请在历史记录中查看")
+        raise HTTPException(status_code=409, detail="该样片已经提交过转正片，请在历史记录中查看")
+
+    if upscale:
         if not agent_service.follow_up_video_path(source.id, shot):
             raise HTTPException(status_code=409, detail="原视频文件不存在或已被清理，无法超分")
         return
@@ -180,13 +197,6 @@ def _check_source_at_commit(
         raise HTTPException(status_code=409, detail="该样片已超过转正片有效期，本次未扣费")
     if store.has_retired_finalization(source.id, connection=connection):
         raise HTTPException(status_code=409, detail="该样片已转为正片，正片记录已删除，无法重复转换")
-    for payload in store.list_follow_up_runs(source.id, child.userId, connection=connection):
-        if payload["id"] == child.id or payload.get("taskType") != "video_finalize":
-            continue
-        prior = AgentRun(**payload)
-        if prior.status in {"failed", "cancelled"} and retry_refund_verified(store, connection, prior):
-            continue
-        raise HTTPException(status_code=409, detail="该样片已经提交过转正片，请在历史记录中查看")
 
 
 async def create_follow_up_run(

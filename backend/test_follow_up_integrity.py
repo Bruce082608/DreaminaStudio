@@ -1,10 +1,11 @@
 """Real HTTP admission and deletion with synthetic clips and an isolated SQLite store."""
+import asyncio
 import unittest
 from unittest.mock import patch
 
 import httpx
 
-from backend import agent_service, app_config, main, novel_provider, video_service
+from backend import agent_service, app_config, follow_up_service, main, novel_provider, video_service
 from backend.test_novel_provider import FollowUpFixture
 
 
@@ -48,6 +49,33 @@ class FollowUpIntegrityTest(FollowUpFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.get_agent_run(child["id"])["status"], "queued")
         self.assertEqual(len(self.store.list_credit_transactions()), 1)
         self.assertEqual((await self.submit(source, "upscale")).json()["id"], child["id"])
+
+    async def test_parallel_upscale_uses_one_charge_per_source_target_and_mode(self):
+        source, _ = self.finished_run()
+        with patch.object(follow_up_service, "agent_submission_lock", asyncio.Lock()):
+            results = await asyncio.gather(*(self.submit(source, "upscale", str(i)) for i in range(4)))
+        self.assertCountEqual([response.status_code for response in results], [200, 409, 409, 409])
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.user), 4990)
+        task = self.scheduler.tasks[0]
+        await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertEqual(self.store.get_agent_run(task.run_id)["status"], "completed")
+        self.assertEqual(self.store.get_shot(task.scene_id)["externalTaskId"], "novel-upscale:ut1:ur1")
+
+        # A second browser can arrive only after the same upstream receipt was delivered.
+        repeated = await self.submit(source, "upscale", "after-acceptance")
+        self.assertEqual(repeated.status_code, 409, repeated.text)
+        self.assertIn("超分", repeated.json()["detail"])
+        self.assertEqual(self.balance(self.user), 4990)
+        self.assertEqual(len(self.store.list_credit_transactions()), 1)
+        for target, mode in (("2k", "fast"), ("1080p", "standard")):
+            distinct = await self.client.post(
+                f"/agent/runs/{source.id}/follow-ups", headers={"Idempotency-Key": target + mode},
+                json={"kind": "upscale", "resolution": target, "mode": mode, "maxCreditCost": 500},
+            )
+            self.assertEqual(distinct.status_code, 200, distinct.text)
+        self.assertEqual(len(self.scheduler.tasks), 3)
+        self.assertEqual(len(self.store.list_credit_transactions()), 3)
 
     async def test_deleted_session_cannot_remove_a_video_after_dependency_resolution(self):
         source, shot = self.finished_run()
