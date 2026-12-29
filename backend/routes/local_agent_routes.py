@@ -91,7 +91,7 @@ async def events(request: Request, user: UserRecord = Depends(agent_user)) -> St
     topic = local_agent.topic(user.id)
 
     async def stream():
-        queue = event_bus.subscribe(topic)
+        queue = event_bus.subscribe(topic, reconnect_on_overflow=True)
         shown = None
         try:
             yield "retry: 2000\n\n"
@@ -103,9 +103,11 @@ async def events(request: Request, user: UserRecord = Depends(agent_user)) -> St
                     yield f"data: {json.dumps({'type': 'bridges', 'bridges': bridges}, ensure_ascii=False)}\n\n"
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
-                    while event["type"] != "bridges":
+                    while event is not None and event["type"] != "bridges":
                         yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                         event = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
+                    if event is None:
+                        return
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
         finally:

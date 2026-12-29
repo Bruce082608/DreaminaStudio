@@ -597,7 +597,15 @@ async def stream_agent_events(
 
     async def event_stream():
         topic = user_topic(user_id)
-        queue = event_bus.subscribe(topic)
+
+        def pending_run_key(event):
+            run = event.get("run") or {}
+            return (run.get("userId") or event.get("userId"), run.get("id") or event.get("runId"))
+
+        queue = event_bus.subscribe(
+            topic, types={"agent_run", "agent_run_deleted"},
+            key=pending_run_key, reconnect_on_overflow=True,
+        )
         try:
             yield "retry: 2000\n\n"
             snapshot = [
@@ -620,6 +628,8 @@ async def stream_agent_events(
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
                     continue
+                if event is None:
+                    return
                 event_type = event.get("type")
                 if event_type == "agent_run":
                     run_payload = event.get("run") or {}

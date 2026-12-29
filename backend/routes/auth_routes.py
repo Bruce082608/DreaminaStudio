@@ -941,7 +941,10 @@ async def stream_notifications(
 
     async def event_stream():
         topic = user_topic(user_id)
-        queue = event_bus.subscribe(topic)
+        queue = event_bus.subscribe(
+            topic, types={"notification", "account_changed", "site_control", "banner_changed"},
+            reconnect_on_overflow=True,
+        )
         cursor = max(float(after), 0.0)
         try:
             yield "retry: 2000\n\n"
@@ -968,6 +971,8 @@ async def stream_notifications(
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
                     continue
+                if event is None:
+                    return
                 notification = event.get("notification") or {}
                 if event.get("type") == "account_changed":
                     yield "event: account\ndata: {}\n\n"

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -43,14 +44,76 @@ class EventBusUnitTest(unittest.TestCase):
         slow = bus.subscribe(user_topic("u1"))
         fast = bus.subscribe(user_topic("u1"))
         for index in range(300):
-            bus.publish(user_topic("u1"), {"type": "ping", "index": index})
+            count = bus.publish(user_topic("u1"), {"type": "ping", "index": index})
+            self.assertEqual(count, 2 if index < 256 else 1)
+            self.assertEqual(fast.get_nowait()["index"], index)
         self.assertEqual(slow.qsize(), 256)
-        self.assertEqual(fast.qsize(), 256)
+        self.assertTrue(fast.empty())
 
+    def test_wait_cancellation_then_multiple_producers_wake_the_next_reader(self):
+        async def scenario():
+            bus = EventBus()
+            queue = bus.subscribe("concurrent")
+            first = asyncio.create_task(queue.get())
+            await asyncio.sleep(0)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+
+            def produce(worker):
+                for index in range(50):
+                    bus.publish("concurrent", {"worker": worker, "index": index})
+
+            expected = list(range(50))
+            received = {i: [] for i in range(4)}
+            jobs = [asyncio.create_task(asyncio.to_thread(produce, i)) for i in received]
+            for _ in range(200):
+                event = await queue.get()
+                received[event["worker"]].append(event["index"])
+            await asyncio.gather(*jobs)
+            self.assertEqual(received, {i: expected for i in range(4)})
+            self.assertTrue(queue.empty())
+            self.assertEqual(await asyncio.to_thread(bus.publish, "concurrent", {"tail": True}), 1)
+            self.assertEqual(queue.get_nowait(), {"tail": True})
+
+        asyncio.run(asyncio.wait_for(scenario(), 5))
+
+    def test_worker_burst_is_bounded_before_the_subscriber_loop_resumes(self):
+        async def scenario():
+            bus = EventBus()
+            queue = bus.subscribe("busy")
+            counts = []
+            worker = threading.Thread(
+                target=lambda: counts.extend(bus.publish("busy", {"i": i}) for i in range(2000))
+            )
+            with self.assertLogs("dreamina_backend", level="WARNING") as logs:
+                worker.start()
+                worker.join()
+                await asyncio.sleep(0)
+            self.assertEqual(sum(counts), 256)
+            self.assertEqual(len(logs.records), 1)
+            self.assertEqual([queue.get_nowait()["i"] for _ in range(256)], list(range(256)))
+            self.assertTrue(queue.empty())
+            self.assertEqual(bus.publish("busy", {"i": 3000}), 1)
+            self.assertEqual(await queue.get(), {"i": 3000})
+
+        asyncio.run(scenario())
+
+    def test_worker_then_loop_publish_cannot_reverse_event_order(self):
+        async def scenario():
+            bus = EventBus()
+            queue = bus.subscribe("ordered")
+            worker = threading.Thread(target=bus.publish, args=("ordered", {"i": 1}))
+            worker.start()
+            worker.join()
+            bus.publish("ordered", {"i": 2})
+            first = queue.get_nowait()
+            second = await asyncio.wait_for(queue.get(), 1)
+            self.assertEqual([first, second], [{"i": 1}, {"i": 2}])
+
+        asyncio.run(scenario())
 
     def test_publish_from_worker_thread_wakes_waiting_subscriber(self):
-        import threading
-
         bus = EventBus()
 
         async def scenario():
@@ -194,6 +257,68 @@ class RealtimeStreamTest(unittest.TestCase):
         token = main.create_auth_token(self.user.email, account.get("tokenVersion", 0))
         user = deps.get_current_user("Bearer " + token, request)
         return request, user
+
+    def test_progress_burst_cannot_hide_deletion_or_account_refresh(self):
+        async def scenario():
+            request, user = self.stream_request()
+            topic = user_topic(user.id)
+            runs = (await agent_routes.stream_agent_events(request, user)).body_iterator
+            notices = (await auth_routes.stream_notifications(request, current_user=user)).body_iterator
+            try:
+                await anext(runs)
+                for _ in range(4):
+                    await anext(notices)
+                for i in range(300):
+                    event_bus.publish(topic, {
+                        "type": "agent_run",
+                        "run": {"id": "fast", "userId": user.id, "status": "generating", "updatedAt": i},
+                    })
+                event_bus.publish(topic, {"type": "agent_run_deleted", "runId": "fast", "userId": user.id})
+                event_bus.publish(topic, {"type": "account_changed"})
+                with self.subTest(channel="runs"):
+                    self.assertIn("event: agent_run_deleted", await asyncio.wait_for(anext(runs), 1))
+                with self.subTest(channel="account"):
+                    self.assertIn("event: account", await asyncio.wait_for(anext(notices), 1))
+            finally:
+                await runs.aclose()
+                await notices.aclose()
+            self.assertEqual(event_bus.subscriber_count(topic), 0)
+
+        asyncio.run(scenario())
+
+    def test_overloaded_stream_drains_a_contiguous_prefix_then_forces_reconnect(self):
+        async def scenario():
+            request, user = self.stream_request()
+            topic = user_topic(user.id)
+            stream = (await auth_routes.stream_notifications(request, current_user=user)).body_iterator
+            try:
+                with patch("backend.event_bus._SUBSCRIBER_QUEUE_MAX", 3):
+                    for _ in range(4):
+                        await anext(stream)
+                for i in range(4):
+                    notification = self.store_notification(title=f"burst-{i}", created_at=100 + i)
+                    event_bus.publish(topic, {"type": "notification", "notification": notification})
+                self.assertIn("burst-0", await asyncio.wait_for(anext(stream), 1))
+                last = self.store_notification(title="after-gap", created_at=104)
+                event_bus.publish(topic, {"type": "notification", "notification": last})
+                self.assertIn("burst-1", await asyncio.wait_for(anext(stream), 1))
+                self.assertIn("burst-2", await asyncio.wait_for(anext(stream), 1))
+                with self.assertRaises(StopAsyncIteration):
+                    await asyncio.wait_for(anext(stream), 1)
+            finally:
+                await stream.aclose()
+            self.assertEqual(event_bus.subscriber_count(topic), 0)
+
+            resumed = (await auth_routes.stream_notifications(request, after=102, current_user=user)).body_iterator
+            try:
+                for _ in range(2):
+                    await anext(resumed)
+                self.assertIn("burst-3", await asyncio.wait_for(anext(resumed), 1))
+                self.assertIn("after-gap", await asyncio.wait_for(anext(resumed), 1))
+            finally:
+                await resumed.aclose()
+
+        asyncio.run(scenario())
 
     def test_revocation_stops_queued_private_events_and_releases_subscribers(self):
         async def scenario():
