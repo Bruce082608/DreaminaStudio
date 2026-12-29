@@ -561,6 +561,36 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(self.store.get_user(user_id=user["id"])["creditBalance"], 90)
         self.assertEqual(len(self.store.list_credit_transactions()), 1)
 
+    def test_retiring_a_paid_key_is_atomic_and_keeps_only_a_private_digest(self):
+        user = self.add_user()
+        run = {"id": "original", "userId": user["id"], "idempotencyKey": "custom:key:1", "status": "completed"}
+        self.store.apply_credit_change(
+            user_id=user["id"], amount=-10, transaction={"id": "first", "type": "debit"}, run=run,
+        )
+        with self.assertRaises(sqlite3.OperationalError):
+            with self.store.transaction() as connection:
+                self.store.delete_agent_run(run["id"], connection=connection)
+                raise sqlite3.OperationalError("rollback")
+        self.assertEqual(self.store.find_agent_run_by_idempotency(user["id"], run["idempotencyKey"])["id"], run["id"])
+        with self.store.connection() as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM retired_run_keys").fetchone()[0], 0)
+        self.assertTrue(self.store.delete_agent_run(run["id"]))
+        reopened = StateStore(self.database_path)
+        with self.assertRaises(IdempotencyConflictError):
+            reopened.apply_credit_change(
+                user_id=user["id"], amount=-10, transaction={"id": "second", "type": "debit"},
+                run={**run, "id": "replacement"},
+            )
+        self.assertEqual(reopened.get_user(user_id=user["id"])["creditBalance"], 90)
+        self.assertEqual(len(reopened.list_credit_transactions()), 1)
+        self.assertFalse(reopened.list_agent_runs())
+        with reopened.connection() as connection:
+            rows = connection.execute("SELECT * FROM retired_run_keys").fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].keys(), ["digest"])
+            self.assertIsInstance(rows[0][0], bytes)
+            self.assertEqual(len(rows[0][0]), 32)
+
     def test_legacy_json_migration_is_idempotent_and_preserves_payloads(self):
         users_path = Path(self.temp_dir.name) / "users.json"
         transactions_path = Path(self.temp_dir.name) / "credit_transactions.json"

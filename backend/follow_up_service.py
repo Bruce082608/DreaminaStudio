@@ -38,7 +38,7 @@ try:
     from .novel_provider import decode_task_ref
     from .performance import run_blocking
     from .roles import is_admin_role
-    from .runtime_state import agent_run_idempotency, agent_runs, agent_submission_lock, shots_db
+    from .runtime_state import agent_runs, agent_submission_lock, shots_db
     from .schemas import AgentRun, AgentRunScene, Shot, UserRecord
     from .settings_service import assert_task_submission_allowed
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -61,7 +61,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from novel_provider import decode_task_ref
     from performance import run_blocking
     from roles import is_admin_role
-    from runtime_state import agent_run_idempotency, agent_runs, agent_submission_lock, shots_db
+    from runtime_state import agent_runs, agent_submission_lock, shots_db
     from schemas import AgentRun, AgentRunScene, Shot, UserRecord
     from settings_service import assert_task_submission_allowed
 
@@ -177,24 +177,13 @@ async def create_follow_up_run(
     if len(normalized_idempotency_key) > 128:
         raise HTTPException(status_code=400, detail="Idempotency-Key cannot exceed 128 characters")
     scoped_idempotency_key = (
-        f"{user.id}:{normalized_idempotency_key}" if normalized_idempotency_key else None
+        (user.id, normalized_idempotency_key) if normalized_idempotency_key else None
     )
     async with agent_submission_lock:
         store = get_state_store()
         if scoped_idempotency_key:
-            existing_run_id = agent_run_idempotency.get(scoped_idempotency_key)
-            existing_run = agent_runs.get(existing_run_id) if existing_run_id else None
+            existing_run = await video_service.existing_submission(store, scoped_idempotency_key)
             if existing_run:
-                return agent_service.agent_run_with_queue_info(existing_run)
-            persisted_run = await run_blocking(
-                'generation_idempotency', store.find_agent_run_by_idempotency,
-                user.id, normalized_idempotency_key,
-            )
-            if persisted_run:
-                existing_run = await run_blocking(
-                    'generation_restore', video_service._restore_run_from_store,
-                    store, persisted_run, scoped_idempotency_key,
-                )
                 return agent_service.agent_run_with_queue_info(existing_run)
 
         credits = int(quote["credits"])

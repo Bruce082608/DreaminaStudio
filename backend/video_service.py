@@ -72,7 +72,7 @@ try:
     )
     from .schemas import AgentCreatePayload, AgentRun, AgentRunScene, Shot, UserRecord
     from .settings_service import assert_task_submission_allowed, default_generation_model
-    from .state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError, UNFILED_FOLDER_KEY
+    from .state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError, RetiredRunKeyError, UNFILED_FOLDER_KEY
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import account_service
     import agent_service
@@ -123,7 +123,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     )
     from schemas import AgentCreatePayload, AgentRun, AgentRunScene, Shot, UserRecord
     from settings_service import assert_task_submission_allowed, default_generation_model
-    from state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError, UNFILED_FOLDER_KEY
+    from state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError, RetiredRunKeyError, UNFILED_FOLDER_KEY
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -276,7 +276,7 @@ def generation_charge_description(request: GenerationRequest) -> str:
     return f"{label}生成扣费：{request.duration} 秒 / {request.model} / {request.resolution}"
 
 
-def _restore_run_from_store(store: Any, run_payload: Dict[str, Any], scoped_key: Optional[str]) -> AgentRun:
+def _restore_run_from_store(store: Any, run_payload: Dict[str, Any], scoped_key: Optional[tuple[str, str]]) -> AgentRun:
     run = AgentRun(**run_payload)
     agent_runs[run.id] = run
     if scoped_key:
@@ -285,6 +285,31 @@ def _restore_run_from_store(store: Any, run_payload: Dict[str, Any], scoped_key:
         shot = Shot(**shot_payload)
         shots_db[shot.id] = shot
     return run
+
+
+def _retired_run_conflict() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail="此提交对应的任务已删除，未重复扣费。如需重新生成，请确认内容后重新提交。",
+        headers={"X-Dreamina-Retired-Key": "1"},
+    )
+
+
+async def existing_submission(store: Any, scoped_key: tuple[str, str]) -> Optional[AgentRun]:
+    """Return an existing order or report deletion before requesting a new quote."""
+    run_id = agent_run_idempotency.get(scoped_key)
+    run = agent_runs.get(run_id) if run_id else None
+    if run and (run.userId, run.idempotencyKey) == scoped_key:
+        return run
+    try:
+        persisted = await run_blocking(
+            'generation_idempotency', store.find_agent_run_by_idempotency, *scoped_key, reject_retired=True,
+        )
+    except RetiredRunKeyError as exc:
+        raise _retired_run_conflict() from exc
+    if persisted:
+        return await run_blocking('generation_restore', _restore_run_from_store, store, persisted, scoped_key)
+    return None
 
 
 async def charge_and_enqueue_run(
@@ -300,7 +325,7 @@ async def charge_and_enqueue_run(
     requires_official: bool,
     bypass_queue: bool,
     bypass_concurrency: bool = False,
-    scoped_idempotency_key: Optional[str],
+    scoped_idempotency_key: Optional[tuple[str, str]],
     normalized_idempotency_key: str,
     before_charge: Optional[Callable[[], None]] = None,
     auto_retry_from: Optional[AgentRun] = None,
@@ -393,6 +418,8 @@ async def charge_and_enqueue_run(
             ],
             before_enqueue=commit_single_run,
         ))
+    except RetiredRunKeyError as exc:
+        raise _retired_run_conflict() from exc
     except IdempotencyConflictError as exc:
         existing_payload = await run_blocking('generation_idempotency', store.find_agent_run_by_idempotency,
             user.id,
@@ -474,18 +501,13 @@ async def create_run(
     if len(normalized_idempotency_key) > 128:
         raise HTTPException(status_code=400, detail="Idempotency-Key cannot exceed 128 characters")
     scoped_idempotency_key = (
-        f"{user.id}:{normalized_idempotency_key}" if normalized_idempotency_key else None
+        (user.id, normalized_idempotency_key) if normalized_idempotency_key else None
     )
     async with agent_submission_lock:
         store = get_state_store()
         if scoped_idempotency_key:
-            existing_run_id = agent_run_idempotency.get(scoped_idempotency_key)
-            existing_run = agent_runs.get(existing_run_id) if existing_run_id else None
+            existing_run = await existing_submission(store, scoped_idempotency_key)
             if existing_run:
-                return agent_run_with_queue_info(existing_run)
-            persisted_run = await run_blocking('generation_idempotency', store.find_agent_run_by_idempotency, user.id, normalized_idempotency_key)
-            if persisted_run:
-                existing_run = await run_blocking('generation_restore', _restore_run_from_store, store, persisted_run, scoped_idempotency_key)
                 return agent_run_with_queue_info(existing_run)
 
         assert_credit_limit(estimated_credit_cost, max_credit_cost)
@@ -728,7 +750,7 @@ def _remove_run_outputs(run: AgentRun) -> None:
     run_id = run.id
     agent_runs.pop(run_id, None)
     if run.idempotencyKey:
-        agent_run_idempotency.pop(f"{run.userId}:{run.idempotencyKey}", None)
+        agent_run_idempotency.pop((run.userId, run.idempotencyKey), None)
     for scene in run.scenes:
         shots_db.pop(scene.id, None)
 

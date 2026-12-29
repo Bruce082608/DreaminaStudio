@@ -53,6 +53,24 @@ class IdempotencyConflictError(StateStoreError):
     pass
 
 
+class RetiredRunKeyError(IdempotencyConflictError):
+    """The original order was deleted. Replaying it must never charge again."""
+
+
+def _run_key_digest(user_id: str, key: str) -> bytes:
+    # Only this digest survives deletion. Encode the pair unambiguously even
+    # when the caller's key and the imported user identifier share delimiters.
+    identity = json.dumps([user_id, key], separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(identity).digest()
+
+
+def _check_retired_key(connection: sqlite3.Connection, user_id: str, key: str) -> None:
+    if connection.execute(
+        "SELECT 1 FROM retired_run_keys WHERE digest = ?", (_run_key_digest(user_id, key),),
+    ).fetchone():
+        raise RetiredRunKeyError("Deleted generation order")
+
+
 class InsufficientBalanceError(StateStoreError):
     pass
 
@@ -240,6 +258,9 @@ class StateStore:
                 CREATE UNIQUE INDEX IF NOT EXISTS ux_agent_runs_user_idempotency
                     ON agent_runs(user_id, idempotency_key)
                     WHERE idempotency_key IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS retired_run_keys (
+                    digest BLOB PRIMARY KEY
+                ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS ix_agent_runs_status_updated
                     ON agent_runs(status, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS ix_agent_runs_user_updated
@@ -1548,6 +1569,10 @@ class StateStore:
                 ).fetchone()
                 if existing is not None and existing["id"] != run_id:
                     return self._decode_agent_run(existing)
+                if existing is None:
+                    # This write scope also owns the caller's debit, so a
+                    # delayed POST racing a DELETE cannot commit a new charge.
+                    _check_retired_key(active_connection, user_id, idempotency_key)
             existing_id = active_connection.execute(
                 "SELECT user_id FROM agent_runs WHERE id = ?",
                 (run_id,),
@@ -1667,11 +1692,20 @@ class StateStore:
         and orphaned studio actions from deleted conversations.
 
         Credit transactions intentionally keep their dangling ``run_id`` so the
-        billing audit trail survives record deletion.
+        billing audit trail survives record deletion. Keep only the scoped
+        idempotency digest for replay protection, in this same transaction.
         """
         if connection is None:
             with self.transaction() as owned_connection:
                 return self.delete_agent_run(run_id, connection=owned_connection)
+        original = connection.execute(
+            "SELECT user_id, idempotency_key FROM agent_runs WHERE id = ?", (run_id,),
+        ).fetchone()
+        if original and original["idempotency_key"]:
+            connection.execute(
+                "INSERT OR IGNORE INTO retired_run_keys(digest) VALUES (?)",
+                (_run_key_digest(original["user_id"], original["idempotency_key"]),),
+            )
         referenced_actions = [
             row["action_id"]
             for row in connection.execute(
@@ -1702,12 +1736,16 @@ class StateStore:
                 )
         return cursor.rowcount > 0
 
-    def find_agent_run_by_idempotency(self, user_id: str, idempotency_key: str) -> Optional[Dict[str, Any]]:
+    def find_agent_run_by_idempotency(
+        self, user_id: str, idempotency_key: str, *, reject_retired: bool = False,
+    ) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
             row = connection.execute(
                 "SELECT * FROM agent_runs WHERE user_id = ? AND idempotency_key = ?",
                 (user_id, idempotency_key),
             ).fetchone()
+            if row is None and reject_retired:
+                _check_retired_key(connection, user_id, idempotency_key)
             return self._decode_agent_run(row) if row is not None else None
 
     def list_agent_runs(

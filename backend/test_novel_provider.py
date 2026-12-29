@@ -914,6 +914,23 @@ class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
     def balance(self, user):
         return app_config.get_state_store().get_user(user_id=user.id)["creditBalance"]
 
+    async def test_same_source_follow_up_keys_cannot_return_another_users_upscale(self):
+        source, _ = self.finished_run()
+        other = self.other.model_copy(update={"id": self.user.id + ":extra", "email": "scoped@example.test"})
+        main.save_users({other.email: other})
+        other_source, _ = self.finished_run("other-src", owner=other)
+        first = await follow_up_service.create_follow_up_run(
+            source.id, "upscale", self.user, resolution="2k", mode="cinema", idempotency_key="extra:up",
+        )
+        second = await follow_up_service.create_follow_up_run(
+            other_source.id, "upscale", other, resolution="2k", mode="cinema", idempotency_key="up",
+        )
+        self.assertNotEqual(first.id, second.id)
+        self.assertEqual(second.userId, other.id)
+        self.assertEqual(second.sourceRunId, other_source.id)
+        self.assertEqual(self.balance(self.user), 4920)
+        self.assertEqual(self.balance(other), 4920)
+
     async def test_sample_becomes_a_separately_charged_final_run_on_the_same_account(self):
         source, _ = self.finished_run()
         run = await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
