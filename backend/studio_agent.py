@@ -1013,16 +1013,20 @@ async def retry_shot(
         resolution: 兼容旧版调用，服务端使用原分辨率。
         duration: 兼容旧版调用，服务端使用原时长。
     """
-    if ctx.deps.intent and not ctx.deps.intent.permits_retry():
-        return {"error": "用户未要求重新提交，未重试。"}
+    intent = ctx.deps.intent
+    if intent and (not intent.permits_retry() or not intent.permits_shot(shot_number)):
+        return {"error": "用户未要求重新提交这个镜头，未重试。"}
+    if intent and ctx.deps.execution_mode != "auto":
+        return {"error": "请在方案卡片上确认重新生成。"}
     if ctx.deps.automatic_followup and action_id != ctx.deps.followup_retry_action:
         return {"error": "后台跟进只能重试本次通知中的方案。"}
-    return await studio_actions.retry_shot(
-        ctx.deps.user,
-        ctx.deps.conversation_id,
-        action_id,
-        shot_number,
-    )
+    try:
+        return await studio_actions.retry_shot(
+            ctx.deps.user, ctx.deps.conversation_id, action_id, shot_number,
+            director_turn=ctx.deps.turn, max_credits=intent.budget if intent else None,
+        )
+    except HTTPException as exc:
+        return _error_result(exc)
 
 
 @studio_agent.tool
