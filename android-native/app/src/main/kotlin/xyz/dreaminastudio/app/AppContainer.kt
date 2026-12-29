@@ -51,7 +51,8 @@ class AppContainer(context: Context) {
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .addInterceptor(DynamicBaseUrlInterceptor(serverConfigStore))
-        .addInterceptor(AuthInterceptor(tokenStore) { serverConfigStore.currentConfig.apiBaseUrl })
+        // Check the destination again on every redirect, including same-host redirects.
+        .addNetworkInterceptor(AuthInterceptor(tokenStore) { serverConfigStore.currentConfig.apiBaseUrl })
         .apply {
             if (BuildConfig.DEBUG) {
                 addInterceptor(

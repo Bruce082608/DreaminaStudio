@@ -23,8 +23,25 @@ class UploadContractTest {
     }
 
     private fun client(server: MockWebServer) = OkHttpClient.Builder()
-        .addInterceptor(AuthInterceptor(tokens) { server.url("/api/").toString() })
+        .addNetworkInterceptor(AuthInterceptor(tokens) { server.url("/api/").toString() })
         .build()
+
+    @Test
+    fun explicitHeaderAndRedirectCannotBypassApiPrefix() {
+        MockWebServer().use { studio ->
+            val client = client(studio)
+            studio.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/art/cover.jpg"))
+            studio.enqueue(MockResponse().setBody("image"))
+            client.newCall(Request.Builder().url(studio.url("/api/image")).build()).execute().close()
+            assertEquals("Bearer local-test", studio.takeRequest().getHeader("Authorization"))
+            assertNull(studio.takeRequest().getHeader("Authorization"))
+            studio.enqueue(MockResponse().setBody("image"))
+            val request = Request.Builder().url(studio.url("/other-api/image"))
+                .header("Authorization", "Bearer prefilled-test").build()
+            client.newCall(request).execute().close()
+            assertNull(studio.takeRequest().getHeader("Authorization"))
+        }
+    }
 
     @Test
     fun externalMediaDoesNotReceiveTheStudioToken() {

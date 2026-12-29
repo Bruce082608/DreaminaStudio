@@ -11,9 +11,6 @@ class AuthInterceptor(
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
-        if (original.header("Authorization") != null) {
-            return chain.proceed(original)
-        }
         // The image loader, video player and updater share this client with Retrofit.
         // Absolute media URLs can point outside the configured API.
         val base = apiBaseUrl().toHttpUrl()
@@ -22,8 +19,9 @@ class AuthInterceptor(
         if (target.scheme != base.scheme || target.host != base.host || target.port != base.port ||
             (target.encodedPath != prefix && !target.encodedPath.startsWith("$prefix/"))
         ) {
-            return chain.proceed(original)
+            return chain.proceed(original.newBuilder().removeHeader("Authorization").build())
         }
+        if (original.header("Authorization") != null) return chain.proceed(original)
         val token = tokenStore.getToken()
         if (token.isNullOrBlank()) {
             return chain.proceed(original)
