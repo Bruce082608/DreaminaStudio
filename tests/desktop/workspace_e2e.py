@@ -49,16 +49,45 @@ def isolate(folder):
 async def exercise(folder, bundle):
     isolate(folder)
     import uvicorn
-    from backend import agent_service, app_config, main
+    from backend import agent_service, app_config, main, studio_agent
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
     from backend.jimeng_cli import JimengCliResult
     from backend.routes import auth_routes
+    from backend.test_studio_agent import ScriptedModel
+    from backend.test_studio_director_autonomy import BLUE_PNG, TINY_PNG
 
     logging.getLogger().setLevel(logging.WARNING)
     assert app_config.DATA_DIR == folder / "data"
     store = app_config.get_state_store()
     fake_mail = folder / "mailbox"
     calls = []
+    turns = []
+    for name, data in [("cup.png", TINY_PNG), ("room.png", BLUE_PNG)]:
+        (folder / name).write_bytes(data)
+
+    def scripted_model():
+        turns.append(len(turns) + 1)
+        if len(turns) == 1:
+            refs = {r["name"]: r["id"] for r in store.list_uploaded_references()}
+            return ScriptedModel([
+                ("create_single_run", {
+                    "task_type": "multimodal2video", "model": "seedance2.0fast",
+                    "duration": 5, "resolution": "720p", "ratio": "16:9",
+                    "image_roles": ["咖啡杯", "咖啡馆"], "image_ids": [refs["cup.png"], refs["room.png"]],
+                    "prompt": "@咖啡杯 放在 @咖啡馆 的木桌上，镜头缓慢靠近，蒸汽轻轻飘动",
+                }),
+                "已经收到生成指令。",
+            ]).model()
+        # Even if the model accidentally chooses delete on a thank-you message,
+        # the existing output must survive the real chat tool dispatch.
+        assert len(turns) == 2
+        run_id, = [r.id for r in main.agent_runs.values() if r.taskType == "multimodal2video"]
+        return ScriptedModel([
+            ("propose_delete_runs", {"run_ids": [run_id]}), "已核对任务记录。",
+        ]).model()
+
+    studio_agent.build_model = scripted_model
+    app_config.STUDIO_AGENT_ENABLED = True
 
     def capture_verification_email(**kw):
         fake_mail.write_text(kw["code"], encoding="ascii")
@@ -73,13 +102,18 @@ async def exercise(folder, bundle):
 
     async def generate(**kw):
         calls.append((kw["task_type"], kw["prompt"], kw["model"], kw["duration"], kw["ratio"]))
-        assert len(calls) == 1
+        assert len(calls) <= 2
+        if len(calls) == 2:
+            assert kw["task_type"] == "multimodal2video" and kw["duration"] == 5
+            assert kw["ratio"] == "16:9" and kw["model"] == "seedance2.0fast" and kw["resolution"] == "720p"
+            assert [Path(path).read_bytes() for path in kw["image_paths"]] == [TINY_PNG, BLUE_PNG]
+        submit_id = f"offline-receipt-{len(calls)}"
         await kw["before_submit"]()
-        await kw["on_submit"]("offline-receipt")
+        await kw["on_submit"](submit_id)
         destination = kw["output_dir"] / "clip.mp4"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(clip.read_bytes())
-        return JimengCliResult("", [str(destination)], submit_id="offline-receipt")
+        return JimengCliResult("", [str(destination)], submit_id=submit_id)
 
     agent_service.generate_media = generate
     agent_service.assert_account_pool_supports_task_type = lambda task_type: None
@@ -111,20 +145,31 @@ async def exercise(folder, bundle):
                     await asyncio.to_thread(subprocess.run, [
                         "node", str(Path(__file__).with_name("workspace-e2e.mjs")), reply["url"],
                         config["ServerUrl"], config["RouteId"], str(fake_mail), str(folder / "observed.json"),
-                    ], check=True, timeout=65)
+                    ], check=True, timeout=95)
                 finally:
                     proxy.stdin.close()
             observed = json.loads((folder / "observed.json").read_text(encoding="utf-8"))
             run = store.get_agent_run(observed["id"])
             assert run["status"] == "completed" and run["scenes"][0]["accountId"] == "offline"
-            assert calls == [(run["taskType"], run["idea"], run["jimengModel"], run["duration"], run["ratio"])]
-            assert store.get_shot(run["scenes"][0]["id"])["externalTaskId"] == "offline-receipt"
-            ledger = store.list_credit_transactions(run_id=run["id"])
-            assert [(entry["type"], entry["amount"]) for entry in ledger] == [("debit", -run["creditCost"])]
+            assert len(calls) == len(turns) == 2
+            assert calls[0] == (run["taskType"], run["idea"], run["jimengModel"], run["duration"], run["ratio"])
+            directed = store.get_agent_run(observed["directed"])
+            assert directed["id"] != run["id"] and directed["userId"] == run["userId"]
+            assert directed["status"] == "completed" and directed["taskType"] == "multimodal2video"
+            assert agent_service.output_url_to_local_path(directed["finalVideoUrl"]).read_bytes() == clip.read_bytes()
+            for index, record in enumerate([run, directed], start=1):
+                assert store.get_shot(record["scenes"][0]["id"])["externalTaskId"] == f"offline-receipt-{index}"
+                ledger = store.list_credit_transactions(run_id=record["id"])
+                assert [(entry["type"], entry["amount"]) for entry in ledger] == [("debit", -record["creditCost"])]
+                assert record["creditCost"] > 0
+            assert len(store.list_uploaded_references()) == 2
+            with store.connection() as connection:
+                assert connection.execute("SELECT count(*) FROM studio_director_receipts").fetchone()[0] == 1
+                assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            cost = run["creditCost"] + directed["creditCost"]
             balance = store.get_user(user_id=run["userId"])["creditBalance"]
-            assert balance == 1000 - run["creditCost"] and run["creditCost"] > 0
-            print("Desktop smoke passed", observed, "provider calls", len(calls), "debits", len(ledger),
-                  "cost", run["creditCost"], "balance", balance)
+            assert balance == 1000 - cost
+            print("Desktop smoke passed", observed, "provider calls", len(calls), "cost", cost, "balance", balance)
         finally:
             server.should_exit = True
             await backend

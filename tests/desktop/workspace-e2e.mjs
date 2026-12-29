@@ -1,13 +1,15 @@
 // Launched by workspace_e2e.py against two loopback listeners and a disposable profile.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
 
 const [origin, serverUrl, routeId, mailbox, receipt] = process.argv.slice(2);
 for (const value of [origin, serverUrl]) assert.equal(new URL(value).hostname, '127.0.0.1');
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
 const context = await browser.newContext({ reducedMotion: 'reduce', serviceWorkers: 'block' });
-const errors = [], posts = [];
+const errors = [], posts = [], turns = [];
+let directed;
 async function openPage() {
   const tab = await context.newPage();
   tab.setDefaultTimeout(10000);
@@ -23,6 +25,34 @@ await context.route('**/*', async route => {
   const request = route.request();
   const url = new URL(request.url());
   if (url.origin !== origin) return route.abort('blockedbyclient');
+  if (url.pathname === '/api/studio-agent/chat' && request.method() === 'POST') {
+    const response = await route.fetch({ maxRedirects: 0 });
+    const wire = request.postDataJSON();
+    const sse = await response.text();
+    assert.equal(response.status(), 200, sse);
+    const events = sse.split(/\r?\n/).filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+    const output = events.find(event => event.type === 'tool-output-available')?.output;
+    assert.ok(wire.messageId && wire.messageId === wire.messages[0].id);
+    assert.equal(wire.executionMode, 'auto');
+    turns.push(wire);
+    if (turns.length === 1) {
+      assert.ok(output?.id, JSON.stringify(events));
+      directed = output.id;
+      // The model and scheduler have accepted the order. Lose the entire SSE response.
+      return route.abort('connectionreset');
+    }
+    if (turns.length === 2) {
+      assert.equal(wire.id, turns[0].id);
+      assert.equal(wire.messageId, turns[0].messageId);
+      assert.deepEqual(wire.messages[0].metadata.referenceIds, turns[0].messages[0].metadata.referenceIds);
+      assert.ok(sse.includes(directed), sse);
+    } else {
+      assert.equal(turns.length, 3);
+      assert.notEqual(wire.messageId, turns[0].messageId);
+      assert.ok(output?.error && !output?.actionId, JSON.stringify(events));
+    }
+    return route.fulfill({ response });
+  }
   if (url.pathname === '/api/agent/runs' && request.method() === 'POST') {
     const response = await route.fetch({ maxRedirects: 0 });
     if (!response.ok()) throw new Error('Generation request failed ' + response.status() + ' ' + await response.text());
@@ -73,13 +103,13 @@ try {
   for (const post of posts) assert.deepEqual(post, posts[0]);
   assert.ok(posts[0].key && posts[0].id);
   const id = posts[0].id;
-  const readStatus = () => page.evaluate(async ({ id, routeId }) => {
+  const readStatus = (runId = id) => page.evaluate(async ({ id, routeId }) => {
     const session = JSON.parse(localStorage.getItem('dreamina_studio_session_auth'));
     const response = await fetch('/api/agent/runs/' + id, {
       headers: { Authorization: 'Bearer ' + session.token, 'X-Dreamina-Route': routeId },
     });
     return response.json();
-  }, { id, routeId });
+  }, { id: runId, routeId });
   await expect.poll(async () => (await readStatus()).status, { timeout: 10000 }).toBe('completed');
   const result = await readStatus();
   const media = new URL(result.finalVideoUrl, origin);
@@ -94,8 +124,40 @@ try {
   assert.equal(saved.status(), 200);
   assert.ok(JSON.stringify(await saved.json()).includes(id));
   assert.equal(posts.length, 4);
+
+  const openDirector = async () => {
+    const button = page.locator('.dt-mode-switch-btn[title^="导演模式"]');
+    await button.click();
+    const composer = page.locator('.agent-composer');
+    const input = composer.getByLabel('给 AI 导演发消息');
+    await expect(input).toBeEnabled({ timeout: 10000 });
+    return { composer, input, send: composer.getByRole('button', { name: '发送', exact: true }) };
+  };
+  const brief = '请用这两张图生成一条五秒的咖啡广告视频';
+  const first = await openDirector();
+  await first.input.fill(brief);
+  await first.composer.locator('input[type=file]').setInputFiles(['cup.png', 'room.png'].map(file => join(dirname(mailbox), file)));
+  await expect(first.send).toBeEnabled();
+  await first.send.click();
+  await expect(page.locator('.agent-error')).toBeVisible({ timeout: 10000 });
+  assert.ok(directed);
+  await page.close();
+  page = await openPage();
+  await page.goto(origin + '/#/create');
+  const retry = await openDirector();
+  await expect(retry.input).toHaveValue(brief);
+  await retry.send.click();
+  await expect(page.locator('.agent-message-list')).toContainText(directed);
+  await expect(retry.input).toHaveValue('');
+  await expect.poll(async () => (await readStatus(directed)).status, { timeout: 10000 }).toBe('completed');
+  await retry.input.fill('谢谢，我知道了。');
+  await retry.send.click();
+  await expect(page.locator('.agent-message-list')).toContainText('已核对任务记录。');
+  assert.equal((await readStatus(directed)).status, 'completed');
+  assert.equal(turns.length, 3);
   assert.deepEqual(errors, []);
-  writeFileSync(receipt, JSON.stringify({ id, posts: posts.length, playback: playback.status(), history: saved.status() }));
+  writeFileSync(receipt, JSON.stringify({ id, posts: posts.length, playback: playback.status(), history: saved.status(),
+    directed, chatRequests: turns.length, refs: turns[0].messages[0].metadata.referenceIds.length }));
 } catch (error) {
   console.error('Page state', await page.locator('body').innerText().then(s => s.slice(0, 850)), 'errors', errors);
   throw error;
