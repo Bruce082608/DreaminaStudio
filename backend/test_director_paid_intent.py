@@ -277,6 +277,40 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertFalse(self.scheduler.tasks)
         self.assertEqual(self.action(aid)["status"], "partial")
 
+    def test_conversation_removed_during_retry_admission_does_not_restore_the_old_prompts(self):
+        first, _ = self.settled_plan_for_retry()
+        aid = first[1]["action_id"]
+        def clear():
+            main.get_state_store().delete_studio_conversation(conversation_id=self.conversation, user_id=self.alice.id)
+            self.assertTrue(self.action(aid)["payload"]["historyScrubbed"])
+
+        with self.before_commit(clear):
+            self.send("请重试第一镜", first)
+        self.assert_charges(2)
+        payload = self.action(aid)["payload"]
+        self.assertTrue(payload.get("historyScrubbed"))
+        self.assertNotIn("清晨的咖啡馆", json.dumps(payload, ensure_ascii=False))
+
+    def test_late_action_update_keeps_accepted_run_without_restoring_scrubbed_history(self):
+        result, = self.send("拍一条咖啡广告", single(prompt="私密咖啡广告正文"))
+        aid, rid = result["actionId"], result["id"]
+        store = main.get_state_store()
+        late = self.action(aid)["payload"]
+        store.delete_studio_conversation(conversation_id=self.conversation, user_id=self.alice.id)
+        late["shots"][0]["history"] = [{"runId": rid, "prompt": "私密咖啡广告正文"}]
+        late["summary"] = "私密咖啡广告正文"
+        late["events"] = [{"type": "shot_failed", "shot": 0, "runId": rid, "error": "私密咖啡广告正文"}]
+        self.assertTrue(store.update_studio_action(aid, status="running", payload=late))
+        saved = self.action(aid)["payload"]
+        self.assertEqual(saved["shots"][0]["runId"], rid)
+        self.assertEqual(saved["events"][0]["runId"], rid)
+        self.assertTrue(saved.get("historyScrubbed"))
+        self.assertNotIn("私密咖啡广告正文", json.dumps(saved, ensure_ascii=False))
+        view = self.client.get(f"/studio-agent/actions/{aid}", headers=self.auth(self.alice))
+        self.assertEqual(view.status_code, 200, view.text)
+        self.assertNotIn("私密咖啡广告正文", view.text)
+        self.assert_charges(1)
+
     def test_progress_questions_and_stops_do_not_replace_a_running_text_only_task(self):
         original, = self.send("拍一条咖啡广告", single())
         for text in ("进度怎么样？", "上个任务进度怎么样？我只是询问，请不要提交新任务。",

@@ -2521,6 +2521,7 @@ class StateStore:
             parameters.append(status)
         if payload is not None:
             assignments.append("payload = ?")
+            payload_index = len(parameters)
             parameters.append(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         sql = f"UPDATE studio_agent_actions SET {', '.join(assignments)} WHERE id = ?"
         parameters.append(action_id)
@@ -2531,6 +2532,19 @@ class StateStore:
             sql += " AND updated_at = ?"
             parameters.append(expected_updated_at)
         with self._write_scope(connection) as connection:
+            if payload is not None:
+                # A worker may have read the original prompt before the user
+                # cleared the conversation. Keep subsequent run IDs and status,
+                # but never reintroduce that history from an older snapshot.
+                cleared = connection.execute(
+                    "SELECT status FROM studio_agent_actions WHERE id=? AND json_extract(payload,'$.historyScrubbed')",
+                    (action_id,),
+                ).fetchone()
+                if cleared:
+                    scrubbed = self._scrub_action_payload_for_history(
+                        payload, keep_events=(status or cleared["status"]) == "running",
+                    )
+                    parameters[payload_index] = json.dumps(scrubbed, ensure_ascii=False, separators=(",", ":"))
             return connection.execute(sql, parameters).rowcount > 0
 
     def save_director_followup(
