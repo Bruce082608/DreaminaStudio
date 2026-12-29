@@ -10,7 +10,6 @@ Official references (checked 2026-11-12): platform.minimax.cn video generation
 guide, API reference and price overview.
 """
 import asyncio
-import json
 import logging
 import re
 import time
@@ -28,6 +27,7 @@ try:
     from .dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
+    from .provider_submission import post_paid_task, task_receipt
     from .provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -36,6 +36,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
+    from provider_submission import post_paid_task, task_receipt
     from provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
 
 logger = logging.getLogger("dreamina_backend")
@@ -347,31 +348,20 @@ def classify_task_failure(task: Dict[str, Any]) -> ExternalProviderError:
     return error
 
 
-async def _create_task(body: Dict[str, Any]) -> str:
-    try:
-        async with _client() as client:
-            response = await client.post("/v2/video_generation", json=body, headers=_auth_headers())
-    except httpx.TimeoutException as exc:
-        logger.warning("MiniMax task creation timed out; the task may still have been created: %s", exc)
-        raise ExternalProviderError(
-            "MiniMax 提交超时，稍后自动重试", reason=str(exc), code="SubmitTimeout",
-            retryable=True, retry_delay_seconds=15.0,
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise ExternalProviderError(
-            "无法连接 MiniMax 服务，稍后自动重试", reason=str(exc), code="NetworkError",
-            retryable=True, retry_delay_seconds=15.0,
-        ) from exc
-    payload = _parse_json(response)
-    code, message = _error_parts(payload)
-    if response.status_code >= 400 or code:
-        raise classify_minimax_error(response.status_code, code, message, result=payload)
-    task_id = str(payload.get("task_id") or "").strip()
-    if not task_id:
-        raise ExternalProviderError(
-            "MiniMax 未返回任务编号", reason=json.dumps(payload, ensure_ascii=False)[:500], code="MissingTaskId",
+async def _create_task(
+    body: Dict[str, Any], *, before_submit: Optional[Callable[[], Awaitable[Any]]] = None,
+) -> str:
+    async with _client() as client:
+        response = await post_paid_task(
+            client, "/v2/video_generation", label="MiniMax", body=body,
+            headers=_auth_headers(), before_submit=before_submit,
         )
-    return task_id
+    payload = _parse_json(response)
+    status = response.status_code
+    code, message = _error_parts(payload)
+    if (400 <= status < 500 and status != 408) or status == 529 or (response.is_success and code):
+        raise classify_minimax_error(status, code, message, result=payload)
+    return task_receipt("MiniMax", status, payload.get("task_id"))
 
 
 async def get_minimax_task(task_id: str) -> Tuple[int, Dict[str, Any]]:
@@ -442,6 +432,8 @@ async def wait_for_minimax_task(
             if isinstance(error, ExternalProviderBusy) or getattr(error, "retryable", False) or status_code < 400:
                 raise ExternalTaskPending(task_id, "MiniMax 任务状态查询暂时异常，将继续查询原任务", detail=f"{code}: {message}")
             raise error
+        if str(task.get("id") or task.get("task_id") or "").strip() != task_id:
+            raise ExternalTaskPending(task_id, "MiniMax回执编号缺失或不匹配，将继续查询原任务")
         task_status = str(task.get("status") or "").lower() or "querying"
         if task_status != last_status and on_update:
             await on_update(JimengCliTaskUpdate(submit_id=task_id, status=task_status))
@@ -470,6 +462,7 @@ async def generate_minimax_media(
     audio_paths: Iterable[Path] = (),
     image_labels: Iterable[str] = (),
     output_dir: Path,
+    before_submit: Optional[Callable[[], Awaitable[Any]]] = None,
     on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
     timeout_seconds: float = 1800,
@@ -495,7 +488,7 @@ async def generate_minimax_media(
             ratio=run.ratio,
             duration=int(scene.duration or run.duration or 5),
         )
-        task_id = await _create_task(body)
+        task_id = await _create_task(body, before_submit=before_submit)
         logger.info("MiniMax task %s created for run %s scene %s (%s %s).", task_id, run.id, scene.id, model, resolution)
         if on_submit:
             await on_submit(task_id)

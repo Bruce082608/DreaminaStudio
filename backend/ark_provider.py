@@ -31,6 +31,7 @@ try:
     from .dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
+    from .provider_submission import post_paid_task, task_receipt
     from .provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
     from .provider_media import reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -40,6 +41,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
+    from provider_submission import post_paid_task, task_receipt
     from provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
     from provider_media import reference_prompt, signed_provider_media_url
 
@@ -390,29 +392,20 @@ def classify_task_failure(task: Dict[str, Any]) -> ExternalProviderError:
     return error
 
 
-async def _create_task(body: Dict[str, Any]) -> str:
-    try:
-        async with _client() as client:
-            response = await client.post("/contents/generations/tasks", json=body, headers=_auth_headers())
-    except httpx.TimeoutException as exc:
-        logger.warning("Ark task creation timed out; the task may still have been created: %s", exc)
-        raise ExternalProviderError(
-            "方舟提交超时，稍后自动重试", reason=str(exc), code="SubmitTimeout",
-            retryable=True, retry_delay_seconds=15.0,
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise ExternalProviderError(
-            "无法连接方舟服务，稍后自动重试", reason=str(exc), code="NetworkError",
-            retryable=True, retry_delay_seconds=15.0,
-        ) from exc
+async def _create_task(
+    body: Dict[str, Any], *, before_submit: Optional[Callable[[], Awaitable[Any]]] = None,
+) -> str:
+    async with _client() as client:
+        response = await post_paid_task(
+            client, "/contents/generations/tasks", label="方舟", body=body,
+            headers=_auth_headers(), before_submit=before_submit,
+        )
     payload = _parse_json(response)
-    if response.status_code >= 400:
+    status = response.status_code
+    if 400 <= status < 500 and status != 408:
         code, message = _error_parts(payload)
-        raise classify_ark_error(response.status_code, code, message, result=payload)
-    task_id = str(payload.get("id") or "").strip()
-    if not task_id:
-        raise ExternalProviderError("方舟未返回任务编号", reason=json.dumps(payload, ensure_ascii=False)[:500], code="MissingTaskId")
-    return task_id
+        raise classify_ark_error(status, code, message, result=payload)
+    return task_receipt("方舟", status, payload.get("id"))
 
 
 async def get_ark_task(task_id: str) -> Tuple[int, Dict[str, Any]]:
@@ -487,6 +480,8 @@ async def wait_for_ark_task(
             if isinstance(error, ExternalProviderBusy) or getattr(error, "retryable", False):
                 raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务", detail=f"{code}: {message}")
             raise error
+        if str(task.get("id") or task.get("task_id") or "").strip() != task_id:
+            raise ExternalTaskPending(task_id, "方舟回执编号缺失或不匹配，将继续查询原任务")
         task_status = str(task.get("status") or "").lower() or "querying"
         if task_status != last_status and on_update:
             await on_update(JimengCliTaskUpdate(submit_id=task_id, status=task_status))
@@ -516,6 +511,7 @@ async def generate_ark_media(
     audio_paths: Iterable[Path] = (),
     image_labels: Iterable[str] = (),
     output_dir: Path,
+    before_submit: Optional[Callable[[], Awaitable[Any]]] = None,
     on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
     timeout_seconds: float = 1800,
@@ -552,7 +548,7 @@ async def generate_ark_media(
                 user_id=run.userId,
                 remaining_seconds=timeout_seconds,
             )
-            task_id = await _create_task(body)
+            task_id = await _create_task(body, before_submit=before_submit)
             logger.info("Ark task %s created for run %s scene %s (%s %s).", task_id, run.id, scene.id, model, resolution)
             if on_submit:
                 await on_submit(task_id)

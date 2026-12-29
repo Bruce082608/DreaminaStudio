@@ -1870,6 +1870,8 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
         raise RuntimeError(f"Generation task state is missing: {task.run_id}/{task.scene_id}")
     if shot.status in {"completed", "failed"}:
         return
+    if shot.externalSubmissionUncertain and not shot.externalTaskId:
+        raise JimengCliSubmissionUncertain("提交响应不确定，已停止自动重试以避免重复扣费")
 
     scene = next((item for item in run.scenes if item.id == task.scene_id), None)
     if not scene:
@@ -1990,7 +1992,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             image_labels=image_labels,
             output_dir=scene_output_dir,
             on_submit=record_external_task,
-            **({"before_submit": record_submission_started} if provider == ZEXI_PROVIDER else {}),
+            before_submit=record_submission_started,
             on_update=record_external_update,
             timeout_seconds=command_timeout_seconds,
         )
@@ -2346,8 +2348,7 @@ async def handle_generation_failure(
         bind_shot_account(shot, account, provider)
         await hold_uncertain_submission(run, shot, generation_error_detail(exc))
         return
-    if provider == JIMENG_PROVIDER:
-        shot.externalSubmissionUncertain = False
+    shot.externalSubmissionUncertain = False
     shot.progress = 0
     shot.attempts = task.attempt
     bind_shot_account(shot, account, provider)
