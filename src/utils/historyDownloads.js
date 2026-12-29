@@ -106,18 +106,18 @@ async function fetchMedia(url, signal) {
       ? '下载链接已过期，请刷新历史记录后重试。'
       : `视频或图片下载失败（HTTP ${response.status}），请稍后重试。`);
   }
-  const type = response.headers.get('content-type') || '';
-  if (/text\/|application\/json/i.test(type)) {
+  const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (type.startsWith('text/') || type === 'application/json' || type.endsWith('+json') || type === 'multipart/byteranges') {
     throw new Error('下载地址未返回媒体文件，请刷新历史记录后重试。');
   }
   return response;
 }
 
-// Downloads request the whole file. Only accept 206 when the range covers
-// the complete object and the received byte count agrees.
+// A proxy can return 200 and still forward a partial Content-Range.
 function checkMediaRange(response, size) {
-  if (response.status !== 206) return;
-  const range = response.headers.get('content-range')?.match(/^bytes\s+0-(\d+)\/(\d+)$/i);
+  const value = response.headers.get('content-range');
+  if (response.status !== 206 && value == null) return;
+  const range = value?.trim().match(/^bytes\s+0-(\d+)\/(\d+)$/i);
   if (!range || Number(range[1]) !== size - 1 || Number(range[2]) !== size) {
     throw new Error('媒体文件不完整，请刷新历史记录后重试。');
   }

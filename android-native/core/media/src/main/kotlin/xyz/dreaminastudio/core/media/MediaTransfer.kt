@@ -70,7 +70,9 @@ internal suspend fun FlowCollector<MediaExportState>.streamUrlToOutput(
 
         val body = response.body ?: throw IOException("媒体响应为空")
         val mime = response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
-        if (mime.startsWith("text/") || mime == "application/json" || mime.endsWith("+json")) {
+        if (mime.startsWith("text/") || mime == "application/json" || mime.endsWith("+json") ||
+            mime == "multipart/byteranges"
+        ) {
             throw IOException("下载地址未返回媒体文件，请刷新历史记录后重试")
         }
         val contentLength = body.contentLength()
@@ -112,8 +114,9 @@ internal suspend fun FlowCollector<MediaExportState>.streamUrlToOutput(
             throw IOException("下载的媒体文件为空")
         }
         if (contentLength >= 0 && downloaded != contentLength) throw IOException("媒体文件不完整")
-        if (response.code == 206) {
-            val range = FULL_RANGE.matchEntire(response.header("Content-Range").orEmpty().trim())?.groupValues
+        val ranges = response.headers.values("Content-Range")
+        if (response.code == 206 || ranges.isNotEmpty()) {
+            val range = FULL_RANGE.matchEntire(ranges.singleOrNull().orEmpty().trim())?.groupValues
             if (range == null || range[1].toLongOrNull() != downloaded - 1 || range[2].toLongOrNull() != downloaded) {
                 throw IOException("媒体文件不完整，请刷新历史记录后重试")
             }

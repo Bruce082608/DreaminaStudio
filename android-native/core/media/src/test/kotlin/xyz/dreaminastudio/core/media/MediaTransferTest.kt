@@ -68,6 +68,16 @@ class MediaTransferTest {
         reject(MockResponse().setResponseCode(206).setBody("clip"))
     }
 
+    @Test fun successfulStatusCannotOverrideIncompleteOrConflictingRange() {
+        for (range in listOf("bytes 0-3/480", "bytes 1-4/5", "invalid")) {
+            reject(MockResponse().setHeader("Content-Range", range).setBody("clip"))
+        }
+        reject(MockResponse().setHeader("Content-Range", "bytes 0-3/480")
+            .addHeader("Content-Range", "bytes 0-3/4").setBody("clip"))
+        reject(MockResponse().setHeader("Content-Type", "multipart/byteranges; boundary=abc").setBody("clip"))
+        assertEquals("clip", read(MockResponse().setHeader("Content-Range", "bytes 0-3/4").setBody("clip")))
+    }
+
     @Test fun validCompleteRangeAndStreamingBodyReachCompletion() {
         assertEquals("clip", read(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-3/4").setBody("clip")))
         assertEquals("movie", read(MockResponse().setHeader("Content-Type", "video/mp4").setChunkedBody("movie", 2)))

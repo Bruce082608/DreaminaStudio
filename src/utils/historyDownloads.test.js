@@ -37,6 +37,26 @@ test('a partial response cannot pass as a complete download or ZIP entry', async
   }
 });
 
+test('HTTP 200 cannot disguise partial files or structured API errors as media', async (context) => {
+  const files = getRunDownloadFiles(video('a'));
+  let headers;
+  mockFetch(context, async () => new Response('clip', { status: 200, headers }));
+  for (headers of [
+    { 'content-range': 'bytes 0-3/480' },
+    { 'content-range': 'bytes 1-4/5' },
+    { 'content-range': 'bytes 0-3/480, bytes 0-3/4' },
+    { 'content-range': 'invalid' },
+    { 'content-type': 'application/problem+json; charset=utf-8' },
+    { 'content-type': 'multipart/byteranges; boundary=abc' },
+  ]) {
+    headers['content-type'] ??= 'video/mp4';
+    await assert.rejects(createDownloadBlob(files), /文件不完整|未返回媒体文件/);
+    await assert.rejects(createDownloadBlob(files, { archive: true }), /文件不完整|未返回媒体文件/);
+  }
+  headers = { 'content-type': 'video/mp4', 'content-range': 'bytes 0-3/4' };
+  assert.equal(await (await createDownloadBlob(files)).text(), 'clip');
+});
+
 test('a cancelled desktop ZIP cannot be sent to the native bridge after encoding', async (context) => {
   const controller = new AbortController();
   const previous = { window: globalThis.window, FileReader: globalThis.FileReader };
