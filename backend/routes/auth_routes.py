@@ -13,11 +13,12 @@ import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 try:
     from .. import account_service, app_config, email_service
@@ -29,7 +30,6 @@ try:
         EMAIL_VERIFICATION_RATE_WINDOW_SECONDS,
         EMAIL_VERIFICATION_RESEND_SECONDS,
         EMAIL_VERIFICATION_TTL_SECONDS,
-        AVATARS_DIR,
         MAX_AVATAR_BYTES,
         get_state_store,
     )
@@ -102,7 +102,6 @@ except ImportError:  # pragma: no cover - flat layout fallback
         EMAIL_VERIFICATION_RATE_WINDOW_SECONDS,
         EMAIL_VERIFICATION_RESEND_SECONDS,
         EMAIL_VERIFICATION_TTL_SECONDS,
-        AVATARS_DIR,
         MAX_AVATAR_BYTES,
         get_state_store,
     )
@@ -176,12 +175,34 @@ AVATAR_IMAGE_SPECS = {
 }
 
 
-def avatar_path_for_user(user_id: str):
+def _avatar_files(user_id: str, stored_url: Optional[str]) -> Iterator[Path]:
+    """Only a server-issued version in committed metadata selects an image.
+
+    Older installations used a timestamp for caching and an unversioned file.
+    Never use a client-supplied URL or query parameter to select a path.
+    """
+    version = re.search(r"[?&]v=([0-9a-f]{32})(?:&|$)", stored_url or "")
+    stem = f"{user_id}.{version[1]}" if version else user_id
     for extension, _mime_type in AVATAR_IMAGE_SPECS.values():
-        candidate = AVATARS_DIR / f"{user_id}{extension}"
-        if candidate.is_file():
+        yield app_config.AVATARS_DIR / f"{stem}{extension}"
+
+
+def avatar_path_for_user(user_id: str) -> Optional[Path]:
+    try:
+        owner = get_state_store().get_user(user_id=user_id)
+    except RecordNotFoundError:
+        return None
+    for candidate in _avatar_files(user_id, owner.get("avatarUrl")):
+        if not candidate.is_symlink() and candidate.is_file():
             return candidate
     return None
+
+
+def _discard_avatar(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not remove a retired avatar file", exc_info=True)
 
 
 @router.get("/submission-control", response_model=SubmissionControlPublic)
@@ -657,27 +678,33 @@ async def upload_my_avatar(
         raise HTTPException(status_code=400, detail="头像仅支持 JPG、PNG 或 WebP 图片")
 
     extension, _mime_type = spec
-    AVATARS_DIR.mkdir(parents=True, exist_ok=True)
-    next_path = AVATARS_DIR / f"{current_user.id}{extension}"
-    pending = AVATARS_DIR / f".avatar-{secrets.token_hex(16)}.tmp"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", current_user.id):
+        raise HTTPException(status_code=400, detail="账号不支持上传头像")
+    app_config.AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+    version = secrets.token_hex(16)
+    next_path = app_config.AVATARS_DIR / f"{current_user.id}.{version}{extension}"
     store = get_state_store()
+    # Write a new immutable file. The metadata commit is its publication point.
+    stream = next_path.open("xb")
     try:
-        pending.write_bytes(content)
+        with stream:
+            stream.write(content)
         with _session_write(store, current_user) as connection:
-            updated_at = time.time()
+            previous = store.get_user(user_id=current_user.id, connection=connection).get("avatarUrl")
             stored = UserRecord(**store.update_user_metadata(
                 current_user.id, changes={
-                    "avatarUpdatedAt": updated_at,
-                    "avatarUrl": f"/api/auth/avatars/{current_user.id}?v={int(updated_at * 1000)}",
+                    "avatarUpdatedAt": time.time(),
+                    "avatarUrl": f"/api/auth/avatars/{current_user.id}?v={version}",
                 }, connection=connection,
             ))
-            pending.replace(next_path)
-            for other_extension, _other_mime in AVATAR_IMAGE_SPECS.values():
-                old_path = AVATARS_DIR / f"{current_user.id}{other_extension}"
-                if old_path != next_path:
-                    old_path.unlink(missing_ok=True)
-    finally:
-        pending.unlink(missing_ok=True)
+    except BaseException:
+        _discard_avatar(next_path)
+        raise
+    # A concurrent update may already have published its own new file. Remove
+    # only the version this transaction replaced, never every matching file.
+    for old_path in _avatar_files(current_user.id, previous):
+        if old_path != next_path:
+            _discard_avatar(old_path)
     return AuthResponse(
         token=create_auth_token(stored.email, stored.tokenVersion),
         user=user_to_public(stored),
@@ -695,16 +722,28 @@ def get_user_avatar(user_id: str, expires: int, signature: str):
         avatar_url_signing_key(),
     ):
         raise HTTPException(status_code=403, detail="Avatar link is invalid or expired")
-    avatar_path = avatar_path_for_user(user_id)
-    if not avatar_path:
+    # Replacing an avatar can retire the old file between lookup and open.
+    # Read at most one bounded avatar and retry a single concurrent change.
+    for _ in range(2):
+        avatar_path = avatar_path_for_user(user_id)
+        if avatar_path:
+            try:
+                with avatar_path.open("rb") as stream:
+                    content = stream.read(MAX_AVATAR_BYTES + 1)
+                if len(content) > MAX_AVATAR_BYTES:
+                    raise HTTPException(status_code=404, detail="头像不存在")
+                break
+            except FileNotFoundError:
+                continue
+    else:
         raise HTTPException(status_code=404, detail="头像不存在")
     media_type = next(
         mime_type
         for extension, mime_type in AVATAR_IMAGE_SPECS.values()
         if avatar_path.suffix == extension
     )
-    return FileResponse(
-        avatar_path,
+    return Response(
+        content=content,
         media_type=media_type,
         headers={
             "Cache-Control": "private, max-age=86400",

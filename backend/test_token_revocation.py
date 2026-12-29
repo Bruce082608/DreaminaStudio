@@ -190,7 +190,7 @@ class TokenRevocationTest(unittest.TestCase):
         version = billing_service.revoke_user_sessions(self.member.id).tokenVersion
         main.app.dependency_overrides[deps.get_current_user] = lambda: self.member
         self.addCleanup(main.app.dependency_overrides.pop, deps.get_current_user)
-        with patch.object(auth_routes, "AVATARS_DIR", folder):
+        with patch.object(app_config, "AVATARS_DIR", folder):
             for method, path, params in [
                 ("PATCH", "/auth/me", {"json": {"name": "Changed after logout"}}),
                 ("PATCH", "/auth/me", {"json": {"currentPassword": "CorrectPassword123", "newPassword": "NewPassword456"}}),
