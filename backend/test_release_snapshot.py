@@ -1,12 +1,13 @@
 """Exercise the operator's offline preflight on synthetic SQLite backups only."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from backend.state_store import StateStore
+from backend.state_store import RecordNotFoundError, StateStore
 
 
 class ReleaseSnapshotTest(unittest.TestCase):
@@ -44,6 +45,34 @@ class ReleaseSnapshotTest(unittest.TestCase):
         self.assertNotIn("private", proc.stdout + proc.stderr)
         self.assertNotIn("fixture", proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
+
+    def test_backup_and_verify_under_an_uncommitted_debit_restore_the_last_committed_order(self):
+        target = self.root / "offline copies"
+        script = Path(__file__).resolve().parents[1] / "scripts" / "backup_database.py"
+        env = {**os.environ, "DREAMINA_DATABASE_URL": "sqlite:///" + str(self.db)}
+        with self.store.transaction() as writer:
+            self.store.apply_credit_change(
+                user_id="fixture", amount=-10, transaction={"id": "late-payment", "type": "debit"},
+                run={**self.run_record, "id": "late-run", "idempotencyKey": "key-2"}, connection=writer,
+            )
+            self.assertTrue(Path(str(self.db) + "-wal").is_file())
+            process = subprocess.run(
+                [sys.executable, str(script), "--target", str(target), "--keep", "1"],
+                cwd=self.root, env=env, text=True, capture_output=True, timeout=15,
+            )
+            self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(self.store.get_user(user_id="fixture")["creditBalance"], 80)
+        self.db, = target.glob("*.sqlite3")
+        report = self.check("--require-drained")
+        self.assertTrue(report["drained"])
+        self.assertEqual(report["ledgerMismatches"], 0)
+        restored = StateStore(self.db)
+        self.assertEqual(restored.get_user(user_id="fixture")["creditBalance"], 90)
+        self.assertEqual(restored.get_agent_run("order")["idempotencyKey"], "private-key")
+        with self.assertRaises(RecordNotFoundError):
+            restored.get_agent_run("late-run")
+        self.assertEqual(len(restored.list_credit_transactions(run_id="order")), 1)
+        self.assertEqual(restored.list_credit_transactions(run_id="late-run"), [])
 
     def test_legacy_reader_gets_only_the_committed_avatar_and_no_stale_versions(self):
         version = "a" * 32

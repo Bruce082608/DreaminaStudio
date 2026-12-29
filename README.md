@@ -435,7 +435,7 @@ make compose-check # 校验 docker compose 配置
 
 运维辅助脚本：
 
-- `scripts/backup_database.py`：在线备份 SQLite（`--keep N` 保留份数，默认写入 `backend/backups/`），建议加入 cron。
+- 用 `scripts/backup_database.py` 在线备份 SQLite。每个数据库使用独立的备份目录，默认写入 `backend/backups/`，`--keep N` 至少保留 1 份，默认 7 份。脚本先校验新副本，再轮换旧备份。不要将手工快照和运行库放入备份目录。发布前另做[恢复演练](docs/release-rehearsal-2026-12-29.md)。
 - 设置 `DREAMINA_LOG_FORMAT=json` 可将后端日志切换为单行 JSON，便于日志采集。
 - `GET /metrics`（管理员鉴权）输出 Prometheus 指标：调度器队列/重试计数、账号容量、按状态统计的任务数、用户数与进程运行时长。
 - 会话吊销：`POST /auth/revoke-sessions`（本人换发新令牌）与 `POST /admin/users/{id}/revoke-sessions`（管理员强制下线）。
