@@ -210,6 +210,10 @@ class NovelLaneTestBase(IsolatedDataMixin):
         script = self.data_dir / "mock_jimeng_novel.py"
         script.write_text(MOCK_NOVEL_SCRIPT, encoding="utf-8")
         self.lane_patches = [
+            # refresh_account checks all lanes. Never discover or run the
+            # developer's installed npm or official CLI in this fixture.
+            patch("backend.jimeng_account_pool.resolve_legacy_cli_command", return_value=None),
+            patch("backend.jimeng_account_pool.resolve_dreamina_command", return_value=None),
             patch.object(novel_provider, "resolve_novel_command", return_value=[sys.executable, str(script)]),
             patch.object(novel_provider, "_notify_admins", lambda *args, **kwargs: None),
             patch.object(novel_provider, "POLL_WAIT_SECONDS", 0),
@@ -349,11 +353,13 @@ class NovelLoginTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.pool.novel_login_session(self.account_id))
 
     async def test_health_check_reads_login_state_and_balance(self):
-        refreshed = await self.pool.refresh_account(self.account_id, record_event=False)
-        self.assertEqual(refreshed["novelLoginState"], "not_logged_in")
-        self.sign_in()
-        app_config.get_state_store().update_jimeng_account(self.account_id, {"novelLoginState": "not_logged_in"})
-        refreshed = await self.pool.refresh_account(self.account_id, record_event=False)
+        with patch("backend.jimeng_account_pool.run_cli_json", return_value={}) as unrelated_cli:
+            refreshed = await self.pool.refresh_account(self.account_id, record_event=False)
+            self.assertEqual(refreshed["novelLoginState"], "not_logged_in")
+            self.sign_in()
+            app_config.get_state_store().update_jimeng_account(self.account_id, {"novelLoginState": "not_logged_in"})
+            refreshed = await self.pool.refresh_account(self.account_id, record_event=False)
+        unrelated_cli.assert_not_awaited()
         self.assertEqual(refreshed["novelLoginState"], "logged_in")
         self.assertEqual(refreshed["novelCredit"], 6917)
         self.assertEqual(refreshed["healthState"], "healthy")
