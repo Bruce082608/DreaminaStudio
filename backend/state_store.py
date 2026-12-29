@@ -2401,6 +2401,20 @@ class StateStore:
             (turn.request_id, user_id, conversation_id, turn.brief_digest, turn.message_digest, action_id, run_id),
         )
 
+    def attach_director_retry(
+        self, connection: sqlite3.Connection, request_id: str, action_id: str, user_id: str,
+        created_at: float, run_id: str,
+    ) -> bool:
+        """Only the conversation that authorized the retry may take its debit."""
+        return connection.execute(
+            """UPDATE studio_director_receipts SET run_id=?
+               WHERE request_id=? AND action_id=? AND user_id=? AND run_id IS NULL AND EXISTS (
+                   SELECT 1 FROM studio_agent_conversations c
+                   WHERE c.id=studio_director_receipts.conversation_id
+                     AND c.user_id=studio_director_receipts.user_id AND c.created_at=? AND c.execution_mode='auto'
+               )""", (run_id, request_id, action_id, user_id, created_at),
+        ).rowcount > 0
+
     def create_studio_action(
         self,
         *,

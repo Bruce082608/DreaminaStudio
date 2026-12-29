@@ -93,6 +93,7 @@ _AUTO_ON = re.compile(_COMMAND + r"(?:开启|启用|打开|恢复|重新启动|�
 _AUTO_OFF = re.compile(r"(?:停|关闭|取消|不要|别|禁止).{0,16}(?:重试|跟进|重提)")
 _TAKE = re.compile(r"试拍|预览图|备选版本")
 _REQUEST_TAKE = re.compile(_COMMAND + r"(?:试拍|(?:生成|做|拍).{0,12}(?:预览图|备选版本))" + _NOT_REPORT)
+_REQUEST_RETRY = re.compile(_COMMAND + r"(?:重试|再试|重新提交|重提)(?!次数|上限|历史|记录)" + _NOT_REPORT)
 _CONVERT = {kind: re.compile(_COMMAND + verb + _NOT_REPORT)
             for kind, verb in (("upscale", "超分"), ("finalize", "转正片"))}
 _NUMBER = r"([0-9]{1,8}|[一二两三四五六七八九十]{1,3})"
@@ -201,4 +202,4 @@ class DirectorIntent:
         return bool(_AUTO_OFF.search(self.text))
 
     def permits_retry(self) -> bool:
-        return not self.question and not self.stopped and bool(re.search(r"重试|再试|重新提交|重提", self.text))
+        return not self.question and not self.stopped and bool(_REQUEST_RETRY.search(self.text))

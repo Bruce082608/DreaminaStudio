@@ -61,7 +61,7 @@ try:
     from .runtime_state import agent_runs, event_bus, uploaded_references
     from .schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from .state_store import PLAN_RUN_KEY, RecordNotFoundError
-    from .studio_intent import DirectorTurn
+    from .studio_intent import DirectorConflict, DirectorTurn
     from .settings_service import assert_task_submission_allowed, default_generation_model
     from .generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from .performance import finish_before_cancel, run_blocking
@@ -89,7 +89,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from runtime_state import agent_runs, event_bus, uploaded_references
     from schemas import DEFAULT_FRAME_IMAGE_MODEL, AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from state_store import PLAN_RUN_KEY, RecordNotFoundError
-    from studio_intent import DirectorTurn
+    from studio_intent import DirectorConflict, DirectorTurn
     from settings_service import assert_task_submission_allowed, default_generation_model
     from generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from performance import finish_before_cancel, run_blocking
@@ -1550,6 +1550,7 @@ def _discard_prepared_retries(
         ):
             continue
         pending = shot.pop("autoRetryPending", False)
+        shot.pop("chatRetry", None)
         shot.pop("manualRetryPending", None)
         quality_retry = shot.pop("qualityRetryPending", False)
         shot.pop("retryStaged", None)
@@ -1607,6 +1608,12 @@ def _withdraw_obsolete_retries(action: Dict[str, Any], user: UserRecord) -> None
                 _discard_prepared_retries(action, shot_index=shot["index"], include_manual=True)
 
 
+def _retry_session(user: UserRecord) -> str:
+    # Persist neither the email nor a login token in a staged attempt.
+    identity = json.dumps([user.id, user.email, user.role, user.tokenVersion])
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
 def _check_retry_commit(action_id: str, shot: Dict[str, Any], connection, retry: AgentRun) -> None:
     """Roll back the debit if the original changed or a stop arrived while waiting for SQLite."""
     if run_id := _retry_source(shot):
@@ -1618,6 +1625,13 @@ def _check_retry_commit(action_id: str, shot: Dict[str, Any], connection, retry:
             raise _OriginalRunChanged
     if _has_prepared_retry(shot):
         _check_retry_admission(action_id, shot["index"])
+    if grant := shot.get("chatRetry"):
+        store = get_state_store()
+        current = UserRecord(**store.get_user(user_id=retry.userId, connection=connection))
+        if grant["session"] != _retry_session(current) or not store.attach_director_retry(
+            connection, grant["requestId"], action_id, retry.userId, grant["createdAt"], retry.id,
+        ):
+            raise HTTPException(409, "对话或登录状态已变更，请在方案卡片上重新确认。")
 
 
 def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
@@ -1920,7 +1934,7 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                 break
             if shot["status"] != "waiting" or shot.get("approvalRequired"):
                 continue
-            if shot.get("retryStaged"):
+            if shot.get("retryStaged") and not shot.get("chatRetry"):
                 continue
             try:
                 _restore_approved_prompt(shot)
@@ -1952,7 +1966,7 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                     # A full ordinary lane must not hold up later VIP/image
                     # shots. create_run owns the lane-aware admission checks.
                     continue
-                if shot.get("tuningPending"):
+                if shot.get("tuningPending") or shot.get("chatRetry"):
                     _discard_prepared_retries(action, shot_index=shot["index"])
                     pause_reason = str(exc.detail)
                     break
@@ -1968,6 +1982,8 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                 break
             shot["status"] = "submitted"
             shot["runId"] = run.id
+            shot.pop("chatRetry", None)
+            shot.pop("retryStaged", None)
             shot.pop("manualRetryPending", None)
             if shot.get("tuningPending"):
                 _accept_tuning(shot, {"idea": run.idea, "transitionPrompts": run.transitionPrompts})
@@ -2113,6 +2129,7 @@ async def retry_shot(
     conversation_id: str,
     action_id: str,
     shot_number: int,
+    *, director_turn: Optional[DirectorTurn] = None, max_credits: Optional[int] = None,
     **_legacy_overrides: Any,
 ) -> Dict[str, Any]:
     """Resubmit from the approved shot. Older tool arguments cannot override it."""
@@ -2154,9 +2171,27 @@ async def retry_shot(
             )}
         if shot.get("manualSettlement") or not failure_allows_auto_retry(shot.get("error")):
             return {"error": "原任务提交状态未确认，请先查询原任务"}
+        if max_credits is not None and max(shot["credits"], shot.get("approvedCredits", 0)) > max_credits:
+            return {"error": "原镜头所需积分超出本次授权，请核对价格后再确认。"}
         _stage_original_retry(shot)
         payload["pauseReason"] = None
-        store.update_studio_action(action_id, status=STATUS_RUNNING, payload=payload)
+        with store.transaction() as connection:
+            if director_turn:
+                video_service.current_submission_user(store, user, connection)
+                store.bind_director_submission(connection, user.id, conversation_id, director_turn, action_id=action_id)
+                # The worker may resume this attempt after a restart. Recheck
+                # the original user's authority again inside generation_commit.
+                shot["chatRetry"] = {
+                    "requestId": director_turn.request_id, "createdAt": director_turn.conversation_created_at,
+                    "session": _retry_session(user),
+                }
+                # This turn consumed that failure. Leaving its notice pending
+                # would let a later background reply reauthorize a revoked retry.
+                payload["events"] = [event for event in payload.get("events", [])
+                                     if event.get("shot") != shot["index"]]
+            if not store.update_studio_action(action_id, status=STATUS_RUNNING, payload=payload,
+                                              expected_updated_at=action["updatedAt"], connection=connection):
+                raise DirectorConflict("方案已变化，请刷新后重新确认。")
         result = {
             "ok": True,
             "shot": int(shot_number),

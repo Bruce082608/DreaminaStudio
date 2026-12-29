@@ -153,6 +153,130 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertEqual(self.action(aid), before)
         self.assert_charges(0)
 
+    def settled_plan_for_retry(self, *, both_failed=False):
+        result, = self.send("请生成两镜咖啡短片", plan(2), mode="confirm")
+        aid = result["actionId"]
+        # A legacy confirmation omits expectedCredits. That path waits for
+        # the director instead of immediately resubmitting every failed shot.
+        approved = self.client.post(f"/studio-agent/actions/{aid}/approve", headers=self.auth(self.alice))
+        self.assertEqual(approved.status_code, 200, approved.text)
+        for index, task in enumerate(list(self.scheduler.tasks)):
+            run = main.agent_runs[task.run_id]
+            if index == 1 and not both_failed:
+                self.finish_run(run.id)
+                continue
+            run.error = "post-tns check did not pass"
+            self.finish_run(run.id, "failed")
+            agent_service.maybe_refund_failed_run(run)
+        asyncio.run(studio_actions.dispatch_running_plans())
+        self.assertEqual(self.balance(self.alice), 500 if both_failed else 490)
+        self.assert_charges(2)
+        return [("retry_shot", {"action_id": aid, "shot_number": n}) for n in (1, 2)]
+
+    def test_chat_retry_cannot_purchase_a_different_shot(self):
+        first, _ = self.settled_plan_for_retry()
+        result, = self.send("请只重试第二镜", first)
+        self.assertIn("error", result)
+        self.assert_charges(2)
+
+    def test_chat_retry_cannot_exceed_the_budget(self):
+        first, _ = self.settled_plan_for_retry()
+        denied, = self.send("重试第一镜，预算上限5积分", first)
+        self.assertIn("error", denied)
+        self.assert_charges(2)
+        accepted, = self.send("请重试第一镜，预算最多10积分", first)
+        self.assertTrue(accepted.get("submitted"), accepted)
+        self.assert_charges(3)
+
+    def test_chat_retry_needs_the_same_conversation_and_auto_mode(self):
+        first, _ = self.settled_plan_for_retry()
+        self.conversation = "conv-another-project"
+        denied, = self.send("请重试第一镜", first)
+        self.assertIn("对话", denied["error"])
+        self.assert_charges(2)
+        self.conversation = "conv-paid-intent"
+        denied, = self.send("请重试第一镜", first, mode="confirm")
+        self.assertIn("error", denied)
+        self.assert_charges(2)
+
+    def test_reporting_retry_history_cannot_trigger_another_charge(self):
+        first, _ = self.settled_plan_for_retry()
+        result, = self.send("第一镜已经重试过了。", first)
+        self.assertIn("error", result)
+        self.assert_charges(2)
+
+    def test_repeated_retry_tools_cannot_reorder_another_shot_in_the_same_turn(self):
+        first, second = self.settled_plan_for_retry(both_failed=True)
+        mid = str(uuid4())
+        accepted, declined = self.send("请重试一次", second, first, message_id=mid)
+        self.assertTrue(accepted.get("submitted"), accepted)
+        self.assertIn("error", declined)
+        self.assert_charges(3)
+        rid = self.scheduler.tasks[-1].run_id
+        self.assertEqual(self.action(second[1]["action_id"])["payload"]["shots"][1]["runId"], rid)
+        reply = self.submit("请重试一次", mid, ScriptedModel(["不应重新提交"]))
+        text = "".join(e["delta"] for e in stream_events(reply) if e["type"] == "text-delta")
+        self.assertIn(rid, text)
+        self.assert_charges(3)
+
+    def test_a_late_retry_tool_cannot_enqueue_in_confirm_mode(self):
+        first, _ = self.settled_plan_for_retry()
+        original = studio_actions.retry_shot
+        async def late(*args, **kwargs):
+            self.change_to_confirm()
+            return await original(*args, **kwargs)
+
+        with patch.object(studio_actions, "retry_shot", side_effect=late) as retry:
+            self.send("请重试第一镜", first)
+        retry.assert_awaited_once()
+        self.assert_charges(2)
+
+    def test_mode_switch_while_retry_waits_for_admission_aborts_the_charge(self):
+        first, _ = self.settled_plan_for_retry()
+        aid = first[1]["action_id"]
+        with self.before_commit(self.change_to_confirm):
+            self.send("请重试第一镜", first)
+        self.assert_charges(2)
+        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel([first, "查看原方案。"])))
+        self.assert_charges(2)
+        action = self.action(aid)
+        self.assertEqual(action["status"], "partial")
+        self.assertEqual(action["payload"]["shots"][0]["runId"], self.scheduler.tasks[0].run_id)
+        self.assertFalse(action["payload"]["shots"][0].get("autoRetryPending"))
+        approved = self.client.post(f"/studio-agent/actions/{aid}/approve", headers=self.auth(self.alice),
+                                    json={"expectedUpdatedAt": action["updatedAt"], "expectedCredits": 10})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assert_charges(3)
+
+    def test_revoked_login_while_retry_waits_for_admission_cannot_authorize_a_later_debit(self):
+        first, _ = self.settled_plan_for_retry()
+        def revoke():
+            main.get_state_store().update_user_metadata(self.alice.id, increments=["tokenVersion"])
+
+        with self.before_commit(revoke):
+            self.send("请重试第一镜", first)
+        self.assert_charges(2)
+        self.restart()
+        self.assertEqual(len(main.get_state_store().list_credit_transactions(user_id=self.alice.id,
+                                                                            transaction_type="debit")), 2)
+        self.assertFalse(self.scheduler.tasks)
+        self.assertEqual(self.action(first[1]["action_id"])["status"], "partial")
+
+    def test_login_revocation_after_staging_a_chat_retry_cannot_be_lost_on_restart(self):
+        first, _ = self.settled_plan_for_retry()
+        aid = first[1]["action_id"]
+        with patch.object(studio_actions, "dispatch_plan", return_value=None):
+            staged, = self.send("请重试第一镜", first)
+        self.assertTrue(staged.get("ok"), staged)
+        self.assert_charges(2)
+        main.get_state_store().update_user_metadata(self.alice.id, increments=["tokenVersion"])
+        self.restart()
+        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel([first, "查看原方案。"])))
+        self.assertEqual(len(main.get_state_store().list_credit_transactions(user_id=self.alice.id,
+                                                                            transaction_type="debit")), 2)
+        self.assertFalse(self.scheduler.tasks)
+        self.assertEqual(self.action(aid)["status"], "partial")
+
     def test_progress_questions_and_stops_do_not_replace_a_running_text_only_task(self):
         original, = self.send("拍一条咖啡广告", single())
         for text in ("进度怎么样？", "上个任务进度怎么样？我只是询问，请不要提交新任务。",
