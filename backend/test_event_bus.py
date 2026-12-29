@@ -261,6 +261,39 @@ class RealtimeStreamTest(unittest.TestCase):
                 await stream.aclose()
         asyncio.run(scenario())
 
+    def test_reconnecting_notifications_include_grant_between_auth_and_subscription(self):
+        admin = self.add_user(user_id="grant-admin", email="grant-admin@example.com", role="admin")
+        store = app_config.get_state_store()
+        topic = user_topic(self.user.id)
+
+        async def scenario():
+            request, user = self.stream_request()
+            stream = (await auth_routes.stream_notifications(request, current_user=user)).body_iterator
+            try:
+                # The account event cannot reach a subscriber that hasn't started iterating.
+                self.assertEqual(event_bus.subscriber_count(topic), 0)
+                granted = await asyncio.to_thread(
+                    self.client.post, f"/admin/users/{self.user.id}/credits",
+                    headers=self.headers_for(admin.email),
+                    json={"amount": 20, "reason": "reconnect", "idempotencyKey": "reconnect-grant"},
+                )
+                self.assertEqual(granted.status_code, 200)
+                self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 30)
+                with patch.object(store, "get_user", wraps=store.get_user) as queries:
+                    chunk = await asyncio.wait_for(anext(stream), 2)
+                    while not chunk.startswith("event: session\n"):
+                        chunk = await asyncio.wait_for(anext(stream), 2)
+                    session = json.loads(chunk.split("data: ", 1)[1])
+                    self.assertEqual(session, {"creditBalance": 30, "role": "user"})
+                    for _ in range(10):
+                        event_bus.publish(topic, {"type": "account_changed"})
+                        self.assertIn("event: account", await asyncio.wait_for(anext(stream), 2))
+                    self.assertEqual(queries.call_count, 1)
+            finally:
+                await stream.aclose()
+            self.assertEqual(event_bus.subscriber_count(topic), 0)
+        asyncio.run(scenario())
+
     def test_stream_invalidation_follows_commit_and_ignores_balance_changes(self):
         store = app_config.get_state_store()
         marker = store.session_revision(self.user.id)
