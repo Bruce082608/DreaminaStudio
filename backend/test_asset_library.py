@@ -6,9 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import agent_service, app_config, auth, main, media_thumbs
+from backend import agent_service, app_config, auth, main, media_thumbs, upload_service
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\nasset-library-test"
 TEN_DAYS = 10 * 24 * 3600
@@ -141,6 +142,54 @@ class AssetLibraryTest(unittest.TestCase):
         self.assertEqual(renamed.status_code, 200, renamed.text)
         self.assertEqual(renamed.json()["name"], "主角设定")
         self.assertEqual(main.uploaded_references[asset_id].name, "主角设定")
+
+    def test_late_operations_do_not_recreate_a_detached_asset_from_cache(self):
+        for action in ("rename", "reorder", "agent_update", "agent_save"):
+            with self.subTest(action=action):
+                asset_id = self.upload(name=action + ".png").json()["id"]
+                # Simulate deletion committed just before the cache and
+                # file have been removed by the other request.
+                self.assertTrue(self.store.delete_uploaded_reference(asset_id))
+                self.assertIn(asset_id, main.uploaded_references)
+                if action == "rename":
+                    response = self.client.patch(
+                        f"/agent/assets/{asset_id}", headers=self.headers(self.owner), json={"name": "晚到"},
+                    )
+                    self.assertEqual(response.status_code, 404, response.text)
+                elif action == "reorder":
+                    response = self.client.put(
+                        "/agent/assets/order", headers=self.headers(self.owner),
+                        json={"category": "scene", "ids": [asset_id]},
+                    )
+                    self.assertEqual(response.status_code, 404, response.text)
+                else:
+                    with self.assertRaises(HTTPException) as stale:
+                        if action == "agent_update":
+                            upload_service.update_user_library_asset(self.owner.id, asset_id, name="晚到")
+                        else:
+                            upload_service.save_image_to_library(self.owner, reference_id=asset_id)
+                    self.assertEqual(stale.exception.status_code, 404)
+                self.assertNotIn(asset_id, {item["id"] for item in self.store.list_uploaded_references()})
+
+    def test_rename_preserves_category_and_order_committed_by_another_editor(self):
+        asset_id = self.upload().json()["id"]
+        record = self.store.get_uploaded_reference(asset_id)
+        self.store.upsert_uploaded_reference({**record, "libraryCategory": "scene", "libraryOrder": 7})
+        response = self.client.patch(
+            f"/agent/assets/{asset_id}", headers=self.headers(self.owner), json={"name": "海边"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["category"], "scene")
+        self.assertEqual(self.store.get_uploaded_reference(asset_id)["libraryOrder"], 7)
+        self.assertEqual(main.uploaded_references[asset_id].libraryOrder, 7)
+
+    def test_failed_rename_does_not_leak_uncommitted_changes_to_the_cache(self):
+        asset_id = self.upload().json()["id"]
+        with patch.object(self.store, "upsert_uploaded_reference", side_effect=OSError("write failed")):
+            with self.assertRaises(OSError):
+                upload_service.update_user_library_asset(self.owner.id, asset_id, name="未保存")
+        self.assertEqual(main.uploaded_references[asset_id].name, "hero.png")
+        self.assertEqual(self.store.get_uploaded_reference(asset_id)["name"], "hero.png")
 
     def test_delete_removes_unused_file(self):
         asset_id = self.upload().json()["id"]

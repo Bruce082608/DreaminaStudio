@@ -24,7 +24,6 @@ try:
     from ..auth import sign_upload_thumb_url
     from ..state_store import IdempotencyConflictError, UploadQuotaError
     from ..event_bus import user_topic
-    from ..agent_service import persist_uploaded_reference
     from ..app_config import (
         MAX_UPLOADS_PER_USER,
         MAX_UPLOAD_BYTES,
@@ -61,7 +60,6 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from auth import sign_upload_thumb_url
     from state_store import IdempotencyConflictError, UploadQuotaError
     from event_bus import user_topic
-    from agent_service import persist_uploaded_reference
     from app_config import (
         MAX_UPLOADS_PER_USER,
         MAX_UPLOAD_BYTES,
@@ -314,13 +312,6 @@ def _library_sort_key(record: dict):
     return (0, 0) if not isinstance(order, int) else (1, order)
 
 
-def _owned_library_reference(asset_id: str, user_id: str) -> UploadedReference:
-    reference = uploaded_references.get(asset_id)
-    if not reference or reference.userId != user_id or not reference.inLibrary:
-        raise HTTPException(status_code=404, detail="资产不存在或已删除")
-    return reference
-
-
 @router.get("/agent/assets", response_model=List[LibraryAsset])
 def list_library_assets(current_user: UserRecord = Depends(get_current_user)):
     # Newest first from the store, then by the user's saved order.
@@ -362,25 +353,8 @@ def reorder_library_assets(
 ):
     """Save the order of one category. Listed assets from the other category
     are moved into this one; assets left out keep their saved position."""
-    references = [_owned_library_reference(asset_id, current_user.id) for asset_id in dict.fromkeys(payload.ids)]
-    _save_library_order(references, payload.category)
+    upload_service.edit_library_assets(current_user.id, payload.ids, category=payload.category, reorder=True)
     return list_library_assets(current_user)
-
-
-def _save_library_order(references: List[UploadedReference], category: str, changes: Optional[dict] = None) -> None:
-    """Put `references` into `category` at positions 0..n-1 in one transaction."""
-    updated = [
-        reference.model_copy(update={
-            **(changes or {}).get(reference.id, {}), "libraryCategory": category, "libraryOrder": index,
-        })
-        for index, reference in enumerate(references)
-    ]
-    store = app_config.get_state_store()
-    with store.transaction() as connection:
-        for reference in updated:
-            store.upsert_uploaded_reference(jsonable_encoder(reference), connection=connection)
-    for reference in updated:
-        uploaded_references[reference.id] = reference
 
 
 @router.patch("/agent/assets/{asset_id}", response_model=LibraryAsset)
@@ -389,32 +363,10 @@ def rename_library_asset(
     payload: LibraryAssetRenamePayload,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    reference = _owned_library_reference(asset_id, current_user.id)
-    changes = {}
-    if payload.name is not None:
-        name = CONTROL_CHARS.sub("", payload.name).strip()[:80]
-        if not name:
-            raise HTTPException(status_code=400, detail="名称不能为空")
-        changes["name"] = name
-    if payload.category is not None and payload.category != normalize_library_category(reference.libraryCategory):
-        # A moved asset goes to the top of its new category; the rest of that
-        # category keeps the order it is shown in.
-        others = [
-            uploaded_references[record["id"]]
-            for record in app_config.get_state_store().list_uploaded_references(
-                user_id=current_user.id,
-                library_only=True,
-            )
-            if record.get("inLibrary") and record["id"] in uploaded_references
-            and normalize_library_category(record.get("libraryCategory")) == payload.category
-        ]
-        others.sort(key=lambda item: _library_sort_key({"libraryOrder": item.libraryOrder}))
-        _save_library_order([reference, *others], payload.category, {asset_id: changes})
-        return _library_asset(app_config.get_state_store().get_uploaded_reference(asset_id))
-    updated = reference.model_copy(update=changes)
-    uploaded_references[asset_id] = updated
-    persist_uploaded_reference(updated)
-    return _library_asset(app_config.get_state_store().get_uploaded_reference(asset_id))
+    record = upload_service.edit_library_assets(
+        current_user.id, [asset_id], name=payload.name, category=payload.category,
+    )[0]
+    return _library_asset(record)
 
 
 @router.delete("/agent/assets/{asset_id}", status_code=204)
