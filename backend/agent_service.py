@@ -618,7 +618,7 @@ async def resume_persistent_tasks() -> None:
             if run.stage == "result_ready":
                 await _persist_received_result(run)
             continue
-        if shot and _is_cli_checkpoint(run, shot):
+        if shot and _is_download_checkpoint(run, shot):
             # Check both saved identities before ordinary progress sync can
             # overwrite the scene's owner and task id with the shot's values.
             finalization_runs.append(run)
@@ -1238,20 +1238,63 @@ def _publish_completion(run: AgentRun, final) -> None:
             setattr(run, name, value)
 
 
-def _is_cli_checkpoint(run: AgentRun, shot: Shot) -> bool:
+_HTTP_RESULT_PROVIDERS = frozenset({ARK_PROVIDER, MINIMAX_PROVIDER, ZEXI_PROVIDER})
+_CHECKPOINT_PROVIDERS = _HTTP_RESULT_PROVIDERS | {JIMENG_PROVIDER}
+
+
+async def _query_http_result(
+    provider: str, run: AgentRun, shot: Shot, folder: Path,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
+) -> JimengCliResult:
+    """The adapters verify the original credential on the actual GET."""
+    if provider == MINIMAX_PROVIDER:
+        return await minimax_provider.wait_for_minimax_task(
+            shot.externalTaskId or "", model=run.jimengModel, resolution=run.resolution or "768p",
+            output_dir=folder, shot=shot, on_update=on_update, timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+        )
+    wait = {ARK_PROVIDER: ark_provider.wait_for_ark_task, ZEXI_PROVIDER: zexi_provider.wait_for_zexi_task}[provider]
+    return await wait(
+        shot.externalTaskId or "", model=run.jimengModel, resolution=run.resolution or "720p",
+        has_input_video=bool(run.videoIds), output_dir=folder, shot=shot, on_update=on_update,
+        timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+    )
+
+
+def _is_download_checkpoint(run: AgentRun, shot: Shot) -> bool:
     return bool(
         run.status == "generating" and run.stage == "result_ready" and not run.finalVideoUrl
-        and not run.creditRefundedAt and not run.creditRefund and run_provider(run) == JIMENG_PROVIDER
+        and not run.creditRefundedAt and not run.creditRefund
+        and run_provider(run) in _CHECKPOINT_PROVIDERS
         and shot.externalTaskId and shot.externalReconciliationState == "completed"
         and shot.status == run.scenes[0].status == "completed"
         and (shot.videoUrl or "").startswith(("/api/outputs/", "/outputs/"))
     )
 
 
-async def _restore_cli_download(run: AgentRun, shot: Shot, *, poll: bool) -> bool:
-    """A checkpoint can outlive its local files. Re-fetch only the original CLI receipt."""
-    if not _is_cli_checkpoint(run, shot):
+async def _report_checkpoint_problem(run: AgentRun, message: str) -> None:
+    if run.error == message:
+        return
+    update = run.model_copy(update={"error": message, "updatedAt": time.time()})
+    try:
+        written = await run_blocking("generation_persist", _persist_snapshot, *_runtime_snapshot(update), expected_run=run)
+    except (sqlite3.Error, OSError):
+        # Keep the old snapshot. The next recovery pass can record the warning
+        # after storage recovers, without preventing other orders from loading.
+        logger.exception("Unable to record the download issue for run %s.", run.id)
+        return
+    if written and run.stage == "result_ready" and agent_runs.get(run.id) is run:
+        run.error, run.updatedAt = message, update.updatedAt
+
+
+async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool) -> bool:
+    """A checkpoint can outlive its local files. Re-fetch only the original receipt."""
+    if not _is_download_checkpoint(run, shot):
         return True
+    scene = run.scenes[0]
+    if ((shot.accountId and scene.accountId and shot.accountId != scene.accountId)
+            or (scene.officialQueue and scene.officialQueue.submitId != shot.externalTaskId)):
+        await _report_checkpoint_problem(run, "生成账号或任务回执不一致，已暂停交付。请核对原订单。")
+        return False
     folder = app_config.OUTPUTS_DIR / run.id / shot.id
     kind = run_media_kind(run)
     urls = list(dict.fromkeys([shot.videoUrl, *shot.mediaUrls]))
@@ -1260,34 +1303,41 @@ async def _restore_cli_download(run: AgentRun, shot: Shot, *, poll: bool) -> boo
     if len(available) == len(urls):
         return True
     if not run.error:
-        run.error = "已收到生成回执，但本地文件缺失。请核对原账号和存储，系统不会重新提交生成。"
-        await persist_runtime_state_async(run)
-    scene = run.scenes[0]
+        await _report_checkpoint_problem(run, "已收到生成回执，但本地文件缺失。请核对原账号和存储，系统不会重新提交生成。")
     if (not poll or not shot.accountId or shot.accountId != scene.accountId
             or not scene.officialQueue or scene.officialQueue.submitId != shot.externalTaskId
             or time.time() - _reconciliation_started_at(run) > app_config.LATE_RECONCILIATION_RETENTION_SECONDS):
         return False
-    account = late_reconciliation_account(shot)
-    if not account or account.backend == "legacy":
-        return False
-    try:
-        record = await run_blocking("generation_account", get_state_store().get_jimeng_account, account.id)
-    except RecordNotFoundError:
-        return False
-    if (not record.get("enabled") or record.get("officialLoginState") != "logged_in"
-            or jimeng_account_pool.official_login_running(account.id) or jimeng_account_pool.login_running(account.id)):
-        return False
+    provider = run_provider(run)
+    owner, receipt = shot.accountId, shot.externalTaskId
     # Do not re-enter generation scheduling. A refusal on a re-download must
     # never authorize a new paid submission or refund an already produced clip.
     try:
-        result = await resume_dreamina_video(
-            submit_id=shot.externalTaskId, output_dir=folder, public_root=app_config.OUTPUTS_DIR,
-            public_url_prefix="/api/outputs", command_override=account.command, env_overrides=account.env,
-            timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS, media_kind=kind,
-        )
+        if provider in _HTTP_RESULT_PROVIDERS:
+            if not shot.providerCredentialId:
+                return False
+            # Query a copy. A new upstream usage report must not alter an
+            # already accepted order or any newer runtime state.
+            result = await _query_http_result(provider, run, shot.model_copy(deep=True), folder)
+        else:
+            account = late_reconciliation_account(shot)
+            if not account or account.backend == "legacy":
+                return False
+            try:
+                record = await run_blocking("generation_account", get_state_store().get_jimeng_account, account.id)
+            except RecordNotFoundError:
+                return False
+            if (not record.get("enabled") or record.get("officialLoginState") != "logged_in"
+                    or jimeng_account_pool.official_login_running(account.id) or jimeng_account_pool.login_running(account.id)):
+                return False
+            result = await resume_dreamina_video(
+                submit_id=shot.externalTaskId, output_dir=folder, public_root=app_config.OUTPUTS_DIR,
+                public_url_prefix="/api/outputs", command_override=account.command, env_overrides=account.env,
+                timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS, media_kind=kind,
+            )
         if (agent_runs.get(run.id) is not run or run.status != "generating" or run.stage != "result_ready"
                 or run.creditRefundedAt or run.creditRefund or shots_db.get(shot.id) is not shot
-                or shot.accountId != account.id):
+                or shot.accountId != owner or shot.externalTaskId != receipt):
             return False
         if len(_received_media_urls(result, folder, kind)) < len(urls):
             return False
@@ -1301,7 +1351,7 @@ async def _restore_cli_download(run: AgentRun, shot: Shot, *, poll: bool) -> boo
 
 async def _resume_single_run(run: AgentRun, *, poll_missing: bool) -> None:
     if len(run.scenes) == 1 and (shot := shots_db.get(run.scenes[0].id)):
-        if not await _restore_cli_download(run, shot, poll=poll_missing):
+        if not await _restore_checkpoint_download(run, shot, poll=poll_missing):
             return
     await finalize_single_run(run)
 
@@ -2071,28 +2121,8 @@ async def reconcile_late_official_results() -> int:
 
         scene_output_dir = app_config.OUTPUTS_DIR / run.id / shot.id
         try:
-            if provider == MINIMAX_PROVIDER:
-                result = await minimax_provider.wait_for_minimax_task(
-                    shot.externalTaskId or "",
-                    model=run.jimengModel,
-                    resolution=run.resolution or "768p",
-                    output_dir=scene_output_dir,
-                    shot=shot,
-                    on_update=record_late_update,
-                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
-                )
-            elif provider in {ARK_PROVIDER, ZEXI_PROVIDER}:
-                wait_for_task = zexi_provider.wait_for_zexi_task if provider == ZEXI_PROVIDER else ark_provider.wait_for_ark_task
-                result = await wait_for_task(
-                    shot.externalTaskId or "",
-                    model=run.jimengModel,
-                    resolution=run.resolution or "720p",
-                    has_input_video=bool(run.videoIds),
-                    output_dir=scene_output_dir,
-                    shot=shot,
-                    on_update=record_late_update,
-                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
-                )
+            if provider in _HTTP_RESULT_PROVIDERS:
+                result = await _query_http_result(provider, run, shot, scene_output_dir, record_late_update)
             elif provider == COMFYUI_PROVIDER:
                 # Legacy local orders entered this phase after refunding.
                 # The durable record remains available for review, not delivery.

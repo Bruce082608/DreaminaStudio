@@ -1,12 +1,13 @@
 """Paid HTTP providers must never repeat a POST when its response is lost."""
 import asyncio
 import inspect
+import sqlite3
 import time
 from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from backend import agent_service, app_config, ark_provider, main, minimax_provider, run_retries, runtime_state
+from backend import agent_service, app_config, ark_provider, main, minimax_provider, run_retries, runtime_state, zexi_provider
 from backend.generation_scheduler import GenerationAccount
 from backend.jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain
 from backend.model_availability import set_model_availability
@@ -26,6 +27,86 @@ def fake_client(handler):
 
 
 class ProviderSubmissionTest(AccountPoolTestCase):
+    async def test_missing_local_checkpoint_only_downloads_the_same_order_with_original_credentials(self):
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver")
+        self.addAsyncCleanup(client.aclose)
+        for module, lane, model, resolution in (*LANES, (zexi_provider, "zexi", "zexi_seedance-select-2.5", "720p")):
+            with self.subTest(provider=lane):
+                set_model_availability(model, True)
+                account = GenerationAccount(id=lane, backend=lane)
+                calls, queued = [], []
+                original = "simulated-owner-A"
+                key = original
+                order = f"receipt_{lane}"
+                http_client = httpx.AsyncClient
+                upsert = self.store.upsert_agent_run
+
+                async def enqueue(tasks, before_enqueue=None, **kwargs):
+                    if before_enqueue and inspect.isawaitable(commit := before_enqueue()):
+                        await commit
+                    queued.extend(tasks)
+
+                def gateway(request):
+                    self.assertEqual(request.headers["Authorization"], f"Bearer {original}")
+                    calls.append(request.method)
+                    if request.method == "POST":
+                        return httpx.Response(200, json={"task_id" if lane == "minimax" else "id": order})
+                    self.assertIn(order, str(request.url))
+                    status = {"id": order, "status": "succeeded"}
+                    return httpx.Response(200, json={"task": status} if lane == "minimax" else status)
+
+                def offline_client(**kwargs):
+                    return http_client(transport=httpx.MockTransport(gateway), **kwargs)
+
+                async def receive(*args, **kwargs):
+                    folder = kwargs.get("output_dir") or args[-1]
+                    folder.mkdir(parents=True, exist_ok=True)
+                    target = folder / "paid.mp4"
+                    target.write_bytes(b"generated")
+                    if lane == "zexi":
+                        return target
+                    return JimengCliResult(str(target), [str(target)], order)
+
+                def fail_terminal(payload, **kwargs):
+                    if payload["status"] == "completed":
+                        raise sqlite3.OperationalError("interrupted terminal write")
+                    return upsert(payload, **kwargs)
+
+                with (
+                    patch.object(self.scheduler, "submit_many", enqueue),
+                    patch.object(ark_provider, "effective_ark_api_key", lambda: (key, "admin")),
+                    patch.object(minimax_provider, "effective_minimax_api_key", lambda: (key, "admin")),
+                    patch.object(zexi_provider.zexi_settings, "_read", lambda _: (key, "admin", None, None)),
+                    patch.object(httpx, "AsyncClient", offline_client),
+                    patch.object(module, "_download" if lane == "zexi" else "_collect_success", receive),
+                ):
+                    response = await client.post(
+                        "/agent/runs", headers={"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"},
+                        json={"taskType": "text2video", "idea": "浮标灯", "duration": 5, "ratio": "16:9",
+                              "jimengModel": model, "resolution": resolution},
+                    )
+                    self.assertEqual(response.status_code, 200, response.text)
+                    rid = response.json()["id"]
+                    with patch.object(self.store, "upsert_agent_run", fail_terminal):
+                        await agent_service.execute_generation_task(queued.pop(), account)
+                    self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+                    shot, = self.store.list_shots(run_id=rid)
+                    clip = agent_service.output_url_to_local_path(shot["videoUrl"])
+                    clip.rename(clip.with_suffix(".offline"))
+                    agent_service.restore_persistent_state()
+                    await agent_service.resume_persistent_tasks()
+                    self.assertEqual(self.store.get_agent_run(rid)["status"], "generating")
+                    key = "simulated-owner-B"
+                    self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                    self.assertEqual(calls, ["POST", "GET"])
+                    key = original
+                    self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+                    self.assertEqual(calls, ["POST", "GET", "GET"])
+                    self.assertFalse(queued)
+                    self.assertEqual(clip.read_bytes(), b"generated")
+                    self.assertEqual(self.store.get_agent_run(rid)["status"], "completed")
+                    self.assertEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=rid)], ["debit"])
+
     async def test_binding_survives_progress_late_recovery_and_eviction(self):
         _, shot, run = await self.vip_task()
         run.jimengModel = "ark_seedance2.0"

@@ -577,6 +577,41 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(self.store.get_agent_run(rid)["scenes"][0]["accountId"], conflict)
         self.assertNotEqual(self.store.list_shots(run_id=rid)[0]["accountId"], conflict)
 
+    async def test_reappearing_file_cannot_override_a_conflicting_checkpoint_receipt(self):
+        rid = await self.unavailable_checkpoint()
+        saved = self.store.get_agent_run(rid)
+        scene = saved["scenes"][0]
+        scene["officialQueue"]["submitId"] = "another-order"
+        self.store.upsert_agent_run(saved)
+        path = app_config.OUTPUTS_DIR / rid / scene["id"] / "clip.mp4"
+        path.with_suffix(".unavailable").rename(path)
+        with (
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll,
+            patch.object(self.scheduler, "submit_many", AsyncMock()) as submit,
+        ):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            poll.assert_not_awaited()
+            submit.assert_not_awaited()
+        state = self.store.get_agent_run(rid)
+        self.assertEqual(state["stage"], "result_ready")
+        self.assertIn("回执", state["error"])
+        self.assertEqual(state["scenes"][0]["officialQueue"]["submitId"], "another-order")
+        self.assertEqual(self.store.list_shots(run_id=rid)[0]["externalTaskId"], "accepted-once")
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 1)
+
+    async def test_checkpoint_diagnostic_write_fault_never_breaks_startup_or_loses_the_receipt(self):
+        rid = await self.unavailable_checkpoint()
+        agent_service.restore_persistent_state()
+        with patch.object(self.store, "upsert_agent_run", side_effect=sqlite3.OperationalError("disk unavailable")):
+            await agent_service.resume_persistent_tasks()
+        with patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[]):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertIn("本地文件缺失", self.store.get_agent_run(rid)["error"])
+        self.assertEqual(self.store.list_shots(run_id=rid)[0]["externalTaskId"], "accepted-once")
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 1)
+
     async def test_retrieval_never_reissues_completed_refunded_or_unbound_orders(self):
         rid = await self.unavailable_checkpoint()
         run = main.agent_runs[rid]
