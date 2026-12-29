@@ -4,11 +4,12 @@ import asyncio
 import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from pydantic_ai.models.function import DeltaToolCall
 
-from backend import agent_service, app_config, follow_up_service, main, run_retries, studio_actions
+from backend import agent_service, app_config, follow_up_service, main, run_retries, studio_actions, video_service
 from backend import test_studio_actions as fixture
 from backend import test_studio_director_autonomy as autonomy
 from backend.test_studio_agent import ScriptedModel, chat_body, stream_events, user_message
@@ -57,6 +58,91 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         debits = main.get_state_store().list_credit_transactions(user_id=self.alice.id, transaction_type="debit")
         self.assertEqual(len(debits), count)
         self.assertCountEqual([tx["runId"] for tx in debits], [task.run_id for task in self.scheduler.tasks])
+
+    def change_to_confirm(self):
+        self.assertTrue(main.get_state_store().set_studio_conversation_options(
+            conversation_id=self.conversation, user_id=self.alice.id,
+            reasoning_effort="high", execution_mode="confirm",
+        ))
+
+    @contextmanager
+    def before_commit(self, change, *, module=video_service, operation="generation_commit"):
+        original = module.run_blocking
+        calls = []
+
+        async def intercept(name, *args, **kwargs):
+            if name == operation:
+                change()
+                calls.append(name)
+            return await original(name, *args, **kwargs)
+
+        with patch.object(module, "run_blocking", side_effect=intercept):
+            yield
+        self.assertEqual(calls, [operation])
+
+    def test_switching_to_confirm_during_single_admission_rolls_back_the_whole_order(self):
+        with self.before_commit(self.change_to_confirm):
+            self.send("拍一条咖啡广告", single())
+        self.assert_charges(0)
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assertEqual(main.get_state_store().list_studio_actions(user_id=self.alice.id), [])
+        self.send("拍一条咖啡广告", single())
+        self.assert_charges(1)
+
+    def test_reusing_the_conversation_id_during_admission_cannot_restore_old_authority_or_history(self):
+        store = main.get_state_store()
+        def recreate():
+            # Simulate a restored conversation with the same public ID and mode.
+            with store.transaction() as db:
+                db.execute("UPDATE studio_agent_conversations SET created_at=created_at+1 WHERE id=?",
+                           (self.conversation,))
+
+        with self.before_commit(recreate):
+            self.send("拍一条咖啡广告", single())
+        self.assert_charges(0)
+        self.assertEqual(store.get_studio_conversation(self.conversation)["messageCount"], 0)
+
+    def test_trial_does_not_charge_after_mode_change_but_manual_approval_is_available(self):
+        draft, = self.send("给我一版咖啡广告分镜", plan(), mode="confirm")
+        aid = draft["actionId"]
+        before = self.action(aid)
+        with self.before_commit(self.change_to_confirm):
+            self.send("请试拍第一镜", ("generate_shot_take", {"action_id": aid, "shot_number": 1, "kind": "video"}))
+        self.assertEqual(self.action(aid), before)
+        self.assert_charges(0)
+        result = self.client.post(f"/studio-agent/actions/{aid}/approve", headers=self.auth(self.alice),
+                                  json={"expectedUpdatedAt": draft["updatedAt"], "expectedCredits": draft["totalCredits"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assert_charges(1)
+
+    def test_paid_upscale_does_not_survive_a_revoked_or_deleted_conversation(self):
+        video = autonomy.DirectorAutonomyWorkflowTest._create_stored_video_run(self, "agent-qa-video", self.alice)
+        tool = "create_run_follow_up", {"run_id": video.id, "kind": "upscale", "resolution": "1080p", "mode": "fast"}
+        def remove():
+            main.get_state_store().delete_studio_conversation(conversation_id=self.conversation, user_id=self.alice.id)
+
+        with patch.object(follow_up_service, "assert_model_available"), patch.object(follow_up_service, "assert_provider_ready"):
+            for change in (self.change_to_confirm, remove):
+                with self.subTest(change=change.__name__), self.before_commit(change):
+                    self.send("请把 agent-qa-video 超分到1080p，快速模式", tool)
+                    self.assert_charges(0)
+
+    def test_stale_automatic_edit_cannot_change_the_shot_after_mode_switch(self):
+        draft, = self.send("给我一个咖啡馆分镜方案", plan(), mode="confirm")
+        aid = draft["actionId"]
+        before = self.action(aid)
+        original = studio_actions.edit_plan_shot
+        async def late(*args, **kwargs):
+            self.change_to_confirm()
+            return await original(*args, **kwargs)
+
+        with patch.object(studio_actions, "edit_plan_shot", side_effect=late) as edited:
+            self.send("调整第一镜，直接生成视频", ("revise_plan_shot", {
+                "action_id": aid, "shot_number": 1, "edit": {"prompt": "晚到的改稿"},
+            }))
+        edited.assert_awaited_once()
+        self.assertEqual(self.action(aid), before)
+        self.assert_charges(0)
 
     def test_progress_questions_and_stops_do_not_replace_a_running_text_only_task(self):
         original, = self.send("拍一条咖啡广告", single())
@@ -178,6 +264,20 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertTrue(studio_actions.autopilot_enabled(self.action(aid)["payload"]))
         self.assert_charges(1)
 
+    def test_switching_to_confirm_before_enabling_autopilot_keeps_the_stop_in_effect(self):
+        original, = self.send("拍一条咖啡广告", single())
+        aid = original["actionId"]
+        self.send("停止自动重试", single())
+        start = studio_actions.set_autopilot
+        async def late(*args, **kwargs):
+            self.change_to_confirm()
+            return await start(*args, **kwargs)
+
+        with patch.object(studio_actions, "set_autopilot", side_effect=late) as enabled:
+            self.send("请恢复自动重试", ("set_plan_autopilot", {"action_id": aid, "enabled": True}))
+        enabled.assert_awaited_once()
+        self.assertFalse(studio_actions.autopilot_enabled(self.action(aid)["payload"]))
+
     def test_checking_a_failed_workspace_run_cannot_opt_it_into_paid_retries(self):
         body = studio_actions.build_shot_payload(fixture.shot()).model_dump(mode="json")
         created = self.client.post("/agent/runs", json=body, headers=self.auth(self.alice))
@@ -190,6 +290,10 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.send("为什么失败？不要自动重试。", enable, mode="confirm")
         asyncio.run(run_retries.dispatch_ready_retries())
         self.assertEqual(self.balance(self.alice), 500)
+        self.assert_charges(1)
+        with self.before_commit(self.change_to_confirm, module=run_retries, operation="retry_run_update"):
+            self.send("请开启自动重试", enable)
+        asyncio.run(run_retries.dispatch_ready_retries())
         self.assert_charges(1)
         self.send("请开启这条视频的自动重试", enable)
         asyncio.run(run_retries.dispatch_ready_retries())
@@ -335,6 +439,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
 
     def test_independent_workers_cannot_supersede_a_duplicate_order_while_claiming_it(self):
         store = main.get_state_store()
+        store.create_studio_conversation(conversation_id=self.conversation, user_id=self.alice.id, title="并发测试")
         def claim(index):
             turn = DirectorTurn.from_chat(f"legacy-{index}", "同一未完成订单", ["photo-one", "photo-two"])
             try:

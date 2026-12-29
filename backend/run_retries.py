@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from typing import Optional
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -17,6 +18,7 @@ try:
     from .performance import finish_before_cancel, run_blocking
     from .schemas import AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from .state_store import PLAN_RUN_KEY, RecordNotFoundError
+    from .studio_intent import DirectorTurn
 except ImportError:  # pragma: no cover
     import account_service
     import agent_service
@@ -29,6 +31,7 @@ except ImportError:  # pragma: no cover
     from performance import finish_before_cancel, run_blocking
     from schemas import AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from state_store import PLAN_RUN_KEY, RecordNotFoundError
+    from studio_intent import DirectorTurn
 
 logger = logging.getLogger("dreamina_backend")
 DISPATCH_INTERVAL_SECONDS = 5.0
@@ -87,20 +90,24 @@ def get_run(run_id: str, user: UserRecord, *, follow: bool = True) -> AgentRun:
     return run
 
 
-async def update_retry(run_id: str, user: UserRecord, enabled: bool) -> AgentRun:
+async def update_retry(
+    run_id: str, user: UserRecord, enabled: bool, *, director_turn: Optional[DirectorTurn] = None,
+) -> AgentRun:
     run = await run_blocking("retry_run_load", video_service.get_run, run_id, user)
     if run.userId != user.id:
         raise HTTPException(status_code=403, detail="只能管理自己的自动重试")
     key = PLAN_RUN_KEY.fullmatch(run.idempotencyKey or "")
     if not key:
-        return await run_blocking("retry_run_update", set_enabled, run_id, user, enabled)
+        return await run_blocking("retry_run_update", set_enabled, run_id, user, enabled, director_turn=director_turn)
     if enabled:
         raise HTTPException(status_code=409, detail="请在 AI 导演方案中管理自动跟进")
     await finish_before_cancel(studio_actions.stop_plan_shot_retry(key[1], int(key[2]), user))
     return await run_blocking("retry_run_load", get_run, run_id, user)
 
 
-def set_enabled(run_id: str, user: UserRecord, enabled: bool) -> AgentRun:
+def set_enabled(
+    run_id: str, user: UserRecord, enabled: bool, *, director_turn: Optional[DirectorTurn] = None,
+) -> AgentRun:
     store = get_state_store()
     with store.transaction() as connection:
         revalidate_session(store, user, connection)
@@ -123,6 +130,9 @@ def set_enabled(run_id: str, user: UserRecord, enabled: bool) -> AgentRun:
             raise HTTPException(status_code=409, detail=detail)
         if enabled and run.status == "failed" and not retry_refund_verified(store, connection, run):
             raise HTTPException(status_code=409, detail=REFUND_UNVERIFIED)
+        if director_turn and enabled:
+            store.bind_director_submission(connection, user.id, director_turn.conversation_id, director_turn,
+                                           run_id=run.id)
         if state or enabled:
             store.set_agent_run_retry(
                 root_id, run.id, enabled, run.creditCost or run.estimatedCreditCost or None, connection=connection,
