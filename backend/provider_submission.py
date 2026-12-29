@@ -5,9 +5,11 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 
 try:
+    from .cli_json import decode_task_json
     from .jimeng_cli import JimengCliSubmissionUncertain
     from .provider_errors import ExternalProviderError, ExternalTaskPending
 except ImportError:  # pragma: no cover - flat container layout
+    from cli_json import decode_task_json
     from jimeng_cli import JimengCliSubmissionUncertain
     from provider_errors import ExternalProviderError, ExternalTaskPending
 
@@ -66,6 +68,29 @@ async def post_paid_task(
         ) from exc
     except httpx.HTTPError as exc:
         raise JimengCliSubmissionUncertain(f"{label}提交响应不确定，已停止自动重试") from exc
+
+
+def task_payload(response: httpx.Response, *, submission: bool = False) -> dict:
+    """Never use a duplicate key or torn envelope to approve a retry or refund."""
+    body = response.content
+    try:
+        payload = decode_task_json(body)
+    except (ValueError, RecursionError):
+        # Empty and plain-text gateway errors have provider-specific handling,
+        # including relay receipts in headers. A damaged JSON body could hide
+        # a conflicting receipt even on a 429.
+        raw = body.lstrip()
+        if not raw or not (
+            raw.startswith((b"{", b"[", b"\xef\xbb\xbf")) or "json" in response.headers.get("content-type", "").lower()
+        ):
+            return {}
+    else:
+        if isinstance(payload, dict):
+            return payload
+    if submission:
+        raise JimengCliSubmissionUncertain("生成服务提交回执不完整或存在冲突，已停止自动重试")
+    # Existing polling guards retain the original receipt on an empty reply.
+    return {}
 
 
 def task_receipt(label: str, status: int, *values: Any) -> str:

@@ -1,4 +1,4 @@
-"""Strict framing for paid CLI replies, independent of provider error handling."""
+"""Strict decoding for paid replies and framing for CLI output."""
 import json
 import re
 from typing import Any, Optional
@@ -38,6 +38,11 @@ def _unique_fields(pairs: list) -> dict:
 
 def _invalid_number(token: str) -> None:
     raise ValueError("Non-JSON numeric literal")
+
+
+def decode_task_json(body: bytes) -> Any:
+    """Decode one HTTP body with the same field checks, without CLI log framing."""
+    return json.loads(body, object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
 
 
 # Common CLI log decorations such as ANSI colors, [INFO] and [1/3] can

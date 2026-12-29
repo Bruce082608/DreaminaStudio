@@ -31,7 +31,9 @@ try:
     from .dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from .provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
+    from .provider_submission import (
+        check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_payload, task_receipt,
+    )
     from .provider_media import download_to as _download, image_url_for as _image_url
     from .provider_media import reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -41,7 +43,9 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
+    from provider_submission import (
+        check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_payload, task_receipt,
+    )
     from provider_media import download_to as _download, image_url_for as _image_url
     from provider_media import reference_prompt, signed_provider_media_url
 
@@ -289,14 +293,6 @@ def _auth_headers() -> Dict[str, str]:
     return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
 
-def _parse_json(response: httpx.Response) -> Dict[str, Any]:
-    try:
-        payload = response.json()
-    except ValueError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
 def _error_parts(payload: Dict[str, Any]) -> Tuple[str, str]:
     error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
     code = str(error.get("code") or payload.get("code") or "").strip()
@@ -400,7 +396,7 @@ async def _create_task(
             client, "/contents/generations/tasks", label="方舟", body=body,
             headers=submission_headers(shot, "ark", _auth_headers()), before_submit=before_submit,
         )
-    payload = _parse_json(response)
+    payload = task_payload(response, submission=True)
     status = response.status_code
     if not (payload.get("id") or payload.get("task_id")) and 400 <= status < 500 and status != 408:
         code, message = _error_parts(payload)
@@ -412,7 +408,7 @@ async def get_ark_task(task_id: str, *, shot: Any = None) -> Tuple[int, Dict[str
     headers = poll_headers(shot, "ark", task_id, _auth_headers)
     async with _client() as client:
         response = await client.get(f"/contents/generations/tasks/{quote(task_id, safe='')}", headers=headers)
-    return response.status_code, _parse_json(response)
+    return response.status_code, task_payload(response)
 
 
 async def _collect_success(
@@ -470,8 +466,8 @@ async def wait_for_ark_task(
     while True:
         try:
             status_code, task = await get_ark_task(task_id, shot=shot)
-        except httpx.HTTPError as exc:
-            raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务", detail=str(exc)) from exc
+        except httpx.HTTPError:
+            raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务") from None
         check_poll_receipt("方舟", task_id, status_code, task.get("id"), task.get("task_id"))
         task_status = str(task.get("status") or "").lower() or "querying"
         if task_status != last_status and on_update:

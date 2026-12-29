@@ -27,7 +27,9 @@ try:
     from .dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from .provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
+    from .provider_submission import (
+        check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_payload, task_receipt,
+    )
     from .provider_media import download_to, image_url_for, reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -36,7 +38,9 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
+    from provider_submission import (
+        check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_payload, task_receipt,
+    )
     from provider_media import download_to, image_url_for, reference_prompt, signed_provider_media_url
 
 logger = logging.getLogger("dreamina_backend")
@@ -265,14 +269,6 @@ def _auth_headers() -> Dict[str, str]:
     return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
 
-def _parse_json(response: httpx.Response) -> Dict[str, Any]:
-    try:
-        payload = response.json()
-    except ValueError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
 def _error_parts(payload: Dict[str, Any]) -> Tuple[str, str]:
     """(internal code, message) from the error envelope, task error or base_resp."""
     error = payload.get("error")
@@ -356,7 +352,7 @@ async def _create_task(
             client, "/v2/video_generation", label="MiniMax", body=body,
             headers=submission_headers(shot, "minimax", _auth_headers()), before_submit=before_submit,
         )
-    payload = _parse_json(response)
+    payload = task_payload(response, submission=True)
     status = response.status_code
     code, message = _error_parts(payload)
     if not (payload.get("task_id") or payload.get("id")) and (
@@ -372,7 +368,7 @@ async def get_minimax_task(task_id: str, *, shot: Any = None) -> Tuple[int, Dict
         response = await client.get(
             f"/v2/query/video_generation/{quote(task_id, safe='')}", headers=headers,
         )
-    return response.status_code, _parse_json(response)
+    return response.status_code, task_payload(response)
 
 
 async def _collect_success(
@@ -423,8 +419,8 @@ async def wait_for_minimax_task(
     while True:
         try:
             status_code, payload = await get_minimax_task(task_id, shot=shot)
-        except httpx.HTTPError as exc:
-            raise ExternalTaskPending(task_id, "MiniMax 任务状态查询暂时异常，将继续查询原任务", detail=str(exc)) from exc
+        except httpx.HTTPError:
+            raise ExternalTaskPending(task_id, "MiniMax 任务状态查询暂时异常，将继续查询原任务") from None
         task = payload.get("task") if isinstance(payload.get("task"), dict) else None
         check_poll_receipt(
             "MiniMax", task_id, status_code, payload.get("task_id"),

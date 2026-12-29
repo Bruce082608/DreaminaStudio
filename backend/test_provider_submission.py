@@ -28,6 +28,69 @@ def fake_client(handler):
 
 
 class ProviderSubmissionTest(AccountPoolTestCase):
+    async def test_conflicting_gateway_json_is_not_a_receipt_or_rejection(self):
+        for module, lane, _, _ in LANES:
+            for body in (
+                b'{"id":"A","id":"B"}',
+                b'{"task_id":"A","task\\u005fid":"B"}',
+                b'{"id":"A","code":1002,"message":"private-diagnostic"',
+                b'{"id":"A","id":null,"message":"private-diagnostic"}',
+            ):
+                with (
+                    self.subTest(lane=lane, body=body),
+                    patch.object(module, "_auth_headers", return_value={}),
+                    patch.object(module, "_client", lambda: fake_client(lambda _: httpx.Response(429, content=body))),
+                ):
+                    with self.assertRaises(JimengCliSubmissionUncertain) as caught:
+                        await module._create_task({})
+                    self.assertNotIn("private-diagnostic", agent_service.generation_error_detail(caught.exception))
+
+    async def test_polling_gateway_cannot_hide_another_receipt_in_a_duplicate_key(self):
+        for module, lane, model, resolution in LANES:
+            for status in ("failed", "succeeded"):
+                task = '{"id":"wrong","id":"owned","status":"' + status + '","message":"非公开"}'
+                body = '{"task":' + task + '}' if lane == "minimax" else task
+                with (
+                    self.subTest(lane=lane, status=status),
+                    patch.object(module, "_auth_headers", return_value={}),
+                    patch.object(module, "_client", lambda: fake_client(
+                        lambda _: httpx.Response(200, content=body.encode()),
+                    )),
+                    patch.object(module, "_collect_success", AsyncMock()) as collect,
+                ):
+                    with self.assertRaises(ExternalTaskPending) as caught:
+                        await getattr(module, f"wait_for_{lane}_task")(
+                            "owned", model=model, resolution=resolution, output_dir=self.data_dir, shot=None,
+                            **({"has_input_video": False} if lane == "ark" else {}),
+                        )
+                    self.assertEqual(caught.exception.submit_id, "owned")
+                    self.assertNotIn("非公开", agent_service.generation_error_detail(caught.exception))
+                    collect.assert_not_awaited()
+
+    async def test_poll_transport_failures_do_not_store_raw_request_diagnostics(self):
+        for module, lane, model, resolution in LANES:
+            with (
+                self.subTest(lane=lane),
+                patch.object(module, f"get_{lane}_task", AsyncMock(side_effect=httpx.ReadError("private-diagnostic"))),
+            ):
+                with self.assertRaises(ExternalTaskPending) as caught:
+                    await getattr(module, f"wait_for_{lane}_task")(
+                        "owned", model=model, resolution=resolution, output_dir=self.data_dir, shot=None,
+                        **({"has_input_video": False} if lane == "ark" else {}),
+                    )
+                self.assertNotIn("private-diagnostic", agent_service.generation_error_detail(caught.exception))
+
+    async def test_utf8_receipts_survive_gateway_messages(self):
+        for module, lane, _, _ in LANES:
+            with (
+                self.subTest(lane=lane),
+                patch.object(module, "_auth_headers", return_value={}),
+                patch.object(module, "_client", lambda: fake_client(
+                    lambda _: httpx.Response(202, content='{"id":"owned","message":"已受理"}'.encode()),
+                )),
+            ):
+                self.assertEqual(await module._create_task({}), "owned")
+
     async def test_missing_local_checkpoint_only_downloads_the_same_order_with_original_credentials(self):
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver")
         self.addAsyncCleanup(client.aclose)

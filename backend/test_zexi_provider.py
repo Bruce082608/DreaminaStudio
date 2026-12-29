@@ -202,6 +202,20 @@ class ZexiProviderTest(unittest.IsolatedAsyncioTestCase):
         await self.generate()
         self.assertEqual([c.method for c in self.calls], ["POST", "GET", "GET", "GET"])
 
+    async def test_duplicate_keys_cannot_replace_zexi_submission_or_poll_ids(self):
+        self.replies = [httpx.Response(200, content=b'{"id":"task_1","id":"task_2"}')]
+        with self.assertRaises(JimengCliSubmissionUncertain):
+            await zexi._create_task(self.job.jimengModel, {}, {"Authorization": f"Bearer {KEY}"})
+        self.submit.assert_not_awaited()
+        self.replies = [
+            {"id": "task_1"},
+            httpx.Response(200, content=b'{"data":{"id":"task_2"},"data":{"id":"task_1","status":"failed"}}'),
+        ]
+        with self.assertRaises(ExternalTaskPending) as caught:
+            await self.generate()
+        self.assertEqual(caught.exception.submit_id, "task_1")
+        self.submit.assert_awaited_once_with("task_1")
+
     async def test_ambiguous_submission_requires_manual_reconciliation(self):
         for reply in (httpx.ReadTimeout(KEY), httpx.Response(503), httpx.Response(200, text=KEY),
                       httpx.Response(307, headers={"Location": "https://elsewhere.example/"}), {"id": "../invalid"}):

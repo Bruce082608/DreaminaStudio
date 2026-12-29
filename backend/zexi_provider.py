@@ -12,7 +12,7 @@ try:
     from . import zexi_settings
     from .jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderError, ExternalTaskPending
-    from .provider_submission import poll_headers, submission_headers, task_receipt
+    from .provider_submission import poll_headers, submission_headers, task_payload, task_receipt
     from .provider_media import DOWNLOAD_TIMEOUT, private_media_stream, publish_download, reference_prompt, signed_provider_media_url
     from .zexi_catalog import ZEXI_MODELS
     from .zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
@@ -20,7 +20,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     import zexi_settings
     from jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from provider_errors import ExternalProviderError, ExternalTaskPending
-    from provider_submission import poll_headers, submission_headers, task_receipt
+    from provider_submission import poll_headers, submission_headers, task_payload, task_receipt
     from provider_media import DOWNLOAD_TIMEOUT, private_media_stream, publish_download, reference_prompt, signed_provider_media_url
     from zexi_catalog import ZEXI_MODELS
     from zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
@@ -120,13 +120,8 @@ def _headers(model: str) -> dict:
     return {"Authorization": f"Bearer {key}"}
 
 
-def _payload(response: httpx.Response) -> dict:
-    try:
-        payload = response.json()
-    except ValueError:
-        return {}
-    if not isinstance(payload, dict):
-        return {}
+def _payload(response: httpx.Response, *, submission: bool = False) -> dict:
+    payload = task_payload(response, submission=submission)
     data = payload.get("data")
     return {**data, **payload} if isinstance(data, dict) else payload
 
@@ -186,7 +181,7 @@ async def _create_task(model: str, body: dict, headers: dict) -> str:
             response = await client.post(VIDEOS, json=body, headers=headers)
     except (httpx.HTTPError, httpx.InvalidURL, UnicodeError):
         raise JimengCliSubmissionUncertain(UNCERTAIN) from None
-    payload = _payload(response)
+    payload = _payload(response, submission=True)
     # Even non-2xx and 202 awaiting_confirmation receipts may carry a real task.
     relay = response.headers.get("X-Relay-Request-Id", "")
     fields = _receipt_fields(payload)
