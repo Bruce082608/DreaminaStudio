@@ -474,11 +474,13 @@ class CreateViewModel(
             if (state.draft.taskType != AgentTaskType.FRAMES2VIDEO.raw) {
                 return@mutateAndReconcile state
             }
-            state.copy(
+            val swapped = state.copy(
+                imageRefs = state.imageRefs.reversed(),
                 frameFirstKey = state.frameLastKey,
                 frameLastKey = state.frameFirstKey,
                 submitError = null,
             )
+            CreateDraftReducer.editReferences(state, swapped)
         }
     }
 
@@ -491,17 +493,13 @@ class CreateViewModel(
             val mutable = list.toMutableList()
             val moved = mutable.removeAt(fromIndex)
             mutable.add(toIndex, moved)
-            state.copy(
-                imageRefs = mutable,
-                submitError = null,
-            )
+            CreateDraftReducer.editReferences(state, state.copy(imageRefs = mutable, submitError = null))
         }
     }
 
     fun removeReference(kind: String, localKey: String) {
-        cancelUploadJob(localKey)
         mutateAndReconcile { state ->
-            when (kind) {
+            val next = when (kind) {
                 "video" -> state.copy(
                     videoRefs = state.videoRefs.filterNot { it.localKey == localKey },
                     submitError = null,
@@ -517,7 +515,10 @@ class CreateViewModel(
                     submitError = null,
                 )
             }
+            CreateDraftReducer.editReferences(state, next)
         }
+        val state = _uiState.value
+        if ((state.imageRefs + state.videoRefs + state.audioRefs).none { it.localKey == localKey }) cancelUploadJob(localKey)
     }
 
     fun applyRemixFromRun(run: AgentRun) {

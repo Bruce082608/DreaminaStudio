@@ -154,6 +154,8 @@ object CreateDraftReducer {
                 firstKey = state.frameFirstKey,
                 lastKey = state.frameLastKey,
             )
+        } else if (taskType == AgentTaskType.MULTIMODAL2VIDEO.raw) {
+            Triple(assignImageRoles(rawTrimmedImages), null, null)
         } else {
             Triple(rawTrimmedImages, null, null)
         }
@@ -252,6 +254,54 @@ object CreateDraftReducer {
             CreationEngine.isModelAvailable(taskType, it, availability)
         }
         return firstAvailable ?: visibleModels.first()
+    }
+
+    // A failed first upload can be removed without turning the existing @图2 into @图1.
+    // Reserve all imported labels before assigning any positional defaults.
+    private fun assignImageRoles(items: List<UploadedReferenceItem>): List<UploadedReferenceItem> {
+        val taken = items.mapTo(mutableSetOf()) { it.imageRole }
+        return items.mapIndexed { index, item ->
+            if (item.imageRole.isNotBlank()) return@mapIndexed item
+            var number = index + 1
+            while (!taken.add("图$number")) number++
+            item.copy(imageRole = "图$number")
+        }
+    }
+
+    private fun mentionTargets(state: CreateUiState): Map<String, String> = buildMap {
+        for (item in state.imageRefs) {
+            if (item.imageRole.isNotBlank()) put(item.imageRole, item.localKey)
+        }
+        fun aliases(items: List<UploadedReferenceItem>, kind: String, vararg labels: String) {
+            items.forEachIndexed { index, item ->
+                for (label in labels) putIfAbsent(label + (index + 1), item.localKey)
+                put(kind + "_file_" + (index + 1), item.localKey)
+            }
+        }
+        aliases(state.imageRefs, "image", "图", "图片")
+        aliases(state.videoRefs, "video", "视频")
+        aliases(state.audioRefs, "audio", "音频")
+    }
+
+    fun editReferences(state: CreateUiState, next: CreateUiState): CreateUiState {
+        val prompt = state.draft.prompt
+        if ('@' !in prompt || (state.draft.taskType != AgentTaskType.MULTIMODAL2VIDEO.raw &&
+                state.imageRefs.none { it.imageRole.isNotBlank() })) return next
+        val before = mentionTargets(state)
+        val after = mentionTargets(next)
+        val labels = before.keys.sortedByDescending { it.length }
+        for (offset in prompt.indices) {
+            if (prompt[offset] != '@') continue
+            val name = labels.firstOrNull {
+                val end = prompt.getOrNull(offset + 1 + it.length)
+                prompt.startsWith(it, offset + 1) && (end == null ||
+                    end !in 'a'..'z' && end !in 'A'..'Z' && end !in '0'..'9' && end != '_')
+            } ?: continue
+            if (before[name] != after[name]) {
+                return state.copy(submitError = "请先修改提示词中的 @$name，避免引用到其他素材。")
+            }
+        }
+        return next
     }
 
     private fun reconcileFramesSlots(
@@ -401,7 +451,7 @@ object CreateDraftReducer {
             height = if (hasCustomSize) draft.height else null,
             imageNames = readyImages.map { it.name },
             imageRoles = if (isMultimodal) {
-                readyImages.mapIndexed { idx, _ -> "图${idx + 1}" }
+                readyImages.map { it.imageRole }
             } else {
                 emptyList()
             },
@@ -438,6 +488,7 @@ object CreateDraftReducer {
         val restoredImages = restoreUploadedReferences(
             ids = run.imageIds,
             names = run.imageNames,
+            roles = run.imageRoles,
             mediaType = "image",
             keyPrefix = "remix_img",
             fallbackNamePrefix = "参考图",
@@ -520,6 +571,10 @@ object CreateDraftReducer {
                     val item = UploadedReferenceItem(
                         localKey = "director_${kind}_${idx}_${UUID.randomUUID()}",
                         id = ref.id.trim(),
+                        imageRole = if (kind == "image") ref.role?.trim().orEmpty().ifBlank {
+                            val position = shotDraft?.imageIds?.indexOf(ref.id) ?: -1
+                            shotDraft?.imageRoles?.getOrNull(position)?.trim().orEmpty()
+                        } else "",
                         name = ref.name.trim().ifEmpty {
                             ref.role?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackName
                         },
@@ -538,6 +593,7 @@ object CreateDraftReducer {
                 restoreUploadedReferences(
                     ids = shotDraft.imageIds,
                     names = shotDraft.imageNames,
+                    roles = shotDraft.imageRoles,
                     mediaType = "image",
                     keyPrefix = "director_img",
                     fallbackNamePrefix = "参考图",
@@ -616,12 +672,14 @@ object CreateDraftReducer {
         mediaType: String,
         keyPrefix: String,
         fallbackNamePrefix: String,
+        roles: List<String> = emptyList(),
     ): List<UploadedReferenceItem> = ids.mapIndexedNotNull { idx, id ->
         val cleanId = id.trim()
         if (cleanId.isEmpty()) return@mapIndexedNotNull null
         UploadedReferenceItem(
             localKey = "${keyPrefix}_${idx}_${UUID.randomUUID()}",
             id = cleanId,
+            imageRole = roles.getOrNull(idx)?.trim().orEmpty(),
             name = names.getOrElse(idx) { "$fallbackNamePrefix${idx + 1}" },
             mediaType = mediaType,
             uploadProgress = 1f,

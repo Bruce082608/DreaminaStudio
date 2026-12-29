@@ -323,6 +323,128 @@ class CreateDraftReducerTest {
     }
 
     @Test
+    fun `remix preserves role to upload bindings instead of rebinding numeric names by position`() {
+        val run = AgentRun(
+            id = "run_with_roles",
+            taskType = AgentTaskType.MULTIMODAL2VIDEO.raw,
+            idea = "@图2 将书递给 @图1",
+            imageNames = listOf("a.png", "b.png"),
+            imageIds = listOf("a", "b"),
+            imageRoles = listOf("图2", "图1"),
+        )
+        val remixed = CreateDraftReducer.applyRemix(CreateUiState(contractState = sampleContractState()), run)
+        assertTrue(remixed.canSubmit)
+        val payload = CreateDraftReducer.buildPayload(remixed)
+        assertEquals(run.idea, payload.idea)
+        assertEquals(run.imageIds, payload.imageIds)
+        assertEquals(run.imageRoles, payload.imageRoles)
+    }
+
+    @Test
+    fun `director shot opened for editing preserves custom roles from references and draft`() {
+        val initial = CreateUiState(contractState = sampleContractState())
+        val draft = StudioShotDraft(
+            taskType = AgentTaskType.MULTIMODAL2VIDEO.raw,
+            idea = "@主角 向 @配角 挥手",
+            imageIds = listOf("a", "b"),
+            imageRoles = listOf("主角", "配角"),
+        )
+        val shot = StudioPlanShot(
+            draft = draft,
+            references = listOf(
+                StudioShotReference(id = "a", name = "actor.png", role = "主角"),
+                StudioShotReference(id = "b", name = "other.png", role = "配角"),
+            ),
+        )
+        for (source in listOf(shot, shot.copy(references = emptyList()), shot.copy(draft = null,
+            taskType = draft.taskType, prompt = draft.idea))) {
+            val restored = CreateDraftReducer.applyDirectorShot(initial, source)
+            assertTrue(restored.canSubmit)
+            val payload = CreateDraftReducer.buildPayload(restored)
+            assertEquals(draft.imageIds, payload.imageIds)
+            assertEquals(draft.imageRoles, payload.imageRoles)
+        }
+    }
+
+    @Test
+    fun `removing a failed first image cannot redirect the second mention to the third image`() {
+        val draft = CreationDraft(taskType = AgentTaskType.MULTIMODAL2VIDEO.raw, prompt = "@图2 走进画面")
+        val partial = CreateDraftReducer.reconcile(CreateUiState(
+            contractState = sampleContractState(),
+            draft = draft,
+            imageRefs = listOf(uploadedImg("a").copy(id = null, error = "离线"), uploadedImg("b"), uploadedImg("c")),
+        ))
+        assertFalse(partial.canSubmit)
+        val removed = CreateDraftReducer.reconcile(partial.copy(imageRefs = partial.imageRefs.drop(1)))
+        assertTrue(removed.canSubmit)
+        val payload = CreateDraftReducer.buildPayload(removed)
+        assertEquals("up_b", payload.imageRoles.zip(payload.imageIds).toMap()["图2"])
+    }
+
+    @Test
+    fun `explicit mentions and positional aliases cannot change targets during removal`() {
+        val original = CreateDraftReducer.reconcile(CreateUiState(
+            contractState = sampleContractState(),
+            draft = CreationDraft(taskType = AgentTaskType.MULTIMODAL2VIDEO.raw),
+            imageRefs = listOf(
+                uploadedImg("a").copy(imageRole = "主角"),
+                uploadedImg("b").copy(id = null, error = "离线"),
+                uploadedImg("c").copy(imageRole = "图20"),
+            ),
+            videoRefs = listOf(uploadedImg("v").copy(mediaType = "video")),
+            audioRefs = listOf(uploadedImg("s").copy(mediaType = "audio")),
+        ))
+        fun remove(prompt: String, key: String): CreateUiState {
+            val state = original.copy(draft = original.draft.copy(prompt = prompt))
+            return CreateDraftReducer.editReferences(state, state.copy(
+                imageRefs = state.imageRefs.filterNot { it.localKey == key },
+                videoRefs = state.videoRefs.filterNot { it.localKey == key },
+                audioRefs = state.audioRefs.filterNot { it.localKey == key },
+            ))
+        }
+        for ((key, tag) in listOf("b" to "图2", "a" to "主角", "c" to "图20", "v" to "视频1",
+            "s" to "音频1", "a" to "图片2", "a" to "image_file_2")) {
+            val text = "@${tag}走进画面"
+            val blocked = remove(text, key)
+            assertEquals(original.imageRefs, blocked.imageRefs)
+            assertEquals(original.videoRefs, blocked.videoRefs)
+            assertEquals(original.audioRefs, blocked.audioRefs)
+            assertEquals(text, blocked.draft.prompt)
+            assertTrue(blocked.submitError.orEmpty().contains("@$tag"))
+        }
+        val accepted = CreateDraftReducer.reconcile(remove("@图20 跟随 @主角，运镜参考 @视频1", "b"))
+        assertTrue(accepted.canSubmit)
+        val payload = CreateDraftReducer.buildPayload(accepted)
+        assertEquals(listOf("主角", "图20"), payload.imageRoles)
+        assertEquals(listOf("up_a", "up_c"), payload.imageIds)
+        assertEquals(listOf("up_v"), payload.videoIds)
+        assertEquals(listOf("up_s"), payload.audioIds)
+        assertTrue(remove("@图20 @视频2 @音频2", "v").videoRefs.isEmpty())
+    }
+
+    @Test
+    fun `role bindings survive reordering a partial upload and retrying it`() {
+        val partial = CreateDraftReducer.reconcile(CreateUiState(
+            contractState = sampleContractState(),
+            draft = CreationDraft(taskType = AgentTaskType.MULTIMODAL2VIDEO.raw, prompt = "@图2走向 @同伴"),
+            imageRefs = listOf(uploadedImg("a").copy(imageRole = "同伴"), uploadedImg("b").copy(id = null, isUploading = true)),
+        ))
+        val moved = CreateDraftReducer.editReferences(partial, partial.copy(imageRefs = partial.imageRefs.reversed()))
+        assertFalse(moved.canSubmit)
+        val retried = CreateDraftReducer.reconcile(moved.copy(imageRefs = moved.imageRefs.map {
+            if (it.localKey == "b") it.copy(id = "up_b", isUploading = false) else it
+        }))
+        assertTrue(retried.canSubmit)
+        val payload = CreateDraftReducer.buildPayload(retried)
+        assertEquals(listOf("图2", "同伴"), payload.imageRoles)
+        assertEquals(listOf("up_b", "up_a"), payload.imageIds)
+        assertEquals(partial.draft.prompt, payload.idea)
+        val noPrompt = retried.copy(draft = retried.draft.copy(prompt = ""))
+        val cleared = CreateDraftReducer.editReferences(noPrompt, noPrompt.copy(imageRefs = emptyList()))
+        assertTrue(cleared.imageRefs.isEmpty())
+    }
+
+    @Test
     fun `applyDirectorShot maps shot fields and filters ready references`() {
         val initial = CreateDraftReducer.reconcile(
             CreateUiState(contractState = sampleContractState()),
