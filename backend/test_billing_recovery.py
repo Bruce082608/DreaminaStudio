@@ -2,6 +2,7 @@
 import asyncio
 import os
 import sqlite3
+import threading
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -230,6 +231,58 @@ class BillingRecoveryTest(AccountPoolTestCase):
         if refunded:
             agent_service.maybe_refund_failed_run(run)
         return run
+
+    async def cancel_after_read(self, owner, operation, request):
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        resume = threading.Event()
+        read = getattr(owner, operation)
+
+        def slow_read(*args, **kwargs):
+            result = read(*args, **kwargs)
+            loop.call_soon_threadsafe(entered.set)
+            if not resume.wait(5):
+                raise AssertionError("stop request never resumed")
+            return result
+
+        with patch.object(owner, operation, side_effect=slow_read):
+            pending = asyncio.create_task(request)
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                pending.cancel()
+                await asyncio.sleep(0)
+                pending.cancel()
+            finally:
+                resume.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+
+    async def test_disconnect_during_retry_lookup_cannot_lose_a_stop_or_authorize_an_enable(self):
+        run = await self.failed_workspace_order()
+        path = f"/agent/runs/{run.id}/auto-retry"
+        await self.cancel_after_read(video_service, "get_run", self.client.patch(path, json={"enabled": True}))
+        self.assertIsNone(self.store.get_agent_run_retry(run.id))
+        self.assertEqual((await self.client.patch(path, json={"enabled": True})).status_code, 200)
+        await self.cancel_after_read(video_service, "get_run", self.client.patch(path, json={"enabled": False}))
+        await run_retries.dispatch_ready_retries()
+        self.assertEqual((self.balance(), len(self.store.list_agent_runs())), (1000, 1))
+        self.assertFalse(self.store.get_agent_run_retry(run.id)["enabled"])
+
+    async def test_disconnect_while_reading_chat_context_cannot_lose_a_named_stop(self):
+        run = await self.failed_workspace_order()
+        path = f"/agent/runs/{run.id}/auto-retry"
+        self.assertEqual((await self.client.patch(path, json={"enabled": True})).status_code, 200)
+        body = {
+            "trigger": "submit-message", "id": "conv-stop-after-read",
+            "messages": [{"id": "m1", "role": "user", "parts": [
+                {"type": "text", "text": f"请停止任务 {run.id} 的自动重试"},
+            ]}],
+        }
+        await self.cancel_after_read(self.store, "get_studio_conversation_metadata",
+                                     self.client.post("/studio-agent/chat", json=body))
+        await run_retries.dispatch_ready_retries()
+        self.assertEqual((self.balance(), len(self.store.list_agent_runs())), (1000, 1))
+        self.assertFalse(self.store.get_agent_run_retry(run.id)["enabled"])
 
     async def test_workspace_registration_rejects_a_refund_marker_without_ledger(self):
         run = await self.failed_workspace_order(refunded=False)

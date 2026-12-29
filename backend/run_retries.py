@@ -103,6 +103,18 @@ async def update_retry(
     run_id: str, user: UserRecord, enabled: bool, *, expected_revision: Optional[int] = None,
     director_turn: Optional[DirectorTurn] = None,
 ) -> AgentRun:
+    operation = _apply_retry(run_id, user, enabled, expected_revision, director_turn)
+    # The initial read and stop must survive a disconnect together. Shielding
+    # each database call separately leaves a cancellation gap between them.
+    if not enabled:
+        return await finish_before_cancel(operation)
+    return await operation
+
+
+async def _apply_retry(
+    run_id: str, user: UserRecord, enabled: bool, expected_revision: Optional[int],
+    director_turn: Optional[DirectorTurn],
+) -> AgentRun:
     run = await run_blocking("retry_run_load", video_service.get_run, run_id, user)
     if run.userId != user.id:
         raise HTTPException(status_code=403, detail="只能管理自己的自动重试")
@@ -112,7 +124,7 @@ async def update_retry(
                                   expected_revision=expected_revision, director_turn=director_turn)
     if enabled:
         raise HTTPException(status_code=409, detail="请在 AI 导演方案中管理自动跟进")
-    await finish_before_cancel(studio_actions.stop_plan_shot_retry(key[1], int(key[2]), user))
+    await studio_actions.stop_plan_shot_retry(key[1], int(key[2]), user)
     return await run_blocking("retry_run_load", get_run, run_id, user)
 
 

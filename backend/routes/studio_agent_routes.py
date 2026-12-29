@@ -10,9 +10,9 @@ import re
 from contextlib import AsyncExitStack
 from dataclasses import replace
 try:
-    from ..performance import run_blocking
+    from ..performance import finish_before_cancel, run_blocking
 except ImportError:  # pragma: no cover
-    from performance import run_blocking
+    from performance import finish_before_cancel, run_blocking
 from functools import cached_property
 from typing import Any, Dict, List, Literal, Optional
 
@@ -242,12 +242,12 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         raise HTTPException(status_code=400, detail=f"单条消息不能超过 {MAX_USER_MESSAGE_CHARS} 字")
     reference_ids = latest_attachment_ids(run_input.messages)
     if not reference_ids:
-        if named := STOP_ONE_RETRY_COMMAND.fullmatch(user_text):
-            return await stop_retries_from_chat(
-                adapter, conversation_id, current_user, user_text, target=named[1] or named[2],
-            )
-        if STOP_RETRIES_COMMAND.fullmatch(user_text):
-            return await stop_retries_from_chat(adapter, conversation_id, current_user, user_text)
+        named = STOP_ONE_RETRY_COMMAND.fullmatch(user_text)
+        if named or STOP_RETRIES_COMMAND.fullmatch(user_text):
+            target = (named[1] or named[2]) if named else ""
+            return await finish_before_cancel(stop_retries_from_chat(
+                adapter, conversation_id, current_user, user_text, target=target,
+            ))
 
     ensure_enabled()
     store = get_state_store()
