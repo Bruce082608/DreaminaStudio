@@ -74,6 +74,19 @@ class HistoryPerformanceTest(unittest.TestCase):
         self.assertEqual(runtime_state.shots_db, {})
         self.assertIn('signature=', runs[0].finalVideoUrl)
 
+    def test_page_counts_and_covers_share_one_ranking_of_history(self):
+        with self.store.transaction() as connection:
+            for index in range(120):
+                self.run_record(index, connection=connection, folder=f'folder:f{index % 20}')
+        result, _, selects = self.count_queries(lambda: history_service.list_history(self.user, limit=7))
+        self.assertEqual((result['total'], len(result['items'])), (20, 7))
+        self.assertEqual([len(item['covers']) for item in result['items']], [4] * 7)
+        self.assertEqual(sum('FROM agent_run_history ' in sql for sql in selects), 1)
+        self.assertLessEqual(len(selects), 2)
+        empty = history_service.list_history(self.user, category='failed')
+        self.assertEqual(empty['items'], [])
+        self.assertEqual(empty['counts'], {'all': 20, 'single': 20, 'director': 0, 'failed': 0})
+
     def test_cursor_reads_beyond_500_without_duplicates_at_same_timestamp(self):
         with self.store.transaction() as connection:
             for index in range(507): self.run_record(index, created=100, connection=connection, folder=f'folder:f{index}')
@@ -203,7 +216,8 @@ class HistoryPerformanceTest(unittest.TestCase):
         page, _, queries = self.count_queries(lambda: history_service.list_history(self.user))
         self.assertEqual(page['items'][0]['covers'][0]['status'], 'generating')
         self.assertEqual(page['items'][0]['counts']['active'], 1)
-        self.assertEqual(len(queries), 4)
+        # One shared page query, then one batch for the cover shots.
+        self.assertEqual(len(queries), 2)
 
     def test_list_conversations_does_not_select_message_blob(self):
         self.plan()

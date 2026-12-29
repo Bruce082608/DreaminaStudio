@@ -167,7 +167,6 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
     # Filter whole groups after ranking attempts: an old failed attempt must not
     # make a successfully retried shot appear in the failed category.
     # Folders without any run yet are listed too, so a new folder shows up.
-    ranked = _ranked_history('h.user_id=? AND h.created_at<=?')
     # An empty search matches everything without reading prompts or whole plans.
     matches = '''contains_fold(f.name,?) OR (
                 contains_fold(h.idea,?) OR contains_fold(c.title,?) OR
@@ -206,31 +205,47 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
     with store.transaction(immediate=False) as connection:
         # NULL text never matches a search.
         connection.create_function('contains_fold', 2, lambda value, needle: int(not needle or needle.casefold() in str(value or '').casefold()), deterministic=True)
-        count_row = connection.execute(cte + '''SELECT COUNT(*) AS total,
-            COALESCE(SUM(director=0),0) AS single, COALESCE(SUM(director=1),0) AS director,
-            COALESCE(SUM(failed>0),0) AS failed FROM groups WHERE matches=1''', params).fetchone()
-        page_sql = cte + 'SELECT * FROM groups WHERE matches=1 AND ' + condition
-        page_params = list(params)
+        # Share the ranked attempts across counts, page selection and covers.
+        # Keeping totals on the left also returns counts for an empty category
+        # or a cursor beyond the final group.
+        page_filter = 'matches=1 AND ' + condition
         if position:
-            page_sql += ' AND (time < ? OR (time = ? AND group_key < ?))'
-            page_params.extend([position['time'], position['time'], position['key']])
-        rows = connection.execute(page_sql + ' ORDER BY time DESC,group_key DESC LIMIT ?', [*page_params, limit + 1]).fetchall()
-        more = len(rows) > limit
-        rows = rows[:limit]
-        selected = [row['group_key'] for row in rows if row['shot_count']]
+            page_filter += ' AND (time < ? OR (time = ? AND group_key < ?))'
+            params.extend([position['time'], position['time'], position['key']])
+        page_sql = cte + f''', totals AS (
+            SELECT COUNT(*) AS all_count, COALESCE(SUM(director=0),0) AS single_count,
+                COALESCE(SUM(director=1),0) AS director_count, COALESCE(SUM(failed>0),0) AS failed_count
+            FROM groups WHERE matches=1
+        ), page AS MATERIALIZED (
+            SELECT * FROM groups WHERE {page_filter} ORDER BY time DESC, group_key DESC LIMIT ?
+        ), previews AS (
+            SELECT group_key, run_id, retry_pending, ROW_NUMBER() OVER (
+                PARTITION BY group_key ORDER BY (status='completed') DESC, created_at DESC, run_id DESC
+            ) AS cover
+            FROM ranked WHERE latest=1 AND group_key IN (SELECT group_key FROM page)
+        )
+        SELECT totals.*, page.*, previews.retry_pending, r.*
+        FROM totals LEFT JOIN page ON 1
+        LEFT JOIN previews ON previews.group_key=page.group_key AND previews.cover<=4
+        LEFT JOIN agent_runs r ON r.id=previews.run_id AND r.user_id=?
+        ORDER BY page.time DESC, page.group_key DESC, previews.cover'''
+        results = connection.execute(page_sql, [*params, limit + 1, user.id]).fetchall()
+        counts = {name: results[0][name + '_count'] for name in CATEGORIES}
+        rows = []
+        payloads = []
         covers = {}
-        if selected:
-            marks = ','.join('?' for _ in selected)
-            cover_rows = connection.execute(f'''WITH {ranked}, previews AS (
-                SELECT *,ROW_NUMBER() OVER(PARTITION BY group_key ORDER BY (status='completed') DESC,created_at DESC,run_id DESC) AS cover
-                FROM ranked WHERE latest=1 AND group_key IN ({marks})
-            ) SELECT previews.group_key,previews.retry_pending,r.* FROM previews JOIN agent_runs r ON r.id=previews.run_id
-                WHERE cover<=4 ORDER BY previews.group_key,previews.cover''', [user.id, as_of, *selected]).fetchall()
-            payloads = [store._decode_agent_run(row) for row in cover_rows]
-            for row in cover_rows:
+        more = False
+        for row in results:
+            if row['group_key'] is None:
+                break
+            if not rows or row['group_key'] != rows[-1]['group_key']:
+                if len(rows) == limit:
+                    more = True
+                    break
+                rows.append(row)
+            if row['id'] is not None:
+                payloads.append(store._decode_agent_run(row))
                 covers[row['id']] = (row['group_key'], row['retry_pending'])
-        else:
-            payloads = []
     previews = {}
     for run in (video_service.run_for_viewer(item, user) for item in video_service.hydrate_runs(payloads)):
         group_key, retry_pending = covers[run.id]
@@ -255,7 +270,6 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
             item.update({'kind': 'folder', 'title': _folder_title(key, row['custom_name']),
                          'system': key == UNFILED_FOLDER_KEY})
         items.append(item)
-    counts = {'all': count_row['total'], **{key: count_row[key] for key in ('single', 'director', 'failed')}}
     next_cursor = _encode_cursor({'v': 1, 'scope': scope, 'asOf': as_of, 'time': rows[-1]['time'], 'key': rows[-1]['group_key']}) if more else None
     return {'items': items, 'nextCursor': next_cursor, 'counts': counts, 'total': counts[category]}
 
