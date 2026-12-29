@@ -108,13 +108,15 @@ try {
   for (const post of posts) assert.deepEqual(post, posts[0]);
   assert.ok(posts[0].key && posts[0].id);
   const id = posts[0].id;
-  const readStatus = (runId = id) => page.evaluate(async ({ id, routeId }) => {
+  const readJson = (tab, path) => tab.evaluate(async ({ path, routeId }) => {
     const session = JSON.parse(localStorage.getItem('dreamina_studio_session_auth'));
-    const response = await fetch('/api/agent/runs/' + id, {
+    const response = await fetch(path, {
       headers: { Authorization: 'Bearer ' + session.token, 'X-Dreamina-Route': routeId },
     });
+    if (!response.ok) throw new Error('GET ' + path + ' failed ' + response.status);
     return response.json();
-  }, { id: runId, routeId });
+  }, { path, routeId });
+  const readStatus = (runId = id) => readJson(page, '/api/agent/runs/' + runId);
   await expect.poll(async () => (await readStatus()).status, { timeout: 10000 }).toBe('completed');
   const result = await readStatus();
   const media = new URL(result.finalVideoUrl, origin);
@@ -208,17 +210,61 @@ try {
   await held.continue();
   const stale = await staleReply;
   assert.equal(stale.status(), 409, await stale.text());
+  const card = peer.locator('.studio-plan:visible').filter({ has: peer.locator('.agent-action-primary') }).last();
+  await card.getByRole('button', { name: '生成设置', exact: true }).click();
+  const follow = card.locator('.agent-follow-toggle input');
+  let revision = revised.updatedAt;
+  if (!await follow.isChecked()) {
+    const enabling = peer.waitForResponse(r => new URL(r.url()).pathname === actionPath + '/autopilot');
+    await follow.check();
+    const enabled = await enabling;
+    assert.equal(enabled.status(), 200, await enabled.text());
+    revision = (await enabled.json()).updatedAt;
+  }
+  await card.getByLabel('画面审阅自动重拍次数').selectOption('1');
+  await expect(card).toContainText('审阅重拍最多另需 10 积分');
   const accepted = peer.waitForResponse(isApproval);
   await approve(peer).click();
   const approved = await accepted;
   assert.equal(approved.status(), 200, await approved.text());
-  assert.equal(approved.request().postDataJSON().expectedUpdatedAt, revised.updatedAt);
+  assert.equal(approved.request().postDataJSON().expectedUpdatedAt, revision);
+  assert.equal(approved.request().postDataJSON().reviewRetries, 1);
   const edited = (await approved.json()).shots[0].run.id;
   await expect.poll(async () => (await readStatus(edited)).status, { timeout: 10000 }).toBe('completed');
+  await expect.poll(async () => {
+    const state = await readJson(peer, actionPath);
+    const current = state.shots[0];
+    return [state.status, current.qualityRetakes, current.quality?.status, current.run?.id !== edited];
+  }, { timeout: 18000 }).toEqual(['completed', 1, 'passed', true]);
+  const final = await readJson(peer, actionPath);
+  const retake = final.shots[0].run.id;
+  assert.equal(final.shots[0].prompt, revisedPrompt);
+  assert.equal((await readStatus(retake)).status, 'completed');
+  await expect(peer.locator('.agent-message-list')).toContainText('五盏浮标灯已通过复审并交付。', { timeout: 15000 });
+  await expect(peer.locator('.agent-message-list')).toContainText('咖啡广告已交付。', { timeout: 15000 });
+  await peer.reload();
+  await openDirector(peer);
+  await expect(peer.locator('.agent-message-list')).toContainText('五盏浮标灯已通过复审并交付。');
+  await peer.locator('.studio-plan:visible').filter({ hasText: '浮标灯' }).first()
+    .getByRole('button', { name: /预览第 1 镜/ }).click();
+  const player = peer.getByRole('dialog', { name: '方案审片' }).locator('.reel-stage video');
+  await expect(player).toBeVisible();
+  await expect.poll(() => player.evaluate(video => video.currentSrc)).toContain(retake);
+  await expect.poll(() => player.evaluate(video => video.currentTime), { timeout: 8000 }).toBeGreaterThan(0.1);
+  // The first take is blue. The decoder should show the green retake after reload.
+  const rgb = await player.evaluate(video => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, 1, 1);
+    return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3));
+  });
+  assert.ok(rgb[1] > 90 && rgb[0] < 25 && rgb[2] < 25, JSON.stringify(rgb));
   assert.deepEqual(errors, []);
   writeFileSync(receipt, JSON.stringify({ id, posts: posts.length, playback: playback.status(), history: saved.status(),
     directed, chatRequests: turns.length, refs: turns[0].messages[0].metadata.referenceIds.length,
-    edited, staleApproval: stale.status(), newApproval: approved.status() }));
+    edited, staleApproval: stale.status(), newApproval: approved.status(), action: proposal.actionId,
+    retake, rgb, quality: final.shots[0].quality.status, retakes: final.shots[0].qualityRetakes }));
 } catch (error) {
   console.error('Page state', await page.locator('body').innerText().then(s => s.slice(0, 850)), 'errors', errors);
   if (peer) console.error('Peer state', await peer.locator('body').innerText().then(s => s.slice(-850)));

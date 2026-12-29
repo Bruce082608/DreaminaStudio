@@ -6,6 +6,7 @@ Run in a fresh Python process from the repository root, after packaging locally:
 
 import argparse
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 from test_loopback_proxy import ROOT, compile_host
 
@@ -49,13 +51,14 @@ def isolate(folder):
 async def exercise(folder, bundle):
     isolate(folder)
     import uvicorn
-    from backend import agent_service, app_config, main, studio_agent
+    from backend import agent_service, app_config, main, studio_actions, studio_agent, studio_director, studio_media_review
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
     from backend.jimeng_cli import JimengCliResult
     from backend.routes import auth_routes
     from backend.test_director_paid_intent import plan
     from backend.test_studio_agent import ScriptedModel
     from backend.test_studio_director_autonomy import BLUE_PNG, TINY_PNG
+    from backend.test_studio_followup import ScriptedFunctionModel
 
     logging.getLogger().setLevel(logging.WARNING)
     assert app_config.DATA_DIR == folder / "data"
@@ -63,8 +66,24 @@ async def exercise(folder, bundle):
     fake_mail = folder / "mailbox"
     calls = []
     turns = []
+    inspections = []
+    delivered = []
+    workers = []
     for name, data in [("cup.png", TINY_PNG), ("room.png", BLUE_PNG)]:
         (folder / name).write_bytes(data)
+
+    class DeliveryModel(ScriptedFunctionModel):
+        def respond(self, messages, info):
+            notice = str(messages[-1].parts[-1].content)
+            selected, = [key for key in main.agent_runs if f"选定任务 {key}" in notice]
+            assert selected not in delivered
+            delivered.append(selected)
+            if main.agent_runs[selected].taskType == "multimodal2video":
+                self.steps.append("咖啡广告已交付。")
+            else:
+                assert len(inspections) == 2 and "浮标灯" in notice
+                self.steps.append("五盏浮标灯已通过复审并交付。")
+            return super().respond(messages, info)
 
     def scripted_model():
         turns.append(len(turns) + 1)
@@ -80,10 +99,14 @@ async def exercise(folder, bundle):
                 "已经收到生成指令。",
             ]).model()
         if len(turns) == 3:
+            tool, args = plan(prompt="清晨，海面上亮起三盏浮标灯", resolution="720p")
+            args.update(title="浮标灯", summary="海面灯光")
             return ScriptedModel([
-                plan(prompt="清晨，海面上亮起三盏浮标灯", resolution="720p"),
+                (tool, args),
                 "已准备分镜，请核对再生成。",
             ]).model()
+        if len(turns) in (4, 5):
+            return DeliveryModel([]).model()
         # Even if the model accidentally chooses delete on a thank-you message,
         # the existing output must survive the real chat tool dispatch.
         assert len(turns) == 2
@@ -94,6 +117,27 @@ async def exercise(folder, bundle):
 
     studio_agent.build_model = scripted_model
     app_config.STUDIO_AGENT_ENABLED = True
+    app_config.STUDIO_AGENT_IMAGE_INPUT = True
+    studio_actions.DISPATCH_INTERVAL_SECONDS = 0.3
+    studio_director.DIRECTOR_INTERVAL_SECONDS = 0.2
+    studio_director.assistant_available = lambda: True
+    studio_media_review.effective_studio_agent_config = lambda: SimpleNamespace(
+        enabled=True, api_key="offline", base_url="http://127.0.0.1", model="offline",
+    )
+
+    async def review(key, system_prompt, content, **kw):
+        assert key == "offline" and kw["action"] == "画面审阅"
+        assert "黄昏，海面上亮起五盏浮标灯" in content[0]["text"]
+        frames = [base64.b64decode(item["image_url"]["url"].split(",", 1)[1], validate=True)
+                  for item in content if item["type"] == "image_url"]
+        assert len(frames) == 6 and all(frame.startswith(b"\xff\xd8") for frame in frames)
+        inspections.append(frames)
+        if len(inspections) == 1:
+            return json.dumps({"status": "rejected", "reason": "第1秒主体不符"})
+        assert len(inspections) == 2 and frames != inspections[0]
+        return json.dumps({"status": "passed", "reason": "复审通过"})
+
+    studio_media_review.inspiration_deepseek.complete = review
 
     def capture_verification_email(**kw):
         fake_mail.write_text(kw["code"], encoding="ascii")
@@ -101,19 +145,24 @@ async def exercise(folder, bundle):
     auth_routes.FIRST_REGISTER_BONUS_CREDITS = 1000
     auth_routes.email_service.send_verification_email = capture_verification_email
     clip = folder / "synthetic.mp4"
-    subprocess.run([
-        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=128x72:d=1:r=24",
-        "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(clip),
-    ], check=True, timeout=10)
+    retake_clip = folder / "retake.mp4"
+    for target, color in [(clip, "blue"), (retake_clip, "green")]:
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=128x72:d=5:r=24",
+            "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(target),
+        ], check=True, timeout=10)
 
     async def generate(**kw):
         calls.append((kw["task_type"], kw["prompt"], kw["model"], kw["duration"], kw["ratio"]))
-        assert len(calls) <= 3
+        assert len(calls) <= 4
         if len(calls) == 2:
             assert kw["task_type"] == "multimodal2video" and kw["duration"] == 5
             assert kw["ratio"] == "16:9" and kw["model"] == "seedance2.0fast" and kw["resolution"] == "720p"
             assert [Path(path).read_bytes() for path in kw["image_paths"]] == [TINY_PNG, BLUE_PNG]
         if len(calls) == 3:
+            workers.extend([asyncio.create_task(studio_actions.plan_dispatch_worker()),
+                            asyncio.create_task(studio_director.director_worker())])
+        if len(calls) >= 3:
             assert kw["task_type"] == "text2video" and not kw.get("image_paths")
             assert kw["prompt"] == "黄昏，海面上亮起五盏浮标灯"
             assert kw["model"] == "seedance2.0fast" and kw["duration"] == 5 and kw["ratio"] == "16:9"
@@ -122,7 +171,7 @@ async def exercise(folder, bundle):
         await kw["on_submit"](submit_id)
         destination = kw["output_dir"] / "clip.mp4"
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(clip.read_bytes())
+        destination.write_bytes((retake_clip if len(calls) == 4 else clip).read_bytes())
         return JimengCliResult("", [str(destination)], submit_id=submit_id)
 
     agent_service.generate_media = generate
@@ -161,7 +210,9 @@ async def exercise(folder, bundle):
             observed = json.loads((folder / "observed.json").read_text(encoding="utf-8"))
             run = store.get_agent_run(observed["id"])
             assert run["status"] == "completed" and run["scenes"][0]["accountId"] == "offline"
-            assert len(calls) == len(turns) == 3
+            await studio_actions.dispatch_plan(observed["action"])
+            assert len(calls) == 4 and len(turns) == 5 and len(inspections) == 2
+            assert set(delivered) == {observed["directed"], observed["retake"]}
             assert calls[0] == (run["taskType"], run["idea"], run["jimengModel"], run["duration"], run["ratio"])
             directed = store.get_agent_run(observed["directed"])
             assert directed["id"] != run["id"] and directed["userId"] == run["userId"]
@@ -169,8 +220,17 @@ async def exercise(folder, bundle):
             assert agent_service.output_url_to_local_path(directed["finalVideoUrl"]).read_bytes() == clip.read_bytes()
             edited = store.get_agent_run(observed["edited"])
             assert edited["status"] == "completed" and edited["idea"] == calls[2][1]
-            assert edited["userId"] == run["userId"] and len(store.list_agent_runs()) == 3
-            for index, record in enumerate([run, directed, edited], start=1):
+            retake = store.get_agent_run(observed["retake"])
+            assert retake["status"] == "completed" and retake["idea"] == edited["idea"]
+            assert agent_service.output_url_to_local_path(retake["finalVideoUrl"]).read_bytes() == retake_clip.read_bytes()
+            assert edited["userId"] == retake["userId"] == run["userId"] and len(store.list_agent_runs()) == 4
+            payload = store.get_studio_action(observed["action"])["payload"]
+            assert payload["delivered"] and not payload.get("events")
+            selected, = payload["shots"]
+            assert selected["runId"] == retake["id"] and selected["qualityRetakes"] == 1
+            assert selected["quality"]["status"] == "passed"
+            records = [run, directed, edited, retake]
+            for index, record in enumerate(records, start=1):
                 assert store.get_shot(record["scenes"][0]["id"])["externalTaskId"] == f"offline-receipt-{index}"
                 ledger = store.list_credit_transactions(run_id=record["id"])
                 assert [(entry["type"], entry["amount"]) for entry in ledger] == [("debit", -record["creditCost"])]
@@ -179,11 +239,14 @@ async def exercise(folder, bundle):
             with store.connection() as connection:
                 assert connection.execute("SELECT count(*) FROM studio_director_receipts").fetchone()[0] == 2
                 assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-            cost = run["creditCost"] + directed["creditCost"] + edited["creditCost"]
+            cost = sum(record["creditCost"] for record in records)
             balance = store.get_user(user_id=run["userId"])["creditBalance"]
             assert balance == 1000 - cost
             print("Desktop smoke passed", observed, "provider calls", len(calls), "cost", cost, "balance", balance)
         finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
             server.should_exit = True
             await backend
             await scheduler.stop()
