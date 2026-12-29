@@ -236,6 +236,12 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         return await stop_retries_from_chat(adapter, conversation_id, current_user, user_text)
 
     ensure_enabled()
+    follow_up_scope = None
+    if "超分" in user_text or "转正片" in user_text:
+        follow_up_scope = await run_blocking(
+            "director_conversion_snapshot", studio_agent.studio_follow_up_scope.capture_scope,
+            get_state_store(), current_user.id, conversation_id, user_text,
+        )
     attachments = await run_blocking("director_attachments", attachment_lines, reference_ids, current_user) if reference_ids else []
     if not user_text and not attachments:
         raise HTTPException(status_code=400, detail="请输入消息内容")
@@ -331,6 +337,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             message_history=history,
             conversation_id=conversation_id,
             deps=studio_agent.StudioAgentDeps(
+                follow_up_scope=follow_up_scope,
                 user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
                 video_mode=video_mode, execution_mode=execution_mode,
                 images=images, current_brief=user_text, new_brief=new_brief(user_text, attachments),
