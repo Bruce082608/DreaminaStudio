@@ -8,7 +8,7 @@ import sqlite3
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Union
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
@@ -615,6 +615,8 @@ async def resume_persistent_tasks() -> None:
             and (run.generationStartedAt or shot.externalTaskId or run.status == "generating")
             and await run_blocking("worker_resume", _settle_local_result, run, shot)
         ):
+            if run.stage == "result_ready":
+                await _persist_received_result(run)
             continue
         if run.status == "generating" and shot and shot.externalTaskId:
             if shot.providerCredentialId:
@@ -1211,6 +1213,26 @@ def local_path_to_output_url(path: Path) -> Optional[str]:
     return f"/api/outputs/{encoded_path}"
 
 
+def _completion_snapshot(run: AgentRun, shot: Shot):
+    final = dict(finalVideoUrl=shot.videoUrl, status="completed", stage="completed",
+                 progress=100, error=None, updatedAt=time.time())
+    return final, _runtime_snapshot(run.model_copy(update=final))
+
+
+def _write_completion(run: AgentRun, snapshot) -> bool:
+    try:
+        return _persist_snapshot(*snapshot, expected_run=run)
+    except (sqlite3.Error, OSError):
+        logger.exception("Final write pending for run %s. Retaining the result for reconciliation.", run.id)
+        return False
+
+
+def _publish_completion(run: AgentRun, final) -> None:
+    if agent_runs.get(run.id) is run:
+        for name, value in final.items():
+            setattr(run, name, value)
+
+
 async def finalize_single_run(run: AgentRun) -> None:
     """Finalize the single persisted scene; no multi-clip assembly exists."""
     if len(run.scenes) != 1 or run.scenes[0].status != "completed":
@@ -1222,17 +1244,9 @@ async def finalize_single_run(run: AgentRun) -> None:
         return
     # Keep the live entry at result_ready until SQLite accepts both the run
     # and the shot. A later pass can complete it without contacting a provider.
-    final = dict(finalVideoUrl=shot.videoUrl, status="completed", stage="completed",
-                 progress=100, error=None, updatedAt=time.time())
-    snapshot = _runtime_snapshot(run.model_copy(update=final))
-    try:
-        committed = await run_blocking("generation_persist", _persist_snapshot, *snapshot, expected_run=run)
-    except (sqlite3.Error, OSError):
-        logger.exception("Final write pending for run %s. Retaining the result for reconciliation.", run.id)
-        return
-    if committed and agent_runs.get(run.id) is run:
-        for name, value in final.items():
-            setattr(run, name, value)
+    final, snapshot = _completion_snapshot(run, shot)
+    if await run_blocking("generation_persist", _write_completion, run, snapshot):
+        _publish_completion(run, final)
 
 
 async def _persist_received_result(run: AgentRun) -> None:
@@ -1477,10 +1491,15 @@ def _settle_local_result(run: AgentRun, shot: Shot, expire_reason: Optional[str]
     if not result:
         return False
     apply_dreamina_result_to_shot(shot, result, app_config.OUTPUTS_DIR / run.id / shot.id)
-    run.finalVideoUrl = shot.videoUrl
-    run.status = "completed"
     run.error = None
-    sync_run_from_shots(run)
+    sync_run_from_shots(run, persist=False)
+    # Startup uses the ordinary async checkpoint and finalization path. The
+    # synchronous expiry pass must also wait for a durable write before it
+    # exposes completion. A failed write leaves result_ready for the next pass.
+    if expire_reason is not None:
+        final, snapshot = _completion_snapshot(run, shot)
+        if _write_completion(run, snapshot):
+            _publish_completion(run, final)
     return True
 
 
@@ -1587,6 +1606,14 @@ def _check_receipt(shot: Shot, submit_id: Optional[str]) -> None:
         raise JimengCliTaskPending(shot.externalTaskId, detail="返回的任务编号不匹配，继续核对原任务")
 
 
+def _unrelated_task_failure(shot: Shot, exc: Union[JimengCliGenerationFailed, ExternalProviderError]) -> bool:
+    # ExternalProviderError also represents local preflight and ownership
+    # failures without a receipt. CLI generation refusals are task-specific.
+    if isinstance(exc, ExternalProviderError) and exc.submit_id is None:
+        return False
+    return bool(shot.externalTaskId and exc.submit_id != shot.externalTaskId)
+
+
 def _received_media_urls(
     result: JimengCliResult, scene_dir: Path, media_kind: str, *, require_local: bool = False,
 ) -> List[str]:
@@ -1629,6 +1656,11 @@ def _received_media_urls(
                     add_download(path)
                 continue
             parts = urlsplit(url)
+            # CDNs can use opaque, signed URLs. Reject only a known opposite
+            # media extension in the path, never a suffix in the query string.
+            other_kind = "video" if media_kind == "image" else "image"
+            if Path(unquote(parts.path)).suffix.lower() in media_extensions(other_kind):
+                continue
             if parts.scheme in ("http", "https") and parts.hostname and url not in remote:
                 remote.append(url)
         except (OSError, ValueError, RuntimeError):
@@ -1642,8 +1674,7 @@ def apply_dreamina_result_to_shot(
     scene_output_dir: Path,
     media_kind: str = "video",
 ) -> None:
-    if result.submit_id:
-        _check_receipt(shot, result.submit_id)
+    _check_receipt(shot, result.submit_id)
     if media_kind == "image" and shot.novelImageParts:
         # Split images remain in the dedicated batch folder to avoid treating
         # a partial download as a finished generation after a restart.
@@ -2028,6 +2059,9 @@ async def reconcile_late_official_results() -> int:
         except (JimengCliGenerationFailed, ExternalProviderError) as exc:
             if run.status != "reconciling":
                 continue
+            if _unrelated_task_failure(shot, exc):
+                logger.warning("Ignoring a failure for a different or missing receipt on scene %s.", shot.id)
+                continue
             if isinstance(exc, ExternalProviderError) and exc.retryable:
                 logger.warning("Late reconciliation query failed for scene %s; will retry: %s", shot.id, exc)
                 await persist_runtime_state_async(run)
@@ -2232,6 +2266,17 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     shot = shots_db.get(task.scene_id)
     if not run or not shot:
         raise RuntimeError(f"Generation task state is missing: {task.run_id}/{task.scene_id}")
+    try:
+        await _generate_scene(task, account, run, shot)
+    except (JimengCliGenerationFailed, ExternalProviderError) as exc:
+        # Validate before the scheduler can authorize a new paid submission
+        # or refund the accepted one based on another task's rejection.
+        if _unrelated_task_failure(shot, exc):
+            raise JimengCliTaskPending(shot.externalTaskId, detail="失败回执的任务编号缺失或不匹配") from exc
+        raise
+
+
+async def _generate_scene(task: GenerationTask, account: GenerationAccount, run: AgentRun, shot: Shot) -> None:
     if shot.status in {"completed", "failed"}:
         return
     if shot.externalSubmissionUncertain and not shot.externalTaskId:

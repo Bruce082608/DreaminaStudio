@@ -1891,6 +1891,77 @@ class DreaminaImageResultTest(unittest.IsolatedAsyncioTestCase):
 class DreaminaQueryResilienceTest(unittest.IsolatedAsyncioTestCase):
     """Transient query failures stay on the owning account instead of requeueing."""
 
+    async def test_split_receipts_cannot_be_discarded_by_a_later_error_or_other_task(self):
+        accepted = b'{"submit_id":"accepted","gen_status":"processing"}'
+        overload = b'{"ret":1310,"message":"ExceedConcurrencyLimit"}'
+        other = b'{"submit_id":"foreign","gen_status":"failed"}'
+        for backend in ("dreamina", "legacy"):
+            for code, out, err in (
+                (1, accepted, overload), (1, overload, accepted),
+                (1, accepted + b"\n" + overload, b""), (0, accepted + b"\n" + overload, b""),
+                (0, accepted + b"\n" + other, b""), (1, accepted, other),
+            ):
+                process = FakeCliProcess(returncode=code, stdout=out, stderr=err)
+                submitted = []
+                conflict = other in out or other in err
+                expected = jimeng_cli.JimengCliSubmissionUncertain if conflict else jimeng_cli.JimengCliTaskPending
+                with (
+                    self.subTest(backend=backend, code=code, out=out, err=err), tempfile.TemporaryDirectory() as folder,
+                    patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)) as spawn,
+                    patch.object(jimeng_cli, "reference_image_cache_root", return_value=Path(folder)),
+                    patch.object(jimeng_cli, "cli_working_directory", return_value=Path(folder)),
+                ):
+                    with self.assertRaises(expected):
+                        await jimeng_cli.generate_video(
+                            prompt="test", duration=5, ratio="16:9", model="seedance2.0fast", region="cn",
+                            output_dir=Path(folder), cli_backend=backend, command_override=["fake"],
+                            on_submit=submitted.append, timeout_seconds=2,
+                        )
+                    self.assertEqual(submitted, [] if conflict else ["accepted"])
+                    self.assertEqual(spawn.await_count, 1)
+
+    async def test_nonzero_query_error_cannot_override_another_receipt(self):
+        for identity in ({"task_id": "other"}, {}, {"submit_id": "submit-owned", "data": {"taskId": "other"}}):
+            response = {**identity, "gen_status": "failed", "fail_reason": "AigcComplianceConfirmationRequired"}
+            process = FakeCliProcess(returncode=1, stdout=json.dumps(response).encode())
+            with (
+                self.subTest(identity=identity), tempfile.TemporaryDirectory() as folder,
+                patch.object(jimeng_cli.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)),
+                patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+                patch.object(jimeng_cli, "cli_working_directory", return_value=Path(folder)),
+            ):
+                with self.assertRaises(jimeng_cli.JimengCliTaskPending) as pending:
+                    await jimeng_cli.resume_dreamina_video(
+                        submit_id="submit-owned", output_dir=Path(folder), public_root=Path(folder),
+                        command_override=["fake"],
+                    )
+                self.assertEqual(pending.exception.submit_id, "submit-owned")
+
+    async def test_local_download_directory_failure_does_not_refund_an_accepted_task(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for target, method in ((Path, "mkdir"), (tempfile, "mkdtemp")):
+                with (
+                    self.subTest(method=method), patch.object(target, method, side_effect=OSError("busy disk")),
+                    patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+                    patch.object(jimeng_cli, "run_cli_json", AsyncMock()) as runner,
+                ):
+                    with self.assertRaises(jimeng_cli.JimengCliTaskPending) as pending:
+                        await jimeng_cli.resume_dreamina_video(
+                            submit_id="submit-owned", output_dir=Path(folder), public_root=Path(folder),
+                            command_override=["fake"],
+                        )
+                    self.assertEqual(pending.exception.submit_id, "submit-owned")
+                    runner.assert_not_awaited()
+
+    async def test_invalid_download_path_leaves_the_original_task_pollable(self):
+        result = {"submit_id": "submit-owned", "gen_status": "success"}
+        expected = "https://media.example/clip?signed=1"
+        runner = AsyncMock(side_effect=[{**result, "files": ["\0bad.mp4"]}, {**result, "video_url": expected}])
+        with tempfile.TemporaryDirectory() as folder:
+            received = await self.wait(folder, runner, AsyncMock())
+        self.assertEqual(received.video_url, expected)
+        self.assertEqual([call.args[0][2] for call in runner.await_args_list], ["--submit_id=submit-owned"] * 2)
+
     async def test_paid_cli_receipts_survive_nonzero_exit_and_overload(self):
         for backend in ("dreamina", "legacy"):
             for code, extra in ((1, {}), (0, {"error": {"code": 1310}})):
