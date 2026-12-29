@@ -638,6 +638,66 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             "不能同时使用",
         )
 
+    async def test_post_upload_edits_keep_client_labels_bound_to_the_dispatched_files(self):
+        # These payloads correspond to the phone browser and Android draft
+        # tests after failed uploads, explicit reordering and mixed media.
+        rows = (
+            ("@图2 走进画面", ["b", "c"], ["图2", "图3"], [], [], "图2@image_file_1 走进画面"),
+            ("@图2 走向 @同伴，运镜参考 @视频1", ["b", "a"], ["图2", "同伴"], ["v"], [],
+             "图2@image_file_1 走向 同伴@image_file_2"),
+            ("@图2走向 @同伴", ["up_b", "up_a"], ["图2", "同伴"], [], [],
+             "图2@image_file_1走向 同伴@image_file_2"),
+            ("@图20 跟随 @主角，运镜参考 @视频1", ["up_a", "up_c"], ["主角", "图20"], ["up_v"], ["up_s"],
+             "图20@image_file_2 跟随 主角@image_file_1"),
+        )
+        for kind, suffix, ids in (
+            ("image", ".png", ("a", "b", "c", "up_a", "up_b", "up_c")),
+            ("video", ".mp4", ("v", "up_v")), ("audio", ".wav", ("up_s",)),
+        ):
+            for rid in ids:
+                reference = self.add_reference(rid, rid + suffix, media_type=kind)
+                Path(reference.path).write_bytes(rid.encode())
+
+        calls = []
+
+        async def generate(**kwargs):
+            receipt = f"paid-{len(calls)}"
+            await kwargs["before_submit"]()
+            await kwargs["on_submit"](receipt)
+            calls.append(kwargs)
+            return JimengCliResult(f"https://media.example/{receipt}.mp4", [], receipt)
+
+        with (
+            patch.object(agent_service, "load_agent_settings", return_value=AgentSettings(jimengMode="cli")),
+            patch.object(agent_service, "generate_media", side_effect=generate),
+        ):
+            async with AsyncClient(
+                transport=ASGITransport(app=main.app), base_url="http://testserver",
+                headers={"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"},
+            ) as client:
+                for index, (text, images, roles, videos, audio, expected_prompt) in enumerate(rows):
+                    with self.subTest(text=text):
+                        params = self.payload(
+                            taskType="multimodal2video", idea=text, resolution="720p",
+                            imageIds=images, imageRoles=roles, imageNames=[i + ".png" for i in images],
+                            videoIds=videos, videoNames=[i + ".mp4" for i in videos],
+                            audioIds=audio, audioNames=[i + ".wav" for i in audio],
+                        ).model_dump()
+                        key = {"Idempotency-Key": f"post-edit-{index}"}
+                        response = await client.post("/agent/runs", headers=key, json=params)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        await self.scheduler.wait_idle(timeout=5)
+                        replay = await client.post("/agent/runs", headers=key, json=params)
+                        self.assertEqual(replay.json()["id"], response.json()["id"])
+                        self.assertEqual(replay.json()["status"], "completed")
+                        self.assertEqual(len(calls), index + 1)
+                        call = calls[-1]
+                        self.assertIn(expected_prompt, call["prompt"])
+                        for kind, expected in (("image", images), ("video", videos), ("audio", audio)):
+                            self.assertEqual([Path(p).read_bytes().decode() for p in call[kind + "_paths"]], expected)
+                        ledger = main.get_state_store().list_credit_transactions(run_id=response.json()["id"])
+                        self.assertEqual([tx["type"] for tx in ledger], ["debit"])
+
     async def test_multimodal_reference_roles_default_to_library_name_or_index(self):
         local_ref = self.add_reference("ref-local-1", "IMG_001.png")
         library_ref = self.add_reference("ref-lib-1", "小照.png", in_library=True)
