@@ -340,6 +340,56 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertNotIn("已自动退回", run.error)
         self.assertEqual(agent_service.late_reconciliation_candidates(), [])
 
+    async def interrupted_submission_with_lease(self):
+        _, shot, run = await self.vip_task()
+        shot.externalSubmissionUncertain = True
+        self.mark_submitted(shot, run, submit_id=None)
+        self.assertIsNotNone(self.store.acquire_jimeng_account_lease(
+            lease_id="interrupted", account_id=self.acct_a.id, run_id=run.id, scene_id=shot.id,
+            max_concurrency=1, ttl_seconds=180, bypass_queue=True,
+        ))
+        return shot, run
+
+    async def test_restart_releases_only_the_terminal_manual_hold_not_another_accepted_order(self):
+        _, interrupted = await self.interrupted_submission_with_lease()
+        _, active_shot, active_run = await self.vip_task()
+        self.mark_submitted(active_shot, active_run)
+        self.assertIsNotNone(self.store.acquire_jimeng_account_lease(
+            lease_id="still-active", account_id=self.acct_a.id, run_id=active_run.id, scene_id=active_shot.id,
+            max_concurrency=1, ttl_seconds=180, bypass_queue=True,
+        ))
+        self.scheduler.availability_predicate = lambda _: False
+        agent_service.restore_persistent_state()
+        self.assertEqual(agent_service.release_stale_generation_leases(), 0)
+        await agent_service.resume_persistent_tasks()
+        self.assertEqual([row["id"] for row in self.store.list_jimeng_account_leases()], ["still-active"])
+        await agent_service.resume_persistent_tasks()
+        self.assertEqual(self.store.get_agent_run(interrupted.id)["stage"], "manual_reconciliation")
+        self.assertEqual(self.scheduler.scheduled_run_ids(), {active_run.id})
+        self.assertEqual([row["id"] for row in self.store.list_jimeng_account_leases()], ["still-active"])
+        self.assertEqual(len(self.store.list_credit_transactions()), 2)
+        self.assertEqual(self.balance(), 860)
+
+    async def test_release_failure_rolls_back_the_manual_hold_and_preserves_the_charge(self):
+        shot, run = await self.interrupted_submission_with_lease()
+        release = self.store.release_jimeng_account_leases_for_run
+
+        def fail_release(run_id, *, connection):
+            self.assertEqual(release(run_id, connection=connection), 1)
+            raise sqlite3.OperationalError("simulated rollback")
+
+        with patch.object(self.store, "release_jimeng_account_leases_for_run", side_effect=fail_release):
+            with self.assertRaises(sqlite3.OperationalError):
+                await agent_service.hold_uncertain_submission(run, shot, "pending")
+        self.assertEqual(self.store.get_agent_run(run.id)["status"], "generating")
+        self.assertTrue(self.store.has_jimeng_scene_lease(run.id, shot.id))
+        agent_service.restore_persistent_state()
+        await agent_service.resume_persistent_tasks()
+        self.assertEqual(self.store.get_agent_run(run.id)["stage"], "manual_reconciliation")
+        self.assertFalse(self.store.has_jimeng_scene_lease(run.id, shot.id))
+        self.assertEqual(self.balance(), 930)
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=run.id)), 1)
+
     async def test_recovery_keeps_charged_orders_above_reduced_capacity(self):
         orders = [await self.vip_task() for _ in range(3)]
         self.mark_submitted(orders[0][1], orders[0][2])

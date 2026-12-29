@@ -401,6 +401,11 @@ def _write_runtime_snapshot(payload, shots):
         store.upsert_agent_run(payload, connection=connection)
         for shot in shots:
             store.upsert_shot(shot, connection=connection)
+        if payload["status"] == "failed" and payload.get("stage") == "manual_reconciliation":
+            # Startup checks abandoned leases before marking a lost receipt
+            # terminal. Only this order is now ineligible for execution. The
+            # charge stays pending manual review, but the account slot is free.
+            store.release_jimeng_account_leases_for_run(payload["id"], connection=connection)
         notice = account_service.run_transition_notification(store, connection, payload, previous_status)
     _publish_committed_snapshot(payload, previous_status, notice)
     return True
