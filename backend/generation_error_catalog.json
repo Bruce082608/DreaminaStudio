@@ -31,6 +31,7 @@
   {"id":"official_credit","pattern":"(?:即梦|官方|生成账号).*(?:积分不足|余额不足)|insufficient.*(?:credit|balance)|not enough credits","message":"服务器功能维护中，请稍等。","account":true},
   {"id":"final_generation","pattern":"final generation failed|最终生成阶段失败","message":"即梦在最终生成阶段失败，官方未提供更具体原因。"},
   {"id":"moderation","pattern":"TNS check did not pass|内容安全|内容审核|违规|敏感内容|不符合平台规则|content.*(?:blocked|rejected|violation)|sensitive content","message":"内容未通过即梦平台审核，请调整提示词或参考素材。"},
+  {"id":"novel_parameter","pattern":"即梦参数校验未通过","message":"即梦参数校验未通过，请修改生成参数或参考素材后重试。"},
   {"id":"duration_metadata","pattern":"missing duration metadata","message":"参考音视频缺少时长信息，请重新上传有效素材。"},
   {"id":"upload_commit","pattern":"commit phase,|素材上传提交阶段失败","message":"即梦素材上传提交阶段失败，请稍后重试。"},
   {"id":"upload","pattern":"upload (?:resource|image|video|audio)|upload phase|素材上传失败","message":"参考素材上传至即梦失败，请检查素材后重试。"},

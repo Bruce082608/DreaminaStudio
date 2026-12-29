@@ -536,6 +536,39 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 170)
         self.assertEqual(len(store.list_credit_transactions(user_id=self.user.id, transaction_type="refund")), 2)
 
+    async def test_workspace_retry_checks_a_late_scene_error_inside_the_charge(self):
+        run = await self.create_run(self.payload(), "late-error-workspace-retry")
+        task = GenerationTask(run_id=run.id, scene_id=run.scenes[0].id)
+        account = GenerationAccount(id="test-account", max_concurrency=1)
+        failure = JimengCliGenerationFailed(submit_id="failed", reason="测试生成失败", result={})
+        await main.handle_generation_failure(task, account, failure, will_retry=False)
+        run_retries.set_enabled(run.id, self.user, True)
+        store = main.get_state_store()
+        submit = self.scheduler.submit_many
+
+        async def corrected_reason(tasks, before_enqueue):
+            prior = store.get_agent_run(run.id)
+            prior["scenes"][0]["error"] = "missing duration metadata"
+            store.upsert_agent_run(prior)
+            return await submit(tasks, before_enqueue)
+
+        with (
+            patch.object(self.scheduler, "submit_many", side_effect=corrected_reason),
+            patch.object(agent_service, "generate_media", AsyncMock(return_value=JimengCliResult(
+                video_url="https://example.test/unwanted.mp4", files=[], submit_id="unwanted",
+            ))) as generate,
+        ):
+            await run_retries.dispatch_ready_retries()
+            await self.scheduler.wait_idle(timeout=3)
+            await run_retries.dispatch_ready_retries()
+            await self.scheduler.wait_idle(timeout=3)
+            generate.assert_not_awaited()
+        self.assertEqual([row["id"] for row in store.list_agent_runs(user_id=self.user.id)], [run.id])
+        self.assertEqual(len(store.list_credit_transactions(user_id=self.user.id)), 2)
+        state = store.get_agent_run_retry(run.id)
+        self.assertFalse(state["enabled"])
+        self.assertIn("修改", state["error"])
+
     async def test_stopping_workspace_retry_during_admission_discards_the_queued_attempt(self):
         run = await self.create_run(self.payload(), "stop-workspace-retry")
         task = GenerationTask(run_id=run.id, scene_id=run.scenes[0].id)

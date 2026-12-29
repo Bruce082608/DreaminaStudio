@@ -1,6 +1,7 @@
 """Paid HTTP providers must never repeat a POST when its response is lost."""
 import asyncio
 import inspect
+import json
 import sqlite3
 import time
 from unittest.mock import AsyncMock, patch
@@ -8,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from backend import agent_service, app_config, ark_provider, main, minimax_provider, run_retries, runtime_state, zexi_provider
+from backend import studio_actions, studio_agent
 from backend.generation_scheduler import GenerationAccount
 from backend.jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain
 from backend.model_availability import set_model_availability
@@ -15,6 +17,8 @@ from backend.provider_errors import ExternalProviderError, ExternalTaskPending
 from backend.provider_submission import submission_headers
 from backend.test_account_pool_resilience import AccountPoolTestCase
 from backend.test_ark_provider import MP4_BYTES
+from backend.test_director_paid_intent import plan
+from backend.test_studio_agent import ScriptedModel, chat_body, stream_events, user_message
 
 
 LANES = (
@@ -467,6 +471,115 @@ class ProviderSubmissionTest(AccountPoolTestCase):
                     )),
                 ):
                     self.assertEqual(await module._create_task({}), "upstream-receipt")
+
+    async def rejected_shot(self, lane, *, director=True, code=None, correct=False):
+        module, _, model, resolution = next(item for item in LANES if item[1] == lane)
+        set_model_availability(model, True)
+        self.scheduler.register_account(GenerationAccount(id=lane, backend=lane))
+        calls = []
+        error = code or ("InvalidParameter" if lane == "ark" else "2013")
+
+        def gateway(request):
+            calls.append(request.method)
+            if correct and request.method == "GET":
+                self.assertTrue(request.url.path.endswith("/edited"))
+                return httpx.Response(200, json={"id": "edited", "status": "succeeded"})
+            if correct and json.loads(request.content)["duration"] == 6:
+                return httpx.Response(200, json={"id": "edited"})
+            return httpx.Response(400, json={"error": {"code": error, "message": "unsupported duration"}})
+
+        model_stub = ScriptedModel([plan(model=model, resolution=resolution), "开始生成。"])
+        auth = {"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver",
+                                     headers=auth) as client:
+            with (
+                patch.object(app_config, "STUDIO_AGENT_ENABLED", True),
+                patch.object(app_config, "DEEPSEEK_API_KEY", "offline"),
+                patch.object(app_config, f"{lane.upper()}_API_KEY", "fake-provider-key-0123456789"),
+                patch.object(studio_agent, "build_model", model_stub.model),
+                patch.object(module, "_client", lambda: fake_client(gateway)),
+            ):
+                if director:
+                    body = {**chat_body("conv-invalid-media", [user_message("请拍一段咖啡广告")]), "executionMode": "auto"}
+                    response = await client.post("/studio-agent/chat", json=body)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    events = stream_events(response.text)
+                    output, = [e["output"] for e in events if e["type"] == "tool-output-available"]
+                    self.assertTrue(output.get("autoExecuted"), output)
+                    path = f"/studio-agent/actions/{output['actionId']}"
+                    await self.scheduler.wait_idle(timeout=4)
+                    await studio_actions.dispatch_running_plans()
+                    await self.scheduler.wait_idle(timeout=4)
+                    agent_service.restore_persistent_state()
+                    await agent_service.resume_persistent_tasks()
+                    await studio_actions.dispatch_running_plans()
+                    await self.scheduler.wait_idle(timeout=4)
+                    view = (await client.get(path)).json()
+                    self.assertEqual(calls, ["POST"], view.get("pauseReason"))
+                    self.assertEqual(view["status"], "partial")
+                    self.assertIn("修改", view["pauseReason"])
+                    self.assertFalse(view.get("awaitingRetryFollowup"))
+                else:
+                    response = await client.post("/agent/runs", json={
+                        "taskType": "text2video", "idea": "清晨湖面", "duration": 5,
+                        "jimengModel": model, "ratio": "16:9", "resolution": resolution,
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    await self.scheduler.wait_idle(timeout=4)
+                    path = "/agent/runs/" + response.json()["id"]
+                    view = (await client.get(path + "?follow_retry=true")).json()
+                    denied = await client.patch(path + "/auto-retry", json={"enabled": True})
+                    self.assertFalse((view.get("autoRetry") or {}).get("canStart"))
+                    self.assertEqual(denied.status_code, 409)
+                    self.assertIn("修改", denied.json()["detail"])
+                    self.assertNotIn("受理", denied.json()["detail"])
+                    await run_retries.dispatch_ready_retries()
+                    self.assertEqual(calls, ["POST"])
+                entries = self.store.list_credit_transactions(user_id=self.user.id)
+                self.assertCountEqual([entry["type"] for entry in entries], ["debit", "refund"])
+                self.assertEqual(sum(entry["amount"] for entry in entries), 0)
+                if correct:
+                    edited = await client.post(path + "/shots/0/edit", json={
+                        "expectedUpdatedAt": view["updatedAt"], "duration": 6,
+                    })
+                    self.assertEqual(edited.status_code, 200, edited.text)
+                    revised = edited.json()
+                    self.assertEqual(revised["status"], "pending")
+                    self.assertFalse(revised.get("pauseReason"))
+                    stale = await client.post(path + "/approve", json={
+                        "expectedUpdatedAt": view["updatedAt"], "expectedCredits": view["remainingCredits"],
+                    })
+                    self.assertEqual(stale.status_code, 409)
+                    self.assertEqual(calls, ["POST"])
+                    delivery = JimengCliResult("https://media.example.test/edited.mp4", [], "edited")
+                    with patch.object(ark_provider, "_collect_success", AsyncMock(return_value=delivery)):
+                        approved = await client.post(path + "/approve", json={
+                            "expectedUpdatedAt": revised["updatedAt"], "expectedCredits": revised["remainingCredits"],
+                        })
+                        self.assertEqual(approved.status_code, 200, approved.text)
+                        await self.scheduler.wait_idle(timeout=4)
+                    self.assertEqual(calls, ["POST", "POST", "GET"])
+                    run = (await client.get(path)).json()["shots"][0]["run"]
+                    saved = self.store.get_agent_run(run["id"])
+                    self.assertEqual((saved["duration"], saved["status"]), (6, "completed"))
+                    txs = self.store.list_credit_transactions(user_id=self.user.id)
+                    self.assertEqual(len(txs), 3)
+                    self.assertEqual(sum(entry["amount"] for entry in txs), -revised["remainingCredits"])
+
+    async def test_user_edit_reopens_a_rejected_plan_at_the_new_price_only_after_confirmation(self):
+        await self.rejected_shot("ark", correct=True)
+
+    async def test_director_cannot_repeat_ark_parameter_errors_after_restart(self):
+        await self.rejected_shot("ark")
+
+    async def test_director_cannot_repeat_minimax_parameter_errors_after_restart(self):
+        await self.rejected_shot("minimax")
+
+    async def test_workspace_cannot_auto_retry_a_parameter_error(self):
+        await self.rejected_shot("ark", director=False)
+
+    async def test_director_cannot_repeat_a_provider_restriction_on_reference_photos(self):
+        await self.rejected_shot("ark", code="InputImageSensitiveContentDetected.PrivacyInformation")
 
     async def test_minimax_529_receipt_is_persisted_then_only_polled_via_api(self):
         set_model_availability("minimax_h3", True)

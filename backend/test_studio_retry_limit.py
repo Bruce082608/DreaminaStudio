@@ -211,6 +211,58 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.action(action_id)["status"], "completed")
         self.assertEqual(len(self.scheduler.tasks), 1)
 
+    async def test_scene_input_error_is_not_hidden_by_a_generic_run_failure(self):
+        action_id = await self.start_plan()
+        original = self.fail_refunded(action_id, error="生成失败")
+        run = main.agent_runs[original]
+        run.scenes[0].error = "missing duration metadata"
+        agent_service.persist_runtime_state(run)
+        await studio_actions.dispatch_plan(action_id)
+        current = self.action(action_id)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertIn("修改", current["payload"]["pauseReason"])
+        self.assertEqual(current["payload"]["shots"][0]["runId"], original)
+
+    async def test_prepared_parameter_retry_from_an_older_server_is_withdrawn_after_restart(self):
+        action_id = await self.start_plan()
+        original = self.fail_refunded(action_id, error="MiniMax 参数校验未通过")
+        with (
+            patch.object(studio_actions, "failure_allows_auto_retry", return_value=True),
+            patch.object(studio_actions.video_service, "create_run", side_effect=HTTPException(503, "队列已满")),
+        ):
+            await studio_actions.dispatch_plan(action_id)
+        self.assertTrue(self.action(action_id)["payload"]["shots"][0]["autoRetryPending"])
+        main.agent_runs.clear()
+        main.agent_run_idempotency.clear()
+        for _ in range(2):
+            await studio_actions.dispatch_plan(action_id)
+        current = self.action(action_id)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(current["status"], "partial")
+        self.assertIn("修改", current["payload"]["pauseReason"])
+        self.assertEqual(current["payload"]["shots"][0]["runId"], original)
+        self.assertEqual(self.balance(self.alice), 500)
+
+    async def test_parameter_rejection_arriving_during_admission_rolls_back_an_automatic_retry(self):
+        action_id = await self.start_plan()
+        original = self.fail_refunded(action_id)
+        submit = self.scheduler.submit_many
+
+        async def latest_reason(*args, **kwargs):
+            prior = self.store.get_agent_run(original)
+            prior["error"] = "方舟参数校验未通过"
+            self.store.upsert_agent_run(prior)
+            return await submit(*args, **kwargs)
+
+        with patch.object(self.scheduler, "submit_many", side_effect=latest_reason):
+            await studio_actions.dispatch_plan(action_id)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), 500)
+        current = self.action(action_id)
+        self.assertIn("修改", current["payload"]["pauseReason"])
+        self.assertEqual(current["payload"]["shots"][0]["runId"], original)
+        self.assertEqual(len(self.store.list_credit_transactions(user_id=self.alice.id)), 2)
+
     async def test_late_success_with_a_prepared_retry_survives_restart_without_resubmission(self):
         action_id = await self.start_plan()
         original = self.fail_refunded(action_id)

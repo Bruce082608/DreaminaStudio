@@ -65,7 +65,10 @@ try:
     from .state_store import PLAN_RUN_KEY, RecordNotFoundError
     from .studio_intent import DirectorConflict, DirectorTurn
     from .settings_service import assert_task_submission_allowed, default_generation_model
-    from .generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
+    from .generation_errors import (
+        INPUT_CHANGE_KINDS, INPUT_CHANGE_NOTICE, failure_allows_auto_retry, failure_kind, hide_account_fault,
+        public_generation_error, retry_blocking_failure, viewer_error,
+    )
     from .performance import finish_before_cancel, run_blocking
     from .upload_service import disk_operation, fingerprint_video, register_generated_image, video_file_identity
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
@@ -93,7 +96,10 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from state_store import PLAN_RUN_KEY, RecordNotFoundError
     from studio_intent import DirectorConflict, DirectorTurn
     from settings_service import assert_task_submission_allowed, default_generation_model
-    from generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
+    from generation_errors import (
+        INPUT_CHANGE_KINDS, INPUT_CHANGE_NOTICE, failure_allows_auto_retry, failure_kind, hide_account_fault,
+        public_generation_error, retry_blocking_failure, viewer_error,
+    )
     from performance import finish_before_cancel, run_blocking
     from upload_service import disk_operation, fingerprint_video, register_generated_image, video_file_identity
 
@@ -258,6 +264,7 @@ def event_needs_retry(payload: Dict[str, Any], event: Dict[str, Any]) -> bool:
         and shot.get("runId") == event.get("runId")
         and _shot_state(shot) == "failed"
         and _round_retries(shot) < MAX_AUTO_RETRIES
+        and failure_allows_auto_retry(shot.get("error"))
         and failure_allows_auto_retry(event.get("error"))
     )
 
@@ -275,6 +282,8 @@ def retry_limit_event(payload: Dict[str, Any], event: Dict[str, Any]) -> bool:
         and shot.get("outcome") == "failed" and not shot.get("autoRetryStopped")
         and not shot.get("manualSettlement")
         and not shot.get("refundPending")
+        and failure_allows_auto_retry(shot.get("error"))
+        and failure_allows_auto_retry(event.get("error"))
         and _round_retries(shot) >= MAX_AUTO_RETRIES
     )
 
@@ -1185,6 +1194,9 @@ async def edit_plan_shot(
                 if shot.get("generatedReferenceId") and payload.get("phase") == PHASE_REFERENCES:
                     _renew_generated_reference(payload, shot)
                 _start_new_attempt(shot, reason="已修改分镜，等待确认")
+                if payload.get("pauseReason") == INPUT_CHANGE_NOTICE:
+                    # Another shot can still require an edit or settlement.
+                    payload["pauseReason"] = _manual_pause_reason(_phase_shots(payload))
                 payload["events"] = [
                     event for event in payload.get("events", [])
                     if event.get("shot") != index and event["type"] != EVENT_ALL_SUCCEEDED
@@ -1656,6 +1668,10 @@ def _retry_source_valid(shot: Dict[str, Any], prior: AgentRun, connection=None) 
     if shot.get("qualityRetryPending"):
         revision = shot["history"][-1].get("qualityRevision")
         return bool(revision and shot["history"][-1].get("qualityDigest") and revision == _review_revision(prior))
+    if not shot.get("manualRetryPending") and retry_blocking_failure(
+        prior.error, *(scene.error for scene in prior.scenes),
+    ):
+        return False
     confirmed_refund = bool(shot.get("manualRetryPending") and shot["history"][-1].get("manualSettlement") == "manual_refunded")
     return (prior.status == "failed" and prior.stage != "manual_reconciliation"
             and (prior.stage == "manual_refunded") == confirmed_refund and not _refund_pending(prior, connection))
@@ -1741,7 +1757,10 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
             if shot.get("standalone"):
                 shot["request"]["folderKey"] = run.folderKey or ""
             outcome = RUN_OUTCOMES[run.status]
-            error = (hide_account_fault(run.error) or "生成失败") if outcome == "failed" else None
+            error = None
+            if outcome == "failed":
+                blocker = retry_blocking_failure(run.error, *(scene.error for scene in run.scenes))
+                error = hide_account_fault(blocker or run.error) or "生成失败"
             if outcome == "failed" and run.stage in MANUAL_SETTLEMENTS:
                 shot["manualSettlement"] = run.stage
                 error = MANUAL_SETTLEMENTS[run.stage]
@@ -1876,8 +1895,13 @@ def _manual_pause_reason(shots: List[Dict[str, Any]]) -> Optional[str]:
         return RESELECT_TAKE
     if any(shot.get("refundPending") for shot in shots):
         return REFUND_PENDING
-    return next((reason for stage, reason in MANUAL_SETTLEMENTS.items()
-                 if any(shot.get("manualSettlement") == stage for shot in shots)), None)
+    for stage, reason in MANUAL_SETTLEMENTS.items():
+        if any(shot.get("manualSettlement") == stage for shot in shots):
+            return reason
+    if any(shot.get("outcome") == "failed" and failure_kind(shot.get("error")) in INPUT_CHANGE_KINDS
+           for shot in shots):
+        return INPUT_CHANGE_NOTICE
+    return None
 
 
 def _settle_status(payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
@@ -2306,6 +2330,8 @@ async def retry_shot(
                 f"这个镜头已经自动重试了 {MAX_AUTO_RETRIES} 次，不能再自动重试。"
                 "请告诉用户失败原因，用户可以在方案卡片上点「继续生成」手动重试"
             )}
+        if not shot.get("manualSettlement") and failure_kind(shot.get("error")) in INPUT_CHANGE_KINDS:
+            return {"error": INPUT_CHANGE_NOTICE}
         if shot.get("manualSettlement") or not failure_allows_auto_retry(shot.get("error")):
             return {"error": "原任务提交状态未确认，请先查询原任务"}
         if max_credits is not None and max(shot["credits"], shot.get("approvedCredits", 0)) > max_credits:
@@ -2378,7 +2404,7 @@ def plan_run_auto_retry(run: AgentRun, action: Optional[Dict[str, Any]]) -> Opti
     awaiting_tuning = shot in tuning_targets(action, payload.get("events") or []).values()
     failed_and_retryable = (run.status == "failed" and run.stage not in MANUAL_SETTLEMENTS
                             and (_auto_retries_left(shot) > 0 or awaiting_tuning)
-                            and failure_allows_auto_retry(run.error))
+                            and not retry_blocking_failure(run.error, *(scene.error for scene in run.scenes)))
     enabled = (
         not stopped and action["status"] in {STATUS_RUNNING, STATUS_PARTIAL} and autopilot_enabled(payload)
         and (prepared or run.status in ACTIVE_RUN_STATUSES or failed_and_retryable)
@@ -2637,6 +2663,8 @@ def classify_failure(error: Optional[str]) -> Tuple[str, str]:
         "minimax_moderation", "minimax_output_moderation", "minimax_identity",
     }:
         cause = "内容安全审核未通过"
+    if kind in INPUT_CHANGE_KINDS:
+        return cause, INPUT_CHANGE_NOTICE
     if not failure_allows_auto_retry(message):
         return cause, "先确认上游是否已受理原任务"
     return cause, "用用户已确认的原提示词和参数重试"

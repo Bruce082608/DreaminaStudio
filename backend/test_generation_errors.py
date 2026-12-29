@@ -2,11 +2,42 @@ import json
 import unittest
 from pathlib import Path
 
-from backend.generation_errors import CATALOG, extract_reason, failure_kind, public_generation_error, viewer_error
+from backend.generation_errors import (
+    CATALOG, extract_reason, failure_allows_auto_retry, failure_kind, public_generation_error, viewer_error,
+)
 from backend import jimeng_cli, studio_actions
 
 
 class GenerationErrorTest(unittest.TestCase):
+    def test_invalid_inputs_cannot_be_retried_as_is_or_mistaken_for_an_unknown_receipt(self):
+        for message in (
+            "即梦参数校验未通过：图片尺寸不支持", "missing duration metadata", "方舟参数校验未通过",
+            "MiniMax 参数校验未通过", "提示词含身份声明被 MiniMax 拒绝", "InputImageSensitiveContentDetected.PrivacyInformation",
+            "InputTextIpBlock", "pre-TNS check did not pass", "输入内容未通过方舟内容审核", "参考音频未通过 MiniMax 内容审核",
+        ):
+            with self.subTest(reason=message):
+                self.assertFalse(failure_allows_auto_retry(message))
+                cause, advice = studio_actions.classify_failure(message)
+                self.assertIn("修改", advice)
+                self.assertNotIn("受理", advice)
+                self.assertTrue(cause)
+        for message in ("post-tns check did not pass", "生成结果未通过方舟内容审核", "生成结果未通过 MiniMax 内容审核",
+                        "upload phase, no file upload", "saveResourceRef failed", "网络超时", "服务繁忙"):
+            with self.subTest(transient=message):
+                self.assertTrue(failure_allows_auto_retry(message))
+        self.assertIn("受理", studio_actions.classify_failure("提交响应不确定，避免重复扣费")[1])
+
+    def test_stale_event_without_error_cannot_retry_a_rejected_input_at_either_end_of_a_round(self):
+        shot = {"index": 0, "status": "submitted", "runId": "failed", "outcome": "failed",
+                "error": "MiniMax 参数校验未通过"}
+        payload = {"shots": [shot], "perShotRetries": True, "autoExecute": True}
+        event = {"type": "shot_failed", "shot": 0, "runId": "failed"}
+        self.assertFalse(studio_actions.event_needs_retry(payload, event))
+        shot.update(autoRetries=studio_actions.MAX_AUTO_RETRIES)
+        self.assertFalse(studio_actions.retry_limit_event(payload, event))
+        self.assertEqual(studio_actions._settle_status(payload, None), "partial")
+        self.assertIn("修改", payload["pauseReason"])
+
     def test_novel_item_feedback_survives_wrapping_history_and_notices(self):
         detail = '第2张参考图中的"蓝发角色"涉及游戏IP，未通过本次版权审核。'
         summary = '生成结果未通过即梦内容审核，请调整提示词或参考素材'

@@ -170,5 +170,9 @@
   {
     "input": "MiniMax 参数校验未通过：invalid params (2013)\n{\"fail_reason\": \"MiniMax 参数校验未通过：invalid params (2013)（2013）\", \"upstream\": null}",
     "kind": "minimax_parameter"
+  },
+  {
+    "input": "即梦参数校验未通过：图片尺寸超出模型限制（INVALID_ARGUMENT）",
+    "kind": "novel_parameter"
   }
 ]

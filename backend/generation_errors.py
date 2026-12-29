@@ -90,9 +90,33 @@ def hide_run_faults(payload: dict) -> dict:
     return result
 
 
+# Preserve user intent. Identical retries cannot repair rejected request
+# parameters, unsupported input or missing source metadata. A verdict on a
+# generated output, on the other hand, does not rule out a later attempt.
+INPUT_CHANGE_KINDS = frozenset({
+    "ark_parameter", "minimax_parameter", "novel_parameter", "duration_metadata",
+    "ark_real_person", "input_text_block", "pre_moderation", "ark_input_moderation",
+    "minimax_moderation", "minimax_identity",
+})
+INPUT_CHANGE_NOTICE = "原样提交无法解决此问题，自动重试已暂停。请修改生成参数、提示词或参考素材后重新确认。"
+
+
+def retry_blocking_failure(*errors: str | None) -> str | None:
+    """Prefer unknown settlement over input errors, even with a generic summary."""
+    rejected = None
+    for error in dict.fromkeys(errors):
+        if not error:
+            continue
+        kind = failure_kind(error)
+        if kind == "submission_uncertain":
+            return error
+        if not rejected and kind in INPUT_CHANGE_KINDS:
+            rejected = error
+    return rejected
+
+
 def failure_allows_auto_retry(error: str | None) -> bool:
-    # An uncertain submission may already have been accepted and charged upstream.
-    return failure_kind(error or "") != "submission_uncertain"
+    return retry_blocking_failure(error) is None
 
 
 PARAMETERS = {'model_version': '模型', 'video_resolution': '视频分辨率', 'resolution_type': '图片分辨率', 'duration': '时长', 'ratio': '画幅比例', 'prompt': '提示词', 'generate_num': '生成数量', 'image': '参考图片', 'images': '参考图片', 'video': '参考视频', 'audio': '参考音频', 'width': '宽度', 'height': '高度', 'first': '首帧图片', 'last': '尾帧图片', 'submit_id': '任务编号'}

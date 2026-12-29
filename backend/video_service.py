@@ -418,6 +418,10 @@ async def charge_and_enqueue_run(
                         prior.userId != user.id or prior.status != "failed"
                         or prior.stage in {"manual_reconciliation", "manual_refunded"}
                         or prior.updatedAt != auto_retry_from.updatedAt
+                        # A recovery write can correct a scene reason without
+                        # advancing the run timestamp. Re-evaluate before paying.
+                        or prior.error != auto_retry_from.error
+                        or [s.error for s in prior.scenes] != [s.error for s in auto_retry_from.scenes]
                         or not retry_refund_verified(store, connection, prior)
                         or not store.advance_agent_run_retry(prior.id, run.id, connection=connection)
                     ):

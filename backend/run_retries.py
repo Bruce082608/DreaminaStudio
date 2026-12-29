@@ -14,7 +14,7 @@ try:
     from .billing_service import retry_refund_verified
     from .deps import revalidate_session
     from .dreamina_capabilities import VIDEO_TASK_TYPES
-    from .generation_errors import failure_allows_auto_retry
+    from .generation_errors import INPUT_CHANGE_NOTICE, failure_kind, retry_blocking_failure
     from .performance import finish_before_cancel, run_blocking
     from .schemas import AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from .state_store import PLAN_RUN_KEY, RecordNotFoundError
@@ -27,7 +27,7 @@ except ImportError:  # pragma: no cover
     from billing_service import retry_refund_verified
     from deps import revalidate_session
     from dreamina_capabilities import VIDEO_TASK_TYPES
-    from generation_errors import failure_allows_auto_retry
+    from generation_errors import INPUT_CHANGE_NOTICE, failure_kind, retry_blocking_failure
     from performance import finish_before_cancel, run_blocking
     from schemas import AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
     from state_store import PLAN_RUN_KEY, RecordNotFoundError
@@ -49,13 +49,14 @@ def _supports_retry(run: AgentRun) -> bool:
     )
 
 
-def _confirmed_failure(run: AgentRun) -> bool:
-    return (
-        run.status == "failed"
-        and run.stage not in {"manual_reconciliation", "manual_refunded"}
-        and failure_allows_auto_retry(run.error)
-        and all(failure_allows_auto_retry(scene.error) for scene in run.scenes)
-    )
+def _retry_block(run: AgentRun) -> str | None:
+    if run.status != "failed":
+        return "视频生成失败后可开启自动重试"
+    if run.stage in {"manual_reconciliation", "manual_refunded"}:
+        return UNCERTAIN_SUBMISSION
+    if reason := retry_blocking_failure(run.error, *(scene.error for scene in run.scenes)):
+        return UNCERTAIN_SUBMISSION if failure_kind(reason) == "submission_uncertain" else INPUT_CHANGE_NOTICE
+    return None
 
 
 def get_run(run_id: str, user: UserRecord, *, follow: bool = True) -> AgentRun:
@@ -78,7 +79,7 @@ def get_run(run_id: str, user: UserRecord, *, follow: bool = True) -> AgentRun:
                 raise
             # The latest attempt may have been deleted while this request was reading it.
             state = None
-    can_start = _confirmed_failure(run) and retry_refund_verified(get_state_store(), None, run)
+    can_start = not _retry_block(run) and retry_refund_verified(get_state_store(), None, run)
     if state or can_start:
         run.autoRetry = AgentRunAutoRetry(
             canStart=can_start,
@@ -125,9 +126,9 @@ def set_enabled(
             run = AgentRun(**store.get_agent_run(state["run_id"], connection=connection))
             if run.userId != user.id:
                 raise HTTPException(status_code=403, detail="只能管理自己的自动重试")
-        if enabled and not (state and state["enabled"]) and not _confirmed_failure(run):
-            detail = UNCERTAIN_SUBMISSION if run.status == "failed" else "视频生成失败后可开启自动重试"
-            raise HTTPException(status_code=409, detail=detail)
+        if enabled and (run.status == "failed" or not (state and state["enabled"])):
+            if detail := _retry_block(run):
+                raise HTTPException(status_code=409, detail=detail)
         if enabled and run.status == "failed" and not retry_refund_verified(store, connection, run):
             raise HTTPException(status_code=409, detail=REFUND_UNVERIFIED)
         if director_turn and enabled:
@@ -176,8 +177,8 @@ async def dispatch_ready_retries() -> None:
             continue
         if run.id in busy or any(scene.status == "reconciling" for scene in run.scenes):
             continue
-        if not _confirmed_failure(run):
-            await _finish(run, UNCERTAIN_SUBMISSION)
+        if reason := _retry_block(run):
+            await _finish(run, reason)
             continue
         if run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt:
             continue
