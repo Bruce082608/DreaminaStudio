@@ -42,6 +42,7 @@ class RunsRepositoryTest {
     private fun repository(
         pollIntervalMs: Long = RunsRepository.RECONCILE_POLL_INTERVAL_MS,
         pendingDirectory: () -> java.io.File = { workspace.root.resolve("pending") },
+        configure: Response.Builder.(Request) -> Unit = {},
         respond: (Request) -> String,
     ): RunsRepository {
         val json = "application/json".toMediaType()
@@ -51,6 +52,7 @@ class RunsRepositoryTest {
             val body = if (events) "" else respond(request)
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(if (events) 503 else 200).message("mock")
+                .apply { if (!events) configure(request) }
                 .body(body.toResponseBody(json)).build()
         }.build()
         val api = Retrofit.Builder().baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
@@ -278,6 +280,56 @@ class RunsRepositoryTest {
         assertEquals(keys.first(), keys.last())
         submit("source", confirmed = true).getOrThrow()
         assertTrue(keys.first() != keys.last())
+    }
+
+    @Test
+    fun onlyAnExplicitRetiredCreationKeyAllowsAnotherManualPaidRequest() = runBlocking {
+        verifyRetiredKey { it.createRun(AgentCreatePayload(idea = "same draft")) }
+    }
+
+    @Test
+    fun onlyAnExplicitRetiredFollowUpKeyAllowsAnotherManualPaidRequest() = runBlocking {
+        verifyRetiredKey { it.createFollowUp("source", FollowUpCreatePayload("upscale", "1080p")) }
+    }
+
+    private suspend fun verifyRetiredKey(submit: suspend (RunsRepository) -> Result<AgentRun>) {
+        val keys = mutableListOf<String>()
+        val repo = repository(configure = { request ->
+            if (request.method == "POST") {
+                when (keys.size) {
+                    2 -> code(409).header("X-Required-Credits", "30")
+                    3 -> code(500).header("X-Dreamina-Retired-Key", "1")
+                    4 -> code(409).header("X-Dreamina-Retired-Key", "0")
+                    5 -> code(409).header("x-dreamina-retired-key", "1")
+                }
+            }
+        }) { request ->
+            if (request.method != "POST") return@repository "[]"
+            keys += requireNotNull(request.header("Idempotency-Key"))
+            when (keys.size) {
+                1 -> throw java.net.SocketTimeoutException("response lost")
+                in 2..5 -> """{"detail":"此提交对应的任务已删除，未重复扣费。如需重新生成，请确认内容后重新提交。"}"""
+                else -> """{"id":"new","userId":"alice"}"""
+            }
+        }
+        try {
+            repo.start("alice")
+            assertTrue(submit(repo).isFailure)
+            val priceChange = submit(repo).exceptionOrNull() as ApiException
+            assertEquals(30, priceChange.error.requiredCredits)
+            assertTrue(submit(repo).isFailure)
+            assertTrue(submit(repo).isFailure)
+            val retired = submit(repo).exceptionOrNull() as ApiException
+            assertEquals(409, retired.error.statusCode)
+            assertEquals(5, keys.size)
+            assertEquals(1, keys.toSet().size)
+            assertEquals("new", submit(repo).getOrThrow().id)
+            assertEquals(6, keys.size)
+            assertTrue(keys[5] != keys[4])
+            assertTrue(retired.error.message.contains("重新扣费"))
+        } finally {
+            repo.stop()
+        }
     }
 
     @Test

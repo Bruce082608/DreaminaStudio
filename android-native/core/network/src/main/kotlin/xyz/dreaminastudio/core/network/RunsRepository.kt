@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
+import retrofit2.HttpException
 import xyz.dreaminastudio.core.model.AgentCreatePayload
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.AgentRunAutoRetryUpdate
@@ -256,7 +257,20 @@ class RunsRepository(
         // Recover an accepted run after a lost response, even across restarts and quote changes.
         val attempt = pending.reserve(owner.cacheKey, operation, signature)
         check(session === owner) { "登录会话已变更，请刷新重试" }
-        val created = send(attempt.key)
+        val created = try {
+            send(attempt.key)
+        } catch (error: HttpException) {
+            // A price change is also a 409. Only explicit retirement permits a fresh
+            // key on the next user action. Never resubmit automatically here.
+            if (error.code() != 409 || error.response()?.headers()?.values("X-Dreamina-Retired-Key") != listOf("1")) {
+                throw error
+            }
+            if (session === owner) pending.acknowledge(attempt)
+            throw ApiException(
+                ParsedApiError(409, "原任务已删除，本次未重复扣费。再次提交会创建新任务并重新扣费，请先确认内容。"),
+                error,
+            )
+        }
         mergeRun(owner, created)
         if (session === owner) pending.acknowledge(attempt)
         return created
