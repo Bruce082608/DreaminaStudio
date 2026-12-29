@@ -1,5 +1,6 @@
 """Low-cardinality timing counters and cancellation-safe thread boundaries."""
 import asyncio
+import contextvars
 import logging
 import threading
 import time
@@ -38,14 +39,17 @@ async def finish_before_cancel(awaitable):
         raise
 
 
-async def run_blocking(name, function, *args, **kwargs):
+async def run_blocking(name, function, *args, _executor=None, **kwargs):
     def execute():
         started = time.perf_counter()
         try:
             return function(*args, **kwargs)
         finally:
             observe(name, time.perf_counter() - started)
-    return await finish_before_cancel(asyncio.to_thread(execute))
+    if _executor is None:
+        return await finish_before_cancel(asyncio.to_thread(execute))
+    context = contextvars.copy_context()
+    return await finish_before_cancel(asyncio.get_running_loop().run_in_executor(_executor, context.run, execute))
 
 
 async def event_loop_monitor():

@@ -2583,7 +2583,7 @@ class StateStore:
             return [row["id"] for row in connection.execute("""
                 SELECT id FROM studio_agent_actions
                 WHERE kind='generation_plan' AND status IN ('running','partial')
-                ORDER BY created_at ASC
+                ORDER BY CASE WHEN status='running' THEN 0 ELSE 1 END, created_at ASC
             """)]
 
     def list_studio_actions(

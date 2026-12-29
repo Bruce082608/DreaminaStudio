@@ -15,14 +15,16 @@ import time
 from unittest.mock import patch
 
 
-async def measure(count, rounds, root):
+async def measure(count, rounds, root, probe=False):
+    from fastapi import HTTPException
     from backend import app_config, studio_actions, video_service
     from backend.schemas import UserRecord
 
     store = app_config.get_state_store()
     if not store.database_path.is_relative_to(root):
         raise RuntimeError("isolated database was not initialized")
-    owner = UserRecord(id="owner", email="qa@example.invalid", name="QA", passwordHash="unused", createdAt=1)
+    owner = UserRecord(id="owner", email="qa@example.invalid", name="QA", passwordHash="unused", createdAt=1,
+                       creditBalance=500)
     store.upsert_user(owner.model_dump())
     shot = studio_actions.PlanShotInput(title="清晨", task_type="text2video", prompt="空旷的海岸，太阳从海平面升起",
                                         model="seedance2.0fast", duration=5, ratio="16:9")
@@ -37,6 +39,20 @@ async def measure(count, rounds, root):
                VALUES (?, 'owner', ?, 'generation_plan', 'partial', ?, ?, ?)""",
             ((f"plan-{index}", f"conversation-{index}", encoded, index, index) for index in range(count)),
         )
+    if probe:
+        # Simulate a just-approved plan that still needs its first queue slot.
+        # Its creation time is later than all the historical partial rows.
+        with patch.object(studio_actions, "dispatch_plan"):
+            await studio_actions.approve(action["actionId"], owner, expected_credits=action["totalCredits"])
+        assert store.get_studio_action(action["actionId"])["status"] == "running"
+    started = time.perf_counter()
+    probe_times = []
+
+    async def backpressure(*args, **kwargs):
+        assert probe and action["actionId"] in kwargs["idempotency_key"]
+        probe_times.append(1000 * (time.perf_counter() - started))
+        raise HTTPException(503, "模拟队列已满")
+
     original = store._connect
     stats = {"connections": 0, "queries": 0, "writes": 0}
 
@@ -54,35 +70,43 @@ async def measure(count, rounds, root):
         return connection
 
     times, gaps, resolutions = [], [], []
-    with patch.object(video_service, "create_run", side_effect=AssertionError("unexpected admission")) as submit:
+    with patch.object(video_service, "create_run", side_effect=backpressure) as submit:
         await studio_actions.dispatch_running_plans()
         for _ in range(rounds):
-            start = time.perf_counter()
-            clock, running = [start], True
+            started = time.perf_counter()
+            clock, running = [started], True
 
             async def heartbeat():
                 while running:
                     await asyncio.sleep(0.005)
-                    clock.append(time.perf_counter())
+                    now = time.perf_counter()
+                    # Windows asyncio timers can fire early on a 15.625 ms
+                    # monotonic clock. Count actual elapsed 5 ms intervals.
+                    if now - clock[-1] >= 0.005:
+                        clock.append(now)
 
             task = asyncio.create_task(heartbeat())
             await asyncio.sleep(0)
             await studio_actions.dispatch_running_plans()
-            elapsed = time.perf_counter() - start
+            elapsed = time.perf_counter() - started
             running = False
             await task
             times.append(elapsed * 1000)
-            gaps.append(max(b - a for a, b in zip(clock, clock[1:])) * 1000)
+            gaps.append(max((b - a for a, b in zip(clock, clock[1:])), default=elapsed) * 1000)
             resolutions.append(len(clock) - 1)
         with patch.object(store, "_connect", observed):
             await studio_actions.dispatch_running_plans()
-        submit.assert_not_called()
+        if probe:
+            assert submit.await_count == len(probe_times) == rounds + 2
+        else:
+            submit.assert_not_called()
     assert stats["writes"] == 0
     with store.connection() as connection:
         assert connection.execute(
             "SELECT COUNT(*) FROM studio_agent_actions WHERE status='partial'"
         ).fetchone()[0] == count
     return dict(plans=count, rounds=rounds, ms=round(statistics.median(times), 2),
+                approvedToQueueMs=round(statistics.median(probe_times[1:-1]), 2) if probe else None,
                 maxHeartbeatGapMs=round(statistics.median(gaps), 2),
                 heartbeats=statistics.median(resolutions), **stats)
 
@@ -91,6 +115,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plans", type=int, default=250)
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--probe", action="store_true", help="time a newer approved plan reaching a fake full queue")
     args = parser.parse_args()
     if min(args.plans, args.rounds) < 1 or not Path("backend/studio_actions.py").is_file():
         parser.error("run from a checkout with positive counts")
@@ -101,7 +126,7 @@ def main():
             if key.startswith(("DREAMINA_", "OPENAI_", "JIMENG_", "DEEPSEEK_", "MINIMAX_", "ARK_", "ZEXI_")):
                 del os.environ[key]
         os.environ.update(ENV="development", DREAMINA_DATA_DIR=str(root))
-        print(json.dumps(asyncio.run(measure(args.plans, args.rounds, root))))
+        print(json.dumps(asyncio.run(measure(args.plans, args.rounds, root, args.probe))))
 
 
 if __name__ == "__main__":

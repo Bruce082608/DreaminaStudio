@@ -35,6 +35,8 @@ import secrets
 import sqlite3
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, asynccontextmanager, nullcontext
 from functools import partial
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
@@ -1974,9 +1976,9 @@ async def _prepare_video_phase(payload: Dict[str, Any], user: UserRecord) -> Non
     payload["totalCredits"] = sum(shot["credits"] for shot in _phase_shots(payload))
 
 
-def _read_dispatch_context(store, action_id: str):
-    """Read one current plan under its lock. Never keep a connection across an await."""
-    with store.connection() as connection:
+def _read_dispatch_context(store, action_id: str, connection=None):
+    """Read the plan after taking its lock. No transaction spans an await."""
+    with store.connection() if connection is None else nullcontext(connection) as connection:
         action = store.get_studio_action(action_id, connection=connection)
         if not action or action["kind"] != KIND_PLAN or action["status"] not in {STATUS_RUNNING, STATUS_PARTIAL}:
             return None
@@ -1985,14 +1987,49 @@ def _read_dispatch_context(store, action_id: str):
         return action, user, disabled
 
 
-async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
+@asynccontextmanager
+async def _sweep_reader(store, count: int):
+    """Reuse one read-only autocommit connection on its own thread for this sweep."""
+    if count < 2:
+        yield None
+        return
+    connections = ExitStack()
+    connection = None
+
+    def read_current(action_id):
+        nonlocal connection
+        try:
+            if connection is None:
+                connection = connections.enter_context(store.connection())
+                connection.execute("PRAGMA query_only = ON")
+            return _read_dispatch_context(store, action_id, connection)
+        except sqlite3.Error:
+            # A broken connection must not prevent later plans from advancing.
+            connection = None
+            connections.close()
+            raise
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-scan") as worker:
+        async def read(action_id):
+            return await run_blocking("studio_dispatch_read", read_current, action_id, _executor=worker)
+
+        try:
+            yield read
+        finally:
+            await finish_before_cancel(asyncio.get_running_loop().run_in_executor(worker, connections.close))
+
+
+async def dispatch_plan(action_id: str, *, per_shot: bool = False, _reader=None) -> None:
     """Submit waiting shots while the user has room, note finished runs, settle the status."""
     async with plan_lock(action_id):
         store = get_state_store()
         if action_id in _stopping_plans:
             return
         try:
-            context = await run_blocking("studio_dispatch_read", _read_dispatch_context, store, action_id)
+            if _reader is None:
+                context = await run_blocking("studio_dispatch_read", _read_dispatch_context, store, action_id)
+            else:
+                context = await _reader(action_id)
         except RecordNotFoundError:
             store.update_studio_action(action_id, status=STATUS_FAILED, expected_statuses=[STATUS_RUNNING])
             return
@@ -2188,13 +2225,16 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
 
 
 async def dispatch_running_plans() -> None:
-    for action_id in await run_blocking("studio_dispatch_index", get_state_store().list_dispatch_plan_ids):
-        if plan_is_busy(action_id):
-            continue
-        try:
-            await dispatch_plan(action_id)
-        except Exception:
-            logger.exception("Studio plan %s dispatch failed", action_id)
+    store = get_state_store()
+    ids = await run_blocking("studio_dispatch_index", store.list_dispatch_plan_ids)
+    async with _sweep_reader(store, len(ids)) as read:
+        for action_id in ids:
+            if plan_is_busy(action_id):
+                continue
+            try:
+                await dispatch_plan(action_id, _reader=read)
+            except Exception:
+                logger.exception("Studio plan %s dispatch failed", action_id)
 
 
 async def plan_dispatch_worker() -> None:

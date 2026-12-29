@@ -8,6 +8,7 @@ import json
 import inspect
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 import time
 import unittest
@@ -372,10 +373,114 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
             await studio_actions.dispatch_running_plans()
         self.assertTrue(threads)
         self.assertNotIn(threading.get_ident(), threads)
-        self.assertLessEqual(len(threads), 7)
+        self.assertLessEqual(len(threads), 2)
         self.assertLessEqual(queries.count("SELECT"), 19)
         self.assertFalse({"UPDATE", "DELETE", "INSERT"}.intersection(queries))
         self.assertEqual(len(self.scheduler.tasks), 0)
+
+    async def test_approved_plan_precedes_partial_history_and_late_edits_are_visible(self):
+        store = main.get_state_store()
+        earlier = self.propose([shot()], conversation="paused")["actionId"]
+        store.update_studio_action(earlier, status="partial")
+        ready = self.propose([shot()], conversation="ready")
+        with patch.object(studio_actions, "dispatch_plan"):
+            await studio_actions.approve(ready["actionId"], self.alice)
+        original_read, submit = store.get_studio_action, self.scheduler.submit_many
+        payload, reads = original_read(earlier)["payload"], []
+        payload["pauseReason"] = "new information"
+
+        async def edit_while_submitting(*args, **kwargs):
+            store.update_studio_action(earlier, payload=payload)
+            return await submit(*args, **kwargs)
+
+        def observe(action_id, *, connection=None):
+            action = original_read(action_id, connection=connection)
+            if connection is not None and not connection.in_transaction:
+                reads.append((action_id, action["payload"].get("pauseReason")))
+            return action
+
+        with (
+            patch.object(store, "get_studio_action", side_effect=observe),
+            patch.object(self.scheduler, "submit_many", side_effect=edit_while_submitting),
+        ):
+            await studio_actions.dispatch_running_plans()
+        self.assertEqual(reads[0][0], ready["actionId"])
+        self.assertIn((earlier, "new information"), reads)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), 500 - ready["totalCredits"])
+
+    async def test_one_failed_read_reopens_the_scan_without_losing_an_approval(self):
+        store = main.get_state_store()
+        first = self.propose([shot()], conversation="fault")["actionId"]
+        second = self.propose([shot()], conversation="other")["actionId"]
+        with patch.object(studio_actions, "dispatch_plan"):
+            await studio_actions.approve(first, self.alice)
+            await studio_actions.approve(second, self.alice)
+        original, connections = store.get_studio_action, []
+
+        def fail_first_read(action_id, *, connection=None):
+            if connection is not None and not connection.in_transaction:
+                connections.append(connection)
+                if action_id == first:
+                    raise sqlite3.OperationalError("temporary failure")
+            return original(action_id, connection=connection)
+
+        with patch.object(store, "get_studio_action", side_effect=fail_first_read):
+            await studio_actions.dispatch_running_plans()
+        self.assertIsNot(connections[0], connections[1])
+        self.assertFalse(original(first)["payload"]["shots"][0].get("runId"))
+        self.assertTrue(original(second)["payload"]["shots"][0].get("runId"))
+        await studio_actions.dispatch_running_plans()
+        self.assertTrue(original(first)["payload"]["shots"][0].get("runId"))
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
+    async def test_cancel_waits_for_the_reader_then_closes_it_on_its_own_thread(self):
+        store = main.get_state_store()
+        plans = [self.propose([shot()], conversation=f"holding-{i}")["actionId"] for i in range(2)]
+        with patch.object(studio_actions, "dispatch_plan"):
+            for action_id in plans:
+                await studio_actions.approve(action_id, self.alice)
+        connect, original = store.connection, store.get_studio_action
+        entered, resume = threading.Event(), threading.Event()
+        opened, closed, options = [], [], []
+
+        @contextmanager
+        def tracked():
+            with connect() as connection:
+                yield connection
+            closed.append((threading.get_ident(), connection))
+
+        def hold(action_id, *, connection=None):
+            opened.append((threading.get_ident(), connection))
+            options.append((connection.execute("PRAGMA query_only").fetchone()[0], connection.in_transaction))
+            entered.set()
+            if not resume.wait(5):
+                raise TimeoutError("test did not release the reader")
+            return original(action_id, connection=connection)
+
+        with (
+            patch.object(store, "connection", tracked),
+            patch.object(store, "get_studio_action", side_effect=hold),
+        ):
+            operation = asyncio.create_task(studio_actions.dispatch_running_plans())
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                for _ in range(2):
+                    operation.cancel()
+                    await asyncio.sleep(0)
+                    self.assertFalse(operation.done())
+                    self.assertTrue(studio_actions.plan_is_busy(plans[0]))
+                self.assertTrue(store.update_studio_action(plans[1], status="partial"))
+            finally:
+                resume.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await operation
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(options, [(1, False)])
+        self.assertIn(opened[0], closed)
+        self.assertFalse(studio_actions.plan_is_busy(plans[0]))
+        self.assertEqual(self.scheduler.tasks, [])
+        self.assertEqual(self.balance(self.alice), 500)
 
     async def test_broken_plan_payload_does_not_hide_a_different_approved_plan(self):
         store = main.get_state_store()
