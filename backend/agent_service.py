@@ -2145,6 +2145,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 mode=getattr(run, "upscaleMode", "") or "fast",
                 output_dir=scene_output_dir,
                 on_submit=record_external_task,
+                before_submit=record_submission_started,
                 on_update=record_external_update,
                 timeout_seconds=command_timeout_seconds,
             )
