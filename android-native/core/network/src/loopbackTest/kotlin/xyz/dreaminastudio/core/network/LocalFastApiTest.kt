@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
@@ -49,6 +50,45 @@ class LocalFastApiTest {
         }
     }
 
+    private suspend fun directorRun(
+        api: DreaminaApi, client: OkHttpClient, auth: AuthRepository, fixture: File, scope: String,
+    ): String {
+        val conversation = "conv-android-loopback"
+        fun director() = DirectorRepository(api, DirectorChatStreamClient(client) { auth.loginIdentity }) {
+            fixture.resolve("orders")
+        }
+        suspend fun proposal(repository: DirectorRepository) = repository.streamChat(
+            conversationId = conversation, userText = "请先给我一个海岸浮标灯的视频分镜，不要直接生成，等我确认。",
+            submissionScope = scope,
+        ).last()
+        val interrupted = proposal(director())
+        assertTrue(interrupted is DirectorChatStreamEvent.Failed)
+        assertEquals(1, fixture.resolve("orders").listFiles()?.size)
+        val restored = director()
+        val replay = proposal(restored)
+        check(replay is DirectorChatStreamEvent.Completed) { "Replay returned ${replay::class.simpleName}" }
+        assertEquals(0, fixture.resolve("orders").listFiles()?.size)
+        val saved = restored.getConversation(conversation).getOrThrow()
+        val action = requireNotNull(saved.latestPlan).actionId
+        val tools = replay.message.parts.filterIsInstance<DirectorMessagePart.ToolCall>()
+        assertTrue(tools.any { it.output.toString().contains(action) })
+        assertEquals(1, saved.messages.count { it.role == "user" })
+        val before = restored.getAction(action).getOrThrow()
+        assertEquals("pending", before.status)
+        assertEquals(10, before.totalCredits)
+        val prompt = "黄昏的海面上亮起五盏浮标灯"
+        val updated = restored.editShot(action, 0, ShotEditPayload(
+            expectedUpdatedAt = before.updatedAt, prompt = prompt,
+        )).getOrThrow()
+        assertTrue(updated.updatedAt > before.updatedAt)
+        val approval = ActionApprovalPayload(expectedCredits = 10, phase = before.phase, expectedUpdatedAt = before.updatedAt)
+        val stale = restored.approveAction(action, approval).exceptionOrNull()
+        assertEquals(409, (stale as? ApiException)?.error?.statusCode)
+        val confirmed = restored.approveAction(action, approval.copy(expectedUpdatedAt = updated.updatedAt)).getOrThrow()
+        assertEquals(prompt, confirmed.shots.single().prompt)
+        return requireNotNull(confirmed.shots.single().run).id
+    }
+
     @Test
     fun recoversAfterLostResponseAcrossOfflineRestartAndAccountSwitch() = runBlocking {
         val origin = requireNotNull(System.getenv("DS_QA_ORIGIN"))
@@ -57,6 +97,7 @@ class LocalFastApiTest {
         val store = Storage(origin)
         val offline = AtomicBoolean(false)
         val submissions = mutableListOf<String>()
+        val chatAttempts = AtomicInteger()
         val interruptions = AtomicInteger()
         val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
             .addInterceptor(DynamicBaseUrlInterceptor(store))
@@ -67,6 +108,10 @@ class LocalFastApiTest {
                 val path = request.url.encodedPath
                 if (path == "/agent/events" && interruptions.getAndIncrement() == 0) throw IOException("disconnect")
                 val response = chain.proceed(request)
+                if (path == "/studio-agent/chat" && chatAttempts.incrementAndGet() == 1 && response.isSuccessful) {
+                    response.use { requireNotNull(it.body).bytes() }
+                    throw IOException("lost completed director stream")
+                }
                 if (path == "/agent/runs" && request.method == "POST") {
                     submissions.add(requireNotNull(request.header("Idempotency-Key")))
                     if (submissions.size == 1 && response.isSuccessful) {
@@ -164,7 +209,17 @@ class LocalFastApiTest {
             assertEquals(user.id, again.id)
             repo.start(again.id, origin)
             assertEquals(ready.id, repo.refreshRuns().getOrThrow().single().id)
-            fixture.resolve("checked").writeText(ready.id)
+            val directed = withTimeout(30_000) { directorRun(api, client, auth, fixture, "$origin#${again.id}") }
+            assertEquals(2, chatAttempts.get())
+            val delivered = withTimeout(12_000) {
+                repo.runs.first { list -> list.any { it.id == directed && it.status == "completed" } }
+            }
+            assertEquals(setOf(ready.id, directed), delivered.map { it.id }.toSet())
+            val film = repo.getHistoryGroup("conversation:conv-android-loopback").getOrThrow()
+            assertEquals(directed, film.runs.single().id)
+            assertEquals("第1镜", film.plans.single().shots.single().title)
+            assertEquals(980, auth.refreshSession().getOrThrow().creditBalance)
+            fixture.resolve("checked").writeText(ready.id + "\n" + directed)
         } finally {
             repo.stop()
             client.dispatcher.cancelAll()

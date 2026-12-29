@@ -48,10 +48,12 @@ def exercise_client(directory, origin):
 async def exercise(directory):
     isolate(directory)
     import uvicorn
-    from backend import agent_service, app_config, main
+    from backend import agent_service, app_config, main, studio_actions, studio_agent
     from backend.generation_scheduler import GenerationAccount, GenerationScheduler
     from backend.jimeng_cli import JimengCliResult
     from backend.routes import auth_routes
+    from backend.test_director_paid_intent import plan
+    from backend.test_studio_agent import ScriptedModel
     from backend.test_studio_director_autonomy import BLUE_PNG, TINY_PNG
 
     logging.getLogger().setLevel(logging.WARNING)
@@ -60,6 +62,17 @@ async def exercise(directory):
     codes = []
     calls = []
     requests = []
+    turns = []
+
+    def model():
+        turns.append(True)
+        assert len(turns) == 1
+        tool, args = plan(prompt="海面上亮起三盏浮标灯", resolution="720p")
+        args.update(title="海岸浮标灯", summary="海上灯光")
+        return ScriptedModel([(tool, args), "已准备分镜，请先确认。"]).model()
+
+    studio_agent.build_model = model
+    app_config.STUDIO_AGENT_ENABLED = True
 
     def capture(**kw):
         codes.append(True)
@@ -77,17 +90,22 @@ async def exercise(directory):
 
     async def generate(**kw):
         calls.append(kw["task_type"])
-        assert calls == ["multimodal2video"]
+        assert calls in (["multimodal2video"], ["multimodal2video", "text2video"])
         assert (kw["model"], kw["resolution"], kw["ratio"], kw["duration"]) == ("seedance2.0fast", "720p", "16:9", 5)
-        assert "咖啡杯@image_file_1、窗台@image_file_2" in kw["prompt"], kw["prompt"]
-        assert kw["prompt"].endswith("海边咖啡馆窗台上的杯子"), kw["prompt"]
-        assert [Path(p).read_bytes() for p in kw["image_paths"]] == [TINY_PNG, BLUE_PNG]
+        if len(calls) == 1:
+            assert "咖啡杯@image_file_1、窗台@image_file_2" in kw["prompt"], kw["prompt"]
+            assert kw["prompt"].endswith("海边咖啡馆窗台上的杯子"), kw["prompt"]
+            assert [Path(p).read_bytes() for p in kw["image_paths"]] == [TINY_PNG, BLUE_PNG]
+        else:
+            assert not kw.get("image_paths")
+            assert kw["prompt"] == "黄昏的海面上亮起五盏浮标灯", kw["prompt"]
+        receipt = "android-receipt-" + str(len(calls))
         await kw["before_submit"]()
-        await kw["on_submit"]("android-receipt")
+        await kw["on_submit"](receipt)
         destination = kw["output_dir"] / "clip.mp4"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(clip.read_bytes())
-        return JimengCliResult("", [str(destination)], submit_id="android-receipt")
+        return JimengCliResult("", [str(destination)], submit_id=receipt)
 
     agent_service.generate_media = generate
     agent_service.assert_account_pool_supports_task_type = lambda task_type: None
@@ -119,21 +137,27 @@ async def exercise(directory):
                 await asyncio.sleep(0.05)
             assert server.started
             await asyncio.to_thread(exercise_client, directory, origin)
-            checked = (directory / "checked").read_text()
-            record, = store.list_agent_runs()
-            assert len(codes) == 2 and calls == ["multimodal2video"]
+            await studio_actions.dispatch_running_plans()
+            checked = (directory / "checked").read_text().splitlines()
+            assert len(checked) == len(store.list_agent_runs()) == 2
+            assert len(turns) == 1 and len(codes) == 2 and calls == ["multimodal2video", "text2video"]
             assert len(store.list_uploaded_references()) == 2
-            assert record["id"] == checked and record["status"] == "completed"
-            assert store.get_shot(record["scenes"][0]["id"])["externalTaskId"] == "android-receipt"
-            ledger = store.list_credit_transactions(run_id=checked)
-            assert [(e["type"], e["amount"]) for e in ledger] == [("debit", -10)]
-            assert store.get_user(user_id=record["userId"])["creditBalance"] == 990
+            for index, run_id in enumerate(checked, 1):
+                record = store.get_agent_run(run_id)
+                assert record["status"] == "completed"
+                assert store.get_shot(record["scenes"][0]["id"])["externalTaskId"] == f"android-receipt-{index}"
+                ledger = store.list_credit_transactions(run_id=run_id)
+                assert [(e["type"], e["amount"]) for e in ledger] == [("debit", -10)]
+                assert store.get_user(user_id=record["userId"])["creditBalance"] == 980
             assert len([r for r in requests if r[:2] == ("POST", ["agent", "runs"]) and r[2] == 200]) == 2
             assert ("GET", ["agent", "events"], 200) in requests
+            assert requests.count(("POST", ["studio-agent", "chat"], 200)) == 2
+            assert ("POST", ["studio-agent", "actions"], 409) in requests
             with store.transaction(immediate=False) as db:
                 assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             print("Kotlin/FastAPI passed", len(requests), "HTTP responses, 2 users, 2 references, "
-                  "2 accepted POST replies, 1 provider call, debit 10, balance 990, SQLite ok")
+                  "2 order replies, 2 chat replies, 1 director turn, 409 stale approval, "
+                  "2 provider calls, 2 debits, balance 980, SQLite ok")
         except Exception:
             print("Offline HTTP responses (without query strings)", requests)
             raise
