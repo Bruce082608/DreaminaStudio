@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
@@ -1167,12 +1168,7 @@ def maybe_refund_failed_run(run: AgentRun) -> None:
             released_leases,
             run.id,
         )
-    if (
-        run.stage == "manual_reconciliation"
-        or not run.creditChargedAt
-        or run.creditRefundedAt
-        or run.creditCost <= 0
-    ):
+    if not runtime_state.refund_pending(run):
         return
     settle_run_refund(
         run,
@@ -1208,6 +1204,7 @@ def cancel_queued_generation_run(run: AgentRun) -> bool:
     run.progress = 0
     run.error = "用户已取消排队生成"
     sync_run_from_shots(run, persist=False)
+    run.stage = "cancelled"
     # Refund while the run is temporarily marked failed; the refund service
     # records the charge reversal atomically, then expose a distinct cancelled
     # terminal state to the client.
@@ -1450,7 +1447,7 @@ def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple
     batch_limit = int(app_config.LATE_RECONCILIATION_BATCH_SIZE)
     candidates: List[tuple[AgentRun, Shot]] = []
     for run in list(agent_runs.values()):
-        if run.status not in {"failed", "reconciling"}:
+        if run.status not in {"failed", "reconciling"} or runtime_state.refund_pending(run):
             continue
         if not run.scenes:
             if run.status == "reconciling":
@@ -1544,7 +1541,14 @@ async def reconcile_late_official_results() -> int:
     # account. Its deadline must not depend on another successful dispatch.
     # Only claim waiting entries here. Active executors own their timeout.
     now = time.time()
+    active = set(generation_scheduler.active_run_ids())
     for run in list(agent_runs.values()):
+        if runtime_state.refund_pending(run) and run.id not in active:
+            try:
+                await run_blocking("generation_refund", maybe_refund_failed_run, run)
+            except sqlite3.Error:
+                logger.exception("Refund for run %s still pending after SQLite failure.", run.id)
+            continue
         if (
             run.status == "generating" and generation_run_remaining_seconds(run, now=now) <= 0
             and generation_scheduler.cancel_run(run.id)
@@ -1918,6 +1922,14 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
 
     scene_output_dir = app_config.OUTPUTS_DIR / run.id / scene.id
 
+    async def persist_accepted_progress() -> None:
+        try:
+            await persist_runtime_state_async(run)
+        except sqlite3.Error as exc:
+            # The owner and receipt are still in memory. Return the poll to
+            # the scheduler, whose failure handler persists them again.
+            raise JimengCliTaskPending(shot.externalTaskId, detail="保存外部任务编号失败，将继续查询原任务") from exc
+
     async def record_external_update(update: JimengCliTaskUpdate) -> None:
         queue_updated_at = time.time()
         shot.externalTaskId = update.submit_id
@@ -1954,13 +1966,13 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             else:
                 run.stage = "local_waiting_worker" if update.status == "pending" else "local_generating"
             run.updatedAt = time.time()
-        await persist_runtime_state_async(run)
+        await persist_accepted_progress()
 
     async def record_external_task(submit_id: str) -> None:
         shot.externalTaskId = submit_id
         shot.externalStatus = "querying"
         shot.externalSubmissionUncertain = False
-        await persist_runtime_state_async(run)
+        await persist_accepted_progress()
         await run_blocking(
             'provider_lock_release', provider_health.submission_accepted, provider, account.id, run.jimengModel or "",
         )

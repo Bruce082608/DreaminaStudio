@@ -42,6 +42,13 @@ MAX_CACHED_TERMINAL_RUNS = 200
 MAX_CACHED_IDEMPOTENCY_KEYS = 2000
 
 
+def refund_pending(run: AgentRun) -> bool:
+    return bool(
+        run.status == "failed" and run.stage != "manual_reconciliation"
+        and run.creditChargedAt and not run.creditRefundedAt and run.creditCost > 0
+    )
+
+
 def evict_terminal_run_cache(
     *,
     protected_run_ids=None,
@@ -57,6 +64,7 @@ def evict_terminal_run_cache(
             (run_id, run)
             for run_id, run in agent_runs.items()
             if getattr(run, "status", None) not in ACTIVE_CACHE_RUN_STATUSES and run_id not in protected
+            and not refund_pending(run)
         ]
         evicted = 0
         if len(terminal) > limit_runs:
