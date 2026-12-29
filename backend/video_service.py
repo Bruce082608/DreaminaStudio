@@ -184,6 +184,37 @@ def assert_reference_files(
     assert_owned_references(payload.audioIds, "audio", user_id, check_files=True)
 
 
+def assert_references_current(
+    store: Any, user_id: str, requests: Collection[AgentCreatePayload | AgentRun], connection: sqlite3.Connection,
+) -> None:
+    """Close the gap between file validation and the SQLite admission commit.
+
+    Cleanup can commit before unlinking files or invalidating the cache.
+    Compare the immutable bindings in one read under the same write lock as
+    the run/plan. Never perform file I/O while holding the database lock.
+    """
+    bindings = {
+        (reference_id, kind)
+        for request in requests
+        for kind, ids in (("image", request.imageIds), ("video", request.videoIds), ("audio", request.audioIds))
+        for reference_id in ids
+    }
+    if not bindings:
+        return
+    stored = {row["id"]: row for row in store.list_uploaded_references(
+        user_id=user_id, reference_ids=[key for key, _ in bindings], connection=connection,
+    )}
+    for reference_id, kind in bindings:
+        row = stored.get(reference_id)
+        cached = uploaded_references.get(reference_id)
+        if (
+            not row or not cached or cached.userId != user_id or row["path"] != cached.path
+            or (row.get("mediaType") or "image") != kind or (cached.mediaType or "image") != kind
+            or (cached.contentSha256 and cached.contentSha256 != row.get("contentSha256"))
+        ):
+            raise HTTPException(status_code=409, detail="参考素材已被清理或变更，请重新上传或选择后再提交")
+
+
 def validate_generation_request(request: GenerationRequest) -> GenerationRequest:
     try:
         return validate_generation_request_params(request)
@@ -331,6 +362,7 @@ async def charge_and_enqueue_run(
         try:
             with store.transaction() as connection:
                 billing_user = current_submission_user(store, user, connection)
+                assert_references_current(store, user.id, [run], connection)
                 transaction = create_credit_transaction(
                     billing_user,
                     "debit",

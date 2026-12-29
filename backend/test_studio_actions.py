@@ -238,6 +238,10 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         data = path.read_bytes()
         image.contentSha256 = hashlib.sha256(data).hexdigest()
         image.sizeBytes = len(data)
+        # Match an uploaded image's persisted binding as well as its cache.
+        self.assertTrue(main.get_state_store().pin_upload_digest(
+            image.id, self.alice.id, image.path, image.contentSha256,
+        ))
         plan = self.propose([shot(task_type="image2video", image_ids=[image.id])])
         path.write_bytes(data[::-1])
         result = await studio_actions.approve(plan["actionId"], self.alice)

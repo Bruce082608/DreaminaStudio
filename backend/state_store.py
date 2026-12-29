@@ -3030,6 +3030,8 @@ class StateStore:
         *,
         user_id: Optional[str] = None,
         library_only: bool = False,
+        reference_ids: Optional[Sequence[str]] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> List[Dict[str, Any]]:
         sql = "SELECT * FROM uploaded_references"
         clauses: List[str] = []
@@ -3039,13 +3041,18 @@ class StateStore:
             parameters.append(user_id)
         if library_only:
             clauses.append("COALESCE(json_extract(payload, '$.inLibrary'), 0) = 1")
+        if reference_ids is not None:
+            if not reference_ids:
+                return []
+            clauses.append("id IN (SELECT value FROM json_each(?))")
+            parameters.append(json.dumps(list(reference_ids)))
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at DESC"
-        with self.connection() as connection:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
             return [
                 self._decode_uploaded_reference(row)
-                for row in connection.execute(sql, parameters)
+                for row in active.execute(sql, parameters)
             ]
 
     def list_referenced_upload_ids(self, *, user_id: Optional[str] = None) -> set[str]:

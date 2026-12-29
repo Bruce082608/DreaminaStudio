@@ -940,8 +940,10 @@ async def approve(
             payload["pauseReason"] = None
             # An approval authorizes the worker to submit after the browser
             # disconnects. Validate the original session before handing it off.
+            approved_requests = [AgentCreatePayload(**shot["request"]) for shot in to_submit]
             with store.transaction() as connection:
                 video_service.current_submission_user(store, user, connection)
+                video_service.assert_references_current(store, user.id, approved_requests, connection)
                 if not store.update_studio_action(
                     action_id, status=STATUS_RUNNING, payload=payload,
                     expected_statuses=[action["status"]], expected_updated_at=action["updatedAt"],

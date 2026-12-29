@@ -135,6 +135,24 @@ class StudioAdmissionTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase
                 self.assertEqual(response.status_code, 401, response.text)
                 self.assert_no_debit()
 
+    async def test_dangling_reference_in_later_shot_rejects_entire_approval(self):
+        self.add_reference("late", self.user)
+        plan = studio_actions.propose_plan(self.user, self.conversation, "核对素材", "", [
+            shot(),
+            shot(task_type="multimodal2video", model="seedance2.0fast", image_ids=["late"], prompt="@图1 推近"),
+        ])
+        # A restored database is missing the upload, but the stale in-memory
+        # entry and its file have not been swept from this process yet.
+        self.assertTrue(self.store.delete_uploaded_reference("late"))
+        with self.assertRaises(HTTPException) as stale:
+            await studio_actions.approve(
+                plan["actionId"], self.user, expected_credits=plan["remainingCredits"],
+                expected_updated_at=plan["updatedAt"],
+            )
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertEqual(self.store.get_studio_action(plan["actionId"])["status"], "pending")
+        self.assert_no_debit()
+
     async def test_stale_director_approval_cannot_inherit_the_new_session(self):
         plan = self.propose()
         self.store.update_user_metadata(self.user.id, increments=["tokenVersion"])

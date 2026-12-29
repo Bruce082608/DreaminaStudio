@@ -105,6 +105,35 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValidationError):
                 self.payload(maxCreditCost=invalid)
 
+    async def test_cleanup_winning_after_file_validation_prevents_the_debit(self):
+        store = main.get_state_store()
+        directory = app_config.UPLOADS_DIR / self.user.id
+        directory.mkdir(parents=True, exist_ok=True)
+        reference = self.add_reference("swept", str(directory / "swept.png"))
+        payload = self.payload(imageIds=[reference.id], imageNames=["swept.png"], imageRoles=["人物"])
+        queue = []
+
+        async def sweep_before_admission(tasks, before_enqueue):
+            self.assertTrue(reference.contentSha256, "the image was checked outside the transaction")
+            detached = store.detach_unused_uploads(user_id=self.user.id, cutoff=float("inf"))
+            self.assertEqual([item["id"] for item in detached], [reference.id])
+            # The cleanup transaction has won. The stale cache and the file
+            # both still exist until the post-commit unlink finishes.
+            self.assertIn(reference.id, main.uploaded_references)
+            self.assertTrue(Path(reference.path).is_file())
+            await before_enqueue()
+            queue.extend(tasks)
+
+        with patch.object(self.scheduler, "submit_many", side_effect=sweep_before_admission):
+            with self.assertRaises(HTTPException) as stale:
+                await main.create_agent_run(payload, self.user, "sweep-at-charge")
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertIn("素材", stale.exception.detail)
+        self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 200)
+        self.assertEqual(store.list_credit_transactions(user_id=self.user.id), [])
+        self.assertEqual(store.list_agent_runs(user_id=self.user.id), [])
+        self.assertEqual(queue, [])
+
     async def test_mini_reference_submission_charges_once_and_is_idempotent(self):
         reference = self.add_reference("ref-1", "person.jpg")
         payload = self.payload(
