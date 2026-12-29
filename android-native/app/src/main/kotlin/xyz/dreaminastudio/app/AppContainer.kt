@@ -95,11 +95,15 @@ class AppContainer(context: Context) {
 
     val localRunCache: LocalRunCache = LocalRunCache(appContext)
 
-    val eventStreamClient = AgentEventStreamClient(sseOkHttpClient) { authRepository.loginIdentity }
+    val eventStreamClient = AgentEventStreamClient(sseOkHttpClient, authRepository::recheckStreamSession) {
+        authRepository.loginIdentity
+    }
 
     val directorChatStreamClient = DirectorChatStreamClient(sseOkHttpClient) { authRepository.loginIdentity }
 
-    val notificationStreamClient = NotificationStreamClient(sseOkHttpClient) { authRepository.loginIdentity }
+    val notificationStreamClient = NotificationStreamClient(sseOkHttpClient, authRepository::recheckStreamSession) {
+        authRepository.loginIdentity
+    }
 
     val directorRepository: DirectorRepository = DirectorRepository(
         api = api,

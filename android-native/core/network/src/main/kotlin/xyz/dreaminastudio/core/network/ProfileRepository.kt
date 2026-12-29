@@ -69,7 +69,7 @@ class ProfileRepository(
     }
 
     suspend fun revokeOtherSessions(): Result<PublicUser> = safeApiCall {
-        authRepository.updateAccount { api.revokeOtherSessions() }
+        authRepository.updateAccount(revokesSessions = true) { api.revokeOtherSessions() }
     }
 
     suspend fun getMfaStatus(): Result<MfaStatusResponse> = safeApiCall {
@@ -81,14 +81,14 @@ class ProfileRepository(
     }
 
     suspend fun enableMfa(code: String): Result<PublicUser> = safeApiCall {
-        authRepository.updateAccount { api.enableMfa(TotpConfirmPayload(code = code.trim())) }
+        authRepository.updateAccount(revokesSessions = true) { api.enableMfa(TotpConfirmPayload(code = code.trim())) }
     }
 
     suspend fun disableMfa(
         password: String,
         code: String,
     ): Result<PublicUser> = safeApiCall {
-        authRepository.updateAccount {
+        authRepository.updateAccount(revokesSessions = true) {
             api.disableMfa(TotpDisablePayload(password = password, code = code.trim()))
         }
     }

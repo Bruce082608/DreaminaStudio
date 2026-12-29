@@ -30,6 +30,7 @@ sealed interface NotificationStreamEvent {
  */
 class NotificationStreamClient(
     sseOkHttpClient: OkHttpClient,
+    private val onUnauthorized: suspend () -> Unit = {},
     private val currentLogin: () -> Any = { Unit },
 ) {
     private val streamClient: OkHttpClient = if (sseOkHttpClient.readTimeoutMillis == 0) {
@@ -57,7 +58,8 @@ class NotificationStreamClient(
                 }
                 trySend(event)
             }
-            if (!currentCoroutineContext().isActive) break
+            if (outcome.unauthorized && owner.isCurrent()) onUnauthorized()
+            if (!currentCoroutineContext().isActive || !owner.isCurrent()) break
             backoffMs = if (outcome.opened) {
                 INITIAL_BACKOFF_MS
             } else {

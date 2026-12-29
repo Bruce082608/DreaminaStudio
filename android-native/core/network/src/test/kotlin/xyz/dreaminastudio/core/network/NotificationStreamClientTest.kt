@@ -51,6 +51,25 @@ class NotificationStreamClientTest {
     }
 
     @Test
+    fun unauthorizedStreamsRevalidateAndStopOnRevocation() = runBlocking {
+        var login = Any()
+        var checks = 0
+        val revoked: suspend () -> Unit = {
+            checks++
+            login = Any()
+        }
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(403))
+        val client = buildTestClient()
+        withTimeout(2_000) {
+            NotificationStreamClient(client, revoked) { login }.events().toList()
+            AgentEventStreamClient(client, revoked) { login }.events().toList()
+        }
+        assertEquals(2, checks)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun oldStreamsCannotReconnectUnderTheNextLogin() = runBlocking {
         var login = Any()
         val credentials = object : TokenStore {

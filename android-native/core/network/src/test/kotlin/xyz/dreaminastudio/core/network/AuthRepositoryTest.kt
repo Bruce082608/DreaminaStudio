@@ -48,12 +48,18 @@ class AuthRepositoryTest {
     private val store = MemoryStore()
     private val started = CompletableDeferred<Unit>()
     private val release = CountDownLatch(1)
+    private val refreshing = CompletableDeferred<Unit>()
+    private val refreshCount = java.util.concurrent.atomic.AtomicInteger()
 
     private fun repository(status: Int, refreshStatus: Int = status): AuthRepository {
         val json = "application/json".toMediaType()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val login = request.url.encodedPath == "/auth/login"
+            if (request.url.encodedPath == "/auth/refresh") {
+                refreshCount.incrementAndGet()
+                refreshing.complete(Unit)
+            }
             if (!login) {
                 started.complete(Unit)
                 check(release.await(5, TimeUnit.SECONDS))
@@ -163,6 +169,84 @@ class AuthRepositoryTest {
             assertTrue(pending.await().isFailure)
             assertEquals("token-bob", store.bearer)
             assertEquals("bob", store.cachedUser?.name)
+        }
+    }
+
+    @Test
+    fun oldProfileCannotRestoreATokenRevokedByPasswordChange() = runBlocking {
+        val repo = repository(200)
+        val bob = repo.login("bob@example.test", "fake").getOrThrow()
+        val response = CompletableDeferred<AuthResponse>()
+        withTimeout(10_000) {
+            val nickname = async {
+                runCatching {
+                    repo.updateAccount {
+                        started.complete(Unit)
+                        response.await()
+                    }
+                }
+            }
+            started.await()
+            repo.updateAccount(passwordChanged = true) { AuthResponse("new-token", bob) }
+            response.complete(AuthResponse("revoked-token", bob.copy(name = "stale")))
+            val result = nickname.await()
+            assertEquals("new-token", store.bearer)
+            assertEquals("bob", store.cachedUser?.name)
+            assertTrue(result.isFailure)
+        }
+    }
+
+    @Test
+    fun passwordChangeCanFinishAfterAnOrdinaryRefresh() = racePasswordWithRefresh(200)
+
+    @Test
+    fun oldUnauthorizedRefreshCannotCancelAPendingPasswordRotation() = racePasswordWithRefresh(401)
+
+    private fun racePasswordWithRefresh(status: Int) = runBlocking {
+        val repo = repository(200, refreshStatus = status)
+        release.countDown()
+        repo.bootstrap()
+        val alice = PublicUser("alice", "Alice", "alice@example.test")
+        val response = CompletableDeferred<AuthResponse>()
+        val ready = CompletableDeferred<Unit>()
+        withTimeout(10_000) {
+            val password = async {
+                runCatching {
+                    repo.updateAccount(passwordChanged = true) {
+                        ready.complete(Unit)
+                        response.await()
+                    }
+                }
+            }
+            ready.await()
+            val refresh = async { repo.refreshSession() }
+            refreshing.await()
+            if (status == 200) {
+                assertTrue(refresh.await().isSuccess)
+            } else {
+                // Logout must not happen while the server may already have rotated the token.
+                assertNull(kotlinx.coroutines.withTimeoutOrNull(200) { refresh.await() })
+            }
+            response.complete(AuthResponse("new-token", alice))
+            val result = password.await()
+            refresh.await()
+            assertEquals("new-token", store.bearer)
+            assertTrue(result.isSuccess)
+        }
+    }
+
+    @Test
+    fun twoUnauthorizedStreamsUseOneCheckBeforeSigningOut() = runBlocking {
+        val repo = repository(401)
+        repo.login("bob@example.test", "fake").getOrThrow()
+        withTimeout(10_000) {
+            val first = async { repo.recheckStreamSession() }
+            refreshing.await()
+            repo.recheckStreamSession()
+            release.countDown()
+            first.await()
+            assertEquals(1, refreshCount.get())
+            assertEquals(SessionState.Unauthenticated, repo.session.value)
         }
     }
 

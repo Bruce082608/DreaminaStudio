@@ -30,6 +30,7 @@ sealed interface AgentStreamEvent {
  */
 class AgentEventStreamClient(
     baseOkHttpClient: OkHttpClient,
+    private val onUnauthorized: suspend () -> Unit = {},
     private val currentLogin: () -> Any = { Unit },
 ) {
     private val sseClient: OkHttpClient = baseOkHttpClient.newBuilder()
@@ -47,7 +48,8 @@ class AgentEventStreamClient(
             val outcome = awaitSingleConnection(owner) { event ->
                 if (owner.isCurrent()) trySend(event)
             }
-            if (!currentCoroutineContext().isActive) break
+            if (outcome.unauthorized && owner.isCurrent()) onUnauthorized()
+            if (!currentCoroutineContext().isActive || !owner.isCurrent()) break
             backoffMs = if (outcome.opened) {
                 INITIAL_BACKOFF_MS
             } else {

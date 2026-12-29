@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import xyz.dreaminastudio.core.model.AuthPayload
 import xyz.dreaminastudio.core.model.AuthResponse
 import xyz.dreaminastudio.core.model.EmailVerificationRequest
@@ -39,6 +41,9 @@ class AuthRepository internal constructor(
     @Volatile var loginIdentity = Any()
         private set
     @Volatile private var revision = Any()
+    @Volatile private var credentials = Any()
+    private val credentialChange = Mutex()
+    private val streamRecheck = Mutex()
 
     fun savedLogin(): SavedLogin = tokenStore.savedLogin(server)
 
@@ -66,14 +71,16 @@ class AuthRepository internal constructor(
             throw cancel
         } catch (throwable: Throwable) {
             val status = ApiErrorParser.parseThrowable(throwable).statusCode
-            synchronized(this) {
-                if (started !== revision) return
-                if (status == 401 || status == 403) {
-                    logout()
-                } else {
-                    _session.value = cache.loadCachedUser()?.let {
-                        SessionState.Authenticated(token, it, offlineDegraded = true)
-                    } ?: SessionState.Unauthenticated
+            credentialChange.withLock {
+                synchronized(this) {
+                    if (started !== revision) return
+                    if (status == 401 || status == 403) {
+                        logout()
+                    } else {
+                        _session.value = cache.loadCachedUser()?.let {
+                            SessionState.Authenticated(token, it, offlineDegraded = true)
+                        } ?: SessionState.Unauthenticated
+                    }
                 }
             }
         }
@@ -156,6 +163,16 @@ class AuthRepository internal constructor(
         return applyAuthResponse(response)
     }
 
+    suspend fun recheckStreamSession() {
+        // Both event streams can close together. Revalidate the active token once.
+        if (!streamRecheck.tryLock()) return
+        try {
+            if (session.value is SessionState.Authenticated) refreshSession()
+        } finally {
+            streamRecheck.unlock()
+        }
+    }
+
     suspend fun refreshAfterResume(backgroundMs: Long): Boolean {
         val owner = loginIdentity
         val current = _session.value as? SessionState.Authenticated ?: return false
@@ -184,8 +201,14 @@ class AuthRepository internal constructor(
             throw cancel
         } catch (throwable: Throwable) {
             val parsed = ApiErrorParser.parseThrowable(throwable)
-            synchronized(this) {
-                if (started === revision && parsed.statusCode in setOf(401, 403)) logout()
+            // A password/MFA change can invalidate the old token before its
+            // replacement arrives. Only sign out if that change did not succeed.
+            if (parsed.statusCode == 401 || parsed.statusCode == 403) {
+                credentialChange.withLock {
+                    synchronized(this) {
+                        if (started === revision) logout()
+                    }
+                }
             }
             Result.failure(ApiException(parsed, throwable))
         }
@@ -193,16 +216,24 @@ class AuthRepository internal constructor(
 
     internal suspend fun updateAccount(
         passwordChanged: Boolean = false,
+        revokesSessions: Boolean = passwordChanged,
         submit: suspend () -> AuthResponse,
     ): PublicUser {
         val owner = loginIdentity
-        val response = submit()
-        return synchronized(this) {
-            val current = _session.value as? SessionState.Authenticated
-            check(owner === loginIdentity && current?.user?.id == response.user.id) { "登录会话已变更" }
-            if (passwordChanged) tokenStore.forgetPassword(server, response.user.email)
-            applyAuthResponse(response)
+        val initialCredentials = credentials
+        suspend fun update(): PublicUser {
+            check(owner === loginIdentity && initialCredentials === credentials) { "登录会话已变更" }
+            val response = submit()
+            return synchronized(this) {
+                val current = _session.value as? SessionState.Authenticated
+                check(owner === loginIdentity && initialCredentials === credentials &&
+                    current?.user?.id == response.user.id) { "登录会话已变更" }
+                if (passwordChanged) tokenStore.forgetPassword(server, response.user.email)
+                if (revokesSessions) credentials = Any()
+                applyAuthResponse(response)
+            }
         }
+        return if (revokesSessions) credentialChange.withLock { update() } else update()
     }
 
     private fun applyAuthResponse(auth: AuthResponse): PublicUser {
