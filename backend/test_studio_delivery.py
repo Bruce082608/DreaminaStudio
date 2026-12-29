@@ -4,9 +4,10 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
+import httpx
 from fastapi import HTTPException
 
-from backend import agent_service, main, studio_actions, studio_agent, studio_media_review
+from backend import agent_service, app_config, main, studio_actions, studio_agent, studio_media_review
 from backend.test_studio_actions import shot
 from backend.test_studio_followup import FollowUpTestBase, ScriptedFunctionModel
 
@@ -73,6 +74,117 @@ class StudioDeliveryTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         await studio_actions.dispatch_plan(action_id)
         await studio_actions.select_take(action_id, 0, selected, self.alice)
         return action_id, original, selected
+
+    def set_video(self, run_id, url):
+        run = main.agent_runs[run_id]
+        run.finalVideoUrl = url
+        scene = main.shots_db[run.scenes[0].id]
+        scene.status = "completed"
+        scene.videoUrl = url
+        scene.mediaUrls = [url] if url else []
+        agent_service.sync_run_from_shots(run)
+
+    async def test_selected_local_video_missing_after_restart_needs_reselection_without_a_charge(self):
+        action_id, original, selected = await self._queue_selected_alternate()
+        self.set_video(selected, f"/api/outputs/{selected}/missing.mp4")
+        before = self.balance(self.alice)
+        main.agent_runs.clear()
+        main.shots_db.clear()
+        await studio_actions.dispatch_running_plans()
+        self.assertEqual(await self.run_director(ScriptedFunctionModel(["交付完成。"])), 0)
+        view = studio_actions.action_view(self.action(action_id), self.alice)
+        self.assertEqual((view["status"], view["delivered"], view["remainingCredits"]), ("partial", False, 0))
+        self.assertTrue(view["shots"][0]["reselectTake"])
+        self.assertFalse(self.stored_messages())
+        with self.assertRaises(HTTPException) as refused:
+            await studio_actions.select_take(action_id, 0, selected, self.alice)
+        self.assertEqual(refused.exception.status_code, 404)
+        with self.assertRaises(HTTPException) as blocked:
+            await studio_actions.approve(action_id, self.alice)
+        self.assertEqual(blocked.exception.status_code, 409)
+        restored = await studio_actions.select_take(action_id, 0, original, self.alice)
+        self.assertEqual(restored["shots"][0]["preferredRunId"], original)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (2, before))
+
+    async def test_take_disappearing_during_director_reply_cannot_be_acknowledged(self):
+        action_id, _, selected = await self._queue_selected_alternate()
+        path = app_config.OUTPUTS_DIR / selected / "试拍 01.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test video")
+        self.set_video(selected, agent_service.local_path_to_output_url(path))
+        respond = studio_agent.studio_agent.run
+
+        async def lose_media(*args, **kwargs):
+            path.rename(path.with_suffix(".offline"))
+            return await respond(*args, **kwargs)
+
+        with patch.object(studio_agent.studio_agent, "run", side_effect=lose_media):
+            await self.run_director(ScriptedFunctionModel(["交付完成。"]))
+        self.assertFalse(self.stored_messages())
+        self.assertFalse(self.action(action_id)["payload"].get("delivered"))
+        self.assertFalse(studio_actions.plans_waiting_for_director())
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
+    async def test_selected_video_rejects_other_run_directory_or_empty_result(self):
+        action_id, original, selected = await self._queue_selected_alternate()
+        path = app_config.OUTPUTS_DIR / original / "ok.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test video")
+        wrong_type = app_config.OUTPUTS_DIR / selected / "preview.png"
+        wrong_type.parent.mkdir(parents=True, exist_ok=True)
+        wrong_type.write_bytes(b"still image")
+        empty = wrong_type.with_suffix(".mp4")
+        empty.write_bytes(b"")
+        for url in (agent_service.local_path_to_output_url(path), None,
+                    agent_service.local_path_to_output_url(empty), agent_service.local_path_to_output_url(wrong_type)):
+            with self.subTest(url=url):
+                self.set_video(selected, url)
+                await studio_actions.dispatch_running_plans()
+                self.assertEqual(self.action(action_id)["status"], "partial")
+                with self.assertRaises(HTTPException):
+                    await studio_actions.select_take(action_id, 0, selected, self.alice)
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
+    async def test_restoring_selected_local_file_resumes_delivery_once(self):
+        action_id, _, selected = await self._queue_selected_alternate()
+        self.set_video(selected, f"/outputs/{selected}/clip.mp4")
+        await studio_actions.dispatch_running_plans()
+        self.assertEqual(self.action(action_id)["status"], "partial")
+        path = app_config.OUTPUTS_DIR / selected / "clip.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test video")
+        await studio_actions.dispatch_running_plans()
+        model = ScriptedFunctionModel(["交付完成。"])
+        self.assertEqual(await self.run_director(model), 1)
+        self.assertEqual(await self.run_director(model), 0)
+        view = studio_actions.action_view(self.action(action_id), self.alice)
+        self.assertEqual((view["status"], view["delivered"]), ("completed", True))
+        self.assertEqual(view["shots"][0]["preferredRunId"], selected)
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
+    async def test_signed_local_and_hosted_urls_remain_deliverable(self):
+        action_id, original, selected = await self._queue_selected_alternate()
+        path = app_config.OUTPUTS_DIR / selected / "试拍 01.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test video")
+        self.set_video(selected, studio_actions.sign_output_url(agent_service.local_path_to_output_url(path)))
+        self.set_video(original, "https://media.test.invalid/clip.mp4?version=1")
+        main.agent_runs.clear()
+        main.shots_db.clear()
+        await studio_actions.dispatch_running_plans()
+        auth = {"Authorization": "Bearer " + main.create_auth_token(self.alice.email)}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver") as client:
+            with patch.object(app_config, "STUDIO_AGENT_ENABLED", True):
+                card = await client.get(f"/studio-agent/actions/{action_id}", headers=auth)
+            self.assertEqual(card.status_code, 200, card.text)
+            urls = {take["id"]: take["url"] for take in card.json()["shots"][0]["takes"]}
+            self.assertTrue(urls[selected].startswith(f"/api/outputs/{selected}/"))
+            self.assertEqual(urls[original], "https://media.test.invalid/clip.mp4?version=1")
+            media = await client.get(urls[selected].removeprefix("/api"))
+            self.assertEqual((media.status_code, media.content), (200, b"test video"))
+        self.assertEqual(await self.run_director(ScriptedFunctionModel(["交付完成。"])), 1)
+        self.assertTrue(self.action(action_id)["payload"]["delivered"])
+        self.assertEqual(len(self.scheduler.tasks), 2)
 
     async def test_removing_the_unselected_original_keeps_the_selected_video_deliverable(self):
         action_id, original, selected = await self._queue_selected_alternate()

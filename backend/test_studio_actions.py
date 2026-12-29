@@ -102,6 +102,9 @@ class StudioActionTestBase(IsolatedDataMixin):
         run = main.agent_runs[run_id]
         run.status = status
         run.stage = status
+        if (status == "completed" and run.mediaType == "video" and not run.finalVideoUrl
+                and not any(scene.videoUrl or scene.mediaUrls for scene in run.scenes)):
+            run.finalVideoUrl = f"https://media.test.invalid/{run_id}/result.mp4"
         main.get_state_store().upsert_agent_run(agent_service.agent_run_storage_payload(run))
 
     def make_run(self, run_id, owner, status):
