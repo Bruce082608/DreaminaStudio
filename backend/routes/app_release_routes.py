@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
@@ -10,12 +11,12 @@ from pydantic import BaseModel, Field
 
 try:
     from .. import app_config, app_release_service
-    from ..deps import get_current_user, require_admin
+    from ..deps import get_current_user, require_admin, revalidate_admin
     from ..schemas import UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     import app_release_service
-    from deps import get_current_user, require_admin
+    from deps import get_current_user, require_admin, revalidate_admin
     from schemas import UserRecord
 
 router = APIRouter()
@@ -41,19 +42,37 @@ class CloudBuildTriggerRequest(BaseModel):
     ref: str = "main"
 
 
+def _admin_publisher(
+    request: Request, user: UserRecord = Depends(require_admin),
+) -> app_release_service.ReleasePublisher:
+    expires = request.state.session_expires_at
+
+    def authorize(store, connection):
+        if time.time() >= expires:
+            raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
+        require_admin(current_user=revalidate_admin(store, user, connection))
+
+    return app_release_service.ReleasePublisher(user.email, authorize)
+
+
 def require_admin_or_release_token(
     request: Request,
     authorization: Optional[str] = Header(default=None),
     x_release_token: Optional[str] = Header(default=None, alias="X-Release-Token"),
-) -> str:
-    configured = str(getattr(app_config, "APP_RELEASE_UPLOAD_TOKEN", "") or "").strip()
-    if x_release_token and configured and len(configured) >= 16:
-        if secrets.compare_digest(x_release_token.strip(), configured):
-            return "ci-release-bot"
-        raise HTTPException(status_code=401, detail="发布上传令牌无效。")
+) -> app_release_service.ReleasePublisher:
+    if x_release_token:
+        supplied = x_release_token.strip().encode()
+
+        def authorize(_store, _connection):
+            configured = str(getattr(app_config, "APP_RELEASE_UPLOAD_TOKEN", "") or "").strip()
+            if len(configured) < 16 or not secrets.compare_digest(supplied, configured.encode()):
+                raise HTTPException(status_code=401, detail="发布上传令牌无效。")
+
+        authorize(None, None)
+        return app_release_service.ReleasePublisher("ci-release-bot", authorize)
+
     current_user = get_current_user(authorization=authorization, request=request)
-    admin_user = require_admin(current_user=current_user)
-    return admin_user.email
+    return _admin_publisher(request, require_admin(current_user=current_user))
 
 
 @router.get("/app/android/latest")
@@ -113,7 +132,7 @@ async def publish_admin_android_release(
     sha256: Optional[str] = Form(None),
     fileSize: Optional[int] = Form(None),
     apk: Optional[UploadFile] = File(None),
-    publisher: str = Depends(require_admin_or_release_token),
+    publisher: app_release_service.ReleasePublisher = Depends(require_admin_or_release_token),
 ):
     return await app_release_service.publish_android_release(
         version_code=versionCode,
@@ -125,49 +144,53 @@ async def publish_admin_android_release(
         sha256=sha256,
         file_size=fileSize,
         apk_file=apk,
-        publisher_email=publisher,
+        publisher=publisher,
     )
 
 
 @router.delete("/admin/app-releases/android")
-def withdraw_admin_android_release(_: UserRecord = Depends(require_admin)):
-    return app_release_service.withdraw_android_release()
+def withdraw_admin_android_release(
+    publisher: app_release_service.ReleasePublisher = Depends(_admin_publisher),
+):
+    return app_release_service.withdraw_android_release(publisher=publisher)
 
 
 @router.post("/admin/app-releases/android/ota/publish-live")
 def publish_admin_android_ota_live(
     payload: OtaPublishLiveRequest,
-    publisher: str = Depends(require_admin_or_release_token),
+    publisher: app_release_service.ReleasePublisher = Depends(require_admin_or_release_token),
 ):
     return app_release_service.publish_ota_from_web_dist(
         release_notes=payload.releaseNotes,
         force_reload=payload.forceReload,
         min_native_version_code=payload.minNativeVersionCode,
         label=payload.label,
-        publisher_email=publisher,
+        publisher=publisher,
     )
 
 
 @router.post("/admin/app-releases/android/ota/rollback")
 def rollback_admin_android_ota(
     payload: OtaRollbackRequest,
-    admin_user: UserRecord = Depends(require_admin),
+    publisher: app_release_service.ReleasePublisher = Depends(_admin_publisher),
 ):
     return app_release_service.rollback_ota_release(
         target_bundle_version=payload.bundleVersion,
-        publisher_email=admin_user.email,
+        publisher=publisher,
     )
 
 
 @router.delete("/admin/app-releases/android/ota")
-def withdraw_admin_android_ota(_: UserRecord = Depends(require_admin)):
-    return app_release_service.withdraw_ota_release()
+def withdraw_admin_android_ota(
+    publisher: app_release_service.ReleasePublisher = Depends(_admin_publisher),
+):
+    return app_release_service.withdraw_ota_release(publisher=publisher)
 
 
 @router.post("/admin/app-releases/android/cloud-build")
 async def trigger_admin_android_cloud_build(
     payload: CloudBuildTriggerRequest,
-    _: UserRecord = Depends(require_admin),
+    publisher: app_release_service.ReleasePublisher = Depends(_admin_publisher),
 ):
     return await app_release_service.trigger_github_android_build(
         version_name=payload.versionName,
@@ -176,6 +199,7 @@ async def trigger_admin_android_cloud_build(
         force_update=payload.forceUpdate,
         release_notes=payload.releaseNotes,
         ref=payload.ref,
+        publisher=publisher,
     )
 
 
@@ -273,7 +297,7 @@ def get_admin_desktop_release(_: UserRecord = Depends(require_admin)):
 @router.post("/admin/app-releases/desktop/cloud-build")
 async def trigger_admin_desktop_cloud_build(
     payload: CloudBuildTriggerRequest,
-    _: UserRecord = Depends(require_admin),
+    publisher: app_release_service.ReleasePublisher = Depends(_admin_publisher),
 ):
     return await app_release_service.trigger_github_desktop_build(
         version_name=payload.versionName,
@@ -282,6 +306,7 @@ async def trigger_admin_desktop_cloud_build(
         force_update=payload.forceUpdate,
         release_notes=payload.releaseNotes,
         ref=payload.ref,
+        publisher=publisher,
     )
 
 
@@ -304,7 +329,7 @@ async def publish_admin_desktop_release(
     sha256: Optional[str] = Form(None),
     fileSize: Optional[int] = Form(None),
     exe: Optional[UploadFile] = File(None),
-    publisher: str = Depends(require_admin_or_release_token),
+    publisher: app_release_service.ReleasePublisher = Depends(require_admin_or_release_token),
 ):
     return await app_release_service.publish_desktop_release(
         version_code=versionCode,
@@ -316,13 +341,15 @@ async def publish_admin_desktop_release(
         sha256=sha256,
         file_size=fileSize,
         exe_file=exe,
-        publisher_email=publisher,
+        publisher=publisher,
     )
 
 
 @router.delete("/admin/app-releases/desktop")
-def withdraw_admin_desktop_release(_: UserRecord = Depends(require_admin)):
-    return app_release_service.withdraw_desktop_release()
+def withdraw_admin_desktop_release(
+    publisher: app_release_service.ReleasePublisher = Depends(_admin_publisher),
+):
+    return app_release_service.withdraw_desktop_release(publisher=publisher)
 
 
 @router.get("/admin/app-releases/desktop/macos")
@@ -333,7 +360,7 @@ def get_admin_desktop_macos_release(_: UserRecord = Depends(require_admin)):
 @router.post("/admin/app-releases/desktop/macos/cloud-build")
 async def trigger_admin_desktop_macos_cloud_build(
     payload: CloudBuildTriggerRequest,
-    _: UserRecord = Depends(require_admin),
+    publisher: app_release_service.ReleasePublisher = Depends(_admin_publisher),
 ):
     return await app_release_service.trigger_github_desktop_macos_build(
         version_name=payload.versionName,
@@ -342,6 +369,7 @@ async def trigger_admin_desktop_macos_cloud_build(
         force_update=payload.forceUpdate,
         release_notes=payload.releaseNotes,
         ref=payload.ref,
+        publisher=publisher,
     )
 
 
@@ -366,7 +394,7 @@ async def publish_admin_desktop_macos_release(
     fileSize: Optional[int] = Form(None),
     dmg: Optional[UploadFile] = File(None),
     package: Optional[UploadFile] = File(None),
-    publisher: str = Depends(require_admin_or_release_token),
+    publisher: app_release_service.ReleasePublisher = Depends(require_admin_or_release_token),
 ):
     return await app_release_service.publish_desktop_macos_release(
         version_code=versionCode,
@@ -379,10 +407,12 @@ async def publish_admin_desktop_macos_release(
         sha256=sha256,
         file_size=fileSize,
         package_file=dmg or package,
-        publisher_email=publisher,
+        publisher=publisher,
     )
 
 
 @router.delete("/admin/app-releases/desktop/macos")
-def withdraw_admin_desktop_macos_release(_: UserRecord = Depends(require_admin)):
-    return app_release_service.withdraw_desktop_macos_release()
+def withdraw_admin_desktop_macos_release(
+    publisher: app_release_service.ReleasePublisher = Depends(_admin_publisher),
+):
+    return app_release_service.withdraw_desktop_macos_release(publisher=publisher)
