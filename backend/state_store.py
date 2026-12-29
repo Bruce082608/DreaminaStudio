@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence
 try:
     from .performance import observe
     from .studio_intent import DirectorConflict, DirectorReplay, DirectorTurn
@@ -41,6 +41,13 @@ def upload_file_available(path: str, expected_size: int, expected_digest: Option
         return not expected_digest or upload_digest(path) == expected_digest
     except OSError:
         return False
+
+
+class ReadyRetry(NamedTuple):
+    run_id: str
+    revision: int
+    max_credit_cost: Optional[int]
+    payload: Optional[Dict[str, Any]]
 
 
 class StateStoreError(RuntimeError):
@@ -1756,14 +1763,16 @@ class StateStore:
         connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (run_id,))
 
     def advance_agent_run_retry(
-        self, previous_id: str, next_id: str, *, cost: int, connection: sqlite3.Connection,
+        self, previous_id: str, next_id: str, *, cost: int, expected_revision: int,
+        connection: sqlite3.Connection,
     ) -> bool:
         cursor = connection.execute(
             """UPDATE agent_run_auto_retries SET run_id = ?, attempts = attempts + 1, retry_after = 0
                WHERE run_id = ? AND enabled = 1
                  AND retry_after <= ? AND COALESCE(max_credit_cost, 0) >= ?
-                 AND EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND status = 'failed')""",
-            (next_id, previous_id, time.time(), cost, previous_id),
+                 AND EXISTS (SELECT 1 FROM agent_runs
+                             WHERE id = ? AND status = 'failed' AND retry_revision = ?)""",
+            (next_id, previous_id, time.time(), cost, previous_id, expected_revision),
         )
         if cursor.rowcount:
             connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (previous_id,))
@@ -1771,35 +1780,47 @@ class StateStore:
 
     def finish_agent_run_retry(
         self, run_id: str, error: Optional[str] = None, *, connection: Optional[sqlite3.Connection] = None,
-    ) -> None:
+        expected_revision: Optional[int] = None,
+    ) -> bool:
         with self._write_scope(connection) as connection:
             cursor = connection.execute(
-                "UPDATE agent_run_auto_retries SET enabled = 0, error = ? WHERE run_id = ? AND enabled = 1",
-                (error, run_id),
+                """UPDATE agent_run_auto_retries SET enabled = 0, error = ?
+                   WHERE run_id = ? AND enabled = 1
+                     AND (? IS NULL OR EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND retry_revision = ?))""",
+                (error, run_id, expected_revision, run_id, expected_revision),
             )
             if cursor.rowcount:
                 connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (run_id,))
+            return cursor.rowcount > 0
 
-    def defer_agent_run_retry(self, run_id: str, retry_after: float) -> None:
+    def defer_agent_run_retry(self, run_id: str, retry_after: float, *, expected_revision: Optional[int] = None) -> None:
         with self.transaction() as connection:
             connection.execute(
-                "UPDATE agent_run_auto_retries SET retry_after = ? WHERE run_id = ? AND enabled = 1",
-                (retry_after, run_id),
+                """UPDATE agent_run_auto_retries SET retry_after = MAX(retry_after, ?)
+                   WHERE run_id = ? AND enabled = 1
+                     AND (? IS NULL OR EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND retry_revision = ?))""",
+                (retry_after, run_id, expected_revision, run_id, expected_revision),
             )
 
-    def list_ready_agent_run_retries(self, now: float) -> List[tuple[Dict[str, Any], Optional[int]]]:
+    def list_ready_agent_run_retries(self, now: float) -> List[ReadyRetry]:
         with self.connection() as connection:
-            return [
-                (self._decode_agent_run(row), row["max_credit_cost"])
-                for row in connection.execute(
-                    """SELECT run.*, retry.max_credit_cost
-                       FROM agent_run_auto_retries retry JOIN agent_runs run ON run.id = retry.run_id
-                       WHERE retry.enabled = 1 AND retry.retry_after <= ?
-                         AND run.status IN ('failed', 'completed', 'cancelled')
-                       ORDER BY retry.retry_after, run.updated_at""",
-                    (now,),
-                )
-            ]
+            ready = []
+            for row in connection.execute(
+                """SELECT run.*, retry.max_credit_cost
+                   FROM agent_run_auto_retries retry JOIN agent_runs run ON run.id = retry.run_id
+                   WHERE retry.enabled = 1 AND retry.retry_after <= ?
+                     AND run.status IN ('failed', 'completed', 'cancelled')
+                   ORDER BY retry.retry_after, run.updated_at""",
+                (now,),
+            ):
+                # Keep the authoritative key and revision even if the saved
+                # document is unreadable. One row cannot hold up other users.
+                try:
+                    payload = self._decode_agent_run(row)
+                except (StateStoreError, ValueError, TypeError, RecursionError):
+                    payload = None
+                ready.append(ReadyRetry(row["id"], row["retry_revision"], row["max_credit_cost"], payload))
+            return ready
 
     def delete_agent_run(self, run_id: str, *, connection: Optional[sqlite3.Connection] = None) -> bool:
         """Delete an agent run and clean up derived worker jobs, task notifications,

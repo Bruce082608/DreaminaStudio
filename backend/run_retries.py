@@ -17,7 +17,7 @@ try:
     from .generation_errors import INPUT_CHANGE_NOTICE, failure_kind, retry_blocking_failure
     from .performance import finish_before_cancel, run_blocking
     from .schemas import AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
-    from .state_store import PLAN_RUN_KEY, RecordNotFoundError
+    from .state_store import PLAN_RUN_KEY, ReadyRetry, RecordNotFoundError
     from .studio_intent import DirectorTurn
 except ImportError:  # pragma: no cover
     import account_service
@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover
     from generation_errors import INPUT_CHANGE_NOTICE, failure_kind, retry_blocking_failure
     from performance import finish_before_cancel, run_blocking
     from schemas import AgentCreatePayload, AgentRun, AgentRunAutoRetry, UserRecord
-    from state_store import PLAN_RUN_KEY, RecordNotFoundError
+    from state_store import PLAN_RUN_KEY, ReadyRetry, RecordNotFoundError
     from studio_intent import DirectorTurn
 
 logger = logging.getLogger("dreamina_backend")
@@ -197,63 +197,84 @@ def _original_payload(run: AgentRun) -> AgentCreatePayload:
     return AgentCreatePayload(**fields)
 
 
-async def _finish(run: AgentRun, error: str | None = None) -> None:
-    await run_blocking("auto_retry_finish", get_state_store().finish_agent_run_retry, run.id, error)
-    if error:
+async def _finish(run: AgentRun, revision: int, error: str | None = None) -> None:
+    changed = await run_blocking(
+        "auto_retry_finish", get_state_store().finish_agent_run_retry, run.id, error, expected_revision=revision,
+    )
+    if changed and error:
         payload = agent_service.agent_run_storage_payload(run)
         agent_service.publish_run_event(payload)
         # The failure stayed silent while a retry was pending; report it now.
         await run_blocking("auto_retry_notice", account_service.notify_retries_stopped, payload)
 
 
-async def dispatch_ready_retries() -> None:
+async def _dispatch_retry(item: ReadyRetry, busy: set[str]) -> None:
     store = get_state_store()
-    ready = await run_blocking("auto_retry_list", store.list_ready_agent_run_retries, time.time())
-    busy = set(agent_service.generation_scheduler.active_run_ids())
-    for payload, max_credit_cost in ready:
-        run = AgentRun(**payload)
-        if run.status != "failed":
-            await _finish(run)
-            continue
-        if run.id in busy or any(scene.status == "reconciling" for scene in run.scenes):
-            continue
-        if reason := _retry_block(run):
-            await _finish(run, reason)
-            continue
-        if run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt:
-            continue
-        try:
-            if not await run_blocking("auto_retry_ledger", retry_refund_verified, store, None, run):
-                await _finish(run, REFUND_UNVERIFIED)
-                continue
-            user = UserRecord(**await run_blocking("auto_retry_user", store.get_user, user_id=run.userId))
-            if user.status != "active":
-                await _finish(run, "当前账户不可用，自动重试已暂停")
-                continue
-            original = await run_blocking("auto_retry_payload", _original_payload, run)
-            # Legacy switches can retain the initial price after a cheaper
-            # attempt was confirmed, or NULL when the original was free.
-            ceiling = min(run.creditCost, max_credit_cost or 0)
-            await video_service.create_run(
-                original, user, max_credit_cost=ceiling, auto_retry_from=run,
+    revision = item.revision
+    try:
+        run = AgentRun(**item.payload) if item.payload is not None else None
+    except ValidationError:
+        run = None
+    if (run is None or not _supports_retry(run)
+            or (item.max_credit_cost is not None and not isinstance(item.max_credit_cost, int))):
+        # Do not log user input or send notifications based on an unreadable record.
+        changed = await run_blocking(
+            "auto_retry_finish", store.finish_agent_run_retry, item.run_id,
+            "原任务记录异常，已暂停自动重试，请联系管理员核对", expected_revision=revision,
+        )
+        if changed:
+            logger.error("Paused workspace retry for unreadable run %s", item.run_id)
+        return
+    if run.status != "failed":
+        await _finish(run, revision)
+        return
+    if run.id in busy or any(scene.status == "reconciling" for scene in run.scenes):
+        return
+    if reason := _retry_block(run):
+        await _finish(run, revision, reason)
+        return
+    if run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt:
+        return
+    try:
+        if not await run_blocking("auto_retry_ledger", retry_refund_verified, store, None, run):
+            await _finish(run, revision, REFUND_UNVERIFIED)
+            return
+        user = UserRecord(**await run_blocking("auto_retry_user", store.get_user, user_id=run.userId))
+        if user.status != "active":
+            await _finish(run, revision, "当前账户不可用，自动重试已暂停")
+            return
+        original = await run_blocking("auto_retry_payload", _original_payload, run)
+        # Legacy switches can retain the initial price after a cheaper
+        # attempt was confirmed, or NULL when the original was free.
+        ceiling = min(run.creditCost, item.max_credit_cost or 0)
+        await video_service.create_run(
+            original, user, max_credit_cost=ceiling, auto_retry_from=run, auto_retry_revision=revision,
+        )
+    except video_service.AutoRetryChangedError:
+        return
+    except HTTPException as exc:
+        delay = (exc.headers or {}).get("Retry-After", "")
+        if exc.status_code in {429, 503} and delay.isdigit():
+            await run_blocking(
+                "auto_retry_defer", store.defer_agent_run_retry, run.id,
+                time.time() + max(int(delay), DISPATCH_INTERVAL_SECONDS), expected_revision=revision,
             )
-        except video_service.AutoRetryChangedError:
-            continue
-        except HTTPException as exc:
-            delay = (exc.headers or {}).get("Retry-After", "")
-            if exc.status_code in {429, 503} and delay.isdigit():
-                await run_blocking(
-                    "auto_retry_defer", store.defer_agent_run_retry, run.id,
-                    time.time() + max(int(delay), DISPATCH_INTERVAL_SECONDS),
-                )
-            else:
-                await _finish(run, str(exc.detail))
-        except ValidationError:
-            await _finish(run, "原任务参数已无法重新提交，请在创作台调整参数后生成")
-        except RecordNotFoundError:
-            await _finish(run, "任务所属账户不存在，自动重试已暂停")
+        else:
+            await _finish(run, revision, str(exc.detail))
+    except ValidationError:
+        await _finish(run, revision, "原任务参数已无法重新提交，请在创作台调整参数后生成")
+    except RecordNotFoundError:
+        await _finish(run, revision, "任务所属账户不存在，自动重试已暂停")
+
+
+async def dispatch_ready_retries() -> None:
+    ready = await run_blocking("auto_retry_list", get_state_store().list_ready_agent_run_retries, time.time())
+    busy = set(agent_service.generation_scheduler.active_run_ids())
+    for item in ready:
+        try:
+            await _dispatch_retry(item, busy)
         except Exception:
-            logger.exception("Could not resubmit workspace run %s", run.id)
+            logger.exception("Could not resubmit workspace run %s", item.run_id)
 
 
 async def retry_worker() -> None:

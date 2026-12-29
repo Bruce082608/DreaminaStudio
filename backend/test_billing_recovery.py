@@ -448,6 +448,68 @@ class BillingRecoveryTest(AccountPoolTestCase):
                 self.assertEqual(self.scheduler.snapshot()["pending"], 0)
                 self.assertEqual(bool(self.store.get_agent_run_retry(run.id)["enabled"]), change == "defer")
 
+    async def test_previous_dispatch_cannot_debit_or_disable_a_reopened_switch(self):
+        for outcome in ("charge", "error", "busy"):
+            with self.subTest(outcome=outcome):
+                run = await self.failed_workspace_order()
+                initial = run_retries.set_enabled(run.id, self.user, True)
+                before = self.balance()
+                original = video_service.run_blocking
+                reopened = []
+
+                async def switch_after_preflight(name, *args, **kwargs):
+                    if name == "generation_commit":
+                        stopped = run_retries.set_enabled(run.id, self.user, False)
+                        active = run_retries.set_enabled(
+                            run.id, self.user, True, expected_revision=stopped.autoRetry.revision,
+                        )
+                        reopened.append(active.autoRetry.revision)
+                        if outcome == "error":
+                            raise HTTPException(409, "旧回复")
+                        if outcome == "busy":
+                            raise HTTPException(503, "等待", headers={"Retry-After": "3600"})
+                    return await original(name, *args, **kwargs)
+
+                with (
+                    patch.object(video_service, "run_blocking", switch_after_preflight),
+                    patch.object(run_retries.account_service, "notify_retries_stopped") as notice,
+                ):
+                    await run_retries.dispatch_ready_retries()
+                self.assertEqual(reopened, [initial.autoRetry.revision + 2])
+                state = self.store.get_agent_run_retry(run.id)
+                self.assertEqual((state["enabled"], state["retry_after"], state["attempts"], self.balance()),
+                                 (1, 0, 0, before))
+                notice.assert_not_called()
+                await run_retries.dispatch_ready_retries()
+                self.assertEqual((self.store.get_agent_run_retry(run.id)["attempts"], self.balance()), (1, before - 70))
+
+    async def test_unreadable_switch_rows_pause_individually_and_do_not_block_another_creators_retry(self):
+        defective = []
+        for payload in ('"not-an-object"', '{"idea":"private-input","progress":"not-a-number"}', '{}'):
+            run = await self.failed_workspace_order()
+            run_retries.set_enabled(run.id, self.user, True)
+            with self.store.transaction() as connection:
+                connection.execute("UPDATE agent_runs SET payload=? WHERE id=?", (payload, run.id))
+            defective.append(run.id)
+        other = self.user.model_copy(update={"id": "healthy", "email": "healthy@example.test"})
+        main.save_users({self.user.email: self.user, other.email: other})
+        with patch.object(self, "user", other):
+            healthy = await self.failed_workspace_order()
+            run_retries.set_enabled(healthy.id, other, True)
+        with self.assertLogs("dreamina_backend", level="WARNING") as output:
+            await run_retries.dispatch_ready_retries()
+        await run_retries.dispatch_ready_retries()
+        self.assertNotIn("private-input", str(output.output))
+        self.assertEqual(self.balance(), 1000)
+        for run_id in defective:
+            state = self.store.get_agent_run_retry(run_id)
+            self.assertFalse(state["enabled"])
+            self.assertIn("记录", state["error"])
+            self.assertIn(run_id, str(output.output))
+        self.assertEqual(self.store.get_agent_run_retry(healthy.id)["attempts"], 1)
+        self.assertEqual(self.store.get_user(user_id=other.id)["creditBalance"], 930)
+        self.assertEqual(self.scheduler.snapshot()["pending"], 1)
+
     async def test_duplicate_workspace_enable_must_not_remove_a_busy_gateway_backoff(self):
         run = await self.failed_workspace_order()
         path = f"/agent/runs/{run.id}/auto-retry"

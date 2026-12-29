@@ -377,6 +377,7 @@ async def charge_and_enqueue_run(
     before_transaction: Optional[Callable[[], None]] = None,
     on_commit: Optional[RunCommit] = None,
     auto_retry_from: Optional[AgentRun] = None,
+    auto_retry_revision: Optional[int] = None,
 ) -> AgentRun:
     """Debit the user, persist the run and hand it to the scheduler.
 
@@ -423,9 +424,10 @@ async def charge_and_enqueue_run(
                         or prior.error != auto_retry_from.error
                         or [s.error for s in prior.scenes] != [s.error for s in auto_retry_from.scenes]
                         or not retry_refund_verified(store, connection, prior)
-                        or estimated_credit_cost > prior.creditCost
+                        or auto_retry_revision is None or estimated_credit_cost > prior.creditCost
                         or not store.advance_agent_run_retry(
-                            prior.id, run.id, cost=estimated_credit_cost, connection=connection,
+                            prior.id, run.id, cost=estimated_credit_cost, expected_revision=auto_retry_revision,
+                            connection=connection,
                         )
                     ):
                         raise AutoRetryChangedError
@@ -595,6 +597,7 @@ async def create_run(
     before_transaction: Optional[Callable[[], None]] = None,
     on_commit: Optional[RunCommit] = None,
     auto_retry_from: Optional[AgentRun] = None,
+    auto_retry_revision: Optional[int] = None,
 ) -> AgentRun:
     """Validate, charge and queue one generation run."""
     normalized_idempotency_key = (idempotency_key or "").strip()
@@ -729,6 +732,7 @@ async def create_run(
             before_transaction=before_transaction,
             on_commit=on_commit,
             auto_retry_from=auto_retry_from,
+            auto_retry_revision=auto_retry_revision,
         )
 
 
