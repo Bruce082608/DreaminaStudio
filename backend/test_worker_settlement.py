@@ -283,6 +283,46 @@ class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.upload(job), 409)
         self.assert_settlement(run_id, "completed", [-10])
 
+    async def interrupted_worker_delivery(self, *, restart):
+        run_id, job = await self.pending()
+        self.assertEqual(await self.claim(), job)
+        await self.stop_scheduler()
+        self.assertEqual(await self.upload(job), 200)
+        upsert = self.store.upsert_agent_run
+
+        def interrupted(payload, **kwargs):
+            if payload["status"] == "completed":
+                raise sqlite3.OperationalError("interrupted local delivery")
+            return upsert(payload, **kwargs)
+
+        with patch.object(self.store, "upsert_agent_run", interrupted):
+            await self.restart(online=False)
+        self.assertEqual(self.store.get_agent_run(run_id)["stage"], "result_ready")
+        clip = Path(self.store.get_worker_job(job)["resultPath"])
+        offline = clip.with_suffix(".offline")
+        clip.rename(offline)
+        if restart:
+            await self.restart(online=False)
+        else:
+            with patch.object(self.store, "bind_worker_job", side_effect=sqlite3.OperationalError("read interrupted")):
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            self.assertEqual(self.store.get_agent_run(run_id)["stage"], "result_ready")
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertEqual(self.store.get_agent_run(run_id)["stage"], "result_ready")
+        self.assertIn("本地文件缺失", self.store.get_agent_run(run_id)["error"])
+        self.assert_settlement(run_id, "generating", [-10])
+        self.assertEqual(await self.upload(job), 409)
+        offline.rename(clip)
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assert_settlement(run_id, "completed", [-10])
+        self.assertEqual(len(self.store.list_worker_jobs(provider="comfyui")), 1)
+
+    async def test_worker_checkpoint_with_unavailable_storage_waits_for_original_video(self):
+        await self.interrupted_worker_delivery(restart=False)
+
+    async def test_offline_worker_checkpoint_survives_restart_with_unavailable_storage(self):
+        await self.interrupted_worker_delivery(restart=True)
+
     async def test_success_already_saved_at_expiry_must_not_refund(self):
         run_id, job = await self.pending()
         await self.claim()

@@ -97,7 +97,10 @@ class ProviderSubmissionTest(AccountPoolTestCase):
                     await agent_service.resume_persistent_tasks()
                     self.assertEqual(self.store.get_agent_run(rid)["status"], "generating")
                     key = "simulated-owner-B"
-                    self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                    with patch.object(agent_service, "generation_run_remaining_seconds", return_value=0):
+                        self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                    self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+                    self.assertEqual(self.store.get_shot(shot["id"])["status"], "completed")
                     self.assertEqual(calls, ["POST", "GET"])
                     key = original
                     self.assertEqual(await agent_service.reconcile_late_official_results(), 1)

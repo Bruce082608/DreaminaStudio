@@ -610,6 +610,11 @@ async def resume_persistent_tasks() -> None:
         if run.status == "queued" and shot and shot.externalTaskId:
             # Older restarts also marked paid upstream submissions as queued.
             run.status = "generating"
+        if shot and _is_download_checkpoint(run, shot):
+            # Verify both saved identities and the completed file before
+            # progress sync or an expiry decision can rewrite the receipt.
+            finalization_runs.append(run)
+            continue
         if (
             shot and run.status in {"queued", "generating"} and run_provider(run) == COMFYUI_PROVIDER
             and (run.generationStartedAt or shot.externalTaskId or run.status == "generating")
@@ -617,11 +622,6 @@ async def resume_persistent_tasks() -> None:
         ):
             if run.stage == "result_ready":
                 await _persist_received_result(run)
-            continue
-        if shot and _is_download_checkpoint(run, shot):
-            # Check both saved identities before ordinary progress sync can
-            # overwrite the scene's owner and task id with the shot's values.
-            finalization_runs.append(run)
             continue
         if run.status == "generating" and shot and shot.externalTaskId:
             if shot.providerCredentialId:
@@ -1239,7 +1239,7 @@ def _publish_completion(run: AgentRun, final) -> None:
 
 
 _HTTP_RESULT_PROVIDERS = frozenset({ARK_PROVIDER, MINIMAX_PROVIDER, ZEXI_PROVIDER})
-_CHECKPOINT_PROVIDERS = _HTTP_RESULT_PROVIDERS | {JIMENG_PROVIDER, NOVEL_PROVIDER}
+_CHECKPOINT_PROVIDERS = _HTTP_RESULT_PROVIDERS | {JIMENG_PROVIDER, NOVEL_PROVIDER, COMFYUI_PROVIDER}
 
 
 async def _query_http_result(
@@ -1286,7 +1286,16 @@ async def _report_checkpoint_problem(run: AgentRun, message: str) -> None:
         run.error, run.updatedAt = message, update.updatedAt
 
 
-def _checkpoint_files_available(shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:
+def _checkpoint_files_available(run: AgentRun, shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:
+    if run_provider(run) == COMFYUI_PROVIDER:
+        # Only a matching, successful worker job can verify the local clip.
+        # Never let a missing mount turn an accepted upload into a refund.
+        try:
+            saved = comfy_provider.recover_local_result(run, shot.model_copy(deep=True))
+        except ExternalProviderError:
+            return False
+        return bool(saved and saved.submit_id == shot.externalTaskId
+                    and _received_media_urls(saved, folder, kind, require_local=True) == urls)
     if kind == "image" and shot.novelImageParts:
         # Each paid node has its own file under a sibling batch directory.
         # Reuse the original checks for receipt, order, containment and size.
@@ -1315,8 +1324,12 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
     folder = app_config.OUTPUTS_DIR / run.id / shot.id
     kind = run_media_kind(run)
     urls = list(dict.fromkeys([shot.videoUrl, *shot.mediaUrls]))
-    if await run_blocking("generation_media_check", _checkpoint_files_available, shot, folder, kind, urls):
-        return True
+    try:
+        if await run_blocking("generation_media_check", _checkpoint_files_available, run, shot, folder, kind, urls):
+            return True
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning("Could not verify the downloaded result for run %s (%s).", run.id, type(exc).__name__)
+        return False
     if not run.error:
         await _report_checkpoint_problem(run, "已收到生成回执，但本地文件缺失。请核对原账号和存储，系统不会重新提交生成。")
     if (not poll or not shot.accountId or shot.accountId != scene.accountId
@@ -1324,6 +1337,8 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
             or time.time() - _reconciliation_started_at(run) > app_config.LATE_RECONCILIATION_RETENTION_SECONDS):
         return False
     provider = run_provider(run)
+    if provider == COMFYUI_PROVIDER:
+        return False
     owner, receipt = shot.accountId, shot.externalTaskId
     # Do not re-enter generation scheduling. A refusal on a re-download must
     # never authorize a new paid submission or refund an already produced clip.
@@ -1371,7 +1386,7 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
         if len(_received_media_urls(result, folder, kind)) < len(urls):
             return False
         apply_dreamina_result_to_shot(shot, result, folder, kind)
-    except (JimengCliError, OSError) as exc:
+    except (JimengCliError, OSError, sqlite3.Error) as exc:
         logger.warning("Could not recover the confirmed download on scene %s (%s).", shot.id, type(exc).__name__)
         return False
     sync_run_from_shots(run, persist=False)
@@ -2075,7 +2090,8 @@ async def reconcile_late_official_results() -> int:
             except sqlite3.Error:
                 logger.exception("Refund for run %s still pending after SQLite failure.", run.id)
             continue
-        if run.status == "generating" and generation_run_remaining_seconds(run, now=now) <= 0:
+        if (run.status == "generating" and run.stage != "result_ready"
+                and generation_run_remaining_seconds(run, now=now) <= 0):
             if run.id not in active and run.scenes and (shot := shots_db.get(run.scenes[0].id)) and shot.providerCredentialId:
                 try:
                     await run_blocking("provider_credential", _check_provider_credential, run, shot)
