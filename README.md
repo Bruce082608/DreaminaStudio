@@ -441,6 +441,8 @@ make compose-check # 校验 docker compose 配置
 
 ## 验证（CI 等价命令）
 
+开发机已登录即梦或保存过服务配置时，可先在已安装后端依赖的虚拟环境里运行 `python scripts/run_isolated_backend.py`。它使用临时应用和用户目录，清理测试子进程里的通道配置，阻止 Python 直接访问外网或启动真实生成 CLI。也可以追加单个 unittest 模块名。该入口用于可信的本仓测试，不能隔离任意原生子进程。发布前检查和回退见[演练手册](docs/release-rehearsal-2026-12-29.md)。
+
 ```powershell
 python -m unittest discover -s backend -p 'test_*.py' -v
 npm run lint
