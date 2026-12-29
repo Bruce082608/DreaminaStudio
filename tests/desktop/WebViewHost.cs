@@ -86,7 +86,7 @@ namespace DreaminaStudio.Desktop
             store.SetServer(first, "");
             store.SetPreferences(false, false);
             store.SetDownloadDir(Directory.CreateDirectory(Path.Combine(root, "downloads")).FullName);
-            var ota = new DesktopOtaManager(root);
+            var ota = new DesktopOtaManager(store);
             ota.PrepareOnStartup(1);
             using (var proxy = new LocalProxyServer(store, ota))
             {
@@ -125,6 +125,7 @@ namespace DreaminaStudio.Desktop
                         profile, StringComparison.OrdinalIgnoreCase)) throw new Exception("Unexpected WebView isolation");
                     Console.WriteLine("WebView2 " + browser.Environment.BrowserVersionString + ", hidden fresh profile");
                     await ExercisePage(browser, store, first, second);
+                    await CheckCancelledReload(browser, store, first, second);
                     if (window.Visible || refused > 0) throw new Exception("Unexpected UI or external request: " + refused);
                     if (new ServerConfigStore(root).GetSnapshot().ServerUrl != first)
                         throw new Exception("Server switch was not persisted");
@@ -218,6 +219,48 @@ namespace DreaminaStudio.Desktop
             await browser.ExecuteScriptAsync("window.qaRetiredRouteStatus=0;fetch('/api/qa-stale',{headers:{'X-Dreamina-Route':" + Json(route) +
                 "}}).then(r=>window.qaRetiredRouteStatus=r.status)");
             await WaitFor(browser, "window.qaRetiredRouteStatus === 409");
+            // Both a legacy request from this document and a routed request should work;
+            // a late acknowledgement from the previous service must not confirm this one.
+            await browser.ExecuteScriptAsync("(() => {const receive=window.__dreaminaDesktopReceive;window.qaOta={};" +
+                "window.__dreaminaDesktopReceive=msg=>{if(msg.id.startsWith('qa:'))window.qaOta[msg.id]=!!msg.error;else receive(msg)};" +
+                "for(const [id,routeId] of [['qa:old'," + Json(route) + "],['qa:current'," + Json(store.GetSnapshot().RouteId) +
+                "],['qa:legacy',undefined]])window.chrome.webview.postMessage(JSON.stringify({id,method:'ota:confirm',params:{routeId}}));" +
+                "window.qaRestore=()=>{window.__dreaminaDesktopReceive=receive}})()");
+            await WaitFor(browser, "Object.keys(window.qaOta).length===3");
+            if (await browser.ExecuteScriptAsync("qaOta['qa:old'] && !qaOta['qa:current'] && !qaOta['qa:legacy']") != "true")
+                throw new Exception("OTA confirmation was not restricted to the selected route");
+            await browser.ExecuteScriptAsync("window.qaRestore()");
+        }
+
+        private static async Task CheckCancelledReload(CoreWebView2 browser, ServerConfigStore store, string first, string second)
+        {
+            // After a failed reload the previous document is still live. Its legacy calls
+            // must not be treated as acknowledgements for the newly selected server.
+            var cancelled = new TaskCompletionSource<bool>();
+            EventHandler<CoreWebView2NavigationStartingEventArgs> cancel = (s, e) =>
+            {
+                e.Cancel = true;
+                cancelled.TrySetResult(true);
+            };
+            store.SetServer(second, "");
+            browser.NavigationStarting += cancel;
+            try
+            {
+                browser.Reload();
+                if (await Task.WhenAny(cancelled.Task, Task.Delay(8000)) != cancelled.Task)
+                    throw new Exception("Expected a cancelled reload");
+                await browser.ExecuteScriptAsync("window.qaRejected=null;window.__dreaminaDesktopReceive=msg=>{" +
+                    "if(msg.id==='qa:cancel')window.qaRejected=!!msg.error};" +
+                    "window.chrome.webview.postMessage(JSON.stringify({id:'qa:cancel',method:'ota:confirm',params:{}}))");
+                await WaitFor(browser, "typeof window.qaRejected==='boolean'");
+                if (await browser.ExecuteScriptAsync("window.qaRejected") != "true")
+                    throw new Exception("Cancelled navigation transferred OTA authority to the old document");
+            }
+            finally
+            {
+                browser.NavigationStarting -= cancel;
+                store.SetServer(first, "");
+            }
         }
 
         private static async Task Download(CoreWebView2 browser)

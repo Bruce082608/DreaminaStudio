@@ -55,6 +55,7 @@ namespace DreaminaStudio.Desktop
         private static readonly object SyncLock = new object();
         private readonly string _configPath;
         private DesktopConfig _config;
+        internal event Action<DesktopConfig> ServerChanged;
 
         public ServerConfigStore() : this(Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -131,6 +132,7 @@ namespace DreaminaStudio.Desktop
                 replacement.ApiPrefix = normalizedPrefix;
                 SaveInternal(replacement, true);
                 _config = replacement;
+                if (ServerChanged != null) ServerChanged(GetSnapshot());
                 return GetSnapshot();
             }
         }
