@@ -21,11 +21,13 @@ from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence
 
 try:
     from . import generation_timing, process_memory
+    from .studio_intent import DirectorIntent
     from .model_availability import generation_is_available, load_model_availability
     from .performance import run_blocking
 except ImportError:  # pragma: no cover
     import generation_timing
     import process_memory
+    from studio_intent import DirectorIntent
     from model_availability import generation_is_available, load_model_availability
     from performance import run_blocking
 
@@ -189,6 +191,7 @@ class StudioAgentDeps:
     # Model-generated tool arguments cannot opt out of reference preservation.
     current_brief: str = ""
     new_brief: bool = False
+    intent: Optional[DirectorIntent] = None
 
 
 AUTO_EXECUTION_INSTRUCTIONS = """
@@ -365,6 +368,18 @@ async def _authorize_director_tool(ctx: RunContext[StudioAgentDeps], *, call, to
         )
     except HTTPException:
         return {"error": "账号状态或权限已变更，请重新登录后再操作。"}
+    intent = ctx.deps.intent
+    if intent and (intent.question or intent.stopped):
+        # Conversions and trials have a quote-only path. A request to edit
+        # without generating must not be promoted to a new paid plan.
+        name = tool_def.name
+        if not (name.startswith(("get_", "list_", "quote_"))
+                or (name == "propose_production_plan" and intent.draft) or name in {
+            "estimate_cost", "browse_history", "search_inspiration",
+            "create_run_follow_up", "generate_shot_take", "revise_plan_shot",
+            "set_plan_autopilot", "set_run_auto_retry", "propose_cancel_runs",
+        }):
+            return {"error": "本轮只查询或暂停，不允许提交新任务或修改数据。", "submitted": False}
     return await handler(args)
 
 
@@ -788,6 +803,9 @@ async def revise_plan_shot(
     duration_quote: str = "",
 ) -> Dict[str, Any]:
     """按用户明确要求修改分镜。草稿只允许在原图及角色之后追加用户指定的新图。失败重试不得使用此工具。改时长时在 duration_quote 填写用户原话。"""
+    intent = ctx.deps.intent
+    if intent and not intent.edit:
+        return {"error": "用户未明确要求编辑分镜，原方案保持不变。"}
     if ctx.deps.automatic_followup or ctx.deps.clarification_pending:
         return {"error": "请等待用户确认后再修改分镜"}
     try:
@@ -817,7 +835,7 @@ async def revise_plan_shot(
             director_style=(ctx.deps.director_defaults or {}).get("style", ""),
             additional_images=ctx.deps.images.required,
         )
-        if ctx.deps.execution_mode == "auto":
+        if ctx.deps.execution_mode == "auto" and (not intent or intent.create):
             try:
                 approved = await studio_actions.auto_dispatch_edited_shot(
                     action_id, shot["index"], ctx.deps.user, expected_updated_at=edited["updatedAt"],
@@ -881,7 +899,7 @@ async def propose_production_plan(
     )
     if binding_error:
         return binding_error
-    auto_mode = ctx.deps.execution_mode == "auto"
+    auto_mode = ctx.deps.execution_mode == "auto" and (not ctx.deps.intent or ctx.deps.intent.create)
     result = await run_blocking(
         "director_plan_quote", studio_actions.propose_plan,
         ctx.deps.user, ctx.deps.conversation_id, title, summary, shots,
@@ -965,6 +983,8 @@ async def retry_shot(
         resolution: 兼容旧版调用，服务端使用原分辨率。
         duration: 兼容旧版调用，服务端使用原时长。
     """
+    if ctx.deps.intent and not ctx.deps.intent.permits_retry():
+        return {"error": "用户未要求重新提交，未重试。"}
     if ctx.deps.automatic_followup and action_id != ctx.deps.followup_retry_action:
         return {"error": "后台跟进只能重试本次通知中的方案。"}
     return await studio_actions.retry_shot(
@@ -982,6 +1002,10 @@ async def propose_cancel_runs(ctx: RunContext[StudioAgentDeps], run_ids: List[st
     Args:
         run_ids: 要取消的任务 id，来自 list_my_runs。
     """
+    intent = ctx.deps.intent
+    if intent and (intent.question or not re.search(r"取消|停止生成", intent.text)
+                   or re.search(r"(?:别|不要|不用|禁止).{0,5}取消", intent.text)):
+        return {"error": "用户未要求取消任务。"}
     result = studio_actions.propose_run_change(
         ctx.deps.user, ctx.deps.conversation_id, studio_actions.KIND_CANCEL, run_ids
     )
@@ -1084,6 +1108,8 @@ async def create_single_run(
         return {"error": "后台跟进期间不能新建独立生成任务"}
     if ctx.deps.execution_mode != "auto":
         return {"error": "当前处于「确认」模式，请改用 propose_production_plan 提交方案等待用户确认，或让用户切换到「全托管」模式"}
+    if ctx.deps.intent and not ctx.deps.intent.create:
+        return {"error": "用户未明确授权生成。请先澄清需求或提交待确认方案。", "submitted": False}
     if error := ctx.deps.images.check(image_ids or [], ordered=True):
         return error
     if blocked := await _reference_plan_guard(ctx):
@@ -1196,13 +1222,13 @@ async def create_run_follow_up(
             "director_followup_quote",
             lambda: follow_up_service.quote_follow_up(source, kind, resolution=resolution, mode=mode),
         )
-        if ctx.deps.execution_mode != "auto":
+        if ctx.deps.execution_mode != "auto" or (ctx.deps.intent and not ctx.deps.intent.permits_conversion(kind)):
             balance = await run_blocking("director_balance", video_service.get_balance, ctx.deps.user)
             return {
                 **quote,
                 "creditBalance": balance,
                 "requiresConfirmation": True,
-                "error": "当前处于「确认」模式，不能自动执行转正片或超分。请告知用户所需积分，或提示切换到「全托管」模式",
+                "error": "本次只报价，尚未授权转正片或超分。请告知用户所需积分并等待确认。",
             }
         run = await follow_up_service.create_follow_up_run(
             run_id, kind, ctx.deps.user, resolution=resolution, mode=mode,
@@ -1238,6 +1264,8 @@ async def generate_shot_take(
             return blocked
     try:
         action = studio_actions.get_owned_action(action_id, ctx.deps.user)
+        if action["conversationId"] != ctx.deps.conversation_id:
+            return {"error": "这个方案不属于当前对话。"}
         if action["kind"] != studio_actions.KIND_PLAN:
             return {"error": "只有制作方案可以试拍"}
         shots = studio_actions._video_shots(action["payload"])
@@ -1250,11 +1278,11 @@ async def generate_shot_take(
         quote = await run_blocking(
             "director_take_quote", studio_actions.quote_take, action_id, shot["index"], kind, ctx.deps.user,
         )
-        if ctx.deps.execution_mode != "auto":
+        if ctx.deps.execution_mode != "auto" or (ctx.deps.intent and not ctx.deps.intent.permits_take()):
             return {
                 **quote,
                 "requiresConfirmation": True,
-                "error": "当前处于「确认」模式，不能自动扣费试拍。请提示用户在方案卡片上点击试拍，或切换到「全托管」模式",
+                "error": "本次只报价，尚未授权试拍。请提示用户在方案卡片上确认试拍。",
             }
         view = await studio_actions.generate_take(
             action_id, shot["index"], kind, quote["credits"], secrets.token_hex(8), ctx.deps.user,
@@ -1292,6 +1320,8 @@ async def select_shot_take(
     """
     try:
         action = studio_actions.get_owned_action(action_id, ctx.deps.user)
+        if action["conversationId"] != ctx.deps.conversation_id:
+            return {"error": "这个方案不属于当前对话。"}
         if action["kind"] != studio_actions.KIND_PLAN:
             return {"error": "只有制作方案可以选择分镜版本"}
         shots = studio_actions._video_shots(action["payload"])
@@ -1326,6 +1356,8 @@ async def set_plan_autopilot(
         stop_all_in_conversation: 为 True 且 enabled=False 时，停止当前对话所有进行中方案的自动重试。
     """
     try:
+        if ctx.deps.intent and not ctx.deps.intent.permits_retry_switch(enabled):
+            return {"error": "用户没有明确要求切换自动重试，设置保持不变。"}
         if stop_all_in_conversation and not enabled:
             if not ctx.deps.conversation_id:
                 return {"error": "缺少当前对话上下文"}
@@ -1333,6 +1365,9 @@ async def set_plan_autopilot(
             return {"stoppedPlans": count, "autoFollow": False}
         if not action_id.strip():
             return {"error": "请提供方案 id，或将 stop_all_in_conversation 设为 True"}
+        action = studio_actions.get_owned_action(action_id.strip(), ctx.deps.user)
+        if action["conversationId"] != ctx.deps.conversation_id:
+            return {"error": "这个方案不属于当前对话。"}
         view = await studio_actions.set_autopilot(action_id.strip(), ctx.deps.user, enabled)
         return {
             "actionId": view["actionId"],
@@ -1356,6 +1391,8 @@ async def set_run_auto_retry(
         enabled: True 开启自动重试，False 停止自动重试。
     """
     try:
+        if ctx.deps.intent and not ctx.deps.intent.permits_retry_switch(enabled):
+            return {"error": "用户没有明确要求切换自动重试，设置保持不变。"}
         run = await run_retries.update_retry(run_id, ctx.deps.user, enabled)
         return {
             "id": run.id,

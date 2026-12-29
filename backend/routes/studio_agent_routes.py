@@ -324,6 +324,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
                 user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
                 video_mode=video_mode, execution_mode=execution_mode,
                 images=images, current_brief=user_text, new_brief=new_brief(user_text, attachments),
+                intent=studio_agent.DirectorIntent.from_message(user_text, has_images=bool(images.required)),
             ),
             model=model,
             model_settings=model.reply_settings(reasoning_effort),
