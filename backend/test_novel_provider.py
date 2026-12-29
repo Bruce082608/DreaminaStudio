@@ -6,6 +6,7 @@ subprocess path, the per-account HOME isolation and the error mapping.
 """
 import asyncio
 import json
+import sqlite3
 import sys
 import time
 import unittest
@@ -153,6 +154,10 @@ if args[:2] == ["node", "run"]:
              {"items": [{"key": key, "status": "not_submitted"}]})
     if "[reject-credit]" in node["prompt"]:
         fail("SUBMIT_REJECTED", "积分不足，请充值后重试", False)
+    if "[refused-once]" in node["prompt"] and not state.get("refused"):
+        state["refused"] = True
+        save(state)
+        fail("SUBMIT_REJECTED", "服务器繁忙，请稍后重试", False)
     node["status"] = "running"
     save(state)
     if "[submit-response-timeout]" in node["prompt"]:
@@ -443,6 +448,7 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         key = "ds/agent-1/agent-1-scene-1-a1"
         self.set_node(key, status="idle")
         run, scene, shot = self.job(task_ref=novel_provider.encode_task_ref("900001", key))
+        shot.novelPreparedNode = shot.externalTaskId
         await self.generate(run, scene, shot)
         self.assertEqual(self.commands().count("node run"), 1)
         self.assertNotIn("node create", self.commands())
@@ -492,6 +498,95 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.commands().count("node run"), 1)
         self.assertEqual(self.commands().count("node create"), 1)
 
+    async def queued_image(self, idea):
+        user = self.add_user("novel-owner", "owner@example.test", balance=30)
+        set_model_availability("5.5", True)
+        scheduler = AcceptingScheduler()
+        request = main.AgentCreatePayload(
+            taskType="text2image", jimengModel="5.5", resolution="2k", generateNum=1,
+            idea=idea,
+        )
+        with patch.object(agent_service, "generation_scheduler", scheduler):
+            order = await video_service.create_run(request, user, "lost-novel-response")
+        return order, scheduler.tasks[0]
+
+    async def test_claim_storage_failure_and_explicit_refusal_only_allow_one_accepted_generation(self):
+        order, task = await self.queued_image("[refused-once] 海边")
+        store = app_config.get_state_store()
+        with patch.object(store, "claim_novel_node", side_effect=sqlite3.OperationalError("database unavailable")):
+            with self.assertRaises(JimengCliTaskPending) as pending:
+                await agent_service.execute_generation_task(task, self.lane_account)
+        await agent_service.handle_generation_failure(task, self.lane_account, pending.exception, True)
+        self.assertNotIn("node run", self.commands())
+        self.assertTrue(store.get_shot(task.scene_id).get("novelPreparedNode"))
+        with self.assertRaises(ExternalProviderBusy) as refused:
+            await agent_service.execute_generation_task(task, self.lane_account)
+        await agent_service.handle_generation_failure(task, self.lane_account, refused.exception, True)
+        self.assertIsNone(store.get_shot(task.scene_id).get("externalTaskId"))
+        await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertEqual(self.commands().count("node run"), 2)
+        self.assertEqual(main.agent_runs[order.id].status, "completed")
+        self.assertEqual(len(store.list_credit_transactions()), 1)
+
+    async def test_late_ready_after_timeout_and_restart_never_repeats_node_run(self):
+        order, task = await self.queued_image("[submit-response-timeout] 海边")
+        with self.assertRaises(ExternalTaskPending) as raised:
+            await agent_service.execute_generation_task(task, self.lane_account)
+        await agent_service.handle_generation_failure(task, self.lane_account, raised.exception, True)
+        accepted = raised.exception.submit_id
+        agent_service.restore_persistent_state()
+        recovery = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", recovery):
+            await agent_service.resume_persistent_tasks()
+        self.assertEqual(len(recovery.tasks), 1)
+        real_query = novel_provider._query_node
+        statuses = []
+
+        async def stale_then_live(context, project_id, key, **kwargs):
+            if not statuses:
+                statuses.append("ready")
+                return novel_provider.NovelEnvelope(
+                    0, {"status": "success", "data": {"items": [{"key": key, "status": "ready"}]}}, "", "",
+                )
+            reply = await real_query(context, project_id, key, **kwargs)
+            statuses.append(reply.items[0]["status"])
+            return reply
+
+        with patch.object(novel_provider, "_query_node", side_effect=stale_then_live):
+            await agent_service.execute_generation_task(recovery.tasks[0], self.lane_account)
+        self.assertEqual(statuses, ["ready", "running", "succeeded"])
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(self.commands().count("credit estimate"), 1)
+        self.assertEqual(main.shots_db[task.scene_id].externalTaskId, accepted)
+        self.assertEqual(main.agent_runs[order.id].status, "completed")
+        self.assertEqual(len(app_config.get_state_store().list_credit_transactions()), 1)
+
+    async def test_saved_node_recovers_if_interrupted_before_the_paid_command(self):
+        _, task = await self.queued_image("湖面")
+        with patch.object(novel_provider, "_estimate_node", side_effect=asyncio.CancelledError()):
+            with self.assertRaises(asyncio.CancelledError):
+                await agent_service.execute_generation_task(task, self.lane_account)
+        prepared = app_config.get_state_store().get_shot(task.scene_id)
+        self.assertEqual(prepared.get("novelPreparedNode"), prepared["externalTaskId"])
+        self.assertNotIn("novelPreparedNode", main.shots_db[task.scene_id].model_dump())
+        agent_service.restore_persistent_state()
+        recovery = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", recovery):
+            await agent_service.resume_persistent_tasks()
+        await agent_service.execute_generation_task(recovery.tasks[0], self.lane_account)
+        self.assertFalse(app_config.get_state_store().get_shot(task.scene_id).get("novelPreparedNode"))
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(self.commands().count("node create"), 1)
+
+    async def test_legacy_idle_is_not_proof_that_the_paid_command_never_started(self):
+        key = "ds/agent-1/agent-1-scene-1-a1"
+        self.set_node(key, status="idle")
+        run, scene, shot = self.job(task_ref=novel_provider.encode_task_ref("900001", key))
+        with self.assertRaises(ExternalTaskPending) as pending:
+            await self.generate(run, scene, shot)
+        self.assertEqual(pending.exception.submit_id, shot.externalTaskId)
+        self.assertEqual(set(self.commands()), {"node result"})
+
     async def test_unrelated_canvas_responses_cannot_redirect_a_new_or_final_generation(self):
         for final in (False, True):
             with self.subTest(final=final):
@@ -530,6 +625,19 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(ExternalTaskPending) as raised:
                         await novel_provider._submit_node(context, ref)
                 self.assertEqual(raised.exception.submit_id, ref)
+
+    async def test_direct_receipt_overrides_a_conflicting_busy_refusal(self):
+        context = novel_provider.account_context(self.lane_account)
+        ref = "novel:900001:ds/original"
+        reply = novel_provider.NovelEnvelope(1, {
+            "status": "error",
+            "data": {"key": "ds/original", "threadId": "t1", "runId": "r1"},
+            "error": {"code": "SUBMIT_REJECTED", "submitted": False, "message": "服务器繁忙"},
+        }, "", "")
+        with patch.object(novel_provider, "run_novel", return_value=reply):
+            with self.assertRaises(ExternalTaskPending) as raised:
+                await novel_provider._submit_node(context, ref)
+        self.assertEqual(raised.exception.submit_id, ref)
 
     async def test_resumed_node_not_found_keeps_receipt_and_never_creates_a_second_node(self):
         run, scene, shot = self.job(prompt="[submit-response-timeout] 海边")

@@ -108,6 +108,8 @@ class Shot(BaseModel):
     # actually deducted, to calibrate the site's price tables.
     providerEstimatedCredits: Optional[int] = None
     providerCredits: Optional[int] = None
+    # Only the free node-creation step grants permission for the first paid run.
+    novelPreparedNode: Optional[str] = Field(default=None, exclude=True, repr=False)
     novelImageParts: List[NovelImagePart] = Field(default_factory=list)
 
 class UserRecord(BaseModel):

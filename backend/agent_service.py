@@ -314,6 +314,8 @@ def persist_agent_run(run: AgentRun) -> bool:
 
 def shot_storage_payload(shot: Shot) -> dict[str, Any]:
     payload = jsonable_encoder(shot)
+    if shot.novelPreparedNode:
+        payload["novelPreparedNode"] = shot.novelPreparedNode
     if shot.providerCredentialId:
         payload.update(
             providerCredentialId=shot.providerCredentialId,
@@ -2104,6 +2106,17 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
         shot.externalSubmissionUncertain = True
         await persist_runtime_state_async(run)
 
+    async def claim_novel_node(task_ref: str) -> None:
+        try:
+            claimed = await run_blocking(
+                'novel_node_claim', get_state_store().claim_novel_node, run.id, shot.id, account.id, task_ref,
+            )
+        except sqlite3.Error as exc:
+            raise JimengCliTaskPending(task_ref, detail="保存短剧提交状态失败，稍后核对原节点") from exc
+        if not claimed:
+            shot.novelPreparedNode = None
+            raise JimengCliTaskPending(task_ref, detail="短剧节点已提交或状态已变更，将继续查询原任务")
+
     if provider in {MINIMAX_PROVIDER, ARK_PROVIDER, ZEXI_PROVIDER}:
         image_labels = []
         if task_type == "multimodal2video" and image_paths:
@@ -2163,6 +2176,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 source_task_ref=(source_shot.externalTaskId if source_shot else "") or "",
                 output_dir=scene_output_dir,
                 on_submit=record_external_task,
+                before_node_run=claim_novel_node,
                 on_update=record_external_update,
                 timeout_seconds=command_timeout_seconds,
             )
@@ -2203,6 +2217,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 image_labels=image_labels,
                 output_dir=scene_output_dir,
                 on_submit=record_external_task,
+                before_node_run=claim_novel_node,
                 on_update=record_external_update,
                 timeout_seconds=command_timeout_seconds,
             )
@@ -2432,6 +2447,11 @@ async def handle_generation_failure(
     if isinstance(exc, (JimengCliConcurrencyLimited, JimengAccountUnavailable)):
         # A submitted shot must keep its upstream task: clearing the submit id
         # would lose the official result and later submit a second paid task.
+        if provider == NOVEL_PROVIDER and getattr(exc, "clear_external_task", False):
+            # The CLI explicitly rejected the paid command without accepting
+            # it. Only the free canvas node exists.
+            shot.externalTaskId = None
+            shot.novelPreparedNode = None
         submitted = bool(shot.externalTaskId)
         shot.status = "waiting"
         shot.attempts = task.attempt
@@ -2529,6 +2549,7 @@ async def handle_generation_failure(
                 shot.externalQueueUpdatedAt = time.time()
         if getattr(exc, "clear_external_task", False):
             shot.externalTaskId = None
+            shot.novelPreparedNode = None
             shot.externalStatus = "retrying"
             shot.externalQueueUpdatedAt = time.time()
         shot.status = "waiting"

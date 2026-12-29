@@ -561,6 +561,25 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(self.store.get_user(user_id=user["id"])["creditBalance"], 90)
         self.assertEqual(len(self.store.list_credit_transactions()), 1)
 
+    def test_novel_node_claim_is_bound_to_owner_and_not_revived_by_a_stale_snapshot(self):
+        user = self.add_user()
+        self.store.upsert_agent_run({"id": "run", "userId": user["id"], "status": "generating"})
+        ref = "novel:p1:ds/node"
+        saved = self.store.upsert_shot({
+            "id": "shot", "runId": "run", "status": "generating", "accountId": "novel:a",
+            "externalTaskId": ref, "novelPreparedNode": ref,
+        })
+
+        def claim(account):
+            return self.store.claim_novel_node("run", "shot", account, ref)
+
+        self.assertFalse(claim("novel:other"))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(sum(pool.map(claim, ["novel:a"] * 8)), 1)
+        self.store.upsert_shot(saved)
+        self.assertFalse(claim("novel:a"))
+        self.assertFalse(self.store.get_shot("shot").get("novelPreparedNode"))
+
     def test_retiring_a_paid_key_is_atomic_and_keeps_only_a_private_digest(self):
         user = self.add_user()
         run = {"id": "original", "userId": user["id"], "idempotencyKey": "custom:key:1", "status": "completed"}
