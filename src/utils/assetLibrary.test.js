@@ -5,6 +5,7 @@ import {
   assetCategory,
   assetStem,
   categoryAssetIds,
+  changedReferenceMention,
   hasDuplicateExplicitRoleNames,
   moveAsset,
   formatAssetSize,
@@ -59,6 +60,30 @@ test('role names use the file stem and stay unique', () => {
   const long = uniqueAssetRoleName(`${'长'.repeat(30)}.png`, ['长'.repeat(24)]);
   assert.ok(long.length <= 24);
   assert.ok(long.endsWith(' 2'));
+});
+
+test('selection edits protect the longest matching reference, including explicit and positional aliases', () => {
+  const refs = [
+    { mediaKind: 'image', id: 'a', roleName: '图2' },
+    { mediaKind: 'image', id: 'b', roleName: '图20' },
+    { mediaKind: 'image', id: 'hero', roleName: '主角' },
+    { mediaKind: 'image', id: 'guest', roleName: '主角同事' },
+    { mediaKind: 'video', id: 'camera' },
+    { mediaKind: 'audio', id: 'voice' },
+  ];
+  const without = id => refs.filter(item => item.id !== id);
+  const changed = (text, id) => changedReferenceMention(text, refs, without(id));
+  assert.equal(changed('@图20跟随 @主角同事', 'a'), '');
+  assert.equal(changed('@图20跟随 @主角同事', 'hero'), '');
+  assert.equal(changed('@图20跟随 @主角同事', 'guest'), '@主角同事');
+  assert.equal(changed('@图2走进画面', 'a'), '@图2');
+  assert.equal(changed('@图片2走进画面', 'a'), '@图片2');
+  assert.equal(changed('@image_file_2', 'a'), '@image_file_2');
+  assert.equal(changed('@图2x @图2_1 @视频2 @音频2', 'a'), '');
+  assert.equal(changed('@图2运镜参考 @视频1', 'camera'), '@视频1');
+  assert.equal(changed('@视频1配音用 @音频1', 'voice'), '@音频1');
+  assert.equal(changedReferenceMention('@主角同事和 @图2', refs, [...refs].reverse()), '');
+  assert.equal(changedReferenceMention('@图片2', refs, [...refs].reverse()), '@图片2');
 });
 
 test('resolveReferenceRoleNames uses explicit names, then asset library names, then positional defaults', () => {
