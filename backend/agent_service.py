@@ -1312,14 +1312,39 @@ def _checkpoint_files_available(run: AgentRun, shot: Shot, folder: Path, kind: s
     return len(_received_media_urls(saved, folder, kind)) == len(urls)
 
 
+def _checkpoint_identity_matches(run: AgentRun, shot: Shot) -> bool:
+    scene = run.scenes[0]
+    if ((shot.accountId and scene.accountId and shot.accountId != scene.accountId)
+            or (scene.officialQueue and scene.officialQueue.submitId != shot.externalTaskId)):
+        return False
+
+    def media_key(url: str) -> str:
+        # The scene stores signed links. Shot URLs are normally unsigned.
+        for prefix in ("/api/outputs/", "/outputs/"):
+            if url.startswith(prefix):
+                return "/api/outputs/" + unquote(url[len(prefix):].partition("?")[0])
+        return url
+
+    if scene.videoUrl and media_key(scene.videoUrl) != media_key(shot.videoUrl or ""):
+        return False
+    if scene.mediaUrls and list(map(media_key, scene.mediaUrls)) != list(map(media_key, shot.mediaUrls)):
+        return False
+    if run_provider(run) == NOVEL_PROVIDER:
+        receipt = shot.novelNodeReceipt
+        if receipt and (receipt.ambiguous or receipt.taskRef != shot.externalTaskId):
+            return False
+        if shot.novelImageParts or novel_provider.image_part_number(shot.externalTaskId) is not None:
+            return novel_provider.matches_completed_image_batch(run, shot)
+    return True
+
+
 async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool) -> bool:
     """A checkpoint can outlive its local files. Re-fetch only the original receipt."""
     if not _is_download_checkpoint(run, shot):
         return True
     scene = run.scenes[0]
-    if ((shot.accountId and scene.accountId and shot.accountId != scene.accountId)
-            or (scene.officialQueue and scene.officialQueue.submitId != shot.externalTaskId)):
-        await _report_checkpoint_problem(run, "生成账号或任务回执不一致，已暂停交付。请核对原订单。")
+    if not _checkpoint_identity_matches(run, shot):
+        await _report_checkpoint_problem(run, "生成账号、媒体顺序或任务回执不一致，已暂停交付。请核对原订单。")
         return False
     folder = app_config.OUTPUTS_DIR / run.id / shot.id
     kind = run_media_kind(run)
@@ -1355,8 +1380,8 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
             # Upscaling has no query command. A batch only retains the complete
             # generation identity for its last node, not for every paid part.
             if (shot.novelImageParts or receipt.startswith(novel_provider.UPSCALE_REF_PREFIX)
-                    or not shot.novelNodeReceipt or shot.novelNodeReceipt.ambiguous
-                    or shot.novelNodeReceipt.taskRef != receipt):
+                    or not shot.novelNodeReceipt or not shot.novelNodeReceipt.threadId
+                    or not shot.novelNodeReceipt.runId):
                 return False
             account = novel_lane_account(novel_provider.pool_account_id(owner))
             if account.id != owner or not await run_blocking("generation_account", is_generation_account_available, account):

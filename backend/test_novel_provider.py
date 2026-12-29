@@ -5,6 +5,7 @@ captured from jimeng-novel 1.0.6 (2026-11-14), so the tests exercise the real
 subprocess path, the per-account HOME isolation and the error mapping.
 """
 import asyncio
+import copy
 import json
 import sqlite3
 import sys
@@ -12,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
@@ -563,6 +564,75 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
         self.assertEqual(store.get_agent_run(order.id)["status"], "completed")
         self.assertEqual(store.get_shot(task.scene_id)["mediaUrls"], original["mediaUrls"])
+        self.assertEqual(self.commands().count("node run"), 2)
+        self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
+
+    async def test_incomplete_generation_identity_is_never_used_for_a_second_download(self):
+        order, task, paths = await self.interrupted_images(1)
+        store = app_config.get_state_store()
+        saved = store.get_shot(task.scene_id)
+        before = store.get_agent_run(order.id)
+        for missing in ("threadId", "runId"):
+            with self.subTest(missing=missing), patch.object(
+                novel_provider, "resume_novel_task", AsyncMock(side_effect=AssertionError("unsafe replay")),
+            ) as poll:
+                changed = copy.deepcopy(saved)
+                changed["novelNodeReceipt"].pop(missing)
+                store.upsert_agent_run(before)
+                store.upsert_shot(changed, default_run_id=order.id)
+                agent_service.restore_persistent_state()
+                await agent_service.resume_persistent_tasks()
+                self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+                poll.assert_not_awaited()
+                self.assertEqual(store.get_agent_run(order.id)["stage"], "result_ready")
+        paths[0].with_suffix(".offline").rename(paths[0])
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
+
+    async def test_recovered_image_batch_checks_count_node_ordinals_directory_and_order(self):
+        order, task, paths = await self.interrupted_images(2)
+        store = app_config.get_state_store()
+        saved = store.get_shot(task.scene_id)
+        before = store.get_agent_run(order.id)
+        paths[0].with_suffix(".offline").rename(paths[0])
+        for fault in ("duplicate", "partial", "exchanged", "owner", "scene-order", "other-run"):
+            with self.subTest(fault=fault):
+                shot = copy.deepcopy(saved)
+                run = copy.deepcopy(before)
+                parts = shot["novelImageParts"]
+                if fault == "duplicate":
+                    parts[0]["submitId"] = parts[1]["submitId"]
+                elif fault == "partial":
+                    parts.pop(0)
+                    shot["mediaUrls"].pop(0)
+                    shot["videoUrl"] = shot["mediaUrls"][0]
+                elif fault == "exchanged":
+                    parts[0]["file"], parts[1]["file"] = parts[1]["file"], parts[0]["file"]
+                    shot["mediaUrls"].reverse()
+                    shot["videoUrl"] = shot["mediaUrls"][0]
+                elif fault == "owner":
+                    shot["novelNodeReceipt"]["taskRef"] = parts[0]["submitId"]
+                elif fault == "scene-order":
+                    run["scenes"][0]["mediaUrls"].reverse()
+                else:
+                    parts[0]["submitId"] = novel_provider.encode_task_ref(
+                        "900001", novel_provider.node_key("other", "other", 1, image_number=1),
+                    )
+                store.upsert_agent_run(run)
+                store.upsert_shot(shot, default_run_id=order.id)
+                agent_service.restore_persistent_state()
+                await agent_service.resume_persistent_tasks()
+                await agent_service.reconcile_late_official_results()
+                blocked = store.get_agent_run(order.id)
+                self.assertEqual(blocked["stage"], "result_ready")
+                self.assertIn("回执不一致", blocked["error"])
+                self.assertFalse(blocked.get("finalVideoUrl"))
+        store.upsert_agent_run(before)
+        store.upsert_shot(saved, default_run_id=order.id)
+        agent_service.restore_persistent_state()
+        await agent_service.resume_persistent_tasks()
+        self.assertEqual(store.get_agent_run(order.id)["status"], "completed")
         self.assertEqual(self.commands().count("node run"), 2)
         self.assertEqual([t["type"] for t in store.list_credit_transactions(run_id=order.id)], ["debit"])
 

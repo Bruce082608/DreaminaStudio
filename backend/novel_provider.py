@@ -1195,6 +1195,23 @@ def image_batch_directory(output_dir: Path) -> Path:
     return output_dir.with_name(f"{output_dir.name}-image-batch")
 
 
+def matches_completed_image_batch(run: Any, shot: Any) -> bool:
+    """Check the persisted node keys independently of the persisted file list."""
+    parts = shot.novelImageParts
+    if not parts or len(parts) != run.generateNum or parts[-1].submitId != shot.externalTaskId:
+        return False
+    for index, part in enumerate(parts, start=1):
+        decoded = decode_task_ref(part.submitId)
+        # A retry can advance the attempt number for only part of the batch.
+        key = node_key(run.id, shot.id, 1, image_number=index).rsplit("-a", 1)[0]
+        if not decoded or not re.fullmatch(re.escape(key) + r"-a[1-9][0-9]*", decoded[1]):
+            return False
+        path = Path(part.file)
+        if path.anchor or len(path.parts) < 2 or path.parts[0] != str(index) or ".." in path.parts:
+            return False
+    return True
+
+
 def _record_image_part(shot: Any, result: JimengCliResult, batch_dir: Path) -> None:
     shot.novelImageParts.append(NovelImagePart(
         file=Path(result.files[0]).resolve().relative_to(batch_dir.resolve()).as_posix(),
