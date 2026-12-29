@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 from fastapi import HTTPException
 
 from backend import agent_service, app_config, history_service, main, run_retries, studio_actions, studio_agent, studio_director
@@ -323,6 +324,63 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         await studio_actions.approve(action_id, self.alice)
         self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (2, before))
 
+    async def test_stop_after_scheduler_admission_before_sqlite_commit_prevents_a_second_debit(self):
+        action_id = await self.start_plan()
+        original = self.fail_refunded(action_id)
+        video = studio_actions.video_service
+        run_blocking = video.run_blocking
+        stops = []
+
+        async def stop_at_commit(name, *args, **kwargs):
+            if name == "generation_commit" and not stops:
+                stops.append(asyncio.create_task(studio_actions.stop_plan_shot_retry(action_id, 0, self.alice)))
+                await asyncio.sleep(0)
+                self.assertIn((action_id, 0), studio_actions._stopping_shots)
+            return await run_blocking(name, *args, **kwargs)
+
+        with patch.object(video, "run_blocking", stop_at_commit):
+            await studio_actions.dispatch_plan(action_id)
+        self.assertEqual(len(stops), 1)
+        await asyncio.gather(*stops)
+        await studio_actions.dispatch_running_plans()
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, 500))
+        current = self.action(action_id)["payload"]["shots"][0]
+        self.assertEqual(current["runId"], original)
+        self.assertTrue(current["autoRetryStopped"])
+        self.assertCountEqual([row["type"] for row in self.store.list_credit_transactions()], ["debit", "refund"])
+
+    async def test_restart_rejects_refund_markers_without_an_actual_ledger_refund(self):
+        action_id = await self.start_plan()
+        original = self.action(action_id)["payload"]["shots"][0]["runId"]
+        self.fail_run(original)
+        run = main.agent_runs[original]
+        run.creditRefundedAt, run.creditRefund = run.updatedAt, run.creditCost
+        self.store.upsert_agent_run(agent_service.agent_run_storage_payload(run))
+        before = self.balance(self.alice)
+        main.agent_runs.clear()
+        main.agent_run_idempotency.clear()
+        await studio_actions.dispatch_running_plans()
+        await studio_actions.dispatch_running_plans()
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, before))
+        self.assertTrue(self.action(action_id)["payload"]["shots"][0]["refundPending"])
+        self.assertEqual([row["type"] for row in self.store.list_credit_transactions()], ["debit"])
+
+    async def test_retry_commit_rechecks_the_original_ledger_amount_even_after_preflight(self):
+        action_id = await self.start_plan()
+        original = self.fail_refunded(action_id)
+        list_ledger = self.store.list_credit_transactions
+
+        def inconsistent_ledger(**options):
+            rows = list_ledger(**options)
+            if options.get("connection") is not None and options.get("run_id") == original:
+                return [{**row, "amount": 1} if row["type"] == "refund" else row for row in rows]
+            return rows
+
+        with patch.object(self.store, "list_credit_transactions", side_effect=inconsistent_ledger):
+            await studio_actions.dispatch_plan(action_id)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, 500))
+        self.assertEqual(self.action(action_id)["payload"]["shots"][0]["runId"], original)
+
     async def test_retry_debit_rechecks_refund_in_sqlite_even_when_cached_marker_is_present(self):
         action_id = await self.start_plan()
         original = self.action(action_id)["payload"]["shots"][0]["runId"]
@@ -377,6 +435,28 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("create_run_follow_up", delivery.tool_names[0])
         self.assertNotIn("set_run_auto_retry", delivery.tool_names[0])
         self.assertEqual(self.action(action_id)["status"], "completed")
+
+    async def test_manual_refund_requires_a_fresh_card_revision_even_with_an_identical_price(self):
+        action_id = await self.start_plan()
+        run_id = self.fail_refunded(action_id)
+        run = main.agent_runs[run_id]
+        run.stage = "manual_refunded"
+        self.store.upsert_agent_run(agent_service.agent_run_storage_payload(run))
+        await studio_actions.dispatch_plan(action_id)
+        paused = self.action(action_id)
+        auth = {"Authorization": "Bearer " + main.create_auth_token(self.alice.email)}
+        url = f"/studio-agent/actions/{action_id}/approve"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver") as client:
+            with patch.object(app_config, "STUDIO_AGENT_ENABLED", True):
+                old = await client.post(url, headers=auth, json={"expectedCredits": run.creditCost})
+                self.assertEqual(old.status_code, 409, old.text)
+                self.assertIn("退款", old.json()["detail"])
+                self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, 500))
+                fresh = await client.post(url, headers=auth, json={
+                    "expectedCredits": run.creditCost, "expectedUpdatedAt": paused["updatedAt"],
+                })
+                self.assertEqual(fresh.status_code, 200, fresh.text)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (2, 500 - run.creditCost))
 
     async def test_manual_refund_never_starts_another_automatic_generation(self):
         action_id = await self.start_plan()
