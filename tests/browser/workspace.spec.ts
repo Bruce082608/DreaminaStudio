@@ -3292,6 +3292,83 @@ test('admin users show uploaded avatars and fall back to initials', async ({ pag
   await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 });
 
+test('manual refund needs evidence and a fresh task review after a conflict', async ({ page }) => {
+  const adminAuth = { ...auth, user: { ...user, role: 'super_admin' } };
+  const owner = { ...user, id: 'held-owner', email: 'creator@example.test' };
+  const run = {
+    id: 'held-01', userId: owner.id, userEmail: owner.email, status: 'failed',
+    stage: 'manual_reconciliation', idea: '等待上游确认', createdAt: 1_760_000_040,
+    updatedAt: 1_760_000_042.125, creditCost: 30, creditChargedAt: 1_760_000_041, creditRefund: 0,
+    jimengModel: 'seedance2.0fast', taskType: 'text2video', ratio: '16:9', duration: 5,
+    scenes: [{ id: 'scene-1', number: 1, status: 'queued', accountId: 'worker-1' }],
+  };
+  const reviewedAt = run.updatedAt + 1;
+  const requests: unknown[] = [];
+  await app(page, { signedOut: true });
+  await page.addInitScript((session) => {
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
+  }, adminAuth);
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
+  await page.route('**/api/admin/users', (route) => route.fulfill({ json: [owner] }));
+  await page.route('**/api/admin/credit-transactions*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/admin/agent/runs?*', (route) => route.fulfill({ json: [run] }));
+  await page.route('**/api/admin/agent/runs/held-01/confirm-undelivered', async (route) => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) {
+      run.updatedAt += 10;
+      return route.fulfill({ status: 409, json: { detail: '任务已变，请重新核对' } });
+    }
+    run.stage = 'manual_refunded';
+    run.creditRefund = run.creditCost;
+    return route.fulfill({ json: run });
+  });
+  await page.goto('/#/admin');
+  await page.getByRole('button', { name: '任务管理', exact: true }).click();
+  const panel = page.getByRole('region', { name: '用户任务记录' });
+  const open = panel.getByRole('button', { name: '核实未交付' });
+  await expect(open).toBeVisible({ timeout: 3500 });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open.click();
+  const review = panel.getByRole('group', { name: '人工核对退款' });
+  await expect(review).toContainText(owner.email);
+  await expect(review).toContainText('worker-1');
+  const submit = review.getByRole('button', { name: '确认退回 30 积分' });
+  const reason = review.getByRole('textbox', { name: '核实依据' });
+  const verified = review.getByRole('checkbox');
+  await expect(submit).toBeDisabled();
+  await verified.check();
+  await reason.fill('   ');
+  await expect(submit).toBeDisabled();
+  await reason.fill('此版核对不得用于新版本');
+  run.updatedAt = reviewedAt;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(verified).not.toBeChecked();
+  await expect(reason).toHaveValue('');
+  await verified.check();
+  await reason.fill('  逐项核对 QA-01  ');
+  await expect(submit).toBeInViewport();
+  expect(await review.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  expect(requests).toHaveLength(0);
+  await submit.click();
+  await expect(page.getByText('任务已变，请重新核对', { exact: false }).first()).toBeVisible();
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(verified).not.toBeChecked();
+  await expect(reason).toHaveValue('');
+  await reason.fill('重新核对 QA-02');
+  await verified.check();
+  await submit.click();
+  await expect(panel.getByText('已退 30 积分', { exact: true })).toBeVisible();
+  await expect(open).toHaveCount(0);
+  await expect(review).toHaveCount(0);
+  expect(requests).toEqual([
+    { confirmedUndelivered: true, reason: '逐项核对 QA-01', expectedCreditCost: 30, expectedUpdatedAt: reviewedAt },
+    { confirmedUndelivered: true, reason: '重新核对 QA-02', expectedCreditCost: 30, expectedUpdatedAt: reviewedAt + 10 },
+  ]);
+});
+
 test('admin tasks collapse frequent submitters and keep expanded tasks visible through refreshes', async ({ page }) => {
   const adminAuth = { ...auth, user: { ...user, role: 'super_admin' } };
   const busyUser = { ...user, id: 'busy-user', name: '频繁提交用户', email: 'busy@example.com' };

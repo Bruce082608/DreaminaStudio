@@ -128,6 +128,7 @@ const TASK_STAGE_NOTES = {
   provider_retrying: '等待重试',
   late_reconciliation: '已退款，正在找回结果',
   manual_reconciliation: '待人工核对',
+  manual_refunded: '已核实退款',
   local_waiting_worker: '等待领取',
   result_ready: '整理结果中',
 };

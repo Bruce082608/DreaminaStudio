@@ -46,6 +46,25 @@ class ManualReconciliationTest(AccountPoolTestCase):
         self.assertEqual(self.store.get_user(user_id=self.user.id)["creditBalance"], 1000 - self.run.creditCost)
         self.assertFalse(self.store.get_agent_run(self.run.id)["creditRefundedAt"])
 
+    async def test_administrator_can_review_the_revision_displayed_in_the_task_list(self):
+        async def task_row():
+            response = await self.client.get(
+                "/admin/agent/runs?status=failed", headers=self.auth(self.reviewer),
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            return next(row for row in response.json() if row["id"] == self.run.id)
+
+        before = await task_row()
+        self.assertEqual(before["stage"], "manual_reconciliation")
+        self.assertTrue(before["creditChargedAt"])
+        self.assertFalse(before["creditRefundedAt"])
+        response = await self.confirm(expectedUpdatedAt=before["updatedAt"], expectedCreditCost=before["creditCost"])
+        self.assertEqual(response.status_code, 200, response.text)
+        after = await task_row()
+        self.assertEqual(after["stage"], "manual_refunded")
+        self.assertEqual(after["creditRefund"], before["creditCost"])
+        self.assertNotIn(self.payload["reason"], str(after))
+
     async def test_unsettled_charge_cannot_be_deleted_singly_or_in_history(self):
         headers = self.auth(self.user)
         response = await self.client.post(

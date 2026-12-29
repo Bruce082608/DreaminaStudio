@@ -14,6 +14,8 @@ test('catalog is scoped by access, actual backend role and operation allowlist',
   const catalog = await root('', {}, 'studio_search');
   assert.ok(catalog.operations.length >= 159);
   assert.ok(catalog.operations.some((s) => s.startsWith('update_admin_user_role ')));
+  assert.ok(!catalog.operations.some((s) => s.includes('/confirm-undelivered')));
+  await assert.rejects(root('confirm_undelivered_run'), /权限/);
   assert.ok(!catalog.operations.some((s) => /\/worker\/|\/local-agent\/|\/auth\/(refresh|login)|mfa/.test(s)));
   const schema = await admin('create_agent_run', {}, 'studio_schema');
   assert.ok(schema.components.schemas.AgentCreatePayload.properties.idea);

@@ -15,7 +15,9 @@ ROUTERS = [module.router for module in (admin_routes, agent_routes, app_release_
            billing_routes, inspiration_routes, operating_routes, studio_agent_routes)] + [studio_agent_routes.admin_router]
 PUBLIC = {'/submission-control', '/models/availability', '/pricing', '/creation-contract',
           '/auth/me', '/auth/me/settings', '/auth/me/usage', '/auth/me/avatar'}
-EXCLUDE = {'/notifications/stream', '/agent/events'}
+# Settling an uncertain charge requires a human to verify the upstream
+# outcome. Never synthesize a callable tool for that confirmation.
+EXCLUDE = {'/notifications/stream', '/agent/events', '/admin/agent/runs/{run_id}/confirm-undelivered'}
 SPECIAL = {
     ('/admin/studio-agent/gateway', 'put'): studio_gateway.GatewayUpdate.model_json_schema(),
     ('/admin/studio-agent/gateway/test', 'post'): studio_gateway.GatewayCredentials.model_json_schema(),
