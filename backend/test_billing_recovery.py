@@ -467,9 +467,18 @@ class BillingRecoveryTest(AccountPoolTestCase):
         submit.assert_not_awaited()
         self.assert_delivery(rid, delivery)
 
-    async def unavailable_checkpoint(self):
-        result = JimengCliResult("", [], "accepted-once")
+    def interrupt_completion(self):
         original = self.store.upsert_agent_run
+
+        def fail_terminal(run, **kwargs):
+            if run["status"] == "completed":
+                raise sqlite3.OperationalError("final commit interrupted")
+            return original(run, **kwargs)
+
+        return patch.object(self.store, "upsert_agent_run", fail_terminal)
+
+    async def unavailable_checkpoint(self, *, key="lost-checkpoint", direct=False):
+        result = JimengCliResult("", [], None if direct else "accepted-once")
 
         async def write_file(**kwargs):
             folder = kwargs["output_dir"]
@@ -478,17 +487,109 @@ class BillingRecoveryTest(AccountPoolTestCase):
             path.write_bytes(b"received")
             result.video_url, result.files = str(path), [str(path)]
 
-        def fail_terminal(run, **kwargs):
-            if run["status"] == "completed":
-                raise sqlite3.OperationalError("final commit interrupted")
-            return original(run, **kwargs)
+        async def synchronous(**kwargs):
+            await kwargs["before_submit"]()
+            await write_file(**kwargs)
+            return result
 
-        with patch.object(self.store, "upsert_agent_run", fail_terminal):
-            rid = await self.deliver("lost-checkpoint", result, interrupt=write_file)
+        with self.interrupt_completion():
+            if direct:
+                with patch.object(agent_service, "generate_media", AsyncMock(side_effect=synchronous)):
+                    rid = (await self.post(key)).json()["id"]
+                    await self.scheduler.wait_idle(timeout=5)
+            else:
+                rid = await self.deliver(key, result, interrupt=write_file)
         self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
         path = agent_service.output_url_to_local_path(self.store.list_shots(run_id=rid)[0]["videoUrl"])
         path.rename(path.with_suffix(".unavailable"))
         return rid
+
+    async def require_original_file(self, rid, entries):
+        shot, = self.store.list_shots(run_id=rid)
+        path = app_config.OUTPUTS_DIR / rid / shot["id"] / shot["videoUrl"].rsplit("/", 1)[-1]
+        with (
+            patch.object(self.scheduler, "submit_many", AsyncMock()) as submit,
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll,
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a, self.acct_b]),
+        ):
+            agent_service.restore_persistent_state()
+            agent_service.recover_late_downloaded_runs()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            blocked = self.store.get_agent_run(rid)
+            self.assertEqual(blocked["stage"], "result_ready")
+            self.assertIn("本地文件缺失", blocked["error"])
+            self.assertFalse(blocked.get("finalVideoUrl"))
+            path.with_suffix(".unavailable").rename(path)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            submit.assert_not_awaited()
+            poll.assert_not_awaited()
+        self.assertEqual(self.store.get_agent_run(rid)["finalVideoUrl"], shot["videoUrl"])
+        self.assertCountEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=rid)], entries)
+
+    async def test_synchronous_download_without_task_id_waits_for_the_original_file(self):
+        rid = await self.unavailable_checkpoint(direct=True)
+        self.assertIsNone(self.store.list_shots(run_id=rid)[0].get("externalTaskId"))
+        await self.require_original_file(rid, ["debit"])
+
+    async def test_local_media_lost_between_checkpoint_and_delivery_needs_no_restart_to_block(self):
+        delivery = JimengCliResult("", [], "accepted-once")
+        upsert = self.store.upsert_agent_run
+
+        async def receive(**kwargs):
+            clip = kwargs["output_dir"] / "result.mp4"
+            clip.parent.mkdir(parents=True, exist_ok=True)
+            clip.write_bytes(b"received")
+            delivery.video_url, delivery.files = str(clip), [str(clip)]
+
+        def interrupt_mount(record, **kwargs):
+            saved = upsert(record, **kwargs)
+            if record["stage"] == "result_ready":
+                clip = agent_service.output_url_to_local_path(record["scenes"][0]["videoUrl"])
+                if clip and clip.is_file():
+                    clip.rename(clip.with_suffix(".unavailable"))
+            return saved
+
+        with patch.object(self.store, "upsert_agent_run", interrupt_mount):
+            rid = await self.deliver("missing-immediately", delivery, interrupt=receive)
+        self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+        self.assertIn("本地文件缺失", self.store.get_agent_run(rid)["error"])
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 1)
+
+    async def test_late_refunded_download_cannot_complete_while_storage_is_unavailable(self):
+        _, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, submit_id="late-receipt")
+        agent_service.expire_generation_run(run)
+        path = app_config.OUTPUTS_DIR / run.id / shot.id / "late.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"recovered")
+        receipt = JimengCliResult(str(path), [str(path)], "late-receipt")
+        with (
+            self.interrupt_completion(),
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a]),
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock(return_value=receipt)),
+        ):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        path.rename(path.with_suffix(".unavailable"))
+        await self.require_original_file(run.id, ["debit", "refund"])
+        self.assertEqual(self.balance(), 1000)
+
+    async def test_remote_download_cannot_hide_a_conflicting_scene_receipt(self):
+        with self.interrupt_completion():
+            rid = await self.deliver("remote-conflict", JimengCliResult("https://media.example/a.mp4", [], "accepted-once"))
+        saved = self.store.get_agent_run(rid)
+        saved["scenes"][0]["officialQueue"]["submitId"] = "another-order"
+        self.store.upsert_agent_run(saved)
+        with patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll:
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            poll.assert_not_awaited()
+        blocked = self.store.get_agent_run(rid)
+        self.assertEqual(blocked["stage"], "result_ready")
+        self.assertIn("回执不一致", blocked["error"])
+        self.assertEqual(blocked["scenes"][0]["officialQueue"]["submitId"], "another-order")
+        self.assertEqual(self.store.list_shots(run_id=rid)[0]["externalTaskId"], "accepted-once")
 
     async def test_intact_cli_checkpoint_completes_without_any_provider_call(self):
         rid = await self.unavailable_checkpoint()

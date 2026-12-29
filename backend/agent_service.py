@@ -1261,13 +1261,13 @@ async def _query_http_result(
 
 
 def _is_download_checkpoint(run: AgentRun, shot: Shot) -> bool:
+    # A synchronous result, a remote URL and a refunded late result all need
+    # validation before publication. Only some of them may be polled again.
     return bool(
         run.status == "generating" and run.stage == "result_ready" and not run.finalVideoUrl
-        and not run.creditRefundedAt and not run.creditRefund
         and run_provider(run) in _CHECKPOINT_PROVIDERS
-        and shot.externalTaskId and shot.externalReconciliationState == "completed"
+        and shot.externalReconciliationState == "completed"
         and shot.status == run.scenes[0].status == "completed"
-        and (shot.videoUrl or "").startswith(("/api/outputs/", "/outputs/"))
     )
 
 
@@ -1332,7 +1332,9 @@ async def _restore_checkpoint_download(run: AgentRun, shot: Shot, *, poll: bool)
         return False
     if not run.error:
         await _report_checkpoint_problem(run, "已收到生成回执，但本地文件缺失。请核对原账号和存储，系统不会重新提交生成。")
-    if (not poll or not shot.accountId or shot.accountId != scene.accountId
+    if (not poll or run.creditRefundedAt or run.creditRefund or not shot.externalTaskId
+            or not (shot.videoUrl or "").startswith(("/api/outputs/", "/outputs/"))
+            or not shot.accountId or shot.accountId != scene.accountId
             or not scene.officialQueue or scene.officialQueue.submitId != shot.externalTaskId
             or time.time() - _reconciliation_started_at(run) > app_config.LATE_RECONCILIATION_RETENTION_SECONDS):
         return False
@@ -1426,7 +1428,7 @@ async def _persist_received_result(run: AgentRun) -> None:
         # The final transaction also includes the shot, so try it once even
         # if this intermediate checkpoint could not be stored.
         logger.exception("Result checkpoint failed for %s. Retrying with the final transaction.", run.id)
-    await finalize_single_run(run)
+    await _resume_single_run(run, poll_missing=False)
 
 
 def generation_error_detail(exc: Exception) -> str:
