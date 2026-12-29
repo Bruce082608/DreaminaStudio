@@ -387,7 +387,7 @@ async def _collect_success(
     content = task.get("content") if isinstance(task.get("content"), dict) else {}
     video_url = str(content.get("url") or "").strip()
     if not video_url:
-        raise ExternalProviderError("MiniMax 任务成功但未返回视频地址", code="MissingVideoUrl", submit_id=task_id, result=task)
+        raise ExternalTaskPending(task_id, "MiniMax 已完成生成，等待原任务提供下载地址", status="succeeded")
     destination = Path(output_dir) / f"minimax-{re.sub(r'[^A-Za-z0-9_-]', '', task_id)[:80]}.mp4"
     try:
         await download_to(video_url, destination)

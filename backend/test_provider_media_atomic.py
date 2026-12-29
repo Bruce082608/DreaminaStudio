@@ -7,9 +7,12 @@ from unittest.mock import patch
 
 import httpx
 
-from backend import ark_provider, minimax_provider, provider_media, zexi_provider
+from backend import app_config, ark_provider, main, minimax_provider, provider_media, zexi_provider
+from backend.generation_scheduler import GenerationAccount
+from backend.model_availability import set_model_availability
 from backend.provider_errors import ExternalTaskPending
 from backend.schemas import Shot
+from backend.test_account_pool_resilience import AccountPoolTestCase
 
 
 LANES = ("ark", "minimax", "zexi")
@@ -176,3 +179,49 @@ class AtomicMediaDownloadTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(length=len(data), valid=valid):
                     target.write_bytes(data)
                     self.assertEqual(provider_media.is_mp4(target), valid)
+
+
+class HostedResultRecoveryTest(AccountPoolTestCase):
+    async def test_succeeded_without_a_download_url_keeps_the_paid_order_until_the_url_arrives(self):
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver")
+        self.addAsyncCleanup(client.aclose)
+        self.scheduler.retry_base_seconds = 0.01
+        for lane, model, resolution in (("ark", "ark_seedance2.0", "720p"), ("minimax", "minimax_h3", "768p")):
+            with self.subTest(lane=lane):
+                set_model_availability(model, True)
+                self.scheduler.register_account(GenerationAccount(id=lane, backend=lane))
+                calls = []
+                native = httpx.AsyncClient
+
+                def gateway(request):
+                    if request.url.host == "cdn.example.test":
+                        calls.append("download")
+                        return httpx.Response(200, content=CLIP)
+                    calls.append(request.method)
+                    if request.method == "POST":
+                        return httpx.Response(200, json={"task_id" if lane == "minimax" else "id": RECEIPT})
+                    self.assertTrue(request.url.path.endswith("/" + RECEIPT))
+                    record = {"id": RECEIPT, "status": "succeeded"}
+                    if calls.count("GET") > 1:
+                        record["content"] = {"url" if lane == "minimax" else "video_url": SIGNED_URL}
+                    return httpx.Response(200, json={"task": record} if lane == "minimax" else record)
+
+                def offline(**kwargs):
+                    return native(transport=httpx.MockTransport(gateway), **kwargs)
+
+                with (
+                    patch.object(app_config, f"{lane.upper()}_API_KEY", "simulated-provider-key"),
+                    patch.object(httpx, "AsyncClient", offline),
+                ):
+                    response = await client.post(
+                        "/agent/runs", headers={"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"},
+                        json={"taskType": "text2video", "idea": "海面日出", "duration": 5, "ratio": "16:9",
+                              "jimengModel": model, "resolution": resolution},
+                    )
+                    self.assertEqual(response.status_code, 200, response.text)
+                    await self.scheduler.wait_idle(timeout=4)
+                rid = response.json()["id"]
+                self.assertEqual(calls, ["POST", "GET", "GET", "download"])
+                self.assertEqual(self.store.get_agent_run(rid)["status"], "completed")
+                self.assertEqual(self.store.list_shots(run_id=rid)[0]["externalTaskId"], RECEIPT)
+                self.assertEqual([t["type"] for t in self.store.list_credit_transactions(run_id=rid)], ["debit"])
