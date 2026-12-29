@@ -32,6 +32,7 @@ import xyz.dreaminastudio.core.network.NotificationsRepository
 import xyz.dreaminastudio.core.network.ProfileRepository
 import xyz.dreaminastudio.core.network.RunsRepository
 import xyz.dreaminastudio.core.network.ServerConfigStore
+import xyz.dreaminastudio.core.network.SessionCallFactory
 import xyz.dreaminastudio.core.network.UploadRepository
 import xyz.dreaminastudio.core.updater.AppUpdateController
 import xyz.dreaminastudio.core.updater.AppUpdateManager
@@ -71,7 +72,7 @@ class AppContainer(context: Context) {
 
     private val retrofit: Retrofit = Retrofit.Builder()
         .baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
-        .client(okHttpClient)
+        .callFactory(SessionCallFactory(okHttpClient) { authRepository.loginIdentity })
         .addConverterFactory(
             DreaminaJson.instance.asConverterFactory("application/json".toMediaType()),
         )
@@ -93,11 +94,11 @@ class AppContainer(context: Context) {
 
     val localRunCache: LocalRunCache = LocalRunCache(appContext)
 
-    val eventStreamClient: AgentEventStreamClient = AgentEventStreamClient(sseOkHttpClient)
+    val eventStreamClient = AgentEventStreamClient(sseOkHttpClient) { authRepository.loginIdentity }
 
-    val directorChatStreamClient: DirectorChatStreamClient = DirectorChatStreamClient(sseOkHttpClient)
+    val directorChatStreamClient = DirectorChatStreamClient(sseOkHttpClient) { authRepository.loginIdentity }
 
-    val notificationStreamClient: NotificationStreamClient = NotificationStreamClient(sseOkHttpClient)
+    val notificationStreamClient = NotificationStreamClient(sseOkHttpClient) { authRepository.loginIdentity }
 
     val directorRepository: DirectorRepository = DirectorRepository(
         api = api,

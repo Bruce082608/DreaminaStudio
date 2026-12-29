@@ -30,6 +30,7 @@ sealed interface AgentStreamEvent {
  */
 class AgentEventStreamClient(
     baseOkHttpClient: OkHttpClient,
+    private val currentLogin: () -> Any = { Unit },
 ) {
     private val sseClient: OkHttpClient = baseOkHttpClient.newBuilder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -38,11 +39,13 @@ class AgentEventStreamClient(
 
     private val eventSourceFactory: EventSource.Factory = EventSources.createFactory(sseClient)
 
-    fun events(): Flow<AgentStreamEvent> = channelFlow {
+    fun events(): Flow<AgentStreamEvent> = events(RequestOwner(currentLogin))
+
+    private fun events(owner: RequestOwner): Flow<AgentStreamEvent> = channelFlow {
         var backoffMs = INITIAL_BACKOFF_MS
-        while (currentCoroutineContext().isActive) {
-            val outcome = awaitSingleConnection { event ->
-                trySend(event)
+        while (currentCoroutineContext().isActive && owner.isCurrent()) {
+            val outcome = awaitSingleConnection(owner) { event ->
+                if (owner.isCurrent()) trySend(event)
             }
             if (!currentCoroutineContext().isActive) break
             backoffMs = if (outcome.opened) {
@@ -56,10 +59,12 @@ class AgentEventStreamClient(
     }
 
     private suspend fun awaitSingleConnection(
+        owner: RequestOwner,
         onEvent: (AgentStreamEvent) -> Unit,
     ): ConnectionOutcome = suspendCancellableCoroutine { continuation ->
         var opened = false
         val request = Request.Builder()
+            .tag(RequestOwner::class.java, owner)
             .url("${DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL}agent/events")
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")

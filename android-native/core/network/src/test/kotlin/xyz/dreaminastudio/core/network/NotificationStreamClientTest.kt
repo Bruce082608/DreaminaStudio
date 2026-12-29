@@ -17,6 +17,7 @@ import org.junit.Test
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
+import xyz.dreaminastudio.core.model.DirectorChatRequest
 
 class NotificationStreamClientTest {
 
@@ -47,6 +48,32 @@ class NotificationStreamClientTest {
                 chain.proceed(rewritten)
             }
             .build()
+    }
+
+    @Test
+    fun oldStreamsCannotReconnectUnderTheNextLogin() = runBlocking {
+        var login = Any()
+        val credentials = object : TokenStore {
+            override fun getToken() = "bob"
+            override fun saveToken(token: String) = Unit
+            override fun clearToken() = Unit
+        }
+        val client = buildTestClient().newBuilder()
+            .addNetworkInterceptor(AuthInterceptor(credentials) { server.url("/").toString() })
+            .build()
+        val chat = DirectorChatStreamClient(client) { login }.streamChat(
+            DirectorChatRequest(id = "old", messageId = "old-message", messages = emptyList()),
+        )
+        val notifications = NotificationStreamClient(client) { login }.events()
+        val runs = AgentEventStreamClient(client) { login }.events()
+        login = Any()
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        assertTrue(runCatching { chat.toList() }.isFailure)
+        withTimeout(2_000) {
+            assertTrue(notifications.toList().isEmpty())
+            assertTrue(runs.toList().isEmpty())
+        }
+        assertEquals(0, server.requestCount)
     }
 
     @Test

@@ -30,6 +30,7 @@ sealed interface NotificationStreamEvent {
  */
 class NotificationStreamClient(
     sseOkHttpClient: OkHttpClient,
+    private val currentLogin: () -> Any = { Unit },
 ) {
     private val streamClient: OkHttpClient = if (sseOkHttpClient.readTimeoutMillis == 0) {
         sseOkHttpClient
@@ -42,11 +43,15 @@ class NotificationStreamClient(
 
     private val eventSourceFactory: EventSource.Factory = EventSources.createFactory(streamClient)
 
-    fun events(initialAfter: Double = 0.0): Flow<NotificationStreamEvent> = channelFlow {
+    fun events(initialAfter: Double = 0.0): Flow<NotificationStreamEvent> =
+        events(initialAfter, RequestOwner(currentLogin))
+
+    private fun events(initialAfter: Double, owner: RequestOwner): Flow<NotificationStreamEvent> = channelFlow {
         var backoffMs = INITIAL_BACKOFF_MS
         var cursor = initialAfter.coerceAtLeast(0.0)
-        while (currentCoroutineContext().isActive) {
-            val outcome = awaitSingleConnection(afterCursor = cursor) { event ->
+        while (currentCoroutineContext().isActive && owner.isCurrent()) {
+            val outcome = awaitSingleConnection(owner, afterCursor = cursor) { event ->
+                if (!owner.isCurrent()) return@awaitSingleConnection
                 if (event is NotificationStreamEvent.NewNotification && event.notification.createdAt > cursor) {
                     cursor = event.notification.createdAt
                 }
@@ -64,6 +69,7 @@ class NotificationStreamClient(
     }
 
     private suspend fun awaitSingleConnection(
+        owner: RequestOwner,
         afterCursor: Double,
         onEvent: (NotificationStreamEvent) -> Unit,
     ): ConnectionOutcome = suspendCancellableCoroutine { continuation ->
@@ -75,6 +81,7 @@ class NotificationStreamClient(
             .build()
 
         val request = Request.Builder()
+            .tag(RequestOwner::class.java, owner)
             .url(url)
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")

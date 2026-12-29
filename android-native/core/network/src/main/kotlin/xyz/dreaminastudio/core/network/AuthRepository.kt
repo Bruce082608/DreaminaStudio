@@ -36,7 +36,8 @@ class AuthRepository internal constructor(
     private val server: String get() = serverConfigStore.currentConfig.apiBaseUrl
 
     // Distinguish logout + login from token rotations within one signed-in session.
-    @Volatile private var loginIdentity = Any()
+    @Volatile var loginIdentity = Any()
+        private set
     @Volatile private var revision = Any()
 
     fun savedLogin(): SavedLogin = tokenStore.savedLogin(server)
