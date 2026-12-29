@@ -647,10 +647,10 @@ def save_users(users: Dict[str, UserRecord]) -> None:
         for user in users.values():
             store.upsert_user(jsonable_encoder(user), connection=connection)
 
-def revoke_user_sessions(user_id: str) -> UserRecord:
+def revoke_user_sessions(user_id: str, *, connection: Optional[sqlite3.Connection] = None) -> UserRecord:
     """Bump the user's token version so every previously issued token fails."""
     store = get_state_store()
-    user = UserRecord(**store.update_user_metadata(user_id, increments=("tokenVersion",)))
+    user = UserRecord(**store.update_user_metadata(user_id, increments=("tokenVersion",), connection=connection))
     logger.info("Revoked all sessions for user %s (tokenVersion=%s)", user.id, user.tokenVersion)
     return user
 

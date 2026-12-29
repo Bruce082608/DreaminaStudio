@@ -10,8 +10,10 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import time
-from typing import Any, Dict, List, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
@@ -78,7 +80,7 @@ try:
     )
     from ..settings_service import load_submission_control
     from ..security_utils import detect_image_type, verify_download_signature
-    from ..state_store import RecordNotFoundError, UserUpdateConflictError
+    from ..state_store import RecordNotFoundError, StateStore, UserUpdateConflictError
     from ..totp import (
         build_otpauth_uri,
         consume_recovery_code,
@@ -150,7 +152,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from settings_service import load_submission_control
     from security_utils import detect_image_type, verify_download_signature
-    from state_store import RecordNotFoundError, UserUpdateConflictError
+    from state_store import RecordNotFoundError, StateStore, UserUpdateConflictError
     from totp import (
         build_otpauth_uri,
         consume_recovery_code,
@@ -345,6 +347,19 @@ def _check_new_password(password: str) -> None:
         raise HTTPException(status_code=400, detail="密码不能全为空格")
 
 
+@contextmanager
+def _session_write(store: StateStore, user: UserRecord) -> Iterator[sqlite3.Connection]:
+    """Do not carry an earlier authentication decision across a revocation."""
+    with store.transaction() as connection:
+        try:
+            current = store.get_user(user_id=user.id, connection=connection)
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=401, detail="账号不可用，请重新登录") from exc
+        if current["status"] != "active" or int(current.get("tokenVersion") or 0) != user.tokenVersion:
+            raise HTTPException(status_code=409, detail="登录状态已变更，请重新登录")
+        yield connection
+
+
 @router.post("/auth/password-reset", status_code=204)
 def reset_password(payload: PasswordResetPayload):
     _check_new_password(payload.newPassword)
@@ -499,6 +514,7 @@ def login_user(payload: AuthPayload, request: Request):
         raise HTTPException(status_code=403, detail="User has been disabled")
 
     totp_record = store.get_user_totp(user.id)
+    verification = {}
     if totp_record and totp_record["enabled"]:
         if not payload.totpCode:
             raise HTTPException(
@@ -513,7 +529,7 @@ def login_user(payload: AuthPayload, request: Request):
             last_used_step=totp_record.get("lastUsedStep"),
         )
         if matched_step is not None:
-            store.update_user_totp_verification(user.id, last_used_step=matched_step)
+            verification["last_used_step"] = matched_step
         else:
             remaining_recovery = consume_recovery_code(
                 payload.totpCode,
@@ -527,7 +543,7 @@ def login_user(payload: AuthPayload, request: Request):
                     detail="两步验证码或备用恢复码无效",
                     headers={"X-MFA-Required": "totp"},
                 )
-            store.update_user_totp_verification(user.id, recovery_hashes=remaining_recovery)
+            verification["recovery_hashes"] = remaining_recovery
 
     changes = {}
     if password_hash_needs_rehash(user.passwordHash):
@@ -535,10 +551,18 @@ def login_user(payload: AuthPayload, request: Request):
     logged_in_at = time.time()
     changes["lastLoginAt"] = logged_in_at
     try:
-        user = UserRecord(**store.update_user_metadata(
-            user.id, changes=changes, increments=("loginCount",),
-            expected_password_hash=user.passwordHash, require_active=True,
-        ))
+        # Verification is computed outside the write lock. Consume exactly
+        # the snapshot we verified and commit it with the successful login.
+        with _session_write(store, user) as connection:
+            if verification:
+                if store.get_user_totp(user.id, connection=connection) != totp_record:
+                    raise HTTPException(status_code=401, detail="两步验证状态已更新，请重新验证",
+                                        headers={"X-MFA-Required": "totp"})
+                store.update_user_totp_verification(user.id, connection=connection, **verification)
+            user = UserRecord(**store.update_user_metadata(
+                user.id, changes=changes, increments=("loginCount",), connection=connection,
+                expected_password_hash=user.passwordHash, require_active=True,
+            ))
     except UserUpdateConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     clear_login_failures(request, email)
@@ -599,16 +623,14 @@ def update_me(
     changes = {"name": next_name} if payload.name is not None else {}
     if wants_password_change:
         changes["passwordHash"] = hash_password(payload.newPassword or "")
+    store = get_state_store()
     try:
-        stored = UserRecord(**get_state_store().update_user_metadata(
-            current_user.id, changes=changes, require_active=True,
-            expected_password_hash=current_user.passwordHash if wants_password_change else None,
-            # A new password signs out every other device; the response
-            # carries a fresh token for this one.
-            increments=("tokenVersion",) if wants_password_change else (),
-        ))
-    except RecordNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="用户不存在") from exc
+        with _session_write(store, current_user) as connection:
+            stored = UserRecord(**store.update_user_metadata(
+                current_user.id, changes=changes, require_active=True, connection=connection,
+                expected_password_hash=current_user.passwordHash if wants_password_change else None,
+                increments=("tokenVersion",) if wants_password_change else (),
+            ))
     except UserUpdateConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -637,19 +659,25 @@ async def upload_my_avatar(
     extension, _mime_type = spec
     AVATARS_DIR.mkdir(parents=True, exist_ok=True)
     next_path = AVATARS_DIR / f"{current_user.id}{extension}"
-    next_path.write_bytes(content)
-    for other_extension, _other_mime in AVATAR_IMAGE_SPECS.values():
-        old_path = AVATARS_DIR / f"{current_user.id}{other_extension}"
-        if old_path != next_path and old_path.is_file():
-            old_path.unlink()
-
-    updated_at = time.time()
-    stored = UserRecord(**get_state_store().update_user_metadata(
-        current_user.id, changes={
-            "avatarUpdatedAt": updated_at,
-            "avatarUrl": f"/api/auth/avatars/{current_user.id}?v={int(updated_at * 1000)}",
-        },
-    ))
+    pending = AVATARS_DIR / f".avatar-{secrets.token_hex(16)}.tmp"
+    store = get_state_store()
+    try:
+        pending.write_bytes(content)
+        with _session_write(store, current_user) as connection:
+            updated_at = time.time()
+            stored = UserRecord(**store.update_user_metadata(
+                current_user.id, changes={
+                    "avatarUpdatedAt": updated_at,
+                    "avatarUrl": f"/api/auth/avatars/{current_user.id}?v={int(updated_at * 1000)}",
+                }, connection=connection,
+            ))
+            pending.replace(next_path)
+            for other_extension, _other_mime in AVATAR_IMAGE_SPECS.values():
+                old_path = AVATARS_DIR / f"{current_user.id}{other_extension}"
+                if old_path != next_path:
+                    old_path.unlink(missing_ok=True)
+    finally:
+        pending.unlink(missing_ok=True)
     return AuthResponse(
         token=create_auth_token(stored.email, stored.tokenVersion),
         user=user_to_public(stored),
@@ -693,7 +721,8 @@ def refresh_auth(current_user: UserRecord = Depends(get_current_user)):
 def revoke_own_sessions(current_user: UserRecord = Depends(get_current_user)):
     """Revokes every outstanding session for this user, then issues a fresh
     token so the calling device stays signed in."""
-    updated = revoke_user_sessions(current_user.id)
+    with _session_write(get_state_store(), current_user) as connection:
+        updated = revoke_user_sessions(current_user.id, connection=connection)
     return AuthResponse(
         token=create_auth_token(updated.email, updated.tokenVersion),
         user=user_to_public(updated),
@@ -720,12 +749,14 @@ def setup_my_mfa(response: Response, current_user: UserRecord = Depends(get_curr
     secret = generate_totp_secret()
     recovery_codes = generate_recovery_codes()
     recovery_hashes = [hash_recovery_code(code, app_config.AUTH_SECRET) for code in recovery_codes]
-    store.upsert_user_totp_setup(
-        current_user.id,
-        secret_enc=encrypt_totp_secret(secret, app_config.AUTH_SECRET),
-        recovery_hashes=recovery_hashes,
-        now=time.time(),
-    )
+    secret_enc = encrypt_totp_secret(secret, app_config.AUTH_SECRET)
+    with _session_write(store, current_user) as connection:
+        if store.get_user_totp(current_user.id, connection=connection) != existing:
+            raise HTTPException(status_code=409, detail="两步验证设置已更新，请刷新后重试")
+        store.upsert_user_totp_setup(
+            current_user.id, secret_enc=secret_enc, recovery_hashes=recovery_hashes,
+            now=time.time(), connection=connection,
+        )
     response.headers["Cache-Control"] = "no-store"
     return {
         "secret": secret,
@@ -746,8 +777,11 @@ def enable_my_mfa(payload: TotpConfirmPayload, current_user: UserRecord = Depend
     matched_step = verify_totp_code(secret, payload.code)
     if matched_step is None:
         raise HTTPException(status_code=400, detail="验证码无效，请核对验证器当前 6 位数字")
-    store.enable_user_totp(current_user.id, last_used_step=matched_step, now=time.time())
-    updated = revoke_user_sessions(current_user.id)
+    with _session_write(store, current_user) as connection:
+        if store.get_user_totp(current_user.id, connection=connection) != record:
+            raise HTTPException(status_code=409, detail="两步验证设置已更新，请刷新后重试")
+        store.enable_user_totp(current_user.id, last_used_step=matched_step, now=time.time(), connection=connection)
+        updated = revoke_user_sessions(current_user.id, connection=connection)
     return AuthResponse(
         token=create_auth_token(updated.email, updated.tokenVersion),
         user=user_to_public(updated),
@@ -776,8 +810,11 @@ def disable_my_mfa(payload: TotpDisablePayload, current_user: UserRecord = Depen
         )
         if remaining is None:
             raise HTTPException(status_code=400, detail="两步验证码或备用恢复码无效")
-    store.delete_user_totp(current_user.id)
-    updated = revoke_user_sessions(current_user.id)
+    with _session_write(store, current_user) as connection:
+        if store.get_user_totp(current_user.id, connection=connection) != record:
+            raise HTTPException(status_code=409, detail="两步验证设置已更新，请刷新后重试")
+        store.delete_user_totp(current_user.id, connection=connection)
+        updated = revoke_user_sessions(current_user.id, connection=connection)
     return AuthResponse(
         token=create_auth_token(updated.email, updated.tokenVersion),
         user=user_to_public(updated),

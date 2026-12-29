@@ -7,7 +7,7 @@ import sqlite3
 import stat
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 try:
@@ -4064,9 +4064,11 @@ class StateStore:
             ).fetchone()
             return bool(row and row["enabled"])
 
-    def get_user_totp(self, user_id: str) -> Optional[Dict[str, Any]]:
-        with self.connection() as connection:
-            row = connection.execute(
+    def get_user_totp(
+        self, user_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
+            row = active.execute(
                 "SELECT * FROM user_totp_mfa WHERE user_id = ?",
                 (user_id,),
             ).fetchone()
@@ -4093,9 +4095,10 @@ class StateStore:
         secret_enc: str,
         recovery_hashes: Sequence[str],
         now: float,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> None:
-        with self.transaction() as connection:
-            connection.execute(
+        with self._write_scope(connection) as active:
+            active.execute(
                 """
                 INSERT INTO user_totp_mfa
                     (user_id, secret_enc, enabled, recovery_hashes_json, last_used_step, created_at, updated_at)
@@ -4122,9 +4125,10 @@ class StateStore:
         *,
         last_used_step: Optional[int],
         now: float,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute(
+        with self._write_scope(connection) as active:
+            cursor = active.execute(
                 """
                 UPDATE user_totp_mfa
                 SET enabled = 1, last_used_step = ?, updated_at = ?
@@ -4141,6 +4145,7 @@ class StateStore:
         last_used_step: Optional[int] = None,
         recovery_hashes: Optional[Sequence[str]] = None,
         now: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> None:
         assignments = ["updated_at = ?"]
         values: List[Any] = [float(time.time() if now is None else now)]
@@ -4151,15 +4156,15 @@ class StateStore:
             assignments.append("recovery_hashes_json = ?")
             values.append(json.dumps(list(recovery_hashes), separators=(",", ":")))
         values.append(user_id)
-        with self.transaction() as connection:
-            connection.execute(
+        with self._write_scope(connection) as active:
+            active.execute(
                 f"UPDATE user_totp_mfa SET {', '.join(assignments)} WHERE user_id = ?",
                 values,
             )
 
-    def delete_user_totp(self, user_id: str) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute(
+    def delete_user_totp(self, user_id: str, *, connection: Optional[sqlite3.Connection] = None) -> bool:
+        with self._write_scope(connection) as active:
+            cursor = active.execute(
                 "DELETE FROM user_totp_mfa WHERE user_id = ?",
                 (user_id,),
             )
