@@ -44,6 +44,8 @@ export function currentRoute() {
 export async function backendFetch(input: RequestInfo | URL, init?: RequestInit) {
   const route = currentRoute();
   if (!route) return fetch(input, init);
+  const target = new URL(input instanceof Request ? input.url : input, window.location.origin);
+  if (target.origin !== window.location.origin) return fetch(input, init);
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   headers.set('X-Dreamina-Route', route);
   return fetch(input, { ...init, headers });

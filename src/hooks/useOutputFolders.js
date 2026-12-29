@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../utils/api';
+import { backendKey } from '../utils/desktopSession';
 
 export const UNFILED_FOLDER_KEY = 'folder:unfiled';
 const UNFILED_FOLDER = { key: UNFILED_FOLDER_KEY, name: '未归档', runCount: 0, system: true };
 
 function storageKey(userId) {
-  return `dreamina_output_folder:${userId || 'anonymous'}`;
+  return backendKey(`dreamina_output_folder:${userId || 'anonymous'}`);
 }
 
 function readStoredKey(userId) {
@@ -47,8 +48,8 @@ export default function useOutputFolders(token, userId) {
     return () => clearTimeout(timer);
   }, [refresh]);
 
-  // A folder deleted elsewhere falls back to 未归档 instead of failing the submit.
-  const selectedKey = loaded && !folders.some((folder) => folder.key === storedKey) ? UNFILED_FOLDER_KEY : storedKey;
+  // Never submit a cached key before this server confirms the folder exists.
+  const selectedKey = loaded && folders.some((folder) => folder.key === storedKey) ? storedKey : UNFILED_FOLDER_KEY;
   const selected = useMemo(
     () => folders.find((folder) => folder.key === selectedKey) || UNFILED_FOLDER,
     [folders, selectedKey],

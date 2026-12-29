@@ -1,4 +1,5 @@
 import { apiRequest, apiRequestPolicies } from './api.js';
+import { backendFetch } from './desktopSession';
 import { discardEmptyDownload, reserveDownloadFile, writableDownloadDirectory } from './downloadDirectory.js';
 import { buildFolderItem, buildHistoryItems } from './historyGroups.js';
 import { isNativeAndroid, isNativeDesktop, isRealDesktopHost, saveNativeMedia, shareNativeMedia, showNativeToast } from './nativeBridge.js';
@@ -99,7 +100,7 @@ async function refreshItem(item, authToken, signal) {
 }
 
 async function fetchMedia(url, signal) {
-  const response = await fetch(url, { signal });
+  const response = await backendFetch(url, { signal });
   if (!response.ok) {
     throw new Error(response.status === 403
       ? '下载链接已过期，请刷新历史记录后重试。'

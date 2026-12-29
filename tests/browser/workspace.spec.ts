@@ -652,7 +652,7 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(760 - 8);
 });
 
-test('desktop switches the proxy without sending the old login or sharing a draft with a matching user id', async ({ page }) => {
+async function desktopSessionFixture(page: Page) {
   const { errors } = await app(page, { signedOut: true });
   const received: string[] = [];
   const routeHeaders = new Set<string>();
@@ -679,6 +679,11 @@ test('desktop switches the proxy without sending the old login or sharing a draf
           await (host.changedServer as (id: string) => Promise<void>)(selected.id);
         }
         const receive = host.__dreaminaDesktopReceive as (payload: unknown) => void;
+        if (msg.method === 'server:probe') {
+          const result = { ...config(), ok: true };
+          host.finishProbe = () => receive({ id: msg.id, result });
+          return;
+        }
         queueMicrotask(() => receive({ id: msg.id, result: config() }));
       },
     } };
@@ -712,6 +717,11 @@ test('desktop switches the proxy without sending the old login or sharing a draf
     await expect(page.locator('.dt-auth-submit')).toBeVisible();
     expect(active).toBe(id);
   }
+  return { prompt, login, changeServer, received, routeHeaders, errors };
+}
+
+test('desktop switches the proxy without sending the old login or sharing a draft with a matching user id', async ({ page }) => {
+  const { prompt, login, changeServer, received, routeHeaders, errors } = await desktopSessionFixture(page);
   await page.goto('/?desktop=1#/login');
   await login();
   await prompt.fill('只在服务A中保留的草稿');
@@ -726,6 +736,74 @@ test('desktop switches the proxy without sending the old login or sharing a draf
   await expect(prompt).toHaveValue('只在服务A中保留的草稿');
   expect([...routeHeaders].sort()).toEqual(['route-A', 'route-B']);
   expect(received).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('a delayed desktop connection check cannot undo a newer server selection', async ({ page }) => {
+  await desktopSessionFixture(page);
+  await page.goto('/?desktop=1#/login');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: /服务器连接/ }).click();
+  const check = page.getByRole('button', { name: '测试连接' });
+  const field = page.locator('.server-sheet-field input');
+  await expect(field).toHaveValue('http://127.0.0.1:34781');
+  await check.click();
+  await page.getByRole('button', { name: /测试服务B/ }).click();
+  await page.evaluate(() => (window as unknown as { finishProbe(): void }).finishProbe());
+  await expect(check).toBeEnabled();
+  await expect(field).toHaveValue('http://127.0.0.1:34782', { timeout: 1000 });
+});
+
+test('a matching user id on another desktop server cannot inherit searches or submit a stale folder', async ({ page }) => {
+  const { prompt, login, changeServer, errors } = await desktopSessionFixture(page);
+  const searches: string[] = [];
+  const folders: string[] = [];
+  await page.route('**/api/inspiration/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/config')) return route.fulfill({
+      json: { searchAvailable: true, themes: ['general', 'zzz'], analysisAvailable: true },
+    });
+    if (url.pathname.endsWith('/search')) {
+      searches.push(route.request().headers()['x-dreamina-route'] + ':' + url.searchParams.get('q'));
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.route('**/api/agent/folders', route => route.request().headers()['x-dreamina-route'] === 'route-B'
+    ? route.fulfill({ status: 503, json: { detail: '临时不可用' } })
+    : route.fulfill({ json: { folders: [
+      { key: 'folder:unfiled', name: '未归档', runCount: 0, system: true },
+      { key: 'folder:only-A', name: '本地项目A', runCount: 0 },
+    ] } }));
+  await page.route('**/api/agent/history/group?**', route => route.fulfill({ json: { title: '本地项目A', runs: [], total: 0 } }));
+  await page.route('**/api/agent/runs', route => {
+    if (route.request().method() === 'POST') folders.push(route.request().postDataJSON().folderKey || '');
+    return route.fallback();
+  });
+  const open = async () => {
+    await page.getByRole('button', { name: '找灵感', exact: true }).click();
+    await expect(page.getByRole('button', { name: '通用短片' })).toBeVisible();
+  };
+  const field = page.getByLabel('角色或关键词');
+  await page.goto('/?desktop=1#/login');
+  await login();
+  await open();
+  await field.fill('合成关键词A');
+  await page.getByRole('button', { name: '关注关键词' }).click();
+  await expect.poll(() => searches).toContain('route-A:合成关键词A');
+  await page.getByRole('button', { name: '关闭找灵感' }).click();
+  await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: /本地项目A/ }).click();
+  await page.getByRole('button', { name: '在此文件夹创作' }).first().click();
+  await expect(page.locator('.single-clip-stage').getByRole('button', { name: /本地项目A/ })).toBeVisible();
+  await changeServer('B');
+  await login();
+  await open();
+  await expect.soft(field).toHaveValue('', { timeout: 1000 });
+  await page.getByRole('button', { name: '关闭找灵感' }).click();
+  await prompt.fill('在新服务创作');
+  await page.locator('.single-submit-button').click();
+  await expect.poll(() => folders.length).toBe(1);
+  expect.soft(folders).toEqual(['']);
+  expect(searches.some(search => search.startsWith('route-B:'))).toBe(false);
   expect(errors).toEqual([]);
 });
 
