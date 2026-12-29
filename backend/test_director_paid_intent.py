@@ -387,6 +387,32 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertEqual(draft["status"], "pending")
         self.assert_charges(0)
 
+    def test_explicit_wait_allows_only_the_requested_draft_in_both_modes(self):
+        for mode, text in (
+            ("confirm", "请新建一条视频，不用之前的参考图。先给我浮标灯分镜，等我确认。"),
+            ("auto", "请先给我一版分镜方案，等我同意后再生成视频"),
+            ("auto", "先整理脚本，再等我确认"),
+        ):
+            with self.subTest(mode=mode, text=text):
+                blocked, draft = self.send(text, single(), plan(), mode=mode)
+                self.assertIn("error", blocked)
+                self.assertEqual(draft.get("status"), "pending", draft)
+                self.assertFalse(self.action(draft["actionId"])["payload"].get("autoExecute"))
+                self.assert_charges(0)
+
+    def test_wait_or_inquiry_without_an_explicit_draft_request_cannot_replace_the_draft(self):
+        original, = self.send("请先给我一版分镜方案", plan(), mode="confirm")
+        before = self.action(original["actionId"])
+        for text in (
+            "等我确认后再生成。", "先给我分镜要多少钱？等我确认。", "先给我看看之前的方案，等我确认",
+            "不要先给我分镜，等我同意。", "等我确认，不要再做分镜方案。", "解释一下“先给我浮标灯分镜，等我确认”",
+        ):
+            with self.subTest(text=text):
+                blocked, = self.send(text, plan())
+                self.assertIn("error", blocked)
+                self.assertEqual(self.action(original["actionId"]), before)
+                self.assert_charges(0)
+
     def test_describing_or_retrieving_existing_work_never_places_a_new_order(self):
         for text in ("把上次做的视频发我一下", "刚才你生成的片子在哪儿", "任务做得不错",
                      "先整理脚本，再等我确认", "生成的作品挺好", "这条做完了"):

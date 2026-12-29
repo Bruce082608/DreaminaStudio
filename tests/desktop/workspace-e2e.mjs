@@ -165,7 +165,7 @@ try {
   // request on the wire while another browser edits the actual proposal.
   await retry.composer.getByRole('button', { name: /^执行模式/ }).click();
   await retry.composer.getByRole('option', { name: /确认/ }).click();
-  await retry.input.fill('请新建一条视频，做一版海面浮标灯的纯文字分镜方案。');
+  await retry.input.fill('请新建一条视频，不用之前的参考图。先给我浮标灯分镜，等我确认。');
   await retry.send.click();
   const approve = tab => tab.locator('.agent-action-primary:visible').filter({ hasText: /确认.*生成/ }).first();
   await expect(approve(page)).toBeEnabled({ timeout: 10000 });

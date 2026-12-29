@@ -65,12 +65,17 @@ class DirectorConflict(Exception):
 _QUOTED = re.compile(r'「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|\x60[^\x60]*\x60|^\s*>.*$', re.M)
 _QUERY = re.compile(
     r"[?？]|进度|进展|怎么|如何|为何|为什么|是否|什么时候|还要多久|好了[吗没]|分析一下|解释一下|"
-    r"在哪|发给?我|取回|下载|收到了|做得|已完成|生成完|失败了|失败原因|等我确认|等我同意|"
+    r"在哪|发给?我|取回|下载|收到了|做得|已完成|生成完|失败了|失败原因|"
     r"几个积分|多少点|几个点|贵不贵|支持哪些|了解一下|仅讨论|报价|询问|请问|原文如下|翻译|润色|检查错别字|"
-    r"确认后再|等我回复|将来|放一放|缓缓(?:吧|再说)?(?:[，。！!,.；;\s]|$)|到此为止|暂缓|暂时不|这次不|不打算|没让你|以后再|先别急|"
+    r"将来|放一放|缓缓(?:吧|再说)?(?:[，。！!,.；;\s]|$)|到此为止|暂缓|暂时不|这次不|不打算|没让你|以后再|先别急|"
     r"多少(?:钱|分|积分)|费用|报价|询价|估价|价格|多少钱|值不值|只(?:想|是)?(?:问|看|查|要了解)|"
     r"(?<!自动)跟进(?:一下)?(?:[，。！\s]|$)|(?:吗|么|了吗|了没)[。！\s]*$|"
     r"\b(?:status|progress|cost|price|quote|how|why|when|what|would|could|can)\b", re.I,
+)
+_WAIT_FOR_APPROVAL = re.compile(r"等我确认|等我同意|确认后再|等我回复")
+_REQUEST_DRAFT_FIRST = re.compile(
+    r"(?:^|[，。；：！,:;!\n])\s*(?:请|麻烦|请帮我|帮我)?先(?:给我(?!看|发|调出)|整理|起草|拟|写|设计|做|出)"
+    r"[^，。；：！,:;!\n]{0,16}(?:草稿|分镜|文案|方案|脚本|提示词)"
 )
 _STOP = re.compile(
     r"(?:停止|取消|关闭|暂停|终止|停掉|撤回|算了|拒绝|不行|不同意|不确认|等一下|先等等|稍等)|"
@@ -145,14 +150,18 @@ class DirectorIntent:
     @classmethod
     def from_message(cls, text: str, *, has_images: bool, answering: bool = False):
         text = _QUOTED.sub("", unicodedata.normalize("NFKC", text)).strip()
-        question = bool(_QUERY.search(text))
+        inquiry = bool(_QUERY.search(text))
+        waiting = bool(_WAIT_FOR_APPROVAL.search(text))
+        question = inquiry or waiting
         stopped = bool(_STOP.search(text))
         edit = bool(_EDIT.search(text) and not question and not re.search(r"(?:别|不要|禁止|不用|不许|不能).{0,5}(?:改|调|加|换|编辑)", text))
         # Short replies to the director's image selection question carry the
         # server-resolved images, not an image ID supplied by the model.
         choice = has_images and (re.fullmatch(r"(?:请)?只用第[一二三四五六七八九1-9]张图[。！!]?", text)
                                  or (answering and re.fullmatch(r"(?:我选择)?(?:海报|视频|图片)[。！!]?", text)))
-        draft = bool((not question and _DRAFT.search(text)
+        # Waiting still blocks every paid call. Only an explicit request for a
+        # new draft may create an unpaid card before the user's confirmation.
+        draft = bool((not inquiry and (not waiting or _REQUEST_DRAFT_FIRST.search(text)) and _DRAFT.search(text)
                       and not re.search(r"(?:别|不要|不用|禁止).{0,5}(?:草稿|分镜|方案)", text))
                      or (not stopped and _POLITE_BRIEF.fullmatch(text)))
         create = bool(not (question or stopped or draft or _TAKE.search(text)
