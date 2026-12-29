@@ -876,6 +876,18 @@ def _check_plan_revision(action: Dict[str, Any], expected: Optional[float]) -> N
         raise HTTPException(status_code=409, detail="方案已更新，请核对最新分镜和积分后再操作")
 
 
+def _refresh_quote(payload: Dict[str, Any], to_submit: List[Dict[str, Any]], user: UserRecord) -> bool:
+    """Reprice the whole outstanding batch before admitting any of its shots."""
+    prices = [price_shot(AgentCreatePayload(**shot["request"]), user) for shot in to_submit]
+    increased = any(price > shot["credits"] for shot, price in zip(to_submit, prices))
+    for shot, price in zip(to_submit, prices):
+        shot["credits"] = price
+        if not increased:
+            shot["approvedCredits"] = price
+    payload["totalCredits"] = sum(shot["credits"] for shot in _phase_shots(payload))
+    return increased
+
+
 async def approve(
     action_id: str, user: UserRecord, *, phase: Optional[str] = None,
     expected_credits: Optional[int] = None, review_retries: Optional[int] = None,
@@ -898,12 +910,7 @@ async def approve(
             _discard_prepared_retries(action, only_exhausted=autopilot_enabled(payload))
             to_submit = [shot for shot in _phase_shots(payload) if _needs_submission(shot)]
             if phase or expected_credits is not None or any(shot.get("autoRetryPending") for shot in to_submit):
-                prices = [price_shot(AgentCreatePayload(**shot["request"]), user) for shot in to_submit]
-                increased = any(price > shot["credits"] for shot, price in zip(to_submit, prices))
-                for shot, price in zip(to_submit, prices):
-                    shot.update(credits=price, approvedCredits=price)
-                payload["totalCredits"] = sum(shot["credits"] for shot in _phase_shots(payload))
-                if increased:
+                if _refresh_quote(payload, to_submit, user):
                     store.update_studio_action(action_id, payload=payload, expected_statuses=[action["status"]],
                                                expected_updated_at=action["updatedAt"])
                     raise HTTPException(status_code=409, detail="生成所需积分已更新，请查看新价格后再确认")
@@ -1764,13 +1771,15 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                 if payload.get("autoExecute"):
                     try:
                         assert_task_submission_allowed(user)
-                        video_shots = _phase_shots(payload)
-                        prices = [price_shot(AgentCreatePayload(**shot["request"]), user) for shot in video_shots]
-                        for shot, price in zip(video_shots, prices):
-                            shot.update(credits=price, approvedCredits=price, status="waiting", error=None)
+                        # A user may already have adopted a completed trial for a
+                        # shot that did not depend on the generated references.
+                        to_submit = [shot for shot in _phase_shots(payload) if _needs_submission(shot)]
+                        if _refresh_quote(payload, to_submit, user):
+                            raise HTTPException(409, "视频生成所需积分已更新，请查看新价格后再确认")
+                        for shot in to_submit:
+                            shot.update(status="waiting", error=None)
                             shot.pop("approvalRequired", None)
-                        payload["totalCredits"] = sum(shot["credits"] for shot in video_shots)
-                        remaining = sum(shot["credits"] for shot in video_shots if _needs_submission(shot))
+                        remaining = sum(shot["credits"] for shot in to_submit)
                         balance = video_service.get_balance(user)
                         if balance < remaining:
                             raise HTTPException(
