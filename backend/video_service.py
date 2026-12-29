@@ -318,15 +318,16 @@ def generation_charge_description(request: GenerationRequest) -> str:
     return f"{label}生成扣费：{request.duration} 秒 / {request.model} / {request.resolution}"
 
 
-def _restore_run_from_store(store: Any, run_payload: Dict[str, Any], scoped_key: Optional[tuple[str, str]]) -> AgentRun:
-    run = AgentRun(**run_payload)
-    agent_runs[run.id] = run
-    if scoped_key:
-        agent_run_idempotency[scoped_key] = run.id
-    for shot_payload in store.list_shots(run_id=run.id):
-        shot = Shot(**shot_payload)
-        shots_db[shot.id] = shot
-    return run
+def _restore_run_from_store(run_id: str, scoped_key: tuple[str, str]) -> AgentRun:
+    # The idempotency lookup can predate a cancellation, delivery or delete.
+    # Never write that old snapshot over the current order.
+    with run_state_lock(run_id):
+        run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
+        if not run:
+            raise _retired_run_conflict()
+        if (run.userId, run.idempotencyKey) != scoped_key:
+            raise HTTPException(status_code=409, detail="重复的单片任务提交冲突")
+        return run
 
 
 RunCommit = Callable[[sqlite3.Connection, AgentRun], None]
@@ -353,7 +354,7 @@ async def existing_submission(store: Any, scoped_key: tuple[str, str]) -> Option
     except RetiredRunKeyError as exc:
         raise _retired_run_conflict() from exc
     if persisted:
-        return await run_blocking('generation_restore', _restore_run_from_store, store, persisted, scoped_key)
+        return await run_blocking('generation_restore', _restore_run_from_store, persisted["id"], scoped_key)
     return None
 
 
@@ -475,9 +476,11 @@ async def charge_and_enqueue_run(
             user.id,
             normalized_idempotency_key,
         ) if normalized_idempotency_key else None
-        if not existing_payload:
+        if not existing_payload or not scoped_idempotency_key:
             raise HTTPException(status_code=409, detail="重复的单片任务提交冲突") from exc
-        existing_run = await run_blocking('generation_restore', _restore_run_from_store, store, existing_payload, scoped_idempotency_key)
+        existing_run = await run_blocking(
+            'generation_restore', _restore_run_from_store, existing_payload["id"], scoped_idempotency_key,
+        )
         return agent_run_with_queue_info(existing_run)
     except QueueCapacityError as exc:
         raise HTTPException(

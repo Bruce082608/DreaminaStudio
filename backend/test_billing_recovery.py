@@ -74,6 +74,69 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(self.balance(), 930)
         self.assertEqual(self.scheduler.snapshot()["pending"], 1)
 
+    async def evict_cancelled_order(self, key):
+        self.scheduler.availability_predicate = lambda _: False
+        order = (await self.post(key)).json()
+        run_id = order["id"]
+        cancelled = await self.client.post(f"/agent/runs/{run_id}/cancel")
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        main.agent_runs.pop(run_id, None)
+        main.agent_run_idempotency.pop((self.user.id, key), None)
+        main.shots_db.pop(order["scenes"][0]["id"], None)
+        return run_id
+
+    async def test_delayed_receipt_lookup_cannot_restore_a_deleted_order(self):
+        key = "delete-during-replay"
+        run_id = await self.evict_cancelled_order(key)
+        ledger = self.store.list_credit_transactions()
+        find = self.store.find_agent_run_by_idempotency
+
+        def delete_after_lookup(*args, **kwargs):
+            row = find(*args, **kwargs)
+            if row:
+                video_service.delete_run(run_id, self.user)
+            return row
+
+        with patch.object(self.store, "find_agent_run_by_idempotency", delete_after_lookup):
+            replay = await self.post(key)
+        detail = await self.client.get(f"/agent/runs/{run_id}")
+        self.assertEqual(detail.status_code, 404, detail.text)
+        for result in (replay, await self.post(key)):
+            self.assertEqual(result.status_code, 409, result.text)
+            self.assertEqual(result.headers.get("X-Dreamina-Retired-Key"), "1")
+        self.assertNotIn((self.user.id, key), main.agent_run_idempotency)
+        self.assertNotIn(run_id, main.agent_runs)
+        self.assertEqual(self.store.list_credit_transactions(), ledger)
+
+    async def test_interrupted_replay_does_not_cache_a_run_without_its_shots(self):
+        key = "interrupted-restore"
+        run_id = await self.evict_cancelled_order(key)
+        ledger = self.store.list_credit_transactions()
+        with patch.object(self.store, "list_shots", side_effect=sqlite3.OperationalError("read interrupted")):
+            failed = await self.post(key)
+        self.assertGreaterEqual(failed.status_code, 500)
+        self.assertNotIn(run_id, main.agent_runs)
+        self.assertNotIn((self.user.id, key), main.agent_run_idempotency)
+        recovered = await self.post(key)
+        self.assertEqual(recovered.status_code, 200, recovered.text)
+        self.assertEqual(recovered.json()["id"], run_id)
+        self.assertIn(recovered.json()["scenes"][0]["id"], main.shots_db)
+        self.assertEqual(self.store.list_credit_transactions(), ledger)
+
+    async def test_replaying_old_orders_obeys_the_terminal_cache_budget(self):
+        keys = [f"cancelled-{i}" for i in range(5)]
+        ids = [await self.evict_cancelled_order(key) for key in keys]
+        with patch.object(runtime_state, "MAX_CACHED_TERMINAL_RUNS", 2):
+            for key, expected in zip(keys, ids):
+                replay = await self.post(key)
+                self.assertEqual(replay.status_code, 200, replay.text)
+                self.assertEqual(replay.json()["id"], expected)
+                self.assertEqual(replay.json()["status"], "cancelled")
+            for cache in (main.agent_runs, main.shots_db, main.agent_run_idempotency):
+                self.assertLessEqual(len(cache), 2)
+            self.assertEqual(self.balance(), 1000)
+            self.assertEqual(len(self.store.list_agent_runs()), 5)
+
     async def test_revocation_during_queue_cancellation_rolls_back_without_refunding(self):
         self.scheduler.availability_predicate = lambda _: False
         run_id = (await self.post("cancel-revoked")).json()["id"]

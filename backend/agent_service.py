@@ -500,22 +500,25 @@ async def reference_cleanup_worker() -> None:
 
 
 def load_agent_run_from_store(run_id: str) -> Optional[AgentRun]:
-    try:
-        payload = get_state_store().get_agent_run(run_id)
-    except RecordNotFoundError:
-        return None
-    run = AgentRun(**payload)
-    if run.creationMode != "single":
-        return None
-    agent_runs[run.id] = run
-    if run.idempotencyKey:
-        agent_run_idempotency[run.userId, run.idempotencyKey] = run.id
-    for shot_payload in get_state_store().list_shots(run_id=run.id):
-        shot = Shot(**shot_payload)
-        shots_db[shot.id] = shot
-    if run.status not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
-        _trim_terminal_run_cache()
-    return run
+    # Serialize the read and cache publication with deletion and late results.
+    # Build every shot first: a failed read must not publish an incomplete run.
+    with run_state_lock(run_id):
+        store = get_state_store()
+        try:
+            payload = store.get_agent_run(run_id)
+        except RecordNotFoundError:
+            return None
+        run = AgentRun(**payload)
+        if run.creationMode != "single":
+            return None
+        shots = [Shot(**row) for row in store.list_shots(run_id=run.id)]
+        shots_db.update({shot.id: shot for shot in shots})
+        agent_runs[run.id] = run
+        if run.idempotencyKey:
+            agent_run_idempotency[run.userId, run.idempotencyKey] = run.id
+        if run.status not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
+            _trim_terminal_run_cache()
+        return run
 
 
 def restore_persistent_state() -> None:
