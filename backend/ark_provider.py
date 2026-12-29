@@ -31,7 +31,7 @@ try:
     from .dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from .provider_submission import post_paid_task, task_receipt
+    from .provider_submission import check_poll_receipt, post_paid_task, task_receipt
     from .provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
     from .provider_media import reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -41,7 +41,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from provider_submission import post_paid_task, task_receipt
+    from provider_submission import check_poll_receipt, post_paid_task, task_receipt
     from provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
     from provider_media import reference_prompt, signed_provider_media_url
 
@@ -402,7 +402,7 @@ async def _create_task(
         )
     payload = _parse_json(response)
     status = response.status_code
-    if 400 <= status < 500 and status != 408:
+    if not payload.get("id") and 400 <= status < 500 and status != 408:
         code, message = _error_parts(payload)
         raise classify_ark_error(status, code, message, result=payload)
     return task_receipt("方舟", status, payload.get("id"))
@@ -472,6 +472,7 @@ async def wait_for_ark_task(
             status_code, task = await get_ark_task(task_id)
         except httpx.HTTPError as exc:
             raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务", detail=str(exc)) from exc
+        check_poll_receipt("方舟", task_id, status_code, task.get("id"), task.get("task_id"))
         if status_code == 404:
             raise ExternalProviderError("方舟任务不存在或已过期", code="TaskNotFound", submit_id=task_id, result=task)
         if status_code >= 400:
@@ -480,8 +481,6 @@ async def wait_for_ark_task(
             if isinstance(error, ExternalProviderBusy) or getattr(error, "retryable", False):
                 raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务", detail=f"{code}: {message}")
             raise error
-        if str(task.get("id") or task.get("task_id") or "").strip() != task_id:
-            raise ExternalTaskPending(task_id, "方舟回执编号缺失或不匹配，将继续查询原任务")
         task_status = str(task.get("status") or "").lower() or "querying"
         if task_status != last_status and on_update:
             await on_update(JimengCliTaskUpdate(submit_id=task_id, status=task_status))

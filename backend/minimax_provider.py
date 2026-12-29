@@ -27,7 +27,7 @@ try:
     from .dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from .provider_submission import post_paid_task, task_receipt
+    from .provider_submission import check_poll_receipt, post_paid_task, task_receipt
     from .provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from provider_submission import post_paid_task, task_receipt
+    from provider_submission import check_poll_receipt, post_paid_task, task_receipt
     from provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
 
 logger = logging.getLogger("dreamina_backend")
@@ -359,7 +359,9 @@ async def _create_task(
     payload = _parse_json(response)
     status = response.status_code
     code, message = _error_parts(payload)
-    if (400 <= status < 500 and status != 408) or status == 529 or (response.is_success and code):
+    if not payload.get("task_id") and (
+        (400 <= status < 500 and status != 408) or status == 529 or (response.is_success and code)
+    ):
         raise classify_minimax_error(status, code, message, result=payload)
     return task_receipt("MiniMax", status, payload.get("task_id"))
 
@@ -424,6 +426,10 @@ async def wait_for_minimax_task(
         except httpx.HTTPError as exc:
             raise ExternalTaskPending(task_id, "MiniMax 任务状态查询暂时异常，将继续查询原任务", detail=str(exc)) from exc
         task = payload.get("task") if isinstance(payload.get("task"), dict) else None
+        check_poll_receipt(
+            "MiniMax", task_id, status_code, payload.get("task_id"),
+            (task or {}).get("id"), (task or {}).get("task_id"),
+        )
         if status_code >= 400 or task is None:
             code, message = _error_parts(payload)
             if status_code == 404 or "invalid task_id" in message.lower():
@@ -432,8 +438,6 @@ async def wait_for_minimax_task(
             if isinstance(error, ExternalProviderBusy) or getattr(error, "retryable", False) or status_code < 400:
                 raise ExternalTaskPending(task_id, "MiniMax 任务状态查询暂时异常，将继续查询原任务", detail=f"{code}: {message}")
             raise error
-        if str(task.get("id") or task.get("task_id") or "").strip() != task_id:
-            raise ExternalTaskPending(task_id, "MiniMax回执编号缺失或不匹配，将继续查询原任务")
         task_status = str(task.get("status") or "").lower() or "querying"
         if task_status != last_status and on_update:
             await on_update(JimengCliTaskUpdate(submit_id=task_id, status=task_status))
