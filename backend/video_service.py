@@ -733,47 +733,67 @@ def cancel_run(run_id: str, user: UserRecord, *, own_only: bool = False) -> Agen
         run = _load_run_for_change(run_id, user, own_only, "cancel")
         if run.status == "cancelled":
             return agent_run_with_queue_info(run)
-        if run.status != "queued" or not agent_service.cancel_queued_generation_run(run):
+
+        def authorize(connection):
+            current_submission_user(get_state_store(), user, connection)
+
+        if run.status != "queued" or not agent_service.cancel_queued_generation_run(run, authorize=authorize):
             raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
         return agent_run_with_queue_info(_load_run_for_change(run_id, user, own_only, "cancel"))
 
 
 def delete_run(run_id: str, user: UserRecord, *, own_only: bool = False) -> None:
-    with run_state_lock(run_id):
-        run = _load_run_for_change(run_id, user, own_only, "delete")
-        _assert_run_deletable(run, agent_service.generation_scheduler.active_run_ids())
-        store = get_state_store()
-        store.release_jimeng_account_leases_for_run(run_id)
-        store.delete_agent_run(run_id)
-        _remove_run_outputs(run)
-        _cleanup_deleted_references(run.userId)
+    _delete_runs([run_id], user, own_only=own_only)
 
 
 def delete_history_runs(run_ids, user: UserRecord, validate_selection: Callable[[Any], None]) -> None:
     """Validate and delete the whole selection before evicting its files and caches."""
+    _delete_runs(run_ids, user, own_only=True, validate_selection=validate_selection)
+
+
+def _delete_runs(
+    run_ids, user: UserRecord, *, own_only: bool, validate_selection: Optional[Callable[[Any], None]] = None,
+) -> None:
     store = get_state_store()
+    run_ids = list(dict.fromkeys(run_ids))
     with ExitStack() as locks:
         for lock in sorted({run_state_lock(run_id) for run_id in run_ids}, key=id):
             locks.enter_context(lock)
         with store.transaction() as connection:
-            validate_selection(connection)
+            current = current_submission_user(store, user, connection)
+            if validate_selection:
+                validate_selection(connection)
             active = set(agent_service.generation_scheduler.active_run_ids())
             runs = []
             for run_id in run_ids:
-                payload = store.get_agent_run(run_id, connection=connection)
-                if payload["userId"] != user.id:
-                    raise HTTPException(status_code=404, detail="生成任务不存在")
-                run = agent_runs.get(run_id) or AgentRun(**payload)
+                try:
+                    run = AgentRun(**store.get_agent_run(run_id, connection=connection))
+                except RecordNotFoundError as exc:
+                    raise HTTPException(status_code=404, detail="生成任务不存在") from exc
+                if run.userId != current.id and (own_only or not is_super_admin_role(current.role)):
+                    if validate_selection:
+                        raise HTTPException(status_code=404, detail="生成任务不存在")
+                    raise HTTPException(status_code=403, detail="You cannot delete this Agent run")
                 _assert_run_deletable(run, active)
-                if payload["status"] in ACTIVE_RUN_STATUSES:
-                    raise HTTPException(status_code=409, detail="进行中的任务不能直接删除，请先取消生成")
+                if run_id in agent_runs:
+                    _assert_run_deletable(agent_runs[run_id], active)
+                if run.status in {"failed", "cancelled"} and run.creditChargedAt and run.creditCost > 0:
+                    if not retry_refund_verified(store, connection, run):
+                        raise HTTPException(status_code=409, detail="任务退款流水尚未核对，暂时不能删除")
+                for child in store.list_follow_up_runs(run.id, run.userId, connection=connection):
+                    if (
+                        child["status"] in ACTIVE_RUN_STATUSES or child["stage"] == "manual_reconciliation"
+                        or child["id"] in active
+                    ):
+                        raise HTTPException(status_code=409, detail="后续处理仍需使用原视频，请在任务结束后再删除")
                 runs.append(run)
             for run_id in run_ids:
                 store.release_jimeng_account_leases_for_run(run_id, connection=connection)
                 store.delete_agent_run(run_id, connection=connection)
         for run in runs:
             _remove_run_outputs(run)
-    _cleanup_deleted_references(user.id)
+    for owner_id in {run.userId for run in runs}:
+        _cleanup_deleted_references(owner_id)
 
 
 def _assert_run_deletable(run: AgentRun, active_ids) -> None:

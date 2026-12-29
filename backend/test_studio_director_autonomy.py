@@ -227,7 +227,7 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
             videoUrl=url if status == "completed" else None,
         )
         main.get_state_store().upsert_agent_run(agent_service.agent_run_storage_payload(run))
-        main.get_state_store().upsert_shot(shot.model_dump())
+        main.get_state_store().upsert_shot(shot.model_dump(), default_run_id=run.id)
         main.agent_runs[run.id] = run
         main.shots_db[shot.id] = shot
         return run

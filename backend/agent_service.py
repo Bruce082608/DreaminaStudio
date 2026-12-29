@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
@@ -320,6 +320,8 @@ def shot_storage_payload(shot: Shot) -> dict[str, Any]:
             providerPausedAt=shot.providerPausedAt,
             providerPausedSeconds=shot.providerPausedSeconds,
         )
+    if shot.sourceTaskRef:
+        payload.update(sourceTaskRef=shot.sourceTaskRef, sourceAccountId=shot.sourceAccountId)
     return payload
 
 
@@ -733,6 +735,25 @@ def output_url_to_local_path(url: Optional[str]) -> Optional[Path]:
     except ValueError:
         return None
     return candidate if candidate.is_file() else None
+
+
+def follow_up_video_path(source_id: Optional[str], shot: Optional[Shot]) -> Optional[Path]:
+    """Never send a missing clip or a different run's output to the upscale provider."""
+    if not source_id or not shot or shot.status != "completed":
+        return None
+    try:
+        path = output_url_to_local_path(shot.videoUrl)
+        root = app_config.OUTPUTS_DIR.resolve()
+        folder = root / source_id
+        if (
+            path and folder.parent == root and folder.resolve() == folder
+            and path.is_relative_to(folder) and path.suffix.lower() in media_extensions("video")
+            and path.stat().st_size > 0
+        ):
+            return path
+    except (ValueError, OSError, RuntimeError):
+        pass
+    return None
 
 
 def normalize_default_video_model(model: str) -> str:
@@ -1210,7 +1231,9 @@ def maybe_refund_failed_run(run: AgentRun) -> None:
         _publish_studio_plan_settled(agent_run_storage_payload(run), None)
 
 
-def cancel_queued_generation_run(run: AgentRun) -> bool:
+def cancel_queued_generation_run(
+    run: AgentRun, *, authorize: Optional[Callable[[sqlite3.Connection], None]] = None,
+) -> bool:
     """Reserve the queue entry until cancellation and refund commit together."""
     if run.status != "queued":
         return False
@@ -1218,6 +1241,8 @@ def cancel_queued_generation_run(run: AgentRun) -> bool:
 
     def commit_cancellation() -> None:
         with store.transaction() as connection:
+            if authorize:
+                authorize(connection)
             saved = AgentRun(**store.get_agent_run(run.id, connection=connection))
             shots = [Shot(**row) for row in store.list_shots(run_id=run.id, connection=connection)]
             if (
@@ -2128,6 +2153,10 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                     raise ExternalProviderError("找不到该样片对应的生成账号，无法转为正片", code="InvalidDraftOwner")
                 if source_shot.accountId != account.id:
                     raise JimengAccountUnavailable("样片账号已变化，需在原画布上生成正片")
+                if shot.sourceTaskRef and (
+                    source_shot.accountId != shot.sourceAccountId or source_shot.externalTaskId != shot.sourceTaskRef
+                ):
+                    raise ExternalProviderError("原样片节点或生成账号已变化，无法转为正片", code="SourceChanged")
             result = await novel_provider.finalize_novel_draft(
                 shot=shot,
                 account=account,
@@ -2139,7 +2168,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             )
         elif task_type == "video_upscale":
             source_shot = follow_up_source_shot(run)
-            source_path = output_url_to_local_path(source_shot.videoUrl if source_shot else None)
+            source_path = follow_up_video_path(run.sourceRunId, source_shot)
             if not source_path:
                 raise ExternalProviderError("要超分的原视频不存在或已被清理", code="SourceMissing")
             result = await novel_provider.upscale_novel_video(

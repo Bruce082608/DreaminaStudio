@@ -1041,7 +1041,7 @@ class CatalogCheckTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(commands), {("model", "list"), ("model", "describe"), ("credit", "estimate")})
 
 
-class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
+class FollowUpFixture(NovelLaneTestBase):
     async def asyncSetUp(self):
         self.start_lane()
         self.sign_in()
@@ -1090,6 +1090,8 @@ class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
     def balance(self, user):
         return app_config.get_state_store().get_user(user_id=user.id)["creditBalance"]
 
+
+class FollowUpServiceTest(FollowUpFixture, unittest.IsolatedAsyncioTestCase):
     async def test_same_source_follow_up_keys_cannot_return_another_users_upscale(self):
         source, _ = self.finished_run()
         other = self.other.model_copy(update={"id": self.user.id + ":extra", "email": "scoped@example.test"})

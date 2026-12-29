@@ -97,6 +97,9 @@ class Shot(BaseModel):
     providerCredentialId: Optional[str] = Field(default=None, exclude=True, repr=False)
     providerPausedAt: Optional[float] = Field(default=None, exclude=True, repr=False)
     providerPausedSeconds: float = Field(default=0.0, exclude=True, repr=False)
+    # A paid sample conversion is tied to the canvas accepted at checkout.
+    sourceTaskRef: Optional[str] = Field(default=None, exclude=True, repr=False)
+    sourceAccountId: Optional[str] = Field(default=None, exclude=True, repr=False)
     # External providers: billed upstream usage, for margin reconciliation.
     providerTokens: Optional[int] = None
     providerCostYuan: Optional[float] = None

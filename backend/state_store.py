@@ -281,6 +281,12 @@ class StateStore:
                 CREATE TABLE IF NOT EXISTS retired_run_keys (
                     digest BLOB PRIMARY KEY
                 ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS ix_agent_runs_follow_up_source
+                    ON agent_runs(json_extract(payload, '$.sourceRunId'), user_id)
+                    WHERE json_extract(payload, '$.sourceRunId') IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS retired_finalizations (
+                    source_run_id TEXT PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE
+                ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS ix_agent_runs_status_updated
                     ON agent_runs(status, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS ix_agent_runs_user_updated
@@ -1659,6 +1665,20 @@ class StateStore:
             raise RecordNotFoundError("Agent run not found")
         return self._decode_agent_run(row)
 
+    def list_follow_up_runs(
+        self, source_id: str, user_id: str, *, connection: sqlite3.Connection,
+    ) -> List[Dict[str, Any]]:
+        rows = connection.execute(
+            "SELECT * FROM agent_runs WHERE json_extract(payload, '$.sourceRunId') = ? AND user_id = ?",
+            (source_id, user_id),
+        )
+        return [self._decode_agent_run(row) for row in rows]
+
+    def has_retired_finalization(self, source_id: str, *, connection: sqlite3.Connection) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM retired_finalizations WHERE source_run_id = ?", (source_id,),
+        ).fetchone() is not None
+
     def get_agent_run_retry(self, root_id: str, *, connection: Optional[sqlite3.Connection] = None) -> Optional[dict]:
         if connection is None:
             with self.connection() as connection:
@@ -1721,8 +1741,8 @@ class StateStore:
         and orphaned studio actions from deleted conversations.
 
         Credit transactions intentionally keep their dangling ``run_id`` so the
-        billing audit trail survives record deletion. Keep only the scoped
-        idempotency digest for replay protection, in this same transaction.
+        billing audit trail survives record deletion. Retire the scoped
+        idempotency digest and any one-time sample conversion atomically.
         """
         if connection is None:
             with self.transaction() as owned_connection:
@@ -1735,6 +1755,17 @@ class StateStore:
                 "INSERT OR IGNORE INTO retired_run_keys(digest) VALUES (?)",
                 (_run_key_digest(original["user_id"], original["idempotency_key"]),),
             )
+        # One upstream .final node per sample. Removing its history card
+        # cannot make it a new paid conversion. Forget this with the sample.
+        connection.execute(
+            """INSERT OR IGNORE INTO retired_finalizations(source_run_id)
+               SELECT source.id FROM agent_runs AS child
+               JOIN agent_runs AS source ON source.id = json_extract(child.payload, '$.sourceRunId')
+                   AND source.user_id = child.user_id
+               WHERE child.id = ? AND child.status = 'completed'
+                   AND json_extract(child.payload, '$.taskType') = 'video_finalize'""",
+            (run_id,),
+        )
         referenced_actions = [
             row["action_id"]
             for row in connection.execute(
@@ -2481,12 +2512,14 @@ class StateStore:
             )
             return normalized
 
-    def get_shot(self, shot_id: str) -> Dict[str, Any]:
-        with self.connection() as connection:
-            row = connection.execute("SELECT * FROM shots WHERE id = ?", (shot_id,)).fetchone()
-            if row is None:
-                raise RecordNotFoundError("Shot not found")
-            return self._decode_shot(row)
+    def get_shot(self, shot_id: str, *, connection: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+        if connection is None:
+            with self.connection() as connection:
+                return self.get_shot(shot_id, connection=connection)
+        row = connection.execute("SELECT * FROM shots WHERE id = ?", (shot_id,)).fetchone()
+        if row is None:
+            raise RecordNotFoundError("Shot not found")
+        return self._decode_shot(row)
 
     def list_shots(
         self,

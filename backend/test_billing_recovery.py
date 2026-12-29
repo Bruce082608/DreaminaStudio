@@ -36,6 +36,25 @@ class BillingRecoveryTest(AccountPoolTestCase):
     def balance(self):
         return self.store.get_user(user_id=self.user.id)["creditBalance"]
 
+    async def test_revocation_during_queue_cancellation_rolls_back_without_refunding(self):
+        self.scheduler.availability_predicate = lambda _: False
+        run_id = (await self.post("cancel-revoked")).json()["id"]
+        original = agent_service.cancel_queued_generation_run
+
+        def revoke(*args, **kwargs):
+            self.store.update_user_metadata(self.user.id, increments=["tokenVersion"])
+            return original(*args, **kwargs)
+
+        with patch.object(agent_service, "cancel_queued_generation_run", revoke):
+            result = await self.client.post(f"/agent/runs/{run_id}/cancel")
+        self.assertEqual(result.status_code, 401, result.text)
+        self.assertEqual(self.store.get_agent_run(run_id)["status"], "queued")
+        self.assertEqual(self.balance(), 930)
+        self.assertIn(run_id, self.scheduler.scheduled_run_ids())
+        self.client.headers["Authorization"] = f"Bearer {main.create_auth_token(self.user.email, 1)}"
+        self.assertEqual((await self.client.post(f"/agent/runs/{run_id}/cancel")).status_code, 200)
+        self.assertEqual(self.balance(), 1000)
+
     async def test_late_replays_after_single_or_batch_deletion_never_recharge(self):
         self.scheduler.availability_predicate = lambda _: False
         self.client.headers["Origin"] = "http://localhost:5173"
