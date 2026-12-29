@@ -1,6 +1,7 @@
 """Production per-shot dispatch and director follow-up at the retry limit."""
 
 import asyncio
+import sqlite3
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -276,6 +277,69 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["shots"][0]["run"]["id"], original)
         self.assertEqual(result["status"], "completed")
 
+    async def test_legacy_batch_waits_for_a_failed_refund_before_automatic_retry(self):
+        plan = self.plan(count=1)
+        action_id = plan["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        original = approved["shots"][0]["run"]["id"]
+        self.fail_run(original)
+        run = main.agent_runs[original]
+        before = self.balance(self.alice)
+        with patch.object(self.store, "apply_credit_change", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                agent_service.maybe_refund_failed_run(run)
+        self.assertFalse(self.store.get_agent_run(original).get("creditRefundedAt"))
+        self.assertFalse(self.action(action_id)["payload"].get("perShotRetries"))
+        await studio_actions.dispatch_running_plans()
+        await self.run_director(ScriptedFunctionModel(["重试失败的分镜。"]))
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, before))
+        current = studio_actions.action_view(self.action(action_id), self.alice)
+        self.assertIn("退款", current["shots"][0]["error"])
+        self.assertTrue(current["shots"][0]["refundPending"])
+        self.assertTrue(studio_actions.conversation_plans(self.alice, self.conversation_id)[0]["shots"][0]["refundPending"])
+        self.assertFalse(studio_actions.plans_waiting_for_director())
+        agent_service.maybe_refund_failed_run(run)
+        await studio_actions.dispatch_running_plans()
+        await self.run_director(ScriptedFunctionModel(["已重新提交。"]))
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (2, before))
+
+    async def test_legacy_manual_continue_waits_for_refund_after_restart(self):
+        plan = self.plan(count=1, autopilot=False)
+        action_id = plan["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        original = approved["shots"][0]["run"]["id"]
+        self.fail_run(original)
+        before = self.balance(self.alice)
+        main.agent_runs.clear()
+        main.agent_run_idempotency.clear()
+        await studio_actions.dispatch_running_plans()
+        with self.assertRaises(HTTPException) as raised:
+            await studio_actions.approve(action_id, self.alice)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("退款", raised.exception.detail)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, before))
+        agent_service.maybe_refund_failed_run(main.agent_runs[original])
+        await studio_actions.dispatch_running_plans()
+        await studio_actions.approve(action_id, self.alice)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (2, before))
+
+    async def test_retry_debit_rechecks_refund_in_sqlite_even_when_cached_marker_is_present(self):
+        action_id = await self.start_plan()
+        original = self.action(action_id)["payload"]["shots"][0]["runId"]
+        self.fail_run(original)
+        run = main.agent_runs[original]
+        before = self.balance(self.alice)
+        # The persisted failure has not been refunded. Simulate a stale optimistic cache.
+        run.creditRefundedAt = run.updatedAt
+        run.creditRefund = run.creditCost
+        self.assertFalse(self.store.get_agent_run(original).get("creditRefundedAt"))
+        await studio_actions.dispatch_plan(action_id)
+        await studio_actions.dispatch_plan(action_id)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, before))
+        current = studio_actions.action_view(self.action(action_id), self.alice)
+        self.assertEqual(current["shots"][0]["run"]["id"], original)
+        self.assertIn("退款", current["shots"][0]["error"])
+
     async def test_manual_reconciliation_blocks_continue_until_the_original_is_settled(self):
         action_id = await self.start_plan()
         run_id = self.action(action_id)["payload"]["shots"][0]["runId"]
@@ -286,6 +350,7 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         paused = self.action(action_id)
         balance = self.balance(self.alice)
         self.assertEqual(paused["status"], "partial")
+        self.assertEqual(studio_actions.action_view(paused, self.alice)["shots"][0]["manualSettlement"], "manual_reconciliation")
         with self.assertRaises(HTTPException) as raised:
             await studio_actions.approve(action_id, self.alice, expected_credits=paused["payload"]["totalCredits"])
         self.assertEqual(raised.exception.status_code, 409)

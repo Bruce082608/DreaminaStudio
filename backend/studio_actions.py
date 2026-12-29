@@ -128,6 +128,7 @@ MANUAL_SETTLEMENTS = {
     "manual_reconciliation": "提交响应不确定，需先确认原任务，避免重复扣费",
     "manual_refunded": "原任务已人工退款，自动重试已暂停。重新生成需要再次扣费",
 }
+REFUND_PENDING = "原任务生成失败，积分退款尚未完成，请等待退款后再继续生成"
 DISPATCH_INTERVAL_SECONDS = 10.0
 
 # Messages the system writes into the conversation for the assistant start
@@ -209,6 +210,7 @@ def batch_has_pending_results(payload: Dict[str, Any]) -> bool:
     """
     return any(
         (shot["status"] == "waiting" and not shot.get("retryStaged") and not shot.get("approvalRequired"))
+        or shot.get("refundPending")
         or (shot.get("runId") and not shot.get("outcome"))
         for shot in _phase_shots(payload)
     )
@@ -224,6 +226,7 @@ def event_needs_retry(payload: Dict[str, Any], event: Dict[str, Any]) -> bool:
     return (
         not shot.get("autoRetryStopped")
         and not shot.get("manualSettlement")
+        and not shot.get("refundPending")
         and shot.get("runId") == event.get("runId")
         and _shot_state(shot) == "failed"
         and _round_retries(shot) < MAX_AUTO_RETRIES
@@ -243,6 +246,7 @@ def retry_limit_event(payload: Dict[str, Any], event: Dict[str, Any]) -> bool:
         shot.get("runId") and shot["runId"] == event.get("runId")
         and shot.get("outcome") == "failed" and not shot.get("autoRetryStopped")
         and not shot.get("manualSettlement")
+        and not shot.get("refundPending")
         and _round_retries(shot) >= MAX_AUTO_RETRIES
     )
 
@@ -933,6 +937,8 @@ async def approve(
             _note_finished_runs(payload, user)
             if any(shot.get("manualSettlement") == "manual_reconciliation" for shot in _phase_shots(payload)):
                 raise HTTPException(409, MANUAL_SETTLEMENTS["manual_reconciliation"])
+            if any(shot.get("refundPending") for shot in _phase_shots(payload)):
+                raise HTTPException(409, REFUND_PENDING)
             to_submit = [shot for shot in _phase_shots(payload) if _needs_submission(shot)]
             legacy = not (phase or expected_credits is not None or any(shot.get("autoRetryPending") for shot in to_submit))
             if _refresh_quote(payload, to_submit, user, legacy=legacy):
@@ -1035,7 +1041,7 @@ def _shot_is_active(shot: Dict[str, Any], user: UserRecord) -> bool:
     run = _owned_run(shot["runId"], user) if shot.get("runId") else None
     return bool(
         _has_prepared_retry(shot)
-        or (run and (run.status in ACTIVE_RUN_STATUSES or run.stage == "manual_reconciliation"))
+        or (run and (run.status in ACTIVE_RUN_STATUSES or run.stage == "manual_reconciliation" or _refund_pending(run)))
         or shot.get("reviewPending")
     )
 
@@ -1430,7 +1436,7 @@ def _start_new_attempt(shot: Dict[str, Any], *, reason: str) -> None:
     _restore_approved_prompt(shot)
     del history[:-MAX_SHOT_HISTORY]
     shot["attempt"] = int(shot.get("attempt") or 0) + 1
-    for field in ("quality", "qualityRunId", "reviewPending", "acceptedByUser", "manualSettlement"):
+    for field in ("quality", "qualityRunId", "reviewPending", "acceptedByUser", "manualSettlement", "refundPending"):
         shot.pop(field, None)
     shot.update(status="waiting", runId=None, outcome=None, error=None, settledRunId=None, retryReason=reason)
 
@@ -1544,11 +1550,16 @@ def _retry_source(shot: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _refund_pending(run: AgentRun) -> bool:
+    return bool(run.status == "failed" and run.stage not in MANUAL_SETTLEMENTS
+                and run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt)
+
+
 def _withdraw_obsolete_retries(action: Dict[str, Any], user: UserRecord) -> None:
     for shot in _phase_shots(action["payload"]):
         if prior_id := _retry_source(shot):
             prior = _owned_run(prior_id, user)
-            if not prior or prior.status != "failed" or prior.stage in MANUAL_SETTLEMENTS:
+            if not prior or prior.status != "failed" or prior.stage in MANUAL_SETTLEMENTS or _refund_pending(prior):
                 # This also recovers a newer retry if its debit already committed.
                 _discard_prepared_retries(action, shot_index=shot["index"], include_manual=True)
 
@@ -1560,7 +1571,8 @@ def _check_retry_source(run_id: str, connection, retry: AgentRun) -> None:
     except RecordNotFoundError as exc:
         raise _OriginalRunChanged from exc
     if (prior["userId"] != retry.userId or prior["status"] != "failed"
-            or prior.get("stage") in MANUAL_SETTLEMENTS):
+            or prior.get("stage") in MANUAL_SETTLEMENTS
+            or (prior.get("creditChargedAt") and prior.get("creditCost", 0) > 0 and not prior.get("creditRefundedAt"))):
         raise _OriginalRunChanged
 
 
@@ -1574,6 +1586,7 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
             continue
         run = _owned_run(run_id, user)
         shot.pop("manualSettlement", None)
+        shot.pop("refundPending", None)
         if run is None:
             outcome, error = "cancelled", "任务记录已被删除"
         elif run.status in FINAL_RUN_STATUSES:
@@ -1585,11 +1598,11 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
                 shot["manualSettlement"] = run.stage
                 error = MANUAL_SETTLEMENTS[run.stage]
                 follow_up = False
-            if (
-                outcome == "failed" and payload.get("perShotRetries") and follow_up and failure_allows_auto_retry(error)
-                and run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt
-            ):
-                continue
+            if _refund_pending(run):
+                # A failed run and its refund are committed separately. Polling
+                # and older clients can observe the interval between them.
+                shot["refundPending"] = True
+                error = REFUND_PENDING
         else:
             continue
         if outcome == "succeeded" and run.mediaType == "video" and (payload.get("review") or {}).get("enabled") and not payload.get("reviewDisabled"):
@@ -1604,12 +1617,14 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
         # A late result can still turn a failed run into a completed one.
         shot["outcome"] = outcome
         shot["error"] = error
+        if shot.get("refundPending"):
+            shot.pop("settledRunId", None)
         if outcome != "failed" or shot.get("settledRunId") != run_id or shot.get("manualSettlement"):
             # Drop stale notices and bound the queue during a director outage.
             events[:] = [event for event in events if not (
                 event["type"] == EVENT_SHOT_FAILED and event.get("shot") == shot["index"]
             )]
-        if shot.get("settledRunId") == run_id:
+        if shot.get("refundPending") or shot.get("settledRunId") == run_id:
             continue
         shot["settledRunId"] = run_id
         if outcome == "failed" and follow_up:
@@ -1692,6 +1707,8 @@ def _stage_quality_retake(payload: Dict[str, Any], shot: Dict[str, Any]) -> None
 
 
 def _manual_pause_reason(shots: List[Dict[str, Any]]) -> Optional[str]:
+    if any(shot.get("refundPending") for shot in shots):
+        return REFUND_PENDING
     return next((reason for stage, reason in MANUAL_SETTLEMENTS.items()
                  if any(shot.get("manualSettlement") == stage for shot in shots)), None)
 
@@ -1706,6 +1723,8 @@ def _settle_status(payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
     if any(shot.get("runId") and not shot.get("outcome") for shot in shots):
         return STATUS_RUNNING
     follow_up = autopilot_enabled(payload)
+    if follow_up and any(shot.get("refundPending") and not shot.get("autoRetryStopped") for shot in shots):
+        return STATUS_RUNNING
     if follow_up and any(event_needs_retry(payload, event) for event in payload.get("events", [])):
         return STATUS_RUNNING
     if all(shot.get("outcome") == "succeeded" for shot in shots):
@@ -1797,6 +1816,8 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
             # were already accepted. Keep real progress visible in queries.
             if reason := _manual_pause_reason(shots):
                 payload["pauseReason"] = reason
+            elif payload.get("pauseReason") == REFUND_PENDING:
+                payload["pauseReason"] = "原任务已退款，重新生成需要再次扣费"
             if payload != previous_payload:
                 store.update_studio_action(action_id, payload=payload)
             return
@@ -2048,6 +2069,8 @@ async def retry_shot(
         if not 1 <= int(shot_number) <= len(shots):
             return {"error": f"镜头序号应在 1 到 {len(shots)} 之间"}
         shot = shots[int(shot_number) - 1]
+        if shot.get("refundPending"):
+            return {"error": REFUND_PENDING}
         if shot.get("autoRetryStopped") or (action_id, shot["index"]) in _stopping_shots:
             return {"error": "该镜头的自动重提交已取消，可以手动继续生成"}
         state = _shot_state(shot)
@@ -2513,6 +2536,7 @@ def conversation_plans(user: UserRecord, conversation_id: str) -> List[Dict[str,
                     "attempt": int(shot.get("attempt") or 0) + 1,
                     "autoRetriesLeft": _auto_retries_left(shot),
                     "retryPrepared": bool(shot.get("autoRetryPending") or shot.get("tuningPending")),
+                    "refundPending": bool(shot.get("refundPending")),
                     "runId": shot.get("runId"),
                     "error": readable_error(shot["error"]) if shot.get("error") else None,
                 }
@@ -2613,6 +2637,8 @@ def _shot_view(
         "takes": _takes_view(shot, user) if include_takes else [],
         "status": shot["status"],
         "state": _shot_state(shot),
+        "refundPending": bool(shot.get("refundPending")),
+        **({"manualSettlement": shot["manualSettlement"]} if shot.get("manualSettlement") else {}),
         "error": viewer_error(shot.get("error")),
         "run": _run_brief(_owned_run(shot["runId"], user)) if shot.get("runId") else None,
         "attempt": int(shot.get("attempt") or 0) + 1,

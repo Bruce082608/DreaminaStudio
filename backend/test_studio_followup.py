@@ -393,6 +393,12 @@ class FollowUpTestBase(StudioActionTestBase):
 
 
 class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
+    def fail_run(self, run_id, error="post-tns check did not pass"):
+        # These legacy dispatch tests start at the settled failure event.
+        # The worker publishes it only once the original debit has been refunded.
+        super().fail_run(run_id, error)
+        agent_service.maybe_refund_failed_run(main.agent_runs[run_id])
+
     async def asyncSetUp(self):
         self.start_followup()
 
@@ -497,7 +503,6 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.scheduler.tasks), 2)
 
     async def test_retry_rules(self):
-        # fail_run does not refund, so every retry stays charged in this test.
         self.set_balance(self.alice, 10_000)
         plan = self.plan(count=2)
         approved = await studio_actions.approve(plan["actionId"], self.alice)
@@ -1093,7 +1098,6 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
 
     async def test_retry_cap_stops_without_an_extra_generation_when_the_director_is_offline(self):
         cap = studio_actions.MAX_AUTO_RETRIES
-        # fail_run does not refund, so every retry stays charged in this test.
         self.set_balance(self.alice, 10_000)
         plan = self.plan(count=1)
         action_id = plan["actionId"]
