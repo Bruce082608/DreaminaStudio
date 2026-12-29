@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass
 from typing import Any, Callable, Collection, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -498,32 +499,33 @@ def assert_credit_limit(credits: int, maximum: Optional[int]) -> None:
         )
 
 
-async def create_run(
-    payload: AgentCreatePayload,
-    user: UserRecord,
-    idempotency_key: Optional[str] = None,
-    *,
-    max_credit_cost: Optional[int] = None,
-    before_charge: Optional[Callable[[], None]] = None,
-    before_transaction: Optional[Callable[[], None]] = None,
-    on_commit: Optional[RunCommit] = None,
-    auto_retry_from: Optional[AgentRun] = None,
-) -> AgentRun:
-    """Validate, charge and queue one generation run."""
+@dataclass(frozen=True)
+class _PreparedSubmission:
+    request: GenerationRequest
+    folder_key: Optional[str]
+    image_roles: list[str]
+    credits: int
+    bypass_queue: bool
+    bypass_concurrency: bool
+
+
+def _prepare_submission(
+    payload: AgentCreatePayload, user: UserRecord, max_credit_cost: Optional[int],
+) -> _PreparedSubmission:
+    """Check only a new order, off the event loop and before the debit transaction."""
     assert_owned_references(payload.imageIds, "image", user.id)
     assert_owned_references(payload.videoIds, "video", user.id)
     assert_owned_references(payload.audioIds, "audio", user.id)
 
     folder_key = payload.folderKey if payload.folderKey not in ("", UNFILED_FOLDER_KEY) else None
-    if folder_key and not await run_blocking('generation_folder', get_state_store().history_folder_exists, user.id, folder_key):
+    if folder_key and not get_state_store().history_folder_exists(user.id, folder_key):
         raise HTTPException(status_code=400, detail="输出文件夹不存在或已删除，请重新选择")
 
-    validated_request = await run_blocking('generation_validate', build_generation_request, payload)
+    validated_request = build_generation_request(payload)
     task_type = validated_request.task_type
-    media_kind = task_media_kind(task_type)
     provider = provider_for_model(validated_request.model)
     assert_model_allowed_for_user(validated_request.model, user)
-    await run_blocking('generation_account_check', assert_provider_account_ready, task_type, validated_request.model, user)
+    assert_provider_account_ready(task_type, validated_request.model, user)
 
     resolved_image_roles = list(payload.imageRoles)
     if task_type == "multimodal2video":
@@ -547,7 +549,44 @@ async def create_run(
             normalize_jimeng_model(validated_request.model),
             bool(payload.imageIds),
         )
-    estimated_credit_cost = await run_blocking('generation_price', calculate_generation_credit_cost, validated_request)
+    estimated_credit_cost = calculate_generation_credit_cost(validated_request)
+    assert_credit_limit(estimated_credit_cost, max_credit_cost)
+    assert_task_submission_allowed(user)
+    assert_model_available(task_type, validated_request.model, user)
+    assert_provider_ready(validated_request.model, user)
+    if payload.imageIds or payload.videoIds or payload.audioIds:
+        assert_reference_files(payload, user.id, verify_images=True)
+
+    user_is_admin = is_admin_role(user.role)
+    bypass_queue = generation_allows_parallel(task_type, validated_request.model) or user_is_admin
+    bypass_concurrency = user_is_admin and provider != COMFYUI_PROVIDER
+    if (
+        not bypass_queue
+        and serial_active_run_count(user.id) >= app_config.MAX_ACTIVE_RUNS_PER_USER
+    ):
+        raise HTTPException(
+            status_code=429,
+            detail="同时处理中的普通模型任务已达上限，请等待现有普通任务完成；VIP 和图片仍可提交",
+            headers={"Retry-After": "30"},
+        )
+    return _PreparedSubmission(
+        request=validated_request, folder_key=folder_key, image_roles=resolved_image_roles,
+        credits=estimated_credit_cost, bypass_queue=bypass_queue, bypass_concurrency=bypass_concurrency,
+    )
+
+
+async def create_run(
+    payload: AgentCreatePayload,
+    user: UserRecord,
+    idempotency_key: Optional[str] = None,
+    *,
+    max_credit_cost: Optional[int] = None,
+    before_charge: Optional[Callable[[], None]] = None,
+    before_transaction: Optional[Callable[[], None]] = None,
+    on_commit: Optional[RunCommit] = None,
+    auto_retry_from: Optional[AgentRun] = None,
+) -> AgentRun:
+    """Validate, charge and queue one generation run."""
     normalized_idempotency_key = (idempotency_key or "").strip()
     if len(normalized_idempotency_key) > 128:
         raise HTTPException(status_code=400, detail="Idempotency-Key cannot exceed 128 characters")
@@ -561,25 +600,13 @@ async def create_run(
             if existing_run:
                 return agent_run_with_queue_info(existing_run)
 
-        assert_credit_limit(estimated_credit_cost, max_credit_cost)
-        await run_blocking('generation_submission_gate', assert_task_submission_allowed, user)
-        await run_blocking('generation_availability', assert_model_available, task_type, validated_request.model, user)
-        await run_blocking('generation_provider_ready', assert_provider_ready, validated_request.model, user)
-        if payload.imageIds or payload.videoIds or payload.audioIds:
-            await run_blocking('generation_reference_files', assert_reference_files, payload, user.id, verify_images=True)
-
-        user_is_admin = is_admin_role(user.role)
-        bypass_queue = generation_allows_parallel(task_type, validated_request.model) or user_is_admin
-        bypass_concurrency = user_is_admin and provider != COMFYUI_PROVIDER
-        if (
-            not bypass_queue
-            and await run_blocking('generation_active_count', serial_active_run_count, user.id) >= app_config.MAX_ACTIVE_RUNS_PER_USER
-        ):
-            raise HTTPException(
-                status_code=429,
-                detail="同时处理中的普通模型任务已达上限，请等待现有普通任务完成；VIP 和图片仍可提交",
-                headers={"Retry-After": "30"},
-            )
+        # A lost receipt must remain recoverable even if the account went
+        # offline or the original references and destination were removed.
+        prepared = await run_blocking('generation_validate', _prepare_submission, payload, user, max_credit_cost)
+        validated_request = prepared.request
+        task_type = validated_request.task_type
+        media_kind = task_media_kind(task_type)
+        provider = provider_for_model(validated_request.model)
         if task_type == "multiframe2video":
             display_duration = max(int(round(multiframe_total_duration(validated_request))), 1)
         elif media_kind == "image":
@@ -607,9 +634,9 @@ async def create_run(
             width=validated_request.width,
             height=validated_request.height,
             mediaType=media_kind,
-            estimatedCreditCost=estimated_credit_cost,
+            estimatedCreditCost=prepared.credits,
             imageNames=payload.imageNames,
-            imageRoles=resolved_image_roles,
+            imageRoles=prepared.image_roles,
             imageIds=payload.imageIds,
             videoNames=payload.videoNames,
             videoIds=payload.videoIds,
@@ -618,7 +645,7 @@ async def create_run(
             transitionPrompts=list(validated_request.transition_prompts),
             transitionDurations=list(validated_request.transition_durations),
             idempotencyKey=normalized_idempotency_key or None,
-            folderKey=folder_key,
+            folderKey=prepared.folder_key,
             createdAt=time.time(),
             updatedAt=time.time(),
         )
@@ -631,7 +658,7 @@ async def create_run(
             reference_slots = build_reference_slots(
                 payload.imageIds,
                 payload.imageNames,
-                resolved_image_roles,
+                prepared.image_roles,
             )
             if "@" in payload.directorStyle and payload.directorStyle in scene_prompt:
                 scene_prompt = payload.directorStyle.join(
@@ -654,8 +681,8 @@ async def create_run(
             mediaType=media_kind,
         )
         run.scenes = [scene]
-        run.estimatedCreditCost = estimated_credit_cost
-        run.creditCost = estimated_credit_cost
+        run.estimatedCreditCost = prepared.credits
+        run.creditCost = prepared.credits
         run.creditChargedAt = time.time()
         run.status = "queued"
         run.stage = PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued")
@@ -677,15 +704,15 @@ async def create_run(
             shot=shot,
             user=user,
             store=store,
-            estimated_credit_cost=estimated_credit_cost,
+            estimated_credit_cost=prepared.credits,
             charge_description=generation_charge_description(validated_request),
             provider=provider,
             requires_official=(
                 provider == JIMENG_PROVIDER
                 and agent_service.task_requires_official_cli(task_type)
             ),
-            bypass_queue=bypass_queue,
-            bypass_concurrency=bypass_concurrency,
+            bypass_queue=prepared.bypass_queue,
+            bypass_concurrency=prepared.bypass_concurrency,
             scoped_idempotency_key=scoped_idempotency_key,
             normalized_idempotency_key=normalized_idempotency_key,
             before_charge=before_charge,

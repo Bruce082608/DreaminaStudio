@@ -5,6 +5,7 @@ import sqlite3
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from fastapi import HTTPException
 
 from backend import agent_service, app_config, main, run_retries, runtime_state, video_service
 from backend.jimeng_cli import JimengCliGenerationFailed, JimengCliQueueInfo, JimengCliResult, JimengCliTaskPending, JimengCliTaskUpdate
@@ -36,6 +37,42 @@ class BillingRecoveryTest(AccountPoolTestCase):
 
     def balance(self):
         return self.store.get_user(user_id=self.user.id)["creditBalance"]
+
+    async def test_lost_receipt_survives_account_outage_and_removed_inputs(self):
+        self.scheduler.availability_predicate = lambda _: False
+        key = "already-accepted"
+        run_id = (await self.post(key)).json()["id"]
+        with patch.object(video_service, "assert_provider_account_ready",
+                          side_effect=HTTPException(503, "offline")) as ready:
+            for cached in (True, False):
+                with self.subTest(cached=cached):
+                    if not cached:
+                        main.agent_run_idempotency.clear()
+                        main.agent_runs.pop(run_id, None)
+                    replay = await self.post(key)
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json()["id"], run_id)
+                    forgotten = await self.post(key, folderKey="folder:removed", imageIds=["removed"])
+                    self.assertEqual(forgotten.status_code, 200, forgotten.text)
+                    self.assertEqual(forgotten.json()["id"], run_id)
+            self.assertEqual((await self.post("new-outage")).status_code, 503)
+            self.assertEqual((await self.post("new-missing", imageIds=["removed"])).status_code, 400)
+            self.assertEqual(ready.call_count, 1)
+        self.assertEqual(self.balance(), 930)
+        self.assertEqual(self.scheduler.snapshot()["pending"], 1)
+        self.assertEqual(len(self.store.list_credit_transactions()), 1)
+
+    async def test_concurrent_replays_share_preflight_but_a_new_order_is_rechecked(self):
+        self.scheduler.availability_predicate = lambda _: False
+        with patch.object(video_service, "calculate_generation_credit_cost",
+                          wraps=video_service.calculate_generation_credit_cost) as price:
+            responses = await asyncio.gather(*(self.post("burst-key") for _ in range(8)))
+            self.assertEqual([r.status_code for r in responses], [200] * 8)
+            self.assertEqual(len({r.json()["id"] for r in responses}), 1)
+            self.assertEqual((await self.post("fresh-price", maxCreditCost=1)).status_code, 409)
+            self.assertEqual(price.call_count, 2)
+        self.assertEqual(self.balance(), 930)
+        self.assertEqual(self.scheduler.snapshot()["pending"], 1)
 
     async def test_revocation_during_queue_cancellation_rolls_back_without_refunding(self):
         self.scheduler.availability_predicate = lambda _: False
