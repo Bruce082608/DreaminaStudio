@@ -145,6 +145,77 @@ class DirectorAttachmentChainTest(fixture.StudioActionTestBase, unittest.TestCas
         self.send("去掉第一张图，直接生成视频", video(ids[1:]), video(ids[:1]))
         self.assert_inputs([ids[:1]])
 
+    def test_compound_remove_uses_positions_after_swapping(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.send("把图1和图2交换顺序，去掉第一张图，直接生成视频",
+                  video(ids[::-1]), video(ids[1:]), video(ids[:1]))
+        self.assert_inputs([ids[:1]])
+
+    def test_compound_selection_survives_clarification_with_final_attachment_metadata(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.clarify(ids[:1], "把图1和图2交换顺序，只用第二张图")
+        self.send("视频", video(ids[::-1]), video(ids[1:]), video(ids[:1]))
+        self.assert_inputs([ids[:1]])
+
+    def test_compound_selection_never_charges_for_just_the_first_instruction(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.send("把图1和图2交换顺序，只用第二张图，直接生成视频",
+                  video(ids[::-1]), video(ids[1:]), video(ids[:1]))
+        self.assert_inputs([ids[:1]])
+
+    def test_after_swap_is_still_an_explicit_order(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.send("请将第一张图和第二张图交换顺序后，直接生成视频", video(ids), video(ids[::-1]))
+        self.assert_inputs([ids[::-1]])
+
+    def test_ambiguous_removals_request_confirmation_before_any_purchase(self):
+        ids = self.upload()
+        self.clarify(ids)
+        replies = self.send("去掉第一张图，去掉第二张图，直接生成视频",
+                            video(ids[1:]), video(ids[:1]), intent.single())
+        self.assert_charges(0)
+        self.assertTrue(all("核对" in reply.get("error", "") for reply in replies))
+
+    def test_unresolved_extra_instruction_never_falls_back_to_an_incomplete_order(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.send("把图1和图2交换顺序后去掉第一张图，直接生成视频", video(ids), video(ids[::-1]))
+        self.assert_charges(0)
+
+    def test_conflicting_removal_and_selection_do_not_authorize_any_order(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.send("去掉第一张图，只用第一张图，直接生成视频", video(ids[1:]), video(ids[:1]))
+        self.assert_charges(0)
+
+    def test_sequential_deletions_never_fall_back_to_the_original_list(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.send("去掉第一张图后，再去掉第二张图，直接生成视频", video(ids), video(ids[1:]))
+        self.assert_charges(0)
+
+    def test_removing_an_object_behind_the_subject_is_not_an_attachment_change(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.send("去掉第一张图后面的杂物，直接生成视频", video(ids[1:]), video(ids))
+        self.assert_inputs([ids])
+
+    def test_disagreeing_exclusive_choices_require_confirmation(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.send("只用第一张图，只用第二张图，直接生成视频", video(ids), video(ids[1:]))
+        self.assert_charges(0)
+
+    def test_consistent_exclusion_and_selection_refer_to_the_same_original_list(self):
+        ids = self.upload()
+        self.clarify(ids)
+        self.send("不要用第一张图，请只用第二张图生成视频", video(ids), video(ids[1:]))
+        self.assert_inputs([ids[1:]])
+
     def test_explicit_swap_is_not_applied_twice_to_fresh_ordered_metadata(self):
         ids = self.upload()
         self.clarify(ids)
