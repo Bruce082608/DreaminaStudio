@@ -2699,7 +2699,8 @@ def classify_failure(error: Optional[str]) -> Tuple[str, str]:
     cause = public_generation_error(message)
     if kind in {
         "input_text_block", "pre_moderation", "post_moderation", "moderation",
-        "ark_input_moderation", "ark_output_moderation", "ark_copyright",
+        "ark_input_moderation", "ark_output_moderation", "ark_copyright", "ark_input_copyright",
+        "zexi_input_moderation",
         "minimax_moderation", "minimax_output_moderation", "minimax_identity",
     }:
         cause = "内容安全审核未通过"

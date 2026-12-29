@@ -48,6 +48,26 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
             payload["shots"][index].update(attempt=studio_actions.MAX_AUTO_RETRIES, autoRetries=studio_actions.MAX_AUTO_RETRIES)
         self.store.update_studio_action(action_id, payload=payload)
 
+    async def test_novel_input_failure_needs_a_user_edit_even_after_reloading_the_ledger(self):
+        action_id = await self.start_plan()
+        self.fail_refunded(action_id, error="输入内容未通过即梦内容审核，请调整提示词或参考素材")
+        await studio_actions.dispatch_plan(action_id, per_shot=True)
+        agent_service.restore_persistent_state()
+        await studio_actions.dispatch_running_plans()
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        action = self.action(action_id)
+        self.assertEqual(action["status"], "partial")
+        self.assertIn("修改", action["payload"]["pauseReason"])
+        self.assertEqual(self.balance(self.alice), 500)
+
+    async def test_cli_parameter_range_does_not_trigger_an_identical_paid_retry(self):
+        action_id = await self.start_plan()
+        self.fail_refunded(action_id, error="即梦 CLI 命令失败：duration must be between 4 and 30")
+        await studio_actions.dispatch_plan(action_id, per_shot=True)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.action(action_id)["status"], "partial")
+        self.assertEqual(self.balance(self.alice), 500)
+
     async def test_three_full_rounds_keep_charging_once_until_delivery_without_growing_the_prompt(self):
         roles = ["茶壶", "茶杯", "庭院"]
         ids = [self.add_reference(f"ref-round-{i}", self.alice, name=f"{role}.png").id

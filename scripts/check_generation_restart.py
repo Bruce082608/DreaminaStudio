@@ -190,7 +190,7 @@ async def serve(number, *, script=THIS, prepare=None):
         temporary = marker.with_suffix(".part")
         temporary.write_text(str(listener.getsockname()[1]))
         temporary.replace(marker)
-        while not (base / "finish").exists() and not task.done():
+        while not (base / f"finish-{number}").exists() and not task.done():
             await asyncio.sleep(0.05)
         server.should_exit = True
         await task
@@ -270,14 +270,14 @@ def server(base, env, number, mode, *, script=THIS, crash_expected=None):
             if crash_expected:
                 assert proc.wait(25) == FAULT and (base / "cut").read_text() == mode
             else:
-                (base / "finish").touch()
+                (base / f"finish-{number}").touch()
                 assert proc.wait(20) == 0
         except BaseException:
             print(diagnostics.read_text(encoding="utf-8", errors="replace")[-2000:], file=sys.stderr)
             raise
         finally:
             if proc.poll() is None:
-                (base / "finish").touch()
+                (base / f"finish-{number}").touch()
                 try:
                     proc.wait(10)
                 except subprocess.TimeoutExpired:

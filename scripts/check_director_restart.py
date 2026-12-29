@@ -2,6 +2,7 @@
 
 Run from a checkout with backend test dependencies and FFmpeg:
     python scripts/check_director_restart.py --once
+    python scripts/check_director_restart.py --invalid
     python scripts/check_director_restart.py
 All uploads, ledger entries and subprocesses belong to one temporary fixture.
 """
@@ -38,7 +39,7 @@ def append(base, name, item):
 
 def provider(account, command):
     base = harness.private_dir()
-    once = (base / "private-fixture").read_text() == "once"
+    mode = (base / "private-fixture").read_text()
     assert account == "qa-a"
     assert Path(os.environ["HOME"]) == base / "data" / "jimeng-accounts" / account
     if command[0] == "multimodal2video":
@@ -62,13 +63,14 @@ def provider(account, command):
         receipt, = [item.split("=", 1)[1] for item in command if item.startswith("--submit_id=")]
         assert receipt in [ref for _, ref, _ in rows(base, "submits")]
         append(base, "queries", receipt)
-        if receipt in ("qa-0-0", "qa-1-31") or (once and receipt == "qa-1-1"):
+        if receipt in ("qa-0-0", "qa-1-31") or (mode != "director" and receipt == "qa-1-1"):
             target = Path(command[command.index("--download_dir") + 1]).resolve() / "scene.mp4"
             assert target.is_relative_to(base / "data")
             target.write_bytes((base / (receipt + ".mp4")).read_bytes())
             response = {"submit_id": receipt, "gen_status": "success", "downloaded_files": [str(target)]}
         else:
-            response = {"submit_id": receipt, "gen_status": "failed", "fail_reason": "post-tns check did not pass"}
+            reason = "duration must be between 6 and 30" if mode == "invalid" else "post-tns check did not pass"
+            response = {"submit_id": receipt, "gen_status": "failed", "fail_reason": reason}
     else:
         raise ValueError("Unexpected provider operation")
     print(json.dumps(response), flush=True)
@@ -121,7 +123,7 @@ def prepare(base, number, store, service):
             return FollowUp([]).model()
         refs = {r["name"]: r["id"] for r in store.list_uploaded_references()}
         ids = [refs["cup.png"], refs["yard.png"]]
-        prompts = PROMPTS[1:] if mode == "once" else PROMPTS
+        prompts = PROMPTS if mode == "director" else PROMPTS[1:]
         tool, args = plan(len(prompts), task_type="multimodal2video", resolution="720p", image_ids=ids, image_roles=ROLES)
         args.update(title="庭院茶杯", summary="茶杯广告分镜")
         for shot, prompt in zip(args["shots"], prompts):
@@ -152,35 +154,34 @@ def submit(base, api, once):
               if line.startswith("data: ") and line != "data: [DONE]"]
     output, = [item["output"] for item in events if item["type"] == "tool-output-available"]
     assert output.get("autoExecuted"), output
-    if once:
-        assert output["autoFollow"] is False
+    assert output["autoFollow"] is (not once), output
     return output["actionId"], request
 
 
-def inspect(base, action_id, request, *, once=False, cut=False):
+def inspect(base, action_id, request, *, single=False, cut=False):
     """Verify every order, provider receipt, source and matching debit/refund."""
     database = base / "data" / "dreamina_state.sqlite3"
     submits = rows(base, "submits")
     queries = rows(base, "queries")
     ids = request["messages"][0]["metadata"]["referenceIds"]
-    expected = ["qa-1-0"] if once else ["qa-0-0"] + [f"qa-1-{n}" for n in range(32)]
+    expected = ["qa-1-0"] if single else ["qa-0-0"] + [f"qa-1-{n}" for n in range(32)]
     accepted = expected[:-1] if cut else expected
     assert [ref for _, ref, _ in submits] == queries == accepted, queries
-    turns = ["plan"] if once else ["plan", "tune"] if cut else ["plan", "tune", "deliver"]
+    turns = ["plan"] if single else ["plan", "tune"] if cut else ["plan", "tune", "deliver"]
     assert rows(base, "turns") == turns, rows(base, "turns")
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         status, raw = db.execute("SELECT status,payload FROM studio_agent_actions WHERE id=?", (action_id,)).fetchone()
         action = json.loads(raw)
-        assert status == ("partial" if once else "running" if cut else "completed"), status
-        assert bool(action.get("delivered")) == (not once and not cut)
+        assert status == ("partial" if single else "running" if cut else "completed"), status
+        assert bool(action.get("delivered")) == (not single and not cut)
         assert db.execute("SELECT COUNT(*) FROM studio_agent_actions").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM jimeng_account_leases").fetchone()[0] == 0
         balance, = db.execute("SELECT credit_balance FROM users WHERE id=?", (harness.OWNER,)).fetchone()
         txs = db.execute("SELECT run_id,amount FROM credit_transactions ORDER BY created_at").fetchall()
-        assert balance == 1000 + sum(amount for _, amount in txs) == (1000 if once else 980), balance
-        assert len(txs) == (2 if once else 64), len(txs)
+        assert balance == 1000 + sum(amount for _, amount in txs) == (1000 if single else 980), balance
+        assert len(txs) == (2 if single else 64), len(txs)
         runs = list(db.execute(
             "SELECT r.id,r.idempotency_key,r.status,r.payload,s.payload "
             "FROM agent_runs r JOIN shots s ON s.run_id=r.id WHERE r.user_id=? ORDER BY r.created_at",
@@ -190,7 +191,7 @@ def inspect(base, action_id, request, *, once=False, cut=False):
         selected = []
         for i, (rid, key, state, order, scene) in enumerate(runs):
             index, attempt = (int(n) for n in expected[i].split("-")[1:])
-            stem = f"studio-plan:{action_id}:{0 if once else index}"
+            stem = f"studio-plan:{action_id}:{0 if single else index}"
             assert key == (f"{stem}:r{attempt}" if attempt else stem), key
             order, scene = json.loads(order), json.loads(scene)
             assert order["imageIds"] == ids and order["imageRoles"] == ROLES
@@ -213,7 +214,7 @@ def inspect(base, action_id, request, *, once=False, cut=False):
             assert amounts == ([-10] if succeeded else [-10, 10]), (i, amounts)
             if succeeded:
                 selected.append(rid)
-        if not once and not cut:
+        if not single and not cut:
             first, second = action["shots"]
             assert [first["runId"], second["runId"]] == selected
             assert first["attempt"] == 0 and second["autoRetries"] == second["attempt"] == 31
@@ -230,40 +231,51 @@ def replay(api, request, action_id):
     assert response.text.strip().endswith("data: [DONE]")
 
 
-def exercise(once):
-    mode = "once" if once else "director"
+def exercise(mode):
+    single = mode != "director"
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="dreamina-director-") as tmp:
         base = Path(tmp).resolve()
         (base / "private-fixture").write_text(mode)
         env = harness.environment(base)
-        # The red second result in --once mode is a trap. An unapproved
+        # The red second result in either one-shot scenario is a trap. An unapproved
         # extra CLI submission would incorrectly make the shot look successful.
-        clips = [("qa-1-1", "red")] if once else [("qa-0-0", "blue"), ("qa-1-31", "green")]
+        clips = [("qa-1-1", "red")] if single else [("qa-0-0", "blue"), ("qa-1-31", "green")]
         for name, color in clips:
             subprocess.run([
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=128x72:d=5:r=24",
                 "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(base / (name + ".mp4")),
             ], check=True, timeout=15, env=env)
-        with harness.server(base, env, 1, mode, script=THIS, crash_expected=not once) as api:
-            action_id, request = submit(base, api, once)
-            if once:
+        with harness.server(base, env, 1, mode, script=THIS, crash_expected=not single) as api:
+            action_id, request = submit(base, api, mode == "once")
+            if single:
                 for _ in range(50):
                     view = api.get("/studio-agent/actions/" + action_id).json()
                     if view["status"] in ("partial", "completed"):
                         break
                     time.sleep(0.2)
-                assert view["status"] == "partial" and not view["autoFollow"], rows(base, "queries")
-                assert "手动确认" in view["retryNotice"], view["retryNotice"]
-                print("limited", view["pauseReason"], view["retryNotice"])
+                assert view["status"] == "partial", rows(base, "queries")
+                if mode == "once":
+                    assert not view["autoFollow"] and "手动确认" in view["retryNotice"], view
+                else:
+                    assert "修改" in view["pauseReason"] and "6 至 30" in view["shots"][0]["error"], view
+                print(mode, view["pauseReason"], view.get("retryNotice"))
                 replay(api, request, action_id)
             else:
                 deadline = time.monotonic() + 95
                 while not (base / "cut").exists() and time.monotonic() < deadline:
                     time.sleep(0.2)
                 assert (base / "cut").exists(), (rows(base, "turns"), rows(base, "queries"))
-        selected = inspect(base, action_id, request, once=once, cut=not once)
-        if not once:
+        selected = inspect(base, action_id, request, single=single, cut=not single)
+        if mode == "invalid":
+            with harness.server(base, env, 2, mode, script=THIS) as api:
+                replay(api, request, action_id)
+                for _ in range(4):
+                    time.sleep(0.25)
+                    view = api.get("/studio-agent/actions/" + action_id).json()
+                    assert view["status"] == "partial" and "修改" in view["pauseReason"], view
+            assert inspect(base, action_id, request, single=True) == []
+        elif not single:
             with harness.server(base, env, 2, mode, script=THIS) as api:
                 for _ in range(75):
                     result = api.get("/studio-agent/actions/" + action_id)
@@ -294,5 +306,9 @@ if __name__ == "__main__":
         asyncio.run(harness.serve(int(sys.argv[2]), script=THIS, prepare=prepare))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
-        parser.add_argument("--once", action="store_true", help="check a one-attempt request instead of a full round")
-        exercise(parser.parse_args().once)
+        options = parser.add_mutually_exclusive_group()
+        options.add_argument("--once", dest="mode", action="store_const", const="once",
+                             help="check an explicit one-attempt request")
+        options.add_argument("--invalid", dest="mode", action="store_const", const="invalid",
+                             help="verify a rejected input stays paused through a restart")
+        exercise(parser.parse_args().mode or "director")

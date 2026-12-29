@@ -149,7 +149,10 @@ def _error(model: str, status: int, payload: dict, task_id: Optional[str] = None
         code, message = "TaskExpired", "泽西视频任务已过期"
     elif any(s in detail for s in ("sensitive", "policyviolation", "contentpolicy", "moderation", "riskdetection",
                                     "contentfilter", "审核", "敏感", "违规")):
-        code, message = "ContentRejected", "内容未通过泽西审核，请修改提示词或参考素材"
+        # A refused POST identifies an input problem. A later result can
+        # instead be a rejection of the generated material.
+        subject = "内容" if task_id else "输入内容"
+        code, message = "ContentRejected", f"{subject}未通过泽西审核，请修改提示词或参考素材"
     elif status in {401, 402, 403} or any(s in detail for s in (
         "invalidapikey", "invalidtoken", "unauthorized", "insufficientquota", "quotaexceeded", "insufficientbalance",
         "insufficientcredit", "余额不足", "额度不足", "无效令牌", "密钥无效", "无权使用",

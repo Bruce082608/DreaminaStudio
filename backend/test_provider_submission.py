@@ -473,11 +473,14 @@ class ProviderSubmissionTest(AccountPoolTestCase):
                     self.assertEqual(await module._create_task({}), "upstream-receipt")
 
     async def rejected_shot(self, lane, *, director=True, code=None, correct=False):
-        module, _, model, resolution = next(item for item in LANES if item[1] == lane)
+        if lane == "zexi":
+            module, model, resolution = zexi_provider, "zexi_seedance-select-mini", "720p"
+        else:
+            module, _, model, resolution = next(item for item in LANES if item[1] == lane)
         set_model_availability(model, True)
         self.scheduler.register_account(GenerationAccount(id=lane, backend=lane))
         calls = []
-        error = code or ("InvalidParameter" if lane == "ark" else "2013")
+        error = code or ("2013" if lane == "minimax" else "InvalidParameter")
 
         def gateway(request):
             calls.append(request.method)
@@ -490,14 +493,21 @@ class ProviderSubmissionTest(AccountPoolTestCase):
 
         model_stub = ScriptedModel([plan(model=model, resolution=resolution), "开始生成。"])
         auth = {"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"}
+        if lane == "zexi":
+            from backend.test_zexi_integration import transport
+            credential = patch.dict("os.environ", ZEXI_SELECT_API_KEY="fake-provider-key-0123456789")
+            network = transport(gateway)
+        else:
+            credential = patch.object(app_config, f"{lane.upper()}_API_KEY", "fake-provider-key-0123456789")
+            network = patch.object(module, "_client", lambda: fake_client(gateway))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver",
                                      headers=auth) as client:
             with (
                 patch.object(app_config, "STUDIO_AGENT_ENABLED", True),
                 patch.object(app_config, "DEEPSEEK_API_KEY", "offline"),
-                patch.object(app_config, f"{lane.upper()}_API_KEY", "fake-provider-key-0123456789"),
+                credential,
                 patch.object(studio_agent, "build_model", model_stub.model),
-                patch.object(module, "_client", lambda: fake_client(gateway)),
+                network,
             ):
                 if director:
                     body = {**chat_body("conv-invalid-media", [user_message("请拍一段咖啡广告")]), "executionMode": "auto"}
@@ -574,6 +584,15 @@ class ProviderSubmissionTest(AccountPoolTestCase):
 
     async def test_director_cannot_repeat_minimax_parameter_errors_after_restart(self):
         await self.rejected_shot("minimax")
+
+    async def test_director_cannot_repeat_zexi_parameter_errors_after_restart(self):
+        await self.rejected_shot("zexi")
+
+    async def test_director_cannot_repeat_zexi_input_moderation_after_restart(self):
+        await self.rejected_shot("zexi", code="content_policy_violation")
+
+    async def test_director_cannot_resend_the_same_rejected_text_after_restart(self):
+        await self.rejected_shot("ark", code="InputTextSensitiveContentDetected.PolicyViolation")
 
     async def test_workspace_cannot_auto_retry_a_parameter_error(self):
         await self.rejected_shot("ark", director=False)

@@ -66,7 +66,10 @@ def extract_reason(value: Any, depth: int = 0) -> str:
 
 def failure_kind(error: Any) -> str:
     reason = extract_reason(error)
-    return next((kind for kind, pattern, _ in RULES if pattern.search(reason)), 'unknown')
+    for kind, pattern, _ in RULES:
+        if pattern.search(reason):
+            return kind
+    return "cli_parameter" if _CLI_INVALID_ARGUMENT.search(reason) else "unknown"
 
 
 def hide_account_fault(error: str | None) -> str | None:
@@ -94,8 +97,9 @@ def hide_run_faults(payload: dict) -> dict:
 # parameters, unsupported input or missing source metadata. A verdict on a
 # generated output, on the other hand, does not rule out a later attempt.
 INPUT_CHANGE_KINDS = frozenset({
-    "ark_parameter", "minimax_parameter", "novel_parameter", "duration_metadata",
-    "ark_real_person", "input_text_block", "pre_moderation", "ark_input_moderation",
+    "ark_parameter", "minimax_parameter", "novel_parameter", "zexi_parameter", "cli_parameter", "duration_metadata",
+    "ark_real_person", "input_text_block", "pre_moderation", "ark_input_moderation", "ark_input_copyright",
+    "zexi_input_moderation",
     "minimax_moderation", "minimax_identity",
 })
 INPUT_CHANGE_NOTICE = "原样提交无法解决此问题，自动重试已暂停。请修改生成参数、提示词或参考素材后重新确认。"
@@ -104,7 +108,7 @@ INPUT_CHANGE_NOTICE = "原样提交无法解决此问题，自动重试已暂停
 def retry_blocking_failure(*errors: str | None) -> str | None:
     """Prefer unknown settlement over input errors, even with a generic summary."""
     rejected = None
-    for error in dict.fromkeys(errors):
+    for error in errors:
         if not error:
             continue
         kind = failure_kind(error)
@@ -115,11 +119,20 @@ def retry_blocking_failure(*errors: str | None) -> str | None:
     return rejected
 
 
-def failure_allows_auto_retry(error: str | None) -> bool:
+def failure_allows_auto_retry(error: Any) -> bool:
     return retry_blocking_failure(error) is None
 
 
 PARAMETERS = {'model_version': '模型', 'video_resolution': '视频分辨率', 'resolution_type': '图片分辨率', 'duration': '时长', 'ratio': '画幅比例', 'prompt': '提示词', 'generate_num': '生成数量', 'image': '参考图片', 'images': '参考图片', 'video': '参考视频', 'audio': '参考音频', 'width': '宽度', 'height': '高度', 'first': '首帧图片', 'last': '尾帧图片', 'submit_id': '任务编号'}
+
+
+# Match a direct validation of a user-controlled field, not a later
+# diagnostic such as "image download failed: invalid response".
+_CLI_INVALID_ARGUMENT = re.compile(
+    r"(?<!\w)(?:--)?(?:" + "|".join(key for key in PARAMETERS if key != "submit_id") +
+    r")\b[\s=:]+(?:is\s+)?(?:required|invalid|unsupported|not supported|empty|must (?:be|not be|lie between))\b",
+    re.I,
+)
 
 
 # The CLI returns the actual rejection in upstream.data.items[].error_message.

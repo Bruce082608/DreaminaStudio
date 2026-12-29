@@ -9,6 +9,26 @@ from backend import jimeng_cli, studio_actions
 
 
 class GenerationErrorTest(unittest.TestCase):
+    def test_other_input_rejections_stop_without_losing_specific_error_messages(self):
+        for message in (
+            "输入内容未通过即梦内容审核，请调整提示词或参考素材", "泽西参数校验未通过",
+            "InputTextSensitiveContentDetected.PolicyViolation", "duration must be between 4 and 30",
+            "--video_resolution is required", "Error: --image must not be empty", "ratio is invalid",
+            "Error: resolution_type is required\nRun dreamina --help for usage.",
+            {"data": {"fail_reason": "pre-TNS check did not pass"}},
+        ):
+            with self.subTest(reason=message):
+                self.assertFalse(failure_allows_auto_retry(message))
+                self.assertIn("修改", studio_actions.classify_failure(message)[1])
+        for message in (
+            "生成结果未通过即梦内容审核，请调整提示词或参考素材",
+            "OutputTextSensitiveContentDetected.PolicyViolation", "video upload connection timed out",
+            "prompt service missing a required network connection", "image download failed: invalid response",
+            "no token supports model", "download path not supported by video service",
+        ):
+            with self.subTest(reason=message):
+                self.assertTrue(failure_allows_auto_retry(message))
+
     def test_invalid_inputs_cannot_be_retried_as_is_or_mistaken_for_an_unknown_receipt(self):
         for message in (
             "即梦参数校验未通过：图片尺寸不支持", "missing duration metadata", "方舟参数校验未通过",
