@@ -1805,10 +1805,10 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
         _schedule_quality_reviews(action_id, payload, user)
         recovered = _recover_increased_retry_limit(payload) or recovered
         if (action["status"] == STATUS_PARTIAL and not recovered
-                and any(item.get("outcome") == "failed" or _retry_source(item)
-                        for item in _phase_shots(previous_payload))
+                and any(item.get("outcome") != "succeeded" for item in _phase_shots(previous_payload))
                 and all(shot.get("outcome") == "succeeded" for shot in shots)):
-            # The provider delivered a late result before the director acted.
+            # A late completion may pass through an intermediate review state.
+            # Already successful batches paused on import must stay paused.
             payload["pauseReason"] = None
             recovered = True
         if action["status"] == STATUS_PARTIAL and not recovered:
@@ -2400,6 +2400,10 @@ def _progress_line(shots: List[Dict[str, Any]], label: str = "镜头") -> str:
     return f"当前进度（共 {len(shots)} 个{label}）：" + "，".join(parts) + "。"
 
 
+def _selected_run_id(shot: Dict[str, Any]) -> Optional[str]:
+    return shot.get("preferredRunId") or shot.get("runId")
+
+
 def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
     """The message that wakes the assistant: a readable part, then details for the model."""
     payload = action["payload"]
@@ -2413,8 +2417,12 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
         if event["type"] == EVENT_ALL_SUCCEEDED:
             summary_lines.append(f"- 全部 {len(shots)} 个镜头都已生成成功。")
             details.append(
-                "全部镜头已成功：请向用户交付，按顺序列出每个镜头的标题和内容要点，"
-                "告诉用户结果在左侧历史记录里，可以在方案卡片上点「打开结果」查看。"
+                "请按以下播放顺序交付用户选定的版本，列出镜头标题和内容要点。"
+                "用户可以在方案卡片上打开结果或连播。不要声称已合并为单个文件，不要输出内部任务编号。"
+            )
+            details.extend(
+                f"镜头 {number}「{shot['title']}」选定任务 {_selected_run_id(shot)}"
+                for number, shot in enumerate(shots, 1)
             )
             continue
         position = next((index for index, item in enumerate(shots, 1) if item["index"] == event.get("shot")), None)
@@ -2466,7 +2474,8 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
             details.append("成功出图后，系统会自动把图片挂到方案中的对应分镜，并在积分充足时自动继续提交视频生成。")
         else:
             details.append("成功出图后，系统会自动把图片挂到方案中的对应分镜，视频需由用户在原卡片上另外确认。")
-    details.append("面向用户准确转述上方中文失败原因，不得改写成笼统的生成失败或服务不可用，不得猜测原因。新错误暂未有可靠中文释义时保留官方原因标识；不输出日志编号、内部路径或命令。")
+    if any(event["type"] == EVENT_SHOT_FAILED for event in events):
+        details.append("面向用户准确转述上方中文失败原因，不得改写成笼统的生成失败或服务不可用，不得猜测原因。新错误暂未有可靠中文释义时保留官方原因标识；不输出日志编号、内部路径或命令。")
     return "\n".join(summary_lines) + "\n" + NOTICE_DETAILS_MARKER + "\n" + "\n".join(details)
 
 
@@ -2537,7 +2546,7 @@ def conversation_plans(user: UserRecord, conversation_id: str) -> List[Dict[str,
                     "autoRetriesLeft": _auto_retries_left(shot),
                     "retryPrepared": bool(shot.get("autoRetryPending") or shot.get("tuningPending")),
                     "refundPending": bool(shot.get("refundPending")),
-                    "runId": shot.get("runId"),
+                    "runId": _selected_run_id(shot),
                     "error": readable_error(shot["error"]) if shot.get("error") else None,
                 }
                 for number, shot in enumerate(_phase_shots(payload), 1)
