@@ -517,9 +517,11 @@ def get_admin_agent_runs(
 @router.post("/admin/agent/runs/{run_id}/stop-reconciliation", response_model=AgentRun)
 def stop_agent_run_reconciliation(
     run_id: str,
-    _: UserRecord = Depends(require_super_admin),
+    admin: UserRecord = Depends(require_super_admin),
 ):
-    return agent_service.stop_reconciling_run(run_id)
+    return agent_service.stop_reconciling_run(
+        run_id, authorize=lambda store, connection: revalidate_admin(store, admin, connection, super_admin=True),
+    )
 
 
 @router.post("/admin/agent/runs/{run_id}/confirm-undelivered", response_model=AgentRun)

@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend import agent_service, app_config, main, runtime_state, video_service
@@ -283,7 +284,11 @@ class AdminAndCachePerformanceTest(unittest.TestCase):
 
         # Deleting a cached terminal run must also remove its idempotency entry.
         target = terminal_runs[-1]
-        video_service.delete_run(target.id, self.member)
+        with self.assertRaises(HTTPException) as denied:
+            video_service.delete_run(target.id, self.member)
+        self.assertEqual(denied.exception.status_code, 401)  # This user is disabled.
+        self.assertIn(target.id, runtime_state.agent_runs)
+        video_service.delete_run(target.id, self.super_admin)
         self.assertNotIn((target.userId, target.idempotencyKey), runtime_state.agent_run_idempotency)
 
 

@@ -11,6 +11,7 @@ try:
     from . import account_service, agent_service, studio_actions, video_service
     from .app_config import get_state_store
     from .billing_service import retry_refund_verified
+    from .deps import revalidate_session
     from .dreamina_capabilities import VIDEO_TASK_TYPES
     from .generation_errors import failure_allows_auto_retry
     from .performance import finish_before_cancel, run_blocking
@@ -22,6 +23,7 @@ except ImportError:  # pragma: no cover
     import studio_actions, video_service
     from app_config import get_state_store
     from billing_service import retry_refund_verified
+    from deps import revalidate_session
     from dreamina_capabilities import VIDEO_TASK_TYPES
     from generation_errors import failure_allows_auto_retry
     from performance import finish_before_cancel, run_blocking
@@ -101,6 +103,7 @@ async def update_retry(run_id: str, user: UserRecord, enabled: bool) -> AgentRun
 def set_enabled(run_id: str, user: UserRecord, enabled: bool) -> AgentRun:
     store = get_state_store()
     with store.transaction() as connection:
+        revalidate_session(store, user, connection)
         try:
             run = AgentRun(**store.get_agent_run(run_id, connection=connection))
         except RecordNotFoundError as exc:

@@ -1,5 +1,6 @@
 """Regression tests preventing runs from staying stuck in `reconciling`."""
 import asyncio
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -255,6 +256,58 @@ class LateReconciliationHardeningTest(unittest.TestCase):
 
         self.assertEqual(run.status, "failed")
         self.assertEqual(shot.externalReconciliationState, "failed")
+
+    def test_stop_reconciliation_rechecks_super_admin_after_a_session_change(self):
+        run, shot = self.make_reconciling_run("run-stop-revoked")
+        store = app_config.get_state_store()
+        original = agent_service.stop_reconciling_run
+
+        def revoke(*args, **kwargs):
+            store.update_user_metadata(self.super_admin.id, increments=["tokenVersion"])
+            return original(*args, **kwargs)
+
+        with patch.object(agent_service, "stop_reconciling_run", revoke):
+            response = self.client.post(
+                f"/admin/agent/runs/{run.id}/stop-reconciliation",
+                headers=self.auth_headers(self.super_admin.email),
+            )
+        self.assertEqual(response.status_code, 401, response.text)
+        self.assertEqual((run.status, shot.status), ("reconciling", "reconciling"))
+        self.assertEqual(store.get_agent_run(run.id)["status"], "reconciling")
+
+    def test_stop_reconciliation_cannot_replace_committed_late_delivery(self):
+        run, shot = self.make_reconciling_run("run-stop-delivered")
+        store = app_config.get_state_store()
+        result = "/api/outputs/run-stop-delivered/delivered.mp4"
+        store.upsert_agent_run({
+            **store.get_agent_run(run.id), "status": "completed", "stage": "completed", "finalVideoUrl": result,
+        })
+        store.upsert_shot({**store.get_shot(shot.id), "status": "completed", "videoUrl": result})
+        response = self.client.post(
+            f"/admin/agent/runs/{run.id}/stop-reconciliation", headers=self.auth_headers(self.super_admin.email),
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(store.get_agent_run(run.id)["finalVideoUrl"], result)
+        self.assertEqual(store.get_shot(shot.id)["videoUrl"], result)
+
+    def test_failed_stop_rolls_back_polling_state_and_does_not_publish(self):
+        run, shot = self.make_reconciling_run("run-stop-fault")
+        store = app_config.get_state_store()
+        path = f"/admin/agent/runs/{run.id}/stop-reconciliation"
+        headers = self.auth_headers(self.super_admin.email)
+        with (
+            patch.object(store, "upsert_shot", side_effect=sqlite3.OperationalError("synthetic rollback")),
+            patch.object(agent_service, "publish_run_event") as published,
+        ):
+            client = TestClient(main.app, raise_server_exceptions=False)
+            self.addCleanup(client.close)
+            response = client.post(path, headers=headers)
+        self.assertEqual((run.status, shot.status), ("reconciling", "reconciling"))
+        self.assertEqual(store.get_agent_run(run.id)["status"], "reconciling")
+        self.assertEqual(store.get_shot(shot.id)["externalReconciliationState"], "pending")
+        published.assert_not_called()
+        self.assertEqual(response.status_code, 503, response.text)
+        self.assertEqual(self.client.post(path, headers=headers).status_code, 200)
 
     def test_stop_reconciliation_endpoint_requires_super_admin_and_stops_run(self):
         run, shot = self.make_reconciling_run("run-manual-stop")

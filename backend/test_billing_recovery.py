@@ -142,6 +142,22 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertIsNone(self.store.get_agent_run_retry(run.id))
         self.assertEqual(self.balance(), 930)
 
+    async def test_workspace_retry_registration_rechecks_authority_at_the_write(self):
+        run = await self.failed_workspace_order()
+        original = run_retries.set_enabled
+
+        def revoke(*args, **kwargs):
+            self.store.update_user_metadata(self.user.id, increments=["tokenVersion"])
+            return original(*args, **kwargs)
+
+        with patch.object(run_retries, "set_enabled", revoke):
+            response = await self.client.patch(f"/agent/runs/{run.id}/auto-retry", json={"enabled": True})
+        self.assertEqual(response.status_code, 401, response.text)
+        self.assertIsNone(self.store.get_agent_run_retry(run.id))
+        await run_retries.dispatch_ready_retries()
+        self.assertEqual(self.balance(), 1000)
+        self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+
     async def test_workspace_retry_rechecks_refund_and_manual_settlement_when_charging(self):
         for problem in ("manual_refunded", "manual_reconciliation", "missing_refund", "changed_amount"):
             with self.subTest(problem=problem):

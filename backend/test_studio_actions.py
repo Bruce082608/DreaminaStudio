@@ -426,7 +426,9 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
 
         cancelled = []
 
-        def fake_cancel(run):
+        def fake_cancel(run, *, authorize):
+            with main.get_state_store().transaction() as connection:
+                authorize(connection)
             cancelled.append(run.id)
             run.status = "cancelled"
             return True

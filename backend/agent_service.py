@@ -1511,16 +1511,17 @@ def _reconciliation_started_at(run: AgentRun) -> float:
     return float(run.createdAt)
 
 
-def _settle_reconciling_failure(
+def _mark_reconciling_failure(
     run: AgentRun,
     reason: str,
     *,
+    shot_lookup: Dict[str, Shot],
     now: Optional[float] = None,
     reconciliation_state: str = "expired",
 ) -> None:
     settled_at = time.time() if now is None else now
     for scene in run.scenes:
-        shot = shots_db.get(scene.id)
+        shot = shot_lookup.get(scene.id)
         if not shot or shot.status == "completed":
             continue
         shot.status = "failed"
@@ -1538,22 +1539,69 @@ def _settle_reconciling_failure(
     run.progress = 0
     run.error = reason
     run.updatedAt = settled_at
-    sync_run_from_shots(run)
+    sync_run_from_shots(run, persist=False, shot_lookup=shot_lookup)
+
+
+def _settle_reconciling_failure(
+    run: AgentRun,
+    reason: str,
+    *,
+    now: Optional[float] = None,
+    reconciliation_state: str = "expired",
+) -> None:
+    _mark_reconciling_failure(run, reason, shot_lookup=shots_db, now=now, reconciliation_state=reconciliation_state)
+    persist_runtime_state(run)
     maybe_refund_failed_run(run)
 
 
-def stop_reconciling_run(run_id: str, *, reason: Optional[str] = None) -> AgentRun:
+def stop_reconciling_run(
+    run_id: str, *, reason: Optional[str] = None,
+    authorize: Optional[Callable[[Any, sqlite3.Connection], object]] = None,
+) -> AgentRun:
+    """A late delivery or an authorization change takes precedence over a stale stop."""
+    store = get_state_store()
     with run_state_lock(run_id):
-        run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
-        if not run:
-            raise HTTPException(status_code=404, detail="Agent run not found")
-        if run.status != "reconciling":
-            raise HTTPException(status_code=409, detail="仅处于结果回收中的任务可手动终止回收")
-        _settle_reconciling_failure(
-            run,
-            reason or "管理员已手动终止结果回收",
-            reconciliation_state="expired",
-        )
+        cached = agent_runs.get(run_id)
+        try:
+            with store.transaction() as connection:
+                if authorize:
+                    authorize(store, connection)
+                run = AgentRun(**store.get_agent_run(run_id, connection=connection))
+                if run.status != "reconciling" or (cached and cached.status != "reconciling"):
+                    raise HTTPException(status_code=409, detail="仅处于结果回收中的任务可手动终止回收")
+                records = store.list_shots(run_id=run_id, connection=connection)
+                updated = {record["id"]: Shot(**record) for record in records}
+                if run.finalVideoUrl or any(
+                    shot.status == "completed" or shot.videoUrl or shot.mediaUrls for shot in updated.values()
+                ):
+                    raise HTTPException(status_code=409, detail="任务已有生成结果，请刷新后核对")
+                _mark_reconciling_failure(run, reason or "管理员已手动终止结果回收", shot_lookup=updated)
+                payload = agent_run_storage_payload(run)
+                store.upsert_agent_run(payload, connection=connection)
+                for shot in updated.values():
+                    store.upsert_shot(shot_storage_payload(shot), default_run_id=run_id, connection=connection)
+                notice = account_service.run_transition_notification(store, connection, payload, "reconciling")
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Agent run not found") from exc
+        except sqlite3.Error as exc:
+            logger.exception("Could not stop reconciliation for run %s", run_id)
+            raise HTTPException(status_code=503, detail="保存终止回收状态失败，请刷新后重试") from exc
+
+        # A poll may still hold the old objects. Invalidate those references
+        # only after the transaction succeeds, before publishing its result.
+        if cached:
+            cached.status = run.status
+        for shot in updated.values():
+            if previous := shots_db.get(shot.id):
+                previous.status = shot.status
+                previous.externalReconciliationState = shot.externalReconciliationState
+        agent_runs[run.id] = run
+        shots_db.update(updated)
+        publish_run_event(payload)
+        _publish_studio_plan_settled(payload, "reconciling")
+        account_service.publish_created(notice)
+        maybe_refund_failed_run(run)
+        _trim_terminal_run_cache()
         return agent_run_with_queue_info(run)
 
 
