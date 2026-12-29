@@ -99,6 +99,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
@@ -148,6 +149,10 @@ fun DirectorScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val serverConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
+    LifecycleResumeEffect(viewModel) {
+        viewModel.setForeground(true)
+        onPauseOrDispose { viewModel.setForeground(false) }
+    }
     val colors = DreaminaTheme.colors
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -533,7 +538,7 @@ fun DirectorScreen(
 
     uiState.takesSheet?.let { target ->
         val viewStatus = uiState.actionViews[target.actionId]?.status
-        val editable = viewStatus !in setOf("dismissed", "superseded", "failed")
+        val editable = !target.shot.awaitingSettlement && viewStatus !in setOf("dismissed", "superseded", "failed")
         ShotTakesBottomSheet(
             shot = target.shot,
             editable = editable,

@@ -17,8 +17,76 @@ import xyz.dreaminastudio.core.model.StudioPlanShot
 import xyz.dreaminastudio.core.model.StudioShotRunSummary
 import xyz.dreaminastudio.core.model.StudioShotTake
 import xyz.dreaminastudio.core.model.TakeQuoteResponse
+import xyz.dreaminastudio.core.network.DreaminaJson
 
 class DirectorMarkdownAndReducerTest {
+
+    private fun pausedPlan(reason: String): StudioActionView = DreaminaJson.instance.decodeFromString(
+        StudioActionView.serializer(),
+        """{"actionId":"p","updatedAt":52.1,"status":"partial","phase":"video",
+            "pauseReason":"请在「比较版本」中重新采用已有视频",
+            "shots":[{"index":1,"state":"failed","run":null,"preferredRunId":null,$reason,
+            "takes":[{"id":"existing","kind":"video","status":"completed"}]}]}""",
+    )
+
+    @Test
+    fun `a deleted preferred video directs users to existing versions`() {
+        val plan = pausedPlan(""""reselectTake":true""")
+        assertEquals("待选版本", formatShotStatusText(plan.shots.single()))
+        assertFalse(plan.canApprovePlan)
+        assertFalse(DirectorMessageReducer.needsActionPolling(plan))
+    }
+
+    @Test
+    fun `a deleted preferred video invalidates a quote even if the action timestamp is unchanged`() {
+        val plan = pausedPlan(""""reselectTake":true""")
+        val target = ShotTakesTarget("p", StudioPlanShot(index = 1, preferredRunId = "deleted"), plan.updatedAt)
+        val request = TrialAttempts().bind(target, "video", TakeQuoteResponse(10, plan.updatedAt))
+        val state = DirectorUiState(takesSheet = target, takesQuote = request, actionViews = mapOf("p" to plan))
+        assertNull(state.withLatestShot().takesQuote)
+    }
+
+    @Test
+    fun `a paused settlement remains visible and refreshes until the refund is confirmed`() {
+        val pending = pausedPlan(""""refundPending":true""")
+        val manual = pausedPlan(""""manualSettlement":"manual_reconciliation"""")
+        val refunded = pausedPlan(""""manualSettlement":"manual_refunded"""")
+        assertFalse(pending.canApprovePlan)
+        assertFalse(manual.canApprovePlan)
+        assertTrue(refunded.canApprovePlan)
+        assertEquals("等待退款", formatShotStatusText(pending.shots.single()))
+        assertEquals("等待核对", formatShotStatusText(manual.shots.single()))
+        assertTrue(DirectorMessageReducer.needsActionPolling(pending))
+        assertTrue(DirectorMessageReducer.needsActionPolling(manual))
+        assertFalse(DirectorMessageReducer.needsActionPolling(refunded))
+        assertFalse(DirectorMessageReducer.actionChargeSignature(manual) == DirectorMessageReducer.actionChargeSignature(refunded))
+    }
+
+    @Test
+    fun `resume refreshes a distinct set of visible plans without discarding the draft or editor`() {
+        val plan = pausedPlan(""""reselectTake":true""")
+        val shot = plan.shots.single()
+        val state = DirectorUiState(
+            pinnedPlanActionId = "p", editingShot = ShotEditorTarget("editor", shot, 43.0),
+            takesSheet = ShotTakesTarget("p", shot, plan.updatedAt),
+            draftInput = "未发送的创作要求", actionViews = mapOf("p" to plan),
+        )
+        assertTrue(state.visiblePlanIds().isEmpty())
+        val resumed = state.copy(foreground = true)
+        assertEquals(setOf("p", "editor"), resumed.visiblePlanIds())
+        assertTrue(resumed.copy(isLoadingConversation = true).visiblePlanIds().isEmpty())
+        assertEquals(setOf("p"), resumed.copy(busyActionIds = setOf("editor")).visiblePlanIds())
+        val corrected = shot.copy(reselectTake = false, preferredRunId = "existing")
+        val updated = plan.copy(shots = listOf(corrected), updatedAt = 52.2, pauseReason = null)
+        val refreshed = resumed.copy(actionViews = mapOf("p" to updated)).withLatestShot()
+        assertEquals("existing", refreshed.takesSheet?.shot?.preferredRunId)
+        assertEquals(state.draftInput, refreshed.draftInput)
+        assertEquals(state.editingShot, refreshed.editingShot)
+        assertTrue(updated.canApprovePlan)
+        val directorFollowing = updated.copy(awaitingRetryFollowup = true)
+        assertFalse(directorFollowing.canApprovePlan)
+        assertTrue(DirectorMessageReducer.needsActionPolling(directorFollowing))
+    }
 
     @Test
     fun `a retry reuses the nonce across quote changes and reopening only for the same trial`() {

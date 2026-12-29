@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -65,6 +66,13 @@ data class ShotTakesTarget(
 
 private const val STALE_TRIAL = "方案已更新，请核对最新分镜后重新获取试拍报价。"
 
+internal val StudioPlanShot.awaitingSettlement: Boolean
+    get() = refundPending || manualSettlement == "manual_reconciliation"
+
+internal val StudioActionView.canApprovePlan: Boolean
+    get() = (status == "pending" || status == "partial") && !awaitingRetryFollowup &&
+        shots.none { it.reselectTake || it.awaitingSettlement }
+
 internal class TrialAttempts {
     private data class Key(val actionId: String, val index: Int, val updatedAt: Double, val kind: String)
     private val attempts = mutableMapOf<Key, String>()
@@ -82,6 +90,7 @@ internal class TrialAttempts {
 }
 
 data class DirectorUiState(
+    val foreground: Boolean = false,
     val conversationId: String = "",
     val conversationTitle: String = "新对话",
     val conversations: List<DirectorConversationSummary> = emptyList(),
@@ -114,12 +123,19 @@ data class DirectorUiState(
     val errorMessage: String? = null,
     val bannerMessage: String? = null,
 ) {
+    internal fun visiblePlanIds(): Set<String> {
+        if (!foreground || isLoadingConversation) return emptySet()
+        return setOfNotNull(pinnedPlanActionId, editingShot?.actionId, takesSheet?.actionId)
+            .filterTo(mutableSetOf()) { it.isNotBlank() && it !in busyActionIds }
+    }
+
     fun withLatestShot(): DirectorUiState {
         val target = takesSheet ?: return this
         val latest = actionViews[target.actionId] ?: return this
         val shot = (latest.referenceShots + latest.shots + latest.videoShots)
             .firstOrNull { it.index == target.shot.index && it.mediaType == target.shot.mediaType }
-        val stale = latest.updatedAt != target.updatedAt || shot == null ||
+        val stale = latest.updatedAt != target.updatedAt || shot == null || shot.awaitingSettlement ||
+            shot.reselectTake != target.shot.reselectTake ||
             latest.status in setOf("dismissed", "superseded", "failed")
         val updated = shot?.let { target.copy(shot = it, updatedAt = latest.updatedAt) }
         if (!stale) return copy(takesSheet = updated)
@@ -214,7 +230,8 @@ object DirectorMessageReducer {
     }
 
     fun needsActionPolling(view: StudioActionView): Boolean {
-        if (view.status == "running") return true
+        if (view.status == "running" || view.awaitingRetryFollowup) return true
+        if (view.status == "partial" && view.shots.any { it.awaitingSettlement }) return true
         val allShots = view.referenceShots + view.shots + view.videoShots
         return allShots.any { shot ->
             (shot.run?.status in ACTIVE_RUN_STATUSES) ||
@@ -227,7 +244,8 @@ object DirectorMessageReducer {
         val submittedOrRetried = allShots.sumOf { (it.attempt - 1).coerceAtLeast(0) + if (it.run != null) 1 else 0 }
         val failedCount = allShots.count { it.state == "failed" }
         val takesSig = allShots.flatMap { it.takes }.joinToString(",") { "${it.id}:${it.status}" }
-        return "$submittedOrRetried|$failedCount|$takesSig"
+        val pendingCount = allShots.count { it.awaitingSettlement }
+        return "$submittedOrRetried|$failedCount|$pendingCount|$takesSig"
     }
 
     fun sortConversations(list: List<DirectorConversationSummary>): List<DirectorConversationSummary> =
@@ -284,14 +302,14 @@ class DirectorViewModel(
     private fun startActivityPollingLoop() {
         viewModelScope.launch {
             _uiState
-                .map { state -> state.conversationId to (state.isFollowing || state.directorWorking) }
+                .map { state -> state.conversationId to (state.foreground && (state.isFollowing || state.directorWorking)) }
                 .distinctUntilChanged()
                 .collect { (convId, shouldPoll) ->
                     if (!shouldPoll || convId.isBlank()) return@collect
                     while (true) {
                         delay(POLL_INTERVAL_MS)
                         val current = _uiState.value
-                        if (current.conversationId != convId || (!current.isFollowing && !current.directorWorking)) {
+                        if (!current.foreground || current.conversationId != convId || (!current.isFollowing && !current.directorWorking)) {
                             break
                         }
                         directorRepository.getConversationActivity(convId).onSuccess { activity ->
@@ -317,23 +335,18 @@ class DirectorViewModel(
         viewModelScope.launch {
             _uiState
                 .map { state ->
+                    if (!state.foreground || state.isLoadingConversation) return@map emptyList<String>()
                     state.actionViews.values
                         .filter { DirectorMessageReducer.needsActionPolling(it) }
                         .map { it.actionId }
                         .sorted()
                 }
                 .distinctUntilChanged()
-                .collect { activeIds ->
-                    if (activeIds.isEmpty()) return@collect
+                .collectLatest { activeIds ->
+                    if (activeIds.isEmpty()) return@collectLatest
                     while (true) {
                         delay(POLL_INTERVAL_MS)
-                        val latestIds = _uiState.value.actionViews.values
-                            .filter { DirectorMessageReducer.needsActionPolling(it) }
-                            .map { it.actionId }
-                        if (latestIds.isEmpty()) break
-                        latestIds.forEach { actionId ->
-                            refreshAction(actionId)
-                        }
+                        activeIds.forEach(::refreshAction)
                     }
                 }
         }
@@ -1027,10 +1040,21 @@ class DirectorViewModel(
         _uiState.update { it.copy(modelChoice = choice) }
     }
 
+    fun setForeground(visible: Boolean) {
+        _uiState.update { it.copy(foreground = visible) }
+        // Do not reload the conversation over an unsent draft or an open shot editor.
+        _uiState.value.visiblePlanIds().forEach(::refreshAction)
+    }
+
     fun refreshAction(actionId: String) {
         if (actionId.isBlank()) return
+        val selection = selectionVersion
+        val before = _uiState.value.actionViews[actionId]
         viewModelScope.launch {
             directorRepository.getAction(actionId).onSuccess { latest ->
+                if (selection != selectionVersion || latest.actionId != actionId) return@onSuccess
+                val current = _uiState.value.actionViews[actionId]
+                if (current != null && current !== before && latest.updatedAt <= current.updatedAt) return@onSuccess
                 applyUpdatedActionView(latest)
             }
         }
@@ -1054,6 +1078,11 @@ class DirectorViewModel(
 
     fun approveAction(actionId: String, payload: ActionApprovalPayload) {
         if (actionId in _uiState.value.busyActionIds) return
+        val plan = _uiState.value.actionViews[actionId]
+        if (plan?.kind == "generation_plan" && (!plan.canApprovePlan || plan.updatedAt != payload.expectedUpdatedAt)) {
+            refreshAction(actionId)
+            return
+        }
         viewModelScope.launch {
             setActionBusy(actionId, busy = true, clearError = true)
             directorRepository.approveAction(
@@ -1189,7 +1218,7 @@ class DirectorViewModel(
 
     private fun canUseTrial(target: ShotTakesTarget): Boolean {
         val state = _uiState.value
-        return state.takesSheet == target && target.actionId !in state.busyActionIds &&
+        return state.takesSheet == target && !target.shot.awaitingSettlement && target.actionId !in state.busyActionIds &&
             state.actionViews[target.actionId]?.status !in setOf("dismissed", "superseded", "failed")
     }
 
@@ -1200,7 +1229,8 @@ class DirectorViewModel(
         quoteJob = viewModelScope.launch {
             val result = directorRepository.quoteTake(target.actionId, target.shot.index, kind)
             val current = _uiState.value.takesSheet
-            if (current?.sheetId != target.sheetId || current.updatedAt != target.updatedAt) return@launch
+            if (current?.sheetId != target.sheetId || current.updatedAt != target.updatedAt ||
+                !_uiState.value.isLoadingTakesQuote) return@launch
             result.fold(
                 onSuccess = { quote ->
                     val payload = trialAttempts.bind(target, kind, quote)
