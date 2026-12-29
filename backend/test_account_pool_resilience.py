@@ -111,6 +111,65 @@ class AccountPoolTestCase(unittest.IsolatedAsyncioTestCase):
 class AccountPoolResilienceTest(AccountPoolTestCase):
     # --- restarts ---------------------------------------------------------
 
+    async def test_wrong_task_download_is_not_delivered_after_later_poll_or_restart(self):
+        _, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run)
+        agent_service.expire_generation_run(run)
+        output = app_config.OUTPUTS_DIR / run.id / shot.id
+        output.mkdir(parents=True, exist_ok=True)
+        # A legacy process may already have written an unverified result.
+        stale = output / "old.mp4"
+        stale.write_bytes(b"partial")
+        wrong = []
+
+        async def query(command, **kwargs):
+            self.assertIn("--submit_id=official-submit-1", command)
+            if not wrong:
+                path = Path(command[command.index("--download_dir") + 1]) / "foreign.mp4"
+                path.write_bytes(b"another account")
+                wrong.append(path)
+                return {"submit_id": "unrelated", "gen_status": "success", "downloaded_files": [str(path)]}
+            return {
+                "submit_id": "official-submit-1", "gen_status": "success",
+                "downloaded_files": [str(stale), str(wrong[0])], "video_url": "https://media.example/correct.mp4",
+            }
+
+        account = GenerationAccount(id=self.acct_a.id, command=("fake-dreamina",))
+        with (
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[account]),
+            patch.object(jimeng_cli, "run_cli_json", query),
+            patch.object(jimeng_cli.asyncio, "sleep", AsyncMock()),
+        ):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            agent_service.restore_persistent_state()
+            self.assertEqual(agent_service.recover_late_downloaded_runs(), 0)
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(main.agent_runs[run.id].status, "reconciling")
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assertFalse(wrong[0].exists())
+        self.assertTrue(stale.exists())
+        self.assertEqual(self.store.get_shot(shot.id)["mediaUrls"], ["https://media.example/correct.mp4"])
+        self.assertEqual(self.store.get_user(user_id=self.user.id)["creditBalance"], 1000)
+
+    async def test_stop_reconciliation_while_query_completes_cannot_reopen_or_deliver(self):
+        _, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run)
+        agent_service.expire_generation_run(run)
+
+        async def query(**kwargs):
+            agent_service.stop_reconciling_run(run.id)
+            await kwargs["on_update"](jimeng_cli.JimengCliTaskUpdate(shot.externalTaskId, "success"))
+            return JimengCliResult(video_url="https://media.example/late.mp4", files=[], submit_id=shot.externalTaskId)
+
+        with (
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a]),
+            patch.object(agent_service, "resume_dreamina_video", query),
+        ):
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        self.assertEqual(self.store.get_agent_run(run.id)["status"], "failed")
+        self.assertEqual(self.store.get_shot(shot.id)["externalReconciliationState"], "expired")
+        self.assertIsNone(self.store.get_agent_run(run.id)["finalVideoUrl"])
+
     async def test_restart_preserves_paid_task_deadline_and_rejects_queue_cancel(self):
         task, shot, run = await self.vip_task()
         self.mark_submitted(shot, run)

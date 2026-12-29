@@ -1095,7 +1095,7 @@ def update_user_role(
 
 
 
-def settle_run_refund(run: AgentRun, amount: int, description: str) -> CreditTransaction:
+def settle_run_refund(run: AgentRun, amount: int, description: str) -> Optional[CreditTransaction]:
     if amount <= 0:
         raise ValueError("Refund amount must be positive")
     store = get_state_store()
@@ -1118,6 +1118,20 @@ def settle_run_refund(run: AgentRun, amount: int, description: str) -> CreditTra
     )
 
     with store.transaction() as connection:
+        # A delayed failure handler must not overwrite a later delivery or
+        # settle an order that now needs manual review.
+        current = store.get_agent_run(run.id, connection=connection)
+        cancelling = current["status"] == "queued" and run.stage == "cancelled"
+        if (
+            (current["status"] != "failed" and not cancelling)
+            or current.get("stage") == "manual_reconciliation"
+            or current["userId"] != run.userId or current.get("creditCost") != amount
+        ):
+            return None
+        if current.get("creditRefundedAt"):
+            run.creditRefund = current["creditRefund"]
+            run.creditRefundedAt = current["creditRefundedAt"]
+            return None
         result = store.apply_credit_change(
             user_id=run.userId,
             amount=amount,
@@ -1129,6 +1143,7 @@ def settle_run_refund(run: AgentRun, amount: int, description: str) -> CreditTra
             # Repair the run marker if an older process committed the refund
             # transaction but crashed before persisting creditRefundedAt.
             settled_run.creditRefund = int(result["transaction"]["amount"])
+            settled_run.creditRefundedAt = result["transaction"]["createdAt"]
             try:
                 from .agent_service import agent_run_storage_payload  # local import: avoids circular dependency
             except ImportError:  # pragma: no cover - flat layout fallback

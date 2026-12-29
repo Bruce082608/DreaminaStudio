@@ -510,19 +510,21 @@ def collect_files(value: Any) -> list[str]:
     return []
 
 
-def has_local_media(
-    files: Iterable[str],
-    output_dir: Path,
-    media_kind: str = "video",
-) -> bool:
+def _verified_downloads(result: Any, download_dir: Path, media_kind: str) -> list[str]:
+    """Only trust files produced inside this query's private directory."""
     extensions = media_extensions(media_kind)
-    for file_name in files:
-        file_path = Path(file_name).expanduser()
+    files = []
+    for file_name in collect_files(result):
+        file_path = Path(file_name)
         if not file_path.is_absolute():
-            file_path = output_dir / file_path
-        if file_path.is_file() and file_path.suffix.lower() in extensions:
-            return True
-    return False
+            file_path = download_dir / file_path
+        file_path = file_path.resolve()
+        if (
+            file_path.is_relative_to(download_dir) and file_path.suffix.lower() in extensions
+            and file_path.is_file() and file_path.stat().st_size > 0
+        ):
+            files.append(str(file_path))
+    return files
 
 
 _MEDIA_URL_KEY_EXCLUDES = ("cover", "thumb", "avatar", "icon", "preview")
@@ -1141,23 +1143,18 @@ def result_to_video_url(result: Any, output_dir: Path, public_root: Optional[Pat
 
 def result_to_media_urls(
     result: Any,
-    output_dir: Path,
+    files: list[str],
     public_root: Optional[Path],
     public_url_prefix: str,
     media_kind: str = "video",
 ) -> list[str]:
     """All result URLs for the media kind; local downloads take precedence."""
     urls: list[str] = []
-    extensions = media_extensions(media_kind)
     if public_root:
-        for file_name in collect_files(result):
-            file_path = Path(file_name)
-            if not file_path.is_absolute():
-                file_path = output_dir / file_path
-            if file_path.is_file() and file_path.suffix.lower() in extensions:
-                public_url = file_to_public_url(file_path, public_root, public_url_prefix)
-                if public_url and public_url not in urls:
-                    urls.append(public_url)
+        for file_name in files:
+            public_url = file_to_public_url(Path(file_name), public_root, public_url_prefix)
+            if public_url and public_url not in urls:
+                urls.append(public_url)
     for url in find_media_urls(result, media_kind):
         if url not in urls:
             urls.append(url)
@@ -1456,6 +1453,7 @@ async def wait_for_dreamina_result(
     success_statuses = {"success", "done", "completed"}
     failed_statuses = {"fail", "failed", "error"}
     queried_result = False
+    files: list[str] = []
     latest_update: Optional[JimengCliTaskUpdate] = None
     while True:
         # Validate identity before notifying the caller or acting on a refusal.
@@ -1479,21 +1477,18 @@ async def wait_for_dreamina_result(
         latest_update = await notify_task_update(result, on_update) or latest_update
         media_urls = result_to_media_urls(
             result,
-            output_dir,
+            files,
             public_root,
             public_url_prefix,
             media_kind,
         )
         primary_url = media_urls[0] if media_urls else None
-        files = collect_files(result)
-        local_media_ready = has_local_media(files, output_dir, media_kind)
-
         # A failed task must never be reported as querying again; terminal
         # failure states always exit the polling loop immediately.
         if status in failed_statuses:
             break
         if status in success_statuses and (
-            local_media_ready or not submit_id or (queried_result and bool(primary_url))
+            files or not submit_id or (queried_result and bool(primary_url))
         ):
             break
         remaining = deadline - asyncio.get_running_loop().time()
@@ -1514,6 +1509,10 @@ async def wait_for_dreamina_result(
         transient_failures = 0
         while True:
             query_timeout = max(1, min(60, int(max(remaining, 1))))
+            # query_result writes before it reports which task it looked up.
+            # A later response must not pick up an earlier query's files.
+            download_dir = Path(tempfile.mkdtemp(prefix="query-", dir=output_dir)).resolve()
+            files = []
             try:
                 result = await run_cli_json(
                     [
@@ -1521,11 +1520,16 @@ async def wait_for_dreamina_result(
                         "query_result",
                         f"--submit_id={submit_id}",
                         "--download_dir",
-                        str(output_dir.resolve()),
+                        str(download_dir),
                     ],
                     timeout_seconds=query_timeout,
                     env_overrides=env_overrides,
                 )
+                if (
+                    find_submit_id(result) == submit_id and find_generation_status(result) in success_statuses
+                    and (not isinstance(result, dict) or result.get("ret") in (None, 0, "0"))
+                ):
+                    files = _verified_downloads(result, download_dir, media_kind)
                 break
             except (JimengCliComplianceConfirmationRequired, JimengCliOfficialLoginRequired):
                 raise
@@ -1553,6 +1557,9 @@ async def wait_for_dreamina_result(
                 )
                 await asyncio.sleep(delay)
                 remaining = deadline - asyncio.get_running_loop().time()
+            finally:
+                if not files:
+                    shutil.rmtree(download_dir, ignore_errors=True)
         queried_result = True
 
     if status in failed_statuses:
