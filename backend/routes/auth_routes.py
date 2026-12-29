@@ -929,6 +929,12 @@ async def stream_notifications(
     The in-process event bus pushes updates without polling the inbox.
     """
     user_id = current_user.id
+    session: Dict[str, Any] = {}
+
+    def capture_session(verified: UserRecord) -> None:
+        # The first check runs after subscription. Earlier grants may have
+        # missed our queue and won't be reflected in the request's user.
+        session.update(creditBalance=verified.creditBalance, role=verified.role)
 
     def encode(notification: Dict[str, Any]) -> str:
         return json.dumps(
@@ -959,7 +965,6 @@ async def stream_notifications(
             # Grants and role changes need not create an inbox record. Allow
             # this authenticated client to detect missed changes on reconnect,
             # without forcing a token refresh on every healthy new connection.
-            session = {"creditBalance": current_user.creditBalance, "role": current_user.role}
             yield f"event: session\ndata: {json.dumps(session)}\n\n"
             while not await request.is_disconnected():
                 try:
@@ -988,7 +993,7 @@ async def stream_notifications(
             event_bus.unsubscribe(topic, queue)
 
     return StreamingResponse(
-        session_events(request, current_user, event_stream()),
+        session_events(request, current_user, event_stream(), on_verified=capture_session),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

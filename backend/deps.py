@@ -96,6 +96,7 @@ def revalidate_admin(
 async def session_events(
     request: Request, user: UserRecord, events: AsyncGenerator[str, None],
     *, authorize: Optional[Callable[[UserRecord], None]] = None,
+    on_verified: Optional[Callable[[UserRecord], None]] = None,
 ) -> AsyncGenerator[str, None]:
     """Recheck before the first snapshot and after committed permission changes.
 
@@ -121,6 +122,8 @@ async def session_events(
                         or (expires is not None and time.time() >= expires)):
                     return
                 checked = revision
+                if on_verified is not None:
+                    on_verified(UserRecord(**row))
             if authorize is not None:
                 try:
                     authorize(user)
