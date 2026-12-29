@@ -2191,9 +2191,11 @@ class StateStore:
         with self._write_scope(connection) as connection:
             return connection.execute(sql, parameters).rowcount > 0
 
-    def save_director_followup(self, action: Dict[str, Any], messages: List[Dict[str, Any]]) -> bool:
+    def save_director_followup(
+        self, action: Dict[str, Any], messages: List[Dict[str, Any]], *, connection: Optional[sqlite3.Connection] = None,
+    ) -> bool:
         """Commit the notice, its acknowledgement and any staged work together."""
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             if not connection.execute(
                 "SELECT 1 FROM studio_agent_conversations WHERE id=? AND user_id=?",
                 (action["conversationId"], action["userId"]),

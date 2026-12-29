@@ -574,6 +574,32 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.scheduler.tasks), 1)
         self.assertFalse(self.stored_messages())
 
+    async def _assert_stale_tuning_blocked(self, change_access):
+        action_id = await self.start_plan()
+        self.advance_to_limit(action_id)
+        self.fail_refunded(action_id)
+        await studio_actions.dispatch_running_plans()
+        original = studio_director.limit_director.run
+
+        async def revoke_before_result(*args, **kwargs):
+            change_access()
+            return await original(*args, **kwargs)
+
+        with patch.object(studio_director.limit_director, "run", side_effect=revoke_before_result):
+            await self.run_director(ScriptedFunctionModel(['{"1":"detail"}']))
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, 500))
+        self.assertFalse(self.stored_messages())
+        self.assertFalse(self.action(action_id)["payload"]["shots"][0].get("tuningPending"))
+
+    async def test_revoked_session_between_rounds_cannot_commit_a_stale_tuning_or_charge(self):
+        await self._assert_stale_tuning_blocked(
+            lambda: self.store.update_user_metadata(self.alice.id, increments=["tokenVersion"]),
+        )
+
+    async def test_role_downgrade_between_rounds_cannot_commit_a_stale_tuning_or_charge(self):
+        self.alice = main.UserRecord(**self.store.update_user_role(self.alice.id, "admin"))
+        await self._assert_stale_tuning_blocked(lambda: self.store.update_user_role(self.alice.id, "user"))
+
     async def test_failed_message_write_rolls_back_staged_attempt_and_retries_the_notice(self):
         action_id = await self.start_plan()
         self.advance_to_limit(action_id)
