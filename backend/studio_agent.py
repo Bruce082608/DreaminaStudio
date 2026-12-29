@@ -410,7 +410,7 @@ def _studio_instructions(ctx: RunContext[StudioAgentDeps]) -> str:
     if instructions != DEFAULT_INSTRUCTIONS:
         instructions += f"\n\n{REFERENCE_INSTRUCTIONS}\n\n{RETRY_INSTRUCTIONS}\n\n{SCOPE_INSTRUCTIONS}"
     if ctx.deps.images.required:
-        instructions += "\n\n本次生成需要绑定的图片 id（附件按上传顺序列出）：" + "、".join(ctx.deps.images.required)
+        instructions += "\n\n本次生成需要绑定的图片 id（按本轮要求的顺序列出）：" + "、".join(ctx.deps.images.required)
     if ctx.deps.images.excluded:
         instructions += "\n本次不要传给生成模型的图片 id：" + "、".join(ctx.deps.images.excluded)
     if not app_config.STUDIO_AGENT_IMAGE_INPUT:
@@ -837,7 +837,7 @@ async def revise_plan_shot(
         ids = getattr(edit, "image_ids", None)
         if intent and not intent.permits_image_change(shot["request"].get("imageIds") or [], ids or []):
             return {"error": "用户要求替换原图，不能把新图追加到原图后。请在方案卡片中核对参考图。"}
-        if error := ctx.deps.images.check(ids if ids is not None else shot["request"].get("imageIds") or []):
+        if error := ctx.deps.images.check(ids if ids is not None else shot["request"].get("imageIds") or [], ordered=True):
             error["error"] = "请在 edit.image_ids 中补齐本镜所需的参考图，包含保留的旧图，并同步 image_roles。"
             return error
         if edit.duration is not None and edit.duration != shot["request"].get("duration"):
@@ -1135,7 +1135,7 @@ async def create_single_run(
         return {"error": "当前处于「确认」模式，请改用 propose_production_plan 提交方案等待用户确认，或让用户切换到「全托管」模式"}
     if ctx.deps.intent and not ctx.deps.intent.create:
         return {"error": "用户未明确授权生成。请先澄清需求或提交待确认方案。", "submitted": False}
-    if error := ctx.deps.images.check(image_ids or [], ordered=True):
+    if error := ctx.deps.images.check_plan([image_ids or []], {}, brief=ctx.deps.current_brief, frame_mode=False):
         return error
     if ctx.deps.intent and not ctx.deps.intent.permits_inputs(ctx.deps.images.required, image_ids or []):
         return {"error": "用户限定了本轮参考图，不能附加其他素材。"}
@@ -1335,7 +1335,7 @@ async def generate_shot_take(
         if not 1 <= shot_number <= len(shots):
             return {"error": "分镜序号无效"}
         shot = shots[shot_number - 1]
-        if error := ctx.deps.images.check(shot["request"].get("imageIds") or []):
+        if error := ctx.deps.images.check(shot["request"].get("imageIds") or [], ordered=True):
             error["error"] = "试拍只能使用原镜头的参考图。请先核对新图片并修改方案。"
             return error
         quote = await run_blocking(

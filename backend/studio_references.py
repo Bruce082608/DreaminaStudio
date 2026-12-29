@@ -19,12 +19,18 @@ _NO_IMAGES = re.compile(
     r"|(?:只|仅)(?:做|用)?(?:纯)?文生(?:图|视频)|(?:图片|附图|参考图)(?:只|仅)(?:供|用于)(?:分析|理解))"
     r"(?=$|[\s，。！？,!?；;])"
 )
-_ONLY_IMAGE = re.compile(
-    r"(?:^|[，。！？,!?；;：:\n])\s*(?:这次|本次|请)?(?:只|仅)(?:用|使用|保留|参考)\s*"
-    r"(?:第\s*([1-9一二三四五六七八九])\s*张|图(?:片)?\s*([1-9一二三四五六七八九]))"
-    r"(?:图(?:片)?|照片)?(?=$|[，。！？,!?；;\n])"
+_NUMBER = r"(?:[0-9]+|[一二三四五六七八九十])"
+_IMAGE = rf"(?:第\s*{_NUMBER}\s*张(?:图片?|照片)?|图片?\s*{_NUMBER})"
+_START = r"(?:^|[，。！？,!?；;：:\n])\s*(?:这次|本次|请)?"
+_END = r"(?=$|[，。！？,!?；;\n]|(?:直接)?(?:生成|做|制作|拍|画|出图|出片))"
+_ONLY_IMAGE = re.compile(_START + rf"(?:只|仅)(?:用|使用|保留|参考)\s*({_IMAGE})" + _END)
+_REMOVE = re.compile(_START + rf"(?:去掉|删除|移除|删掉|不要用)\s*({_IMAGE})" + _END)
+_PAIR = rf"{_IMAGE}\s*[和与跟、]\s*{_IMAGE}(?:的?顺序)?"
+_SWAP = re.compile(_START + rf"(?:(?:把|将)?{_PAIR}(?:交换|互换|对调)(?:顺序)?|(?:交换|互换|对调){_PAIR})" + _END)
+_REPLACE = re.compile(_START + rf"(?:把|将)?(?:({_IMAGE})|原图|旧图|之前的图)(?:替换为|替?换成)(?:这张|本次的?)?(?:新图|图片?|照片)")
+_SHOT_IMAGE = re.compile(
+    rf"第\s*({_NUMBER})\s*个?镜头?\s*(只|仅)?(?:用|使用|参考)\s*({_IMAGE})" + _END
 )
-_IMAGE_NUMBER = re.compile(r"(?:第\s*[1-9一二三四五六七八九]\s*张|图(?:片)?\s*[1-9一二三四五六七八九])")
 # Only the current, human-authored brief can start independent work. The
 # assistant's tool arguments, old prompts and system notices have no say.
 _NEW_BRIEF = re.compile(
@@ -53,8 +59,13 @@ def new_brief(text: str, attachments: Sequence[str]) -> bool:
 class ImageSelection:
     required: tuple[str, ...] = ()
     excluded: tuple[str, ...] = ()
+    # (1-based shot number, uploaded image ID, exclusive)
+    assignments: tuple[tuple[int, str, bool], ...] = ()
+    invalid: bool = False
 
     def check(self, used_ids: Iterable[str], *, ordered: bool = False) -> dict:
+        if self.invalid:
+            return {"error": "无法核对图片编号与附件，请用户确认参考图及顺序后再提交。"}
         used = dict.fromkeys(item.strip() for item in used_ids)
         missing = [item for item in self.required if item not in used]
         excluded = [item for item in self.excluded if item in used]
@@ -82,7 +93,9 @@ class ImageSelection:
             return error
         clauses = [part for part in re.split(r"[，。！？,!?；;\n]", brief) if not _NEGATED.search(part)]
         allow_frames = frame_mode or any(_FRAME_REQUEST.search(part) for part in clauses)
-        split = len(shots) > 1 and any(_SPLIT_IMAGES.search(part) for part in clauses)
+        if any(number > len(shots) for number, _, _ in self.assignments):
+            return {"error": "分镜数量无法满足用户逐镜指定的用图要求，请按原镜号提交方案。"}
+        split = len(shots) > 1 and (bool(self.assignments) or any(_SPLIT_IMAGES.search(part) for part in clauses))
         used = set()
         for number, ids in enumerate(shots, 1):
             bound = {key.strip() for key in ids}
@@ -90,19 +103,33 @@ class ImageSelection:
                 # Only an explicitly requested intermediate can stand in the
                 # chain, and only its actual image inputs count as bound.
                 bound.update(src.strip() for key in ids for src in frames.get(key.strip(), ()))
+            for target, key, exclusive in self.assignments:
+                if target == number and (key not in bound or (exclusive and bound != {key})):
+                    return {"error": f"第 {number} 镜应按用户指定绑定原图，请核对图片编号和用途。", "requiredImageId": key}
             if not bound.intersection(self.required) or (not split and not bound.issuperset(self.required)):
                 return {**self.check(bound), "error": f"第 {number} 镜未绑定所需原图。请在本镜 image_ids 传入原图，"
                         "禁止用文字或重绘图替代。若用户明确指定分镜用图，请按其要求分别绑定。"}
-            if not split and not allow_frames:
+            if not split and not (allow_frames and any(key.strip() in frames for key in ids)):
                 if order_error := self.check(ids, ordered=True):
                     return {**order_error, "shot": number}
             used.update(bound)
         return self.check(used)
 
 
-def _previous_images(history: Sequence[ModelMessage], reuse: bool, *, continuing: bool = False) -> tuple[tuple[str, ...], str]:
+def _previous_images(history: Sequence[ModelMessage], reuse: bool, *, continuing: bool = False) -> tuple[ImageSelection, str]:
     """Follow clarification turns, without grabbing unrelated old uploads."""
     clarification = False
+    replies = []
+    changes = []
+
+    def resolve(ids=(), brief=""):
+        # A later reply refers to the order *after* prior changes. A reply
+        # carrying fresh metadata is one change, not a second instruction.
+        selected = ImageSelection(ids)
+        for change, attached in reversed(changes):
+            selected = _changed_images(change, selected, attached)
+        return selected, "" if changes or not ids else "\n".join([brief, *reversed(replies)])
+
     for message in reversed(history):
         if not isinstance(message, ModelRequest):
             continue
@@ -116,15 +143,19 @@ def _previous_images(history: Sequence[ModelMessage], reuse: bool, *, continuing
                 continue
             matches = VISUAL_ATTACHMENT_LINE.findall(part.content)
             ids = tuple(key for key, kind, _ in matches if kind == "image")
-            if ids:
-                brief = VISUAL_ATTACHMENT_LINE.sub("", part.content).strip()
+            brief = VISUAL_ATTACHMENT_LINE.sub("", part.content).strip()
+            if clarification and (change := _change(brief)):
+                changes.append((change, ids))
+            elif ids:
                 if reuse or continuing or clarification or not brief:
-                    return ids, brief if clarification or continuing else ""
-                return (), ""
-            if not reuse and (_NEW_BRIEF.match(part.content) or (not continuing and not clarification)):
-                return (), ""
+                    return resolve(ids, brief if clarification or continuing else "")
+                return resolve()
+            elif not reuse and (_NEW_BRIEF.match(part.content) or (not continuing and not clarification)):
+                return resolve()
+            elif clarification:
+                replies.append(brief)
             clarification = False
-    return (), ""
+    return resolve()
 
 
 def _named_assets(text: str, library: Iterable[tuple[str, str]]) -> tuple[str, ...]:
@@ -143,6 +174,50 @@ def _named_assets(text: str, library: Iterable[tuple[str, str]]) -> tuple[str, .
     return tuple(keys[0] for keys in matches.values() if len(keys) == 1)
 
 
+def _number(label: str) -> int:
+    token = re.search(_NUMBER, label)[0]
+    if token.isdigit():
+        return int(token) if len(token) <= 2 else 0
+    return "一二三四五六七八九十".index(token) + 1
+
+
+def _change(text: str):
+    return _SWAP.search(text) or _REMOVE.search(text) or _REPLACE.search(text)
+
+
+def _changed_images(change: re.Match, previous: ImageSelection, attached: tuple[str, ...]) -> ImageSelection:
+    """Resolve positions against the previous list even if the client sent its new order."""
+    if previous.invalid:
+        return previous
+    original = previous.required or attached
+    ordered = list(original)
+    invalid = ImageSelection(invalid=True)
+    if change.re is _REPLACE and not change[1]:
+        if not attached:
+            return invalid
+        ordered = list(attached)
+    else:
+        positions = [_number(label) - 1 for label in re.findall(_IMAGE, change[0])]
+        if any(not 0 <= index < len(original) for index in positions):
+            return invalid
+        if change.re is _SWAP:
+            a, b = positions
+            ordered[a], ordered[b] = ordered[b], ordered[a]
+        elif change.re is _REMOVE:
+            ordered.pop(positions[0])
+        else:
+            new = [key for key in attached if key not in original]
+            if len(new) != 1:
+                return invalid
+            ordered[positions[0]] = new[0]
+            if attached == tuple(new):
+                attached = ()  # Only the replacement was uploaded.
+        if attached and attached not in (original, tuple(ordered)):
+            return invalid
+    excluded = tuple(key for key in (*previous.excluded, *original) if key not in ordered)
+    return ImageSelection(tuple(ordered), excluded)
+
+
 def select_images(
     text: str, attachments: Sequence[str], history: Sequence[ModelMessage],
     library: Iterable[tuple[str, str]] = (),
@@ -151,22 +226,37 @@ def select_images(
     images = tuple(key for key, kind, _ in VISUAL_ATTACHMENT_LINE.findall("\n".join(attachments)) if kind == "image")
     if not images and not attachments and _NEGATIVE_REUSE.search(text):
         previous, _ = _previous_images(history, True)
-        return ImageSelection(excluded=previous)
+        return ImageSelection(excluded=(*previous.required, *previous.excluded), invalid=previous.invalid)
     only = _ONLY_IMAGE.search(text)
-    if not images and not attachments:
-        images, brief = _previous_images(history, bool(only or _REUSE.search(text)),
-                                         continuing=bool(_CONTINUE.search(text) and not _NEW_BRIEF.match(text)))
-        if brief and not only and not _NO_IMAGES.search(text):
+    change = _change(text)
+    previous = ImageSelection()
+    if not attachments or change:
+        previous, brief = _previous_images(history, bool(only or change or _REUSE.search(text)),
+                                          continuing=bool(_CONTINUE.search(text) and not _NEW_BRIEF.match(text)))
+        if brief and not (only or change or _NO_IMAGES.search(text)):
             # A reply to a clarification ("选视频") does not reset an
             # explicit image choice from the brief that prompted it.
             text = brief + "\n" + text
             only = _ONLY_IMAGE.search(text)
+    selected = ImageSelection(images) if attachments else previous
+    if change:
+        selected = _changed_images(change, previous, images)
+    if selected.invalid:
+        return selected
+    images, excluded = selected.required, selected.excluded
     named = _named_assets(text, library)
     if _NO_IMAGES.search(text):
-        return ImageSelection(excluded=tuple(dict.fromkeys((*images, *named))))
-    if only and len(_IMAGE_NUMBER.findall(text)) == 1:
-        number = only[1] or only[2]
-        index = int(number) - 1 if number.isdigit() else "一二三四五六七八九".index(number)
-        if index < len(images):
-            return ImageSelection((images[index],), images[:index] + images[index + 1:])
-    return ImageSelection(tuple(dict.fromkeys((*images, *named))))
+        return ImageSelection(excluded=tuple(dict.fromkeys((*images, *excluded, *named))))
+    if only and len(re.findall(_IMAGE, text)) == 1:
+        index = _number(only[1]) - 1
+        if not 0 <= index < len(images):
+            return ImageSelection(invalid=True)
+        return ImageSelection((images[index],), excluded + images[:index] + images[index + 1:])
+    assignments = []
+    for shot, exclusive, label in _SHOT_IMAGE.findall(text):
+        index = _number(label) - 1
+        number = _number(shot)
+        if not 0 <= index < len(images) or not number:
+            return ImageSelection(invalid=True)
+        assignments.append((number, images[index], bool(exclusive)))
+    return ImageSelection(tuple(dict.fromkeys((*images, *named))), excluded, tuple(assignments))
