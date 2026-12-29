@@ -1087,6 +1087,28 @@ def update_user_role(
 
 
 
+def refund_matches_original_debit(store: Any, connection: sqlite3.Connection, run: AgentRun) -> bool:
+    """Never create credit using a run snapshot alone, including on legacy imports."""
+    entries = {tx["type"]: tx for tx in store.list_credit_transactions(run_id=run.id, connection=connection)}
+    debit = entries.get("debit")
+    refund = entries.get("refund")
+    if not debit and not refund and not (run.creditChargedAt and run.creditCost):
+        return True  # An uncharged queued job can still be cancelled.
+    if not debit:
+        reason = "missing debit"
+    elif not run.creditChargedAt or debit["userId"] != run.userId or debit["amount"] != -run.creditCost:
+        reason = "debit owner or amount mismatch"
+    elif refund and (refund["userId"] != run.userId or refund["amount"] != run.creditCost):
+        reason = "refund owner or amount mismatch"
+    else:
+        return True
+    logger.error(
+        "Refund held for run %s (%s). Verify the original debit and restore the matching ledger from backup before retrying.",
+        run.id, reason,
+    )
+    return False
+
+
 def settle_run_refund(run: AgentRun, amount: int, description: str) -> Optional[CreditTransaction]:
     if amount <= 0:
         raise ValueError("Refund amount must be positive")
@@ -1122,6 +1144,8 @@ def settle_run_refund(run: AgentRun, amount: int, description: str) -> Optional[
         if current.get("creditRefundedAt"):
             run.creditRefund = current["creditRefund"]
             run.creditRefundedAt = current["creditRefundedAt"]
+            return None
+        if not current.get("creditChargedAt") or not refund_matches_original_debit(store, connection, AgentRun(**current)):
             return None
         result = store.apply_credit_change(
             user_id=run.userId,

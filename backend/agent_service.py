@@ -41,7 +41,7 @@ try:
         get_state_store,
     )
     from .auth import sign_output_url
-    from .billing_service import create_credit_transaction, settle_run_refund
+    from .billing_service import create_credit_transaction, refund_matches_original_debit, settle_run_refund
     from .generation_scheduler import (
         GenerationAccount,
         GenerationScheduler,
@@ -136,7 +136,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         get_state_store,
     )
     from auth import sign_output_url
-    from billing_service import create_credit_transaction, settle_run_refund
+    from billing_service import create_credit_transaction, refund_matches_original_debit, settle_run_refund
     from generation_scheduler import (
         GenerationAccount,
         GenerationScheduler,
@@ -1228,6 +1228,8 @@ def cancel_queued_generation_run(run: AgentRun) -> bool:
                 )
             ):
                 raise HTTPException(409, "任务已开始执行，无法取消排队")
+            if not refund_matches_original_debit(store, connection, saved):
+                raise HTTPException(409, "原扣费流水与任务不匹配，取消未生效，请联系管理员核对")
             if saved.creditChargedAt and saved.creditCost > 0:
                 owner = UserRecord(**store.get_user(user_id=saved.userId, connection=connection))
                 transaction = create_credit_transaction(
@@ -1393,7 +1395,7 @@ def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool
     run.updatedAt = expired_at
     persist_runtime_state(run)
     maybe_refund_failed_run(run)
-    if can_reconcile:
+    if can_reconcile and not runtime_state.refund_pending(run):
         run.status = "reconciling"
         run.stage = "late_reconciliation"
         run.progress = 95

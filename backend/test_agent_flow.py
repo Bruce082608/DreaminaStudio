@@ -404,14 +404,25 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             createdAt=main.time.time(),
             updatedAt=main.time.time(),
         )
+        # The original legacy-shaped fixture had no debit. A run snapshot
+        # alone must not create credit when an old ledger is incomplete.
+        store = main.get_state_store()
         main.persist_agent_run(run)
-
+        with self.assertLogs("dreamina_backend", level="ERROR") as messages:
+            main.maybe_refund_failed_run(run)
+        self.assertIn("missing debit", str(messages.output))
+        self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 200)
+        self.assertIsNone(run.creditRefundedAt)
+        store.apply_credit_change(
+            user_id=self.user.id, amount=-30, transaction={"id": "original-debit", "type": "debit", "runId": run.id},
+        )
+        self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 170)
         main.maybe_refund_failed_run(run)
         main.maybe_refund_failed_run(run)
 
         self.assertEqual(run.creditRefund, 30)
         self.assertIsNotNone(run.creditRefundedAt)
-        self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 230)
+        self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 200)
         refunds = main.get_state_store().list_credit_transactions(
             run_id=run.id,
             transaction_type="refund",
