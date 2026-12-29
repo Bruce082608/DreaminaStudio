@@ -230,6 +230,14 @@ def sign_run_payload_urls(run_payload: Dict[str, Any]) -> Dict[str, Any]:
     sign them the same way the REST reads do.
     """
     payload = dict(run_payload)
+    if payload.get("stage") == "result_ready":
+        # The database keeps the files for recovery, but an unverified
+        # checkpoint must never grant a download through the event stream.
+        payload["finalVideoUrl"] = None
+        payload["scenes"] = [
+            dict(scene, videoUrl=None, mediaUrls=[]) for scene in (payload.get("scenes") or [])
+        ]
+        return payload
     if "finalVideoUrl" in payload:
         payload["finalVideoUrl"] = sign_output_url(payload.get("finalVideoUrl"))
     scenes = payload.get("scenes")

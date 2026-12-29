@@ -607,6 +607,39 @@ class BillingRecoveryTest(AccountPoolTestCase):
             poll.assert_not_awaited()
         self.assert_delivery(rid, JimengCliResult(shot["videoUrl"], [], "accepted-once"))
 
+    async def test_uncommitted_media_stays_private_in_detail_history_replay_and_events(self):
+        with patch.object(agent_service.event_bus, "publish") as publish:
+            rid = await self.unavailable_checkpoint()
+        private = self.store.list_shots(run_id=rid)[0]["videoUrl"]
+        checkpoint_events = [
+            call.args[1]["run"] for call in publish.call_args_list
+            if len(call.args) == 2 and call.args[1].get("type") == "agent_run"
+            and call.args[1]["run"].get("stage") == "result_ready"
+        ]
+        self.assertTrue(checkpoint_events)
+        for event in checkpoint_events:
+            with self.subTest(read="events"):
+                self.assertNotIn(private, str(event))
+        for url in (f"/agent/runs/{rid}", "/agent/runs", "/agent/history"):
+            response = await self.client.get(url)
+            with self.subTest(read=url):
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(rid, response.text)
+                self.assertNotIn(private, response.text)
+                self.assertNotIn("signature=", response.text)
+        replay = await self.post("lost-checkpoint")
+        self.assertEqual(replay.json()["id"], rid)
+        self.assertNotIn(private, replay.text)
+        self.assertEqual(self.store.list_shots(run_id=rid)[0]["videoUrl"], private)
+        path = app_config.OUTPUTS_DIR / rid / self.store.list_shots(run_id=rid)[0]["id"] / "clip.mp4"
+        path.with_suffix(".unavailable").rename(path)
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        visible = (await self.client.get(f"/agent/runs/{rid}")).json()
+        self.assertEqual(visible["status"], "completed")
+        self.assertTrue(visible["finalVideoUrl"].startswith(private + "?"))
+        self.assertIn("signature=", visible["scenes"][0]["videoUrl"])
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=rid)), 1)
+
     async def test_missing_checkpoint_queries_only_the_accepted_task_on_the_original_account(self):
         rid = await self.unavailable_checkpoint()
         owner = self.store.list_shots(run_id=rid)[0]["accountId"]

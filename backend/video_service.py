@@ -279,6 +279,13 @@ def assert_provider_account_ready(task_type: str, model: str, user: Optional[Use
 
 def run_for_viewer(run: AgentRun, user: UserRecord) -> AgentRun:
     """``run`` as ``user`` may read it: account problems are for administrators."""
+    if run.stage == "result_ready":
+        # Like realtime events, detail, history and idempotent replay may show
+        # progress but must not hand out a link until delivery is committed.
+        run = run.model_copy(update={
+            "finalVideoUrl": None,
+            "scenes": [scene.model_copy(update={"videoUrl": None, "mediaUrls": []}) for scene in run.scenes],
+        })
     if is_admin_role(user.role) or not (run.error or any(scene.error for scene in run.scenes)):
         return run
     return run.model_copy(update={
