@@ -167,6 +167,16 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(old.id, fresh.id)
         self.assertEqual(Path(fresh.path).read_bytes(), PNG)
 
+    async def test_same_size_damaged_upload_is_not_reused_as_the_original(self):
+        old = await self.upload(idempotency_key='original')
+        Path(old.path).write_bytes(PNG[::-1])
+        with self.assertRaises(HTTPException) as caught:
+            await self.upload(idempotency_key='original')
+        self.assertEqual(caught.exception.status_code, 409)
+        fresh = await self.upload(idempotency_key='fresh')
+        self.assertNotEqual(old.id, fresh.id)
+        self.assertEqual(Path(fresh.path).read_bytes(), PNG)
+
     async def test_idempotency_is_scoped_to_user_and_endpoint(self):
         first = await self.upload(idempotency_key='same')
         library = await self.upload(in_library=True, idempotency_key='same')

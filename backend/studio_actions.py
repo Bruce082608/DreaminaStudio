@@ -27,6 +27,8 @@ Failed runs are refunded, so a retry spends no more than the approved plan.
 
 import asyncio
 import copy
+import hashlib
+import json
 import logging
 import re
 import secrets
@@ -485,6 +487,34 @@ def _shot_images(task_type: str, ids: Sequence[str], names: Sequence[str]) -> Di
     return {"imageIds": image_ids, "imageNames": _reference_names(image_ids), "imageRoles": roles}
 
 
+def _request_signature(request: AgentCreatePayload, note: Optional[str] = None) -> str:
+    """Pin the shot, including ordered ids, roles, script and settings, across restarts.
+
+    Generated frame names resolve later and the user can move a run to another
+    folder. Only the server's own exact trailing technical note may rotate.
+    """
+    fields = request.model_dump(mode="json", exclude={"imageNames", "folderKey"})
+    if note in TUNING_NOTES:
+        suffix = "\n" + TUNING_NOTES[note]
+        if request.taskType == "multiframe2video" and len(request.imageIds) > 2:
+            prompts = fields["transitionPrompts"]
+            if prompts:
+                prompts[0] = prompts[0].removesuffix(suffix)
+        else:
+            fields["idea"] = fields["idea"].removesuffix(suffix)
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _check_approved_request(shot: Dict[str, Any], request: AgentCreatePayload, *, tuning: Optional[str] = None) -> None:
+    note = tuning if tuning and tuning != "original" else shot.get("limitTuning")
+    if "approvedSignature" not in shot:
+        # Older plans already contain a server-side request. Never reconstruct
+        # their references from the current chat, a role name or an LLM reply.
+        shot["approvedSignature"] = _request_signature(AgentCreatePayload(**shot["request"]), shot.get("limitTuning"))
+    if _request_signature(request, note) != shot["approvedSignature"]:
+        raise HTTPException(409, "参考图、角色顺序、提示词或参数与原方案不符，已阻止提交。请核对原方案。")
+
+
 def check_image_mentions(payload: AgentCreatePayload, *, other_roles: Sequence[str] = ()) -> None:
     """A role in the script cannot borrow another shot's attachment."""
     prompt = payload.idea.replace(payload.directorStyle, "") if payload.directorStyle else payload.idea
@@ -693,6 +723,7 @@ def propose_plan(
                 "composition": shot.composition.strip(),
                 "cut": shot.cut.strip(),
                 "approvedPrompt": payload.idea,
+                "approvedSignature": _request_signature(payload),
                 "credits": credits,
                 # The most a retry of this shot may cost without asking again.
                 "approvedCredits": credits,
@@ -756,7 +787,8 @@ async def submit_director_single(
     title = TASK_TYPE_LABELS[request.taskType]
     shot = {
         "index": 0, "standalone": True, "title": title, "request": jsonable_encoder(request),
-        "approvedPrompt": request.idea, "credits": credits, "approvedCredits": credits,
+        "approvedPrompt": request.idea, "approvedSignature": _request_signature(request),
+        "credits": credits, "approvedCredits": credits,
         "status": "waiting", "runId": None, "attempt": 0, "autoRetries": 0,
     }
     payload = {
@@ -976,6 +1008,7 @@ def _pending_reference_names(payload: Dict[str, Any]) -> Dict[str, str]:
 
 async def edit_plan_shot(
     action_id: str, index: int, user: UserRecord, edit: ShotEdit, *, director_style: Optional[str] = None,
+    additional_images: Sequence[str] = (),
 ) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
@@ -988,14 +1021,22 @@ async def edit_plan_shot(
             raise HTTPException(status_code=409, detail="这张参考图已用于分镜")
         status = action["status"]
         request = dict(shot["request"])
+        if isinstance(edit, DirectorShotEdit) or director_style is not None:
+            if (status in {STATUS_RUNNING, STATUS_PARTIAL} or shot.get("attempt") or shot.get("runId")) and (
+                request.get("imageIds") or shot.get("outcome") == "failed"
+            ):
+                raise HTTPException(409, "已提交的参考图或失败镜头只能按原方案重试，导演不能改稿或换图。可在方案卡片手动编辑。")
         if isinstance(edit, DirectorShotEdit) and (edit.image_ids is not None or edit.image_roles is not None):
             old_ids = request.get("imageIds") or []
             ids = edit.image_ids if edit.image_ids is not None else old_ids
-            if _pending_reference_names(payload).keys() & (set(old_ids) - set(ids)):
-                raise HTTPException(status_code=409, detail="不能在单镜修改时移除待生成图片，请先调整补图方案")
             previous_roles = dict(zip(old_ids, request.get("imageRoles") or []))
             roles = edit.image_roles if edit.image_roles is not None else [previous_roles.get(key, "") for key in ids]
-            request.update(_shot_images(request["taskType"], ids, roles))
+            images = _shot_images(request["taskType"], ids, roles)
+            allowed_ids = old_ids + [key for key in additional_images if key not in old_ids]
+            if (images["imageIds"] != allowed_ids
+                    or images["imageRoles"][:len(old_ids)] != (request.get("imageRoles") or [])):
+                raise HTTPException(409, "不能删除、替换或重排原参考图和角色。草稿只能在原图之后追加用户指定的新图。")
+            request.update(images)
         if edit.prompt is not None:
             if director_style is not None:
                 request["directorStyle"] = director_style
@@ -1041,6 +1082,7 @@ async def edit_plan_shot(
                 if request["taskType"] != "multiframe2video" or len(request["imageIds"]) <= 2:
                     shot.pop("limitTuning", None)
             shot.update(request=request, approvedPrompt=request["idea"], credits=new_price, approvedCredits=new_price)
+            shot["approvedSignature"] = _request_signature(updated_request, shot.get("limitTuning"))
             shot.pop("preferredRunId", None)
             shot.pop("qualityRetakes", None)
         for name in ("title", "composition", "cut"):
@@ -1099,14 +1141,15 @@ async def auto_dispatch_edited_shot(action_id: str, index: int, user: UserRecord
 
 def _take_request(payload: Dict[str, Any], shot: Dict[str, Any], kind: str) -> AgentCreatePayload:
     request = AgentCreatePayload(**shot["request"])
+    _check_approved_request(shot, request)
     if task_media_kind(request.taskType) != "video":
         raise HTTPException(status_code=400, detail="只有视频分镜可以试拍")
     pending = _pending_reference_names(payload)
+    if pending.keys() & set(request.imageIds):
+        raise HTTPException(status_code=409, detail="请先生成这个镜头使用的参考图")
     if kind == "video":
-        if pending.keys() & set(request.imageIds):
-            raise HTTPException(status_code=409, detail="请先生成这个镜头使用的参考图")
         return request
-    images = [image_id for image_id in request.imageIds if image_id not in pending]
+    images = request.imageIds
     task_type = "image2image" if images else "text2image"
     model = default_generation_model(task_type)
     resolutions = task_resolutions(task_type, model)
@@ -1656,6 +1699,7 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                         raise HTTPException(409, "全托管已关闭，未提交微调后的任务")
                 request = (_tuned_request(shot, shot["tuningPending"]) if shot.get("tuningPending")
                            else AgentCreatePayload(**shot["request"]))
+                _check_approved_request(shot, request, tuning=shot.get("tuningPending"))
                 run = await video_service.create_run(
                     request,
                     user,
@@ -2070,6 +2114,7 @@ def stage_limit_tunings(
         try:
             assert_task_submission_allowed(user)
             key, request = _choose_tuning(shot, choices.get(str(number)))
+            _check_approved_request(shot, request, tuning=key)
             check_image_mentions(request)
             price = price_shot(request, user)
             if price > shot.get("approvedCredits", shot["credits"]):

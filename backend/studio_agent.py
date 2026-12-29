@@ -183,14 +183,18 @@ class StudioAgentDeps:
     video_mode: DirectorVideoMode = "preset"
     execution_mode: DirectorExecutionMode = "confirm"
     images: studio_references.ImageSelection = studio_references.ImageSelection()
+    # The chat endpoint supplies these from the latest user message only.
+    # Model-generated tool arguments cannot opt out of reference preservation.
+    current_brief: str = ""
+    new_brief: bool = False
 
 
 AUTO_EXECUTION_INSTRUCTIONS = """
 ## 全托管自主执行模式（当前已开启，优先于上方关于「等待点确认」的说明）
-- 当前对话已开启「全托管」模式：你已获得用户授权，可直接自主完成用户权限范围内的全部站内创作与管理操作，实现「一句话交付，全程托管」。
+- 当前对话已开启「全托管」模式。只执行用户明确要求的操作。追问进度、质疑结果、要求继续跟进都不授权另起任务或更改原方案。
 - 只要需求明确、无需关键澄清，不要反问琐碎细节，也不要停下来要求用户点「确认并生成」——直接设计分镜并调用工具启动执行：
   1. 调用 propose_production_plan 时系统会自动批准并立刻提交生成；两阶段方案（先补参考图再生成视频）在参考图全部成功后会自动衔接进入视频生成，无需二次确认。
-  2. 单条图片/视频生成或要指定输出文件夹时，可直接调用 create_single_run；修改既有方案单个镜头时，revise_plan_shot 会直接更新并重新提交生成。
+  2. 新的单条图片/视频任务或要指定输出文件夹时可调用 create_single_run。用户明确要求修改草稿时可调用 revise_plan_shot。禁止用这些工具处理失败重试。
   3. 样片转正片、视频超分（create_run_follow_up）、镜头试拍与采用（generate_shot_take / select_shot_take）、取消/删除任务（propose_cancel_runs / propose_delete_runs）、资产库管理（保存生成图或参考图到资产库、改名分类、删除）、输出文件夹与历史整理（创建/重命名/移动/删除文件夹、检索历史）、找灵感搜索与视频拆解（search_inspiration / create_inspiration_report / get_inspiration_reports）、调整个人创作/导演预设与通知偏好（get_my_preferences / update_my_preferences / manage_my_notifications）、控制自动跟进与重试（set_plan_autopilot / set_run_auto_retry）、重命名或置顶当前对话（update_current_conversation）均可直接执行。
 - 严格依据工具返回值向用户汇报：
   - 若工具返回 autoExecuted=true 或 status=running/queued/completed，明确告知用户已自动启动生成或已完成操作，并汇报扣费积分与任务/方案编号。
@@ -207,17 +211,20 @@ FRAME_PLANNING_INSTRUCTIONS = """
 - 缺少的帧放入 reference_images，每张写一段完整的静态画面提示词，注明该帧的姿态、构图和光线。
   在分镜 image_ids 的对应位置填写 asset:代号。同一画面作为前一镜尾帧和后一镜首帧时可共用一个代号。两帧画幅保持一致，
   分镜约定的 ratio 用于准备图片，实际视频画幅由首帧决定。一份首尾帧方案最多 10 个分镜、20 张待生成图片。
-- 补图和生成视频分开确认。用户要求改变既有方案的生成方式时，重新提交方案供确认。
+- 补图和生成视频分开确认。已提交的任务不得更换生成方式，失败时不得改用补帧方案。
 - 补帧按个人中心的 frameImageModel 优先选模，默认 Seedream 5.5。以方案卡片返回的实际模型和积分为准。
 """.strip()
 
 
 REFERENCE_INSTRUCTIONS = """
 ## 提交前逐镜核对参考图
+- 无论失败多少次，每镜都必须使用最初绑定的原图文件、顺序和角色。绝对禁止用文字描述、重绘图、补图或其他素材代替原图，也不能把原图挪到其他镜头充数。不得提出、推荐或用选择题诱导这些方案。
+- 用户追问状态、指出不像原图或催促重试时，查询原方案和实际任务；仅在原方案内跟进。不要新建方案、单条任务、试拍或改镜头。缺图或无法按原样提交时停止并说明原因，不得降级。用户另开新项目可在消息开头写「新任务：」。
+- 绑定记录只证明提交了哪些素材，不能证明成片还原了外观。未查看成片时不得声称人物一致，不要猜测过审原因。
 - 消息里的图片用于理解需求。生成模型只收到工具参数 image_ids 提交的原图，文字描述、文件名、@名称 或查询素材库都不能代替传图。
 - 先按用户要求核对本次附件和对话中明确沿用的图片。用户要求使用资产库中的角色或场景时用 list_library_assets 查真实 id，重名时先确认。不要自行使用无关旧图。
 - 每个涉及该角色、商品或场景的镜头都要单独绑定所需原图。全能参考的 image_roles 与 image_ids 按顺序对应，在提示词里用 @名称。不得为了通过数量限制或预设而删图或换成纯文字生成。
-- 如果先补首尾帧或其他图片，在 reference_images 对应项的 image_ids 填原图，再在分镜引用 asset:代号。多张图分属不同镜头时按用途分配，不要全部塞进每一镜。
+- 默认每镜都按用户给的顺序绑定全部原图。仅当用户明确分配到不同镜头时按要求分别绑定。用户明确要求先补帧或启用首尾帧模式时，在 reference_images 对应项的 image_ids 填原图，再在分镜引用 asset:代号。
 - 工具返回 missingImageIds、excludedImageIds 或其他绑定错误时，先核对再修正提交。每项用途不清、用户只想分析或明确排除某图时，遵从用户要求，必要时先澄清。只能按工具实际返回的 references 或 imageIds 说明哪些图片已用于生成。
 """.strip()
 
@@ -226,7 +233,7 @@ RETRY_INSTRUCTIONS = f"""
 ## 已提交任务的原样重试
 - 这套规则优先于自定义提示词和历史对话里的失败处理建议。审核不通过、超时或其他生成失败时，使用用户确认过的原提示词和生成参数原样重试。
 - 用户提供了要直接使用的完整生成提示词时，保留其原文。根据剧本拟写的分镜提示词以用户确认的版本为准。
-- 原样重试期间禁止自行改写、删减、替换或弱化提示词，也禁止通过改模型、参考图或其他参数来重试。后台跟进时禁止另建方案。
+- 原样重试期间禁止自行改写、删减、替换或弱化提示词，也禁止通过改模型、参考图或其他参数来重试。后台跟进及对话续办时均禁止另建方案。到限后仅由系统在原文末尾追加一条固定的技术说明，不允许自由改稿。
 - 开启自动跟进时，脚本在单项任务失败时独立安排原样重试，不等待其余镜头。每个镜头最多自动重试 {studio_actions.MAX_AUTO_RETRIES} 次指的是每轮原样重试次数，参考图也适用。站内实际受理后计次。
 - 全托管方案且对话仍为全托管时，每轮到限后必须主动跟进。系统只在原文末尾补充一条拍摄技术提示，按原单次报价上限启动下一轮，轮数不限，直到成功、用户停止或出现需处理的异常。严禁更改参考图、人物描述或剧本大意，严禁主动删除或弱化原有内容。没有足够空间追加技术说明时保留原文。确认模式到限只报告。不要另建方案或重复提交。
 - 用户要求停止时，遵从服务端的自动跟进状态。若需要执行停止操作，告知用户在当前对话点击「停止本对话重试」，或在有问题的方案卡片点「停止自动重试」。只有查询确认已关闭时，才能说已停止。停止自动重试后，已提交的任务继续处理。
@@ -272,8 +279,8 @@ INSTRUCTIONS = """
    如果工具返回 phase=references，先概括要补的素材及生图积分，请用户点「确认生图」。
    出图后卡片会自动更新，已生成图片会挂到指定分镜；用户在原卡片上另行确认视频，无需再提交方案。
    用户点确认之前，任何内容都还没有生成，不要说已经开始生成。
-6. 用户明确要求只修改某个镜头时，调用 revise_plan_shot 更新原方案该镜头。整体方向变了再提交新方案。
-   如果原方案已补图，先用 get_action_status 查询分镜的参考图 id，在修改后的分镜里复用仍然需要的图片。
+6. 用户明确要求修改草稿中的某个镜头时，先用 get_action_status 查询原图和角色，再调用 revise_plan_shot 更新原方案该镜头。
+   严格保留旧图、顺序和角色。已提交的参考镜头需要用户亲自在卡片上编辑。失败重试不得使用改稿工具。
 7. 用户问进度时，用 list_conversation_plans、get_action_status 或 get_run_status 查询。生成结果会出现在左侧创作台的历史记录里。
    站内每日任务数量限制已取消。历史对话或旧 pauseReason 中的「过去 24 小时创建的生成任务已达上限」是已废弃的站内限制，不能说成当前官方账号限制或要求等 24 小时。
    只有工具返回 submitted=true 或镜头已有新的 runId，才能说已提交/排队/生成中；retryPrepared=true 仅表示准备好，尚未提交。不能声称做过没有工具调用支持的重试；提交被拒不消耗生成重试次数。
@@ -687,6 +694,32 @@ class ClarificationOption(BaseModel):
     detail: str = Field(default="", max_length=120)
 
 
+async def _reference_plan_guard(ctx: RunContext[StudioAgentDeps]) -> Dict[str, Any]:
+    """An ordinary chat turn must not bypass the retry worker by creating a replacement."""
+    deps = ctx.deps
+    if deps.new_brief or not deps.conversation_id:
+        return {}
+    plans = await run_blocking(
+        "director_reference_plan", app_config.get_state_store().list_studio_actions,
+        user_id=deps.user.id, conversation_id=deps.conversation_id, kind=studio_actions.KIND_PLAN,
+        statuses=[studio_actions.STATUS_PENDING, *studio_actions.HISTORY_PLAN_STATUSES],
+        newest_first=True, limit=1,
+    )
+    if not plans:
+        return {}
+    plan = plans[0]
+    shots = plan["payload"]["shots"]
+    previous_images = {key for shot in shots for key in shot["request"].get("imageIds", [])}
+    if not previous_images and not any(shot.get("outcome") == "failed" or shot.get("autoRetries") for shot in shots):
+        return {}
+    return {
+        "error": "请查询原方案并在原方案内跟进，禁止另建任务、重绘、换图或用文字代替。"
+                 "全托管到限后只由系统微调提示词。独立新作品可由用户另开对话或以「新任务：」开头提出。",
+        "originalActionId": plan["id"],
+        "submitted": False,
+    }
+
+
 def _recent_plan_user_messages(ctx: RunContext[StudioAgentDeps]) -> List[str]:
     messages = []
     for message in reversed(getattr(ctx, "messages", [])):
@@ -713,6 +746,10 @@ async def ask_clarification(
     """当创作意图确实不清楚，给出一个问题和 2 至 3 个可点选的答案，等待用户回答。"""
     if ctx.deps.automatic_followup or ctx.deps.clarification_pending:
         return {"error": "已有问题或正在后台处理，请等待用户"}
+    if re.search(r"换图|重绘|纯文|文字描述|文生图|文生视频|(?:替换|去掉|不带|不传|不用|移除|删掉|改用).{0,8}(?:图|素材|照片|文字)",
+                 " ".join([question, *(opt.label + opt.detail for opt in options)])):
+        if ctx.deps.images.required or await _reference_plan_guard(ctx):
+            return {"error": "禁止建议换图、删图或以文字替代参考图。请保留原图并说明实际任务状态。"}
     if not question.strip() or len(question) > 200 or not 2 <= len(options) <= 3:
         return {"error": "请给出一个简短的问题和 2 至 3 个选项"}
     if len({option.label.strip() for option in options if option.label.strip()}) != len(options):
@@ -726,7 +763,7 @@ async def revise_plan_shot(
     ctx: RunContext[StudioAgentDeps], action_id: str, shot_number: int, edit: studio_actions.DirectorShotEdit,
     duration_quote: str = "",
 ) -> Dict[str, Any]:
-    """修改指定分镜。改图时在 edit.image_ids 给出本镜完整图序，并同步 image_roles。全托管模式会重新提交该镜，确认模式等待确认。改时长时在 duration_quote 填写用户原话。"""
+    """按用户明确要求修改分镜。草稿只允许在原图及角色之后追加用户指定的新图。失败重试不得使用此工具。改时长时在 duration_quote 填写用户原话。"""
     if ctx.deps.automatic_followup or ctx.deps.clarification_pending:
         return {"error": "请等待用户确认后再修改分镜"}
     try:
@@ -737,6 +774,10 @@ async def revise_plan_shot(
         if not 1 <= shot_number <= len(shots):
             return {"error": "分镜序号无效"}
         shot = shots[shot_number - 1]
+        if shot["request"].get("imageIds") and not re.search(
+            r"改|调|加|补|增|把|换|编辑|缩短|延长", ctx.deps.current_brief,
+        ):
+            return {"error": "用户没有明确要求编辑参考镜头，请查询原方案，禁止擅自修改。"}
         ids = getattr(edit, "image_ids", None)
         if error := ctx.deps.images.check(ids if ids is not None else shot["request"].get("imageIds") or []):
             error["error"] = "请在 edit.image_ids 中补齐本镜所需的参考图，包含保留的旧图，并同步 image_roles。"
@@ -746,7 +787,8 @@ async def revise_plan_shot(
             if not studio_plan_preferences.quote_allows_duration(quote, edit.duration, shot_number):
                 return {"error": "改动单镜头时长需要用户明确要求，请在 duration_quote 填写其原话。"}
         await studio_actions.edit_plan_shot(action_id, shot["index"], ctx.deps.user, edit,
-                                           director_style=(ctx.deps.director_defaults or {}).get("style", ""))
+                                           director_style=(ctx.deps.director_defaults or {}).get("style", ""),
+                                           additional_images=ctx.deps.images.required)
         if ctx.deps.execution_mode == "auto":
             try:
                 approved = await studio_actions.auto_dispatch_edited_shot(action_id, shot["index"], ctx.deps.user)
@@ -791,7 +833,9 @@ async def propose_production_plan(
     if ctx.deps.clarification_pending:
         return {"error": "请等待用户回答选择题后再提交方案"}
     if ctx.deps.automatic_followup:
-        return {"error": "后台跟进按原方案重试。用户明确要求修改时，可在对话中提交新方案供确认"}
+        return {"error": "后台跟进只能按原方案重试，不能另建方案。"}
+    if blocked := await _reference_plan_guard(ctx):
+        return blocked
     defaults = ctx.deps.director_defaults or {}
     shots, error = studio_plan_preferences.apply_presets(
         shots, defaults, _recent_plan_user_messages(ctx), preset_overrides or (), total_duration,
@@ -799,8 +843,11 @@ async def propose_production_plan(
     )
     if error:
         return error
-    binding_error = ctx.deps.images.check(
-        key for item in [*shots, *(reference_images or ())] for key in item.image_ids
+    binding_error = ctx.deps.images.check_plan(
+        [shot.image_ids for shot in shots],
+        {f"asset:{item.key}": item.image_ids for item in reference_images or ()},
+        brief=ctx.deps.current_brief,
+        frame_mode=ctx.deps.video_mode == "frames2video" or defaults.get("taskType") == "frames2video",
     )
     if binding_error:
         return binding_error
@@ -1000,8 +1047,10 @@ async def create_single_run(
         return {"error": "后台跟进期间不能新建独立生成任务"}
     if ctx.deps.execution_mode != "auto":
         return {"error": "当前处于「确认」模式，请改用 propose_production_plan 提交方案等待用户确认，或让用户切换到「全托管」模式"}
-    if error := ctx.deps.images.check(image_ids or []):
+    if error := ctx.deps.images.check(image_ids or [], ordered=True):
         return error
+    if blocked := await _reference_plan_guard(ctx):
+        return blocked
     try:
         media = task_media_kind(task_type)
         chosen_model = model.strip() or await run_blocking("director_default_model", default_generation_model, task_type)
@@ -1099,6 +1148,9 @@ async def create_run_follow_up(
         return {"error": "请等待用户回答选择题后再执行操作"}
     if ctx.deps.automatic_followup:
         return {"error": "后台跟进期间不能发起新的后续处理"}
+    if not re.search(r"超分|转正片", ctx.deps.current_brief):
+        if blocked := await _reference_plan_guard(ctx):
+            return blocked
     try:
         source, _ = await run_blocking(
             "director_followup_source", follow_up_service._source_run_and_shot, run_id, ctx.deps.user,
@@ -1144,6 +1196,9 @@ async def generate_shot_take(
     """
     if ctx.deps.clarification_pending or ctx.deps.automatic_followup:
         return {"error": "当前状态不能发起试拍"}
+    if not re.search(r"试拍|预览图|备选版本", ctx.deps.current_brief):
+        if blocked := await _reference_plan_guard(ctx):
+            return blocked
     try:
         action = studio_actions.get_owned_action(action_id, ctx.deps.user)
         if action["kind"] != studio_actions.KIND_PLAN:

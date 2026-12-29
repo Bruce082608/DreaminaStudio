@@ -646,11 +646,11 @@ def _check_saved_references(envelope: NovelEnvelope, arguments: Sequence[str]) -
         return
     config = envelope.data.get("config")
     generation = config.get("generation") if isinstance(config, dict) else None
-    if not isinstance(generation, dict):
-        # Older CLI versions return only the node id and state.
+    if not isinstance(generation, dict) and not any(name.startswith("图片") for name in expected):
         logger.info("Novel node did not echo a generation config for %d references.", len(expected))
         return
-    saved = generation.get("references") or []
+    # Never run a paid image-reference job when the saved node cannot be verified.
+    saved = (generation.get("references") or []) if isinstance(generation, dict) else []
     actual = [item["name"] for item in saved
               if isinstance(item, dict) and isinstance(item.get("name"), str) and item.get("ref")]
     if len(actual) != len(expected) or set(actual) != set(expected):

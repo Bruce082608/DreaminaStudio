@@ -3932,14 +3932,15 @@ test('director shows the full-auto charge and prompt adjustment risk on hover an
   await mode.hover();
   await expect(hint).toContainText('消耗积分');
   await expect(hint).toContainText('重试总次数不限');
-  await expect(hint).toContainText('剧本呈现可能有变化');
+  await expect(hint).toContainText('按原顺序提交参考图');
+  await expect(hint).toContainText('缺图即暂停，绝不用文字或重绘图替代');
   await mode.click();
   const auto = composer.getByRole('option', { name: '全托管', exact: true });
   const manual = composer.getByRole('option', { name: '确认', exact: true });
   await manual.hover();
   await expect(hint).toHaveCount(0);
   await auto.hover();
-  await expect(hint).toContainText('微调提示词并开启下一轮');
+  await expect(hint).toContainText('只在原提示词末尾补充一条拍摄说明');
   await expect(auto).toHaveAccessibleDescription(/积分.*剧本/);
   await expect(hint).toBeInViewport({ ratio: 1 });
   const box = (await page.locator('.studio-agent-panel').boundingBox())!;

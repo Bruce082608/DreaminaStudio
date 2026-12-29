@@ -154,7 +154,7 @@ def serial_active_run_count(user_id: str) -> int:
 
 
 def assert_owned_references(
-    reference_ids: List[str], expected_kind: str, user_id: str, *, check_files: bool = False,
+    reference_ids: List[str], expected_kind: str, user_id: str, *, check_files: bool = False, verify_image: bool = False,
 ) -> None:
     kind_label = REFERENCE_KIND_LABELS[expected_kind]
     for reference_id in reference_ids:
@@ -169,13 +169,16 @@ def assert_owned_references(
                 status_code=400,
                 detail=f"参考素材 {reference.name} 不是{kind_label}文件",
             )
-        if check_files and not agent_service.reference_file_available(reference):
-            raise HTTPException(status_code=400, detail=f"参考{kind_label}「{reference.name}」文件缺失或不完整，请重新上传")
+        if check_files and not agent_service.reference_file_available(reference, verify_image=verify_image):
+            raise HTTPException(status_code=400, detail=f"参考{kind_label}「{reference.name}」文件缺失、不完整或与原文件不符，请重新上传")
 
 
-def assert_reference_files(payload: AgentCreatePayload, user_id: str, pending: Collection[str] = ()) -> None:
+def assert_reference_files(
+    payload: AgentCreatePayload, user_id: str, pending: Collection[str] = (), *, verify_images: bool = False,
+) -> None:
     """Only a not-yet-rendered storyboard image can legitimately have no file."""
-    assert_owned_references([key for key in payload.imageIds if key not in pending], "image", user_id, check_files=True)
+    assert_owned_references([key for key in payload.imageIds if key not in pending], "image", user_id,
+                            check_files=True, verify_image=verify_images)
     assert_owned_references(payload.videoIds, "video", user_id, check_files=True)
     assert_owned_references(payload.audioIds, "audio", user_id, check_files=True)
 
@@ -484,7 +487,7 @@ async def create_run(
         await run_blocking('generation_availability', assert_model_available, task_type, validated_request.model, user)
         await run_blocking('generation_provider_ready', assert_provider_ready, validated_request.model, user)
         if payload.imageIds or payload.videoIds or payload.audioIds:
-            await run_blocking('generation_reference_files', assert_reference_files, payload, user.id)
+            await run_blocking('generation_reference_files', assert_reference_files, payload, user.id, verify_images=True)
 
         user_is_admin = is_admin_role(user.role)
         bypass_queue = generation_allows_parallel(task_type, validated_request.model) or user_is_admin

@@ -22,13 +22,23 @@ HISTORY_FOLDER_KEY = re.compile(r'^folder:[A-Za-z0-9_-]{1,64}$')
 UNFILED_FOLDER_KEY = 'folder:unfiled'
 
 
-def upload_file_available(path: str, expected_size: int) -> bool:
-    """Reject missing and truncated files, including during deduplication."""
+def upload_digest(path: str) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def upload_file_available(path: str, expected_size: int, expected_digest: Optional[str] = None) -> bool:
+    """Reject missing, truncated or replaced files, including during deduplication."""
     try:
         info = Path(path).stat()
+        if not stat.S_ISREG(info.st_mode) or not info.st_size or (expected_size and info.st_size != expected_size):
+            return False
+        return not expected_digest or upload_digest(path) == expected_digest
     except OSError:
         return False
-    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and (not expected_size or info.st_size == expected_size)
 
 
 class StateStoreError(RuntimeError):
@@ -2851,6 +2861,16 @@ class StateStore:
             )
             return normalized
 
+    def pin_upload_digest(self, reference_id: str, user_id: str, path: str, digest: str) -> bool:
+        """First use of a pre-checksum image. A concurrent reader cannot replace a pinned hash."""
+        with self.transaction() as connection:
+            return connection.execute(
+                """UPDATE uploaded_references SET content_sha256 = ?
+                   WHERE id = ? AND user_id = ? AND path = ?
+                     AND (content_sha256 IS NULL OR content_sha256 = ?)""",
+                (digest, reference_id, user_id, path, digest),
+            ).rowcount == 1
+
     def _reusable_reference_upload(self, connection: sqlite3.Connection, payload: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """The user's earlier ordinary upload of the same file, if it is still on disk.
 
@@ -2871,7 +2891,8 @@ class StateStore:
         ).fetchall()
         for row in rows:
             existing = self._decode_uploaded_reference(row)
-            if not upload_file_available(existing["path"], existing["sizeBytes"]):
+            checksum = existing["contentSha256"] if existing.get("mediaType", "image") == "image" else None
+            if not upload_file_available(existing["path"], existing["sizeBytes"], checksum):
                 continue
             now = time.time()
             connection.execute(
@@ -2925,7 +2946,8 @@ class StateStore:
                         existing = self._decode_uploaded_reference(row)
                         if existing.get("contentSha256") != payload["contentSha256"] or existing["sizeBytes"] != payload["sizeBytes"]:
                             raise IdempotencyConflictError("上传重试标识对应的文件内容不同，请重新选择文件")
-                        if not upload_file_available(existing["path"], existing["sizeBytes"]):
+                        checksum = existing["contentSha256"] if existing.get("mediaType", "image") == "image" else None
+                        if not upload_file_available(existing["path"], existing["sizeBytes"], checksum):
                             raise IdempotencyConflictError("此前上传的文件已不可用，请重新选择文件")
                         return existing
                 reusable = self._reusable_reference_upload(connection, payload)

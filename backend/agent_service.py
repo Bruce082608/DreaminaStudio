@@ -105,7 +105,7 @@ try:
         UploadedReference,
     )
     from .settings_service import load_agent_settings
-    from .state_store import RecordNotFoundError, upload_file_available
+    from .state_store import RecordNotFoundError, upload_digest, upload_file_available
     from . import account_service
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config, runtime_state
@@ -204,7 +204,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         UploadedReference,
     )
     from settings_service import load_agent_settings
-    from state_store import RecordNotFoundError, upload_file_available
+    from state_store import RecordNotFoundError, upload_digest, upload_file_available
     import account_service
 
 logger = logging.getLogger("dreamina_backend")
@@ -1052,9 +1052,20 @@ def run_media_kind(run: AgentRun) -> str:
     return task_media_kind(run_task_type(run))
 
 
-def reference_file_available(reference: UploadedReference) -> bool:
-    """An upload record may outlive its file or point at an interrupted copy."""
-    return upload_file_available(reference.path, reference.sizeBytes)
+def reference_file_available(reference: UploadedReference, *, verify_image: bool = False) -> bool:
+    """Check the actual image before charging and again when the worker reads it."""
+    if not verify_image or reference.contentSha256:
+        return upload_file_available(reference.path, reference.sizeBytes, reference.contentSha256 if verify_image else None)
+    if not upload_file_available(reference.path, reference.sizeBytes):
+        return False
+    try:
+        digest = upload_digest(reference.path)
+    except OSError:
+        return False
+    if not get_state_store().pin_upload_digest(reference.id, reference.userId, reference.path, digest):
+        return False
+    reference.contentSha256 = digest
+    return True
 
 
 def _resolve_reference_paths(run: AgentRun, reference_ids: List[str], kind: str) -> List[Path]:
@@ -1062,7 +1073,7 @@ def _resolve_reference_paths(run: AgentRun, reference_ids: List[str], kind: str)
     for reference_id in reference_ids:
         reference = uploaded_references.get(reference_id)
         if (not reference or reference.userId != run.userId or (reference.mediaType or "image") != kind
-                or not reference_file_available(reference)):
+                or not reference_file_available(reference, verify_image=kind == "image")):
             # Dropping even one path shifts all subsequent labels and frames.
             raise ExternalProviderError("参考素材已失效或文件不完整，请重新上传后生成", code="MissingReference")
         paths.append(Path(reference.path))

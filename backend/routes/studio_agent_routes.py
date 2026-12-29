@@ -26,7 +26,7 @@ from pydantic_ai.ui.vercel_ai.response_types import DoneChunk, FinishChunk, Star
 try:
     from .. import account_service, agent_service, app_config, studio_actions, studio_agent, studio_conversations, studio_director, conversation_view, studio_gateway
     from ..app_config import get_state_store
-    from ..studio_references import select_images
+    from ..studio_references import new_brief, select_images
     from ..runtime_state import uploaded_references
     from ..studio_director_identity import DirectorIdentity, public_messages
     from ..deps import get_current_user, require_super_admin
@@ -59,7 +59,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import conversation_view
     import studio_gateway
     from app_config import get_state_store
-    from studio_references import select_images
+    from studio_references import new_brief, select_images
     from runtime_state import uploaded_references
     from studio_director_identity import DirectorIdentity, public_messages
     from deps import get_current_user, require_super_admin
@@ -323,7 +323,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             deps=studio_agent.StudioAgentDeps(
                 user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
                 video_mode=video_mode, execution_mode=execution_mode,
-                images=images,
+                images=images, current_brief=user_text, new_brief=new_brief(user_text, attachments),
             ),
             model=model,
             model_settings=model.reply_settings(reasoning_effort),

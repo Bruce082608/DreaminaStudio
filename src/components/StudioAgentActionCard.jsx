@@ -434,7 +434,7 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
         />
         <span>
           失败的{item}立即按原提示词重提，{view.autoExecute ? '每轮' : '每项'}最多 {maxRetries} 次。生成失败退回积分。{nextStep}。
-          {view.autoExecute ? '每轮到限后微调提示词继续，重试总次数不限，可能额外扣积分。' : null}
+          {view.autoExecute ? '每轮到限后保留原图，只微调提示词。重试不限次，可能额外扣积分。' : null}
         </span>
       </label>
     );
@@ -449,7 +449,7 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
           : view.awaitingRetryFollowup ? `本轮原样重试已达 ${maxRetries} 次上限，AI 导演正在跟进。`
           : view.status === 'partial' ? '自动跟进已暂停。'
             : view.directorBusy ? 'AI 导演正在根据生成结果处理…'
-            : view.autoExecute ? `失败的${item}会单独重试。每轮 ${maxRetries} 次后微调提示词继续，重试总次数不限。`
+            : view.autoExecute ? `失败的${item}会单独重试。每轮 ${maxRetries} 次后保留原图，只微调提示词。重试总次数不限。`
             : `失败的${item}会单独按原提示词重提，${nextStep}。`}
       </span>
       <button type="button" disabled={busy} onClick={() => onToggleFollow(!view.autoFollow)}>

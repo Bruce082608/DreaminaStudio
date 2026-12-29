@@ -47,7 +47,14 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.store.update_studio_action(action_id, payload=payload)
 
     async def test_three_full_rounds_keep_charging_once_until_delivery_without_growing_the_prompt(self):
-        action_id = await self.start_plan()
+        roles = ["茶壶", "茶杯", "庭院"]
+        ids = [self.add_reference(f"ref-round-{i}", self.alice, name=f"{role}.png").id
+               for i, role in enumerate(roles)]
+        plan = studio_actions.propose_plan(self.alice, self.conversation_id, "茶馆", "", [
+            shot(task_type="multimodal2video", prompt="@庭院里，@茶壶向@茶杯倒茶。", image_ids=ids, image_roles=roles),
+        ], auto_execute=True)
+        action_id = plan["actionId"]
+        await studio_actions.approve(action_id, self.alice, expected_credits=plan["totalCredits"])
         for _ in range(studio_actions.MAX_AUTO_RETRIES):
             self.fail_refunded(action_id)
             await studio_actions.dispatch_plan(action_id, per_shot=True)
@@ -108,7 +115,32 @@ class RetryLimitTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.scheduler.tasks), 94)
         runs = self.store.list_agent_runs(user_id=self.alice.id)
         self.assertEqual(len({r["idempotencyKey"] for r in runs}), 94)
+        allowed = {original["idea"], *(original["idea"] + "\n" + note for note in studio_actions.TUNING_NOTES.values())}
+        for run in runs:
+            self.assertEqual((run["imageIds"], run["imageRoles"]), (ids, roles))
+            self.assertEqual(run["taskType"], "multimodal2video")
+            self.assertIn(run["idea"], allowed)
+            self.assertIn("庭院@image_file_3里，茶壶@image_file_1向茶杯@image_file_2", run["scenes"][0]["prompt"])
         self.assertEqual(self.balance(self.alice), 500 - tuned["credits"])
+
+    async def test_dispatch_refuses_changed_slots_even_after_server_restart(self):
+        ids = [self.add_reference(f"ref-guard-{i}", self.alice).id for i in range(2)]
+        plan = studio_actions.propose_plan(self.alice, self.conversation_id, "茶馆", "", [
+            shot(task_type="multimodal2video", image_ids=ids, image_roles=["茶杯", "庭院"]),
+        ], auto_execute=True)
+        action_id = plan["actionId"]
+        await studio_actions.approve(action_id, self.alice, expected_credits=plan["totalCredits"])
+        self.fail_refunded(action_id)
+        state = self.action(action_id)["payload"]
+        state["shots"][0]["request"]["imageIds"].reverse()
+        self.store.update_studio_action(action_id, payload=state)
+        main.agent_runs.clear()
+        await studio_actions.dispatch_running_plans()
+        current = self.action(action_id)
+        self.assertEqual(current["status"], "partial")
+        self.assertIn("与原方案不符", current["payload"]["pauseReason"])
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assertEqual(len(self.scheduler.tasks), 1)
 
     async def test_four_exhausted_shots_are_reported_together_without_a_nudge(self):
         with patch.object(app_config, "MAX_ACTIVE_RUNS_PER_USER", 4):
