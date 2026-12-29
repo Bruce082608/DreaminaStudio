@@ -14,7 +14,7 @@ try:
     from .jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderError, ExternalTaskPending
     from .provider_submission import poll_headers, submission_headers, task_receipt
-    from .provider_media import DOWNLOAD_TIMEOUT, is_mp4, reference_prompt, signed_provider_media_url
+    from .provider_media import DOWNLOAD_TIMEOUT, publish_download, reference_prompt, signed_provider_media_url
     from .zexi_catalog import ZEXI_MODELS
     from .zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
 except ImportError:  # pragma: no cover - flat layout fallback
@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from provider_errors import ExternalProviderError, ExternalTaskPending
     from provider_submission import poll_headers, submission_headers, task_receipt
-    from provider_media import DOWNLOAD_TIMEOUT, is_mp4, reference_prompt, signed_provider_media_url
+    from provider_media import DOWNLOAD_TIMEOUT, publish_download, reference_prompt, signed_provider_media_url
     from zexi_catalog import ZEXI_MODELS
     from zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
 
@@ -224,7 +224,6 @@ def _media_url(task_id: str, value: Any) -> httpx.URL:
 
 async def _download(client: httpx.AsyncClient, model: str, task_id: str, url: httpx.URL, output_dir: Path) -> Path:
     destination = Path(output_dir) / f"zexi-{task_id}.mp4"
-    temporary = destination.with_suffix(".mp4.part")
     pending = ExternalTaskPending(task_id, "泽西成片暂时无法下载，将继续查询原任务", status="completed")
     # httpx normally logs the full request URL at INFO, including private signatures.
     logger = logging.getLogger("httpx")
@@ -238,20 +237,12 @@ async def _download(client: httpx.AsyncClient, model: str, task_id: str, url: ht
         async with client.stream("GET", url, timeout=DOWNLOAD_TIMEOUT, follow_redirects=False) as response:
             if response.status_code in {401, 402, 403}:
                 raise _error(model, response.status_code, {}, task_id)
-            if response.status_code != 200:
-                raise pending
-            with temporary.open("wb") as handle:
-                async for chunk in response.aiter_bytes(1024 * 1024):
-                    handle.write(chunk)
-        if not is_mp4(temporary):
-            raise pending
-        temporary.replace(destination)
+            await publish_download(response, destination)
         return destination
     except (httpx.HTTPError, httpx.InvalidURL, OSError):
         raise pending from None
     finally:
         logger.removeFilter(hide_private_url)
-        temporary.unlink(missing_ok=True)
 
 
 def _record_usage(shot: Any, task: dict, model: str, resolution: str, has_input_video: bool) -> None:

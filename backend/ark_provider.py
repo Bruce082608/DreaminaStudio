@@ -32,7 +32,7 @@ try:
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from .provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
-    from .provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
+    from .provider_media import download_to as _download, image_url_for as _image_url
     from .provider_media import reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -42,7 +42,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
-    from provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
+    from provider_media import download_to as _download, image_url_for as _image_url
     from provider_media import reference_prompt, signed_provider_media_url
 
 logger = logging.getLogger("dreamina_backend")
@@ -432,16 +432,15 @@ async def _collect_success(
     destination = Path(output_dir) / f"ark-{re.sub(r'[^A-Za-z0-9_-]', '', task_id)[:80]}.mp4"
     try:
         await _download(video_url, destination)
-    except httpx.HTTPError as exc:
-        raise ExternalTaskPending(task_id, "方舟视频下载暂时失败，将重新查询原任务", status="succeeded", detail=str(exc)) from exc
-    if not _is_mp4(destination) or destination.stat().st_size == 0:
-        destination.unlink(missing_ok=True)
-        raise ExternalTaskPending(task_id, "方舟视频文件不完整，将重新下载", status="succeeded", detail="invalid mp4")
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+        raise ExternalTaskPending(
+            task_id, "方舟视频下载暂时失败，将重新查询原任务", status="succeeded", detail=type(exc).__name__,
+        ) from exc
     last_frame_url = str(content.get("last_frame_url") or "").strip()
     if last_frame_url:
         try:
             await _download(last_frame_url, Path(output_dir) / "last_frame.png")
-        except httpx.HTTPError:
+        except (httpx.HTTPError, httpx.InvalidURL, OSError):
             logger.info("Ark last frame download failed for task %s", task_id)
     usage = task.get("usage") if isinstance(task.get("usage"), dict) else {}
     tokens = usage.get("completion_tokens")

@@ -28,7 +28,7 @@ try:
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from .provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
-    from .provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
+    from .provider_media import download_to, image_url_for, reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
     from provider_submission import check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_receipt
-    from provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
+    from provider_media import download_to, image_url_for, reference_prompt, signed_provider_media_url
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -391,11 +391,10 @@ async def _collect_success(
     destination = Path(output_dir) / f"minimax-{re.sub(r'[^A-Za-z0-9_-]', '', task_id)[:80]}.mp4"
     try:
         await download_to(video_url, destination)
-    except httpx.HTTPError as exc:
-        raise ExternalTaskPending(task_id, "MiniMax 视频下载暂时失败，将重新查询原任务", status="succeeded", detail=str(exc)) from exc
-    if not is_mp4(destination) or destination.stat().st_size == 0:
-        destination.unlink(missing_ok=True)
-        raise ExternalTaskPending(task_id, "MiniMax 视频文件不完整，将重新下载", status="succeeded", detail="invalid mp4")
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+        raise ExternalTaskPending(
+            task_id, "MiniMax 视频下载暂时失败，将重新查询原任务", status="succeeded", detail=type(exc).__name__,
+        ) from exc
     usage = task.get("usage") if isinstance(task.get("usage"), dict) else {}
     if usage:
         tokens = usage.get("total_tokens")

@@ -5,7 +5,9 @@ audio (and oversized images) are exposed through short-lived signed URLs under
 ``/api/provider-media/...`` so providers can fetch private uploads.
 """
 import base64
+import logging
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Iterable, List, Optional
@@ -17,12 +19,12 @@ try:
     from . import app_config
     from .auth import provider_media_signing_key
     from .provider_errors import ExternalProviderError
-    from .security_utils import sign_download_path
+    from .security_utils import detect_image_type, detect_media_type, sign_download_path
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from auth import provider_media_signing_key
     from provider_errors import ExternalProviderError
-    from security_utils import sign_download_path
+    from security_utils import detect_image_type, detect_media_type, sign_download_path
 
 PROVIDER_MEDIA_TTL_SECONDS = 1800
 INLINE_IMAGE_MAX_BYTES = 8 * 1024 * 1024
@@ -68,23 +70,69 @@ def image_url_for(path: Path, inline_budget: List[int]) -> str:
 
 async def download_to(url: str, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".part")
     async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
         async with client.stream("GET", url) as response:
-            response.raise_for_status()
-            with temporary.open("wb") as handle:
-                async for chunk in response.aiter_bytes(1024 * 1024):
-                    handle.write(chunk)
-    temporary.replace(destination)
+            await publish_download(response, destination)
+
+
+async def publish_download(response: httpx.Response, destination: Path) -> None:
+    """Publish only a complete response. Concurrent attempts own distinct files."""
+    # These clients request the whole object, never a byte range.
+    if response.status_code != 200 or "content-range" in response.headers:
+        raise httpx.ReadError(f"Expected a complete media response (HTTP {response.status_code})")
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".part", delete=False) as handle:
+            temporary = Path(handle.name)
+            async for chunk in response.aiter_bytes(1024 * 1024):
+                handle.write(chunk)
+            size = handle.tell()
+        # Content-Length counts encoded bytes, while aiter_bytes transparently
+        # decompresses the response. Compare only like-for-like byte counts.
+        length = response.headers.get("content-length")
+        if length is not None and response.headers.get("content-encoding", "identity").lower() == "identity":
+            if not length.isdecimal() or length.lstrip("0") != str(size):
+                raise httpx.ReadError("Incomplete media download")
+        if not size or (destination.suffix.lower() == ".mp4" and not is_mp4(temporary)):
+            raise httpx.ReadError("Invalid or empty media download")
+        if destination.suffix.lower() == ".png":
+            with temporary.open("rb") as frame:
+                if not detect_image_type(frame.read(12)):
+                    raise httpx.ReadError("Invalid last frame")
+        temporary.replace(destination)
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning("Unable to remove a partial media download")
 
 
 def is_mp4(path: Path) -> bool:
+    """Require a complete ISO BMFF file-type box and room for another box."""
     try:
         with path.open("rb") as handle:
-            header = handle.read(12)
+            header = handle.read(4096)
+            size = handle.seek(0, 2)
     except OSError:
         return False
-    return len(header) >= 8 and header[4:8] == b"ftyp"
+    if len(header) < 16 or header[4:8] != b"ftyp":
+        return False
+    box_size = int.from_bytes(header[:4], "big")
+    extended = box_size == 1
+    if extended:
+        box_size = int.from_bytes(header[8:16], "big")
+    # Size, type, optional 64-bit size, major brand, minor version and
+    # zero or more four-byte compatible brands.
+    minimum_size = 24 if extended else 16
+    if not minimum_size <= box_size <= size - 8 or box_size % 4:
+        return False
+    # Photos and audio can use ftyp too. Normalize the extended header for
+    # the same bounded brand inspection used by the reference-media API.
+    if extended:
+        header = (min(box_size, len(header)) - 8).to_bytes(4, "big") + b"ftyp" + header[16:]
+    return detect_media_type(header) == "video/mp4"
 
 
 def reference_prompt(prompt: str, task_type: str, image_labels: Iterable[str] = ()) -> str:
