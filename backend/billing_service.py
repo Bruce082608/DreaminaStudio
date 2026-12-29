@@ -1117,6 +1117,19 @@ def refund_matches_original_debit(store: Any, connection: sqlite3.Connection, ru
     return False
 
 
+def retry_refund_verified(store: Any, connection: Optional[sqlite3.Connection], run: AgentRun) -> bool:
+    """A marker cannot authorize another paid attempt without both matching ledger entries."""
+    entries = {tx["type"]: tx for tx in store.list_credit_transactions(run_id=run.id, connection=connection)}
+    debit, refund = entries.get("debit"), entries.get("refund")
+    if run.creditCost == 0:
+        return not refund and (not debit or (debit["userId"] == run.userId and debit["amount"] == 0))
+    return bool(
+        run.creditCost > 0 and run.creditChargedAt and run.creditRefundedAt and run.creditRefund == run.creditCost
+        and debit and debit["userId"] == run.userId and debit["amount"] == -run.creditCost
+        and refund and refund["userId"] == run.userId and refund["amount"] == run.creditCost
+    )
+
+
 def settle_run_refund(run: AgentRun, amount: int, description: str) -> Optional[CreditTransaction]:
     if amount <= 0:
         raise ValueError("Refund amount must be positive")

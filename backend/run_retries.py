@@ -10,6 +10,7 @@ from pydantic import ValidationError
 try:
     from . import account_service, agent_service, studio_actions, video_service
     from .app_config import get_state_store
+    from .billing_service import retry_refund_verified
     from .dreamina_capabilities import VIDEO_TASK_TYPES
     from .generation_errors import failure_allows_auto_retry
     from .performance import finish_before_cancel, run_blocking
@@ -20,6 +21,7 @@ except ImportError:  # pragma: no cover
     import agent_service
     import studio_actions, video_service
     from app_config import get_state_store
+    from billing_service import retry_refund_verified
     from dreamina_capabilities import VIDEO_TASK_TYPES
     from generation_errors import failure_allows_auto_retry
     from performance import finish_before_cancel, run_blocking
@@ -29,6 +31,7 @@ except ImportError:  # pragma: no cover
 logger = logging.getLogger("dreamina_backend")
 DISPATCH_INTERVAL_SECONDS = 5.0
 UNCERTAIN_SUBMISSION = "上游提交结果待确认，自动重试已暂停"
+REFUND_UNVERIFIED = "原任务退款尚未到账或流水不匹配，自动重试已暂停，请联系管理员核对"
 
 
 def _supports_retry(run: AgentRun) -> bool:
@@ -70,7 +73,7 @@ def get_run(run_id: str, user: UserRecord, *, follow: bool = True) -> AgentRun:
                 raise
             # The latest attempt may have been deleted while this request was reading it.
             state = None
-    can_start = _confirmed_failure(run)
+    can_start = _confirmed_failure(run) and retry_refund_verified(get_state_store(), None, run)
     if state or can_start:
         run.autoRetry = AgentRunAutoRetry(
             canStart=can_start,
@@ -110,9 +113,13 @@ def set_enabled(run_id: str, user: UserRecord, enabled: bool) -> AgentRun:
         state = store.get_agent_run_retry(root_id, connection=connection)
         if state and state["run_id"] != run.id:
             run = AgentRun(**store.get_agent_run(state["run_id"], connection=connection))
+            if run.userId != user.id:
+                raise HTTPException(status_code=403, detail="只能管理自己的自动重试")
         if enabled and not (state and state["enabled"]) and not _confirmed_failure(run):
             detail = UNCERTAIN_SUBMISSION if run.status == "failed" else "视频生成失败后可开启自动重试"
             raise HTTPException(status_code=409, detail=detail)
+        if enabled and run.status == "failed" and not retry_refund_verified(store, connection, run):
+            raise HTTPException(status_code=409, detail=REFUND_UNVERIFIED)
         if state or enabled:
             store.set_agent_run_retry(
                 root_id, run.id, enabled, run.creditCost or run.estimatedCreditCost or None, connection=connection,
@@ -161,6 +168,9 @@ async def dispatch_ready_retries() -> None:
         if run.creditChargedAt and run.creditCost > 0 and not run.creditRefundedAt:
             continue
         try:
+            if not await run_blocking("auto_retry_ledger", retry_refund_verified, store, None, run):
+                await _finish(run, REFUND_UNVERIFIED)
+                continue
             user = UserRecord(**await run_blocking("auto_retry_user", store.get_user, user_id=run.userId))
             if user.status != "active":
                 await _finish(run, "当前账户不可用，自动重试已暂停")
