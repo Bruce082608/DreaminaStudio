@@ -20,7 +20,7 @@ function AuthenticatorCode({ uri }) {
   ) : null;
 }
 
-export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
+export default function TwoFactorCard({ auth, id, onChangeCredentials }) {
   const fieldId = useId();
   const token = auth?.token;
   const [mfaState, setMfaState] = useState(null);
@@ -85,12 +85,11 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
     setBusy(true);
     setStatus(null);
     try {
-      const nextAuth = await apiRequest('/auth/me/mfa/enable', {
+      await onChangeCredentials(() => apiRequest('/auth/me/mfa/enable', {
         method: 'POST',
         authToken: token,
         body: JSON.stringify({ code: enableCode.trim() }),
-      });
-      onAuthUpdated(nextAuth);
+      }));
       setSetupData(null);
       setEnableCode('');
       setMfaState((prev) => ({ ...(prev || {}), enabled: true, recoveryRemaining: setupData.recoveryCodes.length }));
@@ -108,12 +107,11 @@ export default function TwoFactorCard({ auth, id, onAuthUpdated }) {
     setBusy(true);
     setStatus(null);
     try {
-      const nextAuth = await apiRequest('/auth/me/mfa/disable', {
+      await onChangeCredentials(() => apiRequest('/auth/me/mfa/disable', {
         method: 'POST',
         authToken: token,
         body: JSON.stringify({ password: disablePassword, code: disableCode.trim() }),
-      });
-      onAuthUpdated(nextAuth);
+      }));
       setShowDisable(false);
       setDisablePassword('');
       setDisableCode('');

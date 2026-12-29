@@ -131,7 +131,9 @@ export default function App() {
   const [page, setPage] = useState(getInitialPage);
   const [auth, setAuthState] = useState(() => readStoredAuth());
   const currentAuth = useRef({ auth, persisted: Boolean(auth) });
+  const credentialChange = useRef(null);
   const setAuth = useCallback((next) => {
+    if (next?.token !== credentialChange.current?.token) credentialChange.current = null;
     // Login also works in private contexts that block localStorage.
     currentAuth.current = { auth: next, persisted: Boolean(next && readStoredAuth()?.token === next.token) };
     setAuthState(next);
@@ -183,6 +185,11 @@ export default function App() {
     const { auth: current, persisted } = currentAuth.current;
     if (!current || current.token !== requestToken) return;
     if (nextAuth && nextAuth.user?.id !== current.user.id) return;
+    // A security change can revoke this token before its replacement arrives.
+    if (credentialChange.current?.token === requestToken) {
+      credentialChange.current.deferred = true;
+      return;
+    }
     const stored = readStoredAuth();
     if ((stored || persisted) && stored?.token !== requestToken) return;
     if (!nextAuth) {
@@ -258,6 +265,26 @@ export default function App() {
 
   function handleAuthUpdated(nextAuth) {
     handleSessionRefresh(nextAuth, auth?.token);
+  }
+
+  async function changeCredentials(request) {
+    if (credentialChange.current) throw new Error('请等待当前安全设置保存完成');
+    if (!auth || currentAuth.current.auth?.token !== auth.token) throw new Error('登录状态已变更，请重试');
+    const change = { token: auth.token, deferred: false };
+    credentialChange.current = change;
+    try {
+      const next = await request();
+      if (credentialChange.current === change) {
+        credentialChange.current = null;
+        handleSessionRefresh(next, change.token);
+      }
+      return next;
+    } finally {
+      if (credentialChange.current === change) {
+        credentialChange.current = null;
+        if (change.deferred) sessionRefresh.retry();
+      }
+    }
   }
 
   function handleLogout() {
@@ -386,6 +413,7 @@ export default function App() {
         <ProfilePage
           auth={auth}
           onAuthUpdated={handleAuthUpdated}
+          onChangeCredentials={changeCredentials}
           onLogout={handleLogout}
           onShowAdmin={() => openDesktopPage('admin')}
           onShowCreate={() => goTo(CREATE_ROUTE)}
