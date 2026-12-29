@@ -8,6 +8,7 @@ import asyncio
 import hmac
 import logging
 import os
+import secrets
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -19,12 +20,14 @@ from pydantic import BaseModel, Field
 try:
     from .. import app_config, comfy_provider
     from ..dreamina_capabilities import COMFYUI_PROVIDER
-    from ..state_store import RecordNotFoundError
+    from ..performance import run_blocking
+    from ..state_store import IdempotencyConflictError, RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     import comfy_provider
     from dreamina_capabilities import COMFYUI_PROVIDER
-    from state_store import RecordNotFoundError
+    from performance import run_blocking
+    from state_store import IdempotencyConflictError, RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
 router = APIRouter(prefix="/worker", tags=["worker"])
@@ -84,7 +87,9 @@ def _job_for_worker(job: Dict[str, Any]) -> Dict[str, Any]:
 
 def _load_job(job_id: str) -> Dict[str, Any]:
     try:
-        job = app_config.get_state_store().get_worker_job(job_id)
+        job = app_config.get_state_store().get_worker_job(job_id, require_active_run=True)
+    except IdempotencyConflictError as exc:
+        raise HTTPException(status_code=409, detail="Job is no longer active for this worker") from exc
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Job not found") from exc
     if job["provider"] != COMFYUI_PROVIDER:
@@ -185,50 +190,41 @@ async def upload_result(
     comfy_provider.touch_worker(worker_id)
     output_dir = app_config.OUTPUTS_DIR / job["runId"] / job["sceneId"]
     destination = output_dir / f"wan22-{job_id}.mp4"
-    temporary = output_dir / f".wan22-{job_id}.part"
+    temporary = output_dir / f".wan22-{job_id}-{secrets.token_hex(12)}.part"
     limit = app_config.COMFY_RESULT_MAX_BYTES
 
-    def open_temporary():
+    def publish():
         output_dir.mkdir(parents=True, exist_ok=True)
-        return temporary.open("wb")
+        size, header = 0, b""
+        try:
+            with temporary.open("xb") as handle:
+                while chunk := video.file.read(RESULT_CHUNK_BYTES):
+                    size += len(chunk)
+                    if size > limit:
+                        raise HTTPException(status_code=413, detail="Result video is too large")
+                    if len(header) < 12:
+                        header += chunk[: 12 - len(header)]
+                    handle.write(chunk)
+            if len(header) < 8 or header[4:8] != b"ftyp":
+                raise HTTPException(status_code=400, detail="Result must be an MP4 video")
 
-    size = 0
-    header = b""
-    handle = await asyncio.to_thread(open_temporary)
-    try:
-        while True:
-            chunk = await video.read(RESULT_CHUNK_BYTES)
-            if not chunk:
-                break
-            size += len(chunk)
-            if size > limit:
-                raise HTTPException(status_code=413, detail="Result video is too large")
-            if len(header) < 12:
-                header += chunk[: 12 - len(header)]
-            await asyncio.to_thread(handle.write, chunk)
-    except BaseException:
-        await asyncio.to_thread(handle.close)
-        await asyncio.to_thread(temporary.unlink, True)
-        raise
-    await asyncio.to_thread(handle.close)
-    if size == 0 or len(header) < 8 or header[4:8] != b"ftyp":
-        await asyncio.to_thread(temporary.unlink, True)
-        raise HTTPException(status_code=400, detail="Result must be an MP4 video")
-    await asyncio.to_thread(os.replace, temporary, destination)
-    updated = await asyncio.to_thread(
-        app_config.get_state_store().update_worker_job,
-        job_id,
-        expected_statuses=("claimed", "running"),
-        worker_id=worker_id,
-        status="succeeded",
-        progress=100,
-        stage="succeeded",
-        resultPath=str(destination),
-        progressAt=time.time(),
-    )
-    if not updated:
-        await asyncio.to_thread(destination.unlink, True)
-        raise HTTPException(status_code=409, detail="Job is no longer active for this worker")
+            # Only the winner may replace the public file. If the move fails,
+            # SQLite rolls back and the worker can retry the original receipt.
+            store = app_config.get_state_store()
+            with store.transaction() as connection:
+                updated = store.update_worker_job(
+                    job_id, expected_statuses=("claimed", "running"), worker_id=worker_id,
+                    status="succeeded", progress=100, stage="succeeded",
+                    resultPath=str(destination), progressAt=time.time(), connection=connection,
+                )
+                if not updated:
+                    raise HTTPException(status_code=409, detail="Job is no longer active for this worker")
+                os.replace(temporary, destination)
+            return size
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    size = await run_blocking("worker_result_publish", publish)
     comfy_provider.notify_job_changed(job_id)
     logger.info("Local ComfyUI job %s finished (%s bytes).", job_id, size)
     return {"ok": True, "sizeBytes": size}

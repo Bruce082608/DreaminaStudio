@@ -4321,12 +4321,14 @@ class StateStore:
             "progressAt": row["progress_at"],
         }
 
-    def create_worker_job(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+    def create_worker_job(
+        self, payload: Mapping[str, Any], *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
         job_id = _required_text(payload, "id")
         now = float(payload.get("createdAt") or time.time())
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             connection.execute(
-                "INSERT OR IGNORE INTO worker_jobs ("
+                "INSERT INTO worker_jobs ("
                 "id, provider, run_id, scene_id, user_id, template, status, progress, "
                 "params, inputs, created_at, updated_at"
                 ") VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
@@ -4346,9 +4348,79 @@ class StateStore:
             row = connection.execute("SELECT * FROM worker_jobs WHERE id = ?", (job_id,)).fetchone()
         return self._decode_worker_job(row)
 
-    def get_worker_job(self, job_id: str) -> Dict[str, Any]:
+    def bind_worker_job(
+        self, *, provider: str, run_id: str, scene_id: str, user_id: str,
+        job_id: Optional[str] = None, create: Optional[Mapping[str, Any]] = None,
+        expire_reason: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Publish the pull job and its receipt together, including on legacy recovery."""
+        with self.transaction() as connection:
+            parent = connection.execute(
+                """SELECT r.status, json_extract(s.payload, '$.externalTaskId') AS receipt,
+                          EXISTS (SELECT 1 FROM credit_transactions WHERE run_id = r.id AND type = 'refund') AS refunded
+                   FROM agent_runs r JOIN shots s ON s.run_id = r.id
+                   WHERE r.id = ? AND r.user_id = ? AND s.id = ?""",
+                (run_id, user_id, scene_id),
+            ).fetchone()
+            if not parent or parent["status"] not in ("generating", "queued") or parent["refunded"]:
+                raise IdempotencyConflictError("本地生成任务已关闭或已退款")
+            receipt = parent["receipt"] or job_id
+            if job_id and receipt != job_id:
+                raise IdempotencyConflictError("本地生成任务回执已变更")
+            # Before atomic binding a crash could leave an already claimed job
+            # without a receipt. Never pick arbitrarily among multiple orphans.
+            candidates = connection.execute(
+                """SELECT * FROM worker_jobs WHERE run_id = ? AND scene_id = ?
+                   AND (? IS NULL OR id = ?) LIMIT 2""",
+                (run_id, scene_id, receipt, receipt),
+            ).fetchall()
+            if candidates:
+                row = candidates[0]
+                if len(candidates) != 1 or row["provider"] != provider or row["user_id"] != user_id:
+                    raise IdempotencyConflictError("本地生成任务回执不唯一或归属不一致")
+                job = self._decode_worker_job(row)
+            elif receipt:
+                raise IdempotencyConflictError("找不到原本地生成任务，已阻止重复派发")
+            elif create is None:
+                return None
+            else:
+                job = self.create_worker_job(
+                    {**create, "provider": provider, "runId": run_id, "sceneId": scene_id, "userId": user_id},
+                    connection=connection,
+                )
+            if not parent["receipt"]:
+                connection.execute(
+                    """UPDATE shots SET payload = json_set(payload, '$.externalTaskId', ?)
+                       WHERE id = ? AND run_id = ?""", (job["id"], scene_id, run_id),
+                )
+            if expire_reason and job["status"] in ("pending", "claimed", "running"):
+                self.cancel_worker_jobs(connection, run_id, expire_reason)
+                job.update(status="cancelled", error=expire_reason)
+            return job
+
+    @staticmethod
+    def cancel_worker_jobs(connection: sqlite3.Connection, run_id: str, reason: str) -> None:
+        connection.execute(
+            """UPDATE worker_jobs SET status = 'cancelled', stage = 'cancelled', error = ?, updated_at = ?
+               WHERE run_id = ? AND status IN ('pending', 'claimed', 'running')""",
+            (reason, time.time(), run_id),
+        )
+
+    _BOUND_WORKER_JOB = """
+        AND EXISTS (SELECT 1 FROM agent_runs r JOIN shots s ON r.id = s.run_id
+                    WHERE r.id = worker_jobs.run_id AND r.user_id = worker_jobs.user_id
+                      AND r.status = 'generating' AND s.id = worker_jobs.scene_id
+                      AND json_extract(s.payload, '$.externalTaskId') = worker_jobs.id)
+        AND NOT EXISTS (SELECT 1 FROM credit_transactions WHERE run_id = worker_jobs.run_id AND type = 'refund')
+    """
+
+    def get_worker_job(self, job_id: str, *, require_active_run: bool = False) -> Dict[str, Any]:
         with self.transaction(immediate=False) as connection:
             row = connection.execute("SELECT * FROM worker_jobs WHERE id = ?", (job_id,)).fetchone()
+            if row and require_active_run and not connection.execute(
+                "SELECT 1 FROM worker_jobs WHERE id = ?" + self._BOUND_WORKER_JOB, (job_id,),
+            ).fetchone():
+                raise IdempotencyConflictError("Job is not active for this run")
         if row is None:
             raise RecordNotFoundError(f"Worker job not found: {job_id}")
         return self._decode_worker_job(row)
@@ -4356,8 +4428,15 @@ class StateStore:
     def claim_worker_job(self, *, provider: str, worker_id: str, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
         claimed_at = time.time() if now is None else now
         with self.transaction() as connection:
+            # The home PC has one slot, including jobs claimed before a server restart.
+            if connection.execute(
+                "SELECT 1 FROM worker_jobs WHERE provider = ? AND status IN ('claimed', 'running')"
+                + self._BOUND_WORKER_JOB + " LIMIT 1", (provider,),
+            ).fetchone():
+                return None
             row = connection.execute(
-                "SELECT id FROM worker_jobs WHERE provider = ? AND status = 'pending' ORDER BY created_at, id LIMIT 1",
+                "SELECT id FROM worker_jobs WHERE provider = ? AND status = 'pending'"
+                + self._BOUND_WORKER_JOB + " ORDER BY created_at, id LIMIT 1",
                 (provider,),
             ).fetchone()
             if row is None:
@@ -4376,6 +4455,8 @@ class StateStore:
         *,
         expected_statuses: Optional[Sequence[str]] = None,
         worker_id: Optional[str] = None,
+        expected_progress_at: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
         **fields: Any,
     ) -> Optional[Dict[str, Any]]:
         """Update a job only while its status (and owning worker) still match."""
@@ -4404,9 +4485,13 @@ class StateStore:
         if worker_id is not None:
             conditions.append("worker_id = ?")
             values.append(worker_id)
-        with self.transaction() as connection:
+        if expected_progress_at is not None:
+            conditions.append("progress_at = ?")
+            values.append(expected_progress_at)
+        with self._write_scope(connection) as connection:
             cursor = connection.execute(
-                f"UPDATE worker_jobs SET {', '.join(assignments)} WHERE {' AND '.join(conditions)}",
+                f"UPDATE worker_jobs SET {', '.join(assignments)} WHERE {' AND '.join(conditions)}"
+                + (self._BOUND_WORKER_JOB if worker_id is not None else ""),
                 values,
             )
             if cursor.rowcount == 0:

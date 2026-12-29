@@ -1,5 +1,6 @@
 """Exercise paid local jobs through real admission, dispatch, worker HTTP and recovery."""
 import asyncio
+import sqlite3
 import threading
 import time
 import unittest
@@ -55,6 +56,9 @@ class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
             retry_predicate=agent_service.is_retryable_generation_error,
             availability_predicate=agent_service.is_generation_account_available,
             task_availability_predicate=agent_service.can_account_run_generation_task,
+            task_slot_holder=agent_service.generation_task_slot_holder,
+            capacity_group=agent_service.generation_task_capacity_group,
+            task_compat_key=agent_service.generation_task_compat_key,
             dispatch_interval_seconds=0.03, retry_base_seconds=0.03,
         )
         active = patch.object(agent_service, "generation_scheduler", self.scheduler)
@@ -280,3 +284,109 @@ class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.claim())
         self.assertEqual(await self.upload(job), 409)
         self.assert_settlement(run_id, "failed", [-10, 10])
+
+    async def test_file_publish_failure_leaves_a_retryable_claim_and_cleans_temp(self):
+        run_id, job = await self.pending()
+        await self.claim()
+        with patch.object(worker_routes.os, "replace", side_effect=OSError("simulated file move failure")):
+            with self.assertRaises(OSError):
+                await self.upload(job)
+        self.assertEqual(self.store.get_worker_job(job)["status"], "claimed")
+        self.assertFalse(list(app_config.OUTPUTS_DIR.rglob("*.part")))
+        self.assertEqual(await self.upload(job), 200)
+        await self.scheduler.wait_idle(timeout=3)
+        self.assert_settlement(run_id, "completed", [-10])
+
+    async def test_restart_claim_keeps_local_lane_before_newer_queued_order(self):
+        first, job = await self.pending()
+        self.assertEqual(await self.claim(), job)
+        for _ in range(100):
+            if self.store.list_shots(run_id=first)[0].get("externalStatus") == "claimed":
+                break
+            await asyncio.sleep(0.01)
+        second = await self.order("newer-pending")
+        await self.restart()
+        extra = await self.claim("second-pc")
+        self.assertIsNone(extra)
+        self.assertEqual(len(self.store.list_worker_jobs(provider="comfyui")), 1)
+        self.assertEqual(await self.upload(job), 200)
+        with patch.object(worker_routes, "CLAIM_LONG_POLL_SECONDS", 3):
+            next_job = await self.claim()
+        self.assertEqual(self.store.get_worker_job(next_job)["runId"], second)
+        self.assertEqual(await self.upload(next_job), 200)
+        await self.scheduler.wait_idle(timeout=3)
+        self.assertEqual(self.store.get_user(user_id=self.user.id)["creditBalance"], 480)
+
+    async def test_failed_worker_restart_offline_refunds_once_and_rejects_late_result(self):
+        run_id, job = await self.pending()
+        await self.claim()
+        await self.stop_scheduler()
+        failure = await self.client.post(
+            f"/worker/jobs/{job}/fail", headers=self.headers, json={"workerId": "pc", "reason": "out of memory"},
+        )
+        self.assertEqual(failure.status_code, 200)
+        await self.restart(online=False)
+        self.assertEqual(await self.upload(job), 409)
+        await self.restart(online=False)
+        self.assert_settlement(run_id, "failed", [-10, 10])
+
+    async def test_legacy_refunded_job_cannot_be_delivered_or_recharged(self):
+        run_id, job = await self.pending()
+        await self.claim()
+        await self.stop_scheduler()
+        self.assertEqual(await self.upload(job), 200)
+        run = main.agent_runs[run_id]
+        shot = main.shots_db[run.scenes[0].id]
+        run.status = run.stage = "failed"
+        agent_service.persist_runtime_state(run)
+        agent_service.maybe_refund_failed_run(run)
+        run.status = shot.status = "reconciling"
+        run.stage = "late_reconciliation"
+        shot.externalReconciliationState = "pending"
+        agent_service.persist_runtime_state(run)
+        await self.restart(online=False)
+        await agent_service.reconcile_late_official_results()
+        self.assertTrue(Path(self.store.get_worker_job(job)["resultPath"]).is_file())
+        self.assert_settlement(run_id, "failed", [-10, 10])
+
+    async def test_mismatched_worker_owner_cannot_supply_another_order_or_trigger_a_replacement(self):
+        run_id, job = await self.pending()
+        await self.claim()
+        await self.stop_scheduler()
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE worker_jobs SET user_id = ? WHERE id = ?", ("unrelated", job))
+        denied = await self.client.get(f"/worker/jobs/{job}/inputs/0?worker_id=pc", headers=self.headers)
+        self.assertEqual(denied.status_code, 409)
+        self.assertEqual(await self.upload(job), 409)
+        await self.restart()
+        self.assertIsNone(await self.claim())
+        self.assertEqual(len(self.store.list_worker_jobs(provider="comfyui")), 1)
+        self.assert_settlement(run_id, "failed", [-10, 10])
+
+    async def test_stale_claim_expires_on_restart_without_another_heartbeat(self):
+        run_id, job = await self.pending()
+        self.assertEqual(await self.claim(), job)
+        await self.stop_scheduler()
+        self.store.update_worker_job(job, progressAt=time.time() - app_config.COMFY_JOB_STALL_SECONDS - 1)
+        await self.restart(online=False)
+        await self.scheduler.wait_idle(timeout=1)
+        self.assertEqual(await self.upload(job), 409)
+        self.assert_settlement(run_id, "failed", [-10, 10])
+
+    async def test_result_db_failure_before_commit_allows_same_worker_to_retry(self):
+        run_id, job = await self.pending()
+        self.assertEqual(await self.claim(), job)
+        update = self.store.update_worker_job
+
+        def lose_write(*args, **kwargs):
+            update(*args, **kwargs)
+            raise sqlite3.OperationalError("simulated failed result write")
+
+        with patch.object(self.store, "update_worker_job", lose_write):
+            with self.assertRaises(sqlite3.OperationalError):
+                await self.upload(job)
+        self.assertEqual(self.store.get_worker_job(job)["status"], "claimed")
+        self.assertFalse(list(app_config.OUTPUTS_DIR.rglob("*.part")))
+        self.assertEqual(await self.upload(job), 200)
+        await self.scheduler.wait_idle(timeout=3)
+        self.assert_settlement(run_id, "completed", [-10])
