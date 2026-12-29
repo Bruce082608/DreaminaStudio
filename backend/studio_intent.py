@@ -60,7 +60,7 @@ _QUERY = re.compile(
     r"[?？]|进度|进展|怎么|如何|为何|为什么|是否|什么时候|还要多久|好了[吗没]|分析一下|解释一下|"
     r"在哪|发给?我|取回|下载|收到了|做得|已完成|生成完|失败了|失败原因|等我确认|等我同意|"
     r"几个积分|多少点|几个点|贵不贵|支持哪些|了解一下|仅讨论|报价|询问|请问|原文如下|翻译|润色|检查错别字|"
-    r"确认后再|等我回复|将来|放一放|缓缓|到此为止|暂缓|暂时不|这次不|不打算|没让你|以后再|先别急|"
+    r"确认后再|等我回复|将来|放一放|缓缓(?:吧|再说)?(?:[，。！!,.；;\s]|$)|到此为止|暂缓|暂时不|这次不|不打算|没让你|以后再|先别急|"
     r"多少(?:钱|分|积分)|费用|报价|询价|估价|价格|多少钱|值不值|只(?:想|是)?(?:问|看|查|要了解)|"
     r"(?<!自动)跟进(?:一下)?(?:[，。！\s]|$)|(?:吗|么|了吗|了没)[。！\s]*$|"
     r"\b(?:status|progress|cost|price|quote|how|why|when|what|would|could|can)\b", re.I,
@@ -97,8 +97,10 @@ _CONVERT = {kind: re.compile(_COMMAND + verb + _NOT_REPORT)
 _NUMBER = r"([0-9]{1,8}|[一二两三四五六七八九十]{1,3})"
 _SHOT = re.compile(r"第\s*" + _NUMBER + r"\s*(?:个)?镜")
 _COST = re.compile(r"(?:预算|限额|上限|最多|不超过|不得超过|只花|只用|不高于|至多)[^，。；,;\d\n]{0,7}?"
-                   + _NUMBER + r"\s*(?:个)?积分")
+                   + _NUMBER + r"\s*(?:个)?(?:积分|分(?!钟))")
 _DURATION = re.compile(_NUMBER + r"\s*秒")
+_CAPTION = re.compile(r"(?:字幕|台词|旁白)(?:上|里|中|内容|显示|写着?|为|是|说|打出|[:：\s])[^,，。；;!\n]*")
+_OUTPUT_IMAGES = re.compile(r"(?:生成|制作|做|创作|出|画|绘制|要|来|给我)\s*(?:共|仅|只)?\s*" + _NUMBER + r"\s*张")
 _ONLY_IMAGES = re.compile(r"(?:只|仅)(?:用|使用|保留|参考)|只允许.{0,5}图")
 _REPLACE = re.compile(r"(?:替换|换掉|换成|更换|改用).{0,8}(?:图|照片|素材)|(?:图|素材|照片).{0,6}(?:换成|替换|换掉)")
 
@@ -143,10 +145,10 @@ class DirectorIntent:
     @property
     def budget(self):
         amounts = [_number(value) for value in _COST.findall(self.text)]
-        if amounts:
-            return min(amounts)
-        # An unreadable budget must be confirmed on the priced card.
-        return 0 if re.search(r"预算|积分上限|花费上限", self.text) else None
+        # Recognizing one limit cannot waive a second, unreadable one.
+        if re.search(r"预算|积分|花费上限|限额", _COST.sub("", self.text)):
+            return 0
+        return min(amounts) if amounts else None
 
     def within_budget(self, credits: int) -> bool:
         return self.budget is None or credits <= self.budget
@@ -170,18 +172,20 @@ class DirectorIntent:
 
     def permits_output(self, outputs: list[tuple[str, int, float]]) -> bool:
         """Check media, item count and duration against the human's request."""
-        video = bool(re.search(r"视频|短片|影片|文生视频|图生视频", self.text))
-        image = bool(re.search(r"海报|文生图|图生图|出图|生成.{0,6}张.{0,6}(?:图|照片)", self.text))
+        brief = _CAPTION.sub("", self.text)
+        video = bool(re.search(r"视频|短片|影片|文生视频|图生视频", brief))
+        image = bool(re.search(r"海报|文生图|图生图|出图|生成.{0,6}张.{0,6}(?:图|照片)", brief))
         if video != image and any(kind != ("image" if image else "video") for kind, _, _ in outputs):
             return False
         if len(outputs) > 1 and re.search(r"只(?:要|生成|做|拍).{0,5}(?:一|1)[支条个张部]|不要其他版本", self.text):
             return False
         if image:
-            count = re.search(_NUMBER + r"\s*张", self.text)
-            if count and sum(n for _, n, _ in outputs) != _number(count[1]):
+            # "用两张图生成一张海报" has two inputs, one output.
+            counts = {_number(value) for value in _OUTPUT_IMAGES.findall(brief)}
+            if counts and counts != {sum(n for _, n, _ in outputs)}:
                 return False
-        durations = _DURATION.findall(self.text)
-        if video and len(durations) == 1 and not re.search(r"每(?:个)?镜|第.+镜", self.text):
+        durations = _DURATION.findall(brief)
+        if video and len(durations) == 1 and not re.search(r"每(?:个)?镜|第.+镜", brief):
             return sum(seconds for _, _, seconds in outputs) == _number(durations[0])
         return True
 

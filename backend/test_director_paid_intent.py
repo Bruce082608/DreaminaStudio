@@ -592,6 +592,44 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.send("生成一条10秒视频", single(duration=None))
         self.assert_charges(1)
 
+    def test_motion_words_are_not_pause_orders(self):
+        self.send("请生成一条5秒视频，镜头缓缓推进", single())
+        self.assert_charges(1)
+        self.send("生成视频先缓缓。", single())
+        self.assert_charges(1)
+
+    def test_caption_seconds_do_not_override_actual_duration(self):
+        self.send("请生成一条5秒视频，字幕写10秒后开始", single(duration=10))
+        self.assert_charges(0)
+        self.send("请生成一条5秒视频，字幕写10秒后开始", single())
+        self.assert_charges(1)
+        self.send("请生成一条视频，片尾字幕显示10秒倒计时", single())
+        self.assert_charges(2)
+
+    def test_reference_count_does_not_authorize_more_output_images(self):
+        ids = [self.client.post("/agent/uploads", headers=self.auth(self.alice),
+               files={"image": ("test.png", image, "image/png")}).json()["id"]
+               for image in (autonomy.TINY_PNG, autonomy.BLUE_PNG)]
+        text = "请用两张图生成一张海报"
+        params = {"task_type": "image2image", "model": "5.0", "resolution": "2k", "image_ids": ids}
+        self.send(text, single(**params, generate_num=2), refs=ids)
+        self.assert_charges(0)
+        result, = self.send(text, single(**params, generate_num=1), refs=ids)
+        self.assertTrue(result.get("autoExecuted"), result)
+        run = main.agent_runs[result["id"]]
+        self.assertEqual(run.generateNum, 1)
+        self.assertEqual(run.imageIds, ids)
+        self.assert_charges(1)
+
+    def test_unknown_or_conflicting_budget_cannot_be_interpreted_as_extra_authority(self):
+        for text in ("请生成一条视频，预算10积分，上限五积分", "请生成一条视频，预算待定",
+                     "请生成一条视频，预算0.5积分", "请生成一条视频，不得超过半个积分",
+                     "请生成一条视频，预算20积分，实际最多五分", "请生成一条视频，预算上限 5 分"):
+            with self.subTest(text=text):
+                before = len(self.scheduler.tasks)
+                self.send(text, single())
+                self.assert_charges(before)
+
     def test_a_trial_or_edit_must_use_the_requested_shot_and_media(self):
         draft, = self.send("给我两镜分镜方案", plan(2), mode="confirm")
         aid = draft["actionId"]
