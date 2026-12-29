@@ -133,10 +133,11 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
           // Allow saving even when offline; normalize on native side.
         }
       }
-      beginServerChange();
+      const requested = { serverUrl: resolvedUrl, apiPrefix: resolvedPrefix };
+      beginServerChange(requested);
       let next;
       try {
-        next = await setServerConfig({ serverUrl: resolvedUrl, apiPrefix: resolvedPrefix });
+        next = await setServerConfig(requested);
       } catch (cause) {
         // A lost RPC reply can follow a successful host-side switch.
         const actual = await getServerConfig().catch(() => null);

@@ -339,7 +339,7 @@ export async function desktopSaveMedia({ url = '', base64Data = '', filename = '
     filename,
     mimeType,
     authToken: localMedia ? authToken : '',
-    routeId: currentRoute(),
+    routeId: currentRoute(localMedia),
   }, { timeoutMs: 300000 });
 }
 
