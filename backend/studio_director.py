@@ -29,13 +29,14 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessagesTypeAdapter, TextPart
 
 try:
-    from . import studio_actions, studio_agent
+    from . import studio_actions, studio_agent, video_service
     from .app_config import get_state_store
     from .schemas import UserRecord
     from .settings_service import effective_studio_agent_config
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import studio_actions
     import studio_agent
+    import video_service
     from app_config import get_state_store
     from schemas import UserRecord
     from settings_service import effective_studio_agent_config
@@ -126,6 +127,23 @@ async def schedule_director_runs() -> int:
     return started
 
 
+def _save_followup(action: dict, messages: list, user: UserRecord, require_auto: bool) -> bool:
+    """Do not commit an earlier session's model choices after the user changed access."""
+    store = get_state_store()
+    with store.transaction() as connection:
+        try:
+            video_service.current_submission_user(store, user, connection)
+        except HTTPException:
+            return False
+        if action["payload"].get("delivered") and not studio_actions.delivery_available(action["payload"], user, connection):
+            return False
+        if require_auto:
+            meta = store.get_studio_conversation_metadata(action["conversationId"])
+            if not meta or meta["userId"] != user.id or meta.get("executionMode") != "auto":
+                return False
+        return store.save_director_followup(action, messages, connection=connection)
+
+
 async def run_director(action_id: str, conversation_id: str) -> None:
     store = get_state_store()
     try:
@@ -142,6 +160,9 @@ async def run_director(action_id: str, conversation_id: str) -> None:
         try:
             user = UserRecord(**store.get_user(user_id=action["userId"]))
         except Exception:
+            await studio_actions.drop_events(action_id, stop_following=True)
+            return
+        if user.status != "active":
             await studio_actions.drop_events(action_id, stop_following=True)
             return
         conversation = await run_blocking('director_conversation_read', store.get_studio_conversation, conversation_id)
@@ -213,8 +234,8 @@ async def run_director(action_id: str, conversation_id: str) -> None:
                 messages[-1] = replace(messages[-1], parts=[TextPart(content=report)])
             studio_actions.acknowledge_events(current, handled)
             await run_blocking(
-                "director_history_save", store.save_director_followup, current,
-                ModelMessagesTypeAdapter.dump_python(messages, mode="json"),
+                "director_history_save", _save_followup, current,
+                ModelMessagesTypeAdapter.dump_python(messages, mode="json"), user, bool(targets),
             )
     except Exception:
         logger.exception("AI director follow-up for plan %s failed", action_id)

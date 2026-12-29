@@ -4070,6 +4070,53 @@ test('the director keeps polling a paused plan until the retry-limit follow-up r
   await expect(card.locator('.plan-shot-failure')).toContainText(shot.run.error);
 });
 
+test('the director blocks a second charge and refreshes a paused card when the refund settles', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const shot = { index: 0, mediaType: 'video', title: '海边', state: 'failed', credits: 10,
+    run: { id: 'shore-1', status: 'failed', error: '生成超时' } };
+  const plan = { kind: 'generation_plan', actionId: 'refund-plan', status: 'partial', updatedAt: 1,
+    title: '沿海公路', remainingCredits: 10, creditBalance: 490, autoFollow: false,
+    pauseReason: '积分退款尚未完成', shots: [{ ...shot, refundPending: true }] };
+  let settled = false;
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: plan, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/refund-plan', route => route.fulfill({
+    json: settled ? { ...plan, creditBalance: 500, updatedAt: 2, pauseReason: '原任务已退款，重新生成需要再次扣费',
+      shots: [{ ...shot, refundPending: false }] } : plan,
+  }));
+  await page.goto('/#/create');
+  const card = page.getByRole('region', { name: '方案详情' });
+  const resume = card.getByRole('button', { name: '继续生成' });
+  await expect(card.getByText(/积分退款尚未完成/)).toBeVisible();
+  await expect(resume).toBeDisabled();
+  settled = true;
+  await expect(resume).toBeEnabled({ timeout: 10000 });
+  await expect(card.getByText(/原任务已退款/)).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('the director can recover a deleted selection from another take without paying again', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const shot = { index: 0, mediaType: 'video', title: '海边', state: 'cancelled', credits: 10, reselectTake: true,
+    takes: [{ id: 'shore-1', kind: 'video', status: 'completed', url: '/shore-1.webm' }] };
+  const plan = { kind: 'generation_plan', actionId: 'choose-plan', status: 'partial', updatedAt: 3, shots: [shot],
+    title: '沿海公路', remainingCredits: 0, autoFollow: true, pauseReason: '选定的视频版本已删除，请重新选择' };
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: plan, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/choose-plan', route => route.fulfill({ json: plan }));
+  await page.route('**/shore-1.webm', route => route.fulfill({ contentType: 'video/webm', body: previewClip }));
+  await page.goto('/#/create');
+  const card = page.getByRole('region', { name: '方案详情' });
+  await expect(card.getByText(/选定的视频版本已删除/)).toBeVisible();
+  await expect(card.getByRole('button', { name: '继续生成' })).toBeDisabled();
+  await card.getByRole('button', { name: /镜头详情.*海边/ }).click();
+  await card.getByRole('button', { name: /比较版本/ }).click();
+  await expect(card.getByRole('button', { name: '采用此版本' })).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
 test('the director composer defaults to 全托管 execution mode and sends executionMode changes', async ({ page }) => {
   await app(page, { chat: true });
   let savedExecutionMode: string | null = null;
@@ -5645,8 +5692,20 @@ test('pending story keeps the quote in view while review settings and shot costs
   await expect(card.getByRole('tablist')).toHaveCount(0);
   await expect(card.locator('.plan-frame canvas:not([hidden])')).toHaveCount(3);
   expect([...loaded].sort()).toEqual(['/chosen-0.webm', '/chosen-1.webm', '/chosen-2.webm']);
-  await card.getByRole('button', { name: /预览第 3 镜/ }).click();
   const player = page.getByRole('dialog', { name: '方案审片' });
+  const played = await page.evaluateHandle(() => {
+    const clips: string[] = [];
+    document.addEventListener('ended', event => {
+      if (event.target instanceof HTMLVideoElement && event.target.matches('.reel-stage video')) {
+        clips.push(new URL(event.target.currentSrc).pathname);
+      }
+    }, true);
+    return clips;
+  });
+  await card.getByRole('button', { name: '连播' }).click();
+  await expect.poll(() => played.jsonValue()).toEqual(['/chosen-0.webm', '/chosen-1.webm', '/chosen-2.webm']);
+  await player.getByRole('button', { name: '关闭预览' }).click();
+  await card.getByRole('button', { name: /预览第 3 镜/ }).click();
   await expect(player.locator('.reel-stage video')).toHaveAttribute('src', '/chosen-2.webm');
   await player.getByRole('button', { name: '关闭预览' }).click();
   expect(errors).toEqual([]);

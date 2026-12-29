@@ -70,11 +70,16 @@ const RUN_STATUS_LABELS = {
   cancelled: '已取消',
 };
 
+function settlementPending(shot) {
+  return shot.refundPending || shot.manualSettlement === 'manual_reconciliation';
+}
+
 function needsPolling(view) {
   if (!view) return false;
   if (view.status === 'running' || view.awaitingRetryFollowup) return true;
   return [...(view.shots || []), ...(view.videoShots || [])].some((shot) => (
     (shot.run && ACTIVE_RUN_STATUSES.has(shot.run.status))
+    || (view.status === 'partial' && settlementPending(shot))
     || shot.takes?.some((take) => ACTIVE_RUN_STATUSES.has(take.status))
   ));
 }
@@ -311,7 +316,7 @@ function PlanShot({
   onQuoteTake, onGenerateTake, onSelectTake, editor, setEditor, updatedAt,
 }) {
   const editing = editor && editor.index === shot.index;
-  const canEdit = editable && !editor && !['generating', 'reviewing'].includes(shot.state);
+  const canEdit = editable && !editor && !settlementPending(shot) && !['generating', 'reviewing'].includes(shot.state);
   const canOpenDraft = !editor && canOpenShot && !shot.references?.some((reference) => reference.pending);
   const detailsId = useId();
   const runState = shot.state === 'review_rejected' ? 'failed'
@@ -320,7 +325,8 @@ function PlanShot({
   const images = shot.references?.filter(ref => ref.mediaType === 'image');
   const pending = images?.filter(ref => ref.pending).length;
   const referenceCount = images?.length ? `参考图 ${images.length} 张${pending ? `（${pending} 张待生成）` : ''}` : '';
-  const runLabel = runState === 'failed' ? (shot.retryPrepared ? '重试中' : '未完成') : shotStatusText(shot);
+  const runLabel = shot.reselectTake ? '待选版本' : shot.refundPending ? '等待退款' : settlementPending(shot) ? '等待核对'
+    : runState === 'failed' ? (shot.retryPrepared ? '重试中' : '未完成') : shotStatusText(shot);
   const ready = shot.run?.status === 'completed' || Boolean(shot.preferredRunId);
   const previous = shot.history?.at(-1);
   const lastFailure = !ready && previous?.outcome === 'failed' ? previous : null;
@@ -592,6 +598,8 @@ function PlanCard({
     : shots.filter((shot) => !shot.run).reduce((sum, shot) => sum + shot.credits, 0);
   const balanceKnown = typeof view.creditBalance === 'number';
   const shortOfCredits = balanceKnown && view.creditBalance < remainingCredits;
+  const awaitingSettlement = shots.some(settlementPending);
+  const reselectTake = shots.some(shot => shot.reselectTake);
   const decidable = view.status === 'pending' || (view.status === 'partial' && !view.awaitingRetryFollowup);
   const hasSettings = decidable && (view.status === 'pending' || (!referencePhase && hasVideo));
   const continueLabel = referencePhase && shots.every((shot) => shot.state === 'succeeded') ? '重试导入' : '继续生成';
@@ -726,8 +734,9 @@ function PlanCard({
             type="button"
             className="agent-action-primary"
             aria-label={view.status === 'partial' ? continueLabel : `${approveLabel}（${remainingCredits} 积分）`}
-            disabled={busy || Boolean(editor) || shortOfCredits}
-            title={editor ? '请先保存或取消编辑' : shortOfCredits ? '积分不足，请先充值' : ''}
+            disabled={busy || Boolean(editor) || shortOfCredits || awaitingSettlement || reselectTake}
+            title={editor ? '请先保存或取消编辑' : reselectTake ? '请重新选择视频版本'
+              : awaitingSettlement ? '请先等待原任务结算' : shortOfCredits ? '积分不足，请先充值' : ''}
             onClick={() => onApprove({ phase: view.phase, expectedCredits: remainingCredits, expectedUpdatedAt: view.updatedAt,
               ...(referencePhase ? {} : { reviewRetries: !reviewDisabled && view.autoFollow ? reviewRetries : 0 }) })}
           >
@@ -736,7 +745,7 @@ function PlanCard({
           </button>
         </footer>
       ) : null}
-      {decidable && shortOfCredits ? <p className="agent-action-note warn">积分不足，请先充值或让 AI 导演精简方案。</p> : null}
+      {decidable && shortOfCredits && !awaitingSettlement ? <p className="agent-action-note warn">积分不足，请先充值或让 AI 导演精简方案。</p> : null}
     </div>
   );
 }
@@ -865,6 +874,7 @@ export default function StudioAgentActionCard({
   const chargeSignature = [
     shots.reduce((sum, shot) => sum + (shot.attempt || 1) - 1 + (shot.run ? 1 : 0), 0),
     shots.filter((shot) => shot.state === 'failed').length,
+    shots.filter(settlementPending).length,
     shots.flatMap((shot) => shot.takes || []).map((take) => take.id + ':' + take.status).join(','),
   ].join('|');
   const lastSignatureRef = useRef(chargeSignature);
