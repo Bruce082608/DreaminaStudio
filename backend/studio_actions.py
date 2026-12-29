@@ -877,9 +877,28 @@ def _check_plan_revision(action: Dict[str, Any], expected: Optional[float]) -> N
         raise HTTPException(status_code=409, detail="方案已更新，请核对最新分镜和积分后再操作")
 
 
-def _refresh_quote(payload: Dict[str, Any], to_submit: List[Dict[str, Any]], user: UserRecord) -> bool:
+def _automatic_approval_allowed(action: Dict[str, Any]) -> bool:
+    # The conversation can be switched to confirm while the model is responding
+    # or the reference images are generating. Preserve legacy plans without a mode.
+    meta = get_state_store().get_studio_conversation_metadata(action["conversationId"])
+    return not action["payload"].get("historyScrubbed") and (
+        not meta or (meta["userId"] == action["userId"] and meta.get("executionMode") != "confirm")
+    )
+
+
+def _refresh_quote(
+    payload: Dict[str, Any], to_submit: List[Dict[str, Any]], user: UserRecord, *, legacy: bool = False,
+) -> bool:
     """Reprice the whole outstanding batch before admitting any of its shots."""
-    prices = [price_shot(AgentCreatePayload(**shot["request"]), user) for shot in to_submit]
+    prices = []
+    for shot in to_submit:
+        request = AgentCreatePayload(**shot["request"])
+        if legacy:
+            # Older cards display model availability errors on the shot at dispatch.
+            video_service.assert_reference_files(request, user.id)
+            prices.append(calculate_generation_credit_cost(video_service.build_generation_request(request)))
+        else:
+            prices.append(price_shot(request, user))
     increased = any(price > shot["credits"] for shot, price in zip(to_submit, prices))
     for shot, price in zip(to_submit, prices):
         shot["credits"] = price
@@ -892,7 +911,7 @@ def _refresh_quote(payload: Dict[str, Any], to_submit: List[Dict[str, Any]], use
 async def approve(
     action_id: str, user: UserRecord, *, phase: Optional[str] = None,
     expected_credits: Optional[int] = None, review_retries: Optional[int] = None,
-    expected_updated_at: Optional[float] = None,
+    expected_updated_at: Optional[float] = None, automatic: bool = False,
 ) -> Dict[str, Any]:
     action = get_owned_action(action_id, user)
     store = get_state_store()
@@ -915,16 +934,11 @@ async def approve(
             if any(shot.get("manualSettlement") == "manual_reconciliation" for shot in _phase_shots(payload)):
                 raise HTTPException(409, MANUAL_SETTLEMENTS["manual_reconciliation"])
             to_submit = [shot for shot in _phase_shots(payload) if _needs_submission(shot)]
-            if phase or expected_credits is not None or any(shot.get("autoRetryPending") for shot in to_submit):
-                if _refresh_quote(payload, to_submit, user):
-                    store.update_studio_action(action_id, payload=payload, expected_statuses=[action["status"]],
-                                               expected_updated_at=action["updatedAt"])
-                    raise HTTPException(status_code=409, detail="生成所需积分已更新，请查看新价格后再确认")
-            else:
-                # Older clients do not send a quote. Check the whole batch
-                # before charging the first shot even on that approval path.
-                for shot in to_submit:
-                    video_service.assert_reference_files(AgentCreatePayload(**shot["request"]), user.id)
+            legacy = not (phase or expected_credits is not None or any(shot.get("autoRetryPending") for shot in to_submit))
+            if _refresh_quote(payload, to_submit, user, legacy=legacy):
+                store.update_studio_action(action_id, payload=payload, expected_statuses=[action["status"]],
+                                           expected_updated_at=action["updatedAt"])
+                raise HTTPException(status_code=409, detail="生成所需积分已更新，请查看新价格后再确认")
             remaining = sum(shot["credits"] for shot in to_submit)
             if expected_credits is not None and remaining > expected_credits:
                 store.update_studio_action(action_id, payload=payload, expected_updated_at=action["updatedAt"])
@@ -959,6 +973,8 @@ async def approve(
             # disconnects. Validate the original session before handing it off.
             with store.transaction() as connection:
                 video_service.current_submission_user(store, user, connection)
+                if automatic and not _automatic_approval_allowed(action):
+                    raise HTTPException(409, "全托管已关闭，请手动确认方案")
                 if not store.update_studio_action(
                     action_id, status=STATUS_RUNNING, payload=payload,
                     expected_statuses=[action["status"]], expected_updated_at=action["updatedAt"],
@@ -971,6 +987,8 @@ async def approve(
             raise HTTPException(status_code=409, detail=_closed_message(action["status"]))
         with store.transaction() as connection:
             video_service.current_submission_user(store, user, connection)
+            if automatic and not _automatic_approval_allowed(action):
+                raise HTTPException(409, "全托管已关闭，请手动确认操作")
             if not store.update_studio_action(
                 action_id, status=STATUS_RUNNING, expected_statuses=[STATUS_PENDING], connection=connection,
             ):
@@ -1132,13 +1150,21 @@ async def edit_plan_shot(
                 shot[name] = value.strip()
         payload["totalCredits"] = sum(item["credits"] for item in _phase_shots(payload))
         store = get_state_store()
-        if not store.update_studio_action(action_id, status=status, payload=payload,
-                                          expected_updated_at=action["updatedAt"]):
-            raise HTTPException(status_code=409, detail="方案已更新，请核对最新分镜后再保存")
-        return action_view(get_owned_action(action_id, user), user)
+        with store.transaction() as connection:
+            video_service.current_submission_user(store, user, connection)
+            if not store.update_studio_action(
+                action_id, status=status, payload=payload,
+                expected_updated_at=action["updatedAt"], connection=connection,
+            ):
+                raise HTTPException(status_code=409, detail="方案已更新，请核对最新分镜后再保存")
+            # Capture this edit's revision before a second writer can change it.
+            edited = store.get_studio_action(action_id, connection=connection)
+        return action_view(edited, user)
 
 
-async def auto_dispatch_edited_shot(action_id: str, index: int, user: UserRecord) -> Dict[str, Any]:
+async def auto_dispatch_edited_shot(
+    action_id: str, index: int, user: UserRecord, *, expected_updated_at: Optional[float] = None,
+) -> Dict[str, Any]:
     """Immediately submit a shot revised in full-autonomy mode without waiting for manual click."""
     assert_task_submission_allowed(user)
     should_approve = False
@@ -1147,6 +1173,7 @@ async def auto_dispatch_edited_shot(action_id: str, index: int, user: UserRecord
     should_dispatch = False
     async with plan_lock(action_id):
         action = get_owned_action(action_id, user)
+        _check_plan_revision(action, expected_updated_at)
         if action["kind"] != KIND_PLAN:
             raise HTTPException(status_code=400, detail="只有制作方案支持自动执行分镜修改")
         payload = action["payload"]
@@ -1154,8 +1181,11 @@ async def auto_dispatch_edited_shot(action_id: str, index: int, user: UserRecord
         if shot not in _phase_shots(payload):
             return action_view(action, user, include_takes=False)
         if action["status"] == STATUS_RUNNING and shot.get("approvalRequired"):
-            price = price_shot(AgentCreatePayload(**shot["request"]), user)
-            shot.update(credits=price, approvedCredits=price)
+            store = get_state_store()
+            if _refresh_quote(payload, [shot], user):
+                store.update_studio_action(action_id, payload=payload, expected_updated_at=action["updatedAt"])
+                raise HTTPException(409, "生成所需积分已更新，请查看新价格后再确认")
+            price = shot["credits"]
             balance = video_service.get_balance(user)
             if balance < price:
                 raise HTTPException(
@@ -1163,8 +1193,15 @@ async def auto_dispatch_edited_shot(action_id: str, index: int, user: UserRecord
                     detail=f"积分不足，重新生成这个镜头需要 {price} 积分，当前余额 {balance} 积分",
                 )
             shot.pop("approvalRequired", None)
-            payload["totalCredits"] = sum(item["credits"] for item in _phase_shots(payload))
-            get_state_store().update_studio_action(action_id, payload=payload, expected_statuses=[STATUS_RUNNING])
+            with store.transaction() as connection:
+                video_service.current_submission_user(store, user, connection)
+                if not _automatic_approval_allowed(action):
+                    raise HTTPException(409, "全托管已关闭，请手动确认方案")
+                if not store.update_studio_action(
+                    action_id, payload=payload, expected_statuses=[STATUS_RUNNING],
+                    expected_updated_at=action["updatedAt"], connection=connection,
+                ):
+                    raise HTTPException(409, "方案已更新，请查看最新分镜后再确认")
             should_dispatch = True
         elif action["status"] in {STATUS_PENDING, STATUS_PARTIAL} and _needs_submission(shot):
             should_approve = True
@@ -1176,6 +1213,7 @@ async def auto_dispatch_edited_shot(action_id: str, index: int, user: UserRecord
     if should_approve:
         return await approve(
             action_id, user, phase=approve_phase, expected_credits=approve_credits,
+            expected_updated_at=action["updatedAt"], automatic=True,
         )
     return action_view(get_owned_action(action_id, user), user, include_takes=False)
 
@@ -1814,10 +1852,7 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                     request,
                     user,
                     idempotency_key=_idempotency_key(action_id, shot),
-                    max_credit_cost=(
-                        shot.get("approvedCredits", shot["credits"])
-                        if immediate or payload.get("phase") or shot.get("autoRetryPending") else None
-                    ),
+                    max_credit_cost=shot.get("approvedCredits", shot["credits"]),
                     before_charge=partial(_check_retry_admission, action_id, shot["index"]) if _has_prepared_retry(shot) else None,
                     on_commit=partial(_check_retry_source, prior_id) if prior_id else None,
                 )
@@ -1877,7 +1912,7 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                 logger.exception("Studio plan %s could not save a generated reference", action_id)
                 status = _settle_status(payload, "参考图文件保存失败，请稍后继续")
             else:
-                if payload.get("autoExecute"):
+                if payload.get("autoExecute") and _automatic_approval_allowed(action):
                     try:
                         assert_task_submission_allowed(user)
                         # A user may already have adopted a completed trial for a

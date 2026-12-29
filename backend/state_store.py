@@ -2148,13 +2148,17 @@ class StateStore:
             ).fetchone()
             return self._decode_studio_action(row)
 
-    def get_studio_action(self, action_id: str) -> Optional[Dict[str, Any]]:
-        with self.connection() as connection:
-            row = connection.execute(
-                "SELECT * FROM studio_agent_actions WHERE id = ?",
-                (action_id,),
-            ).fetchone()
-            return self._decode_studio_action(row) if row else None
+    def get_studio_action(
+        self, action_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if connection is None:
+            with self.connection() as connection:
+                return self.get_studio_action(action_id, connection=connection)
+        row = connection.execute(
+            "SELECT * FROM studio_agent_actions WHERE id = ?",
+            (action_id,),
+        ).fetchone()
+        return self._decode_studio_action(row) if row else None
 
     def update_studio_action(
         self,

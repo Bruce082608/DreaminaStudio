@@ -810,12 +810,18 @@ async def revise_plan_shot(
             quote = studio_plan_preferences.override_clause(duration_quote, _recent_plan_user_messages(ctx))
             if not studio_plan_preferences.quote_allows_duration(quote, edit.duration, shot_number):
                 return {"error": "改动单镜头时长需要用户明确要求，请在 duration_quote 填写其原话。"}
-        await studio_actions.edit_plan_shot(action_id, shot["index"], ctx.deps.user, edit,
-                                           director_style=(ctx.deps.director_defaults or {}).get("style", ""),
-                                           additional_images=ctx.deps.images.required)
+        if edit.expectedUpdatedAt is None:
+            edit = edit.model_copy(update={"expectedUpdatedAt": action["updatedAt"]})
+        edited = await studio_actions.edit_plan_shot(
+            action_id, shot["index"], ctx.deps.user, edit,
+            director_style=(ctx.deps.director_defaults or {}).get("style", ""),
+            additional_images=ctx.deps.images.required,
+        )
         if ctx.deps.execution_mode == "auto":
             try:
-                approved = await studio_actions.auto_dispatch_edited_shot(action_id, shot["index"], ctx.deps.user)
+                approved = await studio_actions.auto_dispatch_edited_shot(
+                    action_id, shot["index"], ctx.deps.user, expected_updated_at=edited["updatedAt"],
+                )
                 return {**approved, "autoExecuted": True}
             except HTTPException as exc:
                 view = studio_actions.action_view(
@@ -890,9 +896,14 @@ async def propose_production_plan(
                 ctx.deps.user,
                 phase=result.get("phase"),
                 expected_credits=result.get("totalCredits"),
+                expected_updated_at=result["updatedAt"], automatic=True,
             )
             return {**approved, "autoExecuted": True}
         except HTTPException as exc:
+            if exc.status_code == 409:
+                result = studio_actions.action_view(
+                    studio_actions.get_owned_action(result["actionId"], ctx.deps.user), ctx.deps.user, include_takes=False,
+                )
             return {**result, "autoExecuted": False, "autoExecuteError": str(exc.detail)}
     return result
 
@@ -976,7 +987,7 @@ async def propose_cancel_runs(ctx: RunContext[StudioAgentDeps], run_ids: List[st
     )
     if ctx.deps.execution_mode == "auto" and result.get("actionId") and "error" not in result:
         try:
-            executed = await studio_actions.approve(result["actionId"], ctx.deps.user)
+            executed = await studio_actions.approve(result["actionId"], ctx.deps.user, automatic=True)
             if "rejected" in result:
                 executed = {**executed, "rejected": result["rejected"]}
             return {**executed, "autoExecuted": True}
@@ -997,7 +1008,7 @@ async def propose_delete_runs(ctx: RunContext[StudioAgentDeps], run_ids: List[st
     )
     if ctx.deps.execution_mode == "auto" and result.get("actionId") and "error" not in result:
         try:
-            executed = await studio_actions.approve(result["actionId"], ctx.deps.user)
+            executed = await studio_actions.approve(result["actionId"], ctx.deps.user, automatic=True)
             if "rejected" in result:
                 executed = {**executed, "rejected": result["rejected"]}
             return {**executed, "autoExecuted": True}
