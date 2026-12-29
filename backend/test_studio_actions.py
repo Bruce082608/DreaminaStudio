@@ -518,6 +518,56 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertEqual(self.client.post(path + "/approve", headers=self.auth(self.alice)).status_code, 409)
         self.assertEqual(self.scheduler.tasks, [])
 
+    def test_trial_quote_cannot_charge_a_different_same_price_revision(self):
+        plan = studio_actions.propose_plan(self.alice, "conv-trial-edit", "试拍", "", [shot()])
+        path = f"/studio-agent/actions/{plan['actionId']}/shots/0"
+        auth = self.auth(self.alice)
+        quote = self.client.get(path + "/takes/quote?kind=video", headers=auth).json()
+        body = {"kind": "video", "expectedCredits": quote["credits"],
+                "nonce": "trial-before-edit", "expectedUpdatedAt": plan["updatedAt"]}
+        revised = self.client.post(path + "/edit", headers=auth, json={
+            "expectedUpdatedAt": plan["updatedAt"], "prompt": "傍晚的咖啡馆，俯拍桌上的纸船",
+        }).json()
+        self.assertEqual(quote["credits"], revised["remainingCredits"])
+        stale = self.client.post(path + "/takes", headers=auth, json=body)
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assertEqual(self.scheduler.tasks, [])
+
+        quote = self.client.get(path + "/takes/quote?kind=video", headers=auth).json()
+        self.assertEqual(quote["updatedAt"], revised["updatedAt"])
+        body.update(expectedUpdatedAt=quote["updatedAt"], nonce="trial-after-edit")
+        taken = self.client.post(path + "/takes", headers=auth, json=body).json()
+        run_id = taken["shots"][0]["takes"][0]["id"]
+        replay = self.client.post(path + "/takes", headers=auth, json=body)
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json()["shots"][0]["takes"][0]["id"], run_id)
+        self.assertEqual(main.agent_runs[run_id].idea, revised["shots"][0]["prompt"])
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), 500 - quote["credits"])
+
+    def test_trial_selection_cannot_override_an_edit_in_another_tab(self):
+        plan = studio_actions.propose_plan(self.alice, "conv-trial-select", "试拍", "", [shot()])
+        path = f"/studio-agent/actions/{plan['actionId']}/shots/0"
+        auth = self.auth(self.alice)
+        taken = self.client.post(path + "/takes", headers=auth, json={
+            "kind": "video", "expectedCredits": plan["remainingCredits"], "nonce": "trial-legacy",
+        }).json()
+        run_id = taken["shots"][0]["takes"][0]["id"]
+        self.finish_run(run_id)
+        revised = self.client.post(path + "/edit", headers=auth, json={
+            "duration": 4, "expectedUpdatedAt": taken["updatedAt"],
+        }).json()
+        stale = self.client.post(path + "/takes/select", headers=auth, json={
+            "runId": run_id, "expectedUpdatedAt": taken["updatedAt"],
+        })
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertEqual(studio_actions.get_owned_action(plan["actionId"], self.alice)["status"], "pending")
+        selected = self.client.post(path + "/takes/select", headers=auth, json={
+            "runId": run_id, "expectedUpdatedAt": revised["updatedAt"],
+        })
+        self.assertEqual(selected.json()["shots"][0]["preferredRunId"], run_id)
+
     def test_conversation_exposes_only_its_newest_plan_outside_the_message_page(self):
         conversation_id = "conv-api-pin"
         store = main.get_state_store()

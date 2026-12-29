@@ -745,22 +745,13 @@ def propose_plan(
     action_id = _new_action_id()
     first_batch = stored_shots[:len(image_shots)] if image_shots else stored_shots
     review_disabled = _conversation_uses_uncensored(conversation_id)
-    # A new plan in the same conversation replaces any plan still waiting for approval.
-    for previous in store.list_studio_actions(user_id=user.id, kind=KIND_PLAN, statuses=[STATUS_PENDING]):
-        if previous["conversationId"] == conversation_id:
-            payload = {**previous["payload"], "replacedBy": action_id}
-            store.update_studio_action(
-                previous["id"],
-                status=STATUS_SUPERSEDED,
-                payload=payload,
-                expected_statuses=[STATUS_PENDING],
-            )
     action = store.create_studio_action(
         action_id=action_id,
         user_id=user.id,
         conversation_id=conversation_id,
         kind=KIND_PLAN,
         status=STATUS_PENDING,
+        supersede_pending=True,
         payload={
             "title": title.strip()[:60] or "视频制作方案",
             "summary": summary.strip()[:2000],
@@ -876,6 +867,18 @@ def _check_plan_revision(action: Dict[str, Any], expected: Optional[float]) -> N
         raise HTTPException(status_code=409, detail="方案已更新，请核对最新分镜和积分后再操作")
 
 
+def _refresh_quote(payload: Dict[str, Any], to_submit: List[Dict[str, Any]], user: UserRecord) -> bool:
+    """Reprice the whole outstanding batch before admitting any of its shots."""
+    prices = [price_shot(AgentCreatePayload(**shot["request"]), user) for shot in to_submit]
+    increased = any(price > shot["credits"] for shot, price in zip(to_submit, prices))
+    for shot, price in zip(to_submit, prices):
+        shot["credits"] = price
+        if not increased:
+            shot["approvedCredits"] = price
+    payload["totalCredits"] = sum(shot["credits"] for shot in _phase_shots(payload))
+    return increased
+
+
 async def approve(
     action_id: str, user: UserRecord, *, phase: Optional[str] = None,
     expected_credits: Optional[int] = None, review_retries: Optional[int] = None,
@@ -898,12 +901,7 @@ async def approve(
             _discard_prepared_retries(action, only_exhausted=autopilot_enabled(payload))
             to_submit = [shot for shot in _phase_shots(payload) if _needs_submission(shot)]
             if phase or expected_credits is not None or any(shot.get("autoRetryPending") for shot in to_submit):
-                prices = [price_shot(AgentCreatePayload(**shot["request"]), user) for shot in to_submit]
-                increased = any(price > shot["credits"] for shot, price in zip(to_submit, prices))
-                for shot, price in zip(to_submit, prices):
-                    shot.update(credits=price, approvedCredits=price)
-                payload["totalCredits"] = sum(shot["credits"] for shot in _phase_shots(payload))
-                if increased:
+                if _refresh_quote(payload, to_submit, user):
                     store.update_studio_action(action_id, payload=payload, expected_statuses=[action["status"]],
                                                expected_updated_at=action["updatedAt"])
                     raise HTTPException(status_code=409, detail="生成所需积分已更新，请查看新价格后再确认")
@@ -940,14 +938,16 @@ async def approve(
                 else:
                     shot.update(status="waiting", error=None)
             payload["pauseReason"] = None
-            if not store.update_studio_action(
-                action_id,
-                status=STATUS_RUNNING,
-                payload=payload,
-                expected_statuses=[action["status"]],
-                expected_updated_at=action["updatedAt"],
-            ):
-                raise HTTPException(status_code=409, detail="这个方案的状态刚刚变化了，请刷新后再试")
+            # An approval authorizes the worker to submit after the browser
+            # disconnects. Validate the original session before handing it off.
+            with store.transaction() as connection:
+                video_service.current_submission_user(store, user, connection)
+                if not store.update_studio_action(
+                    action_id, status=STATUS_RUNNING, payload=payload,
+                    expected_statuses=[action["status"]], expected_updated_at=action["updatedAt"],
+                    connection=connection,
+                ):
+                    raise HTTPException(status_code=409, detail="这个方案的状态刚刚变化了，请刷新后再试")
         await dispatch_plan(action_id)
     elif action["kind"] in {KIND_CANCEL, KIND_DELETE}:
         if action["status"] != STATUS_PENDING:
@@ -979,7 +979,8 @@ class DirectorShotEdit(ShotEdit, extra="forbid"):
 
 def _editable_plan(action_id: str, user: UserRecord) -> Dict[str, Any]:
     action = get_owned_action(action_id, user)
-    if action["kind"] != KIND_PLAN or action["status"] in {STATUS_DISMISSED, STATUS_SUPERSEDED, STATUS_FAILED}:
+    if (action["kind"] != KIND_PLAN or action["payload"].get("historyScrubbed")
+            or action["status"] in {STATUS_DISMISSED, STATUS_SUPERSEDED, STATUS_FAILED}):
         raise HTTPException(status_code=409, detail="这个方案已关闭")
     return action
 
@@ -1164,38 +1165,58 @@ def _take_request(payload: Dict[str, Any], shot: Dict[str, Any], kind: str) -> A
     ))
 
 
-def quote_take(action_id: str, index: int, kind: str, user: UserRecord) -> Dict[str, int]:
-    payload = _editable_plan(action_id, user)["payload"]
-    return {"credits": price_shot(_take_request(payload, _find_shot(payload, index), kind), user)}
+def quote_take(action_id: str, index: int, kind: str, user: UserRecord) -> Dict[str, Any]:
+    action = _editable_plan(action_id, user)
+    payload = action["payload"]
+    return {
+        "credits": price_shot(_take_request(payload, _find_shot(payload, index), kind), user),
+        "updatedAt": action["updatedAt"],
+    }
 
 
 async def generate_take(
     action_id: str, index: int, kind: str, expected_credits: int, nonce: str, user: UserRecord,
+    *, expected_updated_at: Optional[float] = None,
 ) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
         payload = action["payload"]
         shot = _find_shot(payload, index)
         takes = shot.setdefault("takes", [])
+        # Recording an accepted trial advances the revision. A client that lost
+        # the response can still retrieve it with its original nonce.
         if any(take["nonce"] == nonce for take in takes):
             return action_view(action, user)
+        _check_plan_revision(action, expected_updated_at)
         if len(takes) >= MAX_SHOT_HISTORY:
             raise HTTPException(status_code=409, detail="这个镜头的试拍版本已达上限")
         if any((run := _owned_run(take["runId"], user)) and run.status in ACTIVE_RUN_STATUSES for take in takes):
             raise HTTPException(status_code=409, detail="这个镜头已有试拍正在处理")
         request = _take_request(payload, shot, kind)
-        run = await video_service.create_run(
+        store = get_state_store()
+
+        def record_trial(connection, run: AgentRun) -> None:
+            # Link the trial in the same transaction as the debit and run.
+            # A concurrent edit, dismissal or cleanup must abort all three.
+            takes.append({"nonce": nonce, "kind": kind, "runId": run.id})
+            if not store.update_studio_action(
+                action_id, payload=payload, expected_updated_at=action["updatedAt"], connection=connection,
+            ):
+                raise HTTPException(409, "方案已更新，请核对最新分镜后重新获取试拍报价")
+
+        await video_service.create_run(
             request, user, idempotency_key=f"studio-take:{action_id}:{index}:{nonce}",
-            max_credit_cost=expected_credits,
+            max_credit_cost=expected_credits, on_commit=record_trial,
         )
-        takes.append({"nonce": nonce, "kind": kind, "runId": run.id, "prompt": request.idea})
-        get_state_store().update_studio_action(action_id, payload=payload)
         return action_view(get_owned_action(action_id, user), user)
 
 
-async def select_take(action_id: str, index: int, run_id: str, user: UserRecord) -> Dict[str, Any]:
+async def select_take(
+    action_id: str, index: int, run_id: str, user: UserRecord, *, expected_updated_at: Optional[float] = None,
+) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
+        _check_plan_revision(action, expected_updated_at)
         payload = action["payload"]
         shot = _find_shot(payload, index)
         run = _owned_run(run_id, user)
@@ -1222,7 +1243,10 @@ async def select_take(action_id: str, index: int, run_id: str, user: UserRecord)
         ):
             status = STATUS_COMPLETED
             payload["pauseReason"] = None
-        get_state_store().update_studio_action(action_id, status=status, payload=payload)
+        if not get_state_store().update_studio_action(
+            action_id, status=status, payload=payload, expected_updated_at=action["updatedAt"],
+        ):
+            raise HTTPException(409, "方案已更新，请核对最新分镜后再采用版本")
         return action_view(get_owned_action(action_id, user), user)
 
 
@@ -1764,13 +1788,15 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                 if payload.get("autoExecute"):
                     try:
                         assert_task_submission_allowed(user)
-                        video_shots = _phase_shots(payload)
-                        prices = [price_shot(AgentCreatePayload(**shot["request"]), user) for shot in video_shots]
-                        for shot, price in zip(video_shots, prices):
-                            shot.update(credits=price, approvedCredits=price, status="waiting", error=None)
+                        # A user may already have adopted a completed trial for a
+                        # shot that did not depend on the generated references.
+                        to_submit = [shot for shot in _phase_shots(payload) if _needs_submission(shot)]
+                        if _refresh_quote(payload, to_submit, user):
+                            raise HTTPException(409, "视频生成所需积分已更新，请查看新价格后再确认")
+                        for shot in to_submit:
+                            shot.update(status="waiting", error=None)
                             shot.pop("approvalRequired", None)
-                        payload["totalCredits"] = sum(shot["credits"] for shot in video_shots)
-                        remaining = sum(shot["credits"] for shot in video_shots if _needs_submission(shot))
+                        remaining = sum(shot["credits"] for shot in to_submit)
                         balance = video_service.get_balance(user)
                         if balance < remaining:
                             raise HTTPException(

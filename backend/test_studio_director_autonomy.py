@@ -13,6 +13,7 @@ from backend import (
     account_service,
     agent_service,
     app_config,
+    billing_service,
     follow_up_service,
     history_service,
     main,
@@ -331,6 +332,75 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         self.assertEqual(after["status"], studio_actions.STATUS_RUNNING)
         self.assertIsNotNone(after["shots"][0]["run"])
         self.assertEqual(after["shots"][0]["run"]["mediaType"], "video")
+
+    async def _start_reference_plan(self, *extra_shots):
+        result = await studio_agent.propose_production_plan(
+            self.auto_ctx, "咖啡馆", "先补图，再生成视频", [
+                studio_actions.PlanShotInput(
+                    title="咖啡杯", task_type="image2video", prompt="清晨的咖啡杯在桌上缓缓转动",
+                    model="seedance2.0fast", ratio="16:9", resolution="720p", duration=5, image_ids=["asset:cup"],
+                ),
+                *extra_shots,
+            ],
+            reference_images=[studio_actions.ReferenceImageInput(
+                key="cup", title="咖啡杯", prompt="瓷白色咖啡杯，杯口朝右", ratio="16:9", model="5.0",
+            )],
+        )
+        self.assertTrue(result["autoExecuted"], result)
+        self.assertEqual(result["phase"], "references")
+        return result
+
+    def _finish_reference(self, result):
+        run_id = result["shots"][0]["run"]["id"]
+        path = app_config.OUTPUTS_DIR / run_id / "cup.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(TINY_PNG)
+        main.agent_runs[run_id].finalVideoUrl = agent_service.local_path_to_output_url(path)
+        self.finish_run(run_id)
+
+    async def test_video_handoff_keeps_the_selected_take_without_charging_it_twice(self):
+        plan = await self._start_reference_plan(self._make_shot())
+        action_id = plan["actionId"]
+        video, independent = plan["videoShots"]
+        index = independent["index"]
+        quote = studio_actions.quote_take(action_id, index, "video", self.alice)
+        taken = await studio_actions.generate_take(action_id, index, "video", quote["credits"], "cup-take", self.alice)
+        take_id = taken["videoShots"][1]["takes"][0]["id"]
+        self.finish_run(take_id)
+        await studio_actions.select_take(action_id, index, take_id, self.alice)
+        before = self.balance(self.alice)
+        self._finish_reference(plan)
+        await studio_actions.dispatch_running_plans()
+        action = studio_actions.get_owned_action(action_id, self.alice)
+        opening, closing = action["payload"]["shots"][1:]
+        self.assertEqual(len(self.scheduler.tasks), 3)
+        self.assertEqual(self.balance(self.alice), before - video["credits"])
+        self.assertEqual(main.agent_runs[opening["runId"]].imageIds, [video["references"][0]["id"]])
+        self.assertEqual((closing["runId"], closing["preferredRunId"], closing["outcome"]),
+                         (take_id, take_id, "succeeded"))
+
+    async def test_video_handoff_requires_confirmation_if_price_went_up_during_image_generation(self):
+        plan = await self._start_reference_plan()
+        action_id = plan["actionId"]
+        pricing = billing_service.load_generation_pricing()
+        pricing.videoModels["seedance2.0fast"] += 7
+        billing_service.save_generation_pricing(pricing)
+        before = self.balance(self.alice)
+        self._finish_reference(plan)
+        await studio_actions.dispatch_running_plans()
+        await studio_actions.dispatch_running_plans()
+        paused = studio_actions.action_view(studio_actions.get_owned_action(action_id, self.alice), self.alice)
+        self.assertEqual((paused["phase"], paused["status"]), ("video", "partial"))
+        self.assertIn("积分", paused["pauseReason"])
+        self.assertEqual(paused["remainingCredits"], plan["videoCredits"] + 7)
+        self.assertEqual(self.balance(self.alice), before)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        await studio_actions.approve(
+            action_id, self.alice, phase="video", expected_credits=paused["remainingCredits"],
+            expected_updated_at=paused["updatedAt"],
+        )
+        self.assertEqual(len(self.scheduler.tasks), 2)
+        self.assertEqual(self.balance(self.alice), before - paused["remainingCredits"])
 
     async def test_two_phase_auto_handoff_pauses_cleanly_when_video_credits_short(self):
         # Enough for Phase 1 image, not enough for Phase 2 video.

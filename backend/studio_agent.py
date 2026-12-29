@@ -1221,6 +1221,7 @@ async def generate_shot_take(
             }
         view = await studio_actions.generate_take(
             action_id, shot["index"], kind, quote["credits"], secrets.token_hex(8), ctx.deps.user,
+            expected_updated_at=action["updatedAt"],
         )
         updated_shot = next(
             (item for item in [*view.get("shots", []), *view.get("videoShots", [])] if item["index"] == shot["index"]),
@@ -1260,7 +1261,9 @@ async def select_shot_take(
         if not 1 <= shot_number <= len(shots):
             return {"error": "分镜序号无效"}
         shot = shots[shot_number - 1]
-        view = await studio_actions.select_take(action_id, shot["index"], run_id, ctx.deps.user)
+        view = await studio_actions.select_take(
+            action_id, shot["index"], run_id, ctx.deps.user, expected_updated_at=action["updatedAt"],
+        )
         return {
             "actionId": action_id,
             "shotNumber": shot_number,
