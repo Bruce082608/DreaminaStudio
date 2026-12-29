@@ -41,7 +41,7 @@ try:
         get_state_store,
     )
     from .auth import sign_output_url
-    from .billing_service import settle_run_refund
+    from .billing_service import create_credit_transaction, settle_run_refund
     from .generation_scheduler import (
         GenerationAccount,
         GenerationScheduler,
@@ -135,7 +135,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         get_state_store,
     )
     from auth import sign_output_url
-    from billing_service import settle_run_refund
+    from billing_service import create_credit_transaction, settle_run_refund
     from generation_scheduler import (
         GenerationAccount,
         GenerationScheduler,
@@ -1180,39 +1180,64 @@ def maybe_refund_failed_run(run: AgentRun) -> None:
 
 
 def cancel_queued_generation_run(run: AgentRun) -> bool:
-    """Cancel a run still waiting for a studio account and refund its charge."""
+    """Reserve the queue entry until cancellation and refund commit together."""
     if run.status != "queued":
         return False
-    if not generation_scheduler.cancel_run(run.id):
+    store = get_state_store()
+
+    def commit_cancellation() -> None:
+        with store.transaction() as connection:
+            saved = AgentRun(**store.get_agent_run(run.id, connection=connection))
+            shots = [Shot(**row) for row in store.list_shots(run_id=run.id, connection=connection)]
+            if (
+                saved.status != "queued" or saved.userId != run.userId
+                or any(
+                    shot.status in {"generating", "reconciling", "completed"}
+                    or shot.externalTaskId or shot.externalSubmissionUncertain for shot in shots
+                )
+            ):
+                raise HTTPException(409, "任务已开始执行，无法取消排队")
+            if saved.creditChargedAt and saved.creditCost > 0:
+                owner = UserRecord(**store.get_user(user_id=saved.userId, connection=connection))
+                transaction = create_credit_transaction(
+                    owner, "refund", saved.creditCost, owner.creditBalance + saved.creditCost,
+                    "取消排队生成，原单积分已退回", run_id=saved.id,
+                )
+                result = store.apply_credit_change(
+                    user_id=saved.userId, amount=saved.creditCost, transaction=jsonable_encoder(transaction),
+                    connection=connection,
+                )
+                saved.creditRefund = result["transaction"]["amount"]
+                saved.creditRefundedAt = result["transaction"]["createdAt"]
+            if saved.autoRetryRootId:
+                store.finish_agent_run_retry(saved.id, connection=connection)
+            saved.status = saved.stage = "cancelled"
+            saved.progress = 0
+            saved.error = "用户已取消排队生成"
+            saved.updatedAt = time.time()
+            for shot in shots:
+                shot.status = "failed"
+                shot.progress = 0
+                shot.error = saved.error
+                shot.externalStatus = "cancelled"
+                shot.externalQueueAhead = None
+                shot.externalQueuePosition = None
+                shot.externalQueueTotal = None
+                shot.externalEstimatedWaitSeconds = None
+                store.upsert_shot(jsonable_encoder(shot), default_run_id=saved.id, connection=connection)
+            updated = {shot.id: shot for shot in shots}
+            sync_run_from_shots(saved, persist=False, shot_lookup=updated)
+            payload = agent_run_storage_payload(saved)
+            store.upsert_agent_run(payload, connection=connection)
+        shots_db.update(updated)
+        agent_runs[saved.id] = saved
+
+    if not generation_scheduler.cancel_run(run.id, before_cancel=commit_cancellation):
         return False
-    if run.autoRetryRootId:
-        get_state_store().finish_agent_run_retry(run.id)
-    for scene in run.scenes:
-        shot = shots_db.get(scene.id)
-        if not shot or shot.status in {"completed", "failed"}:
-            continue
-        shot.status = "failed"
-        shot.progress = 0
-        shot.error = "用户已取消排队生成"
-        shot.externalStatus = "cancelled"
-        shot.externalQueueAhead = None
-        shot.externalQueuePosition = None
-        shot.externalQueueTotal = None
-        shot.externalEstimatedWaitSeconds = None
-    run.status = "failed"
-    run.stage = "cancelled"
-    run.progress = 0
-    run.error = "用户已取消排队生成"
-    sync_run_from_shots(run, persist=False)
-    run.stage = "cancelled"
-    # Refund while the run is temporarily marked failed; the refund service
-    # records the charge reversal atomically, then expose a distinct cancelled
-    # terminal state to the client.
-    maybe_refund_failed_run(run)
-    run.status = "cancelled"
-    run.stage = "cancelled"
-    run.updatedAt = time.time()
-    persist_runtime_state(run)
+    payload = agent_run_storage_payload(agent_runs[run.id])
+    publish_run_event(payload)
+    _publish_studio_plan_settled(payload, "queued")
+    _trim_terminal_run_cache()
     return True
 
 

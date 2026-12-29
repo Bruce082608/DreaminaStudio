@@ -1121,9 +1121,8 @@ def settle_run_refund(run: AgentRun, amount: int, description: str) -> Optional[
         # A delayed failure handler must not overwrite a later delivery or
         # settle an order that now needs manual review.
         current = store.get_agent_run(run.id, connection=connection)
-        cancelling = current["status"] == "queued" and run.stage == "cancelled"
         if (
-            (current["status"] != "failed" and not cancelling)
+            current["status"] != "failed"
             or current.get("stage") == "manual_reconciliation"
             or current["userId"] != run.userId or current.get("creditCost") != amount
         ):

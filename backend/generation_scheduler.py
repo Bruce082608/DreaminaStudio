@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import random
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Iterable, Optional
@@ -66,6 +67,7 @@ LaneKey = tuple
 class _ScheduledTask:
     task: GenerationTask
     settled: bool = False
+    cancelling: bool = False
     state: str = "queued"
     queue_order: int = 0
     started_at: Optional[float] = None
@@ -245,6 +247,7 @@ class GenerationScheduler:
         # The loop the dispatcher runs on; set by start(). Registering an
         # account from a sync route (a thread-pool thread) wakes it there.
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._claim_lock = threading.Lock()
         self._pending = 0
         self._active = 0
         self._completed = 0
@@ -453,29 +456,54 @@ class GenerationScheduler:
             return
         await asyncio.wait_for(self._idle.wait(), timeout=timeout)
 
-    def cancel_run(self, run_id: str) -> bool:
-        """Cancel queued work for one run without disturbing other queue items.
+    def cancel_run(self, run_id: str, *, before_cancel: Optional[Callable[[], None]] = None) -> bool:
+        """Reserve waiting work against dispatch while the caller commits a refund."""
+        with self._claim_lock:
+            reserved = [
+                item for item in list(self._scheduled_tasks.values())
+                if item.task.run_id == run_id and not item.settled and not item.cancelling
+                and item.state in {"queued", "retrying"}
+            ]
+            if not reserved:
+                return False
+            for item in reserved:
+                item.cancelling = True
+        try:
+            if before_cancel:
+                before_cancel()
+        except Exception:
+            with self._claim_lock:
+                for item in reserved:
+                    item.cancelling = False
+            self._wake_dispatcher()
+            raise
 
-        Settled entries stay in their lane until the dispatcher prunes them,
-        so the remaining tasks keep their order.
-        """
-        cancelled = False
-        for scheduled_task in list(self._scheduled_tasks.values()):
-            if scheduled_task.settled or scheduled_task.task.run_id != run_id:
-                continue
-            if scheduled_task.state not in {"queued", "retrying"}:
+        # FastAPI cancellation handlers can run on a worker thread. Tasks,
+        # timers, counters and the idle event belong to the dispatch loop.
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if self._loop and running is not self._loop and self._loop.is_running():
+            self._loop.call_soon_threadsafe(self._finish_cancel, reserved)
+        else:
+            self._finish_cancel(reserved)
+        return True
+
+    def _finish_cancel(self, reserved: list[_ScheduledTask]) -> None:
+        for scheduled_task in reserved:
+            if scheduled_task.settled:
                 continue
             scheduled_task.settled = True
             scheduled_task.state = "cancelled"
             self._scheduled_tasks.pop(id(scheduled_task), None)
             self._pending = max(self._pending - 1, 0)
-            cancelled = True
             for retry_task in list(self._retry_tasks):
                 if getattr(retry_task, "scheduled_task_id", None) == id(scheduled_task):
                     retry_task.cancel()
         if self._pending == 0:
             self._idle.set()
-        return cancelled
+        self._wake_dispatcher()
 
     def snapshot(self) -> dict[str, Any]:
         now = time.time()
@@ -899,6 +927,10 @@ class GenerationScheduler:
                             break
                 if target is None:
                     continue
+                with self._claim_lock:
+                    if item.settled or item.cancelling:
+                        continue
+                    item.state = "active"
                 if target is not holder_account:
                     free[(target.id, item.group)] = remaining(target, item.group) - 1
                 dispatched.add(id(item))
@@ -911,7 +943,6 @@ class GenerationScheduler:
         launch = (id(scheduled_task), self._launch_counter)
         self._running_launches.add(launch)
         state = self._account_state[account.id]
-        scheduled_task.state = "active"
         scheduled_task.started_at = time.monotonic()
         self._active += 1
         state["active"] += 1

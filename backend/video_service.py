@@ -662,14 +662,13 @@ def _load_run_for_change(run_id: str, user: UserRecord, own_only: bool, verb: st
 
 def cancel_run(run_id: str, user: UserRecord, *, own_only: bool = False) -> AgentRun:
     """Cancel a queued run (credits are refunded by the scheduler's cancel path)."""
-    run = _load_run_for_change(run_id, user, own_only, "cancel")
-    if run.status == "cancelled":
-        return agent_run_with_queue_info(run)
-    if run.status != "queued":
-        raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
-    if not agent_service.cancel_queued_generation_run(run):
-        raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
-    return agent_run_with_queue_info(run)
+    with run_state_lock(run_id):
+        run = _load_run_for_change(run_id, user, own_only, "cancel")
+        if run.status == "cancelled":
+            return agent_run_with_queue_info(run)
+        if run.status != "queued" or not agent_service.cancel_queued_generation_run(run):
+            raise HTTPException(status_code=409, detail="任务已开始执行，无法取消排队")
+        return agent_run_with_queue_info(_load_run_for_change(run_id, user, own_only, "cancel"))
 
 
 def delete_run(run_id: str, user: UserRecord, *, own_only: bool = False) -> None:
