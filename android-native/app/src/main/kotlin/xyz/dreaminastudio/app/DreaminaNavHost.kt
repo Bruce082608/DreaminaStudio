@@ -53,7 +53,13 @@ fun DreaminaNavHost(
     val unreadCount by container.notificationsRepository.unreadCount.collectAsStateWithLifecycle()
     val updateDialogState by container.appUpdateController.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(container) {
+    val features: SessionViewModels = viewModel()
+    LaunchedEffect(container, features) {
+        launch {
+            container.authRepository.session.collect { state ->
+                features.select(if (state is SessionState.Authenticated) container.authRepository.loginIdentity else null)
+            }
+        }
         launch { container.authRepository.bootstrap() }
         launch { container.contractRepository.syncContract() }
     }
@@ -75,8 +81,10 @@ fun DreaminaNavHost(
         }
         is SessionState.Authenticated -> {
             val context = LocalContext.current
+            features.select(container.authRepository.loginIdentity)
             val userKey = current.user.id
             val createViewModel: CreateViewModel = viewModel(
+                viewModelStoreOwner = features,
                 key = "create_$userKey",
                 factory = CreateViewModel.factory(
                     contractRepository = container.contractRepository,
@@ -87,6 +95,7 @@ fun DreaminaNavHost(
                 ),
             )
             val tasksViewModel: TasksViewModel = viewModel(
+                viewModelStoreOwner = features,
                 key = "tasks_$userKey",
                 factory = TasksViewModel.factory(
                     runsRepository = container.runsRepository,
@@ -97,6 +106,7 @@ fun DreaminaNavHost(
                 ),
             )
             val directorViewModel: DirectorViewModel = viewModel(
+                viewModelStoreOwner = features,
                 key = "director_$userKey",
                 factory = DirectorViewModel.factory(
                     context = context,
@@ -108,6 +118,7 @@ fun DreaminaNavHost(
                 ),
             )
             val assetsViewModel: AssetsViewModel = viewModel(
+                viewModelStoreOwner = features,
                 key = "assets_$userKey",
                 factory = AssetsViewModel.factory(
                     assetsRepository = container.assetsRepository,
@@ -115,6 +126,7 @@ fun DreaminaNavHost(
                 ),
             )
             val inspirationViewModel: InspirationViewModel = viewModel(
+                viewModelStoreOwner = features,
                 key = "inspiration_$userKey",
                 factory = InspirationViewModel.factory(
                     inspirationRepository = container.inspirationRepository,
@@ -124,6 +136,7 @@ fun DreaminaNavHost(
                 ),
             )
             val profileCenterViewModel: ProfileCenterViewModel = viewModel(
+                viewModelStoreOwner = features,
                 key = "profile_center_$userKey",
                 factory = ProfileCenterViewModel.factory(
                     context = context,
