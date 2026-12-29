@@ -18,6 +18,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
 import xyz.dreaminastudio.core.model.DirectorChatRequest
+import xyz.dreaminastudio.core.model.PublicUser
 
 class NotificationStreamClientTest {
 
@@ -48,6 +49,26 @@ class NotificationStreamClientTest {
                 chain.proceed(rewritten)
             }
             .build()
+    }
+
+    @Test
+    fun liveRefundsAndMissedChangesRefreshOnlyStaleSessions() = runBlocking {
+        val sse = buildString {
+            append("event: session\ndata: {\"creditBalance\":10,\"role\":\"user\"}\n\n")
+            append("event: account\ndata: {}\n\n")
+            append("event: session\ndata: malformed\n\n")
+            append("event: session\ndata: {\"creditBalance\":25,\"role\":\"user\"}\n\n")
+            append("event: session\ndata: {\"creditBalance\":10,\"role\":\"admin\"}\n\n")
+        }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sse))
+        val events = withTimeout(2_000) {
+            NotificationStreamClient(buildTestClient()).events().take(4).toList()
+        }
+        val user = PublicUser("alice", "Alice", "alice@example.test", creditBalance = 10, role = "user")
+        val changes = events.filterIsInstance<NotificationStreamEvent.AccountChanged>()
+        assertEquals(listOf(false, true, true, true), changes.map { it.shouldRefresh(user) })
+        assertEquals(25, changes[2].creditBalance)
+        assertEquals("admin", changes[3].role)
     }
 
     @Test

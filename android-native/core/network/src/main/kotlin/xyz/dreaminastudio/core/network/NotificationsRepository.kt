@@ -22,6 +22,7 @@ import xyz.dreaminastudio.core.model.SiteBannerRecord
 class NotificationsRepository(
     private val api: DreaminaApi,
     private val streamClient: NotificationStreamClient,
+    private val onAccountChanged: suspend (String, NotificationStreamEvent.AccountChanged) -> Unit = { _, _ -> },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val state = AccountState()
@@ -61,6 +62,7 @@ class NotificationsRepository(
 
             streamClient.events(initialAfter = initialCursor).collect { event ->
                 when (event) {
+                    is NotificationStreamEvent.AccountChanged -> onAccountChanged(userId, event)
                     is NotificationStreamEvent.NewNotification -> {
                         val record = event.notification
                         if (record.recipientUserId.isNotBlank() && record.recipientUserId != userId) return@collect

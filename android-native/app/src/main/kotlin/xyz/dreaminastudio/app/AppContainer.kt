@@ -131,6 +131,12 @@ class AppContainer(context: Context) {
     val notificationsRepository: NotificationsRepository = NotificationsRepository(
         api = api,
         streamClient = notificationStreamClient,
+        onAccountChanged = { userId, change ->
+            val session = authRepository.session.value as? SessionState.Authenticated
+            if (session?.user?.id == userId && change.shouldRefresh(session.user)) {
+                if (authRepository.refreshSession().isSuccess) billingRepository.refreshOverview()
+            }
+        },
     )
 
     val profileRepository: ProfileRepository = ProfileRepository(

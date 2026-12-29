@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,14 +16,21 @@ import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import xyz.dreaminastudio.core.model.NotificationRecord
+import xyz.dreaminastudio.core.model.PublicUser
 import java.math.BigDecimal
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 sealed interface NotificationStreamEvent {
     data class NewNotification(val notification: NotificationRecord) : NotificationStreamEvent
+    data class AccountChanged(val creditBalance: Int? = null, val role: String? = null) : NotificationStreamEvent {
+        fun shouldRefresh(user: PublicUser) = creditBalance != user.creditBalance || role != user.role
+    }
     data object BannerChanged : NotificationStreamEvent
 }
+
+@Serializable
+private data class SessionSnapshot(val creditBalance: Int, val role: String)
 
 /**
  * Connects to `/notifications/stream?after=<cursor>` via OkHttp SSE with zero read timeout,
@@ -101,6 +109,13 @@ class NotificationStreamClient(
                 data: String,
             ) {
                 when (type) {
+                    "account" -> onEvent(NotificationStreamEvent.AccountChanged())
+                    "session" -> {
+                        val snapshot = runCatching {
+                            DreaminaJson.instance.decodeFromString(SessionSnapshot.serializer(), data)
+                        }.getOrNull() ?: return
+                        onEvent(NotificationStreamEvent.AccountChanged(snapshot.creditBalance, snapshot.role))
+                    }
                     EVENT_BANNER -> onEvent(NotificationStreamEvent.BannerChanged)
                     EVENT_NOTIFICATION -> {
                         if (data.isBlank()) return
