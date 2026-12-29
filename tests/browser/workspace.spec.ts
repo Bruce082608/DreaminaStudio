@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
 import { unzipSync } from 'fflate';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
@@ -2678,7 +2679,7 @@ test('a folder shows one retry card and supports deleting selected cards and the
   expect(state.errors).toEqual([]);
 });
 
-test('a director ZIP refreshes adopted takes and never saves a partial selection', async ({ page }) => {
+test('a director ZIP refreshes adopted takes and never saves a partial selection', async ({ page }, testInfo) => {
   const { errors } = await app(page);
   await page.addInitScript(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }));
   const title = '海岸短片';
@@ -2703,8 +2704,14 @@ test('a director ZIP refreshes adopted takes and never saves a partial selection
       { index: 1, title: '日出', videoPosition: 1, preferredRunId: 'dawn' },
     ] }],
   } }));
+  // All takes are decodable, silent 32x18 VP8 samples, three frames each at 5 fps.
+  const clips = new Map([
+    ['dawn.webm', await readFile('tests/browser/fixtures/take-red.webm')],
+    ['blue.webm', previewClip],
+    ['green.webm', await readFile('tests/browser/fixtures/take-green.webm')],
+  ]);
   await page.route('**/api/outputs/archive-*.webm', route => route.fulfill({
-    contentType: 'video/webm', body: route.request().url().split('archive-').pop(),
+    contentType: 'video/webm', body: clips.get(route.request().url().split('archive-').pop()!)!,
   }));
   await page.goto('/#/create');
   await page.getByRole('button', { name: /打开「海岸短片」/ }).click();
@@ -2722,7 +2729,31 @@ test('a director ZIP refreshes adopted takes and never saves a partial selection
   const media = unzipSync(await readFile(await result.path()));
   expect(downloaded).toEqual(['海岸短片.zip']);
   expect(Object.keys(media)).toEqual(['镜头01_日出.webm', '镜头02_灯塔.webm']);
-  expect(Object.values(media).map(bytes => Buffer.from(bytes).toString())).toEqual(['dawn.webm', 'blue.webm']);
+  const [first, second] = Object.values(media).map(bytes => Buffer.from(bytes));
+  expect(first.equals(clips.get('dawn.webm')!)).toBe(true);
+  expect(second.equals(previewClip)).toBe(true);
+  // An optional external editor check. The product exports the ZIP, not this edit.
+  if (process.env.DS_QA_CONCAT === '1') {
+    await writeFile(testInfo.outputPath('01.webm'), first);
+    await writeFile(testInfo.outputPath('02.webm'), second);
+    await writeFile(testInfo.outputPath('takes.txt'), "file '01.webm'\nfile '02.webm'\n");
+    const options = { cwd: testInfo.outputDir, timeout: 10_000, windowsHide: true };
+    execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'concat', '-safe', '1',
+      '-i', 'takes.txt', '-c', 'copy', 'edit.webm'], options);
+    const duration = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration',
+      '-of', 'csv=p=0', 'edit.webm'], options);
+    expect(Number(duration.toString())).toBeCloseTo(1.2, 3);
+    const pixels = execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-i', 'edit.webm',
+      '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], options);
+    const frameSize = 32 * 18 * 3;
+    expect(pixels.length).toBe(frameSize * 6);
+    const colors = Array.from({ length: 6 }, (_, i) => {
+      const [r, g, b] = pixels.subarray(i * frameSize, i * frameSize + 3);
+      return r > 230 && g < 20 && b < 20 ? 'red' : b > 230 && r < 20 && g < 20 ? 'blue' : 'unexpected';
+    });
+    expect(colors).toEqual(['red', 'red', 'red', 'blue', 'blue', 'blue']);
+    console.log('External FFmpeg edit', duration.toString().trim(), 'seconds', colors.join(' '));
+  }
   expect(errors).toEqual([]);
 });
 
