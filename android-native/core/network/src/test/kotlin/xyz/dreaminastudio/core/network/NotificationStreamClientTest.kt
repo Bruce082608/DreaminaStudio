@@ -1,5 +1,8 @@
 package xyz.dreaminastudio.core.network
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -16,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import xyz.dreaminastudio.core.model.DirectorChatRequest
 import xyz.dreaminastudio.core.model.PublicUser
@@ -49,6 +53,60 @@ class NotificationStreamClientTest {
                 chain.proceed(rewritten)
             }
             .build()
+    }
+
+    @Test
+    fun aSlowCacheWriterStillObservesEveryRunDeletion() = runBlocking {
+        val ids = (1..120).map { "run-$it" }
+        val feed = ids.joinToString("") { "event: agent_run_deleted\ndata: {\"id\":\"$it\",\"deleted\":true}\n\n" }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(feed))
+        // Model disk work on the consumer with less space than one HTTP burst.
+        val events = withTimeout(3_000) {
+            AgentEventStreamClient(buildTestClient()).events().buffer(1)
+                .onEach { if (it == AgentStreamEvent.RunDeleted(ids.first())) delay(150) }
+                .take(ids.size).toList()
+        }
+        assertEquals(ids.map { AgentStreamEvent.RunDeleted(it) }, events)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun aSlowBannerRefreshDoesNotSkipNotificationsOrTheFinalBalance() = runBlocking {
+        val ids = (1..100).map { "note-$it" }
+        val feed = buildString {
+            append("event: banner\ndata: {}\n\n")
+            for ((i, id) in ids.withIndex()) {
+                append("event: notification\ndata: ")
+                append("""{"id":"$id","eventKey":"k$i","recipientUserId":"u","type":"task_completed","severity":"info","title":"done","message":"ready","createdAt":${1000 + i}}""")
+                append("\n\n")
+            }
+            append("event: session\ndata: {\"creditBalance\":990,\"role\":\"user\"}\n\n")
+        }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(feed))
+        val events = withTimeout(3_000) {
+            NotificationStreamClient(buildTestClient()).events().buffer(1)
+                .onEach { if (it is NotificationStreamEvent.BannerChanged) delay(150) }
+                .take(ids.size + 2).toList()
+        }
+        assertEquals(ids, events.filterIsInstance<NotificationStreamEvent.NewNotification>().map { it.notification.id })
+        assertEquals(NotificationStreamEvent.AccountChanged(990, "user"), events.last())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun closingASlowConsumerReleasesTheReaderEvenWithNoBuffer() = runBlocking {
+        val idle = CountDownLatch(1)
+        val client = buildTestClient()
+        client.dispatcher.idleCallback = Runnable { idle.countDown() }
+        val feed = "event: account\ndata: {}\n\n".repeat(500)
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(feed))
+        val events = withTimeout(3_000) {
+            NotificationStreamClient(client).events().buffer(0)
+                .onEach { delay(100) }.take(1).toList()
+        }
+        assertEquals(listOf(NotificationStreamEvent.AccountChanged()), events)
+        assertTrue("SSE reader remained blocked after cancellation", idle.await(2, TimeUnit.SECONDS))
+        assertEquals(1, server.requestCount)
     }
 
     @Test

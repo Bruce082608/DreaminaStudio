@@ -1,6 +1,7 @@
 package xyz.dreaminastudio.core.network
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -46,7 +47,9 @@ class AgentEventStreamClient(
         var backoffMs = INITIAL_BACKOFF_MS
         while (currentCoroutineContext().isActive && owner.isCurrent()) {
             val outcome = awaitSingleConnection(owner) { event ->
-                if (owner.isCurrent()) trySend(event)
+                // OkHttp invokes this on its SSE reader thread. Apply backpressure there
+                // instead of discarding an update or deletion while the cache is busy.
+                if (owner.isCurrent()) trySendBlocking(event)
             }
             if (outcome.unauthorized && owner.isCurrent()) onUnauthorized()
             if (!currentCoroutineContext().isActive || !owner.isCurrent()) break

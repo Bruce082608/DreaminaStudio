@@ -1,6 +1,7 @@
 package xyz.dreaminastudio.core.network
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -60,11 +61,12 @@ class NotificationStreamClient(
         var cursor = initialAfter.coerceAtLeast(0.0)
         while (currentCoroutineContext().isActive && owner.isCurrent()) {
             val outcome = awaitSingleConnection(owner, afterCursor = cursor) { event ->
-                if (!owner.isCurrent()) return@awaitSingleConnection
+                // A banner refresh can hold up the collector during inbox catch-up.
+                // Advance the resume cursor only after the bounded channel accepts the item.
+                if (!owner.isCurrent() || trySendBlocking(event).isFailure) return@awaitSingleConnection
                 if (event is NotificationStreamEvent.NewNotification && event.notification.createdAt > cursor) {
                     cursor = event.notification.createdAt
                 }
-                trySend(event)
             }
             if (outcome.unauthorized && owner.isCurrent()) onUnauthorized()
             if (!currentCoroutineContext().isActive || !owner.isCurrent()) break
