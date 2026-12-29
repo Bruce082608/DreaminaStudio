@@ -12,9 +12,10 @@ import { formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
 import { formatGenerationError } from '../utils/generationErrors';
 import { formatUserError } from '../utils/userErrors';
-import { apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
+import { API_BASE_URL, apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
 import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, runStageLabel, runStatusLabels } from '../utils/appConstants';
-import { createSubmissionIdempotencyKey, formatProjectDuration } from '../utils/queueFormat';
+import { formatProjectDuration } from '../utils/queueFormat';
+import { pendingSubmission, submissionError } from '../utils/pendingSubmission';
 import WorkspaceHistory from '../components/WorkspaceHistory';
 import RunFollowUps from '../components/RunFollowUps';
 import RunMedia from '../components/RunMedia';
@@ -338,7 +339,7 @@ function Workspace({
   const removeProjectRef = useRef(null);
   const imageUrls = useRef(new Set());
   const restoreDraftRequestRef = useRef(0);
-  const submissionAttemptRef = useRef({ signature: '', key: '' });
+  const submissionAttemptRef = useRef(null);
   const { taskType, setTaskType, idea, setIdea, draftDuration, setDuration, ratio, setRatio,
     selectedModel, setJimengModel, draftResolution, setResolution, generateNum, setGenerateNum,
     useCustomSize, setUseCustomSize, customWidth, setCustomWidth, customHeight, setCustomHeight,
@@ -1685,7 +1686,7 @@ function Workspace({
       clearTaskTimers();
       references.forEach(releaseReference);
       restoredReferences.forEach((item) => imageUrls.current.add(item.url));
-      submissionAttemptRef.current = { signature: '', key: '' };
+      submissionAttemptRef.current = null;
 
       applyProjectDraftFields(project);
       setReferences(restoredReferences);
@@ -2067,6 +2068,7 @@ function Workspace({
     const controller = submission.begin();
     if (!controller) return;
     let outcome = 'failed';
+    let attempt;
 
     setIsGenerating(true);
     setProgress(2);
@@ -2120,33 +2122,29 @@ function Workspace({
       }
       if (outputFolders.selectedKey !== UNFILED_FOLDER_KEY) payload.folderKey = outputFolders.selectedKey;
 
-      const submissionSignature = JSON.stringify(payload);
-      if (submissionAttemptRef.current.signature !== submissionSignature) {
-        submissionAttemptRef.current = {
-          signature: submissionSignature,
-          key: createSubmissionIdempotencyKey(),
-        };
-      }
-
+      attempt = await pendingSubmission(API_BASE_URL, auth.user.id, ['create', payload], submissionAttemptRef.current);
+      controller.signal.throwIfAborted();
+      submissionAttemptRef.current = attempt;
       submission.setPhase('submitting');
       const agentRun = await apiRequest('/agent/runs', {
         signal: controller.signal,
         method: 'POST',
         authToken: auth?.token,
-        headers: { 'Idempotency-Key': submissionAttemptRef.current.key },
+        headers: { 'Idempotency-Key': attempt.key },
         requestPolicy: apiRequestPolicies.createAgentRun,
         // Keep the cost out of the idempotency signature. A lost response
         // followed by a price change must still recover the original run.
         body: JSON.stringify({ ...payload, maxCreditCost: estimatedCreditCost ?? 0 }),
       });
 
+      attempt.acknowledge(agentRun);
       outcome = 'accepted';
       setRevisedQuote(null);
       setActiveRunId(agentRun.id);
       activeRunIdRef.current = agentRun.id;
       // A successful deliberate click starts a fresh generation, even when
       // its inputs match the preceding task. Failed requests retain the key.
-      submissionAttemptRef.current = { signature: '', key: '' };
+      submissionAttemptRef.current = null;
       setApiStatus(`任务已创建：${agentRun.id}`);
       if (desktop) requestDesktopStageBottom(true);
       syncAgentRun(agentRun);
@@ -2155,7 +2153,8 @@ function Workspace({
       outputFolders.refresh();
     } catch (error) {
       clearTaskTimers();
-      setApiError(controller.signal.aborted ? '上传或提交已取消，已成功上传的素材可继续使用。' : error.message);
+      const message = controller.signal.aborted ? '上传或提交已取消，已成功上传的素材可继续使用。' : error.message;
+      setApiError(error.status ? message : submissionError(message, attempt));
       // The chosen folder may have been deleted in another tab; reload the list.
       outputFolders.refresh();
       if (error.message === SUBMISSION_PAUSED_MESSAGE) {
@@ -2242,7 +2241,7 @@ function Workspace({
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
-    submissionAttemptRef.current = { signature: '', key: '' };
+    submissionAttemptRef.current = null;
     const fresh = { ...defaultDraft(), ...creationDraftFromDefaults(creationDefaults, modelSettings.availability, isAdmin) };
     window.clearTimeout(undoTimer.current);
     clearedDraft?.previous.references.forEach(releaseReference);
@@ -2740,6 +2739,7 @@ function Workspace({
                 pricing={billing?.pricing}
                 run={activeProject}
                 token={auth?.token}
+                userId={auth?.user?.id}
               />
             </div>
           ) : null}

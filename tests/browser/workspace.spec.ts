@@ -2600,6 +2600,124 @@ test('a slow balance read cannot overwrite a newer grant or block generation', a
   await expect(balance).toHaveText('102');
 });
 
+test('a phone restores a long offline frame draft without charging twice after a lost response', async ({ page, context }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const { errors, uploads } = await app(page);
+  const attempts: { key: string, body: Record<string, unknown> }[] = [];
+  let online = false;
+  await page.route('**/api/agent/runs', route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.fallback();
+    attempts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
+    // The mock provider accepted every distinct key. Lose all replies until the reload.
+    if (!online) return route.abort('connectionreset');
+    return route.fallback();
+  });
+  await page.goto('/#/create');
+  await page.getByRole('tab', { name: '首尾帧' }).click();
+  const text = '从清晨到黄昏，镜头沿着河岸缓慢拉远。'.repeat(20);
+  const prompt = page.getByRole('textbox', { name: '首尾帧提示词' });
+  await context.setOffline(true);
+  try {
+    await expect(page.getByText(/可以继续编辑草稿/)).toBeVisible();
+    await prompt.fill(text);
+    await page.locator('.single-clip-stage input[type=file]').first().setInputFiles(
+      ['dusk.png', 'dawn.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })));
+    await page.getByRole('button', { name: '将dawn.png前移' }).click();
+    await expect(page.locator('.single-reference-item').first()).toContainText('dawn.png');
+  } finally {
+    await context.setOffline(false);
+  }
+  await expect(page.locator('.workspace-service-dot.offline')).toHaveCount(0);
+  const submit = page.locator('.single-submit-button');
+  await submit.click();
+  await expect(page.locator('.single-api-message')).toContainText(/网络|重试/);
+  expect(attempts).toHaveLength(3);
+  const initial = attempts[0];
+  expect(initial.body.idea).toBe(text);
+  expect(initial.body.imageNames).toEqual(['dawn.png', 'dusk.png']);
+  expect(new Set(attempts.map(attempt => attempt.key)).size).toBe(1);
+  const oldCount = attempts.length;
+  online = true;
+  await page.reload();
+  await expect(prompt).toHaveValue(text);
+  await expect(page.locator('.single-reference-item').first()).toContainText('dawn.png');
+  await submit.click();
+  await expect.poll(() => attempts.length).toBe(oldCount + 1);
+  expect(attempts[oldCount].body).toEqual(initial.body);
+  expect(attempts[oldCount].key).toBe(initial.key);
+  expect(uploads).toHaveLength(2);
+  expect(errors).toEqual([]);
+});
+
+test('unconfirmed keys survive same-tab reauthentication without restoring a signed-out draft or crossing accounts', async ({ page }) => {
+  const { errors } = await app(page);
+  const other = { token: 'other-token', user: { ...user, id: 'other-user', email: 'other@example.test' } };
+  const attempts: string[] = [];
+  await page.route('**/api/auth/login', route => route.fulfill({
+    json: route.request().postDataJSON().email === user.email ? auth : other,
+  }));
+  await page.route('**/api/agent/runs', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    attempts.push(route.request().headers()['idempotency-key']);
+    return attempts.length < 3 ? route.fulfill({ json: {} }) : route.fallback();
+  });
+  const prompt = page.getByRole('textbox', { name: '文生视频提示词' });
+  const submit = page.locator('.single-submit-button');
+  async function changeTo(email: string) {
+    await page.locator('.workspace-account-trigger').click();
+    await page.getByRole('menuitem', { name: '退出登录' }).click();
+    await expect(page).toHaveURL(/#\/login$/);
+    await page.getByLabel('邮箱', { exact: true }).fill(email);
+    await page.getByPlaceholder('请输入密码').fill('browser-test-password');
+    await page.getByRole('button', { name: '登录并开始创作' }).click();
+    await expect(prompt).toBeEnabled();
+    await expect(prompt).toHaveValue('');
+  }
+  await page.goto('/#/create');
+  for (const email of [other.user.email, user.email]) {
+    await prompt.fill('同一提示词，请保留提交标识');
+    await submit.click();
+    await expect(page.locator('.single-api-message')).toContainText('任务编号');
+    await changeTo(email);
+  }
+  await prompt.fill('同一提示词，请保留提交标识');
+  await submit.click();
+  await expect(submit).toHaveAccessibleName('已提交');
+  expect(attempts).toHaveLength(3);
+  expect(attempts[0]).not.toBe(attempts[1]);
+  expect(attempts[0]).toBe(attempts[2]);
+  await expect(submit).toHaveAccessibleName('生成');
+  await submit.click();
+  await expect.poll(() => attempts.length).toBe(4);
+  expect(attempts[0]).not.toBe(attempts[3]);
+  expect(errors).toEqual([]);
+});
+
+for (const unavailable of ['crypto', 'sessionStorage']) {
+  test(`a malformed response retains the in-page retry key without ${unavailable}`, async ({ page }) => {
+    const { errors } = await app(page);
+    await page.addInitScript(name => Object.defineProperty(window, name, { value: undefined }), unavailable);
+    const keys: string[] = [];
+    await page.route('**/api/agent/runs', route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      keys.push(route.request().headers()['idempotency-key']);
+      return keys.length === 1 ? route.fulfill({ json: {} }) : route.fallback();
+    });
+    await page.goto('/#/create');
+    await page.getByRole('textbox', { name: '文生视频提示词' }).fill('保留当前页内重试标识');
+    const submit = page.locator('.single-submit-button');
+    await submit.click();
+    await expect(page.locator('.single-api-message')).toContainText('任务编号');
+    await expect(page.locator('.single-api-message')).toContainText('请保留此页');
+    await submit.click();
+    await expect.poll(() => keys.length).toBe(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(errors).toEqual([]);
+  });
+}
+
 test('a changed quote keeps the draft, asks before charging and retains the retry key', async ({ page }) => {
   const { errors } = await app(page);
   const attempts: { key: string, cost: number }[] = [];
@@ -2694,7 +2812,9 @@ test('the new Jimeng model menu and preview-only follow-ups display the applicab
   await expect(panel.getByRole('button', { name: '开始超分 · 20 积分' })).toBeVisible();
   expect(requests.filter((path) => path.includes('/follow-ups'))).toEqual([]);
   const quotes: number[] = [];
+  const followUpKeys: string[] = [];
   await page.route('**/api/agent/runs/sample-video/follow-ups', (route) => {
+    followUpKeys.push(route.request().headers()['idempotency-key']);
     quotes.push(route.request().postDataJSON().maxCreditCost);
     return route.fulfill({
       status: 409, headers: { 'X-Required-Credits': '35' },
@@ -2706,6 +2826,11 @@ test('the new Jimeng model menu and preview-only follow-ups display the applicab
   await expect(panel.getByRole('button', { name: '开始超分 · 35 积分' })).toBeVisible();
   await expect(panel.getByRole('button', { name: '转为正片 · 420 积分' })).toBeVisible();
   expect(quotes).toEqual([20]);
+  await page.keyboard.press('Escape');
+  await followUp.click();
+  await panel.getByRole('button', { name: '开始超分 · 35 积分' }).click();
+  await expect.poll(() => quotes).toEqual([20, 35]);
+  expect(followUpKeys[1]).toBe(followUpKeys[0]);
   expect(errors).toEqual([]);
 });
 

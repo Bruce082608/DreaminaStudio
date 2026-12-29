@@ -8,20 +8,17 @@ import {
   videoUpscaleModeLabels,
   videoUpscaleModes,
 } from '../config/creation';
-import { apiRequest, apiRequestPolicies } from '../utils/api';
+import { API_BASE_URL, apiRequest, apiRequestPolicies } from '../utils/api';
 import { isInsideSheet } from '../utils/phoneSheet';
+import { pendingSubmission, submissionError } from '../utils/pendingSubmission';
 import { formatUserError } from '../utils/userErrors';
 import PhoneSheetPortal from './PhoneSheetPortal';
-
-function newIdempotencyKey() {
-  return globalThis.crypto?.randomUUID?.() || `follow-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
 
 /**
  * 视频预览区的后续处理：Seedance 2.5 / 可灵 4.5 样片转 1080p 正片、视频超分。
  * 两项都会新建一条独立计费的任务，结果出现在历史记录里。
  */
-export default function RunFollowUps({ run, token, availability, pricing, onCreated, onPriceChanged }) {
+export default function RunFollowUps({ run, token, userId, availability, pricing, onCreated, onPriceChanged }) {
   const finalizeAvailable = canFinalizeRun(run, availability);
   const upscaleAvailable = canUpscaleRun(run, availability);
   const triggerLabel = finalizeAvailable && upscaleAvailable
@@ -34,8 +31,7 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
   const [error, setError] = useState('');
   const [revisedQuote, setRevisedQuote] = useState(null);
   const rootRef = useRef(null);
-  // 同一次打开只对应一个幂等键：重复点击或网络重试不会重复扣费。
-  const attemptKey = useRef('');
+  const pending = useRef(null);
 
   const modes = useMemo(
     () => videoUpscaleModes.filter((value) => getRunUpscaleTargets(run, value, pricing).length > 0),
@@ -73,7 +69,6 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
 
   function toggle() {
     setError('');
-    if (!isOpen) attemptKey.current = newIdempotencyKey();
     setIsOpen((current) => !current);
   }
 
@@ -82,16 +77,18 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
     setSubmitting(kind);
     setError('');
     try {
+      const options = kind === 'finalize' ? { kind } : { kind, resolution: activeTarget, mode: activeMode };
+      const attempt = await pendingSubmission(API_BASE_URL, userId, ['follow-up', run.id, options], pending.current);
+      pending.current = attempt;
       const created = await apiRequest(`/agent/runs/${encodeURIComponent(run.id)}/follow-ups`, {
         method: 'POST',
         authToken: token,
-        headers: { 'Idempotency-Key': `${attemptKey.current}-${kind === 'finalize' ? kind : upscaleKey}` },
+        headers: { 'Idempotency-Key': attempt.key },
         requestPolicy: apiRequestPolicies.createAgentRun,
-        body: JSON.stringify(
-          kind === 'finalize' ? { kind, maxCreditCost: finalizeCost ?? 0 }
-            : { kind, resolution: activeTarget, mode: activeMode, maxCreditCost: upscaleCost ?? 0 },
-        ),
+        body: JSON.stringify({ ...options, maxCreditCost: (kind === 'finalize' ? finalizeCost : upscaleCost) ?? 0 }),
       });
+      attempt.acknowledge(created);
+      pending.current = null;
       setIsOpen(false);
       onCreated?.(created);
     } catch (cause) {
@@ -103,7 +100,8 @@ export default function RunFollowUps({ run, token, availability, pricing, onCrea
         });
         onPriceChanged?.();
       }
-      setError(formatUserError(cause.message));
+      const message = formatUserError(cause.message);
+      setError(cause.status ? message : submissionError(message, pending.current));
     } finally {
       setSubmitting('');
     }
