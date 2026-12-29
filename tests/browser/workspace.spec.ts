@@ -2808,6 +2808,91 @@ test('a phone restores a long offline frame draft without charging twice after a
   expect(errors).toEqual([]);
 });
 
+test('independent tabs share one unconfirmed submission and allow a new one after confirmation', async ({ page, context }) => {
+  const second = await context.newPage();
+  const tabs = [page, second];
+  const keys: string[] = [];
+  let release!: () => void;
+  const replies = new Promise<void>(resolve => { release = resolve; });
+  const fixtures = await Promise.all(tabs.map(async tab => {
+    const fixture = await app(tab);
+    await tab.route('**/api/agent/runs', async route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      keys.push(route.request().headers()['idempotency-key']);
+      await replies;
+      return route.fallback();
+    });
+    await tab.goto('/#/create');
+    await tab.getByRole('textbox', { name: '文生视频提示词' }).fill('两个标签页同时提交同一草稿');
+    return fixture;
+  }));
+  const submit = page.locator('.single-submit-button');
+  try {
+    await Promise.all(tabs.map(tab => tab.locator('.single-submit-button').click()));
+    await expect.poll(() => keys.length).toBe(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  } finally {
+    release();
+  }
+  for (const tab of tabs) await expect(tab.locator('.single-submit-button')).toHaveAccessibleName('已提交');
+  await expect(submit).toHaveAccessibleName('生成');
+  await submit.click();
+  await expect.poll(() => keys.length).toBe(3);
+  expect(keys[2]).not.toBe(keys[0]);
+  for (const fixture of fixtures) expect(fixture.errors).toEqual([]);
+});
+
+test('a phone retries the same submission when a restored file needs a new upload ID', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const { errors, uploads } = await app(page);
+  const attempts: { key: string, ids: string[] }[] = [];
+  await page.route('**/api/agent/runs', route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.fallback();
+    attempts.push({ key: request.headers()['idempotency-key'], ids: request.postDataJSON().imageIds });
+    if (attempts.length <= 3) return route.abort('connectionreset');
+    return attempts.length <= 5 ? route.fulfill({ json: {} }) : route.fallback();
+  });
+  await page.goto('/#/create');
+  await page.getByRole('radio', { name: '图片', exact: true }).click();
+  await page.getByRole('tab', { name: '图生图', exact: true }).click();
+  const prompt = page.getByRole('textbox', { name: '图生图提示词' });
+  await prompt.fill('恢复已上传的图片');
+  const file = { name: 'image.png', mimeType: 'image/png', buffer: png };
+  const picker = page.locator('.single-composer input[type=file]').first();
+  await picker.setInputFiles(file);
+  const submit = page.locator('.single-submit-button');
+  await submit.click();
+  await expect(page.locator('.single-api-message')).toContainText(/网络|重试/);
+  expect(attempts).toHaveLength(3);
+  await page.route('**/api/agent/uploads/uploaded-1', route => route.fulfill({ status: 404, body: '' }));
+  await page.reload();
+  await expect(prompt).toHaveValue('恢复已上传的图片');
+  await submit.click();
+  await expect.poll(() => attempts.length).toBe(4);
+  expect(uploads).toHaveLength(2);
+  expect(uploads[0]).toBeTruthy();
+  expect(uploads[1]).toBe(uploads[0]);
+  expect(attempts[0].ids).toEqual(['uploaded-1']);
+  expect(attempts[3].ids).toEqual(['uploaded-2']);
+  expect(attempts[3].key).toBe(attempts[0].key);
+  await expect(page.locator('.single-api-message')).toContainText('任务编号');
+  await page.reload();
+  await expect(prompt).toHaveValue('恢复已上传的图片');
+  await submit.click();
+  await expect(page.locator('.single-api-message')).toContainText('任务编号');
+  expect(attempts[4]).toEqual(attempts[3]);
+  await page.locator('.single-reference-remove').click();
+  await picker.setInputFiles(file);
+  await submit.click();
+  await expect.poll(() => attempts.length).toBe(6);
+  expect(uploads[2]).not.toBe(uploads[0]);
+  expect(attempts[5].ids).toEqual(['uploaded-3']);
+  expect(attempts[5].key).not.toBe(attempts[0].key);
+  expect(errors).toEqual([]);
+});
+
 test('unconfirmed keys survive same-tab reauthentication without restoring a signed-out draft or crossing accounts', async ({ page }) => {
   const { errors } = await app(page);
   const other = { token: 'other-token', user: { ...user, id: 'other-user', email: 'other@example.test' } };

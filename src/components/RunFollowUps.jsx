@@ -88,7 +88,7 @@ export default function RunFollowUps({ run, token, userId, availability, pricing
         requestPolicy: apiRequestPolicies.createAgentRun,
         body: JSON.stringify({ ...options, maxCreditCost: (kind === 'finalize' ? finalizeCost : upscaleCost) ?? 0 }),
       });
-      attempt.acknowledge(created);
+      await attempt.acknowledge(created);
       pending.current = null;
       setIsOpen(false);
       onCreated?.(created);

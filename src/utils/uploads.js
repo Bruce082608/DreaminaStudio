@@ -1,7 +1,8 @@
 import { apiRequest, apiRequestPolicies } from './api.js';
+import { createSubmissionIdempotencyKey } from './queueFormat';
 
 export function createUploadKey() {
-  return globalThis.crypto?.randomUUID?.() || `upload-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return createSubmissionIdempotencyKey('upload');
 }
 
 const cancelled = () => Object.assign(new Error('上传已取消'), { code: 'REQUEST_ABORTED', name: 'AbortError' });
