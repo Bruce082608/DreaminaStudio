@@ -58,6 +58,7 @@ enum class AgentTaskType(
 
 @Serializable
 data class AgentCreatePayload(
+    val maxCreditCost: Int = 0,
     val creationMode: String = "single",
     val taskType: String = "",
     val idea: String = "",
@@ -363,6 +364,7 @@ data class FollowUpCreatePayload(
     val kind: String,
     val resolution: String = "",
     val mode: String = "",
+    val maxCreditCost: Int = 0,
 )
 
 data class UploadedReferenceItem(

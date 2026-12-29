@@ -19,6 +19,7 @@ data class ParsedApiError(
     val mfaRequired: Boolean = false,
     val mfaMethod: String? = null,
     val retryAfterSeconds: Int? = null,
+    val requiredCredits: Int? = null,
 )
 
 class ApiException(
@@ -77,6 +78,9 @@ object ApiErrorParser {
             mfaRequired = mfaRequired,
             mfaMethod = mfaHeader?.trim()?.takeIf { it.isNotEmpty() },
             retryAfterSeconds = retryAfter,
+            requiredCredits = if (statusCode == 409) {
+                findHeaderIgnoreCase(headers, "X-Required-Credits")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            } else null,
         )
     }
 

@@ -121,6 +121,28 @@ class CreateDraftReducerTest {
     )
 
     @Test
+    fun `submission carries displayed credit maximum or zero if no quote is available`() {
+        val ready = CreateDraftReducer.reconcile(
+            CreateUiState(
+                mediaKind = MediaKind.VIDEO,
+                draft = CreationDraft(taskType = AgentTaskType.TEXT2VIDEO.raw, prompt = "海风吹过灯塔"),
+                contractState = sampleContractState(),
+            ),
+        )
+        assertEquals(10, ready.estimatedCredits)
+        val original = CreateDraftReducer.buildPayload(ready)
+        assertEquals(10, original.maxCreditCost)
+        assertEquals(0, CreateDraftReducer.buildPayload(ready.copy(estimatedCredits = null)).maxCreditCost)
+        val revised = CreateDraftReducer.reconcile(ready.copy(revisedQuote = original.copy(maxCreditCost = 17)))
+        assertEquals(17, revised.estimatedCredits)
+        assertEquals("≈ ¥1.29", revised.creditYuanText)
+        assertEquals(original.copy(maxCreditCost = 17), CreateDraftReducer.buildPayload(revised))
+        val edited = CreateDraftReducer.reconcile(revised.copy(draft = revised.draft.copy(prompt = "孤帆远影")))
+        assertNull(edited.revisedQuote)
+        assertEquals(10, CreateDraftReducer.buildPayload(edited).maxCreditCost)
+    }
+
+    @Test
     fun `text2video defaults reconcile cleanly and compute credits`() {
         val initial = CreateUiState(
             mediaKind = MediaKind.VIDEO,
