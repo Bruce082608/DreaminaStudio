@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+from httpx import ASGITransport, AsyncClient
+
 from backend import agent_service, app_config, jimeng_cli, main
 from backend.generation_scheduler import GenerationAccount, GenerationScheduler
 from backend.jimeng_account_pool import JimengAccountInUse, JimengAccountPoolError
@@ -106,6 +108,73 @@ class AccountPoolResilienceTest(unittest.IsolatedAsyncioTestCase):
         agent_service.persist_runtime_state(run)
 
     # --- restarts ---------------------------------------------------------
+
+    async def test_restart_preserves_paid_task_deadline_and_rejects_queue_cancel(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run)
+        # Older processes rewrote accepted tasks as queued on restart.
+        run.status = "queued"
+        shot.status = "waiting"
+        agent_service.persist_runtime_state(run)
+        self.scheduler.availability_predicate = lambda _: False
+        agent_service.restore_persistent_state()
+        await agent_service.resume_persistent_tasks()
+        async with AsyncClient(
+            transport=ASGITransport(app=main.app), base_url="http://testserver",
+            headers={"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"},
+        ) as client:
+            response = await client.post(f"/agent/runs/{run.id}/cancel")
+            self.assertEqual(response.status_code, 409)
+        restored = main.agent_runs[run.id]
+        self.assertEqual(restored.status, "generating")
+        self.assertEqual(restored.generationStartedAt, run.generationStartedAt)
+        self.assertEqual(self.store.get_shot(task.scene_id)["externalTaskId"], shot.externalTaskId)
+        self.assertEqual(len(self.store.list_credit_transactions(run_id=run.id)), 1)
+
+    async def test_no_available_accounts_refunds_expired_poll_then_delivers_late_result_once(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run)
+        self.scheduler.availability_predicate = lambda _: False
+        await self.scheduler.submit_many([task])
+        run.generationStartedAt -= app_config.GENERATION_RUN_TIMEOUT_SECONDS + 1
+        late = AsyncMock(side_effect=[
+            JimengCliTaskPending(shot.externalTaskId),
+            JimengCliResult(video_url="https://media.example/recovered.mp4", files=[], submit_id=shot.externalTaskId),
+        ])
+        with (
+            patch.object(agent_service, "resume_dreamina_video", late),
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_b, self.acct_a]),
+            patch.object(agent_service, "generate_media", AsyncMock()) as submit,
+        ):
+            await agent_service.reconcile_late_official_results()
+            self.assertEqual(run.status, "reconciling")
+            self.assertIsNotNone(run.creditRefundedAt)
+            self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            await agent_service.reconcile_late_official_results()
+            await agent_service.reconcile_late_official_results()
+            submit.assert_not_awaited()
+        self.assertEqual([call.kwargs["submit_id"] for call in late.await_args_list], [shot.externalTaskId] * 2)
+        self.assertEqual(self.store.get_agent_run(run.id)["status"], "completed")
+        self.assertEqual(self.store.get_user(user_id=self.user.id)["creditBalance"], 1000)
+        self.assertCountEqual([tx["type"] for tx in self.store.list_credit_transactions(run_id=run.id)], ["debit", "refund"])
+
+    async def test_missing_account_id_does_not_use_an_unrelated_new_account(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run, account_id=None)
+        with patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_b]):
+            self.assertIsNone(agent_service.late_reconciliation_account(shot))
+        self.assertFalse(agent_service.can_account_run_generation_task(task, self.acct_b))
+
+    async def test_executor_does_not_poll_submitted_task_on_different_account(self):
+        task, shot, run = await self.vip_task()
+        self.mark_submitted(shot, run)
+        wrong = AsyncMock(return_value=JimengCliResult(video_url="https://media.example/wrong.mp4", files=[]))
+        with patch.object(agent_service, "resume_dreamina_video", wrong), self.assertRaises(JimengCliTaskPending):
+            await main.execute_generation_task(task, self.acct_b)
+        wrong.assert_not_awaited()
+        self.assertEqual(shot.accountId, self.acct_a.id)
 
     async def test_crash_while_official_submit_is_accepted_never_resubmits(self):
         task, shot, run = await self.vip_task()

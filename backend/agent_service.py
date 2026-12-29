@@ -597,6 +597,9 @@ async def resume_persistent_tasks() -> None:
             # indistinguishable from a lost response. Never reissue it.
             await hold_uncertain_submission(run, shot, "服务中断时尚未取得生成任务编号，提交结果待人工核对")
             continue
+        if run.status == "queued" and shot and shot.externalTaskId:
+            # Older restarts also marked paid upstream submissions as queued.
+            run.status = "generating"
         if (
             run.status in {"queued", "generating"}
             and run.scenes
@@ -621,14 +624,19 @@ async def resume_persistent_tasks() -> None:
             continue
         provider = run_provider(run)
         owner_is_admin = await run_blocking('generation_owner_role', _is_owner_admin, run.userId)
-        run.status = "queued"
-        run.stage = PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued")
         for scene in run.scenes:
             shot = shots_db.get(scene.id)
             if not shot or shot.status in {"completed", "failed"}:
                 continue
             shot.status = "waiting"
-            shot.progress = 0
+            if shot.externalTaskId:
+                run.status = "generating"
+                run.stage = PROVIDER_ACTIVE_STAGES.get(provider, (None, "jimeng_waiting_external"))[1]
+                shot.progress = max(shot.progress, 5)
+            else:
+                run.status = "queued"
+                run.stage = PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued")
+                shot.progress = 0
             generation_tasks.append(
                 GenerationTask(
                     run_id=run.id,
@@ -1526,10 +1534,7 @@ def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple
 
 
 def late_reconciliation_account(shot: Shot) -> Optional[GenerationAccount]:
-    accounts = jimeng_account_pool.runtime_accounts()
-    if shot.accountId:
-        return next((account for account in accounts if account.id == shot.accountId), None)
-    return accounts[0] if len(accounts) == 1 else None
+    return next((account for account in jimeng_account_pool.runtime_accounts() if account.id == shot.accountId), None)
 
 
 def fail_late_reconciliation_run(
@@ -1568,6 +1573,16 @@ def fail_late_reconciliation_run(
 
 async def reconcile_late_official_results() -> int:
     recovered = 0
+    # An accepted poll can be stuck in the scheduler with no available
+    # account. Its deadline must not depend on another successful dispatch.
+    # Only claim waiting entries here. Active executors own their timeout.
+    now = time.time()
+    for run in list(agent_runs.values()):
+        if (
+            run.status == "generating" and generation_run_remaining_seconds(run, now=now) <= 0
+            and generation_scheduler.cancel_run(run.id)
+        ):
+            await run_blocking("generation_expire", expire_generation_run, run)
     candidates = late_reconciliation_candidates()
     for ready_run in list(agent_runs.values()):
         if ready_run.status == "generating" and ready_run.stage == "result_ready":
@@ -1576,7 +1591,9 @@ async def reconcile_late_official_results() -> int:
                 recovered += 1
     for run, shot in candidates:
         provider = run_provider(run)
-        if provider == NOVEL_PROVIDER and not (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
+        if (
+            provider == NOVEL_PROVIDER and not (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX)
+        ) or (provider == JIMENG_PROVIDER and not shot.accountId):
             # Without the account that owns the canvas the node cannot be read.
             fail_late_reconciliation_run(
                 run, shot, "找不到提交该任务的即梦账号，无法回收结果", reconciliation_state="failed",
@@ -1739,7 +1756,6 @@ def bind_shot_account(shot: Shot, account: GenerationAccount, provider: str) -> 
     if (
         provider == JIMENG_PROVIDER
         and shot.externalTaskId
-        and shot.accountId
         and shot.accountId != account.id
     ):
         logger.error(
@@ -2175,6 +2191,8 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
     if (task.provider or JIMENG_PROVIDER) != JIMENG_PROVIDER:
         await _execute_generation_task(task, account)
         return
+    if shot.externalTaskId and shot.accountId != account.id:
+        raise JimengCliTaskPending(shot.externalTaskId, detail="仅可使用原生成账号查询任务")
     try:
         await run_blocking('generation_account', get_state_store().get_jimeng_account, account.id)
     except RecordNotFoundError:
@@ -2452,7 +2470,7 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
     if account_lane != JIMENG_PROVIDER:
         return True
     shot = shots_db.get(task.scene_id)
-    if shot and shot.externalTaskId and shot.accountId and shot.accountId != account.id:
+    if shot and shot.externalTaskId and shot.accountId != account.id:
         # The official CLI can only query a submit id on the account that
         # created it; another account would see an error or a false failure.
         # Past its delivery deadline the task only needs to expire (refund and
