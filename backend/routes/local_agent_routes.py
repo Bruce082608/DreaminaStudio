@@ -122,6 +122,7 @@ async def events(request: Request, user: UserRecord = Depends(agent_user)) -> St
 
 class PairRequest(BaseModel):
     code: str = Field(min_length=6, max_length=40)
+    activeBridgeId: Optional[str] = Field(default=None, min_length=1, max_length=64)
     name: str = Field(default="我的电脑", max_length=60)
     platform: str = Field(default="", max_length=20)
     version: str = Field(default="", max_length=20)
@@ -136,6 +137,7 @@ async def pair(payload: PairRequest, request: Request, token: str = Depends(brid
     try:
         return await local_agent.pair_bridge(
             payload.code, name=payload.name.strip() or "我的电脑", platform=payload.platform, token=token,
+            active_bridge_id=payload.activeBridgeId,
         )
     except HTTPException as exc:
         if exc.status_code == 400:

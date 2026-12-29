@@ -27,7 +27,7 @@ import { createServer, createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const VERSION = '1.1.2';
+export const VERSION = '1.1.3';
 const WINDOWS = process.platform === 'win32';
 const POLL_TIMEOUT_MS = 45_000;
 const FLUSH_MS = 80;
@@ -1187,7 +1187,7 @@ export async function serve({ site, router, verifier, outbox, instance = randomU
 const HELP = `用法：node dreamina-agent-bridge.mjs [选项]
 
   --server <地址>        网站 API 地址，例如 https://dreamer3.com/api（首次连接时需要）
-  --code <连接码>        网页「我的 agent」给出的连接码；也用于再授权一个浏览器
+  --code <连接码>        同账号可追加浏览器。切换账号或服务器前请先停止旧桥接
   --dir <文件夹>         允许新建对话的文件夹，可重复；会记住
   --agent <名称>         只启用指定 agent：claude、codex、dsh 或自定义名称，可重复
   --allow-full-access    允许网页切换到跳过全部权限确认的模式（有风险）
@@ -1247,6 +1247,10 @@ class ConfigFile {
   }
 }
 
+function samePairing(left, right) {
+  return left.server === right.server && left.bridgeId === right.bridgeId && left.token === right.token;
+}
+
 function runningBridge(lockFile) {
   try {
     const pid = Number(readFileSync(lockFile, 'utf8'));
@@ -1280,16 +1284,33 @@ async function main() {
     const [code, key] = options.code.split('.');
     if (!code || !/^[\w-]{43}$/.test(key || '')) throw new BridgeError('连接码不完整，请从网页重新复制整条命令。');
     const server = checkServer(options.server || config.data.server || '');
-    const sameSite = config.data.server === server;
-    const site = new Site(server, sameSite ? config.data.token : '');
-    const register = () => site.post('/pair', { code, name: os.hostname().slice(0, 60), platform: process.platform, version: VERSION });
+    const previous = config.data;
+    const sameSite = previous.server === server;
+    const stopFirst = '请先在原窗口按 Ctrl+C 停止桥接，等待电脑离线后再重新连接。';
+    if (alreadyRunning && (!sameSite || !previous.token || !previous.bridgeId)) throw new BridgeError(stopFirst);
+    const site = new Site(server, sameSite ? previous.token : '');
+    const register = () => site.post('/pair', {
+      code, name: os.hostname().slice(0, 60), platform: process.platform, version: VERSION,
+      activeBridgeId: alreadyRunning ? previous.bridgeId : undefined,
+    });
     const paired = await register().catch((error) => {
       if (error.status !== 401 || !site.token) throw error;
+      if (alreadyRunning) throw new BridgeError(stopFirst);
       site.token = '';
       return register();
     });
-    const known = sameSite && paired.bridgeId === config.data.bridgeId ? config.data.keys || [] : [];
-    config.save({ server, bridgeId: paired.bridgeId, token: paired.token || config.data.token, keys: [...known, key].slice(-10) });
+    // Older relays can return a new pairing even though the running process
+    // is still polling the old one. Never change its browser keys in place.
+    const next = { server, bridgeId: paired.bridgeId, token: paired.token || site.token };
+    const unchanged = samePairing(previous, next);
+    if (!unchanged && (alreadyRunning || runningBridge(lockFile))) throw new BridgeError(stopFirst);
+    const latest = config.read();
+    if (!samePairing(previous, latest)) throw new BridgeError('本机配对已变更，请重新获取连接码。');
+    const known = unchanged ? latest.keys || [] : [];
+    config.save({
+      ...next, keys: [...known, key].slice(-10),
+      fullAccessBridge: unchanged ? latest.fullAccessBridge : undefined,
+    });
     log(`已授权账号 ${paired.account} 的这个浏览器操作本机 agent。`);
   }
   if (!config.data.token) throw new BridgeError('还没有连接网站。请打开网页右侧「我的 agent」，复制连接命令到这里运行。');
@@ -1307,7 +1328,8 @@ async function main() {
   if (added.length) config.save({ folders: [...new Set([...added, ...(config.data.folders || [])])] });
   const folders = [...(config.data.folders || []), workspace];
 
-  const site = new Site(checkServer(config.data.server), config.data.token);
+  const pairing = config.data;
+  const site = new Site(checkServer(pairing.server), pairing.token);
   const outbox = new Outbox(site);
   const defaultFullAccess = config.data.fullAccessBridge === config.data.bridgeId && Boolean(config.data.bridgeId);
   const agents = prepareAgents({
@@ -1329,7 +1351,10 @@ async function main() {
     await serve({
       site, outbox, router: new CommandRouter({ agents, folders }),
       // Read again on every command, so a browser authorised later works at once.
-      verifier: new CommandVerifier(() => config.read().keys || []),
+      verifier: new CommandVerifier(() => {
+        const latest = config.read();
+        return samePairing(pairing, latest) ? latest.keys || [] : [];
+      }),
     });
   } finally {
     stop();

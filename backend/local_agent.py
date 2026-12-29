@@ -163,14 +163,18 @@ def _active_user(user_id: str, *, connection=None) -> Optional[UserRecord]:
     return user if user.status == "active" else None
 
 
-async def pair_bridge(code: str, *, name: str, platform: str, token: str = "") -> Dict[str, Any]:
+async def pair_bridge(
+    code: str, *, name: str, platform: str, token: str = "", active_bridge_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """Redeem a code. A bridge that is already paired keeps its identity."""
     pairing = _pairings.get(_hash(code.strip().upper()))
     if not pairing or pairing.bridge_id or pairing.redeeming or pairing.expires_at <= time.time():
         raise HTTPException(status_code=400, detail="连接码无效或已过期，请在网页重新获取")
 
     async def redeem():
-        result = await run_blocking("local_agent_pair", _commit_pairing, pairing, name, platform, token)
+        result = await run_blocking(
+            "local_agent_pair", _commit_pairing, pairing, name, platform, token, active_bridge_id,
+        )
         pairing.bridge_id = result["bridgeId"]
         return result
 
@@ -183,7 +187,9 @@ async def pair_bridge(code: str, *, name: str, platform: str, token: str = "") -
         pairing.redeeming = False
 
 
-def _commit_pairing(pairing: Pairing, name: str, platform: str, token: str) -> Dict[str, Any]:
+def _commit_pairing(
+    pairing: Pairing, name: str, platform: str, token: str, active_bridge_id: Optional[str],
+) -> Dict[str, Any]:
     store = get_state_store()
     with store.transaction() as db:
         user = _active_user(pairing.user_id, connection=db)
@@ -195,7 +201,15 @@ def _commit_pairing(pairing: Pairing, name: str, platform: str, token: str) -> D
         known = store.get_local_agent_bridge(token_hash=_hash(token), connection=db) if token else None
         if token and not known:
             raise HTTPException(status_code=401, detail="连接已被移除")
-        if known and known["userId"] == user.id:
+        # The token identifies the device. The optional process hint can
+        # only restrict pairing, including after a relay restart. Older
+        # bridges omit it, so also check the device's current poll.
+        same_owner = known is not None and known["userId"] == user.id
+        live = _connections.get(known["id"]) if known else None
+        if ((active_bridge_id and (not same_owner or known["id"] != active_bridge_id))
+                or (not same_owner and live and live.online)):
+            raise HTTPException(409, "请先在原窗口停止桥接，等待电脑离线后再切换账号")
+        if same_owner:
             result = {"bridgeId": known["id"], "account": user.email}
         else:
             if len(store.list_local_agent_bridges(user.id, connection=db)) >= MAX_BRIDGES_PER_USER:
