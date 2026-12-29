@@ -36,6 +36,55 @@ class BillingRecoveryTest(AccountPoolTestCase):
     def balance(self):
         return self.store.get_user(user_id=self.user.id)["creditBalance"]
 
+    async def test_refund_recovery_rejects_debit_owner_amount_and_missing_receipt(self):
+        other = self.user.model_copy(update={"id": "other", "email": "other@example.test"})
+        main.save_users({other.email: other})
+        for mismatch in ("amount", "owner", "missing"):
+            _, _, run = await self.vip_task()
+            saved = self.store.get_agent_run(run.id)
+            saved.update(status="failed", stage="failed")
+            if mismatch == "amount":
+                saved["creditCost"] = 90
+            elif mismatch == "owner":
+                with self.store.transaction() as connection:
+                    connection.execute("UPDATE credit_transactions SET user_id = ? WHERE run_id = ?", (other.id, run.id))
+            else:
+                with self.store.transaction() as connection:
+                    connection.execute("UPDATE credit_transactions SET run_id = NULL WHERE run_id = ?", (run.id,))
+            self.store.upsert_agent_run(saved)
+        charged_balance = self.balance()
+        agent_service.restore_persistent_state()
+        await agent_service.resume_persistent_tasks()
+        await agent_service.reconcile_late_official_results()
+        self.assertEqual(self.balance(), charged_balance)
+        self.assertEqual(self.store.get_user(user_id=other.id)["creditBalance"], 1000)
+        self.assertFalse(self.store.list_credit_transactions(transaction_type="refund"))
+        self.assertTrue(all(not run.creditRefundedAt for run in main.agent_runs.values()))
+
+    async def test_cancel_rejects_an_inflated_cost_until_repaired(self):
+        self.scheduler.availability_predicate = lambda _: False
+        run_id = (await self.post("incorrect-total")).json()["id"]
+        saved = self.store.get_agent_run(run_id)
+        self.store.upsert_agent_run({**saved, "creditCost": 90})
+        rejected = await self.client.post(f"/agent/runs/{run_id}/cancel")
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(self.balance(), 930)
+        self.assertEqual(self.scheduler.snapshot()["pending"], 1)
+        self.store.upsert_agent_run(saved)
+        accepted = await self.client.post(f"/agent/runs/{run_id}/cancel")
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(self.balance(), 1000)
+
+    async def test_expiry_does_not_report_refund_before_the_ledger_matches(self):
+        _, shot, run = await self.vip_task()
+        run.creditCost = 90
+        self.mark_submitted(shot, run)
+        agent_service.expire_generation_run(run)
+        self.assertEqual(self.balance(), 930)
+        self.assertFalse(run.creditRefundedAt)
+        self.assertNotIn("已自动退回", run.error)
+        self.assertEqual(agent_service.late_reconciliation_candidates(), [])
+
     async def test_recovery_keeps_charged_orders_above_reduced_capacity(self):
         orders = [await self.vip_task() for _ in range(3)]
         self.mark_submitted(orders[0][1], orders[0][2])
