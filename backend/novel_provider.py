@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,7 @@ try:
     )
     from .jimeng_cli import (
         JimengCliResult,
+        JimengCliSubmissionUncertain,
         JimengCliTaskUpdate,
         build_process_env,
         media_extensions,
@@ -66,6 +68,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from jimeng_cli import (
         JimengCliResult,
+        JimengCliSubmissionUncertain,
         JimengCliTaskUpdate,
         build_process_env,
         media_extensions,
@@ -775,11 +778,39 @@ async def ensure_project(context: NovelAccountContext) -> str:
 # ---------------------------------------------------------------------------
 
 def _item_for_key(envelope: NovelEnvelope, key: str) -> Dict[str, Any]:
+    return next((item for item in envelope.items if item.get("key") == key), {})
+
+
+def _conflicting_node(envelope: NovelEnvelope, project_id: str, key: str) -> bool:
     items = envelope.items
-    for item in items:
-        if str(item.get("key") or "") == key:
-            return item
-    return items[0] if len(items) == 1 else {}
+    return (
+        len(items) > 1
+        or any(
+            str(obj.get("projectId") or project_id) != project_id or obj.get("key", key) != key
+            for obj in (envelope.data, *items)
+        )
+    )
+
+
+def _node_result(
+    envelope: NovelEnvelope, task_ref: str, *, submitted: bool, reconciling: bool = False,
+) -> Dict[str, Any]:
+    """Bind both errors and downloaded media to the single requested canvas node."""
+    project_id, key = decode_task_ref(task_ref) or ("", "")
+    item = _item_for_key(envelope, key)
+    if _conflicting_node(envelope, project_id, key) or (envelope.items and not item):
+        raise ExternalTaskPending(task_ref, "即梦查询返回了其他画布或节点，将继续查询原任务")
+    code = envelope.error.get("code")
+    if submitted and not reconciling and code in {"TARGET_NOT_FOUND", "INVALID_ARGUMENT", "SUBMIT_REJECTED"}:
+        raise ExternalTaskPending(task_ref, "暂时无法查询原画布节点，将保留已有任务编号")
+    # The envelope's "success" describes the CLI invocation. Only the
+    # requested node can report whether its generation actually succeeded.
+    if envelope.payload is not None and not envelope.error and envelope.status != "error" and (
+        envelope.returncode or not item.get("status")
+        or (envelope.status != "success" and str(item.get("status")).lower() in SUCCESS_STATUSES)
+    ):
+        raise ExternalTaskPending(task_ref, "即梦未返回原节点的生成状态，将继续查询原任务")
+    return item
 
 
 def _item_error(item: Dict[str, Any]) -> Tuple[str, str]:
@@ -798,8 +829,8 @@ def _deducted_credits(payload: Dict[str, Any]) -> Optional[int]:
     return int(value) if isinstance(value, (int, float)) else None
 
 
-def _collect_media(item: Dict[str, Any], output_dir: Path, cwd: Path, media_kind: str, since: float) -> List[Path]:
-    """Downloaded media of one node: the reported paths plus the output folder."""
+def _collect_media(item: Dict[str, Any], directory: Path, cwd: Path, media_kind: str) -> List[Path]:
+    """Promote only files freshly written inside this query's private directory."""
     extensions = media_extensions(media_kind)
     found: List[Path] = []
     reported = item.get("localPaths") if isinstance(item.get("localPaths"), list) else []
@@ -809,18 +840,19 @@ def _collect_media(item: Dict[str, Any], output_dir: Path, cwd: Path, media_kind
         candidate = Path(value.strip().replace("\\", os.sep))
         if not candidate.is_absolute():
             candidate = Path(cwd) / candidate
-        if candidate.is_file() and candidate.suffix.lower() in extensions and candidate not in found:
+        if not candidate.resolve().is_relative_to(directory):
+            return []
+        if candidate not in found:
             found.append(candidate)
-    if output_dir.is_dir():
-        for candidate in sorted(output_dir.iterdir(), key=lambda path: path.name):
-            if (
-                candidate.is_file()
-                and candidate.suffix.lower() in extensions
-                and candidate.stat().st_mtime >= since - 2
-                and candidate.resolve() not in [path.resolve() for path in found]
-            ):
-                found.append(candidate)
-    return found
+    if not found:
+        found = sorted(path for path in directory.iterdir() if path.suffix.lower() in extensions)
+    if any(
+        not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(directory)
+        or path.suffix.lower() not in extensions or not path.stat().st_size for path in found
+    ):
+        return []
+    return [path.replace(directory.parent / f"{directory.name}-{index}{path.suffix}")
+            for index, path in enumerate(found)]
 
 
 async def _query_node(
@@ -862,25 +894,30 @@ async def wait_for_node(
         raise ExternalProviderError("即梦任务编号无效", code="InvalidTaskRef", submit_id=task_ref)
     project_id, key = decoded
     deadline = time.monotonic() + max(float(timeout_seconds), 1.0)
-    started_at = time.time()
+    output_dir.mkdir(parents=True, exist_ok=True)
     last_status: Optional[str] = None
     while True:
         remaining = deadline - time.monotonic()
         wait_seconds = int(max(0, min(POLL_WAIT_SECONDS, remaining)))
         try:
-            envelope = await _query_node(
-                context, project_id, key, wait_seconds=wait_seconds, output_dir=output_dir,
-            )
+            with tempfile.TemporaryDirectory(prefix="query-", dir=output_dir) as temporary:
+                directory = Path(temporary).resolve()
+                envelope = await _query_node(
+                    context, project_id, key, wait_seconds=wait_seconds, output_dir=directory,
+                )
+                item = _node_result(envelope, task_ref, submitted=True, reconciling=reconciling)
+                raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=True)
+                status = str(item.get("status") or "").lower()
+                if status in SUCCESS_STATUSES:
+                    files = _collect_media(item, directory, context.cwd, media_kind)
         except NovelCommandTimeout as exc:
             raise ExternalTaskPending(task_ref, "即梦任务状态查询超时，将继续查询原任务", detail=str(exc)) from exc
-        raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=True)
-        item = _item_for_key(envelope, key)
-        status = str(item.get("status") or envelope.status or "").lower()
+        except OSError as exc:
+            raise ExternalTaskPending(task_ref, "即梦任务结果下载中断，将继续查询原任务") from exc
         if status != last_status and on_update and status:
             await on_update(JimengCliTaskUpdate(submit_id=task_ref, status=status))
         last_status = status
         if status in SUCCESS_STATUSES:
-            files = _collect_media(item, output_dir, context.cwd, media_kind, started_at)
             if not files:
                 raise ExternalTaskPending(
                     task_ref, "即梦任务已完成但结果尚未下载，将重新下载", status="succeeded",
@@ -949,6 +986,11 @@ async def _submit_node(context: NovelAccountContext, task_ref: str) -> None:
         # itself knows, so query it instead of submitting again.
         raise ExternalTaskPending(task_ref, "即梦提交结果待确认，将继续查询原任务", detail=str(exc)) from exc
     item = _item_for_key(envelope, key)
+    if _conflicting_node(envelope, project_id, key) or (
+        (envelope.error or envelope.returncode)
+        and (item.get("runId") or item.get("threadId") or item.get("status") in {"submitted", "running"})
+    ):
+        raise ExternalTaskPending(task_ref, "即梦提交回执存在冲突，将继续查询原任务")
     code = str((envelope.error or {}).get("code") or _item_error(item)[0] or "")
     if code in {"PRECONDITION_FAILED", "GUARD_REJECTED"}:
         # The node already has a generation (running or finished): query it.
@@ -990,7 +1032,8 @@ async def _run_and_wait(
             ) from exc
         raise ExternalTaskPending(task_ref, "即梦任务状态查询超时，将继续查询原任务", detail=str(exc)) from exc
     probe_code = str((probe.error or {}).get("code") or "")
-    if probe_code == "TARGET_NOT_FOUND":
+    item = _node_result(probe, task_ref, submitted=not fresh)
+    if fresh and probe_code == "TARGET_NOT_FOUND":
         error = ExternalProviderError(
             "即梦画布节点不存在，稍后自动重新创建", reason=probe.raw_detail()[:300],
             code=probe_code, submit_id=task_ref, retryable=True, retry_delay_seconds=5.0,
@@ -998,7 +1041,7 @@ async def _run_and_wait(
         error.clear_external_task = True
         raise error
     raise_for_error(probe, account_id=context.account_id, task_ref=task_ref, submitted=not fresh)
-    status = str(_item_for_key(probe, key).get("status") or probe.status or "").lower()
+    status = str(item.get("status") or "").lower()
     if status in NOT_SUBMITTED_STATUSES or (resubmit_failed and status in FAILED_STATUSES):
         estimate = await _estimate_node(context, project_id, key)
         if estimate is not None:
@@ -1026,7 +1069,9 @@ async def _generate_novel_node(
 ) -> JimengCliResult:
     task_ref = (getattr(shot, "externalTaskId", None) or "").strip()
     fresh = False
-    if not decode_task_ref(task_ref):
+    if task_ref and not decode_task_ref(task_ref):
+        raise ExternalTaskPending(task_ref, "已保存的即梦节点编号不完整，已暂停重新提交")
+    if not task_ref:
         project_id = await ensure_project(context)
         arguments = build_arguments()
         try:
@@ -1043,6 +1088,8 @@ async def _generate_novel_node(
         # (a previous attempt crashed after submitting); just follow it.
         if str((envelope.error or {}).get("code") or "") != "GUARD_REJECTED":
             raise_for_error(envelope, account_id=context.account_id, creating_node=True)
+            if _conflicting_node(envelope, project_id, key):
+                raise ExternalProviderError("即梦返回了其他画布或节点，已停止生成", code="NodeMismatch")
             _check_saved_references(envelope, arguments)
             fresh = True
         task_ref = encode_task_ref(project_id, key)
@@ -1196,7 +1243,9 @@ async def finalize_novel_draft(
     context = account_context(account)
     task_ref = (getattr(shot, "externalTaskId", None) or "").strip()
     reused_final_node = False
-    if not decode_task_ref(task_ref):
+    if task_ref and not decode_task_ref(task_ref):
+        raise ExternalTaskPending(task_ref, "已保存的正片节点编号不完整，已暂停重新提交")
+    if not task_ref:
         decoded = decode_task_ref(source_task_ref)
         if not decoded:
             raise ExternalProviderError("找不到样片对应的即梦任务，无法转正片", code="InvalidDraftRef")
@@ -1218,7 +1267,10 @@ async def finalize_novel_draft(
             # seven days) or its final node already exists from an earlier
             # request; only the latter can continue.
             existing = await _query_node(context, project_id, final_key)
-            if existing.status == "error" or not _item_for_key(existing, final_key):
+            if (
+                existing.status == "error" or _conflicting_node(existing, project_id, final_key)
+                or not _item_for_key(existing, final_key)
+            ):
                 raise ExternalProviderError(
                     "该样片无法转为正片（样片未完成或已超过 7 天有效期）",
                     reason=envelope.raw_detail()[:300], code=code,
@@ -1226,8 +1278,9 @@ async def finalize_novel_draft(
             reused_final_node = True
         else:
             raise_for_error(envelope, account_id=context.account_id)
-            item = envelope.items[0] if envelope.items else {}
-            final_key = str(item.get("key") or "").strip() or final_key
+            if _conflicting_node(envelope, project_id, final_key):
+                raise ExternalProviderError("正片节点与原样片不匹配，已停止生成", code="NodeMismatch")
+            item = _item_for_key(envelope, final_key)
             item_code, item_message = _item_error(item)
             if item_code:
                 raise classify_rejection(
@@ -1249,6 +1302,19 @@ def build_upscale_arguments(source: Path, destination: Path, *, target: str, mod
     return arguments
 
 
+def _upscale_receipt(thread_id: Any, run_id: Any) -> Optional[str]:
+    # A composite receipt must remain unambiguous across restarts.
+    parts = []
+    for value in (thread_id, run_id):
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            return None
+        value = str(value).strip()
+        if not value or ":" in value:
+            return None
+        parts.append(value)
+    return UPSCALE_REF_PREFIX + ":".join(parts)
+
+
 async def upscale_novel_video(
     *,
     shot: Any,
@@ -1259,6 +1325,7 @@ async def upscale_novel_video(
     fps: Optional[int] = None,
     output_dir: Path,
     on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
+    before_submit: Optional[Callable[[], Awaitable[Any]]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
     timeout_seconds: float = 1800,
 ) -> JimengCliResult:
@@ -1273,10 +1340,27 @@ async def upscale_novel_video(
     if not source.is_file():
         raise ExternalProviderError("要超分的视频文件不存在或已被清理", code="SourceMissing")
     output_dir.mkdir(parents=True, exist_ok=True)
-    destination = output_dir / f"{source.stem}.{target}.mp4"
-    arguments = build_upscale_arguments(source, destination, target=target, mode=mode, fps=fps)
-    deadline = time.monotonic() + max(float(timeout_seconds), 1.0)
     task_ref = (getattr(shot, "externalTaskId", None) or "").strip()
+    if task_ref:
+        thread_id, _, run_id = task_ref.removeprefix(UPSCALE_REF_PREFIX).partition(":")
+        if _upscale_receipt(thread_id, run_id) != task_ref:
+            raise ExternalTaskPending(task_ref, "已保存的超分任务编号不完整，已暂停重新提交")
+    with tempfile.TemporaryDirectory(prefix="upscale-", dir=output_dir) as temporary:
+        destination = Path(temporary).resolve() / f"{source.stem}.{target}.mp4"
+        arguments = build_upscale_arguments(source, destination, target=target, mode=mode, fps=fps)
+        if not task_ref and before_submit:
+            await before_submit()
+        return await _wait_for_upscale(
+            context, shot, task_ref, arguments, destination, on_submit, on_update, timeout_seconds,
+        )
+
+
+async def _wait_for_upscale(
+    context: NovelAccountContext, shot: Any, task_ref: str, arguments: List[str], destination: Path,
+    on_submit: Optional[Callable[[str], Awaitable[Any]]],
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]], timeout_seconds: float,
+) -> JimengCliResult:
+    deadline = time.monotonic() + max(float(timeout_seconds), 1.0)
     last_status: Optional[str] = None
     while True:
         remaining = deadline - time.monotonic()
@@ -1290,45 +1374,59 @@ async def upscale_novel_video(
         except NovelCommandTimeout as exc:
             if task_ref:
                 raise ExternalTaskPending(task_ref, "视频超分状态查询超时，将继续查询原任务", detail=str(exc)) from exc
-            raise ExternalProviderError(
-                "视频超分提交超时，稍后自动核对", reason=str(exc), code="UpscaleTimeout",
-                retryable=True, retry_delay_seconds=15.0,
-            ) from exc
-        raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref or None, submitted=bool(task_ref))
+            raise JimengCliSubmissionUncertain("视频超分提交超时，未收到任务编号，请人工核对") from exc
         data = envelope.data
-        if not task_ref and (data.get("threadId") or data.get("runId")):
-            task_ref = f"{UPSCALE_REF_PREFIX}{data.get('threadId') or ''}:{data.get('runId') or ''}"
+        receipt = _upscale_receipt(data.get("threadId"), data.get("runId"))
+        if not task_ref and receipt:
+            task_ref = receipt
             if on_submit:
                 await on_submit(task_ref)
+        if not task_ref:
+            if envelope.error.get("submitted") is False:
+                raise_for_error(envelope, account_id=context.account_id)
+            raise JimengCliSubmissionUncertain("视频超分未返回可核对的任务编号，请人工核对")
+        if receipt != task_ref or envelope.error.get("code") in {
+            "TARGET_NOT_FOUND", "INVALID_ARGUMENT", "SUBMIT_REJECTED",
+        }:
+            raise ExternalTaskPending(task_ref, "暂时无法确认视频超分任务编号，将保留原任务")
+        raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=True)
+        if envelope.returncode:
+            raise ExternalTaskPending(task_ref, "视频超分命令异常退出，将保留原任务")
         status = envelope.status or "running"
         if status != last_status and on_update and task_ref:
             await on_update(JimengCliTaskUpdate(submit_id=task_ref, status="running" if status == "running" else status))
         last_status = status
         if status == "success":
             reported = str(data.get("path") or "").strip()
-            result_path = Path(reported) if reported else destination
-            if not result_path.is_file():
-                result_path = destination
-            if not result_path.is_file():
+            reported_path = Path(reported) if reported else destination
+            if not reported_path.is_absolute():
+                reported_path = context.cwd / reported_path
+            if (
+                reported_path.resolve() != destination or not destination.is_file()
+                or destination.is_symlink() or not destination.stat().st_size
+            ):
                 raise ExternalTaskPending(
-                    task_ref or f"{UPSCALE_REF_PREFIX}:", "视频超分已完成但结果尚未下载，将重新下载",
-                    status="succeeded", detail=envelope.raw_detail()[:300],
+                    task_ref, "视频超分已完成但未取得有效文件，将重新下载", status="succeeded",
                 )
+            try:
+                result_path = destination.replace(destination.parent.parent / destination.name)
+            except OSError as exc:
+                raise ExternalTaskPending(task_ref, "视频超分文件保存失败，将重新下载") from exc
             deducted = _deducted_credits(data)
             if deducted is not None:
                 shot.providerCredits = deducted
             logger.info(
-                "jimeng-novel upscale %s (%s, %s) finished on account %s: %s Jimeng credit(s) deducted.",
-                source.name, target, mode, context.account_id, deducted if deducted is not None else "unknown",
+                "jimeng-novel upscale finished on account %s: %s Jimeng credit(s) deducted.",
+                context.account_id, deducted if deducted is not None else "unknown",
             )
             resume_account(context.account_id)
             return JimengCliResult(
                 video_url=str(result_path), files=[str(result_path)],
-                submit_id=task_ref or None, media_type="video",
+                submit_id=task_ref, media_type="video",
             )
         if deadline - time.monotonic() <= 0:
             raise ExternalTaskPending(
-                task_ref or f"{UPSCALE_REF_PREFIX}:", "视频超分仍在处理中，将继续查询原任务", status="running",
+                task_ref, "视频超分仍在处理中，将继续查询原任务", status="running",
             )
         if wait_seconds <= 0:
             await asyncio.sleep(1)

@@ -40,6 +40,7 @@ from backend.dreamina_capabilities import (
 from backend.generation_providers import MODEL_NOTES
 from backend.generation_scheduler import GenerationTask
 from backend.jimeng_account_pool import JimengAccountPoolError, JimengAccountPoolService
+from backend.jimeng_cli import JimengAccountUnavailable, JimengCliSubmissionUncertain, JimengCliTaskPending
 from backend.model_availability import set_model_availability
 from backend.provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
 from backend.test_studio_actions import AcceptingScheduler
@@ -491,6 +492,97 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.commands().count("node run"), 1)
         self.assertEqual(self.commands().count("node create"), 1)
 
+    async def test_unrelated_canvas_responses_cannot_redirect_a_new_or_final_generation(self):
+        for final in (False, True):
+            with self.subTest(final=final):
+                run, scene, shot = self.job()
+                commands = []
+
+                async def wrong_node(command, **kwargs):
+                    commands.append(command[:2])
+                    data = {"key": "ds/other", "items": [{"key": "ds/other", "status": "idle"}]}
+                    return novel_provider.NovelEnvelope(0, {"status": "success", "data": data}, "", "")
+
+                with patch.object(novel_provider, "ensure_project", return_value="900001"), \
+                        patch.object(novel_provider, "run_novel", side_effect=wrong_node):
+                    with self.assertRaises(ExternalProviderError) as raised:
+                        if final:
+                            await novel_provider.finalize_novel_draft(
+                                shot=shot, account=self.lane_account, source_task_ref="novel:900001:ds/original",
+                                output_dir=self.output_dir,
+                            )
+                        else:
+                            await self.generate(run, scene, shot)
+                self.assertEqual(raised.exception.code, "NodeMismatch")
+                self.assertEqual(commands, [["node", "finalize" if final else "create"]])
+                self.assertIsNone(shot.externalTaskId)
+
+    async def test_paid_node_submission_prioritizes_receipts_and_ignores_foreign_rejections(self):
+        ref = "novel:900001:ds/original"
+        context = novel_provider.account_context(self.lane_account)
+        for item in ({"key": "ds/other", "status": "failed"},
+                     {"key": "ds/original", "status": "submitted", "runId": "r1", "threadId": "t1"}):
+            with self.subTest(key=item["key"]):
+                reply = novel_provider.NovelEnvelope(1, {
+                    "status": "error", "error": {"code": "SUBMIT_REJECTED"}, "data": {"items": [item]},
+                }, "", "")
+                with patch.object(novel_provider, "run_novel", return_value=reply):
+                    with self.assertRaises(ExternalTaskPending) as raised:
+                        await novel_provider._submit_node(context, ref)
+                self.assertEqual(raised.exception.submit_id, ref)
+
+    async def test_resumed_node_not_found_keeps_receipt_and_never_creates_a_second_node(self):
+        run, scene, shot = self.job(prompt="[submit-response-timeout] 海边")
+        with self.assertRaises(ExternalTaskPending):
+            await self.generate(run, scene, shot)
+        ref = shot.externalTaskId
+        missing = novel_provider.NovelEnvelope(
+            1, {"status": "error", "error": {"code": "TARGET_NOT_FOUND", "message": "节点不存在"}}, "", "",
+        )
+        with patch.object(novel_provider, "_query_node", return_value=missing):
+            with self.assertRaises(ExternalTaskPending) as raised:
+                await self.generate(run, scene, shot)
+        self.assertEqual(raised.exception.submit_id, ref)
+        self.assertEqual((await self.generate(run, scene, shot)).submit_id, ref)
+        self.assertEqual(self.commands().count("node run"), 1)
+        self.assertEqual(self.commands().count("node create"), 1)
+
+    async def test_node_poll_rejects_mixed_receipts_and_leftover_files(self):
+        ref = "novel:900001:ds/my-node"
+        context = novel_provider.account_context(self.lane_account)
+        for problem in ("wrong_key", "mixed", "project", "failure", "no_status", "foreign_path", "empty", "no_file"):
+            with self.subTest(problem=problem):
+                async def untrusted(*args, output_dir, **kwargs):
+                    candidate = output_dir / "foreign.mp4"
+                    if problem == "foreign_path":
+                        candidate = self.data_dir / "other-order.mp4"
+                    candidate.parent.mkdir(parents=True, exist_ok=True)
+                    if problem != "no_file":
+                        candidate.write_bytes(b"" if problem == "empty" else b"foreign-content")
+                    item = {"key": "ds/my-node", "status": "succeeded"}
+                    if problem != "no_file":
+                        item["localPath"] = str(candidate)
+                    data = {"items": [item]}
+                    if problem in ("wrong_key", "failure"):
+                        item["key"] = "ds/other"
+                    if problem == "failure":
+                        item.update(status="failed", error={"message": "other order rejected"})
+                    if problem == "mixed":
+                        data["items"].insert(0, {"key": "ds/other", "status": "succeeded"})
+                    if problem == "project":
+                        data["projectId"] = "other-canvas"
+                    if problem == "no_status":
+                        item.pop("status")
+                    return novel_provider.NovelEnvelope(0, {"status": "success", "data": data}, "", "")
+
+                with patch.object(novel_provider, "_query_node", side_effect=untrusted):
+                    with self.assertRaises(ExternalTaskPending) as raised:
+                        await novel_provider.wait_for_node(
+                            context, ref, media_kind="video", output_dir=self.output_dir, timeout_seconds=1,
+                        )
+                self.assertEqual(raised.exception.submit_id, ref)
+                self.assertEqual(list(self.output_dir.rglob("*.mp4")), [])
+
     async def test_image_batch_uses_upper_case_resolution_and_one_image_per_node(self):
         run, scene, shot = self.job(model="5.5", resolution="1.5k")
         run.generateNum = 3
@@ -622,6 +714,90 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
                 output_dir=self.output_dir, timeout_seconds=60,
             )
         self.assertIn("无法转为正片", str(raised.exception))
+
+    async def test_upscale_never_delivers_a_different_receipt_or_file(self):
+        source = self.data_dir / "source.mp4"
+        source.write_bytes(b"video")
+        for problem in ("run", "thread", "missing", "outside", "empty", "not_found"):
+            with self.subTest(problem=problem):
+                _, _, shot = self.job()
+                shot.externalTaskId = "novel-upscale:ut1:ur1"
+
+                async def reply(command, **kwargs):
+                    target = Path(command[command.index("--out") + 1])
+                    if problem == "outside":
+                        target = self.data_dir / "other-file.mp4"
+                    target.write_bytes(b"" if problem == "empty" else b"foreign-content")
+                    data = {"path": str(target), "threadId": "ut1", "runId": "ur1"}
+                    if problem == "run":
+                        data["runId"] = "ur2"
+                    if problem == "thread":
+                        data["threadId"] = "ut2"
+                    if problem == "missing":
+                        data.pop("runId")
+                    if problem == "not_found":
+                        return novel_provider.NovelEnvelope(1, {"status": "error", "error": {"code": "TARGET_NOT_FOUND"}}, "", "")
+                    return novel_provider.NovelEnvelope(0, {"status": "success", "data": data}, "", "")
+
+                with patch.object(novel_provider, "run_novel", side_effect=reply):
+                    with self.assertRaises(ExternalTaskPending) as raised:
+                        await novel_provider.upscale_novel_video(
+                            shot=shot, account=self.lane_account, source_path=source, target="1080p",
+                            output_dir=self.output_dir, timeout_seconds=1,
+                        )
+                self.assertEqual(raised.exception.submit_id, "novel-upscale:ut1:ur1")
+                self.assertEqual(list(self.output_dir.rglob("*.mp4")), [])
+
+    async def test_upscale_receipt_survives_a_conflicting_error(self):
+        _, _, shot = self.job()
+        source = self.data_dir / "source.mp4"
+        source.write_bytes(b"video")
+        submitted = []
+
+        async def accept(ref):
+            submitted.append(ref)
+
+        reply = novel_provider.NovelEnvelope(1, {
+            "status": "error", "data": {"threadId": "t1", "runId": "r1"},
+            "error": {"code": "SUBMIT_REJECTED", "submitted": False},
+        }, "", "")
+        with patch.object(novel_provider, "run_novel", return_value=reply):
+            with self.assertRaises(ExternalTaskPending) as raised:
+                await novel_provider.upscale_novel_video(
+                    shot=shot, account=self.lane_account, source_path=source, target="1080p",
+                    output_dir=self.output_dir, on_submit=accept, timeout_seconds=1,
+                )
+        self.assertEqual(submitted, ["novel-upscale:t1:r1"])
+        self.assertEqual(raised.exception.submit_id, submitted[0])
+
+    async def test_invalid_saved_references_cannot_start_another_paid_command(self):
+        for is_upscale, ref in ((False, "novel:incomplete"), (True, "novel-upscale::")):
+            with self.subTest(ref=ref):
+                run, scene, shot = self.job()
+                shot.externalTaskId = ref
+                source = self.data_dir / "source.mp4"
+                source.write_bytes(b"video")
+                with patch.object(novel_provider, "run_novel", side_effect=AssertionError("must not send a command")):
+                    with self.assertRaises(ExternalTaskPending) as raised:
+                        if is_upscale:
+                            await novel_provider.upscale_novel_video(
+                                shot=shot, account=self.lane_account, source_path=source, target="1080p",
+                                output_dir=self.output_dir, timeout_seconds=1,
+                            )
+                        else:
+                            await self.generate(run, scene, shot)
+                self.assertEqual(raised.exception.submit_id, ref)
+
+    async def test_unknown_upscale_does_not_return_to_the_unbound_queue(self):
+        _, _, shot = self.job()
+        source = self.data_dir / "source.mp4"
+        source.write_bytes(b"video")
+        with patch.object(novel_provider, "run_novel", side_effect=novel_provider.NovelCommandTimeout("timeout")):
+            with self.assertRaises(JimengCliSubmissionUncertain):
+                await novel_provider.upscale_novel_video(
+                    shot=shot, account=self.lane_account, source_path=source, target="1080p",
+                    output_dir=self.output_dir, timeout_seconds=1,
+                )
 
     async def test_upscale_resumes_the_same_command_until_the_file_arrives(self):
         source = self.data_dir / "clip.mp4"
@@ -1032,6 +1208,74 @@ class FollowUpServiceTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 503)
         self.assertEqual(self.balance(self.user), 5000)
         self.assertEqual(self.scheduler.tasks, [])
+
+    async def test_submitted_upscale_never_moves_to_another_account_even_without_owner_metadata(self):
+        source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")
+        order = await follow_up_service.create_follow_up_run(source.id, "upscale", self.user, resolution="1080p")
+        task = self.scheduler.tasks[0]
+        run = main.agent_runs[order.id]
+        shot = main.shots_db[task.scene_id]
+        run.status = "generating"
+        run.generationStartedAt = time.time()
+        shot.externalTaskId = "novel-upscale:t1:r1"
+        for owner in (None, "old-invalid-account", "novel:other"):
+            with self.subTest(owner=owner):
+                shot.accountId = owner
+                agent_service.persist_runtime_state(run)
+                self.assertFalse(agent_service.can_account_run_generation_task(task, self.lane_account))
+                with patch.object(novel_provider, "upscale_novel_video", side_effect=AssertionError("wrong account")):
+                    with self.assertRaises(JimengCliTaskPending) as raised:
+                        await agent_service.execute_generation_task(task, self.lane_account)
+                await agent_service.handle_generation_failure(task, self.lane_account, raised.exception, True)
+                self.assertEqual(shot.accountId, owner)
+                self.assertEqual(shot.externalTaskId, "novel-upscale:t1:r1")
+                self.assertEqual(app_config.get_state_store().get_shot(task.scene_id)["accountId"], owner)
+                self.assertEqual(self.balance(self.user), 4990)
+
+    async def test_finalize_rechecks_canvas_owner_after_dispatch(self):
+        source, sample = self.finished_run()
+        await follow_up_service.create_follow_up_run(source.id, "finalize", self.user)
+        task = self.scheduler.tasks[0]
+        self.assertTrue(agent_service.can_account_run_generation_task(task, self.lane_account))
+        sample.accountId = "novel:other"
+        with patch.object(novel_provider, "finalize_novel_draft", side_effect=AssertionError("wrong canvas")):
+            with self.assertRaises(JimengAccountUnavailable):
+                await agent_service.execute_generation_task(task, self.lane_account)
+
+    async def test_upscale_interruption_before_receipt_survives_restart_without_recharging(self):
+        source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")
+        run = await follow_up_service.create_follow_up_run(
+            source.id, "upscale", self.user, resolution="1080p", idempotency_key="upscale-ack",
+        )
+        task = self.scheduler.tasks[0]
+        store = app_config.get_state_store()
+        saved = []
+
+        async def interrupt(*args, **kwargs):
+            saved.append(store.get_shot(task.scene_id))
+            raise asyncio.CancelledError()
+
+        with patch.object(novel_provider, "run_novel", side_effect=interrupt):
+            with self.assertRaises(asyncio.CancelledError):
+                await agent_service.execute_generation_task(
+                    GenerationTask(run_id=task.run_id, scene_id=task.scene_id, owner_id=task.owner_id, provider="novel"),
+                    self.lane_account,
+                )
+        self.assertEqual(len(saved), 1)
+        self.assertTrue(saved[0]["externalSubmissionUncertain"])
+        self.assertEqual(saved[0]["accountId"], self.lane_account.id)
+        agent_service.restore_persistent_state()
+        recovery = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", recovery):
+            await agent_service.resume_persistent_tasks()
+            await agent_service.resume_persistent_tasks()
+            replay = await follow_up_service.create_follow_up_run(
+                source.id, "upscale", self.user, resolution="1080p", idempotency_key="upscale-ack",
+            )
+        self.assertEqual((replay.id, replay.stage), (run.id, "manual_reconciliation"))
+        self.assertFalse(recovery.tasks)
+        self.assertEqual(self.balance(self.user), 4990)
+        self.assertEqual(len(store.list_credit_transactions()), 1)
 
     async def test_lane_execution_delivers_the_upscaled_file_to_the_history(self):
         source, _ = self.finished_run("agent-clip", model="seedance2.0fast", resolution="720p")
