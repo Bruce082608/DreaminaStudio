@@ -5401,6 +5401,44 @@ test('director draft and uploaded attachment survive a refresh in an unsent conv
   await expect(panel.getByRole('button', { name: '移除 look.png' })).toBeVisible();
 });
 
+test('phone deletion card distinguishes matching titles by ID and dismisses without approving', async ({ page }) => {
+  const state = await app(page, { chat: true });
+  await page.setViewportSize({ width: 320, height: 700 });
+  const ids = ['agent-1798544099123-cc329dee', 'agent-1798544099123-cc329def', 'agent-1798544099124-cc329def'];
+  const view = {
+    kind: 'delete_runs', actionId: 'check-removal', status: 'pending', updatedAt: 1,
+    runs: ids.map((runId, index) => ({ runId, idea: index < 2 ? '雨夜霓虹街道慢镜头' : '', taskLabel: '文生视频', status: 'completed' })),
+  };
+  const decisions: string[] = [];
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', messages: [{ id: 'remove', role: 'assistant', parts: [
+      { type: 'tool-propose_delete_runs', toolCallId: 'review', state: 'output-available', output: view },
+    ] }] },
+  }));
+  await page.route('**/api/studio-agent/actions/check-removal', (route) => route.fulfill({ json: view }));
+  await page.route('**/api/studio-agent/actions/check-removal/*', (route) => {
+    const decision = route.request().url().split('/').at(-1)!;
+    decisions.push(decision);
+    return route.fulfill({ json: { ...view, updatedAt: 2, status: 'dismissed' } });
+  });
+  await page.goto('/#/create');
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 导演', exact: true }).click();
+  const card = page.locator('.agent-action-card.change.danger');
+  await expect(card.getByRole('button', { name: '确认删除' })).toBeVisible();
+  await expect(card.getByText('删除后记录和生成结果都无法恢复。')).toBeVisible();
+  for (const id of ids) {
+    const label = card.getByText(id, { exact: true });
+    await expect(label).toBeVisible();
+    await expect(card.getByRole('button', { name: '打开任务 ' + id, exact: true })).toBeVisible();
+    expect(await label.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
+  }
+  expect(decisions).toEqual([]);
+  await card.getByRole('button', { name: '不用了' }).click();
+  await expect(card.getByText('已取消', { exact: true })).toBeVisible();
+  expect(decisions).toEqual(['dismiss']);
+  expect(state.errors).toEqual([]);
+});
+
 test('director exposes the full estimate and edits a video shot before paying for images', async ({ page }) => {
   await app(page, { chat: true });
   const image = { index: 0, title: '咖啡馆参考', mediaType: 'image', prompt: '清晨咖啡馆', credits: 12 };

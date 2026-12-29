@@ -770,14 +770,15 @@ function RunChangeCard({ view, busy, error, onApprove, onDismiss, onOpenRun }) {
         {view.runs.map((run) => (
           <li key={run.runId}>
             <span>
-              <strong>{run.idea || run.runId}</strong>
+              <strong>{run.idea || (view.status === 'pending' ? '未命名任务' : run.runId)}</strong>
+              {view.status === 'pending' ? <small className="agent-change-id" dir="ltr">{run.runId}</small> : null}
               <small>
                 {[run.taskLabel, run.result ? resultLabels[run.result] : RUN_STATUS_LABELS[run.status]].filter(Boolean).join(' · ')}
                 {run.error ? `：${formatGenerationError(run.error)}` : ''}
               </small>
             </span>
             {run.result !== 'deleted' && run.status ? (
-              <button type="button" onClick={() => onOpenRun(run.runId)} aria-label="打开任务"><ExternalLink size={12} /></button>
+              <button type="button" onClick={() => onOpenRun(run.runId)} aria-label={`打开任务 ${run.runId}`}><ExternalLink size={12} /></button>
             ) : null}
           </li>
         ))}

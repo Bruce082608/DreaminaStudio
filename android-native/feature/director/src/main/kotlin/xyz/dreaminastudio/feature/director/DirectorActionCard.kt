@@ -1691,12 +1691,19 @@ fun RunChangeActionCard(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = run.idea.ifBlank { run.runId },
+                                    text = run.idea.ifBlank { if (view.status == "pending") "未命名任务" else run.runId },
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                     color = colors.ink,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (view.status == "pending") {
+                                    Text(
+                                        text = run.runId,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.ink,
+                                    )
+                                }
                                 val statusPart = run.result?.let { resultLabels[it] } ?: run.status?.let { RUN_STATUS_LABELS[it] ?: it }
                                 val meta = listOfNotNull(
                                     run.taskLabel.takeIf { it.isNotBlank() },
@@ -1717,7 +1724,7 @@ fun RunChangeActionCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = "打开任务",
+                                        contentDescription = "打开任务 ${run.runId}",
                                         modifier = Modifier.size(14.dp),
                                     )
                                 }

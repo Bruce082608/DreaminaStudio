@@ -437,6 +437,13 @@ body.agent-panel-resizing * {
   font-size: var(--studio-text-xs);
 }
 
+:is(.studio-agent-panel, .agent-plan-portal) .agent-change-runs .agent-change-id {
+  color: var(--studio-ink);
+  font-family: ui-monospace, monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 :is(.studio-agent-panel, .agent-plan-portal) .agent-action-note {
   display: flex;
   align-items: flex-start;
