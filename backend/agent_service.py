@@ -105,7 +105,7 @@ try:
         UploadedReference,
     )
     from .settings_service import load_agent_settings
-    from .state_store import RecordNotFoundError, upload_file_available
+    from .state_store import RecordNotFoundError, upload_digest, upload_file_available
     from . import account_service
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config, runtime_state
@@ -204,7 +204,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         UploadedReference,
     )
     from settings_service import load_agent_settings
-    from state_store import RecordNotFoundError, upload_file_available
+    from state_store import RecordNotFoundError, upload_digest, upload_file_available
     import account_service
 
 logger = logging.getLogger("dreamina_backend")
@@ -272,7 +272,7 @@ def _publish_studio_plan_settled(payload: Dict[str, Any], previous_status: Optio
     key = payload.get("idempotencyKey") or ""
     prefix, _, suffix = key.partition(":")
     action_id, _, _ = suffix.partition(":")
-    if prefix == "studio-plan" and action_id:
+    if prefix in {"studio-plan", "studio-single"} and action_id:
         event_bus.publish("studio-plan-terminal", {"actionId": action_id})
 
 
@@ -924,7 +924,9 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True, shot_lookup=None
                 for url in (shot.mediaUrls or [])
                 if (signed_url := sign_output_url(url))
             ]
-            scene.error = shot.error
+            # A historical shot may have no error field while the stored run
+            # or scene still contains the original upstream refusal.
+            scene.error = shot.error or (scene.error if scene.status == "failed" else None)
             scene.attempts = shot.attempts
             scene.accountId = shot.accountId
             scene.officialQueue = (
@@ -970,12 +972,10 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True, shot_lookup=None
                 run.status = "failed"
                 run.stage = "failed"
                 run.finalVideoUrl = None
-                failure_reason = next(
-                    (scene.error for scene in failed_scenes if scene.error),
-                    "即梦官方未返回详细失败原因",
-                )
+                failure_reason = next((scene.error for scene in failed_scenes if scene.error), None)
                 failure_label = "图片" if run_media_kind(run) == "image" else "视频"
-                run.error = f"{failure_label}生成失败：{failure_reason}"
+                if failure_reason or not run.error:
+                    run.error = f"{failure_label}生成失败：{failure_reason or '即梦官方未返回详细失败原因'}"
             elif run.status == "completed":
                 # Synchronization runs on every read; keep terminal state idempotent.
                 run.stage = "completed"
@@ -1052,9 +1052,20 @@ def run_media_kind(run: AgentRun) -> str:
     return task_media_kind(run_task_type(run))
 
 
-def reference_file_available(reference: UploadedReference) -> bool:
-    """An upload record may outlive its file or point at an interrupted copy."""
-    return upload_file_available(reference.path, reference.sizeBytes)
+def reference_file_available(reference: UploadedReference, *, verify_image: bool = False) -> bool:
+    """Check the actual image before charging and again when the worker reads it."""
+    if not verify_image or reference.contentSha256:
+        return upload_file_available(reference.path, reference.sizeBytes, reference.contentSha256 if verify_image else None)
+    if not upload_file_available(reference.path, reference.sizeBytes):
+        return False
+    try:
+        digest = upload_digest(reference.path)
+    except OSError:
+        return False
+    if not get_state_store().pin_upload_digest(reference.id, reference.userId, reference.path, digest):
+        return False
+    reference.contentSha256 = digest
+    return True
 
 
 def _resolve_reference_paths(run: AgentRun, reference_ids: List[str], kind: str) -> List[Path]:
@@ -1062,7 +1073,7 @@ def _resolve_reference_paths(run: AgentRun, reference_ids: List[str], kind: str)
     for reference_id in reference_ids:
         reference = uploaded_references.get(reference_id)
         if (not reference or reference.userId != run.userId or (reference.mediaType or "image") != kind
-                or not reference_file_available(reference)):
+                or not reference_file_available(reference, verify_image=kind == "image")):
             # Dropping even one path shifts all subsequent labels and frames.
             raise ExternalProviderError("参考素材已失效或文件不完整，请重新上传后生成", code="MissingReference")
         paths.append(Path(reference.path))

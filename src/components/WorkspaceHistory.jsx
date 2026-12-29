@@ -34,7 +34,9 @@ import {
   buildFolderItem,
   buildHistoryItems,
   coverRuns,
+  parsePlanKey,
 } from '../utils/historyGroups';
+import { formatGenerationError } from '../utils/generationErrors';
 import { formatProjectDuration, formatProjectTime } from '../utils/queueFormat';
 import { downloadHistoryItem, downloadLocationMessage, getHistoryDownloadFiles } from '../utils/historyDownloads';
 import { registerNativeBackHandler } from '../utils/nativeBridge';
@@ -368,6 +370,9 @@ function RunCard({ run, shot, actions, selection, children }) {
           {mediaKind === 'image' && Number(run.generateNum) > 1 ? ` · ${run.generateNum} 张` : ''}
           {run.ratio ? ` · ${run.ratio}` : ''}
         </small>
+        {run.status === 'failed' && (
+          <div className="history-failure">{formatGenerationError(run.error || run.scenes?.find(scene => scene.error)?.error)}</div>
+        )}
         <div className="history-card-actions">
           <button
             aria-label={`重新编辑${title}`}
@@ -391,6 +396,17 @@ function RunCard({ run, shot, actions, selection, children }) {
         {actions.retryRequestError?.runId === run.id && run.autoRetry?.enabled ? (
           <small className="single-result-retry-error" role="alert">{formatUserError(actions.retryRequestError.message)}</small>
         ) : null}
+        {run.previousFailures?.length > 0 && !selecting && (
+          <details className="history-older-attempts">
+            <summary>查看之前 {run.previousFailures.length} 次失败原因</summary>
+            <ul>{run.previousFailures.map(item => (
+              <li key={item.attempt}>
+                <span>第 {item.attempt} 次 · {formatProjectTime(item.createdAt)}</span>
+                <div className="history-failure">{formatGenerationError(item.error)}</div>
+              </li>
+            ))}</ul>
+          </details>
+        )}
         {children}
       </div>
     </article>
@@ -401,14 +417,16 @@ function OlderAttempts({ shot, actions }) {
   if (!shot.olderRuns.length) return null;
   return (
     <details className="history-older-attempts">
-      <summary>之前 {shot.olderRuns.length} 次尝试</summary>
+      <summary>之前 {shot.olderRuns.length} 次尝试{shot.olderRuns.some(run => run.status === 'failed') ? ' · 查看失败原因' : ''}</summary>
       <ul>
         {shot.olderRuns.map((run) => (
           <li key={run.id}>
             <span>
+              <strong>第 {parsePlanKey(run.idempotencyKey).attempt + 1} 次</strong>
               <em className={`single-run-status ${run.status}`}>{runStatusLabels[run.status] || run.status}</em>
               <small>{formatProjectTime(run.createdAt)}</small>
             </span>
+            {run.status === 'failed' && <div className="history-failure">{formatGenerationError(run.error)}</div>}
             <p title={run.idea || ''}>{run.idea}</p>
             <div>
               <button type="button" onClick={() => actions.openProject(run)}>

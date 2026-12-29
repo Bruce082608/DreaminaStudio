@@ -968,6 +968,18 @@ aside.studio-agent-panel .local-connect-intro h2 {
   white-space: nowrap;
 }
 
+.single-dropdown-lock-hint.is-risk {
+  width: min(20rem, calc(100vw - 1.5rem));
+  padding: 0.7rem 0.85rem;
+  line-height: 1.65;
+  text-wrap: pretty;
+  box-shadow: 0 5px 18px rgb(0 0 0 / 14%);
+}
+
+.single-dropdown-lock-hint.is-risk svg {
+  color: #f2c28c;
+}
+
 .workspace-shell .agent-composer-tools .single-dropdown-option > em {
   display: inline-flex;
   align-items: center;

@@ -464,6 +464,15 @@ class NovelGenerationTest(NovelLaneTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(shot.externalTaskId)
         self.assertEqual(self.commands(), ["canvas create", "node create"])
 
+    async def test_unverified_saved_reference_prevents_paid_submission(self):
+        run, scene, shot = self.job()
+        with self.assertRaises(ExternalProviderError) as raised:
+            await self.generate(run, scene, shot, task_type="multimodal2video",
+                                image_paths=[Path("cup.png")], image_labels=["杯子"])
+        self.assertEqual(raised.exception.code, "ReferenceMismatch")
+        self.assertIsNone(shot.externalTaskId)
+        self.assertNotIn("node run", self.commands())
+
     async def test_unknown_node_run_outcome_queries_the_accepted_node_without_resubmitting(self):
         run, scene, shot = self.job(prompt="[submit-response-timeout] 海边")
         with self.assertRaises(ExternalTaskPending) as raised:

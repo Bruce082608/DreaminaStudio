@@ -21,11 +21,13 @@ try:
     from .app_config import get_state_store
     from . import studio_actions, video_service
     from .auth import sign_output_thumb_url
+    from .generation_errors import public_generation_error
     from .performance import observe, run_blocking
     from .state_store import HISTORY_FOLDER_KEY, PLAN_RUN_KEY, UNFILED_FOLDER_KEY
 except ImportError:  # pragma: no cover
     from app_config import get_state_store
     from auth import sign_output_thumb_url
+    from generation_errors import public_generation_error
     import studio_actions
     import video_service
     from performance import observe, run_blocking
@@ -60,6 +62,9 @@ def run_summary(run, *, retry_pending=False, auto_retry=None):
         result['taskType'] = 'multimodal2video' if data.get('imageIds') else 'text2video'
     result['scenes'] = [{key: scene.get(key) for key in ('id', 'status', 'mediaType', 'videoUrl', 'mediaUrls')}
                         for scene in data.get('scenes', [])]
+    if run.status == 'failed':
+        reason = next((scene.get('error') for scene in data.get('scenes', []) if scene.get('error')), run.error)
+        result['error'] = public_generation_error(reason)
     # A small cached cover instead of the original file (see media_thumbs).
     if preview_url := sign_output_thumb_url(_preview_source(result)):
         result['previewUrl'] = preview_url
@@ -255,6 +260,38 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
     return {'items': items, 'nextCursor': next_cursor, 'counts': counts, 'total': counts[category]}
 
 
+def _folder_failures(connection, user_id, rows):
+    """Folder cards collapse a retry chain. Keep prior failures without returning whole runs."""
+    roots = {row['retry_root_id'] or row['id']: row['id'] for row in rows}
+    histories = {}
+    if not roots:
+        return histories
+    # A retry may have moved folders. Scope by owner and retry root, not by
+    # the current folder or the plan card's 50 most recent prompt snapshots.
+    for row in connection.execute(f'''
+        WITH attempts AS (
+            SELECT h.run_id, COALESCE(h.retry_root_id,h.run_id) AS root, h.created_at, h.status,
+                   CASE WHEN h.attempt>0 THEN h.attempt+1 ELSE ROW_NUMBER() OVER (
+                       PARTITION BY COALESCE(h.retry_root_id,h.run_id)
+                       ORDER BY h.created_at,h.run_id) END AS number
+            FROM agent_run_history h
+            WHERE h.user_id=? AND h.action_id IS NULL
+            AND COALESCE(h.retry_root_id,h.run_id) IN ({','.join('?' for _ in roots)})
+        )
+        SELECT a.*, COALESCE(NULLIF(json_extract(r.payload,'$.scenes[0].error'),''),
+                             json_extract(r.payload,'$.error')) AS reason
+        FROM attempts a JOIN agent_runs r ON r.id=a.run_id AND r.user_id=?
+        WHERE a.status='failed' ORDER BY a.number DESC
+    ''', (user_id, *roots, user_id)):
+        latest = roots[row['root']]
+        if row['run_id'] != latest:
+            histories.setdefault(latest, []).append({
+                'attempt': row['number'], 'createdAt': row['created_at'],
+                'error': public_generation_error(row['reason']),
+            })
+    return histories
+
+
 @_timed('history_group')
 def get_group(user, group_key, *, limit=None, offset=0):
     """Runs of one history group; output folders are paged, newest first."""
@@ -272,7 +309,7 @@ def get_group(user, group_key, *, limit=None, offset=0):
                 WHERE h.latest=1 AND h.group_key=?''', params).fetchone()
             total = folder_stats['shot_count']
             rows = connection.execute(f'''WITH {ranked}
-                SELECT r.*,h.retry_pending,h.retry_enabled FROM ranked h JOIN agent_runs r ON r.id=h.run_id
+                SELECT r.*,h.retry_pending,h.retry_enabled,h.retry_root_id FROM ranked h JOIN agent_runs r ON r.id=h.run_id
                 WHERE h.latest=1 AND h.group_key=? ORDER BY h.created_at DESC,h.run_id DESC LIMIT ? OFFSET ?''',
                 (*params, max(1, min(int(limit or FOLDER_PAGE_SIZE), 200)), max(0, int(offset)))).fetchall()
         else:
@@ -282,6 +319,7 @@ def get_group(user, group_key, *, limit=None, offset=0):
             total = len(rows)
         if not total and not (is_folder and (name_row or group_key == UNFILED_FOLDER_KEY)):
             raise HTTPException(status_code=404, detail='历史记录不存在或已删除')
+        prior_failures = _folder_failures(connection, user.id, rows) if is_folder else {}
         plans = []
         actions = {}
         if not is_folder:
@@ -302,10 +340,14 @@ def get_group(user, group_key, *, limit=None, offset=0):
     for run in (video_service.run_for_viewer(item, user) for item in video_service.hydrate_runs([store._decode_agent_run(row) for row in rows])):
         row = retry_rows[run.id]
         auto_retry = {'enabled': True} if row['retry_enabled'] and run.status not in {'completed', 'cancelled'} else None
-        if not is_folder and (key := PLAN_RUN_KEY.fullmatch(run.idempotencyKey or '')):
-            retry = studio_actions.plan_run_auto_retry(run, actions.get(key[1]))
+        if key := PLAN_RUN_KEY.fullmatch(run.idempotencyKey or ''):
+            action = store.get_studio_action(key[1]) if is_folder else actions.get(key[1])
+            retry = studio_actions.plan_run_auto_retry(run, action)
             auto_retry = retry.model_dump() if retry is not None else None
-        runs.append(run_summary(run, retry_pending=bool(row['retry_pending']), auto_retry=auto_retry))
+        summary = run_summary(run, retry_pending=bool(row['retry_pending']), auto_retry=auto_retry)
+        if run.id in prior_failures:
+            summary['previousFailures'] = prior_failures[run.id]
+        runs.append(summary)
     return {
         'kind': 'folder' if is_folder else 'director',
         'title': _folder_title(group_key, custom_name) if is_folder else custom_name,

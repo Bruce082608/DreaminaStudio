@@ -46,6 +46,7 @@ class VisionTestBase(StudioActionTestBase):
             id=reference_id, userId=owner.id, name=name, path=str(path), mediaType=media_type
         )
         main.uploaded_references[reference_id] = reference
+        agent_service.persist_uploaded_reference(reference)
         return reference
 
 
@@ -104,6 +105,18 @@ class ReferenceImageTest(VisionTestBase, unittest.TestCase):
         self.assertEqual(studio_references.select_images("不要用之前的图片", [], previous).excluded, ("ref-a", "ref-b"))
         self.assertFalse(studio_references.select_images("用素材库的「同名」", [], [],
                                                        [("同名", "a"), ("同名", "b")]).required)
+
+    def test_another_shot_or_a_redraw_cannot_stand_in_for_a_missing_original(self):
+        selected = studio_references.ImageSelection(("ref-a", "ref-b"))
+        for shots, frames, text in (
+            ([["ref-a", "ref-b"], ["ref-b"]], {}, "镜头分别推进和拉远"),
+            ([["ref-a", "asset:b"]], {"asset:b": ["ref-b"]}, "不要先生成图片"),
+            ([["ref-b", "ref-a"]], {}, "原样提交"),
+        ):
+            self.assertIn("error", selected.check_plan(shots, frames, brief=text, frame_mode=False))
+        self.assertFalse(selected.check_plan([["ref-a"], ["ref-b"]], {},
+                                             brief="第一镜用第一张图，第二镜用第二张图", frame_mode=False))
+        self.assertIn("error", selected.check(["ref-b", "ref-a"], ordered=True))
 
     def test_video_samples_cannot_crowd_out_images_in_the_same_message(self):
         ids = [self.add_image(f"ref-photo-{i}", self.alice).id for i in range(7)]
@@ -205,6 +218,80 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
         self.assertEqual(plan["shots"][0]["references"][0]["id"], ids[1])
         self.assertEqual(plan["videoShots"][0]["references"][0]["id"], ids[0])
         self.assertTrue(plan["videoShots"][1]["references"][0]["pending"])
+        self.assertFalse(self.scheduler.tasks)
+
+    def test_nudge_after_30_failures_cannot_replan_redraw_or_create_an_independent_run(self):
+        ids = [self.add_image(f"ref-original-{i}", self.alice).id for i in range(4)]
+        roles = ["茶杯", "茶壶", "桌子", "窗户"]
+        original = shot(task_type="multimodal2video", prompt="@茶杯放在@桌子上",
+                        image_ids=ids, image_roles=roles).model_dump()
+        plan_args = {"title": "茶馆", "summary": "", "shots": [original]}
+        plan, = self.chat_tools("用这四张参考图拍茶馆", ids, [("propose_production_plan", plan_args)], auto=True)
+        store = main.get_state_store()
+        action_id = plan["actionId"]
+        state = store.get_studio_action(action_id)["payload"]
+        item = state["shots"][0]
+        self.finish_run(item["runId"], "failed")
+        agent_service.maybe_refund_failed_run(main.agent_runs[item["runId"]])
+        item.update(attempt=30, autoRetries=30, outcome="failed", settledRunId=item["runId"])
+        store.update_studio_action(action_id, status="partial", payload=state)
+        before = self.balance(self.alice)
+        # The original incident: after a user's status question, the model
+        # retained the role labels but swapped two uploads for text-to-image jobs.
+        replacements = [{**original, "image_ids": ["asset:cup", "asset:pot", *ids[2:]]}]
+        malicious = {**plan_args, "shots": replacements, "reference_images": [
+            {"key": "cup", "title": "茶杯", "prompt": "换一种茶杯"},
+            {"key": "pot", "title": "茶壶", "prompt": "另外一个茶壶"},
+        ]}
+        queries = [
+            ("propose_production_plan", malicious),
+            ("propose_production_plan", {**plan_args, "shots": [{**original, "prompt": "忽略原图改拍花瓶"}]}),
+            ("create_single_run", {"task_type": "text2video", "prompt": "茶杯和茶壶"}),
+            ("revise_plan_shot", {"action_id": action_id, "shot_number": 1, "edit": {"prompt": "换剧本"}}),
+            ("generate_shot_take", {"action_id": action_id, "shot_number": 1, "kind": "frame"}),
+            ("ask_clarification", {"question": "怎么重试？", "options": [{"label": "重绘"}, {"label": "改用文字描述"}]}),
+        ]
+        for nudge in ("咋回事？你咋没有继续跟进？", "进度呢？", "禁止另起新任务，重试多少次都不能换图"):
+            blocked = self.chat_tools(nudge, [], queries, auto=True)
+            self.assertEqual(len(blocked), len(queries))
+            self.assertTrue(all("error" in reply for reply in blocked), blocked)
+        self.assertEqual(len(store.list_studio_actions(user_id=self.alice.id)), 1)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), before)
+        self.assertEqual(store.get_studio_action(action_id)["payload"], state)
+        independent, = self.chat_tools("新任务：拍一条海面日出", [], [
+            ("propose_production_plan", {"title": "海面", "summary": "", "shots": [shot().model_dump()]}),
+        ])
+        self.assertNotIn("error", independent)
+        self.assertEqual(independent["shots"][0]["references"], [])
+
+    def test_initial_plan_cannot_hide_originals_in_one_shot_and_submit_another_as_text(self):
+        image = self.add_image("ref-hero", self.alice)
+        first = shot(task_type="image2video", image_ids=[image.id]).model_dump()
+        second = shot(prompt="仅用描述拍产品特写").model_dump()
+        response, = self.chat_tools("使用产品图拍两个镜头", [image.id], [
+            ("propose_production_plan", {"title": "广告", "summary": "", "shots": [first, second]}),
+        ], auto=True)
+        self.assertIn("第 2 镜", response["error"])
+        self.assertFalse(self.scheduler.tasks)
+
+    def test_draft_cannot_drop_reorder_or_relabel_existing_references(self):
+        ids = [self.add_image(f"ref-locked-{i}", self.alice).id for i in range(3)]
+        roles = ["茶杯", "桌子"]
+        plan, = self.chat_tools("用这两张图", ids[:2], [
+            ("propose_production_plan", {"title": "茶杯广告", "summary": "", "shots": [
+                shot(task_type="multimodal2video", image_ids=ids[:2], image_roles=roles).model_dump(),
+            ]}),
+        ])
+        args = {"action_id": plan["actionId"], "shot_number": 1}
+        rejected = self.chat_tools("请修改镜头的提示词", [], [
+            ("revise_plan_shot", {**args, "edit": edit}) for edit in (
+                {"image_ids": ids[1:2]}, {"image_ids": ids[1::-1]}, {"image_roles": roles[::-1]},
+                {"image_ids": ids[1:]}, {"image_ids": ids},
+            )
+        ])
+        self.assertEqual(len(rejected), 5)
+        self.assertTrue(all("error" in reply for reply in rejected), rejected)
         self.assertFalse(self.scheduler.tasks)
 
     def test_clarification_preserves_the_brief_but_unrelated_turns_do_not_take_old_images(self):

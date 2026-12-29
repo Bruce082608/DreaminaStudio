@@ -40,7 +40,7 @@ class DailyBriefingTest(IsolatedDataMixin, unittest.TestCase):
             "createdAt": datetime.fromisoformat(timestamp).timestamp(),
         })
 
-    def create_run(self, ident, timestamp, status, error=None, scenes=None):
+    def create_run(self, ident, timestamp, status, error=None, scenes=None, retry_root=None):
         import json
 
         when = datetime.fromisoformat(timestamp).timestamp()
@@ -52,7 +52,8 @@ class DailyBriefingTest(IsolatedDataMixin, unittest.TestCase):
                 """,
                 (ident, self.user.id, self.user.email, status, status, when, when,
                  json.dumps({"userEmail": self.user.email, "prompt": "secret prompt",
-                             "error": error, "scenes": scenes or []})),
+                             "error": error, "scenes": scenes or [],
+                             "autoRetryRootId": retry_root})),
             )
 
     def get_report(self, day=None):
@@ -147,6 +148,23 @@ class DailyBriefingTest(IsolatedDataMixin, unittest.TestCase):
         ])
         for private_value in (self.user.email, "secret-", "secret prompt", "provider-id-private", "status-private"):
             self.assertNotIn(private_value, str(report))
+
+    def test_retry_chain_counts_retained_runs_not_unresolved_requests(self):
+        root = "private-retry-root"
+        for i in range(3):
+            self.create_run(f"private-attempt-{i}", f"2026-12-12T08:00:0{i}+08:00",
+                            "failed", "本地显卡显存不足: synthetic-error", retry_root=root)
+        self.create_run("private-attempt-3", "2026-12-12T08:00:03+08:00",
+                        "completed", retry_root=root)
+        generation = self.get_report()["generation"]
+        self.assertEqual(generation["countUnit"], "retained_agent_run")
+        self.assertEqual(generation["submitted"], 4)
+        self.assertEqual(generation["submittedStatusAsOf"]["failed"], 3)
+        self.assertEqual(generation["submittedStatusAsOf"]["completed"], 1)
+        self.assertEqual(generation["activeNow"], {"queued": 0, "generating": 0, "reconciling": 0})
+        self.assertEqual(generation["topFailureCategories"], [{"category": "local_oom", "count": 3}])
+        self.assertNotIn(root, str(generation))
+        self.assertNotIn("private-attempt-", str(generation))
 
 
 if __name__ == "__main__":

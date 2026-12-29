@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 
@@ -25,6 +25,28 @@ _ONLY_IMAGE = re.compile(
     r"(?:图(?:片)?|照片)?(?=$|[，。！？,!?；;\n])"
 )
 _IMAGE_NUMBER = re.compile(r"(?:第\s*[1-9一二三四五六七八九]\s*张|图(?:片)?\s*[1-9一二三四五六七八九])")
+# Only the current, human-authored brief can start independent work. The
+# assistant's tool arguments, old prompts and system notices have no say.
+_NEW_BRIEF = re.compile(
+    r"^\s*(?:请|帮我|请帮我)?(?:新任务|新主题|新项目|新需求|新作品|换个主题|另一个项目|"
+    r"(?:另做|另拍|另外做|另外拍|新建|开始)(?:一个|一条|一张|一部)?新?(?:项目|任务|视频|短片|图片|海报|广告))"
+    r"(?=$|[\s，。！？,!?；;：:])"
+)
+_CONTINUE = re.compile(r"重试|重提|重做|重拍|再试|重来|继续|跟进|失败|原样|原图|之前的|上次的|重新(?:提交|生成)")
+_FRAME_REQUEST = re.compile(r"(?:补|先画|先生成|先做)(?:一张|两张|[0-9]+张)?(?:构图|首帧|尾帧|首尾帧|中间图|帧|图)")
+_SPLIT_IMAGES = re.compile(
+    r"第\s*[一二三四五六七八九0-9]+\s*(?:个)?镜.{0,16}(?:图|照片|素材)|"
+    r"(?:分开|分别|各自).{0,8}(?:用|拍|做|生成|绑定)|每张(?:图片?|照片)?[各单做生拍]|一图一镜"
+)
+_NEGATED = re.compile(r"不要|禁止|不准|不能|不许|不允许|不用|无需|不需要|别")
+
+
+def new_brief(text: str, attachments: Sequence[str]) -> bool:
+    if _NEW_BRIEF.match(text):
+        return True
+    # An explicit text-only request with its own attachments can use them
+    # for analysis. It never changes an existing shot.
+    return bool(attachments and _NO_IMAGES.search(text) and not _CONTINUE.search(text))
 
 
 @dataclass(frozen=True)
@@ -32,11 +54,13 @@ class ImageSelection:
     required: tuple[str, ...] = ()
     excluded: tuple[str, ...] = ()
 
-    def check(self, used_ids: Iterable[str]) -> dict:
-        used = {item.strip() for item in used_ids}
+    def check(self, used_ids: Iterable[str], *, ordered: bool = False) -> dict:
+        used = dict.fromkeys(item.strip() for item in used_ids)
         missing = [item for item in self.required if item not in used]
         excluded = [item for item in self.excluded if item in used]
         if not missing and not excluded:
+            if ordered and tuple(key for key in used if key in self.required) != self.required:
+                return {"error": "请按原图顺序提交 image_ids，并同步对应的 image_roles。", "requiredImageIds": self.required}
             return {}
         return {
             "error": (
@@ -48,8 +72,35 @@ class ImageSelection:
             "excludedImageIds": excluded,
         }
 
+    def check_plan(
+        self, shots: Sequence[Sequence[str]], frames: Mapping[str, Sequence[str]],
+        *, brief: str, frame_mode: bool,
+    ) -> dict:
+        """Check each actual shot, not just the union of all tool arguments."""
+        error = self.check(key for ids in [*shots, *frames.values()] for key in ids)
+        if error or not self.required:
+            return error
+        clauses = [part for part in re.split(r"[，。！？,!?；;\n]", brief) if not _NEGATED.search(part)]
+        allow_frames = frame_mode or any(_FRAME_REQUEST.search(part) for part in clauses)
+        split = len(shots) > 1 and any(_SPLIT_IMAGES.search(part) for part in clauses)
+        used = set()
+        for number, ids in enumerate(shots, 1):
+            bound = {key.strip() for key in ids}
+            if allow_frames:
+                # Only an explicitly requested intermediate can stand in the
+                # chain, and only its actual image inputs count as bound.
+                bound.update(src.strip() for key in ids for src in frames.get(key.strip(), ()))
+            if not bound.intersection(self.required) or (not split and not bound.issuperset(self.required)):
+                return {**self.check(bound), "error": f"第 {number} 镜未绑定所需原图。请在本镜 image_ids 传入原图，"
+                        "禁止用文字或重绘图替代。若用户明确指定分镜用图，请按其要求分别绑定。"}
+            if not split and not allow_frames:
+                if order_error := self.check(ids, ordered=True):
+                    return {**order_error, "shot": number}
+            used.update(bound)
+        return self.check(used)
 
-def _previous_images(history: Sequence[ModelMessage], reuse: bool) -> tuple[tuple[str, ...], str]:
+
+def _previous_images(history: Sequence[ModelMessage], reuse: bool, *, continuing: bool = False) -> tuple[tuple[str, ...], str]:
     """Follow clarification turns, without grabbing unrelated old uploads."""
     clarification = False
     for message in reversed(history):
@@ -67,10 +118,10 @@ def _previous_images(history: Sequence[ModelMessage], reuse: bool) -> tuple[tupl
             ids = tuple(key for key, kind, _ in matches if kind == "image")
             if ids:
                 brief = VISUAL_ATTACHMENT_LINE.sub("", part.content).strip()
-                if reuse or clarification or not brief:
-                    return ids, brief if clarification else ""
+                if reuse or continuing or clarification or not brief:
+                    return ids, brief if clarification or continuing else ""
                 return (), ""
-            if not reuse and not clarification:
+            if not reuse and (_NEW_BRIEF.match(part.content) or (not continuing and not clarification)):
                 return (), ""
             clarification = False
     return (), ""
@@ -103,7 +154,8 @@ def select_images(
         return ImageSelection(excluded=previous)
     only = _ONLY_IMAGE.search(text)
     if not images and not attachments:
-        images, brief = _previous_images(history, bool(only or _REUSE.search(text)))
+        images, brief = _previous_images(history, bool(only or _REUSE.search(text)),
+                                         continuing=bool(_CONTINUE.search(text) and not _NEW_BRIEF.match(text)))
         if brief and not only and not _NO_IMAGES.search(text):
             # A reply to a clarification ("选视频") does not reset an
             # explicit image choice from the brief that prompted it.

@@ -136,7 +136,10 @@ def get_daily_briefing(response: Response, selected: Optional[date] = Query(None
             "paymentSettlementNetFen": None,
         },
         "generation": {
-            # Cohort by submission date, with statuses as of collection time.
+            # Counts retained agent-run rows (including retries), not distinct
+            # requests, shots, provider calls or unresolved incidents.
+            "countUnit": "retained_agent_run",
+            # Cohort by creation date; current statuses, not the day's end.
             "submitted": sum(submitted.values()),
             "submittedStatusAsOf": {status: submitted[status] for status in (*KNOWN_STATES, "other")},
             "activeNow": {status: active.get(status, 0) for status in ACTIVE_STATES},

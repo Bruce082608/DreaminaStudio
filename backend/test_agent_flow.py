@@ -106,14 +106,7 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
                 self.payload(maxCreditCost=invalid)
 
     async def test_mini_reference_submission_charges_once_and_is_idempotent(self):
-        reference = main.UploadedReference(
-            id="ref-1",
-            userId=self.user.id,
-            name="person.jpg",
-            path=str(self.data_dir / "person.jpg"),
-        )
-        Path(reference.path).write_bytes(b"reference")
-        main.uploaded_references[reference.id] = reference
+        reference = self.add_reference("ref-1", "person.jpg")
         payload = self.payload(
             idea="让 @人物 向前走，镜头缓慢跟随。",
             imageIds=[reference.id],
@@ -448,8 +441,6 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_workspace_auto_retry_reuses_original_inputs_until_a_video_is_delivered(self):
         image = self.add_reference("retry-image", "person.png")
         audio = self.add_reference("retry-audio", "sound.wav", "audio")
-        for reference in (image, audio):
-            agent_service.persist_uploaded_reference(reference)
         payload = self.payload(
             taskType="multimodal2video", idea="让 @人物 向左转身", resolution="720p",
             imageIds=[image.id], imageNames=[image.name], imageRoles=["人物"],
@@ -548,6 +539,7 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         )
         Path(reference.path).write_bytes(b"reference")
         main.uploaded_references[reference.id] = reference
+        agent_service.persist_uploaded_reference(reference)
         return reference
 
     async def create_run(self, payload, key):

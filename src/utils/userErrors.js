@@ -2,6 +2,9 @@ import catalog from '../../backend/generation_error_catalog.json' with { type: '
 
 // Admin surfaces keep original errors; these rules translate only user-facing reasons.
 const rules = catalog.map(({ pattern, message }) => [new RegExp(pattern, 'i'), message]);
+const accountRules = rules.filter((_, i) => catalog[i].account);
+const moderation = /(?:输入内容|生成结果|内容)未通过即梦(?:内容)?审核[，, ]*(?:请调整提示词或参考素材)?[。.]?/;
+const feedbackPrefix = '即梦反馈：';
 const generic = /^(?:ok|success|error|failed?|generation failed|生成失败|未知错误|即梦官方未提供失败原因)[。.!]?$/i;
 
 function extractReason(value, depth = 0) {
@@ -61,8 +64,40 @@ function cleanReason(message) {
     .split(/Traceback|\n\s*at /)[0].trim();
 }
 
+// Older tasks, cached cards and admin-owned runs can still carry the raw CLI
+// envelope. A specific node rejection wins over its generic fail_reason.
+function jimengFeedback(raw, reason) {
+  if (/方舟|MiniMax|ComfyUI|泽西/i.test(reason)) return '';
+  const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '');
+  const matches = [...text.matchAll(/"error_message"\s*:\s*("(?:[^"\\]|\\.)*")/g)];
+  let detail = '';
+  if (matches.length === 1) {
+    try { detail = JSON.parse(matches[0][1]); } catch { /* incomplete old record */ }
+  }
+  if (!detail) {
+    const lines = text.split('{', 1)[0].split(/\r?\n/);
+    detail = lines.find((_, i) => i > 0 && moderation.test(lines[i - 1])) || '';
+  }
+  if (!detail && (reason.startsWith(feedbackPrefix) || /版权审核|第三方享有权利|涉及游戏\s*IP/i.test(reason))) {
+    detail = reason.replace(/^即梦反馈：/, '');
+  }
+  detail = detail.replace(/已(?:自动)?退回\s*[\d,]+\s*积分。?/g, '').replace(/\s+/g, ' ')
+    .replace(/[\s,，;；]*\b(?:log_?id|request_?id|invocation_?id)\s*[:=：].*/i, '').trim();
+  if (!detail || detail.match(moderation)?.[0] === detail || generic.test(detail)) return '';
+  if (!/[\u4e00-\u9fff]|copyright|intellectual property|reference image/i.test(detail) || /\b(?:log_?id|request_?id|invocation_?id|run_?id|thread_?id|project_?id|node_?id|user_?id|token|authorization|bearer|api[_-]?key|cookie|traceback)\b|https?:\/\/|(?:\/[\w.-]+){2,}|[A-Za-z]:[\\/]|[{}<>]/i.test(detail)) return '';
+  const account = accountRules.find(([pattern]) => pattern.test(detail));
+  return account?.[1] || feedbackPrefix + detail.slice(0, 1000);
+}
+
 export function formatGenerationReason(error) {
-  const reason = extractReason(error?.responseBody || error);
+  const raw = error?.responseBody || error;
+  const reason = extractReason(raw);
+  const account = accountRules.find(([pattern]) => pattern.test(reason));
+  if (account) return account[1];
+  const feedback = jimengFeedback(raw, reason);
+  if (feedback) return feedback;
+  if (reason.match(moderation)?.[0] === reason) return '未通过即梦审核，平台未提供更具体的原因。';
+  if (reason.includes('node writeback could not be confirmed')) return '即梦未能确认生成结果已写回画布，请先核对任务状态。';
   for (const [pattern, text] of rules) if (pattern.test(reason)) return text;
   const parameter = parameterError(reason);
   if (parameter) return parameter;
@@ -82,7 +117,7 @@ export function formatUserError(error, fallback = '操作失败，请稍后重�
     ? `${text}${/[。！？.!?]$/.test(text) ? '' : '。'}${refund}` : text;
   if (!message) return finish(fallback);
   if (/连接临时中断.*自动重试/.test(message)) return finish('连接暂时中断，正在自动重试。');
-  if (rules.some(([pattern]) => pattern.test(message)) || /即梦|dreamina|生成|fail_reason|api error|ret=/i.test(message)) return finish(formatGenerationReason(message));
+  if (rules.some(([pattern]) => pattern.test(message)) || /即梦|dreamina|生成|fail_reason|api error|ret=|版权审核|第三方享有权利/i.test(message)) return finish(formatGenerationReason(raw));
   const businessRules = [
     [/积分不足|余额不足/i, '积分不足，请充值后重试。'],
     [/已取消|cancelled|canceled/i, '操作已取消。'],

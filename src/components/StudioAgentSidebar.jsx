@@ -64,6 +64,7 @@ import { ATTACHMENT_ACCEPT, MAX_DIRECTOR_ATTACHMENTS as MAX_ATTACHMENTS, mediaKi
 import { REASONING_LEVELS, normalizeReasoning, composerContext, contextTitle, formatContextTokens } from '../utils/studioContext';
 import '../styles/studio-agent.css';
 import '../styles/studio-agent-actions.css';
+import '../styles/studio-plan.css';
 
 const MAX_MESSAGE_CHARS = 4000;
 const CHOICE_FEEDBACK_MS = 240;
@@ -79,8 +80,9 @@ const VIDEO_MODE_OPTIONS = [
   { value: 'preset', label: '跟随预设', description: '按创作预设生成分镜', icon: DirectorPresetVideoIcon },
   { value: 'frames2video', label: '首尾帧', description: '用首帧和尾帧控制镜头', icon: DirectorFramesVideoIcon },
 ];
+const AUTO_EXECUTION_RISK = '全托管重试总次数不限，每次提交可能消耗积分。每轮原样重试 30 次仍失败，系统只在原提示词末尾补充一条拍摄说明。每次都按原顺序提交参考图，保留角色绑定和剧本。缺图即暂停，绝不用文字或重绘图替代。成片效果可能有差异。';
 const EXECUTION_MODE_OPTIONS = [
-  { value: 'auto', label: '全托管', description: '自动执行生成与站内操作，全程托管', icon: ModeFullAccessIcon },
+  { value: 'auto', label: '全托管', description: '原图重试不限次 · 可能扣积分', riskHint: AUTO_EXECUTION_RISK, icon: ModeFullAccessIcon },
   { value: 'confirm', label: '确认', description: '生成方案或删除前先在卡片确认', icon: ModeManualIcon },
 ];
 function normalizeExecutionMode(value) {
@@ -751,7 +753,7 @@ function ChatPane({
   const floatingPlan = !workspaceMode && canFloatPlan;
   const desktopReview = !workspaceMode && wideViewport;
   const coarsePointer = useMediaQuery('(hover: none) and (pointer: coarse)');
-  const [reviewId, setReviewId] = useState(null);
+  const [reviewChoice, setReviewChoice] = useState(null);
   const [inspiration, setInspiration] = useState(initialInspiration || restoredDraft?.inspiration || null);
   const [before, setBefore] = useState(initialBefore ?? null);
   const [historyVersion, setHistoryVersion] = useState(initialVersion ?? initialUpdatedAt);
@@ -907,6 +909,14 @@ function ChatPane({
 
   const visiblePlan = useMemo(() => olderView ? null : latestPlanInMessages(messages), [messages, olderView]);
   const pinnedPlan = newerPlan(lastPlan, visiblePlan);
+  const pinnedId = pinnedPlan?.actionId ?? null;
+  // The web column can show the latest plan alongside the conversation.
+  // Remember explicit choices only for this plan, including across polling.
+  const reviewing = Boolean(pinnedId && desktopReview && planVisible
+    && (reviewChoice?.id === pinnedId ? reviewChoice.open : floatingPlan));
+  const closeReview = useCallback(() => {
+    if (pinnedId) setReviewChoice({ id: pinnedId, open: false });
+  }, [pinnedId]);
   const busy = status === 'submitted' || status === 'streaming';
   useEffect(() => {
     busyRef.current = busy;
@@ -991,16 +1001,16 @@ function ChatPane({
   }
 
   const promptFill = useMemo(
-    () => ({ canFill: canFillPrompt, onFill: (text) => { setReviewId(null); return onFillPrompt(text); } }),
-    [canFillPrompt, onFillPrompt],
+    () => ({ canFill: canFillPrompt, onFill: (text) => { closeReview(); return onFillPrompt(text); } }),
+    [canFillPrompt, onFillPrompt, closeReview],
   );
   const onPlanChanged = useCallback(() => {
     setRetryStopResult(null);
     checkActivity({ adopt: true });
   }, [checkActivity]);
   const actionCards = useMemo(
-    () => ({ token, canOpenShot: canFillPrompt, onOpenShot: (shot) => { setReviewId(null); onOpenShot(shot); }, onCreditsChanged, onPlanChanged }),
-    [token, canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged],
+    () => ({ token, canOpenShot: canFillPrompt, onOpenShot: (shot) => { closeReview(); onOpenShot(shot); }, onCreditsChanged, onPlanChanged }),
+    [token, canFillPrompt, onOpenShot, onCreditsChanged, onPlanChanged, closeReview],
   );
   const lastMessage = messages.at(-1);
   const questionPart = lastMessage?.role === 'assistant'
@@ -1243,7 +1253,7 @@ function ChatPane({
     ? `${draftText.length} / ${MAX_MESSAGE_CHARS}`
     : uploading ? `正在上传素材，已完成 ${readyAttachments.length} / ${attachments.length}` : directorWorking ? '跟进中，可发送「停止重试」'
       : !busy && executionMode === 'auto' && (draftText.trim() || readyAttachments.length)
-        ? '全托管可自动生成并扣积分。如需先审阅，请切换为「确认」。' : '';
+        ? '全托管可自动生成并扣积分。重试不限次，保留原图，只微调提示词。如需先审阅，请切换为「确认」。' : '';
   const context = modelChoice === savedModelChoice ? composerContext(contextUsage, draftText) : null;
 
   function fillStarter(starter) {
@@ -1253,13 +1263,12 @@ function ChatPane({
   }
 
   const openResult = useCallback((runId) => {
-    setReviewId(null);
+    closeReview();
     onOpenRun(runId);
-  }, [onOpenRun]);
+  }, [onOpenRun, closeReview]);
 
   // A plan that replaces the pinned one while the chat is open is announced
   // (it flashes and reads 已更新); the plan a conversation opens with is not.
-  const pinnedId = pinnedPlan?.actionId ?? null;
   const [planArrival, setPlanArrival] = useState({ seen: pinnedId, arrived: null });
   if (pinnedId !== planArrival.seen) {
     setPlanArrival({ seen: pinnedId, arrived: planArrival.seen && pinnedId ? pinnedId : planArrival.arrived });
@@ -1267,10 +1276,10 @@ function ChatPane({
 
   // Opening the plan unfolds it in the creation column above the title and
   // composer; the column glides down and keeps scrolling (motion.css, unfold).
-  function toggleReview(actionId) {
-    const opening = reviewId !== actionId;
+  function toggleReview() {
+    const opening = !reviewing;
     runViewTransition(() => {
-      flushSync(() => setReviewId((current) => (current === actionId ? null : actionId)));
+      flushSync(() => setReviewChoice({ id: pinnedId, open: opening }));
       if (opening && floatingPlan) window.scrollTo({ top: 0, left: 0 });
     }, { kind: 'unfold' });
   }
@@ -1278,8 +1287,8 @@ function ChatPane({
   const pinnedCard = pinnedPlan && (
     <StudioAgentActionCard key={pinnedPlan.actionId} initial={pinnedPlan} pinned
       floating={floatingPlan} sidePane={!floatingPlan && splitPlan}
-      reviewing={desktopReview && planVisible && reviewId === pinnedPlan.actionId}
-      onReview={desktopReview ? () => toggleReview(pinnedPlan.actionId) : undefined}
+      reviewing={reviewing} inlineDefaultOpen={wideViewport}
+      onReview={desktopReview ? toggleReview : undefined}
       announce={planArrival.arrived === pinnedPlan.actionId}
       reviewHost={reviewHost}
       {...actionCards} onOpenRun={openResult} />
@@ -1439,7 +1448,7 @@ function ChatPane({
     <>
       {floatingPlan && planHost ? createPortal(pinnedCard, planHost) : pinnedCard}
       <div className={`agent-message-list ${liveList && !olderView && !pageLoading ? 'is-live' : ''}`} ref={listRef} onScroll={handleScroll}>
-        {desktopReview && reviewId && reviewId === pinnedPlan?.actionId && <h2 className="agent-discussion-title">方案讨论</h2>}
+        {reviewing && <h2 className="agent-discussion-title">方案讨论</h2>}
         {(before !== null || olderView) ? <div className="agent-history-paging">
           {before !== null ? <button type="button" disabled={pageLoading || busy || directorWorking} onClick={() => changeMessagePage(true)}>查看更早消息</button> : null}
           {olderView ? <button type="button" disabled={pageLoading} onClick={() => changeMessagePage(false)}>返回最新消息</button> : null}

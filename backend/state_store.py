@@ -17,18 +17,28 @@ except ImportError:  # pragma: no cover
 
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
-PLAN_RUN_KEY = re.compile(r'^studio-plan:([A-Za-z0-9_-]+):(\d+)(?::r(\d+))?$')
+PLAN_RUN_KEY = re.compile(r'^studio-(?:plan|single):([A-Za-z0-9_-]+):(\d+)(?::r(\d+))?$')
 HISTORY_FOLDER_KEY = re.compile(r'^folder:[A-Za-z0-9_-]{1,64}$')
 UNFILED_FOLDER_KEY = 'folder:unfiled'
 
 
-def upload_file_available(path: str, expected_size: int) -> bool:
-    """Reject missing and truncated files, including during deduplication."""
+def upload_digest(path: str) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def upload_file_available(path: str, expected_size: int, expected_digest: Optional[str] = None) -> bool:
+    """Reject missing, truncated or replaced files, including during deduplication."""
     try:
         info = Path(path).stat()
+        if not stat.S_ISREG(info.st_mode) or not info.st_size or (expected_size and info.st_size != expected_size):
+            return False
+        return not expected_digest or upload_digest(path) == expected_digest
     except OSError:
         return False
-    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and (not expected_size or info.st_size == expected_size)
 
 
 class StateStoreError(RuntimeError):
@@ -666,6 +676,11 @@ class StateStore:
             return
         match = PLAN_RUN_KEY.fullmatch(payload.get('idempotencyKey') or '')
         action_id, shot_index, attempt = (match[1], int(match[2]), int(match[3] or 0)) if match else (None, 0, 0)
+        retry_root = payload.get('autoRetryRootId')
+        if match and match[0].startswith("studio-single:"):
+            # Direct director tasks still belong to the user's chosen folder.
+            # Group all their attempts under the stable tracking action.
+            retry_root, action_id = action_id, None
         # Direct runs live in the output folder chosen at submission.
         folder_key = payload.get('folderKey') or ''
         group_key = folder_key if HISTORY_FOLDER_KEY.fullmatch(folder_key) else UNFILED_FOLDER_KEY
@@ -681,7 +696,7 @@ class StateStore:
             (payload['id'], payload['userId'], group_key, action_id, shot_index, attempt,
              payload['createdAt'], payload['status'], payload.get('idea') or '',
              payload.get('mediaType') or ('image' if 'image' in (payload.get('taskType') or '') and 'video' not in payload.get('taskType', '') else 'video'),
-             payload.get('autoRetryRootId') if not action_id else None))
+             retry_root if not action_id else None))
 
     def _migrate_upload_metadata(self) -> None:
         with self.transaction() as connection:
@@ -1968,10 +1983,10 @@ class StateStore:
 
     def append_studio_conversation_messages(
         self, *, conversation_id: str, user_id: str, messages: List[Dict[str, Any]],
-        title: Optional[str] = None,
+        title: Optional[str] = None, connection: Optional[sqlite3.Connection] = None,
     ) -> None:
         """Append a completed turn without overwriting a concurrent stop message."""
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             row = connection.execute(
                 "SELECT messages FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
                 (conversation_id, user_id),
@@ -2133,6 +2148,7 @@ class StateStore:
         payload: Optional[Dict[str, Any]] = None,
         expected_statuses: Optional[Sequence[str]] = None,
         expected_updated_at: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> bool:
         """Optionally condition a write on both status and the revision read by the editor."""
         # Sequential edits within one OS clock tick still need distinct revisions.
@@ -2152,8 +2168,27 @@ class StateStore:
         if expected_updated_at is not None:
             sql += " AND updated_at = ?"
             parameters.append(expected_updated_at)
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             return connection.execute(sql, parameters).rowcount > 0
+
+    def save_director_followup(self, action: Dict[str, Any], messages: List[Dict[str, Any]]) -> bool:
+        """Commit the notice, its acknowledgement and any staged work together."""
+        with self.transaction() as connection:
+            if not connection.execute(
+                "SELECT 1 FROM studio_agent_conversations WHERE id=? AND user_id=?",
+                (action["conversationId"], action["userId"]),
+            ).fetchone():
+                return False
+            if not self.update_studio_action(
+                action["id"], status=action["status"], payload=action["payload"],
+                expected_updated_at=action["updatedAt"], connection=connection,
+            ):
+                return False
+            self.append_studio_conversation_messages(
+                conversation_id=action["conversationId"], user_id=action["userId"],
+                messages=messages, connection=connection,
+            )
+            return True
 
     def list_studio_actions(
         self,
@@ -2826,6 +2861,16 @@ class StateStore:
             )
             return normalized
 
+    def pin_upload_digest(self, reference_id: str, user_id: str, path: str, digest: str) -> bool:
+        """First use of a pre-checksum image. A concurrent reader cannot replace a pinned hash."""
+        with self.transaction() as connection:
+            return connection.execute(
+                """UPDATE uploaded_references SET content_sha256 = ?
+                   WHERE id = ? AND user_id = ? AND path = ?
+                     AND (content_sha256 IS NULL OR content_sha256 = ?)""",
+                (digest, reference_id, user_id, path, digest),
+            ).rowcount == 1
+
     def _reusable_reference_upload(self, connection: sqlite3.Connection, payload: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """The user's earlier ordinary upload of the same file, if it is still on disk.
 
@@ -2846,7 +2891,8 @@ class StateStore:
         ).fetchall()
         for row in rows:
             existing = self._decode_uploaded_reference(row)
-            if not upload_file_available(existing["path"], existing["sizeBytes"]):
+            checksum = existing["contentSha256"] if existing.get("mediaType", "image") == "image" else None
+            if not upload_file_available(existing["path"], existing["sizeBytes"], checksum):
                 continue
             now = time.time()
             connection.execute(
@@ -2900,7 +2946,8 @@ class StateStore:
                         existing = self._decode_uploaded_reference(row)
                         if existing.get("contentSha256") != payload["contentSha256"] or existing["sizeBytes"] != payload["sizeBytes"]:
                             raise IdempotencyConflictError("上传重试标识对应的文件内容不同，请重新选择文件")
-                        if not upload_file_available(existing["path"], existing["sizeBytes"]):
+                        checksum = existing["contentSha256"] if existing.get("mediaType", "image") == "image" else None
+                        if not upload_file_available(existing["path"], existing["sizeBytes"], checksum):
                             raise IdempotencyConflictError("此前上传的文件已不可用，请重新选择文件")
                         return existing
                 reusable = self._reusable_reference_upload(connection, payload)

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 import inspect
 from pathlib import Path
@@ -228,6 +229,43 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         run = main.agent_runs[approved["shots"][0]["run"]["id"]]
         self.assertEqual(agent_service.get_run_reference_paths(run), [path, Path(room.path)])
         main.uploaded_references.pop(hero.id)
+        with self.assertRaises(agent_service.ExternalProviderError):
+            agent_service.get_run_reference_media(run)
+
+    async def test_same_size_file_replacement_is_blocked_before_charge_and_at_dispatch(self):
+        image = self.add_reference("ref-original-content", self.alice)
+        path = Path(image.path)
+        data = path.read_bytes()
+        image.contentSha256 = hashlib.sha256(data).hexdigest()
+        image.sizeBytes = len(data)
+        plan = self.propose([shot(task_type="image2video", image_ids=[image.id])])
+        path.write_bytes(data[::-1])
+        result = await studio_actions.approve(plan["actionId"], self.alice)
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("与原文件不符", result["pauseReason"])
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assertFalse(self.scheduler.tasks)
+        path.write_bytes(data)
+        resumed = await studio_actions.approve(plan["actionId"], self.alice)
+        run = main.agent_runs[resumed["shots"][0]["run"]["id"]]
+        self.assertEqual(agent_service.get_run_reference_paths(run), [path])
+        path.write_bytes(data[::-1])
+        with self.assertRaises(agent_service.ExternalProviderError):
+            agent_service.get_run_reference_media(run)
+
+    async def test_old_image_is_pinned_once_before_first_charge_and_remains_pinned_after_reload(self):
+        image = self.add_reference("ref-before-hashes", self.alice)
+        store = main.get_state_store()
+        self.assertIsNone(store.get_uploaded_reference(image.id)["contentSha256"])
+        plan = self.propose([shot(task_type="image2video", image_ids=[image.id])])
+        approved = await studio_actions.approve(plan["actionId"], self.alice)
+        run = main.agent_runs[approved["shots"][0]["run"]["id"]]
+        data = Path(image.path).read_bytes()
+        pinned = store.get_uploaded_reference(image.id)
+        self.assertEqual(pinned["contentSha256"], hashlib.sha256(data).hexdigest())
+        self.assertFalse(store.pin_upload_digest(image.id, self.alice.id, image.path, hashlib.sha256(data[::-1]).hexdigest()))
+        main.uploaded_references[image.id] = main.UploadedReference(**store.get_uploaded_reference(image.id))
+        Path(image.path).write_bytes(data[::-1])
         with self.assertRaises(agent_service.ExternalProviderError):
             agent_service.get_run_reference_media(run)
 

@@ -8,9 +8,9 @@
 ## 数据口径
 
 - `billing.postedRechargeFen` / `recordedExpenseFen` / `ledgerNetFen`：与「经营分析」的日账口径一致。只计站内充值流水和未作废、已记录的支出。没有金额的充值单列为 `unpricedRechargeCount`，不补猜金额。站内充值不等于支付渠道到账；`paymentSettlementNetFen` 为 `null`，直到另有对账来源。
-- `generation.submittedStatusAsOf`：按任务创建日划分，状态取本次读取时的当前值，并非该日截止时的历史快照或该日完成量。包含仍留在任务库中的重试、后续处理等独立 run。
+- `generation.countUnit` 固定为 `retained_agent_run`，表示仍保留在任务库中的独立 run 记录（含重试、后续处理）。`submitted` 是所选日期创建的 run 数，`submittedStatusAsOf` 是这些 run 在读取时的状态，不是所选日的完成量、独立用户请求数、分镜数或供应商调用量。同一任务三次失败后成功，可以出现 3 条失败记录和 1 条成功记录，不能称为 3 个未解决故障或 3 位受影响用户。
 - `generation.activeNow`：当前全站待处理/生成中/回收中的 run，和所选日期无关。
-- `generation.topFailureCategories`：最多五个规范化的失败类别；不返回原始错误、提示词、订单、用户和任务标识。
+- `generation.topFailureCategories`：按失败 run 记录统计最多五个规范化类别（含最终成功的重试链内的失败）；不能单凭这些数量判断事故或失败的最终请求数。不返回原始错误、提示词、订单、用户和任务标识。
 
 ## 启用前检查
 

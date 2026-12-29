@@ -417,6 +417,13 @@
   color: var(--studio-danger-ink);
 }
 
+.mobile-task-failure {
+  color: var(--studio-danger-ink);
+  font-size: var(--studio-text-xs);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
 .mobile-task-chevron {
   color: var(--studio-n400);
 }

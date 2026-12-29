@@ -13,6 +13,11 @@ function refreshRunMedia(runId, token) {
   return requests.get(key);
 }
 
+function outputUrl(run, kind, index) {
+  const urls = run.scenes?.flatMap((scene) => scene.mediaUrls?.length ? scene.mediaUrls : [scene.videoUrl]).filter(Boolean) || [];
+  return kind === 'video' ? run.finalVideoUrl || urls[index] : urls[index] || run.finalVideoUrl;
+}
+
 // History reads mint a new signature for the same output file. Only the file
 // and any other URL parameters determine whether the media needs to reload.
 function mediaIdentity(src) {
@@ -84,7 +89,10 @@ function initialSource(url) {
   return { url, offered: url, retries: 0, failed: false };
 }
 
-function MediaSource({ runId, token, src, kind, index, alt = '', controls = false, preview = false, iconSize, onOpenImage }) {
+function MediaSource({
+  runId, token, src, kind, index, alt = '', controls = false, preview = false, iconSize,
+  onOpenImage, videoProps, resolveMissing = false,
+}) {
   const [source, setSource] = useState(() => initialSource(src));
   const refreshing = useRef(false);
   const alive = useRef(true);
@@ -104,11 +112,24 @@ function MediaSource({ runId, token, src, kind, index, alt = '', controls = fals
   }, []);
   // A slow network or a browser that never reports metadata still shows the media.
   useEffect(() => {
-    if (preview || reveal !== 'pending') return undefined;
+    if (preview || videoProps || reveal !== 'pending') return undefined;
     const timer = setTimeout(() => setReveal((current) => (current === 'pending' ? 'focus' : current)), 2500);
     return () => clearTimeout(timer);
-  }, [preview, reveal]);
+  }, [preview, videoProps, reveal]);
   const revealProps = preview ? {} : { className: `media-reveal motion-fade is-${reveal}`, ref: showIfCached };
+
+  // A plan snapshot may only carry run IDs. VideoPreview mounts this source on demand.
+  useEffect(() => {
+    if (!resolveMissing || src || !runId || !token) return;
+    let cancelled = false;
+    refreshRunMedia(runId, token).then(run => {
+      const url = outputUrl(run, kind, index);
+      if (!cancelled) setSource({ ...initialSource(src), url, failed: !url });
+    }).catch(() => {
+      if (!cancelled) setSource({ ...initialSource(src), failed: true });
+    });
+    return () => { cancelled = true; };
+  }, [resolveMissing, src, runId, token, kind, index]);
 
   if (source.failed && source.offered !== src) setSource(initialSource(src));
 
@@ -123,8 +144,7 @@ function MediaSource({ runId, token, src, kind, index, alt = '', controls = fals
     refreshing.current = true;
     try {
       const run = await refreshRunMedia(runId, token);
-      const urls = run.scenes?.flatMap((scene) => scene.mediaUrls?.length ? scene.mediaUrls : [scene.videoUrl]).filter(Boolean) || [];
-      const fresh = kind === 'video' ? run.finalVideoUrl || urls[index] : urls[index] || run.finalVideoUrl;
+      const fresh = outputUrl(run, kind, index);
       if (!fresh || (!manual && fresh === source.url)) throw new Error('暂无可用媒体');
       if (alive.current) setSource({ url: fresh, offered: src, retries: source.retries + 1, failed: false });
     } catch {
@@ -136,6 +156,7 @@ function MediaSource({ runId, token, src, kind, index, alt = '', controls = fals
   if (source.failed) return preview ? <span className="single-history-placeholder">预览暂不可用</span>
     : <div className="media-retry" role="status"><span>媒体暂时无法加载</span><button type="button" onClick={() => refresh(true)}>重试预览</button></div>;
   const { retries, url } = source;
+  if (!url) return <Film size={iconSize} aria-label="加载媒体中" />;
   if (kind === 'image') {
     const image = <img key={retries} src={url} alt={alt} loading="lazy" onError={() => refresh()}
       onLoad={preview ? undefined : focusIn} {...revealProps} />;
@@ -152,13 +173,15 @@ function MediaSource({ runId, token, src, kind, index, alt = '', controls = fals
     ) : image;
   }
   if (preview) return <VideoFrame key={retries} url={url} onError={() => refresh()} iconSize={iconSize} />;
+  if (videoProps) return <video key={retries} {...videoProps} src={url} playsInline
+    onError={() => { videoProps.onError?.(); refresh(); }} />;
   // Android WebView paints no frame before playback; a start time makes it show one.
   return <video key={retries} src={isNativeAndroid() && !url.includes('#') ? `${url}#t=0.1` : url} controls={controls} playsInline muted={!controls} preload="metadata" onError={() => refresh()}
     onLoadedMetadata={focusIn} {...revealProps} />;
 }
 
 export default function RunMedia({ runId, src, kind = 'video', index = 0, preview = false, iconSize = 26, ...props }) {
-  const key = JSON.stringify([runId, kind, index, preview ? mediaIdentity(src) : src]);
+  const key = JSON.stringify([runId, kind, index, preview || props.videoProps ? mediaIdentity(src) : src]);
   const media = <MediaSource key={key} runId={runId} src={src} kind={kind} index={index} preview={preview} iconSize={iconSize} {...props} />;
   return preview && kind === 'video' ? <VideoPreview iconSize={iconSize}>{media}</VideoPreview> : media;
 }

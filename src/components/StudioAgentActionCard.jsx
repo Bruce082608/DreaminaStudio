@@ -5,7 +5,6 @@ import {
   Ban,
   Check,
   ChevronDown,
-  ChevronRight,
   CirclePause,
   Clapperboard,
   Copy,
@@ -14,13 +13,14 @@ import {
   Minimize2,
   ImageIcon,
   BotMessageSquare,
-  ListChecks,
   Loader2,
   PencilLine,
+  Play,
   Pin,
   RotateCcw,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { getTaskDurationRange, modelDisplayName } from '../config/creation';
@@ -28,8 +28,10 @@ import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
 import { ReferenceTile } from './StudioAgentMedia';
 import RunMedia from './RunMedia';
+import StudioPlanOverview from './StudioPlanOverview';
 import { createSubmissionIdempotencyKey } from '../utils/queueFormat';
 import { registerNativeBackHandler } from '../utils/nativeBridge';
+import { planHeading, planReferences, shotRanges } from '../utils/studioPlan';
 
 const POLL_INTERVAL_MS = 4000;
 const ACTIVE_RUN_STATUSES = new Set(['queued', 'generating', 'reconciling']);
@@ -45,6 +47,7 @@ const PLAN_STATUS = {
 };
 
 function planStatus(view) {
+  if (view.awaitingRetryFollowup) return { label: '导演跟进中', tone: 'running' };
   if (view.status === 'running' && view.awaitingDelivery) return { label: '已生成，待交付', tone: 'done' };
   return PLAN_STATUS[view.status] || PLAN_STATUS.pending;
 }
@@ -69,7 +72,7 @@ const RUN_STATUS_LABELS = {
 
 function needsPolling(view) {
   if (!view) return false;
-  if (view.status === 'running') return true;
+  if (view.status === 'running' || view.awaitingRetryFollowup) return true;
   return [...(view.shots || []), ...(view.videoShots || [])].some((shot) => (
     (shot.run && ACTIVE_RUN_STATUSES.has(shot.run.status))
     || shot.takes?.some((take) => ACTIVE_RUN_STATUSES.has(take.status))
@@ -84,25 +87,36 @@ function shotStatusText(shot) {
   if (shot.run) {
     const label = RUN_STATUS_LABELS[shot.run.status] || shot.run.status;
     if (shot.run.status === 'generating' && typeof shot.run.progress === 'number') return `${label} ${shot.run.progress}%`;
-    if (shot.run.status === 'failed') return formatGenerationError(shot.run.error);
     return label;
   }
-  if (shot.status === 'failed') return shot.error ? formatGenerationError(shot.error) : '未提交';
+  if (shot.status === 'failed') return '未提交';
   return shot.attempt > 1 ? '等待重新生成' : '待生成';
 }
 
-function ShotHistory({ history }) {
+function ShotHistory({ history, attempt }) {
   if (!history?.length) return null;
+  const failures = history.filter(item => item.outcome === 'failed').length;
+  const trimmed = attempt > history.length + 1;
   return (
     <details className="agent-plan-history">
-      <summary>之前的 {history.length} 次尝试</summary>
+      <summary>
+        {failures === history.length
+          ? `查看${trimmed ? '最近' : ''} ${failures} 次失败原因`
+          : `${trimmed ? '最近' : '之前的'} ${history.length} 次尝试${failures ? ` · ${failures} 次失败` : ''}`}
+      </summary>
+      {trimmed && <p>更早的尝试可在任务记录中查看。</p>}
       <ol>
-        {history.map((item) => (
+        {[...history].reverse().map((item) => (
           <li key={item.attempt}>
             <strong>第 {item.attempt} 次 · {OUTCOME_LABELS[item.outcome] || '未完成'}</strong>
-            {item.error ? <small>{formatGenerationError(item.error)}</small> : null}
-            {item.reason ? <small>调整原因：{item.reason}</small> : null}
-            <p>{item.prompt}</p>
+            {item.error || item.outcome === 'failed' ? <small>{formatGenerationError(item.error)}</small> : null}
+            {item.prompt || item.reason ? (
+              <details>
+                <summary>查看本次提示词与重试说明</summary>
+                {item.reason && <p>{item.reason}</p>}
+                {item.prompt && <p>{item.prompt}</p>}
+              </details>
+            ) : null}
           </li>
         ))}
       </ol>
@@ -119,10 +133,6 @@ function shotSpecs(shot) {
     shot.ratio,
     shot.resolution,
   ].filter(Boolean);
-}
-
-function shotMeta(shot) {
-  return shotSpecs(shot).join(' · ');
 }
 
 // Tags in the details: the output size (画幅 · 分辨率) reads as one value.
@@ -296,107 +306,132 @@ function ShotTakes({ shot, token, busy, editable, onQuote, onGenerate, onSelect 
 }
 
 function PlanShot({
-  shot, number, token, canOpenShot, onOpenShot, onOpenRun, editable, busy, onEdit,
+  shot, number, range, showState, previewId, expanded, onToggle, token, canOpenShot, onOpenShot, onOpenRun, editable, busy, onEdit,
   onQuoteTake, onGenerateTake, onSelectTake, editor, setEditor, updatedAt,
 }) {
-  const editing = editable && editor && editor.index === shot.index;
+  const editing = editor && editor.index === shot.index;
   const canEdit = editable && !editor && !['generating', 'reviewing'].includes(shot.state);
   const canOpenDraft = !editor && canOpenShot && !shot.references?.some((reference) => reference.pending);
-  const runState = shot.run?.status || (shot.status === 'failed' ? 'failed' : 'waiting');
+  const detailsId = useId();
+  const runState = shot.state === 'review_rejected' ? 'failed'
+    : shot.run?.status || (shot.status === 'failed' ? 'failed' : 'waiting');
   const ShotIcon = shot.mediaType === 'image' ? ImageIcon : Clapperboard;
   const images = shot.references?.filter(ref => ref.mediaType === 'image');
   const pending = images?.filter(ref => ref.pending).length;
-  const referenceCount = images && `参考图 ${images.length} 张${pending ? `（${pending} 张待生成）` : ''}`;
-  const style = shot.draft?.directorStyle;
-  const styleHeader = style && '画风：' + style + '\n';
-  const scene = styleHeader && shot.prompt?.startsWith(styleHeader) ? shot.prompt.slice(styleHeader.length) : shot.prompt;
+  const referenceCount = images?.length ? `参考图 ${images.length} 张${pending ? `（${pending} 张待生成）` : ''}` : '';
+  const runLabel = runState === 'failed' ? (shot.retryPrepared ? '重试中' : '未完成') : shotStatusText(shot);
+  const ready = shot.run?.status === 'completed' || Boolean(shot.preferredRunId);
+  const previous = shot.history?.at(-1);
+  const lastFailure = !ready && previous?.outcome === 'failed' ? previous : null;
+  const failed = runState === 'failed' && shot.state !== 'review_rejected';
+  const title = shot.title || `镜头 ${number}`;
+
+  function toggle(event) {
+    const row = event.currentTarget.closest('li');
+    onToggle();
+    if (expanded) return;
+    // Closing a tall shot above the new one can move the new header off screen.
+    requestAnimationFrame(() => {
+      if (!row?.isConnected || !row.getClientRects().length) return;
+      const sheet = row.closest('.agent-plan-sheet');
+      const pane = row.closest('.agent-pinned-body, .agent-message-list');
+      const top = sheet?.querySelector('.agent-pinned-heading')?.getBoundingClientRect().bottom
+        ?? pane?.getBoundingClientRect().top ?? 0;
+      const bottom = sheet ? window.innerHeight : pane?.getBoundingClientRect().bottom ?? window.innerHeight;
+      const rect = row.getBoundingClientRect();
+      if (rect.top < top || rect.top > bottom - 160) row.scrollIntoView({ block: 'start' });
+    });
+  }
 
   return (
-    <li className={`agent-plan-shot ${runState}`}>
-      <div className="agent-plan-shot-head">
-        <span className="agent-plan-shot-index">{String(number).padStart(2, '0')}</span>
-        <span className="agent-plan-shot-title">
-          <strong>
-            {shot.title}
-            {shot.attempt > 1 ? <span className="agent-plan-attempt"><RotateCcw size={10} />第 {shot.attempt} 次</span> : null}
-          </strong>
-          <small><ShotIcon size={12} />{[
-            shot.mediaType === 'image' ? shotMeta(shot) : shot.taskLabel,
-            shot.mediaType === 'video' && shot.duration && shot.duration + ' 秒',
-            referenceCount,
-          ].filter(Boolean).join(' · ')}</small>
-        </span>
-        <em>{shot.credits} 积分</em>
+    <li className={`agent-plan-shot ${runState}${expanded ? ' is-expanded' : ''}`}>
+      <div className="plan-shot-row">
+        <button type="button" className="plan-shot-toggle" aria-expanded={expanded} aria-controls={detailsId}
+          aria-label={[expanded ? '收起详情' : '镜头详情', number, title, showState && runLabel, range].filter(Boolean).join(' · ')}
+          disabled={Boolean(editor)} onClick={toggle}>
+          {previewId
+            ? <ReferenceTile inline reference={{ id: previewId, name: title, mediaType: 'image' }} token={token} />
+            : <span className="plan-shot-number">{String(number).padStart(2, '0')}</span>}
+          <strong>{title}</strong>
+          {showState && <span className={`plan-row-state ${runState}`}>{runLabel}</span>}
+          {range && <span className="plan-shot-time">{range}</span>}
+          <ChevronDown size={16} aria-hidden="true" />
+        </button>
+        {ready && !expanded ? <button type="button" aria-label={`打开结果 · ${title}`} title="打开结果" className="plan-shot-play"
+          onClick={() => onOpenRun(shot.preferredRunId || shot.run.id)}>
+          {shot.mediaType === 'image' ? <ImageIcon size={15} /> : <Play size={13} fill="currentColor" />}
+        </button> : null}
       </div>
-      {(shot.composition || scene) && <p className="agent-shot-scene">{shot.composition || scene}</p>}
-      {shot.quality ? <p className="agent-shot-note" role="status">
-        {shot.quality.status === 'passed' ? '抽帧审阅通过' : shot.quality.status === 'rejected' ? '抽帧审阅未通过' : '待人工复核'}
-        {shot.quality.reason ? ' · ' + shot.quality.reason : ''}
-      </p> : null}
-      {shot.attempt > 1 && shot.retryReason ? <p className="agent-plan-retry-reason">{shot.retryReason}</p> : null}
-      {shot.references?.length ? (
-        <div className={'agent-plan-references' + (shot.taskType === 'frames2video' ? ' agent-frame-pair' : '')}>
-          {shot.references.map((reference, index) => {
-            const frame = shot.taskType === 'frames2video' && reference.mediaType === 'image'
-              ? ['首帧', '尾帧'][index] : null;
-            const key = frame || `${reference.mediaType}-${reference.id}-${index}`;
-            if (reference.pending) {
-              return <span className="agent-pending-reference" key={key}>
-                {frame && <ImageIcon size={18} aria-hidden="true" />}
-                {frame ? `${frame}待生成` : '待生成'} · {reference.name}
-              </span>;
-            }
-            return <ReferenceTile key={key} reference={reference} token={token} compact
-              label={frame || (reference.role ? `@${reference.role}` : reference.name)} />;
-          })}
-        </div>
-      ) : null}
-      {editing ? <ShotEditor shot={shot} busy={busy} stale={editor.updatedAt !== updatedAt}
-        onClose={() => setEditor(null)} onSave={onEdit} /> : null}
-      <details className="agent-shot-details">
-        <summary>
-          <ChevronRight size={14} aria-hidden="true" />
-          <span className="agent-details-closed">镜头详情</span>
-          <span className="agent-details-open">收起详情</span>
-        </summary>
-        <div className="agent-shot-detail-body">
-          <ul className="agent-shot-specs" aria-label="生成参数">
-            {detailSpecs(shot).map((item, index) => <li key={index + item}>{item}</li>)}
-          </ul>
+      <div id={detailsId} hidden={!expanded}>
+        {expanded && <div className="agent-shot-detail-body">
+          <div className="plan-shot-tools">
+            <span className={`agent-plan-shot-status ${runState}`}>
+              {shot.run && ACTIVE_RUN_STATUSES.has(shot.run.status) ? <Loader2 className="spin" size={12} /> : <ShotIcon size={14} />}
+              {shotStatusText(shot)}
+            </span>
+            {shot.attempt > 1 ? <span className="agent-plan-attempt"><RotateCcw size={10} />第 {shot.attempt} 次</span> : null}
+            <span className="agent-plan-shot-actions">
+              {shot.run || shot.preferredRunId ? (
+                <button type="button" onClick={() => onOpenRun(shot.preferredRunId || shot.run.id)}>
+                  <ExternalLink size={13} />{ready ? '打开结果' : '查看任务'}
+                </button>
+              ) : null}
+              {editable && !editing ? <button type="button" disabled={busy || !canEdit}
+                onClick={() => setEditor({ index: shot.index, updatedAt })}><PencilLine size={13} />编辑</button> : null}
+              {editable && <button type="button" disabled={!canOpenDraft}
+                title={editor ? '请先保存或取消编辑' : canOpenDraft ? '把这个镜头的参数和素材填进创作台，手动调整后再生成' : '请等创作台和参考素材就绪'}
+                onClick={() => onOpenShot(shot)}><ExternalLink size={13} />在创作台打开</button>}
+            </span>
+          </div>
+          {failed || lastFailure ? (
+            <div className="plan-shot-failure">
+              <strong>{failed ? '失败原因' : `第 ${lastFailure.attempt} 次失败原因`}</strong>
+              <span>{formatGenerationError(failed ? shot.run?.error || shot.error : lastFailure.error)}</span>
+            </div>
+          ) : null}
+          <ShotHistory history={shot.history} attempt={shot.attempt} />
+          {editing ? <ShotEditor shot={shot} busy={busy} stale={!editable || editor.updatedAt !== updatedAt}
+            onClose={() => setEditor(null)} onSave={onEdit} /> : null}
+          {shot.quality ? <p className="agent-shot-note" role="status">
+            {shot.quality.status === 'passed' ? '抽帧审阅通过' : shot.quality.status === 'rejected' ? '抽帧审阅未通过' : '待人工复核'}
+            {shot.quality.reason ? ' · ' + shot.quality.reason : ''}
+          </p> : null}
+          {shot.attempt > 1 && shot.retryReason ? <p className="agent-plan-retry-reason">{shot.retryReason}</p> : null}
+          {shot.tuningNote ? <p className="agent-shot-note">{shot.retryRound > 1 && <span>第 {shot.retryRound} 轮 · </span>}微调内容 · {shot.tuningNote}</p> : null}
+          <div className="plan-shot-spec-line">
+            <ul className="agent-shot-specs" aria-label="生成参数">
+              {detailSpecs(shot).map((item, index) => <li key={index + item}>{item}</li>)}
+            </ul>
+            <span>{shot.credits} 积分</span>
+          </div>
+          {shot.composition && <p className="agent-shot-cut"><span>构图与运镜</span>{shot.composition}</p>}
           {shot.cut ? <p className="agent-shot-cut"><span>镜头衔接</span>{shot.cut}</p> : null}
-          <ShotPrompt key={shot.prompt} prompt={shot.prompt} />
-          <ShotHistory history={shot.history} />
+          {shot.references?.length ? (
+            <div className="plan-shot-materials">
+              <small>{referenceCount || '参考素材'}</small>
+              <div className={'agent-plan-references' + (shot.taskType === 'frames2video' ? ' agent-frame-pair' : '')}>
+                {shot.references.map((reference, index) => {
+                  const frame = shot.taskType === 'frames2video' && reference.mediaType === 'image'
+                    ? ['首帧', '尾帧'][index] : null;
+                  const key = frame || `${reference.mediaType}-${reference.id}-${index}`;
+                  if (reference.pending) {
+                    return <span className="agent-pending-reference" key={key}>
+                      {frame && <ImageIcon size={18} aria-hidden="true" />}
+                      {frame ? `${frame}待生成` : '待生成'} · {reference.name}
+                    </span>;
+                  }
+                  return <ReferenceTile key={key} reference={reference} token={token} compact
+                    label={frame || (reference.role ? `@${reference.role}` : reference.name)} />;
+                })}
+              </div>
+            </div>
+          ) : null}
+          {shot.prompt && !editing && <ShotPrompt key={shot.prompt} prompt={shot.prompt} />}
           {shot.mediaType === 'video' && (editable || shot.takes?.length) ? (
             <ShotTakes shot={shot} token={token} busy={busy || Boolean(editor)} editable={editable}
               onQuote={onQuoteTake} onGenerate={onGenerateTake} onSelect={onSelectTake} />
           ) : null}
-        </div>
-      </details>
-      <div className="agent-plan-shot-foot">
-        <span className={`agent-plan-shot-status ${runState}`}>
-          {shot.run && ACTIVE_RUN_STATUSES.has(shot.run.status) ? <Loader2 className="spin" size={11} /> : null}
-          {shotStatusText(shot)}
-        </span>
-        <span className="agent-plan-shot-actions">
-          {editable && !editing ? <button type="button" disabled={busy || !canEdit} onClick={() => setEditor({ index: shot.index, updatedAt })}>
-            <PencilLine size={12} />编辑
-          </button> : null}
-          {shot.run ? (
-            <button type="button" onClick={() => onOpenRun(shot.preferredRunId || shot.run.id)}>
-              <ExternalLink size={12} />打开结果
-            </button>
-          ) : null}
-          {editable ? (
-            <button
-              type="button"
-              disabled={!canOpenDraft}
-              title={editor ? '请先保存或取消编辑' : canOpenDraft ? '把这个镜头的参数和素材填进创作台，手动调整后再生成' : '请等创作台和参考素材就绪'}
-              onClick={() => onOpenShot(shot)}
-            >
-              <PencilLine size={12} />在创作台打开
-            </button>
-          ) : null}
-        </span>
+        </div>}
       </div>
     </li>
   );
@@ -418,7 +453,8 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
           onChange={(event) => onToggleFollow(event.target.checked)}
         />
         <span>
-          失败的{item}立即按原提示词重提，每项最多 {maxRetries} 次。生成失败退回积分。{nextStep}。
+          失败的{item}立即按原提示词重提，{view.autoExecute ? '每轮' : '每项'}最多 {maxRetries} 次。生成失败退回积分。{nextStep}。
+          {view.autoExecute ? '每轮到限后保留原图，只微调提示词。重试不限次，可能额外扣积分。' : null}
         </span>
       </label>
     );
@@ -430,8 +466,10 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
       <span>
         {view.awaitingDelivery ? '作品已生成，可直接打开结果。AI 导演的交付消息稍后送达。'
           : !view.autoFollow ? '自动重试已关闭。已提交的任务会继续处理。'
-          : view.status === 'partial' ? `自动跟进已暂停：${view.pauseReason || '请查看失败原因后继续生成。'}`
+          : view.awaitingRetryFollowup ? `本轮原样重试已达 ${maxRetries} 次上限，AI 导演正在跟进。`
+          : view.status === 'partial' ? '自动跟进已暂停。'
             : view.directorBusy ? 'AI 导演正在根据生成结果处理…'
+            : view.autoExecute ? `失败的${item}会单独重试。每轮 ${maxRetries} 次后保留原图，只微调提示词。重试总次数不限。`
             : `失败的${item}会单独按原提示词重提，${nextStep}。`}
       </span>
       <button type="button" disabled={busy} onClick={() => onToggleFollow(!view.autoFollow)}>
@@ -441,16 +479,105 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
   );
 }
 
+function PlanTabs({ sections, id, active, onSelect, disabled }) {
+  function navigate(event, index) {
+    const next = {
+      ArrowRight: (index + 1) % sections.length,
+      ArrowLeft: (index + sections.length - 1) % sections.length,
+      Home: 0, End: sections.length - 1,
+    }[event.key];
+    if (next == null) return;
+    event.preventDefault();
+    onSelect(sections[next].key);
+    event.currentTarget.parentElement.children[next].focus();
+  }
+  return (
+    <div className="plan-tabs" role="tablist" aria-label="方案导航">
+      {sections.map(({ key, label, count }, index) => (
+        <button type="button" role="tab" key={key} id={id + '-tab-' + key} disabled={disabled}
+          aria-selected={active === key} tabIndex={active === key ? 0 : -1}
+          aria-controls={id + '-' + key} onKeyDown={event => navigate(event, index)} onClick={() => onSelect(key)}>
+          {label}{count > 0 && <span>{count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function PlanInformation({ view, videoShots, generated, name, hasVideo }) {
+  return <>
+    {(name !== view.title || view.summary) && <>
+      <h4>方案原文</h4>
+      {name !== view.title && <strong>{view.title}</strong>}
+      {view.summary && <p className="agent-plan-summary">{view.summary}</p>}
+    </>}
+    <h4>生成参数</h4>
+    <PlanParameters view={view} videoShots={videoShots} />
+    {!hasVideo && <ul className="plan-image-specs">{view.shots.map(shot => (
+      <li key={shot.index}>{shot.title} · {shotSpecs(shot).join(' · ')}</li>
+    ))}</ul>}
+    <h4>积分明细</h4>
+    {typeof view.creditBalance === 'number' && <p>余额 {view.creditBalance} 积分</p>}
+    <dl className="plan-costs">{[...generated, ...videoShots].map(shot => (
+      <div key={shot.index}><dt>{shot.title}</dt><dd>{shot.credits} 积分</dd></div>
+    ))}</dl>
+  </>;
+}
+
 function PlanCard({
-  view, token, busy, error, onApprove, onDismiss, onToggleFollow, canOpenShot, onOpenShot, onOpenRun, decide, quoteTake,
+  view, pinned, token, busy, error, onApprove, onDismiss, onToggleFollow, canOpenShot, onOpenShot, onOpenRun, decide, quoteTake,
 }) {
   const [reviewChoice, setReviewChoice] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [editor, setEditor] = useState(null);
+  // Only the latest plan starts with its outline. Older cards stay compact.
+  const [section, setSection] = useState(pinned ? 'story' : null);
+  const [expandedShot, setExpandedShot] = useState(null);
+  const [selectedShot, setSelectedShot] = useState(null);
+  const id = useId();
   const status = planStatus(view);
   const shots = view.shots || [];
   const referencePhase = view.phase === 'references';
   const videoPhase = view.phase === 'video';
   const videoShots = referencePhase ? view.videoShots || [] : shots;
+  const generated = referencePhase ? shots : view.referenceShots || [];
+  const assets = planReferences(videoShots, generated);
+  const hasVideo = videoShots.some(shot => shot.mediaType === 'video');
+  const duration = Number(view.videoDuration) || videoShots.reduce((sum, shot) => sum + (Number(shot.duration) || 0), 0);
+  const ranges = shotRanges(videoShots);
+  const { name, category, pitch } = planHeading(view);
+  const sections = [
+    ...(videoShots.length ? [{ key: 'story', label: hasVideo ? '分镜大纲' : '画面大纲' }] : []),
+    ...(assets.length || generated.length ? [{
+      key: 'assets', label: '参考素材', count: assets.length + generated.length,
+      imagesOnly: assets.every(asset => asset.mediaType === 'image'),
+    }] : []),
+    { key: 'info', label: '制作详情' },
+  ];
+  const active = sections.some(item => item.key === section) ? section : null;
+  function reveal(key, index, force = false) {
+    if (editor) return;
+    const closing = !force && active === key && index == null;
+    setSettingsOpen(false);
+    setSection(closing ? null : key);
+    setExpandedShot(index ?? null);
+    if (key === 'story' && index != null) setSelectedShot(index);
+    if (closing) return;
+    requestAnimationFrame(() => {
+      const pane = document.getElementById(id + '-' + key);
+      const target = index == null ? document.getElementById(id + '-tab-' + key)
+        : pane?.querySelector('.plan-shot-toggle[aria-expanded="true"]');
+      target?.focus({ preventScroll: true });
+      const bottom = pane?.closest('.agent-plan-sheet') ? window.innerHeight
+        : pane?.closest('.agent-pinned-body, .agent-message-list')?.getBoundingClientRect().bottom ?? window.innerHeight;
+      if (target && target.getBoundingClientRect().top > bottom - 150) {
+        target.closest('li, .plan-navigation')?.scrollIntoView({ block: 'start' });
+      }
+    });
+  }
+  const panelProps = key => ({
+    role: 'tabpanel', id: id + '-' + key, 'aria-labelledby': id + '-tab-' + key, hidden: active !== key,
+  });
   const reviewDisabled = Boolean(view.reviewDisabled);
   const reviewRetries = reviewDisabled ? 0 : (reviewChoice ?? view.reviewRetries ?? 1);
   const reviewBudget = reviewDisabled
@@ -458,17 +585,18 @@ function PlanCard({
     : videoShots
         .filter((shot) => shot.mediaType === 'video' && shot.needsSubmission !== false)
         .reduce((total, shot) => total + shot.credits * reviewRetries, 0);
-  const item = referencePhase ? '张参考图' : '个镜头';
-  const submitted = shots.filter((shot) => shot.run).length;
+  const completed = shots.filter(shot => shot.state === 'succeeded' || (!shot.state && shot.run?.status === 'completed')).length;
   const remainingCredits = typeof view.remainingCredits === 'number'
     ? view.remainingCredits
     : shots.filter((shot) => !shot.run).reduce((sum, shot) => sum + shot.credits, 0);
   const balanceKnown = typeof view.creditBalance === 'number';
   const shortOfCredits = balanceKnown && view.creditBalance < remainingCredits;
-  const decidable = view.status === 'pending' || view.status === 'partial';
+  const decidable = view.status === 'pending' || (view.status === 'partial' && !view.awaitingRetryFollowup);
+  const hasSettings = decidable && (view.status === 'pending' || (!referencePhase && hasVideo));
   const continueLabel = referencePhase && shots.every((shot) => shot.state === 'succeeded') ? '重试导入' : '继续生成';
   const approveLabel = referencePhase ? '确认生图' : videoPhase ? '确认生成视频' : '确认并生成';
   const openPlan = !['dismissed', 'superseded', 'failed'].includes(view.status);
+  const showActivity = ['running', 'partial', 'failed'].includes(view.status);
   const shotList = (items, editable) => (
     <ol className="agent-plan-shots">
       {items.map((shot, index) => (
@@ -476,6 +604,14 @@ function PlanCard({
           key={shot.index}
           shot={shot}
           number={index + 1}
+          range={items === videoShots ? ranges[index] : null}
+          previewId={active === 'assets' && items === generated && !referencePhase ? shot.generatedReferenceId : null}
+          showState={showActivity && items === shots}
+          expanded={expandedShot === shot.index}
+          onToggle={() => {
+            if (items === videoShots) setSelectedShot(shot.index);
+            setExpandedShot(current => current === shot.index ? null : shot.index);
+          }}
           token={token}
           canOpenShot={canOpenShot}
           onOpenShot={onOpenShot}
@@ -495,89 +631,91 @@ function PlanCard({
   );
 
   return (
-    <div className={`agent-action-card plan ${status.tone}`}>
-      <header>
-        <span className="agent-action-icon">{referencePhase ? <ImageIcon size={14} /> : <ListChecks size={14} />}</span>
-        <span className="agent-action-title">
-          <small>{referencePhase ? '第一步 · 生成参考图' : videoPhase ? '第二步 · 生成视频' : '制作方案'} · {shots.length} {item}
-            {!referencePhase && view.videoDuration > 0 ? ' · ' + view.videoDuration + ' 秒' : null}
-          </small>
-          <strong>{view.title}</strong>
-        </span>
-        <em className={`agent-action-badge ${status.tone}`}>{status.label}</em>
-      </header>
-      {view.summary ? <p className="agent-plan-summary">{view.summary}</p> : null}
-      <PlanParameters view={view} videoShots={videoShots} />
-      {referencePhase && decidable ? (
-        <p className="agent-action-note">
-          {view.autoExecute
-            ? `全托管模式：出图后会自动挂到对应分镜，并自动继续生成 ${view.videoShotCount} 个视频镜头。`
-            : `出图后会自动挂到对应分镜。${view.videoShotCount} 个视频镜头将单独确认。`}
-        </p>
-      ) : null}
-      {referencePhase && view.autoExecute && view.status === 'running' ? (
-        <p className="agent-action-note">全托管模式：参考图全部成功后将自动进入视频生成。</p>
-      ) : null}
-      {view.referenceShots?.length ? (
-        <details className="agent-plan-assets">
-          <summary>已生成并挂载 {view.referenceShots.length} 张参考图</summary>
-          {shotList(view.referenceShots, false)}
-        </details>
-      ) : null}
-      {referencePhase && view.status === 'pending' ? (
-        <details className="agent-plan-assets agent-prep-images">
-          <summary>查看本次生成的 {shots.length} 张参考图</summary>
-          {shotList(shots, openPlan)}
-        </details>
-      ) : shotList(shots, openPlan)}
-      {referencePhase && videoShots.length ? (
-        <section className="agent-video-estimate" aria-label="后续视频分镜与整案估价">
-          <strong>后续 {videoShots.length} 个分镜 · 预计 {view.videoDuration} 秒</strong>
-          <p>视频预计 {view.videoCredits} 积分 · 整案预计 {view.projectCredits} 积分</p>
-          {balanceKnown && view.creditBalance < view.projectCredits ? <p>当前余额低于整案估价</p> : null}
-          {shotList(videoShots, openPlan)}
-        </section>
-      ) : null}
-      {decidable && !referencePhase && videoShots.some((shot) => shot.mediaType === 'video') ? (
-        reviewDisabled ? (
-          <div className="agent-review-settings">
-            <small>无审查模式下不启用自动画面审阅。</small>
+    <div className={`agent-action-card plan studio-plan ${status.tone}`}>
+      <StudioPlanOverview name={name} pitch={pitch || category} view={view} token={token} status={status}
+        sections={sections} shots={videoShots} hasVideo={hasVideo} duration={duration} section={active}
+        selected={selectedShot} onTurn={index => {
+          setSelectedShot(index);
+          if (active === 'story' && expandedShot != null) setExpandedShot(index);
+        }}
+        settingsOpen={settingsOpen} onSettings={hasSettings ? () => { setSection(null); setSettingsOpen(!settingsOpen); } : null}
+        onSelect={reveal} disabled={Boolean(editor)} onOpenRun={onOpenRun} />
+      {active && <>
+      <div className="plan-navigation">
+        <PlanTabs sections={sections} active={active} id={id} disabled={Boolean(editor)} onSelect={setSection} />
+        <button type="button" disabled={Boolean(editor)} aria-label="收起方案详情" onClick={() => reveal(active)}><X size={16} /></button>
+      </div>
+      {videoShots.length > 0 && <div {...panelProps('story')}>
+        {referencePhase ? (
+          <section className="agent-video-estimate" aria-label="后续视频分镜与整案估价">
+            <p>视频预计 {view.videoCredits} 积分 · 整案预计 {view.projectCredits} 积分</p>
+            {balanceKnown && view.creditBalance < view.projectCredits ? <p>当前余额低于整案估价</p> : null}
+            {shotList(videoShots, openPlan)}
+          </section>
+        ) : shotList(videoShots, openPlan)}
+      </div>}
+      {assets.length + generated.length > 0 && <div {...panelProps('assets')}>
+        {generated.length > 0 && <>
+          <h4>{referencePhase ? '本次生成的参考图' : '已生成并挂载的参考图'}</h4>
+          {shotList(generated, referencePhase && openPlan)}
+        </>}
+        {assets.length > 0 && active === 'assets' && <>
+          <h4>引用的素材</h4>
+          <div className="plan-material-gallery">
+            {assets.map(ref => <ReferenceTile key={ref.id} reference={ref} token={token}
+              label={ref.roles.length ? ref.roles.join(' / ') : ref.name} />)}
           </div>
-        ) : (
-          <div className="agent-review-settings">
-            <label>抽帧审阅未通过时的自动重拍
-              <select aria-label="画面审阅自动重拍次数" value={reviewRetries} disabled={busy || Boolean(editor) || !view.autoFollow}
-                onChange={(event) => setReviewChoice(Number(event.target.value))}>
-                <option value={0}>只审阅</option>
-                <option value={1}>每镜最多 1 次</option>
-                <option value={2}>每镜最多 2 次</option>
-              </select>
-            </label>
-            <small>{view.autoFollow && reviewBudget ? '审阅重拍最多另需 ' + reviewBudget + ' 积分，按实际重拍扣费' : '只检查明确可见的问题，无额外生成费用'}</small>
-          </div>
-        )
-      ) : null}
-      {view.status === 'partial' && view.pauseReason ? (
+        </>}
+      </div>}
+      <div {...panelProps('info')} className="plan-information" tabIndex={0}>
+        {active === 'info' && <PlanInformation view={view} videoShots={videoShots}
+          generated={generated} name={name} hasVideo={hasVideo} />}
+      </div>
+      </>}
+      {referencePhase && (decidable || view.status === 'running') && (
+        <p className="agent-action-note"><ImageIcon size={14} />{shots.length} 张参考图 · {view.autoExecute
+          ? '出图后自动进入视频生成' : '出图后单独确认视频生成'}</p>
+      )}
+      {hasSettings && settingsOpen && (
+        <div className="plan-options">
+          {view.status === 'pending' && <FollowUpNote view={view} busy={busy || Boolean(editor)} onToggleFollow={onToggleFollow} />}
+          {!referencePhase && hasVideo && <div className="agent-review-settings">
+            {reviewDisabled ? <small>无审查模式下不启用自动画面审阅。</small> : <>
+              <label>抽帧审阅未通过时的自动重拍
+                <select aria-label="画面审阅自动重拍次数" value={reviewRetries} disabled={busy || Boolean(editor) || !view.autoFollow}
+                  onChange={(event) => setReviewChoice(Number(event.target.value))}>
+                  <option value={0}>只审阅</option>
+                  <option value={1}>每镜最多 1 次</option>
+                  <option value={2}>每镜最多 2 次</option>
+                </select>
+              </label>
+              <small>{view.autoFollow && reviewBudget ? '审阅重拍最多另需 ' + reviewBudget + ' 积分，按实际重拍扣费' : '只检查明确可见的问题，无额外生成费用'}</small>
+            </>}
+          </div>}
+        </div>
+      )}
+      {view.status === 'partial' && !view.awaitingRetryFollowup && view.pauseReason ? (
         <p className="agent-action-note warn"><CirclePause size={13} />已暂停：{formatUserError(view.pauseReason)}</p>
       ) : null}
-      {view.status === 'running' && submitted < shots.length ? (
-        <p className="agent-action-note"><Loader2 className="spin" size={13} />已提交 {submitted} / {shots.length} {item}，其余将自动排队提交。可在历史记录中查看结果。</p>
-      ) : null}
-      {view.status === 'completed' ? (
-        <p className="agent-action-note done">
-          <Check size={13} />
-          {view.delivered ? '全部镜头已生成成功，AI 导演已在对话里交付。' : '全部镜头已处理完毕，可在历史记录中查看结果。'}
-        </p>
-      ) : null}
-      <FollowUpNote view={view} busy={busy || Boolean(editor)} onToggleFollow={onToggleFollow} />
+      {view.status === 'running' && !view.awaitingDelivery && !view.awaitingRetryFollowup && (
+        <div className="plan-progress">
+          <progress max={Math.max(1, shots.length)} value={completed} aria-label="生成进度" />
+          <span>已完成 {completed} / {shots.length}</span>
+        </div>
+      )}
+      {view.status !== 'pending' && <FollowUpNote view={view} busy={busy || Boolean(editor)} onToggleFollow={onToggleFollow} />}
       {error ? <p className="agent-action-note error" role="alert"><AlertTriangle size={13} />{formatUserError(error)}</p> : null}
       {decidable ? (
         <footer>
           <span className="agent-action-total">
             {editor ? <small role="status">请先保存或取消编辑</small> : null}
-            <span>本次{view.status === 'partial' ? '还需' : '确认'} <strong>{remainingCredits}</strong> 积分</span>
+            <button type="button" className="plan-quote" onClick={() => reveal('info')} disabled={Boolean(editor)}
+              title="查看积分明细" aria-expanded={active === 'info'}>
+              本次{view.status === 'partial' ? '还需' : ''} <strong>{remainingCredits}</strong> 积分<ChevronDown size={13} />
+            </button>
             {referencePhase && view.projectCredits != null ? <small>整案预计 {view.projectCredits} 积分</small>
-              : balanceKnown ? <small>余额 {view.creditBalance} 积分</small> : null}
+              : shortOfCredits ? <small>余额 {view.creditBalance} 积分</small> : null}
+            {view.autoExecute && view.autoFollow && <small>全托管重试不限次数，可能额外扣积分</small>}
             {!referencePhase && view.autoFollow && reviewBudget > 0 && <small>审阅重拍最多另需 {reviewBudget} 积分</small>}
           </span>
           <button type="button" className="agent-action-secondary" disabled={busy || Boolean(editor)} onClick={onDismiss}>
@@ -586,13 +724,14 @@ function PlanCard({
           <button
             type="button"
             className="agent-action-primary"
+            aria-label={view.status === 'partial' ? continueLabel : `${approveLabel}（${remainingCredits} 积分）`}
             disabled={busy || Boolean(editor) || shortOfCredits}
             title={editor ? '请先保存或取消编辑' : shortOfCredits ? '积分不足，请先充值' : ''}
             onClick={() => onApprove({ phase: view.phase, expectedCredits: remainingCredits, expectedUpdatedAt: view.updatedAt,
               ...(referencePhase ? {} : { reviewRetries: !reviewDisabled && view.autoFollow ? reviewRetries : 0 }) })}
           >
             {busy ? <Loader2 className="spin" size={13} /> : <Sparkles size={13} />}
-            {view.status === 'partial' ? continueLabel : `${approveLabel}（${remainingCredits} 积分）`}
+            {view.status === 'partial' ? continueLabel : approveLabel}
           </button>
         </footer>
       ) : null}
@@ -671,13 +810,15 @@ export default function StudioAgentActionCard({
   pinned = false,
   floating = false,
   sidePane = false,
+  inlineDefaultOpen = false,
   reviewing = false,
   onReview,
   announce = false,
   reviewHost = null,
 }) {
   const panelBodyId = useId();
-  const [expanded, setExpanded] = useState(false);
+  const [expandedChoice, setExpanded] = useState(null);
+  const expanded = pinned && !floating && !sidePane && !reviewing && (expandedChoice ?? inlineDefaultOpen);
   // Back folds the opened plan before it leaves AI 导演.
   useEffect(() => (expanded ? registerNativeBackHandler(() => {
     if (!document.getElementById(panelBodyId)?.closest('.studio-agent-panel.open')) return false;
@@ -807,6 +948,7 @@ export default function StudioAgentActionCard({
     const card = view.shots ? (
       <PlanCard
         key={actionId}
+        pinned={pinned}
         {...shared}
         token={token}
         canOpenShot={canOpenShot}
@@ -869,10 +1011,12 @@ export default function StudioAgentActionCard({
             }}>
             <Pin size={14} aria-hidden="true" />
             <span className="agent-pinned-title">
-              <small>最新方案</small>
-              <strong>{view.title || '制作方案'}</strong>
+              {expanded ? <strong>最新方案</strong> : <>
+                <small>最新方案</small>
+                <strong>{view.title || '制作方案'}</strong>
+              </>}
             </span>
-            <span className="agent-pinned-status">{planUpdated ? '已更新' : status.label}</span>
+            <span className="agent-pinned-status">{expanded ? '收起方案' : planUpdated ? '已更新' : status.label}</span>
             <ChevronDown className="agent-pinned-chevron" size={15} aria-hidden="true" />
             {planFlash}
           </button>

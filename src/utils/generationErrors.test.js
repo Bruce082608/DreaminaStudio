@@ -5,6 +5,31 @@ import samples from '../../backend/generation_error_samples.json' with { type: '
 import { formatGenerationError } from './generationErrors.js';
 import { formatUserError } from './userErrors.js';
 
+test('the precise Jimeng refusal survives wrapped, historical and already formatted task errors', () => {
+  const fail_reason = '生成结果未通过即梦内容审核，请调整提示词或参考素材';
+  const detail = '第2张参考图中的"蓝发角色"涉及游戏IP，未通过本次版权审核。';
+  const result = { fail_reason, upstream: { data: { items: [{ status: 'failed', error_message: detail, runId: 'private' }] } } };
+  const stored = `视频生成失败：${fail_reason}\n${detail}\n${JSON.stringify(result)}`;
+  const expected = '即梦反馈：' + detail;
+  for (const input of [stored, result, JSON.stringify(result), `${fail_reason}\n${detail}`, expected]) {
+    assert.equal(formatGenerationError(input), expected);
+    assert.equal(formatUserError(input), expected);
+  }
+  assert.equal(formatGenerationError(stored + ' 已自动退回 90 积分。'), expected + '已自动退回 90 积分。');
+  assert.equal(formatGenerationError({ fail_reason }), '未通过即梦审核，平台未提供更具体的原因。');
+  assert.equal(formatGenerationError('即梦反馈：第1张参考图中的图案未通过内容审核。'), '即梦反馈：第1张参考图中的图案未通过内容审核。');
+});
+
+test('node feedback cannot expose private diagnostics or account details', () => {
+  for (const detail of ['授权 token=private', '核对 https://private/path', '日志 logid=private', '文件 /app/data/private']) {
+    const value = { fail_reason: '输入内容未通过即梦内容审核，请调整提示词或参考素材',
+      upstream: { data: { items: [{ error_message: detail }] } } };
+    assert.doesNotMatch(formatGenerationError(value), /private/);
+  }
+  assert.equal(formatGenerationError({ fail_reason: '即梦生成账号的会员权益不足',
+    upstream: { data: { items: [{ error_message: '第2张参考图涉及版权审核' }] } } }), catalog[0].message);
+});
+
 test('observed official reasons have distinct accurate Chinese translations', () => {
   for (const { input, kind } of samples) {
     const expected = catalog.find(rule => rule.id === kind).message;
