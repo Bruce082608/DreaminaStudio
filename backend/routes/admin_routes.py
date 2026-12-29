@@ -51,7 +51,7 @@ try:
         set_recharge_package_enabled,
         update_user_role,
     )
-    from ..deps import require_admin, require_super_admin
+    from ..deps import require_admin, require_super_admin, revalidate_admin
     from ..jimeng_account_pool import JimengAccountInUse, JimengAccountPoolError, JimengLoginAlreadyRunning
     from ..jimeng_cli import get_account_snapshot
     from ..notification_service import (
@@ -140,7 +140,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         set_recharge_package_enabled,
         update_user_role,
     )
-    from deps import require_admin, require_super_admin
+    from deps import require_admin, require_super_admin, revalidate_admin
     from jimeng_account_pool import JimengAccountInUse, JimengAccountPoolError, JimengLoginAlreadyRunning
     from jimeng_cli import get_account_snapshot
     from notification_service import (
@@ -268,16 +268,16 @@ async def clear_provider_lock(payload: ProviderLockTarget, _: UserRecord = Depen
 
 @router.put("/admin/recharge-packages/{package_id}", response_model=RechargePackage)
 def update_recharge_package_pricing(
-    package_id: str, payload: RechargePackagePricing, _: UserRecord = Depends(require_admin),
+    package_id: str, payload: RechargePackagePricing, actor: UserRecord = Depends(require_admin),
 ):
-    return save_recharge_package_pricing(package_id, payload)
+    return save_recharge_package_pricing(package_id, payload, actor)
 
 
 @router.patch("/admin/recharge-packages/{package_id}/enabled", response_model=RechargePackage)
 def update_recharge_package_enabled(
-    package_id: str, payload: RechargePackageEnabledUpdate, _: UserRecord = Depends(require_admin),
+    package_id: str, payload: RechargePackageEnabledUpdate, actor: UserRecord = Depends(require_admin),
 ):
-    return set_recharge_package_enabled(package_id, payload.enabled)
+    return set_recharge_package_enabled(package_id, payload.enabled, actor)
 
 
 @router.get("/admin/credit-transactions", response_model=List[CreditTransaction])
@@ -312,10 +312,10 @@ def get_generation_pricing(_: UserRecord = Depends(require_admin)):
 @router.put("/admin/pricing", response_model=GenerationPricing)
 def update_generation_pricing(
     payload: GenerationPricing,
-    _: UserRecord = Depends(require_admin),
+    actor: UserRecord = Depends(require_admin),
 ):
     payload.updatedAt = time.time()
-    return save_generation_pricing(payload)
+    return save_generation_pricing(payload, actor=actor)
 
 
 @router.get("/admin/pricing/snapshot", response_model=PricingSnapshot)
@@ -331,10 +331,10 @@ def get_pricing_snapshot(
 def put_pricing_snapshot(
     payload: PricingSnapshotImport,
     response: Response,
-    _: UserRecord = Depends(require_admin),
+    actor: UserRecord = Depends(require_admin),
 ):
     response.headers["Cache-Control"] = "no-store"
-    return import_pricing_snapshot(payload)
+    return import_pricing_snapshot(payload, actor)
 
 
 @router.post("/admin/billing/self-grant", response_model=AdminSelfGrantResult)
@@ -464,14 +464,14 @@ def admin_revoke_user_sessions(
     admin: UserRecord = Depends(require_admin),
 ):
     """Bumps the target user's token version, invalidating every device."""
+    store = get_state_store()
     try:
-        target = get_state_store().get_user(user_id=user_id)
-    except RecordNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="用户不存在") from exc
-    if is_super_admin_role(target.get("role")) and not is_super_admin_role(admin.role):
-        raise HTTPException(status_code=403, detail="只有超级管理员可以操作超级管理员账号")
-    try:
-        updated = revoke_user_sessions(user_id)
+        with store.transaction() as connection:
+            actor = revalidate_admin(store, admin, connection)
+            target = store.get_user(user_id=user_id, connection=connection)
+            if is_super_admin_role(target.get("role")) and not is_super_admin_role(actor.role):
+                raise HTTPException(status_code=403, detail="只有超级管理员可以操作超级管理员账号")
+            updated = revoke_user_sessions(user_id, connection=connection)
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="用户不存在") from exc
     publish_account_change(user_id)

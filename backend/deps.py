@@ -13,14 +13,14 @@ try:
     from .auth import parse_auth_token_payload
     from .app_config import get_state_store
     from .roles import is_admin_role, is_super_admin_role
-    from .state_store import RecordNotFoundError
+    from .state_store import RecordNotFoundError, StateStore
     from .schemas import UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from auth import parse_auth_token_payload
     from app_config import get_state_store
     from roles import is_admin_role, is_super_admin_role
-    from state_store import RecordNotFoundError
+    from state_store import RecordNotFoundError, StateStore
     from schemas import UserRecord
 
 logger = logging.getLogger("dreamina_backend")
@@ -66,6 +66,31 @@ def get_current_user(authorization: Optional[str] = Header(default=None), reques
                 logger.warning("Could not record recent activity for user %s", user.id, exc_info=True)
 
     return user
+
+
+def revalidate_session(
+    store: StateStore, user: UserRecord, connection: Optional[sqlite3.Connection] = None,
+) -> UserRecord:
+    """Recheck delayed work against the session that authorized it."""
+    try:
+        current = UserRecord(**store.get_user(user_id=user.id, connection=connection))
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=401, detail="账号不可用，请重新登录") from exc
+    if current.status != "active" or current.tokenVersion != user.tokenVersion or current.email != user.email:
+        raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
+    if current.role != user.role:
+        raise HTTPException(status_code=403, detail="账号权限已变更，请重新登录后再操作")
+    return current
+
+
+def revalidate_admin(
+    store: StateStore, user: UserRecord, connection: sqlite3.Connection, *, super_admin: bool = False,
+) -> UserRecord:
+    """Run under the same write lock as the sensitive mutation."""
+    current = revalidate_session(store, user, connection)
+    if not is_admin_role(current.role) or (super_admin and not is_super_admin_role(current.role)):
+        raise HTTPException(status_code=403, detail="管理员权限不足")
+    return current
 
 
 async def session_events(

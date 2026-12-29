@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 try:
     from .app_config import get_state_store
+    from .deps import revalidate_admin, revalidate_session
     from .billing import FIRST_TRIAL_PACKAGE_ID, BillingOverview, CreditTransaction, RechargePrice
     from .billing_service import (
         build_billing_overview, create_credit_transaction, find_assigned_trial_checkout,
@@ -19,6 +20,7 @@ try:
     from .schemas import UserRecord
 except ImportError:  # pragma: no cover - flat layout fallback
     from app_config import get_state_store
+    from deps import revalidate_admin, revalidate_session
     from billing import FIRST_TRIAL_PACKAGE_ID, BillingOverview, CreditTransaction, RechargePrice
     from billing_service import (
         build_billing_overview, create_credit_transaction, find_assigned_trial_checkout,
@@ -77,6 +79,7 @@ def _issue_codes(connection, package, quantity: int, admin: UserRecord):
 def create_recharge_code_batch(payload: RechargeCodeBatchInput, admin: UserRecord) -> dict:
     store = get_state_store()
     with store.transaction() as connection:
+        revalidate_admin(store, admin, connection, super_admin=True)
         package = get_recharge_package(payload.packageId, connection=connection)
         price = Decimal(str(package.priceCny))
         if package.credits != payload.credits or price != payload.priceCny:
@@ -147,7 +150,9 @@ def inspect_recharge_code(payload: RechargeCodeInput) -> dict:
 
 def revoke_recharge_code(payload: RechargeCodeInput, admin: UserRecord) -> dict:
     digest = _code_digest(payload.code.get_secret_value())
-    with get_state_store().transaction() as connection:
+    store = get_state_store()
+    with store.transaction() as connection:
+        revalidate_admin(store, admin, connection, super_admin=True)
         row = _lookup_code(connection, digest)
         if row["redeemed_at"] is not None:
             raise HTTPException(status_code=409, detail="兑换码已使用，请核对积分流水后处理售后")
@@ -163,15 +168,13 @@ def redeem_recharge_code(payload: RechargeCodeInput, current_user: UserRecord) -
     digest = _code_digest(payload.code.get_secret_value())
     store = get_state_store()
     with store.transaction() as connection:
+        user = revalidate_session(store, current_user, connection)
         code = _lookup_code(connection, digest)
         if code["revoked_at"] is not None:
             raise HTTPException(status_code=409, detail="兑换码已作废，请联系店铺客服")
         if code["redeemed_by"] is not None and code["redeemed_by"] != current_user.id:
             raise HTTPException(status_code=409, detail="兑换码已使用")
 
-        user = UserRecord(**store.get_user(user_id=current_user.id, connection=connection))
-        if user.status != "active":
-            raise HTTPException(status_code=403, detail="当前账号无法兑换积分")
         if code["package_id"] == FIRST_TRIAL_PACKAGE_ID:
             slot = connection.execute(
                 "SELECT user_id FROM first_trial_checkout_slots WHERE code_id = ?", (code["id"],),

@@ -39,6 +39,7 @@ try:
     from .runtime_state import _data_lock
     from .schemas import *  # noqa: F401,F403
     from .schemas import UserRecord
+    from .deps import revalidate_admin
     from .state_store import IdempotencyConflictError, RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -67,6 +68,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from runtime_state import _data_lock
     from schemas import *  # noqa: F401,F403
     from schemas import UserRecord
+    from deps import revalidate_admin
     from state_store import IdempotencyConflictError, RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
@@ -258,10 +260,11 @@ def _sync_pricing_file_mirror(*, connection: Optional[sqlite3.Connection] = None
         logger.warning("Could not write pricing mirror to %s", path, exc_info=True)
 
 
-def save_recharge_package_pricing(package_id: str, pricing: RechargePackagePricing) -> RechargePackage:
+def save_recharge_package_pricing(package_id: str, pricing: RechargePackagePricing, actor: UserRecord) -> RechargePackage:
     package = billing.get_recharge_package(package_id)
     store = get_state_store()
     with store.transaction() as connection:
+        revalidate_admin(store, actor, connection)
         prices = store.get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection) or {}
         if not isinstance(prices, dict):
             prices = {}
@@ -281,10 +284,11 @@ def save_recharge_package_pricing(package_id: str, pricing: RechargePackagePrici
     return package.model_copy(update=values)
 
 
-def set_recharge_package_enabled(package_id: str, enabled: bool) -> RechargePackage:
+def set_recharge_package_enabled(package_id: str, enabled: bool, actor: UserRecord) -> RechargePackage:
     billing.get_recharge_package(package_id)
     store = get_state_store()
     with store.transaction() as connection:
+        revalidate_admin(store, actor, connection)
         current = get_recharge_package(package_id, connection=connection)
         prices = store.get_metadata(RECHARGE_PRICING_METADATA_KEY, connection=connection) or {}
         if not isinstance(prices, dict):
@@ -522,12 +526,13 @@ def validate_generation_pricing(pricing: GenerationPricing) -> GenerationPricing
     return pricing
 
 
-def save_generation_pricing(pricing: GenerationPricing) -> GenerationPricing:
+def save_generation_pricing(pricing: GenerationPricing, *, actor: Optional[UserRecord] = None) -> GenerationPricing:
     validated = validate_generation_pricing(pricing)
-    get_state_store().set_metadata(
-        GENERATION_PRICING_METADATA_KEY,
-        jsonable_encoder(validated),
-    )
+    store = get_state_store()
+    with store.transaction() as connection:
+        if actor is not None:
+            revalidate_admin(store, actor, connection)
+        store.set_metadata(GENERATION_PRICING_METADATA_KEY, jsonable_encoder(validated), connection=connection)
     _sync_pricing_file_mirror()
     return validated
 
@@ -551,7 +556,7 @@ def export_pricing_snapshot(*, connection: Optional[sqlite3.Connection] = None) 
     )
 
 
-def import_pricing_snapshot(payload: PricingSnapshotImport) -> PricingSnapshot:
+def import_pricing_snapshot(payload: PricingSnapshotImport, actor: UserRecord) -> PricingSnapshot:
     if payload.version != 1:
         raise HTTPException(status_code=400, detail="不支持的定价配置版本，请使用版本 1 的文件")
     if payload.pricing is None and payload.packages is None:
@@ -569,6 +574,7 @@ def import_pricing_snapshot(payload: PricingSnapshotImport) -> PricingSnapshot:
 
     store = get_state_store()
     with store.transaction() as connection:
+        revalidate_admin(store, actor, connection)
         if payload.expectedRevision:
             current = export_pricing_snapshot(connection=connection)
             if current.revision != payload.expectedRevision:
@@ -967,14 +973,8 @@ def grant_admin_self_credits(
     payload: AdminSelfGrantPayload,
 ) -> AdminSelfGrantResult:
     store = get_state_store()
-    with _data_lock:
-        try:
-            admin_data = store.get_user(user_id=admin.id)
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="管理员账号不存在") from exc
-        current_admin = UserRecord(**admin_data)
-        if not is_super_admin_role(current_admin.role):
-            raise HTTPException(status_code=403, detail="只有超级管理员才能给自己增加积分")
+    with store.transaction() as connection:
+        current_admin = revalidate_admin(store, admin, connection, super_admin=True)
 
         run_id = f"admin-grant:{current_admin.id}:{payload.idempotencyKey}"
         transaction = create_credit_transaction(
@@ -990,14 +990,15 @@ def grant_admin_self_credits(
                 user_id=current_admin.id,
                 amount=payload.amount,
                 transaction=jsonable_encoder(transaction),
+                connection=connection,
             )
         except IdempotencyConflictError as exc:
             raise HTTPException(status_code=409, detail="该加分请求与已完成操作冲突") from exc
-        refreshed_admin = UserRecord(**store.get_user(user_id=current_admin.id))
-        return AdminSelfGrantResult(
-            billing=build_billing_overview(refreshed_admin),
-            transaction=CreditTransaction(**result["transaction"]),
-        )
+        refreshed_admin = UserRecord(**store.get_user(user_id=current_admin.id, connection=connection))
+    return AdminSelfGrantResult(
+        billing=build_billing_overview(refreshed_admin),
+        transaction=CreditTransaction(**result["transaction"]),
+    )
 
 
 def grant_user_credits(
@@ -1006,16 +1007,11 @@ def grant_user_credits(
     payload: AdminSelfGrantPayload,
 ) -> AdminUserGrantResult:
     store = get_state_store()
-    with _data_lock:
-        try:
-            current_admin = UserRecord(**store.get_user(user_id=admin.id))
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="管理员账号不存在") from exc
-        if not is_admin_role(current_admin.role):
-            raise HTTPException(status_code=403, detail="需要管理员权限")
+    with store.transaction() as connection:
+        current_admin = revalidate_admin(store, admin, connection)
 
         try:
-            target_user = UserRecord(**store.get_user(user_id=user_id))
+            target_user = UserRecord(**store.get_user(user_id=user_id, connection=connection))
         except RecordNotFoundError as exc:
             raise HTTPException(status_code=404, detail="用户不存在") from exc
 
@@ -1042,15 +1038,16 @@ def grant_user_credits(
                 user_id=target_user.id,
                 amount=payload.amount,
                 transaction=jsonable_encoder(transaction),
+                connection=connection,
             )
         except IdempotencyConflictError as exc:
             raise HTTPException(status_code=409, detail="该加分请求与已完成操作冲突") from exc
 
-        refreshed_user = UserRecord(**store.get_user(user_id=target_user.id))
-        return AdminUserGrantResult(
-            user=user_to_public(refreshed_user),
-            transaction=CreditTransaction(**result["transaction"]),
-        )
+        refreshed_user = UserRecord(**store.get_user(user_id=target_user.id, connection=connection))
+    return AdminUserGrantResult(
+        user=user_to_public(refreshed_user),
+        transaction=CreditTransaction(**result["transaction"]),
+    )
 
 
 def update_user_role(
@@ -1060,27 +1057,22 @@ def update_user_role(
 ) -> UserRecord:
     """Promote or demote a regular user between ``user`` and ``admin`` (super_admin only)."""
     store = get_state_store()
-    with _data_lock:
-        try:
-            current_actor = UserRecord(**store.get_user(user_id=actor.id))
-        except RecordNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="管理员账号不存在") from exc
-        if not is_super_admin_role(current_actor.role):
-            raise HTTPException(status_code=403, detail="只有超级管理员可以修改用户角色")
+    with store.transaction() as connection:
+        current_actor = revalidate_admin(store, actor, connection, super_admin=True)
 
         normalized_role = (target_role or "").strip()
         if normalized_role not in ASSIGNABLE_ROLES:
             raise HTTPException(status_code=400, detail="只能将用户设置为普通用户或管理员")
 
         try:
-            target_user = UserRecord(**store.get_user(user_id=user_id))
+            target_user = UserRecord(**store.get_user(user_id=user_id, connection=connection))
         except RecordNotFoundError as exc:
             raise HTTPException(status_code=404, detail="用户不存在") from exc
 
         if target_user.id == current_actor.id or is_super_admin_role(target_user.role):
             raise HTTPException(status_code=403, detail="超级管理员角色唯一且不可修改")
 
-        updated = UserRecord(**store.update_user_role(target_user.id, normalized_role))
+        updated = UserRecord(**store.update_user_role(target_user.id, normalized_role, connection=connection))
         logger.info(
             "Super admin %s updated user %s role from %s to %s",
             current_actor.email,

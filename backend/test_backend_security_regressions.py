@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from fastapi.testclient import TestClient
 
-from backend import app_config, billing as billing_models, email_service, main, recharge_codes
+from backend import app_config, billing as billing_models, deps, email_service, main, recharge_codes
 from backend.email_service import EmailDeliveryReceipt
 
 
@@ -29,6 +29,7 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.patches = [
             patch.object(app_config, "DATA_DIR", self.data_dir),
             patch.object(app_config, "DATABASE_URL", ""),
+            patch.object(app_config, "PRICING_FILE", ""),
             patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
             patch.object(
                 app_config,
@@ -94,6 +95,78 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
         main.save_users({user.email: user})
         return user
+
+    def test_revocation_after_admin_authentication_blocks_sensitive_writes(self):
+        actor = self.add_user(user_id="stale-root", email="root@example.test", role="super_admin")
+        member = self.add_user(user_id="target", email="target@example.test")
+        store = main.get_state_store()
+        grant = {"amount": 25, "reason": "本地测试补发", "idempotencyKey": "stale-grant"}
+        package = {"credits": 100, "priceCny": 4}
+        root_headers = self.auth_headers(actor.email)
+        self.assertEqual(self.client.put(
+            "/admin/recharge-packages/starter_100", headers=root_headers, json=package,
+        ).status_code, 200)
+        batch = {"packageId": "starter_100", "quantity": 1, **package}
+        code = self.client.post("/admin/recharge-codes/batches", headers=root_headers, json=batch).json()["codes"][0]
+        pricing = self.client.get("/admin/pricing", headers=root_headers).json()
+        before_file = app_config.get_pricing_file_path().read_bytes()
+        previous_check = deps._require_admin_2fa_if_enforced
+
+        def revoke_after_check(user):
+            previous_check(user)
+            store.update_user_metadata(user.id, increments=["tokenVersion"])
+
+        for method, path, payload in [
+            ("POST", "/admin/billing/self-grant", grant),
+            ("POST", "/admin/users/target/credits", grant),
+            ("PUT", "/admin/users/target/role", {"role": "admin"}),
+            ("POST", "/admin/users/target/revoke-sessions", None),
+            ("POST", "/admin/recharge-codes/batches", batch),
+            ("POST", "/admin/recharge-codes/revoke", {"code": code}),
+            ("PUT", "/admin/pricing", pricing),
+            ("PUT", "/admin/pricing/snapshot", {"version": 1, "pricing": pricing}),
+            ("PUT", "/admin/recharge-packages/starter_100", {"credits": 150, "priceCny": 6}),
+            ("PATCH", "/admin/recharge-packages/starter_100/enabled", {"enabled": False}),
+        ]:
+            with self.subTest(path=path):
+                current = store.get_user(user_id=actor.id)
+                token = main.create_auth_token(actor.email, current.get("tokenVersion", 0))
+                with patch.object(deps, "_require_admin_2fa_if_enforced", side_effect=revoke_after_check):
+                    response = self.client.request(method, path, headers={"Authorization": f"Bearer {token}"}, json=payload)
+                self.assertEqual(response.status_code, 401)
+        self.assertEqual(store.get_user(user_id=actor.id)["creditBalance"], actor.creditBalance)
+        after = store.get_user(user_id=member.id)
+        self.assertEqual((after["creditBalance"], after["role"], after.get("tokenVersion", 0)), (15, "user", 0))
+        self.assertEqual(store.list_credit_transactions(), [])
+        self.assertEqual(len(recharge_codes.list_recharge_code_batches()), 1)
+        self.assertEqual(app_config.get_pricing_file_path().read_bytes(), before_file)
+        response = self.client.post("/billing/redeem", headers=self.auth_headers(member.email), json={"code": code})
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_redeem_after_session_rotation_leaves_the_code_unused(self):
+        actor = self.add_user(user_id="issuer", email="issuer@example.test", role="super_admin")
+        buyer = self.add_user(user_id="buyer", email="buyer@example.test")
+        store = main.get_state_store()
+        admin_headers = self.auth_headers(actor.email)
+        package = {"credits": 100, "priceCny": 4}
+        self.client.put("/admin/recharge-packages/starter_100", headers=admin_headers, json=package)
+        batch = {"packageId": "starter_100", "quantity": 1, **package}
+        code = self.client.post("/admin/recharge-codes/batches", headers=admin_headers, json=batch).json()["codes"][0]
+        redeem = recharge_codes.redeem_recharge_code
+
+        def rotated(payload, user):
+            store.update_user_metadata(user.id, increments=["tokenVersion"])
+            return redeem(payload, user)
+
+        with patch.object(recharge_codes, "redeem_recharge_code", side_effect=rotated):
+            response = self.client.post("/billing/redeem", headers=self.auth_headers(buyer.email), json={"code": code})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(store.get_user(user_id=buyer.id)["creditBalance"], buyer.creditBalance)
+        self.assertEqual(store.list_credit_transactions(user_id=buyer.id), [])
+        token = main.create_auth_token(buyer.email, 1)
+        response = self.client.post("/billing/redeem", headers={"Authorization": f"Bearer {token}"}, json={"code": code})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(store.get_user(user_id=buyer.id)["creditBalance"], buyer.creditBalance + 100)
 
     def test_admin_funding_pages_filter_before_limiting_results(self):
         admin = self.add_user(user_id="ledger-admin", email="operator@example.org", role="admin")

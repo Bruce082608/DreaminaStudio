@@ -73,7 +73,8 @@ try:
     )
     from .schemas import AgentCreatePayload, AgentRun, AgentRunScene, Shot, UserRecord
     from .settings_service import assert_task_submission_allowed, default_generation_model
-    from .state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError, UNFILED_FOLDER_KEY
+    from .state_store import IdempotencyConflictError, InsufficientBalanceError, UNFILED_FOLDER_KEY
+    from .deps import revalidate_session as current_submission_user
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import account_service
     import agent_service
@@ -124,7 +125,8 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     )
     from schemas import AgentCreatePayload, AgentRun, AgentRunScene, Shot, UserRecord
     from settings_service import assert_task_submission_allowed, default_generation_model
-    from state_store import IdempotencyConflictError, InsufficientBalanceError, RecordNotFoundError, UNFILED_FOLDER_KEY
+    from state_store import IdempotencyConflictError, InsufficientBalanceError, UNFILED_FOLDER_KEY
+    from deps import revalidate_session as current_submission_user
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -320,23 +322,6 @@ def _restore_run_from_store(store: Any, run_payload: Dict[str, Any], scoped_key:
 
 
 RunCommit = Callable[[sqlite3.Connection, AgentRun], None]
-
-
-def current_submission_user(
-    store: Any, user: UserRecord, connection: Optional[sqlite3.Connection] = None,
-) -> UserRecord:
-    """Recheck delayed work against the current session and effective permissions."""
-    try:
-        current = UserRecord(**store.get_user(user_id=user.id, connection=connection))
-    except RecordNotFoundError as exc:
-        raise HTTPException(status_code=401, detail="User is not active") from exc
-    if current.status != "active":
-        raise HTTPException(status_code=401, detail="User is not active")
-    if current.tokenVersion != user.tokenVersion:
-        raise HTTPException(status_code=401, detail="Session has been revoked")
-    if current.role != user.role:
-        raise HTTPException(status_code=403, detail="账号权限已变更，请重新登录后再操作")
-    return current
 
 
 async def charge_and_enqueue_run(
