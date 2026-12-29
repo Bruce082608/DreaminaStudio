@@ -112,6 +112,8 @@ class Shot(BaseModel):
     # Ordered local files accepted before the final transaction. A recovered
     # path alone cannot identify the bytes that belonged to this generation.
     receivedMediaDigests: List[str] = Field(default_factory=list, exclude=True, repr=False)
+    # A failed first read must never take the pre-fingerprint legacy path.
+    receivedMediaUnverified: bool = Field(default=False, exclude=True, repr=False)
     # External providers: billed upstream usage, for margin reconciliation.
     providerTokens: Optional[int] = None
     providerCostYuan: Optional[float] = None

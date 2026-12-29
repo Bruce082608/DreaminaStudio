@@ -25,7 +25,7 @@ GUARD = THIS.with_name("isolated_tests")
 FAULT = 73
 OWNER = "restart-fixture"
 EMAIL = "restart@example.test"
-CASES = ("queued", "unknown", "receipt", "ready", "legacy", "commit", "refund")
+CASES = ("queued", "unknown", "receipt", "ready", "legacy", "unverified", "commit", "refund")
 REQUEST = dict(taskType="text2video", idea="海面上有五盏灯", duration=5, ratio="16:9",
                jimengModel="seedance2.0fast", resolution="720p")
 
@@ -63,7 +63,9 @@ def provider(account, command):
         if mode == "refund":
             response = {"submit_id": receipt, "gen_status": "failed", "fail_reason": "content rejected"}
         else:
-            target.write_bytes((base / "source.mp4").read_bytes())
+            # An old local cache may be reused if recovery picks the original path.
+            if mode != "unverified" or not target.exists():
+                target.write_bytes((base / "source.mp4").read_bytes())
             response = {"submit_id": receipt, "gen_status": "success", "downloaded_files": [str(target)]}
     else:
         raise ValueError("Unexpected provider command")
@@ -100,7 +102,15 @@ def inject_fault(base, mode, store, service, cli):
             return result
 
         store.upsert_agent_run = during_commit
-    if mode in {"receipt", "ready", "legacy", "refund"}:
+    if mode == "unverified":
+        from backend import upload_service
+
+        def fail_read(path):
+            assert path.name == "clip.mp4"
+            raise OSError("synthetic first read failure")
+
+        upload_service.fingerprint_video = fail_read
+    if mode in {"receipt", "ready", "legacy", "unverified", "refund"}:
         write = service._write_runtime_snapshot
 
         def after_snapshot(payload, shots):
@@ -108,7 +118,7 @@ def inject_fault(base, mode, store, service, cli):
             if saved and payload["userId"] == OWNER:
                 if mode == "receipt" and any(shot.get("externalTaskId") == "first" for shot in shots):
                     crash()
-                if mode in {"ready", "legacy"} and payload.get("stage") == "result_ready":
+                if mode in {"ready", "legacy", "unverified"} and payload.get("stage") == "result_ready":
                     crash()
                 if mode == "refund" and payload.get("status") == "failed" and not payload.get("creditRefundedAt"):
                     crash()
@@ -130,7 +140,8 @@ async def serve(number):
     if not store.database_path.resolve().is_relative_to(base):
         raise RuntimeError("Unexpected database")
     if number == 1:
-        (base / "source.mp4").write_bytes(MP4_BYTES)
+        tag = b"\x00\x00\x00\x0bfreeAAA" if mode == "unverified" else b""
+        (base / "source.mp4").write_bytes(MP4_BYTES + tag)
         store.upsert_user(UserRecord(
             id=OWNER, email=EMAIL, name="Restart", passwordHash=auth.hash_password(os.environ["QA_PASSWORD"]),
             creditBalance=1000, createdAt=time.time(),
@@ -222,7 +233,7 @@ def server(base, env, number, mode):
     import httpx
 
     # Reverse account priority on receipt recovery. Never query a paid task on B.
-    accounts = ["qa-b", "qa-a"] if number == 2 and mode in ("receipt", "legacy") else ["qa-a"]
+    accounts = ["qa-b", "qa-a"] if number == 2 and mode in ("receipt", "legacy", "unverified") else ["qa-a"]
     env["DREAMINA_ACCOUNTS_JSON"] = json.dumps([
         dict(id=a, backend="dreamina", command=[sys.executable, str(THIS), "--provider", a]) for a in accounts
     ])
@@ -301,7 +312,7 @@ def exercise(mode):
         print("cut", mode, before, flush=True)
         assert before["ledger"] == [-10]
         assert before["receipt"] == (None if mode in ("queued", "unknown") else "first")
-        if mode in ("ready", "legacy", "commit"):
+        if mode in ("ready", "legacy", "unverified", "commit"):
             assert before["stage"] == "result_ready"
         if mode == "legacy":
             # The old format persisted the receipt but no file fingerprint.
@@ -314,6 +325,10 @@ def exercise(mode):
             clip, = (base / "data").rglob("clip.mp4")
             assert clip.read_bytes() == (base / "source.mp4").read_bytes()
             clip.write_bytes(clip.read_bytes()[:-1])
+        if mode == "unverified":
+            clip, = (base / "data").rglob("clip.mp4")
+            assert clip.read_bytes() == (base / "source.mp4").read_bytes()
+            clip.write_bytes(clip.read_bytes()[:-3] + b"BBB")
         if mode == "queued":
             assert before["status"] == "queued" and not (base / "calls.jsonl").exists()
 
@@ -342,7 +357,7 @@ def exercise(mode):
         assert after["ledger"] == {"refund": [-10, 10], "unknown": [-10, -10]}.get(mode, [-10])
         assert after["receipt"] == (None if mode == "unknown" else "first")
         assert calls == ([["qa-a", "text2video"]] * (2 if mode == "unknown" else 1)
-                         + [["qa-a", "query_result"]] * (2 if mode == "legacy" else 1))
+                         + [["qa-a", "query_result"]] * (2 if mode in ("legacy", "unverified") else 1))
 
 
 if __name__ == "__main__":

@@ -271,6 +271,8 @@ def recover_local_result(run, shot, *, expire_reason=None) -> Optional[JimengCli
         return None
     shot.externalTaskId = job["id"]
     if job["status"] == "succeeded":
+        if getattr(shot, "receivedMediaUnverified", False) and not job.get("resultDigest"):
+            return None
         return _job_result(job)
     if job["status"] in {"failed", "cancelled"}:
         raise _job_failure(job)

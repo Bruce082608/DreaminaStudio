@@ -295,6 +295,25 @@ class WorkerSettlementTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
     async def test_swapped_worker_result_between_upload_and_first_read_never_delivers(self):
         await self.check_unavailable_committed_worker_file(missing=False)
 
+    async def test_worker_receipt_can_prove_a_failed_local_read_without_contacting_worker_again(self):
+        run_id, job = await self.pending()
+        self.assertEqual(await self.claim(), job)
+        await self.stop_scheduler()
+        self.assertEqual(await self.upload(job), 200)
+        digest = self.store.get_worker_job(job)["resultDigest"]
+        with self.store.transaction() as db:
+            db.execute("UPDATE worker_jobs SET params=json_remove(params,'$._resultSha256') WHERE id=?", (job,))
+        with patch.object(agent_service, "_local_media_digests", return_value=None):
+            await self.restart(online=False)
+        self.assert_settlement(run_id, "generating", [-10])
+        self.assertEqual(self.store.get_agent_run(run_id)["stage"], "result_ready")
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+        with self.store.transaction() as db:
+            db.execute("UPDATE worker_jobs SET params=json_set(params,'$._resultSha256',?) WHERE id=?", (digest, job))
+        self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+        self.assert_settlement(run_id, "completed", [-10])
+        self.assertEqual(len(self.store.list_worker_jobs(provider="comfyui")), 1)
+
     async def test_private_worker_digest_is_server_owned_and_optional_for_legacy_jobs(self):
         run_id, job = await self.pending()
         digest = hashlib.sha256(MP4_BYTES).hexdigest()

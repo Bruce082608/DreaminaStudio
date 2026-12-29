@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import secrets
+import shutil
 import sqlite3
 import time
 from collections import OrderedDict
@@ -355,6 +356,8 @@ def shot_storage_payload(shot: Shot) -> dict[str, Any]:
         payload["sourceMediaDigest"] = shot.sourceMediaDigest
     if shot.receivedMediaDigests:
         payload["receivedMediaDigests"] = list(shot.receivedMediaDigests)
+    if shot.receivedMediaUnverified:
+        payload["receivedMediaUnverified"] = True
     return payload
 
 
@@ -1345,6 +1348,8 @@ def _local_media_digests(urls: List[str]) -> Optional[List[str]]:
 
 
 def _checkpoint_files_available(run: AgentRun, shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:
+    if shot.receivedMediaUnverified and run_provider(run) != COMFYUI_PROVIDER:
+        return False
     if not _checkpoint_paths_valid(run, shot, folder, kind, urls):
         return False
     if shot.receivedMediaDigests:
@@ -1429,6 +1434,7 @@ async def _restore_checkpoint_download(
     urls = list(dict.fromkeys([shot.videoUrl, *shot.mediaUrls]))
     try:
         if await run_blocking("generation_media_check", _checkpoint_files_available, run, shot, folder, kind, urls):
+            shot.receivedMediaUnverified = False
             return True
     except (sqlite3.Error, OSError) as exc:
         logger.warning("Could not verify the downloaded result for run %s (%s).", run.id, type(exc).__name__)
@@ -1450,7 +1456,7 @@ async def _restore_checkpoint_download(
     # Upscaling has no query command. A batch only retains the complete
     # generation identity for its last node, not for every paid part.
     if provider == NOVEL_PROVIDER and (
-        shot.novelImageParts or receipt.startswith(novel_provider.UPSCALE_REF_PREFIX)
+        shot.receivedMediaUnverified or shot.novelImageParts or receipt.startswith(novel_provider.UPSCALE_REF_PREFIX)
         or not shot.novelNodeReceipt or not shot.novelNodeReceipt.threadId or not shot.novelNodeReceipt.runId
     ):
         return False
@@ -1460,7 +1466,17 @@ async def _restore_checkpoint_download(
         return False
     # Do not re-enter generation scheduling. A refusal on a re-download must
     # never authorize a new paid submission or refund an already produced clip.
+    staging = None
     try:
+        if shot.receivedMediaUnverified:
+            # A successful query can echo the preexisting path. Use a private,
+            # new directory when we have no trusted digest for those bytes.
+            folder = folder / ("verified-" + secrets.token_hex(12))
+            expected = app_config.OUTPUTS_DIR.resolve() / run.id / shot.id / folder.name
+            if folder.resolve() != expected or not expected.is_relative_to(app_config.OUTPUTS_DIR.resolve()):
+                return False
+            folder.mkdir(parents=True, exist_ok=False)
+            staging = folder
         if provider in _HTTP_RESULT_PROVIDERS:
             # Query a copy. A new upstream usage report must not alter an
             # already accepted order or any newer runtime state.
@@ -1494,11 +1510,12 @@ async def _restore_checkpoint_download(
         if len(downloads) < len(urls):
             return False
         digests = await run_blocking("generation_media_check", _local_media_digests, downloads)
-        if digests is None:
+        if digests is None or (shot.receivedMediaUnverified and not digests):
             return False
-        # Some novel CLI versions do not echo generation IDs on result polls.
-        # Only the previously accepted bytes can disambiguate a reused node.
-        if provider == NOVEL_PROVIDER and shot.receivedMediaDigests and digests != shot.receivedMediaDigests:
+        # An echoed receipt does not rebind an order to different local bytes.
+        # A novel poll can also omit generation IDs, so it needs a local match.
+        if (shot.receivedMediaDigests and digests != shot.receivedMediaDigests
+                and (digests or provider == NOVEL_PROVIDER)):
             return False
         if (agent_runs.get(run.id) is not run or run.status != "generating" or run.stage != "result_ready"
                 or run.creditRefundedAt or run.creditRefund or shots_db.get(shot.id) is not shot
@@ -1506,9 +1523,18 @@ async def _restore_checkpoint_download(
             return False
         apply_dreamina_result_to_shot(shot, result, folder, kind)
         shot.receivedMediaDigests = digests
+        shot.receivedMediaUnverified = False
+        staging = None
     except (JimengCliError, OSError, sqlite3.Error) as exc:
         logger.warning("Could not recover the confirmed download on scene %s (%s).", shot.id, type(exc).__name__)
         return False
+    finally:
+        if staging is not None:
+            try:
+                if staging.resolve() == expected:
+                    await run_blocking("generation_media_cleanup", shutil.rmtree, staging)
+            except (OSError, RuntimeError) as exc:
+                logger.warning("Recovery cleanup failed for scene %s (%s).", shot.id, type(exc).__name__)
     sync_run_from_shots(run, persist=False)
     return True
 
@@ -1541,9 +1567,12 @@ async def finalize_single_run(run: AgentRun) -> None:
 async def _persist_received_result(run: AgentRun) -> None:
     """Checkpoint the result first, then publish completion. Neither step may repeat a paid submission."""
     if len(run.scenes) == 1 and (shot := shots_db.get(run.scenes[0].id)):
-        if shot.status == "completed" and shot.videoUrl and not shot.receivedMediaDigests:
+        if (shot.status == "completed" and shot.videoUrl and not shot.receivedMediaDigests
+                and not shot.receivedMediaUnverified):
             urls = list(dict.fromkeys([shot.videoUrl, *shot.mediaUrls]))
-            shot.receivedMediaDigests = await run_blocking("generation_media_check", _local_media_digests, urls) or []
+            digests = await run_blocking("generation_media_check", _local_media_digests, urls)
+            shot.receivedMediaUnverified = digests is None
+            shot.receivedMediaDigests = digests or []
     try:
         await sync_run_from_shots_async(run)
     except (sqlite3.Error, OSError):

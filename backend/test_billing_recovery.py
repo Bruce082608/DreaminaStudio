@@ -768,6 +768,137 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(blocked["scenes"][0]["officialQueue"]["submitId"], "another-order")
         self.assertEqual(self.store.list_shots(run_id=rid)[0]["externalTaskId"], "accepted-once")
 
+    async def test_first_fingerprint_read_failure_cannot_publish_a_replacement_after_restart(self):
+        from backend import upload_service
+
+        original = MP4_BYTES + b"\x00\x00\x00\x0bfreeAAA"
+        changed = MP4_BYTES + b"\x00\x00\x00\x0bfreeBBB"
+        result = JimengCliResult("", [], "accepted-once")
+        touched = []
+        fingerprint = upload_service.fingerprint_video
+
+        async def receive(**kwargs):
+            path = kwargs["output_dir"] / "clip.mp4"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(original)
+            result.files = [str(path)]
+            result.video_url = str(path)
+
+        def fail_once(path, *args, **kwargs):
+            if not touched:
+                touched.append(path)
+                path.write_bytes(changed)
+                raise OSError("mount changed before the first digest was available")
+            return fingerprint(path, *args, **kwargs)
+
+        with patch.object(upload_service, "fingerprint_video", fail_once):
+            rid = await self.deliver("untrusted-fresh", result, interrupt=receive)
+        self.assertEqual(len(touched), 1)
+        self.assertEqual(touched[0].read_bytes(), changed)
+        public = (await self.client.get(f"/agent/runs/{rid}")).json()
+        self.assertEqual(public["stage"], "result_ready")
+        self.assertFalse(public.get("finalVideoUrl"))
+        self.assertNotIn("clip.mp4", str(public))
+        shot, = self.store.list_shots(run_id=rid)
+        self.assertEqual(shot["externalTaskId"], "accepted-once")
+
+        downloads = []
+
+        async def restore(**kwargs):
+            self.assertEqual(kwargs["submit_id"], "accepted-once")
+            if not downloads:
+                folder = kwargs["output_dir"]
+                self.assertNotEqual(folder, touched[0].parent)
+                folder.mkdir(parents=True, exist_ok=True)
+                downloads.append(folder / "partial.part")
+                downloads[-1].write_bytes(b"incomplete")
+                return result  # Successful query only echoes the preexisting file.
+            path = kwargs["output_dir"] / "clip.mp4"
+            self.assertNotEqual(path, touched[0])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(original)
+            downloads.append(path)
+            return JimengCliResult(str(path), [str(path)], "accepted-once")
+
+        with (
+            patch.object(agent_service, "generate_media", AsyncMock()) as submit,
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_b, self.acct_a]),
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock(side_effect=restore)) as poll,
+        ):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            self.assertEqual(poll.await_count, 2)
+            submit.assert_not_awaited()
+        self.assertFalse(downloads[0].parent.exists(), "discard the rejected recovery directory")
+        self.assertEqual(touched[0].read_bytes(), changed)
+        self.assertEqual(downloads[1].read_bytes(), original)
+        verified = (await self.client.get(f"/agent/runs/{rid}")).json()
+        download = await self.client.get(verified["finalVideoUrl"].removeprefix("/api"))
+        self.assertEqual((download.status_code, download.content), (200, original))
+        stored = self.store.get_shot(shot["id"])
+        self.assertEqual(len(stored["receivedMediaDigests"]), 1)
+        self.assertEqual(agent_service.output_url_to_local_path(stored["videoUrl"]), downloads[1])
+        self.assert_delivery(rid, JimengCliResult(stored["videoUrl"], [], "accepted-once"))
+
+    async def test_unverified_synchronous_result_stays_private_without_a_receipt(self):
+        with patch.object(agent_service, "_local_media_digests", return_value=None):
+            rid = await self.unavailable_checkpoint(direct=True)
+        shot, = self.store.list_shots(run_id=rid)
+        self.assertTrue(shot["receivedMediaUnverified"])
+        path = app_config.OUTPUTS_DIR / rid / shot["id"] / "clip.mp4"
+        path.write_bytes(MP4_BYTES)
+        with (
+            patch.object(agent_service, "generate_media", AsyncMock()) as submit,
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock()) as poll,
+        ):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+            detail = (await self.client.get(f"/agent/runs/{rid}")).json()
+            self.assertFalse(detail.get("finalVideoUrl"))
+            self.assertNotIn("receivedMediaUnverified", str(detail))
+            self.assertEqual([t["type"] for t in self.store.list_credit_transactions(run_id=rid)], ["debit"])
+            poll.assert_not_awaited()
+            submit.assert_not_awaited()
+
+    async def test_successful_requery_cannot_relabel_cached_bytes_from_another_order(self):
+        result = JimengCliResult("", [], "accepted-once")
+        original, changed = [MP4_BYTES + b"\x00\x00\x00\x0bfree" + marker for marker in (b"one", b"two")]
+        paths = []
+
+        async def receive(**kwargs):
+            path = kwargs["output_dir"] / "clip.mp4"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(original)
+            paths.append(path)
+            result.files = [str(path)]
+            result.video_url = str(path)
+
+        with self.interrupt_completion():
+            rid = await self.deliver("changed-with-receipt", result, interrupt=receive)
+        shot, = self.store.list_shots(run_id=rid)
+        accepted = shot["receivedMediaDigests"]
+        paths[0].write_bytes(changed)
+        with (
+            patch.object(agent_service, "generate_media", AsyncMock()) as submit,
+            patch.object(agent_service.jimeng_account_pool, "runtime_accounts", return_value=[self.acct_a, self.acct_b]),
+            patch.object(agent_service, "resume_dreamina_video", AsyncMock(return_value=result)) as poll,
+        ):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 0)
+            self.assertEqual(self.store.get_agent_run(rid)["stage"], "result_ready")
+            self.assertEqual(self.store.get_shot(shot["id"])["receivedMediaDigests"], accepted)
+            paths[0].write_bytes(original)
+            self.assertEqual(await agent_service.reconcile_late_official_results(), 1)
+            poll.assert_awaited_once()
+            submit.assert_not_awaited()
+        self.assert_delivery(rid, JimengCliResult(shot["videoUrl"], [], "accepted-once"))
+
     async def test_legacy_checkpoint_without_media_digest_never_delivers_a_truncated_mp4(self):
         rid = await self.unavailable_checkpoint()
         shot, = self.store.list_shots(run_id=rid)
