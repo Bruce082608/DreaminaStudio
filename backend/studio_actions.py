@@ -65,7 +65,7 @@ try:
     from .settings_service import assert_task_submission_allowed, default_generation_model
     from .generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from .performance import finish_before_cancel, run_blocking
-    from .upload_service import disk_operation, register_generated_image, video_file_identity
+    from .upload_service import disk_operation, fingerprint_video, register_generated_image, video_file_identity
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import agent_service
     import app_config
@@ -93,7 +93,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     from settings_service import assert_task_submission_allowed, default_generation_model
     from generation_errors import failure_allows_auto_retry, failure_kind, hide_account_fault, public_generation_error, viewer_error
     from performance import finish_before_cancel, run_blocking
-    from upload_service import disk_operation, register_generated_image, video_file_identity
+    from upload_service import disk_operation, fingerprint_video, register_generated_image, video_file_identity
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -1505,13 +1505,14 @@ def _start_new_attempt(shot: Dict[str, Any], *, reason: str) -> None:
         "reason": shot.get("retryReason"),
         "quality": shot.get("quality"),
         **({"qualityRevision": shot["qualityRevision"]} if shot.get("qualityRevision") else {}),
+        **({"qualityDigest": shot["qualityDigest"]} if shot.get("qualityDigest") else {}),
         **({"manualSettlement": shot["manualSettlement"]} if shot.get("manualSettlement") else {}),
     })
     _restore_approved_prompt(shot)
     del history[:-MAX_SHOT_HISTORY]
     shot["attempt"] = int(shot.get("attempt") or 0) + 1
-    for field in ("quality", "qualityRunId", "qualityRevision", "reviewPending", "acceptedByUser", "manualSettlement", "refundPending",
-                  "preferredRunId", "reselectTake"):
+    for field in ("quality", "qualityRunId", "qualityRevision", "qualityDigest", "reviewPending", "acceptedByUser",
+                  "manualSettlement", "refundPending", "preferredRunId", "reselectTake"):
         shot.pop(field, None)
     shot.update(status="waiting", runId=None, outcome=None, error=None, settledRunId=None, retryReason=reason)
 
@@ -1623,7 +1624,7 @@ def _discard_prepared_retries(
             )
             if previous.get("quality"):
                 shot.update(quality=previous["quality"], qualityRunId=previous["runId"],
-                            qualityRevision=previous.get("qualityRevision"))
+                            qualityRevision=previous.get("qualityRevision"), qualityDigest=previous.get("qualityDigest"))
         else:
             shot.update(status="failed", error=shot.get("error") or "自动重试已停止")
 
@@ -1645,7 +1646,7 @@ def _refund_pending(run: AgentRun, connection=None) -> bool:
 def _retry_source_valid(shot: Dict[str, Any], prior: AgentRun, connection=None) -> bool:
     if shot.get("qualityRetryPending"):
         revision = shot["history"][-1].get("qualityRevision")
-        return bool(revision and revision == _review_revision(prior))
+        return bool(revision and shot["history"][-1].get("qualityDigest") and revision == _review_revision(prior))
     confirmed_refund = bool(shot.get("manualRetryPending") and shot["history"][-1].get("manualSettlement") == "manual_refunded")
     return (prior.status == "failed" and prior.stage != "manual_reconciliation"
             and (prior.stage == "manual_refunded") == confirmed_refund and not _refund_pending(prior, connection))
@@ -1664,6 +1665,13 @@ def _retry_session(user: UserRecord) -> str:
     # Persist neither the email nor a login token in a staged attempt.
     identity = json.dumps([user.id, user.email, user.role, user.tokenVersion])
     return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def _check_retake_content(shot: Dict[str, Any], user_id: str) -> None:
+    """Called by the admitted generation worker before opening its write transaction."""
+    prior = shot["history"][-1]
+    if not _matches_reviewed_content(prior, prior["runId"], user_id):
+        raise _OriginalRunChanged
 
 
 def _check_retry_commit(action_id: str, shot: Dict[str, Any], connection, retry: AgentRun) -> None:
@@ -1742,8 +1750,7 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
                         or (not payload.get("delivered") and not _review_current(shot, run))):
                     # Withdraw a stale rejection or pending delivery. A restored
                     # file at the same path may no longer be the reviewed clip.
-                    for field in ("qualityRunId", "quality", "qualityRevision"):
-                        shot.pop(field, None)
+                    _forget_review(shot)
                     events[:] = [event for event in events if event["type"] != EVENT_ALL_SUCCEEDED]
                     shot.update(reviewPending=True, outcome=None, error=None)
                     continue
@@ -1816,11 +1823,16 @@ async def _review_shot(action_id: str, index: int, run: AgentRun, prompt: str) -
         revision = _review_revision(run)
         if not revision:
             return
+        digest = await _read_review_digest(run)
+        if not digest:
+            return
         try:
             verdict = await studio_media_review.inspect_run(run, prompt)
         except Exception:
             logger.exception("Video review failed for studio plan %s shot %s", action_id, index)
             verdict = studio_media_review.Verdict(status="unavailable", reason="自动审阅暂不可用，请人工复核")
+        if digest != await _read_review_digest(run):
+            return
         async with plan_lock(action_id):
             store = get_state_store()
             action = store.get_studio_action(action_id)
@@ -1831,7 +1843,8 @@ async def _review_shot(action_id: str, index: int, run: AgentRun, prompt: str) -
             if (not shot.get("reviewPending") or _selected_run_id(shot) != run.id
                     or shot.get("qualityRunId") == run.id or revision != _review_revision(run)):
                 return
-            shot.update(quality=verdict.model_dump(), qualityRunId=run.id, qualityRevision=revision, reviewPending=False)
+            shot.update(quality=verdict.model_dump(), qualityRunId=run.id, qualityRevision=revision,
+                        qualityDigest=digest, reviewPending=False)
             store.update_studio_action(action_id, payload=payload)
     finally:
         _review_tasks.discard((action_id, run.id))
@@ -2020,16 +2033,20 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False) -> None:
                 _check_approved_request(shot, request, tuning=shot.get("tuningPending"))
                 prior_id = _retry_source(shot)
                 automatic_retry = _has_prepared_retry(shot)
+                quality_retry = shot.get("qualityRetryPending")
                 run = await video_service.create_run(
                     request,
                     user,
                     idempotency_key=_idempotency_key(action_id, shot),
                     max_credit_cost=shot.get("approvedCredits", shot["credits"]),
                     before_charge=partial(_check_retry_admission, action_id, shot["index"]) if automatic_retry else None,
+                    before_transaction=partial(_check_retake_content, shot, user.id) if quality_retry else None,
                     on_commit=partial(_check_retry_commit, action_id, shot) if prior_id or automatic_retry else None,
                 )
             except _OriginalRunChanged:
                 _discard_prepared_retries(action, shot_index=shot["index"], include_manual=True)
+                if quality_retry and shot.get("runId") == prior_id:
+                    _forget_review(shot)
                 load_agent_run_from_store(prior_id)
                 continue
             except _RetryStopped:
@@ -2593,6 +2610,30 @@ def _selected_run_id(shot: Dict[str, Any]) -> Optional[str]:
     return shot.get("preferredRunId") or shot.get("runId")
 
 
+def _forget_review(shot: Dict[str, Any]) -> None:
+    for field in ("qualityRunId", "quality", "qualityRevision", "qualityDigest"):
+        shot.pop(field, None)
+
+
+def _matches_reviewed_content(record: Dict[str, Any], run_id: str, user_id: str) -> bool:
+    try:
+        run = AgentRun(**get_state_store().get_agent_run(run_id))
+    except RecordNotFoundError:
+        return False
+    return bool(run.userId == user_id and record.get("qualityDigest")
+                and record["qualityDigest"] == _review_digest(run))
+
+
+def check_delivery_content(payload: Dict[str, Any], user: UserRecord) -> bool:
+    """Revalidate a prepared delivery in the save worker, before locking SQLite."""
+    for shot in _phase_shots(payload):
+        if (shot.get("qualityDigest") and not shot.get("preferredRunId")
+                and not _matches_reviewed_content(shot, shot["qualityRunId"], user.id)):
+            _forget_review(shot)
+            payload["delivered"] = False
+    return bool(payload.get("delivered"))
+
+
 def delivery_available(payload: Dict[str, Any], user: UserRecord, connection) -> bool:
     """Recheck result records under the same lock as delivery acknowledgement."""
     store = get_state_store()
@@ -2832,7 +2873,29 @@ def _review_revision(run: AgentRun) -> Optional[str]:
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
+async def _read_review_digest(run: AgentRun) -> Optional[str]:
+    if (url := _take_url(run)) and urlsplit(url).scheme:
+        return _review_revision(run)
+    return await run_blocking("director_review_fingerprint", _review_digest, run)
+
+
+def _review_digest(run: AgentRun) -> Optional[str]:
+    """Full content read only on worker threads at review, paid admission and delivery."""
+    url = _take_url(run)
+    if not url or run.mediaType != "video":
+        return None
+    try:
+        if urlsplit(url).scheme:
+            return _review_revision(run)
+        path = agent_service.output_url_to_local_path(url)
+        return fingerprint_video(path)[0] if path else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _review_current(shot: Dict[str, Any], run: AgentRun) -> bool:
+    if (shot.get("quality") or {}).get("status") == "rejected" and not shot.get("qualityDigest"):
+        return False
     if revision := shot.get("qualityRevision"):
         return revision == _review_revision(run)
     # Legacy verdicts must not trigger a paid retake without a matching revision.

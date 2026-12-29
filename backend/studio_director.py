@@ -130,10 +130,17 @@ async def schedule_director_runs() -> int:
 def _save_followup(action: dict, messages: list, user: UserRecord, require_auto: bool) -> bool:
     """Do not commit an earlier session's model choices after the user changed access."""
     store = get_state_store()
+    stale = action["payload"].get("delivered") and not studio_actions.check_delivery_content(action["payload"], user)
     with store.transaction() as connection:
         try:
             video_service.current_submission_user(store, user, connection)
         except HTTPException:
+            return False
+        if stale:
+            # Drop the stale delivery event and verdict, but never the user's later edits.
+            # The dispatch in run_director's finally block will schedule a fresh review.
+            store.update_studio_action(action["id"], payload=action["payload"], connection=connection,
+                                       expected_updated_at=action["updatedAt"])
             return False
         if action["payload"].get("delivered") and not studio_actions.delivery_available(action["payload"], user, connection):
             return False
