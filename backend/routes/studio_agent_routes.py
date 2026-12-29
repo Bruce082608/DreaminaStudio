@@ -243,9 +243,18 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
 
     store = get_state_store()
     conversation = store.get_studio_conversation(conversation_id)
+    turn = studio_agent.DirectorTurn.from_chat(run_input.messages[-1].id, user_text, reference_ids)
     if conversation is not None:
         if conversation["userId"] != current_user.id:
             raise HTTPException(status_code=404, detail="对话不存在")
+        if conversation_id not in active_conversations:
+            receipt = await run_blocking(
+                "director_receipt", store.find_director_submission, current_user.id, conversation_id, turn,
+            )
+            if receipt:
+                original = "任务 " + receipt["runId"] if receipt["runId"] else "方案 " + receipt["actionId"]
+                return text_reply(adapter, "recovered",
+                                  f"本轮创作请求已受理，未重复扣费。请核对原{original}。另做一份请明确提出新的创作要求。")
         if conversation["messageCount"] >= app_config.STUDIO_AGENT_MAX_STORED_MESSAGES:
             raise HTTPException(status_code=409, detail="这个对话已经很长了，请新建对话继续")
 
@@ -305,6 +314,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         await run_blocking(
             "director_history_save", store.append_studio_conversation_messages,
             conversation_id=conversation_id, user_id=current_user.id, title=title,
+            director_request_id=turn.request_id,
             messages=ModelMessagesTypeAdapter.dump_python(result.all_messages()[len(history):], mode="json"),
         )
 
@@ -325,6 +335,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
                 video_mode=video_mode, execution_mode=execution_mode,
                 images=images, current_brief=user_text, new_brief=new_brief(user_text, attachments),
                 intent=studio_agent.DirectorIntent.from_message(user_text, has_images=bool(images.required)),
+                turn=turn,
             ),
             model=model,
             model_settings=model.reply_settings(reasoning_effort),
@@ -367,11 +378,15 @@ async def stop_retries_from_chat(
             messages=ModelMessagesTypeAdapter.dump_python(messages, mode="json"),
         )
 
+    return text_reply(adapter, "stop-retries", reply)
+
+
+def text_reply(adapter: StudioChatAdapter, part_id: str, reply: str) -> Response:
     async def stream():
         yield StartChunk()
-        yield TextStartChunk(id="stop-retries")
-        yield TextDeltaChunk(id="stop-retries", delta=reply)
-        yield TextEndChunk(id="stop-retries")
+        yield TextStartChunk(id=part_id)
+        yield TextDeltaChunk(id=part_id, delta=reply)
+        yield TextEndChunk(id=part_id)
         yield FinishChunk(finish_reason="stop")
         yield DoneChunk()
 

@@ -1,8 +1,35 @@
 """Permissions derived only from the latest human chat message, never model arguments."""
 
+import hashlib
+import json
 import re
+import secrets
 import unicodedata
 from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class DirectorTurn:
+    """A request instance and the normalized user input it may act on."""
+
+    request_id: str
+    message_digest: str
+    brief_digest: str
+
+    @classmethod
+    def from_chat(cls, message_id: str, text: str, ordered_ids: list[str]):
+        brief = json.dumps([text.strip().replace("\r\n", "\n"), ordered_ids], ensure_ascii=False)
+        return cls(
+            secrets.token_hex(16),
+            hashlib.sha256(message_id.encode()).hexdigest() if message_id else "",
+            hashlib.sha256(brief.encode()).hexdigest(),
+        )
+
+
+class DirectorReplay(Exception):
+    def __init__(self, receipt: dict):
+        super().__init__("本轮创作请求已受理，未重复扣费。")
+        self.receipt = receipt
 
 # A quoted prompt or a pasted tool example isn't consent. Ambiguous creative
 # requests can still produce a proposal, but require a click on its existing card.

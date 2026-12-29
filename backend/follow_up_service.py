@@ -16,7 +16,7 @@ rules) that points at its source through ``sourceRunId``.
 import secrets
 import sqlite3
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException
 
@@ -224,6 +224,7 @@ async def create_follow_up_run(
     mode: str = "",
     idempotency_key: Optional[str] = None,
     max_credit_cost: Optional[int] = None,
+    on_commit: Optional[Callable[[sqlite3.Connection, AgentRun], None]] = None,
 ) -> AgentRun:
     """Validate, charge and queue a sample-to-final or upscale run."""
     normalized_idempotency_key = (idempotency_key or "").strip()
@@ -339,6 +340,11 @@ async def create_follow_up_run(
                 f"{label}扣费：{seconds} 秒 / {quote['resolution']} / "
                 f"{UPSCALE_MODE_LABELS.get(quote['mode'], quote['mode'])}"
             )
+        def commit(connection, child):
+            _check_source_at_commit(store, connection, child, source, source_shot, file_identity)
+            if on_commit is not None:
+                on_commit(connection, child)
+
         accepted = await video_service.charge_and_enqueue_run(
             run=run,
             scene=scene,
@@ -353,8 +359,6 @@ async def create_follow_up_run(
             bypass_concurrency=is_admin_role(user.role),
             scoped_idempotency_key=scoped_idempotency_key,
             normalized_idempotency_key=normalized_idempotency_key,
-            on_commit=lambda connection, child: _check_source_at_commit(
-                store, connection, child, source, source_shot, file_identity,
-            ),
+            on_commit=commit,
         )
         return matched_run(accepted)
