@@ -190,13 +190,30 @@ class ServerClient:
             f"/worker/jobs/{job_id}/fail", json={"workerId": self.worker_id, "reason": reason[:2000]},
         )
 
-    def upload_result(self, job_id: str, content: bytes) -> None:
-        self.client.post(
-            f"/worker/jobs/{job_id}/result",
-            params={"worker_id": self.worker_id},
-            files={"video": (f"{safe_name(job_id)}.mp4", content, "video/mp4")},
-            timeout=httpx.Timeout(300.0, connect=15.0),
-        ).raise_for_status()
+    def upload_result(self, job_id: str, content: bytes) -> bool:
+        """Retry only the same rendered bytes for this claim. Never requeue the prompt."""
+        def send():
+            return self.client.post(
+                f"/worker/jobs/{job_id}/result",
+                params={"worker_id": self.worker_id},
+                files={"video": (f"{safe_name(job_id)}.mp4", content, "video/mp4")},
+                timeout=httpx.Timeout(300.0, connect=15.0),
+            )
+
+        try:
+            response = send()
+        except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ProxyError):
+            response = None
+        if response is None or response.is_server_error:
+            logger.warning("Retrying result upload for job %s once", job_id)
+            response = send()
+        if response.status_code == 409:
+            # A first upload can commit before its acknowledgement is lost.
+            # A closed claim may also be cancelled. The server owns settlement.
+            logger.info("Job %s no longer accepts uploads, leaving its state unchanged", job_id)
+            return False
+        response.raise_for_status()
+        return True
 
 
 class ComfyClient:
@@ -391,8 +408,8 @@ def run_job(
         output_entries = list(dict.fromkeys([*output_entries, (filename, subfolder, folder_type)]))
         content = comfy.view(filename, subfolder, folder_type)
         server.progress(job_id, 98, "uploading")
-        server.upload_result(job_id, content)
-        logger.info("Job %s uploaded (%s bytes)", job_id, len(content))
+        if server.upload_result(job_id, content):
+            logger.info("Job %s uploaded (%s bytes)", job_id, len(content))
     finally:
         if prompt_id:
             comfy.delete_history(prompt_id)
