@@ -2876,6 +2876,59 @@ for (const unavailable of ['crypto', 'sessionStorage']) {
   });
 }
 
+for (const desktop of [false, true]) {
+  test(`losing the selected folder does not create another charge after a lost reply on ${desktop ? 'desktop' : 'mobile'}`, async ({ page }) => {
+    if (!desktop) await page.setViewportSize({ width: 360, height: 740 });
+    const fixture = desktop ? await desktopSessionFixture(page) : await app(page);
+    let offline = false;
+    const attempts: { key: string, folder: string, cost: number }[] = [];
+    await page.route('**/api/agent/folders', route => offline
+      ? route.fulfill({ status: 503, json: { detail: '稍后重试' } })
+      : route.fulfill({ json: { folders: [
+        { key: 'folder:unfiled', name: '未归档', system: true, runCount: 0 },
+        { key: 'folder:customer', name: '客户项目', runCount: 0 },
+      ] } }));
+    await page.route('**/api/agent/runs', route => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.fallback();
+      const data = request.postDataJSON();
+      attempts.push({ key: request.headers()['idempotency-key'], folder: data.folderKey || '', cost: data.maxCreditCost });
+      return offline ? route.fallback() : route.abort('connectionreset');
+    });
+    const ready = page.waitForResponse('**/api/agent/folders');
+    if ('login' in fixture) {
+      await page.goto('/?desktop=1#/login');
+      await fixture.login();
+    } else {
+      await page.goto('/#/create');
+    }
+    await ready;
+    const folder = page.getByRole('button', { name: /输出文件夹：/ }).first();
+    await folder.click();
+    await page.getByRole('option', { name: /客户项目/ }).click();
+    await expect(folder).toHaveAccessibleName('输出文件夹：客户项目');
+    const prompt = page.locator('.single-composer textarea').first();
+    const submit = page.locator('.single-submit-button');
+    await prompt.fill('同一份客户委托，丢包后只提交一次');
+    await submit.click();
+    await expect(page.locator('.single-api-message')).toContainText(/网络|重试/);
+    const count = attempts.length;
+    expect(attempts[0]).toMatchObject({ folder: 'folder:customer', cost: 10 });
+    expect(attempts[0].key).toBeTruthy();
+
+    offline = true;
+    const unavailable = page.waitForResponse('**/api/agent/folders');
+    await page.reload();
+    await unavailable;
+    await expect(prompt).toHaveValue('同一份客户委托，丢包后只提交一次');
+    await submit.click();
+    await expect.poll(() => attempts.length).toBe(count + 1);
+    expect(attempts[count]).toMatchObject({ folder: '', cost: 10 });
+    expect(new Set(attempts.map(item => item.key)).size).toBe(1);
+    expect(fixture.errors).toEqual([]);
+  });
+}
+
 test('a retired submission needs a new deliberate click before a fresh charge', async ({ page }) => {
   const { errors } = await app(page);
   const keys: string[] = [];

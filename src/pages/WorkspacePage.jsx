@@ -2120,11 +2120,12 @@ function Workspace({
         payload.width = Number(customWidth);
         payload.height = Number(customHeight);
       }
-      if (outputFolders.selectedKey !== UNFILED_FOLDER_KEY) payload.folderKey = outputFolders.selectedKey;
-
+      // A folder is a filing preference, not a generation parameter. It may be
+      // unavailable on reload while an earlier charge awaits acknowledgement.
       attempt = await pendingSubmission(API_BASE_URL, auth.user.id, ['create', payload], submissionAttemptRef.current);
       controller.signal.throwIfAborted();
       submissionAttemptRef.current = attempt;
+      if (outputFolders.selectedKey !== UNFILED_FOLDER_KEY) payload.folderKey = outputFolders.selectedKey;
       submission.setPhase('submitting');
       const agentRun = await apiRequest('/agent/runs', {
         signal: controller.signal,

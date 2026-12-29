@@ -248,7 +248,7 @@ class RunsRepositoryTest {
         assertEquals(4, records.size)
         assertTrue(records.all { !it.name.contains("private-") && it.readText() in keys })
         val accepted = """{"id":"accepted","userId":"private-user"}"""
-        submit(draft.copy(maxCreditCost = 100), response = accepted).getOrThrow()
+        submit(draft.copy(maxCreditCost = 100, folderKey = "folder:project"), response = accepted).getOrThrow()
         assertEquals(keys[0], keys[6])
         submit(response = accepted).getOrThrow()
         assertTrue(keys[6] != keys[7])

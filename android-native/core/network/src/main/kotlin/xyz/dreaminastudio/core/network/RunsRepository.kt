@@ -164,7 +164,8 @@ class RunsRepository(
     }
 
     suspend fun createRun(payload: AgentCreatePayload): Result<AgentRun> = withSession { owner ->
-        val signature = DreaminaJson.instance.encodeToString(payload.copy(maxCreditCost = 0))
+        // A changed quote or unavailable history folder must not create a second debit.
+        val signature = DreaminaJson.instance.encodeToString(payload.copy(maxCreditCost = 0, folderKey = ""))
         submit(owner, "create", signature) { key -> api.createAgentRun(payload, idempotencyKey = key) }
     }
 
