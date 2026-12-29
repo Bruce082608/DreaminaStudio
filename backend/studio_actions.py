@@ -638,6 +638,7 @@ def propose_plan(
     style: str = "",
     frame_image_model: str = DEFAULT_FRAME_IMAGE_MODEL,
     director_turn: Optional[DirectorTurn] = None,
+    max_credits: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Validate and price a plan; store it as pending. Errors come back per shot."""
     if not shots:
@@ -759,6 +760,8 @@ def propose_plan(
     if shot_errors:
         error = "部分素材或镜头参数无效" if reference_ids else "部分镜头参数无效"
         return {"error": f"{error}，请修改后重新提交方案", "shotErrors": shot_errors}
+    if max_credits is not None and sum(shot["credits"] for shot in stored_shots) > max_credits:
+        return {"error": "方案总价超出预算或预算不明确，请先与用户确认。", "submitted": False}
 
     store = get_state_store()
     action_id = _new_action_id()
@@ -789,12 +792,14 @@ def propose_plan(
 
 async def submit_director_single(
     request: AgentCreatePayload, user: UserRecord, conversation_id: str,
-    *, director_turn: Optional[DirectorTurn] = None,
+    *, director_turn: Optional[DirectorTurn] = None, max_credits: Optional[int] = None,
 ) -> Tuple[AgentRun, str]:
     """Give a direct full-auto task the same durable follow-up as one plan
     shot, without superseding drafts or moving the user's selected folder."""
     store = get_state_store()
     credits = await run_blocking("director_single_quote", price_shot, request, user)
+    if max_credits is not None and credits > max_credits:
+        raise HTTPException(409, "本次生成超出预算或预算不明确，请先与用户确认。")
     action_id = _new_action_id()
     title = TASK_TYPE_LABELS[request.taskType]
     shot = {

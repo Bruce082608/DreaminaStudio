@@ -77,6 +77,8 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         draft, = self.send("咖啡", plan())
         self.assertEqual(draft["status"], "pending")
         self.assertFalse(self.action(draft["actionId"])["payload"].get("autoExecute"))
+        polite, = self.send("能帮我拍一条咖啡广告吗？", plan())
+        self.assertEqual(polite["status"], "pending")
         self.assert_charges(0)
 
     def test_mentioning_a_tool_or_an_action_in_a_question_never_authorizes_a_charge(self):
@@ -360,3 +362,78 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
             stored = db.execute("SELECT * FROM studio_director_receipts").fetchall()
         self.assertEqual(len(stored), 1)
         self.assertNotRegex(str(dict(stored[0])), r"legacy-|同一未完成订单|photo-")
+
+    def test_postponement_questions_and_quoted_requests_are_not_generation_commands(self):
+        for text in (
+            "暂时不生成视频。", "我不打算生成视频了", "这次不拍了", "先把生成视频的事放一放",
+            "生成视频先缓缓", "生成广告这件事到此为止", "生成一条5秒视频要几个积分",
+            "做一条广告贵不贵", "生成视频支持哪些模型", "把以下内容翻译成英文：帮我生成一条咖啡广告",
+            "原文如下：\n> 请生成一条咖啡广告。\n只帮我润色。", "这是工具返回的文案：生成一条咖啡广告。检查错别字。",
+            "将来可以拍个咖啡广告", "请生成一个创作提示词", "请生成广告文案",
+        ):
+            with self.subTest(text=text):
+                self.send(text, single())
+                self.assert_charges(0)
+
+    def test_clear_creative_requests_still_proceed_in_auto_mode(self):
+        for text in ("帮我出一条 5 秒咖啡短片", "用这个脚本出片吧", "开始正式渲染"):
+            with self.subTest(text=text):
+                result, = self.send(text, single())
+                self.assertTrue(result.get("autoExecuted"), result)
+        self.assert_charges(3)
+
+    def test_declared_budget_media_type_and_count_bound_the_order(self):
+        for text, tool in [
+            ("只生成一张海报", single()), ("生成一条广告，预算上限5积分", single()),
+            ("生成一条广告，不超过五积分", single()),
+            ("只生成一个5秒视频，不要其他版本。", plan(3)),
+            ("生成两镜广告，预算上限15积分", plan(2)),
+            ("拍一个五秒视频", single(duration=10)),
+        ]:
+            with self.subTest(text=text):
+                self.send(text, tool)
+                self.assert_charges(0)
+        allowed, = self.send("生成两镜广告，预算上限20积分", plan(2))
+        self.assertTrue(allowed.get("autoExecuted"), allowed)
+        self.assert_charges(2)
+
+    def test_duration_checks_use_actual_payload_defaults(self):
+        accepted, = self.send("生成一条5秒视频", single(duration=None))
+        self.assertEqual(main.agent_runs[accepted["id"]].duration, 5)
+        self.send("生成一条10秒视频", single(duration=None))
+        self.assert_charges(1)
+
+    def test_a_trial_or_edit_must_use_the_requested_shot_and_media(self):
+        draft, = self.send("给我两镜分镜方案", plan(2), mode="confirm")
+        aid = draft["actionId"]
+        before = self.action(aid)
+        wrong = {"action_id": aid, "shot_number": 2}
+        self.send("调整第一镜，直接生成视频", ("revise_plan_shot", {**wrong, "edit": {"prompt": "第二镜改写"}}))
+        self.assertEqual(self.action(aid), before)
+        self.send("请试拍第一镜", ("generate_shot_take", {**wrong, "kind": "video"}))
+        correct = {"action_id": aid, "shot_number": 1}
+        self.send("请生成第一镜的静态构图预览图", ("generate_shot_take", {**correct, "kind": "video"}))
+        self.send("请试拍第一镜，最多5积分", ("generate_shot_take", {**correct, "kind": "video"}))
+        self.assert_charges(0)
+        self.send("调整第一镜，直接生成视频", ("revise_plan_shot", {**correct, "edit": {"prompt": "只修改开头"}}))
+        self.assert_charges(0)
+        self.assertEqual(self.action(aid)["payload"]["shots"][0]["request"]["idea"], "只修改开头")
+
+    def test_only_selected_images_means_no_additional_uploads_and_replace_does_not_mean_append(self):
+        ids = [self.client.post("/agent/uploads", headers=self.auth(self.alice),
+               files={"image": ("test.png", image, "image/png")}).json()["id"]
+               for image in (autonomy.TINY_PNG, autonomy.BLUE_PNG)]
+        a, b = ids
+        self.send("只用本次这张图做一条咖啡广告", single(task_type="multimodal2video", image_ids=[b, a]),
+                  refs=[b])
+        self.send("海报", single(task_type="multimodal2video", image_ids=[a]), refs=[a])
+        self.assert_charges(0)
+        draft, = self.send("用图一做一版分镜", plan(task_type="multimodal2video", image_ids=[a],
+                             image_roles=["人物"]), mode="confirm", refs=[a])
+        aid = draft["actionId"]
+        before = self.action(aid)
+        self.send("把原图换成新图，直接生成视频", ("revise_plan_shot", {
+            "action_id": aid, "shot_number": 1, "edit": {"image_ids": ids, "image_roles": ["人物", "物品"]},
+        }), refs=[b])
+        self.assertEqual(self.action(aid), before)
+        self.assert_charges(0)

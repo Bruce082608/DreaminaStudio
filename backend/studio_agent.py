@@ -815,6 +815,8 @@ async def revise_plan_shot(
     intent = ctx.deps.intent
     if intent and not intent.edit:
         return {"error": "用户未明确要求编辑分镜，原方案保持不变。"}
+    if intent and not intent.permits_shot(shot_number):
+        return {"error": "分镜序号与用户指定的不一致，未修改方案。"}
     if ctx.deps.automatic_followup or ctx.deps.clarification_pending:
         return {"error": "请等待用户确认后再修改分镜"}
     try:
@@ -830,6 +832,8 @@ async def revise_plan_shot(
         ):
             return {"error": "用户没有明确要求编辑参考镜头，请查询原方案，禁止擅自修改。"}
         ids = getattr(edit, "image_ids", None)
+        if intent and not intent.permits_image_change(shot["request"].get("imageIds") or [], ids or []):
+            return {"error": "用户要求替换原图，不能把新图追加到原图后。请在方案卡片中核对参考图。"}
         if error := ctx.deps.images.check(ids if ids is not None else shot["request"].get("imageIds") or []):
             error["error"] = "请在 edit.image_ids 中补齐本镜所需的参考图，包含保留的旧图，并同步 image_roles。"
             return error
@@ -845,7 +849,11 @@ async def revise_plan_shot(
             additional_images=ctx.deps.images.required,
             director_turn=ctx.deps.turn,
         )
-        if ctx.deps.execution_mode == "auto" and (not intent or intent.create):
+        # Approving a pending plan can submit every remaining shot, even
+        # when the request only authorizes editing one of them.
+        if ctx.deps.execution_mode == "auto" and (
+            not intent or (intent.create and len(shots) == 1 and intent.within_budget(edited["totalCredits"]))
+        ):
             try:
                 approved = await studio_actions.auto_dispatch_edited_shot(
                     action_id, shot["index"], ctx.deps.user, expected_updated_at=edited["updatedAt"],
@@ -909,12 +917,25 @@ async def propose_production_plan(
     )
     if binding_error:
         return binding_error
+    intent = ctx.deps.intent
+    if intent:
+        used = [key for item in [*shots, *(reference_images or ())] for key in item.image_ids
+                if not key.startswith("asset:")]
+        if not intent.permits_inputs(ctx.deps.images.required, used):
+            return {"error": "用户限定了本轮参考图，不能附加其他素材。"}
+        if not intent.permits_output([
+            (task_media_kind(item.task_type), item.generate_num, studio_actions.planned_video_duration(
+                item.task_type, item.duration or 5, item.transition_durations, len(item.image_ids),
+            )) for item in shots
+        ]):
+            return {"error": "方案输出类型、数量或时长与用户要求不一致，未提交。"}
     auto_mode = ctx.deps.execution_mode == "auto" and (not ctx.deps.intent or ctx.deps.intent.create)
     result = await run_blocking(
         "director_plan_quote", studio_actions.propose_plan,
         ctx.deps.user, ctx.deps.conversation_id, title, summary, shots,
         auto_execute=auto_mode,
         director_turn=ctx.deps.turn,
+        max_credits=intent.budget if intent and auto_mode else None,
         reference_images=reference_images or (), style=defaults.get("style", ""),
         frame_image_model=defaults.get("frameImageModel", studio_actions.DEFAULT_FRAME_IMAGE_MODEL),
     )
@@ -1107,10 +1128,15 @@ async def create_single_run(
         return {"error": "用户未明确授权生成。请先澄清需求或提交待确认方案。", "submitted": False}
     if error := ctx.deps.images.check(image_ids or [], ordered=True):
         return error
+    if ctx.deps.intent and not ctx.deps.intent.permits_inputs(ctx.deps.images.required, image_ids or []):
+        return {"error": "用户限定了本轮参考图，不能附加其他素材。"}
     if blocked := await _reference_plan_guard(ctx):
         return blocked
     try:
         media = task_media_kind(task_type)
+        seconds = studio_actions.planned_video_duration(task_type, duration or 5, transition_durations or (), len(image_ids or []))
+        if ctx.deps.intent and not ctx.deps.intent.permits_output([(media, generate_num, seconds)]):
+            return {"error": "输出类型、数量或时长与用户要求不一致，未提交。"}
         chosen_model = model.strip() or await run_blocking("director_default_model", default_generation_model, task_type)
         chosen_resolution = resolution.strip()
         if not chosen_resolution:
@@ -1145,6 +1171,7 @@ async def create_single_run(
             payload = payload.model_copy(update={"folderKey": folder_key.strip()})
         run, action_id = await studio_actions.submit_director_single(
             payload, ctx.deps.user, ctx.deps.conversation_id, director_turn=ctx.deps.turn,
+            max_credits=ctx.deps.intent.budget if ctx.deps.intent else None,
         )
         return {**run_summary(run), "folderKey": run.folderKey, "autoExecuted": True,
                 "actionId": action_id, "autoFollow": True}
@@ -1219,7 +1246,9 @@ async def create_run_follow_up(
             "director_followup_quote",
             lambda: follow_up_service.quote_follow_up(source, kind, resolution=resolution, mode=mode),
         )
-        if ctx.deps.execution_mode != "auto" or (ctx.deps.intent and not ctx.deps.intent.permits_conversion(kind)):
+        if ctx.deps.execution_mode != "auto" or (ctx.deps.intent and (
+            not ctx.deps.intent.permits_conversion(kind) or not ctx.deps.intent.within_budget(quote["credits"])
+        )):
             balance = await run_blocking("director_balance", video_service.get_balance, ctx.deps.user)
             return {
                 **quote,
@@ -1250,6 +1279,7 @@ async def create_run_follow_up(
 
         run = await follow_up_service.create_follow_up_run(
             run_id, kind, ctx.deps.user, resolution=resolution, mode=mode, on_commit=bind_follow_up,
+            max_credit_cost=quote["credits"],
         )
         return {
             **run_summary(run),
@@ -1286,6 +1316,8 @@ async def generate_shot_take(
             return {"error": "这个方案不属于当前对话。"}
         if action["kind"] != studio_actions.KIND_PLAN:
             return {"error": "只有制作方案可以试拍"}
+        if ctx.deps.intent and not ctx.deps.intent.permits_shot(shot_number):
+            return {"error": "试拍镜号与用户指定的不一致，未提交。"}
         shots = studio_actions._video_shots(action["payload"])
         if not 1 <= shot_number <= len(shots):
             return {"error": "分镜序号无效"}
@@ -1296,7 +1328,9 @@ async def generate_shot_take(
         quote = await run_blocking(
             "director_take_quote", studio_actions.quote_take, action_id, shot["index"], kind, ctx.deps.user,
         )
-        if ctx.deps.execution_mode != "auto" or (ctx.deps.intent and not ctx.deps.intent.permits_take()):
+        if ctx.deps.execution_mode != "auto" or (ctx.deps.intent and (
+            not ctx.deps.intent.permits_take(kind) or not ctx.deps.intent.within_budget(quote["credits"])
+        )):
             return {
                 **quote,
                 "requiresConfirmation": True,

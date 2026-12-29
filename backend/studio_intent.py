@@ -33,10 +33,12 @@ class DirectorReplay(Exception):
 
 # A quoted prompt or a pasted tool example isn't consent. Ambiguous creative
 # requests can still produce a proposal, but require a click on its existing card.
-_QUOTED = re.compile(r'「[^」]*」|“[^”]*”|"[^"]*"|\x60[^\x60]*\x60')
+_QUOTED = re.compile(r'「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|\x60[^\x60]*\x60|^\s*>.*$', re.M)
 _QUERY = re.compile(
     r"[?？]|进度|进展|怎么|如何|为何|为什么|是否|什么时候|还要多久|好了[吗没]|分析一下|解释一下|"
     r"在哪|发给?我|取回|下载|收到了|做得|已完成|生成完|失败了|失败原因|等我确认|等我同意|"
+    r"几个积分|多少点|几个点|贵不贵|支持哪些|了解一下|仅讨论|报价|询问|请问|原文如下|翻译|润色|检查错别字|"
+    r"确认后再|等我回复|将来|放一放|缓缓|到此为止|暂缓|暂时不|这次不|不打算|没让你|以后再|先别急|"
     r"多少(?:钱|分|积分)|费用|报价|询价|估价|价格|多少钱|值不值|只(?:想|是)?(?:问|看|查|要了解)|"
     r"(?<!自动)跟进(?:一下)?(?:[，。！\s]|$)|(?:吗|么|了吗|了没)[。！\s]*$|"
     r"\b(?:status|progress|cost|price|quote|how|why|when|what|would|could|can)\b", re.I,
@@ -57,11 +59,12 @@ _COMMAND = (
 )
 _NOT_REPORT = r"(?![的过了得完]|失败|成功|需要|已经|结束|完成|出来的|花费|异常)"
 _CREATE = re.compile(
-    _COMMAND + r"(?:生成|拍|做|制作|创作|画(?:个|一|张|幅|出)|绘制|出图|纯?文生图|纯?文生视频|图生图|图生视频|"
+    _COMMAND + r"(?:生成|开拍|拍|做|制作|创作|画(?:个|一|张|幅|出)|绘制|出图|出片|出一条|开始正式渲染|纯?文生图|纯?文生视频|图生图|图生视频|"
     r"(?:来|要|给我)(?:一|个|条|张|部|支).{0,20}(?:片|图|海报|视频|广告))" + _NOT_REPORT +
     r"|^(?:please\s+)?(?:create|make|generate|render|draw|film)\b", re.I,
 )
-_DRAFT = re.compile(r"(?:先|只|仅).{0,16}(?:草稿|分镜|文案|方案|脚本|提示词)|(?:写|设计|拟|给).{0,8}(?:方案|脚本|提示词)")
+_DRAFT = re.compile(r"(?:先|只|仅).{0,16}(?:草稿|分镜|文案|方案|脚本|提示词)|(?:生成|写|设计|拟|给).{0,8}(?:方案|脚本|提示词|文案)")
+_POLITE_BRIEF = re.compile(r"(?:请问)?(?:能|能不能|可以)(?:帮我|给我)(?:拍|做|生成|制作|画)[^,，。？！?!]{1,50}吗[?？]?")
 _EDIT = re.compile(r"改|调整|加入|加上|追加|添加|补充|增加|换成|替换|编辑|缩短|延长")
 _AUTO_ON = re.compile(_COMMAND + r"(?:开启|启用|打开|恢复|重新启动|重新开始|继续|开始).{0,20}自动(?:跟进|重试|重提|重新提交)" + _NOT_REPORT)
 _AUTO_OFF = re.compile(r"(?:停|关闭|取消|不要|别|禁止).{0,16}(?:重试|跟进|重提)")
@@ -69,6 +72,24 @@ _TAKE = re.compile(r"试拍|预览图|备选版本")
 _REQUEST_TAKE = re.compile(_COMMAND + r"(?:试拍|(?:生成|做|拍).{0,12}(?:预览图|备选版本))" + _NOT_REPORT)
 _CONVERT = {kind: re.compile(_COMMAND + verb + _NOT_REPORT)
             for kind, verb in (("upscale", "超分"), ("finalize", "转正片"))}
+_NUMBER = r"([0-9]{1,8}|[一二两三四五六七八九十]{1,3})"
+_SHOT = re.compile(r"第\s*" + _NUMBER + r"\s*(?:个)?镜")
+_COST = re.compile(r"(?:预算|限额|上限|最多|不超过|不得超过|只花|只用|不高于|至多)[^，。；,;\d\n]{0,7}?"
+                   + _NUMBER + r"\s*(?:个)?积分")
+_DURATION = re.compile(_NUMBER + r"\s*秒")
+_ONLY_IMAGES = re.compile(r"(?:只|仅)(?:用|使用|保留|参考)|只允许.{0,5}图")
+_REPLACE = re.compile(r"(?:替换|换掉|换成|更换|改用).{0,8}(?:图|照片|素材)|(?:图|素材|照片).{0,6}(?:换成|替换|换掉)")
+
+
+def _number(token: str) -> int:
+    if token.isdigit():
+        return int(token)
+    token = token.replace("两", "二")
+    digits = "零一二三四五六七八九"
+    if "十" in token:
+        tens, _, units = token.partition("十")
+        return (digits.find(tens) if tens else 1) * 10 + digits.find(units)
+    return digits.find(token)
 
 
 @dataclass(frozen=True)
@@ -81,21 +102,66 @@ class DirectorIntent:
     draft: bool
 
     @classmethod
-    def from_message(cls, text: str, *, has_images: bool):
+    def from_message(cls, text: str, *, has_images: bool, answering: bool = False):
         text = _QUOTED.sub("", unicodedata.normalize("NFKC", text)).strip()
         question = bool(_QUERY.search(text))
         stopped = bool(_STOP.search(text))
         edit = bool(_EDIT.search(text) and not question and not re.search(r"(?:别|不要|禁止|不用|不许|不能).{0,5}(?:改|调|加|换|编辑)", text))
         # Short replies to the director's image selection question carry the
         # server-resolved images, not an image ID supplied by the model.
-        choice = has_images and re.fullmatch(r"(?:请)?(?:只用第[一二三四五六七八九1-9]张图|(?:我选择)?(?:海报|视频|图片))[。！!]?", text)
-        draft = bool(not question and _DRAFT.search(text) and not re.search(r"(?:别|不要|不用|禁止).{0,5}(?:草稿|分镜|方案)", text))
+        choice = has_images and (re.fullmatch(r"(?:请)?只用第[一二三四五六七八九1-9]张图[。！!]?", text)
+                                 or (answering and re.fullmatch(r"(?:我选择)?(?:海报|视频|图片)[。！!]?", text)))
+        draft = bool((not question and _DRAFT.search(text)
+                      and not re.search(r"(?:别|不要|不用|禁止).{0,5}(?:草稿|分镜|方案)", text))
+                     or (not stopped and _POLITE_BRIEF.fullmatch(text)))
         create = bool(not (question or stopped or draft or _TAKE.search(text)
                            or "超分" in text or "转正片" in text) and (_CREATE.search(text) or choice))
         return cls(text, question, stopped, create, edit, draft)
 
-    def permits_take(self) -> bool:
-        return not self.question and not self.stopped and bool(_REQUEST_TAKE.search(self.text))
+    @property
+    def budget(self):
+        amounts = [_number(value) for value in _COST.findall(self.text)]
+        if amounts:
+            return min(amounts)
+        # An unreadable budget must be confirmed on the priced card.
+        return 0 if re.search(r"预算|积分上限|花费上限", self.text) else None
+
+    def within_budget(self, credits: int) -> bool:
+        return self.budget is None or credits <= self.budget
+
+    def permits_shot(self, number: int) -> bool:
+        specified = {_number(value) for value in _SHOT.findall(self.text)}
+        return not specified or specified == {number}
+
+    def permits_take(self, kind: str) -> bool:
+        frame = bool(re.search(r"预览图|静态构图|构图预览|静帧", self.text))
+        return (not self.question and not self.stopped and bool(_REQUEST_TAKE.search(self.text))
+                and kind == ("frame" if frame else "video"))
+
+    def permits_image_change(self, original: list[str], proposed: list[str]) -> bool:
+        if _REPLACE.search(self.text) and original and any(key in proposed for key in original):
+            return False
+        return True
+
+    def permits_inputs(self, selected, used) -> bool:
+        return not _ONLY_IMAGES.search(self.text) or set(used).issubset(selected)
+
+    def permits_output(self, outputs: list[tuple[str, int, float]]) -> bool:
+        """Check media, item count and duration against the human's request."""
+        video = bool(re.search(r"视频|短片|影片|文生视频|图生视频", self.text))
+        image = bool(re.search(r"海报|文生图|图生图|出图|生成.{0,6}张.{0,6}(?:图|照片)", self.text))
+        if video != image and any(kind != ("image" if image else "video") for kind, _, _ in outputs):
+            return False
+        if len(outputs) > 1 and re.search(r"只(?:要|生成|做|拍).{0,5}(?:一|1)[支条个张部]|不要其他版本", self.text):
+            return False
+        if image:
+            count = re.search(_NUMBER + r"\s*张", self.text)
+            if count and sum(n for _, n, _ in outputs) != _number(count[1]):
+                return False
+        durations = _DURATION.findall(self.text)
+        if video and len(durations) == 1 and not re.search(r"每(?:个)?镜|第.+镜", self.text):
+            return sum(seconds for _, _, seconds in outputs) == _number(durations[0])
+        return True
 
     def permits_conversion(self, kind: str) -> bool:
         return not self.question and not self.stopped and bool(_CONVERT[kind].search(self.text))
