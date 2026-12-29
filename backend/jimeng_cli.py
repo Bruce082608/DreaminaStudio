@@ -150,6 +150,9 @@ class JimengCliGenerationFailed(JimengCliError):
         if compliance_required:
             message = compliance_confirmation_detail(normalized_reason)
         elif "post-tns check did not pass" in normalized_lower:
+            # A content verdict says nothing about the health of the account.
+            # Do not stall unrelated creators behind a 30-second circuit break.
+            self.counts_as_account_failure = False
             message = "即梦内容安全后检未通过"
         elif "upload phase, no file upload" in normalized_lower:
             message = "即梦参考图上传服务暂时异常"

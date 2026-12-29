@@ -1069,7 +1069,9 @@ class GenerationScheduler:
                 will_retry = retryable and (
                     retry_without_attempt_limit or task.attempt < self.max_attempts
                 )
-                if will_retry and retry_delay_seconds and cooldown_account:
+                # A new attempt may be created by the director after this
+                # failure is refunded. It must still observe provider backoff.
+                if (will_retry or getattr(exc, "requires_director_retry", False)) and retry_delay_seconds and cooldown_account:
                     state[cooldown_key] = max(
                         state[cooldown_key],
                         time.time() + retry_delay_seconds,

@@ -137,7 +137,7 @@ def inject_fault(base, mode, store, service, cli):
         service._write_runtime_snapshot = after_snapshot
 
 
-async def serve(number):
+async def serve(number, *, script=THIS, prepare=None):
     base = private_dir()
     mode = (base / "private-fixture").read_text()
     sys.path.insert(0, str(ROOT))
@@ -170,7 +170,9 @@ async def serve(number):
     jimeng_cli.resolve_dreamina_command = lambda: None
     jimeng_cli.resolve_legacy_cli_command = lambda: None
     for account in service.configured_generation_accounts:
-        assert account.command == (sys.executable, str(THIS), "--provider", account.id)
+        assert account.command == (sys.executable, str(script), "--provider", account.id)
+    if prepare is not None:
+        prepare(base, number, store, service)
 
     logging.getLogger().setLevel(logging.WARNING)
     with socket.socket() as listener:
@@ -237,20 +239,22 @@ def environment(base):
 
 
 @contextmanager
-def server(base, env, number, mode):
+def server(base, env, number, mode, *, script=THIS, crash_expected=None):
     import httpx
 
+    if crash_expected is None:
+        crash_expected = number == 1
     # Reverse account priority on receipt recovery. Never query a paid task on B.
     accounts = ["qa-a", "qa-b"] if mode == "accounts" else ["qa-a"]
     if number == 2 and mode in ("receipt", "legacy", "unverified", "accounts"):
         accounts = ["qa-b", "qa-a"]
     env["DREAMINA_ACCOUNTS_JSON"] = json.dumps([
-        dict(id=a, backend="dreamina", command=[sys.executable, str(THIS), "--provider", a]) for a in accounts
+        dict(id=a, backend="dreamina", command=[sys.executable, str(script), "--provider", a]) for a in accounts
     ])
     marker = base / f"port-{number}"
     diagnostics = base / f"child-{number}.log"
     with diagnostics.open("w", encoding="utf-8") as log:
-        proc = subprocess.Popen([sys.executable, str(THIS), "--server", str(number)], env=env, cwd=ROOT,
+        proc = subprocess.Popen([sys.executable, str(script), "--server", str(number)], env=env, cwd=ROOT,
                                 stdout=log, stderr=subprocess.STDOUT)
         try:
             limit = time.monotonic() + 45
@@ -263,7 +267,7 @@ def server(base, env, number, mode):
                 assert response.status_code == 200, ("login", response.status_code)
                 api.headers["Authorization"] = "Bearer " + response.json()["token"]
                 yield api
-            if number == 1:
+            if crash_expected:
                 assert proc.wait(25) == FAULT and (base / "cut").read_text() == mode
             else:
                 (base / "finish").touch()

@@ -5,13 +5,14 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from pydantic_ai.models.function import DeltaToolCall
 
 from backend import agent_service, app_config, follow_up_service, main, run_retries, studio_actions, video_service
-from backend import studio_media_review
+from backend import ark_provider, minimax_provider, novel_provider, studio_media_review
 from backend import test_studio_actions as fixture
 from backend import test_studio_director_autonomy as autonomy
 from backend.test_studio_agent import ScriptedModel, chat_body, stream_events, user_message
@@ -544,6 +545,110 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertEqual(approved.status_code, 200, approved.text)
         self.assertEqual(len(self.scheduler.tasks), 1)
         self.assertEqual(self.balance(self.alice), 490)
+
+    def cli_failure(self, reason, *, task=None, attempt=1):
+        if task is None:
+            task, = self.scheduler.tasks
+        task = replace(task, attempt=attempt)
+        shot = main.shots_db[task.scene_id]
+        shot.externalTaskId = "accepted"
+        failure = agent_service.JimengCliGenerationFailed(submit_id="accepted", reason=reason, result={})
+        with patch.object(agent_service, "_generate_scene", side_effect=failure):
+            with self.assertRaises(agent_service.JimengCliGenerationFailed) as rejected:
+                asyncio.run(agent_service._execute_generation_task(task, agent_service.GenerationAccount(id="cli")))
+        return rejected.exception
+
+    def test_one_director_attempt_cannot_repeat_an_accepted_cli_submission_after_restart(self):
+        self.send("请生成一个5秒视频，最多一次", plan())
+        self.restart()
+        failure = self.cli_failure("post-tns check did not pass")
+        self.assertFalse(agent_service.is_retryable_generation_error(failure))
+        self.assertFalse(getattr(failure, "counts_as_account_failure", True))
+        self.assert_charges(1)
+
+    def test_director_single_may_verify_the_receipt_but_not_replace_it_after_verification(self):
+        self.send("请生成一个5秒视频，总预算上限10积分", single())
+        first = self.cli_failure("saveResourceRef failed")
+        self.assertTrue(first.retry_with_same_submission)
+        self.assertTrue(agent_service.is_retryable_generation_error(first))
+        repeated = self.cli_failure("saveResourceRef failed", attempt=2)
+        self.assertFalse(agent_service.is_retryable_generation_error(repeated))
+        self.assert_charges(1)
+
+    def test_trial_does_not_silently_repeat_a_failed_generation(self):
+        draft, = self.send("给我一版咖啡广告分镜", plan(), mode="confirm")
+        take = "generate_shot_take", {"action_id": draft["actionId"], "shot_number": 1, "kind": "video"}
+        self.send("请试拍第一镜", take)
+        self.assertFalse(agent_service.is_retryable_generation_error(self.cli_failure("post-tns check did not pass")))
+
+    def test_accepted_external_failure_respects_director_limit_and_provider_backoff(self):
+        self.send("请生成一个5秒视频，最多一次", plan())
+        original, = self.scheduler.tasks
+        shot = main.shots_db[original.scene_id]
+        shot.externalTaskId = "accepted"
+        failures = {
+            "ark": ark_provider.classify_task_failure({
+                "id": "accepted", "status": "failed", "error": {"code": "InternalServiceError"},
+            }),
+            "minimax": minimax_provider.classify_task_failure({
+                "id": "accepted", "status": "failed", "error": {"code": "1000"},
+            }),
+            "novel": novel_provider.classify_rejection(
+                "FAILED", "服务繁忙", task_ref="accepted", finished=True, account_id="novel:qa",
+            ),
+        }
+
+        async def dispatch(lane, error):
+            self.assertTrue(error.retryable and error.clear_external_task)
+            observed = asyncio.get_running_loop().create_future()
+
+            def on_failure(task, account, exc, will_retry):
+                state = scheduler._account_state[account.id]
+                observed.set_result((will_retry, state["parallelCooldownUntil"] > 0))
+
+            scheduler = agent_service.GenerationScheduler(
+                accounts=[agent_service.GenerationAccount(id=lane, backend=lane)],
+                executor=agent_service._execute_generation_task, failure_handler=on_failure,
+                retry_predicate=agent_service.is_retryable_generation_error,
+            )
+            with patch.object(agent_service, "_generate_scene", side_effect=error):
+                try:
+                    await scheduler.submit_many([replace(original, provider=lane, bypass_queue=True)])
+                    self.assertEqual(await asyncio.wait_for(observed, timeout=3), (False, True))
+                finally:
+                    await scheduler.stop()
+
+        for lane, failure in failures.items():
+            with self.subTest(lane=lane):
+                asyncio.run(dispatch(lane, failure))
+
+    def test_unsubmitted_novel_node_can_still_be_recreated_before_the_first_generation(self):
+        self.send("请生成一个5秒视频，最多一次", plan())
+        task, = self.scheduler.tasks
+        shot = main.shots_db[task.scene_id]
+        shot.externalTaskId = "free-node"
+        failure = agent_service.ExternalProviderError(
+            "节点不存在", code="TARGET_NOT_FOUND", submit_id="free-node", retryable=True,
+        )
+        failure.clear_external_task = True
+        with patch.object(agent_service, "_generate_scene", side_effect=failure):
+            with self.assertRaises(agent_service.ExternalProviderError) as caught:
+                asyncio.run(agent_service._execute_generation_task(
+                    replace(task, provider="novel"), agent_service.novel_lane_account("qa"),
+                ))
+        self.assertTrue(agent_service.is_retryable_generation_error(caught.exception))
+
+    def test_directed_retry_and_regular_creation_have_different_resubmission_limits(self):
+        retry, _ = self.settled_plan_for_retry()
+        self.send("请只重试第一镜一次", retry)
+        rejection = self.cli_failure("post-tns check did not pass", task=self.scheduler.tasks[-1])
+        self.assertFalse(agent_service.is_retryable_generation_error(rejection))
+        request = main.AgentCreatePayload(taskType="text2video", idea="海浪", duration=5, ratio="16:9",
+                                          jimengModel="seedance2.0fast", resolution="720p")
+        asyncio.run(video_service.create_run(request, self.alice, "fresh-ordinary"))
+        ordinary = self.cli_failure("post-tns check did not pass", task=self.scheduler.tasks[-1])
+        self.assertTrue(agent_service.is_retryable_generation_error(ordinary))
+        self.assertFalse(getattr(ordinary, "counts_as_account_failure", True))
 
     def test_budgeted_single_keeps_initial_charge_but_not_automatic_replacement_after_refund(self):
         self.assert_first_batch_only("请生成一个5秒视频，总预算上限10积分", single())

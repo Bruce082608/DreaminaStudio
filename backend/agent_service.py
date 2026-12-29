@@ -112,7 +112,7 @@ try:
         UploadedReference,
     )
     from .settings_service import load_agent_settings
-    from .state_store import RecordNotFoundError, upload_digest, upload_file_available
+    from .state_store import PLAN_RUN_KEY, RecordNotFoundError, upload_digest, upload_file_available
     from . import account_service
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config, runtime_state
@@ -213,7 +213,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         UploadedReference,
     )
     from settings_service import load_agent_settings
-    from state_store import RecordNotFoundError, upload_digest, upload_file_available
+    from state_store import PLAN_RUN_KEY, RecordNotFoundError, upload_digest, upload_file_available
     import account_service
 
 logger = logging.getLogger("dreamina_backend")
@@ -1592,6 +1592,8 @@ def generation_error_detail(exc: Exception) -> str:
 
 
 def is_retryable_generation_error(exc: Exception) -> bool:
+    if getattr(exc, "requires_director_retry", False):
+        return False
     if isinstance(exc, JimengCliComplianceConfirmationRequired):
         return False
     if isinstance(exc, (JimengCliConcurrencyLimited, JimengAccountLeaseBusy, JimengAccountUnavailable)):
@@ -2660,6 +2662,19 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
         # or refund the accepted one based on another task's rejection.
         if _unrelated_task_failure(shot, exc):
             raise JimengCliTaskPending(shot.externalTaskId, detail="失败回执的任务编号缺失或不匹配") from exc
+        # A plan, standalone order or trial owns its retry accounting even
+        # after restart. Polling the original receipt and recreating a free,
+        # unsubmitted canvas node are safe. A replacement needs a new attempt.
+        key = run.idempotencyKey or ""
+        if PLAN_RUN_KEY.fullmatch(key) or re.fullmatch(r"studio-take:[\w-]+:\d+:.+", key):
+            if isinstance(exc, JimengCliGenerationFailed):
+                # A second saveResourceRef failure would trigger a new
+                # submission in handle_generation_failure.
+                exc.requires_director_retry = exc.retry_with_new_submission or (
+                    exc.retry_with_same_submission and (task.attempt >= 2 or not shot.externalTaskId)
+                )
+            elif getattr(exc, "clear_external_task", False) and exc.submit_id:
+                exc.requires_director_retry = not (task.provider == NOVEL_PROVIDER and exc.code == "TARGET_NOT_FOUND")
         raise
 
 
