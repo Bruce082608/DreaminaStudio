@@ -16,8 +16,41 @@ import xyz.dreaminastudio.core.model.StudioActionView
 import xyz.dreaminastudio.core.model.StudioPlanShot
 import xyz.dreaminastudio.core.model.StudioShotRunSummary
 import xyz.dreaminastudio.core.model.StudioShotTake
+import xyz.dreaminastudio.core.model.TakeQuoteResponse
 
 class DirectorMarkdownAndReducerTest {
+
+    @Test
+    fun `a retry reuses the nonce across quote changes and reopening only for the same trial`() {
+        val trials = TrialAttempts()
+        val target = ShotTakesTarget("p", StudioPlanShot(index = 1), 90.1)
+        val quote = TakeQuoteResponse(credits = 10, updatedAt = 90.1)
+        val request = requireNotNull(trials.bind(target, "video", quote))
+        val reopened = target.copy(sheetId = "reopened")
+        val retry = trials.bind(reopened, "video", quote.copy(credits = 13))
+        assertEquals(request.copy(expectedCredits = 13), retry)
+        assertNull(trials.bind(target, "video", quote.copy(updatedAt = 90.2)))
+        assertFalse(request.nonce == trials.bind(target, "frame", quote)?.nonce)
+        assertFalse(request.nonce == trials.bind(target.copy(actionId = "other"), "video", quote)?.nonce)
+        trials.acknowledge(request)
+        assertFalse(request.nonce == trials.bind(target, "video", quote)?.nonce)
+    }
+
+    @Test
+    fun `a changed plan invalidates a quote even if the prompt and price match`() {
+        val shot = StudioPlanShot(index = 1, prompt = "海边", duration = 5)
+        val target = ShotTakesTarget("p", shot, 90.1)
+        val action = StudioActionView(actionId = "p", shots = listOf(shot), updatedAt = 90.1)
+        val request = TrialAttempts().bind(target, "video", TakeQuoteResponse(10, 90.1))
+        val state = DirectorUiState(takesSheet = target, takesQuote = request, actionViews = mapOf("p" to action))
+        assertEquals(request, state.withLatestShot().takesQuote)
+        val newer = action.copy(updatedAt = 90.2, shots = listOf(shot.copy(duration = 4)))
+        val after = state.copy(actionViews = mapOf("p" to newer)).withLatestShot()
+        assertNull(after.takesQuote)
+        assertEquals(4, after.takesSheet?.shot?.duration)
+        assertTrue(after.takesError.orEmpty().contains("方案已更新"))
+        assertNull(state.copy(actionViews = mapOf("p" to action.copy(status = "superseded"))).withLatestShot().takesQuote)
+    }
 
     @Test
     fun `parseMarkdownBlocks parses headings rules and paragraphs`() {

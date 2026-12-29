@@ -61,8 +61,6 @@ import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.ShotEditPayload
 import xyz.dreaminastudio.core.model.StudioPlanShot
 import xyz.dreaminastudio.core.model.TakeGeneratePayload
-import xyz.dreaminastudio.core.model.TakeQuoteResponse
-import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -217,8 +215,7 @@ fun ShotTakesBottomSheet(
     shot: StudioPlanShot,
     editable: Boolean,
     busy: Boolean,
-    takesQuote: TakeQuoteResponse?,
-    takesQuoteKind: String?,
+    takesQuote: TakeGeneratePayload?,
     isLoadingQuote: Boolean,
     error: String?,
     serverConfig: ServerConfig,
@@ -315,7 +312,7 @@ fun ShotTakesBottomSheet(
                 }
             }
 
-            if (takesQuote != null && takesQuoteKind != null) {
+            if (editable && takesQuote != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
@@ -332,12 +329,12 @@ fun ShotTakesBottomSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (takesQuoteKind == "frame") "构图预览报价" else "视频试拍报价",
+                                text = if (takesQuote.kind == "frame") "构图预览报价" else "视频试拍报价",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.warmInk,
                             )
                             DreaminaStatusBadge(
-                                text = "${takesQuote.credits} 积分",
+                                text = "${takesQuote.expectedCredits} 积分",
                                 tone = BadgeTone.Warm,
                             )
                         }
@@ -353,15 +350,7 @@ fun ShotTakesBottomSheet(
                             )
                             DreaminaPrimaryButton(
                                 text = "确认试生成",
-                                onClick = {
-                                    onGenerate(
-                                        TakeGeneratePayload(
-                                            kind = takesQuoteKind,
-                                            expectedCredits = takesQuote.credits,
-                                            nonce = UUID.randomUUID().toString(),
-                                        ),
-                                    )
-                                },
+                                onClick = { onGenerate(takesQuote) },
                                 enabled = !busy && !waiting,
                                 loading = busy,
                                 modifier = Modifier.weight(0.62f),
