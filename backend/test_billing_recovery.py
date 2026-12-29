@@ -166,6 +166,24 @@ class BillingRecoveryTest(AccountPoolTestCase):
         self.assertEqual(self.balance(), 1000 - saved["creditCost"])
         self.assertEqual(len(self.store.list_credit_transactions(run_id=run_id)), 1)
 
+    async def test_refunded_receipts_survive_restart_beyond_terminal_cache(self):
+        pending = set()
+        for n in range(3):
+            task, shot, run = await self.vip_task()
+            self.mark_submitted(shot, run, submit_id=f"receipt-{n}")
+            agent_service.expire_generation_run(run)
+            # Simulate an interruption between refund and late recovery.
+            run.status = run.stage = "failed"
+            agent_service.persist_runtime_state(run)
+            pending.add(task.run_id)
+        with patch.object(runtime_state, "MAX_CACHED_TERMINAL_RUNS", 1):
+            agent_service.restore_persistent_state()
+            await agent_service.resume_persistent_tasks()
+            candidates = agent_service.late_reconciliation_candidates()
+            self.assertEqual({run.id for run, _ in candidates}, pending)
+            self.assertEqual(self.balance(), 1000)
+            self.assertEqual(self.scheduler.snapshot()["pending"], 0)
+
     async def test_failed_refunds_recover_even_if_older_than_terminal_cache(self):
         failed = []
         for _ in range(3):

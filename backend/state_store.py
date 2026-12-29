@@ -2299,49 +2299,33 @@ class StateStore:
             return int(row[0])
 
     def list_agent_runs_for_recovery(self) -> List[Dict[str, Any]]:
-        recovery_statuses = (
-            "queued",
-            "generating",
-            "reconciling",
-            "failed",
-        )
-        placeholders = ",".join("?" for _ in recovery_statuses)
-        recovered: List[Dict[str, Any]] = []
+        """Read recoverable work in a single snapshot, even with a long refund history."""
         with self.connection() as connection:
             rows = connection.execute(
-                f"SELECT * FROM agent_runs WHERE status IN ({placeholders}) ORDER BY updated_at",
-                recovery_statuses,
+                """
+                SELECT r.* FROM agent_runs r
+                WHERE r.status IN ('queued', 'generating', 'reconciling')
+                   OR (r.status = 'failed' AND (
+                        (json_extract(r.payload, '$.creditChargedAt')
+                         AND NOT COALESCE(json_extract(r.payload, '$.creditRefundedAt'), 0)
+                         AND CAST(json_extract(r.payload, '$.creditCost') AS INTEGER) > 0)
+                        OR EXISTS (
+                            SELECT 1 FROM shots s
+                            WHERE s.run_id = r.id
+                              AND COALESCE(json_extract(s.payload, '$.externalTaskId'), '') <> ''
+                              AND CASE LOWER(TRIM(COALESCE(json_extract(s.payload, '$.externalReconciliationState'), '')))
+                                  WHEN 'pending' THEN 1
+                                  WHEN '' THEN
+                                      (COALESCE(json_extract(r.payload, '$.error'), '') || ' ' ||
+                                       COALESCE(json_extract(s.payload, '$.error'), '')) LIKE '%生成超过%分钟%'
+                                  ELSE 0
+                              END
+                        )
+                   ))
+                ORDER BY r.updated_at
+                """
             )
-            for row in rows:
-                run = self._decode_agent_run(row)
-                should_recover = run["status"] != "failed" or (
-                    run.get("creditChargedAt")
-                    and not run.get("creditRefundedAt")
-                    and int(run.get("creditCost") or 0) > 0
-                )
-                if not should_recover:
-                    for shot_row in connection.execute(
-                        "SELECT payload FROM shots WHERE run_id = ?",
-                        (run["id"],),
-                    ):
-                        shot = _json_load(shot_row["payload"])
-                        reconciliation_state = str(
-                            shot.get("externalReconciliationState") or ""
-                        ).strip().lower()
-                        timeout_message = f"{run.get('error') or ''} {shot.get('error') or ''}"
-                        if shot.get("externalTaskId") and (
-                            reconciliation_state == "pending"
-                            or (
-                                not reconciliation_state
-                                and "视频生成超过" in timeout_message
-                                and "分钟" in timeout_message
-                            )
-                        ):
-                            should_recover = True
-                            break
-                if should_recover:
-                    recovered.append(run)
-        return recovered
+            return [self._decode_agent_run(row) for row in rows]
 
 
     @staticmethod

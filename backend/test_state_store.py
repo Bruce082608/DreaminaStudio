@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from backend.state_store import (
     IdempotencyConflictError,
@@ -684,6 +685,43 @@ class StateStoreTest(unittest.TestCase):
             reopened.get_uploaded_reference("reference-1")["contentType"],
             "image/png",
         )
+
+    def test_recovery_filters_refunded_history_in_one_query(self):
+        user = self.add_user()
+        with self.store.transaction() as connection:
+            for i in range(64):
+                run_id = f"run-{i}"
+                self.store.upsert_agent_run({
+                    "id": run_id, "userId": user["id"], "status": "failed",
+                    "creditCost": 10, "creditChargedAt": 100, "creditRefundedAt": 110,
+                    "updatedAt": 200 + i, "error": "视频生成超过 10 分钟",
+                }, connection=connection)
+                self.store.upsert_shot({
+                    "id": f"shot-{i}", "runId": run_id, "status": "failed",
+                    "externalTaskId": "upstream" if i else None,
+                    "externalReconciliationState": " PENDING " if i < 3 else "expired",
+                }, connection=connection)
+        statements = []
+        connect = self.store._connect
+
+        def traced_connection():
+            connection = connect()
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with patch.object(self.store, "_connect", traced_connection):
+            recovered = self.store.list_agent_runs_for_recovery()
+        self.assertEqual([row["id"] for row in recovered], ["run-1", "run-2"])
+        self.assertEqual(sum(sql.lstrip().upper().startswith("SELECT") for sql in statements), 1)
+
+    def test_recovery_includes_legacy_image_timeout_only_with_receipt(self):
+        user = self.add_user()
+        self.store.upsert_agent_run({"id": "legacy", "userId": user["id"], "status": "failed"})
+        shot = {"id": "image", "runId": "legacy", "status": "failed", "error": "图片生成超过 30 分钟"}
+        self.store.upsert_shot(shot)
+        self.assertEqual(self.store.list_agent_runs_for_recovery(), [])
+        self.store.upsert_shot({**shot, "externalTaskId": "upstream"})
+        self.assertEqual([row["id"] for row in self.store.list_agent_runs_for_recovery()], ["legacy"])
 
     def test_recovery_query_includes_active_and_unsettled_failed_runs(self):
         user = self.add_user()

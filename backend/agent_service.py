@@ -278,9 +278,16 @@ def _publish_studio_plan_settled(payload: Dict[str, Any], previous_status: Optio
 
 
 def _trim_terminal_run_cache() -> None:
-    runtime_state.evict_terminal_run_cache(
-        protected_run_ids=generation_scheduler.active_run_ids(),
-    )
+    # A crash after refund but before the reconciling transition leaves
+    # "failed" orders with outstanding receipts. These are still live work.
+    protected = set(generation_scheduler.active_run_ids())
+    for run in list(agent_runs.values()):
+        if run.status == "failed" and any(
+            (shot := shots_db.get(scene.id)) and should_reconcile_late_shot(run, shot)
+            for scene in run.scenes
+        ):
+            protected.add(run.id)
+    runtime_state.evict_terminal_run_cache(protected_run_ids=protected)
 
 
 def persist_agent_run(run: AgentRun) -> bool:
